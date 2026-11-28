@@ -146,15 +146,10 @@ impl PacketJob {
         self.phase = Phase::Validate;
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Explicit immutable context and caller funding avoid hidden global state."
-    )]
     // Splitting the modifier header and body reads costs up to 0.165% more instructions.
     pub(super) fn poll(
         &mut self,
         config: &Configuration,
-        _options: Options,
         limits: Limits,
         read_order: i32,
         funding: &mut Funding,

@@ -276,7 +276,7 @@ impl Decoder {
     fn inner(&mut self, caller: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         if !self
             .configuration
-            .poll(&self.pool, self.limits, &mut self.work, caller, cancel)?
+            .poll(self.limits, &mut self.work, caller, cancel)?
         {
             return Ok(Status::Yield);
         }
@@ -289,7 +289,6 @@ impl Decoder {
         };
         if job.poll(
             &self.configuration,
-            self.options,
             self.limits,
             self.read_order,
             &mut self.work,

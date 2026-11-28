@@ -132,7 +132,6 @@ impl Configuration {
     // Splitting the style and font reads into helpers costs up to 2.32% more instructions.
     pub(super) fn poll(
         &mut self,
-        _pool: &Budget,
         limits: Limits,
         funding: &mut Funding,
         caller: &mut WorkBudget,
