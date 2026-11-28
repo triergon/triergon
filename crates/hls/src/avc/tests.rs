@@ -1,5 +1,5 @@
 use super::*;
-use crate::pes_fixture::PesFixture;
+use crate::pes_fixture::{self, PesFixture};
 use triergon_mpegts::psi::stream_type;
 use triergon_mpegts::{
     AssemblyStep, ParseLimits, SourceEpochs,
@@ -69,16 +69,7 @@ fn push_span(reader: &mut AvcTsReader, bytes: &[u8]) {
 }
 
 fn drain(reader: &mut AvcTsReader, out: &mut Vec<AvcTsAccessUnit>) {
-    loop {
-        match reader
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            AssemblyStep::Yield => {}
-            AssemblyStep::Output(unit) => out.push(unit),
-            AssemblyStep::Finished | AssemblyStep::NeedPayload => return,
-        }
-    }
+    pes_fixture::drain(out, 1 << 20, |work, cancel| reader.step(work, cancel)).unwrap();
 }
 
 #[test]

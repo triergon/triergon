@@ -1,5 +1,5 @@
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Bytes, WorkBudget};
+use triergon_core::{Budget, Bytes, Result, WorkBudget};
 use triergon_mpegts::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxTimeView, SourceContext,
 };
@@ -122,6 +122,23 @@ impl PesFixture {
             .unwrap()
             .unwrap()
     }
+}
+
+pub(crate) fn drain<T>(
+    out: &mut Vec<T>,
+    steps: usize,
+    mut poll: impl FnMut(&mut WorkBudget, &AtomicBool) -> Result<AssemblyStep<T>>,
+) -> Result<AssemblyStep<()>> {
+    let cancel = AtomicBool::new(false);
+    for _ in 0..steps {
+        match poll(&mut WorkBudget::new(1), &cancel)? {
+            AssemblyStep::Output(unit) => out.push(unit),
+            AssemblyStep::Yield => {}
+            AssemblyStep::NeedPayload => return Ok(AssemblyStep::NeedPayload),
+            AssemblyStep::Finished => return Ok(AssemblyStep::Finished),
+        }
+    }
+    panic!("reader stalled at work quantum 1");
 }
 
 fn timestamp(tag: u8, ticks: u64) -> [u8; 5] {

@@ -286,7 +286,7 @@ const TIMESTAMP: &str = "HLS Dolby PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pes_fixture::PesFixture;
+    use crate::pes_fixture::{self, PesFixture};
     use triergon_mpegts::{
         ParseLimits, SourceEpochs,
         compat::pes::{DemuxObserver, DemuxScope, PrivateAudioDescriptors},
@@ -368,16 +368,7 @@ mod tests {
     }
 
     fn drain(reader: &mut HlsDolby, frames: &mut Vec<HlsMediaAudioUnit>) -> AssemblyStep<()> {
-        let cancel = AtomicBool::new(false);
-        for _ in 0..128 {
-            match reader.poll(&mut WorkBudget::new(1), &cancel).unwrap() {
-                AssemblyStep::Output(frame) => frames.push(frame),
-                AssemblyStep::Yield => {}
-                AssemblyStep::NeedPayload => return AssemblyStep::NeedPayload,
-                AssemblyStep::Finished => return AssemblyStep::Finished,
-            }
-        }
-        panic!("Dolby reader stalled at work quantum 1")
+        pes_fixture::drain(frames, 128, |work, cancel| reader.poll(work, cancel)).unwrap()
     }
 
     #[test]

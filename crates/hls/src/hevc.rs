@@ -504,7 +504,7 @@ fn picture_entry(unit: &RawAccessUnit, entry: Entry) -> Result<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pes_fixture::PesFixture;
+    use crate::pes_fixture::{self, PesFixture};
     use triergon_mpegts::{
         ParseLimits, SourceEpochs,
         compat::pes::{DemuxObserver, DemuxScope},
@@ -566,15 +566,7 @@ mod tests {
     }
 
     fn drain(reader: &mut HlsHevc, pictures: &mut Vec<HlsHevcPicture>) -> Result<AssemblyStep<()>> {
-        for _ in 0..8192 {
-            match reader.poll(&mut WorkBudget::new(1), &NO)? {
-                AssemblyStep::Output(picture) => pictures.push(picture),
-                AssemblyStep::Yield => {}
-                AssemblyStep::NeedPayload => return Ok(AssemblyStep::NeedPayload),
-                AssemblyStep::Finished => return Ok(AssemblyStep::Finished),
-            }
-        }
-        panic!("HEVC lane stalled at a one-unit work budget");
+        pes_fixture::drain(pictures, 8192, |work, cancel| reader.poll(work, cancel))
     }
 
     #[test]

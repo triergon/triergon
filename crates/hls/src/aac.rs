@@ -547,7 +547,7 @@ const TIMESTAMP: &str = "HLS AAC PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pes_fixture::PesFixture;
+    use crate::pes_fixture::{self, PesFixture};
     use triergon_core::SourceId;
     use triergon_mpegts::{
         ParseLimits, SourceEpochs,
@@ -704,16 +704,7 @@ mod tests {
     }
 
     fn drain(reader: &mut HlsAac, out: &mut Vec<HlsAacFrame>) -> AssemblyStep<()> {
-        let cancel = AtomicBool::new(false);
-        for _ in 0..128 {
-            match reader.poll(&mut WorkBudget::new(1), &cancel).unwrap() {
-                AssemblyStep::Output(frame) => out.push(frame),
-                AssemblyStep::Yield => {}
-                AssemblyStep::NeedPayload => return AssemblyStep::NeedPayload,
-                AssemblyStep::Finished => return AssemblyStep::Finished,
-            }
-        }
-        panic!("AAC reader stalled at work quantum 1");
+        pes_fixture::drain(out, 128, |work, cancel| reader.poll(work, cancel)).unwrap()
     }
 
     fn fragmented_packet(
