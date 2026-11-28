@@ -47,6 +47,9 @@ impl TrackExtensions {
     pub fn max_block_addition_id(&self) -> u64 {
         self.0.maximum.map_or(0, |(_, value)| value)
     }
+    pub(crate) fn has_addition_declarations(&self) -> bool {
+        self.0.maximum.is_some() || !self.0.mappings.is_empty()
+    }
     /// How MaxBlockAdditionID appeared in the TrackEntry.
     pub fn maximum_presence(&self) -> Presence {
         presence(self.0.maximum.map(|(span, _)| span))

@@ -42,6 +42,8 @@ pub struct Track {
     pub(crate) packet_decoder: Option<crate::content_encoding::Decoder>,
     codec_private_present: bool,
     audio_settings_present: bool,
+    pub(crate) max_block_addition_id: u64,
+    pub(crate) block_additions_declared: bool,
     /// Complete bounded TrackEntry payload, retaining extensions not interpreted yet.
     pub source_metadata: SharedBytes,
     /// TrackNumber: the nonzero number Blocks reference, unique in the Segment.

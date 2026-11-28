@@ -5,7 +5,6 @@
 use crate::configuration::{Configuration, StateChangeJob, StateCopyJob};
 use crate::packet::block_group::{BlockGroupSource, GroupJob, GroupLocation};
 use crate::step::{ParseStep, Required, check};
-use crate::track::extensions::TrackExtensionsJob;
 use crate::{
     Error, Limits, Result, ebml,
     element::{
@@ -63,14 +62,8 @@ enum Lookup {
     Track { number: u64, at: usize },
 }
 /// The jobs that take a BlockGroup's CodecState into the configuration.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one job at a time, inline in the reconstruction; boxing it would allocate per group"
-)]
 #[derive(Debug)]
 enum StateJob {
-    /// Checking the group's additions against the track's mappings.
-    Mapping(TrackExtensionsJob),
     Copy(StateCopyJob),
     Change(StateChangeJob),
 }
@@ -519,58 +512,34 @@ impl EpochRestoreJob {
                             }) {
                                 return Err(Error::Invalid("cue state reference block track"));
                             }
-                            let (group, job) = match source {
-                                Source::Group(group) if group.max_addition_id() != 0 => (
-                                    group.clone(),
-                                    StateJob::Mapping(
-                                        self.configuration.track_extensions_job(at, self.limits)?,
-                                    ),
-                                ),
-                                Source::Group(group) if group.codec_state().is_some() => (
-                                    group.clone(),
-                                    StateJob::Copy(StateCopyJob::new(
-                                        group,
-                                        self.limits.block_bytes,
-                                        &self.pool,
-                                    )?),
-                                ),
-                                _ => {
-                                    self.after_block(header)?;
-                                    continue;
-                                }
-                            };
-                            self.phase = Phase::State {
-                                header,
-                                group,
-                                track: at,
-                                job,
-                            };
-                        }
-                    },
-                    Phase::State {
-                        header,
-                        group,
-                        track,
-                        job,
-                    } => {
-                        let (header, track) = (*header, *track);
-                        match job {
-                            StateJob::Mapping(mapping) => match mapping.step_job(work, cancel)? {
-                                ParseStep::Event(mapping) => {
+                            if let Source::Group(group) = source {
+                                let maximum = group.max_addition_id();
+                                if maximum != 0 {
                                     self.configuration
-                                        .validate_additions(track, group, &mapping)?;
-                                    if group.codec_state().is_some() {
-                                        *job = StateJob::Copy(StateCopyJob::new(
+                                        .validate_additions(track, group, maximum)?;
+                                }
+                                if group.codec_state().is_some() {
+                                    self.phase = Phase::State {
+                                        header,
+                                        group: group.clone(),
+                                        track: at,
+                                        job: StateJob::Copy(StateCopyJob::new(
                                             group,
                                             self.limits.block_bytes,
                                             &self.pool,
-                                        )?);
-                                    } else {
-                                        self.after_block(header)?;
-                                    }
+                                        )?),
+                                    };
+                                    continue;
                                 }
-                                other => return crate::step::pending(other),
-                            },
+                            }
+                            self.after_block(header)?;
+                        }
+                    },
+                    Phase::State {
+                        header, track, job, ..
+                    } => {
+                        let (header, track) = (*header, *track);
+                        match job {
                             StateJob::Copy(copy) => match copy.step(work, cancel)? {
                                 ParseStep::Event(state) => {
                                     *job = StateJob::Change(StateChangeJob::new(
@@ -646,7 +615,6 @@ impl Phase {
             Self::State { group, job, .. } => [
                 group,
                 match job {
-                    StateJob::Mapping(job) => job,
                     StateJob::Copy(job) => job,
                     StateJob::Change(job) => job,
                 },

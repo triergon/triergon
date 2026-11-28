@@ -29,6 +29,54 @@ fn assert_owners_visible(job: &PacketBatchJob, pool: &Budget) {
 }
 
 #[test]
+fn block_addition_work_does_not_depend_on_track_entry_length() {
+    let pool = Budget::new(128 * 1024).unwrap();
+    let raw = [
+        element(0xa1, &[0x81, 0, 0, 0, b'V']),
+        element(0x75a1, &element(0xa6, &element(0xa5, b"addition"))),
+    ]
+    .concat();
+    let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
+    let mut settings = uint(0x55ee, 1);
+    let run = |settings: &[u8]| {
+        let configuration = seed_configuration(&pool, settings);
+        let mut job = PacketBatchJob::new(
+            source.clone(),
+            false,
+            None,
+            0,
+            1_000_000,
+            configuration,
+            Limits::default(),
+            &pool,
+        )
+        .unwrap();
+        let mut spent = 0;
+        let cancel = AtomicBool::new(false);
+        for _ in 0..4096 {
+            let mut work = WorkBudget::new(1);
+            let step = job.step(&mut work, &cancel).unwrap();
+            spent += work.spent();
+            match step {
+                ParseStep::Yield => (),
+                ParseStep::Event(packet) => {
+                    assert_eq!(packet.packet.data.as_ref(), b"V");
+                    assert_eq!(packet.group.as_ref().unwrap().max_addition_id(), 1);
+                    return spent;
+                }
+                other => panic!("unexpected block addition step: {other:?}"),
+            }
+        }
+        panic!("block addition did not finish");
+    };
+    let sparse = run(&settings);
+    for _ in 0..64 {
+        settings.extend(element(0xec, &[]));
+    }
+    assert_eq!(run(&settings), sparse);
+}
+
+#[test]
 fn recovery_uses_the_exact_end_of_a_fractional_audio_lace() {
     let timing = BlockTiming {
         timestamp_ticks: 0,

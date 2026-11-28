@@ -117,6 +117,8 @@ fn new_track(source_metadata: SharedBytes) -> Track {
         codec_private: SharedBytes::default(),
         codec_private_present: false,
         audio_settings_present: false,
+        max_block_addition_id: 0,
+        block_additions_declared: false,
         name: SharedText::constant(""),
         language: SharedText::constant("eng"),
         language_bcp47: None,
@@ -276,7 +278,12 @@ impl TrackJob {
                         other => return crate::step::pending(other),
                     },
                     TrackSide::Extensions(job) => match job.step_job(work, cancel)? {
-                        ParseStep::Event(_) => self.side = TrackSide::Idle,
+                        ParseStep::Event(extensions) => {
+                            self.out.max_block_addition_id = extensions.max_block_addition_id();
+                            self.out.block_additions_declared =
+                                extensions.has_addition_declarations();
+                            self.side = TrackSide::Idle;
+                        }
                         other => return crate::step::pending(other),
                     },
                 }

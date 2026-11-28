@@ -124,23 +124,18 @@ impl Configuration {
     }
     pub(crate) fn validate_additions(
         &self,
-        track: usize,
+        track: &Track,
         group: &crate::packet::block_group::BlockGroupSource,
-        extensions: &crate::track::extensions::TrackExtensions,
+        maximum: u64,
     ) -> Result<()> {
-        let maximum = group.max_addition_id();
-        if maximum <= extensions.max_block_addition_id() {
+        if maximum <= track.max_block_addition_id {
             return Ok(());
         }
         if self.data.webm_vp9_t35
             && maximum == 4
             && group.additions().len() == 1
-            && extensions.maximum_presence() == crate::packet::block_group::Presence::Absent
-            && extensions.mappings().len() == 0
-            && self
-                .tracks()
-                .get(track)
-                .is_some_and(|track| track.codec.as_ref() == "V_VP9")
+            && !track.block_additions_declared
+            && track.codec.as_ref() == "V_VP9"
         {
             return Ok(());
         }

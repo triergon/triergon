@@ -6,7 +6,6 @@ use super::{
 };
 use crate::configuration::{Configuration, StateChangeJob, StateCopyJob};
 use crate::step::{Required, check};
-use crate::track::extensions::TrackExtensionsJob;
 use crate::zlib::restore::{COPY_CHUNK_BYTES, RestoreJob, RestorePlan};
 use crate::{
     Error, Limits, Result, ebml,
@@ -342,8 +341,8 @@ impl Staged {
     }
 }
 /// A job that must finish before the block's own steps continue: the BlockGroup's
-/// children before the Block header, the track's extensions before the lace, and a
-/// CodecState's copy and the configuration it changes before the packets are handed
+/// children before the Block header, and a CodecState's copy and the configuration
+/// it changes before the packets are handed
 /// out. It is one inline workspace, with no allocation of its own.
 // An explicit tag byte: with the tag in a niche of the group job the frame loop ran
 // up to 0.12% more instructions.
@@ -357,9 +356,8 @@ enum SideJob {
     /// No side job: the block's own steps run.
     Idle,
     Group(GroupJob),
-    Extensions(TrackExtensionsJob),
-    StateCopy(StateCopyJob),
-    StateChange(StateChangeJob),
+    StateCopy(StateCopyJob) = 3,
+    StateChange(StateChangeJob) = 4,
 }
 #[derive(Debug)]
 pub(crate) struct PacketBatchJob {
@@ -533,20 +531,6 @@ impl PacketBatchJob {
                         }
                         other => return crate::step::pending(other),
                     },
-                    SideJob::Extensions(job) => match job.step_job(work, cancel)? {
-                        ParseStep::Event(extensions) => {
-                            // Extensions are read for a group that carries additions.
-                            if let Some(group) = &self.group {
-                                self.live_configuration()?.validate_additions(
-                                    self.track,
-                                    group,
-                                    &extensions,
-                                )?;
-                            }
-                            self.side = SideJob::Idle;
-                        }
-                        other => return crate::step::pending(other),
-                    },
                     SideJob::StateCopy(job) => match job.step(work, cancel)? {
                         ParseStep::Event(state) => {
                             self.side = SideJob::StateChange(StateChangeJob::new(
@@ -601,24 +585,18 @@ impl PacketBatchJob {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        let Some(track) =
-                            block_track(self.live_configuration()?, self.track, self.number)?
+                        let configuration = self.live_configuration()?;
+                        let Some(track) = block_track(configuration, self.track, self.number)?
                         else {
                             self.track += 1;
                             continue;
                         };
                         validate_track_lacing(self.flags, track)?;
-                        if self
-                            .group
-                            .as_ref()
-                            .is_some_and(|group| group.max_addition_id() != 0)
-                        {
-                            self.side = SideJob::Extensions(
-                                self.live_configuration()?
-                                    .track_extensions_job(self.track, self.limits)?,
-                            );
-                            self.phase = Phase::StartLace;
-                            continue 'side;
+                        if let Some(group) = &self.group {
+                            let maximum = group.max_addition_id();
+                            if maximum != 0 {
+                                configuration.validate_additions(track, group, maximum)?;
+                            }
                         }
                         self.phase = Phase::StartLace;
                     }
@@ -910,7 +888,6 @@ impl crate::storage::usage::Storage for SideJob {
         match self {
             Self::Idle => Ok(0),
             Self::Group(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::Extensions(job) => crate::storage::usage::Storage::storage_slots(job),
             Self::StateCopy(job) => crate::storage::usage::Storage::storage_slots(job),
             Self::StateChange(job) => crate::storage::usage::Storage::storage_slots(job),
         }
@@ -919,7 +896,6 @@ impl crate::storage::usage::Storage for SideJob {
         match self {
             Self::Idle => Ok(None),
             Self::Group(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::Extensions(job) => crate::storage::usage::Storage::storage_owner(job, index),
             Self::StateCopy(job) => crate::storage::usage::Storage::storage_owner(job, index),
             Self::StateChange(job) => crate::storage::usage::Storage::storage_owner(job, index),
         }

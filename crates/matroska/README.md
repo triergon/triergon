@@ -209,8 +209,10 @@ so a non-finite, negative or out-of-range value is reported, not judged. A numbe
 than its type allows fails the track.
 
 **Block addition mappings.** `TrackExtensions` reports MaxBlockAdditionID and each
-BlockAdditionMapping as written. A mapping field the reader does not need to read blocks
-is not judged: a BlockAddIDValue below 2 (RFC 9559 §5.1.4.1.17.1 allows 2 and above) is
+BlockAdditionMapping as written. The reader validates the declarations at open and
+uses the resulting limit when reading or replaying blocks. A mapping field the reader
+does not need to read blocks is not judged: a BlockAddIDValue below 2 (RFC 9559
+§5.1.4.1.17.1 allows 2 and above) is
 reported and describes no BlockAddID, and BlockAddIDExtraData is the BlockAddIDType's
 private data (§5.1.4.1.17.4), however short for that type. Neither RFC 9559 nor
 RFC 8794 tells a reader to refuse a value outside its range. What blocks depend on still
