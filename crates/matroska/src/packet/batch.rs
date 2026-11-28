@@ -108,11 +108,15 @@ impl FrameParameters {
         if self.frames == 1 && self.frame == 0 && self.duration_ticks.is_none() {
             // A single frame starts at the integral block timestamp. Its
             // optional u64 default duration is already representable in ns.
-            let pts_ns =
-                i64::try_from(self.timing(track).source_base_ns()?).map_err(|_| Error::Overflow)?;
+            let timing = self.timing(track);
+            let pts_ns = timing
+                .integral_frame_pts(timing.source_base_ns()?)?
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| Error::Overflow)?;
             return Ok(ScanPacketFields {
                 track: index,
-                pts_ns: Some(pts_ns),
+                pts_ns,
                 keyframe,
             });
         }
