@@ -537,9 +537,9 @@ fn rejected_entity_mismatch_does_not_become_a_clock_reset() {
 
 #[test]
 fn framer_freeze_pressure_preserves_final_chunk_and_real_rejection() {
-    use triergon_mpegts::transport::{FrameState, TransportFramer};
+    use triergon_mpegts::transport::{FrameState, SliceTransportFramer};
     let budget = Budget::new(4096).unwrap();
-    let mut framer = TransportFramer::new(budget.clone(), PacketFormat::Ts188);
+    let mut framer = SliceTransportFramer::new(budget.clone(), PacketFormat::Ts188);
     let raw = &INPUT[376..564];
     let step = framer.push(raw, 376, &mut WorkBudget::new(189), &AtomicBool::new(false));
     assert_eq!(

@@ -335,7 +335,8 @@ fn malformed_adaptation_and_pcr_cannot_reach_payload() {
 #[test]
 fn framing_survives_every_input_byte_and_work_yield_without_duplicate_packets() {
     let pool = pool();
-    let mut reader = TransportFramer::new(pool.clone(), PacketFormat::Ts188);
+    let mut reader =
+        triergon_mpegts::transport::SliceTransportFramer::new(pool.clone(), PacketFormat::Ts188);
     let source = packet(b"hello", 0, true, None);
     let mut outputs = 0;
     for (offset, byte) in source.iter().enumerate() {

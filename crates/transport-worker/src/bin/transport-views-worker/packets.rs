@@ -8,7 +8,7 @@ use triergon_core::{
 };
 use triergon_mpegts::stream::{CompactTraceEvent, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{
-    FrameState, PacketFormat, Pcr, TransportFramer, TransportInspection, TransportInspector,
+    FrameState, PacketFormat, Pcr, SliceTransportFramer, TransportInspection, TransportInspector,
     TransportObservation, TransportPacket, parse_transport,
 };
 use triergon_mpegts::{AssemblyStep, ParseLimits};
@@ -85,7 +85,7 @@ pub(super) fn walk(
     mut carrier: impl FnMut(Carrier) -> Result<(), String>,
 ) -> Result<bool, String> {
     let cancel = AtomicBool::new(false);
-    let mut framer = TransportFramer::new(budget.clone(), format);
+    let mut framer = SliceTransportFramer::new(budget.clone(), format);
     let mut offset = 0;
     for window_bytes in data.chunks(window) {
         let mut rest = window_bytes;

@@ -78,7 +78,7 @@ fn plain_null(ts: &[u8]) -> bool {
     }
 }
 
-/// The outcome of one [`TransportFramer::push`].
+/// The outcome of one [`SliceTransportFramer::push`].
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
@@ -94,7 +94,7 @@ pub enum FrameState {
     /// The packet failed; see [`TransportFramer::take_rejection`] for a rejected carrier.
     Error(Error),
 }
-/// The result of one [`TransportFramer::push`]: how many input bytes it took and what it produced.
+/// The result of one [`SliceTransportFramer::push`]: how many input bytes it took and what it produced.
 #[derive(Debug)]
 pub struct FrameStep {
     /// Input bytes consumed from the front of the supplied slice; honour it on every state, errors
@@ -133,8 +133,7 @@ enum BufferedCarrier {
     Progressive,
 }
 
-/// Frames 188- or 192-byte transport packets from contiguous input, fed by slices or by an input
-/// cursor.
+/// Frames 188- or 192-byte transport packets from an input cursor.
 #[derive(Debug)]
 // Preserve the 64-bit carry offset and the surrounding stream layout.
 #[cfg_attr(target_pointer_width = "64", repr(C))]
@@ -227,7 +226,6 @@ impl TransportFramer {
         self.entity_end_seen
             && self.observed_input(input)
             && self.inspection.is_none()
-            && self.push_ack.is_none()
             && self.carry.is_empty()
     }
     /// The carrier whose inspection failed the last push or poll, with its original bytes and
@@ -662,6 +660,29 @@ impl TransportFramer {
             }
         }
     }
+}
+
+/// Frames 188- or 192-byte transport packets from successive caller-provided slices.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct SliceTransportFramer(TransportFramer);
+
+impl SliceTransportFramer {
+    /// A framer for `format` that charges its partial-packet carry to `budget`.
+    pub fn new(budget: Budget, format: PacketFormat) -> Self {
+        Self(TransportFramer::new(budget, format))
+    }
+
+    /// Drops any partial packet, pending inspection and rejection.
+    pub fn discard(&mut self) {
+        self.0.discard();
+    }
+
+    /// Takes the original carrier and faults from the last rejected inspection.
+    pub fn take_rejection(&mut self) -> Option<RejectedTransport> {
+        self.0.take_rejection()
+    }
+
     /// Takes bytes of `input`, whose first byte is at source offset `offset`, into the partial
     /// packet and inspects the packet once it is complete. [`FrameStep::consumed`] counts the
     /// bytes taken on every state, errors included; supply the rest again. The last bytes of a
@@ -669,7 +690,7 @@ impl TransportFramer {
     /// of them.
     ///
     /// Fails (`FrameState::Error`) with `Invalid` for input that does not continue the last push
-    /// or for a framer that reads a cursor, with `Cancelled` when `cancel` is set, and with the
+    /// or with `Cancelled` when `cancel` is set, and with the
     /// fault of a rejected carrier ([`Self::take_rejection`]).
     pub fn push(
         &mut self,
@@ -678,39 +699,37 @@ impl TransportFramer {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> FrameStep {
+        let framer = &mut self.0;
         let mut consumed = 0;
         let state = (|| {
             if cancel.load(Ordering::Relaxed) {
                 return FrameState::Error(Error::Cancelled);
             }
-            if self.token.is_some() {
-                return FrameState::Error(Error::Invalid("mixed TS feed modes"));
-            }
-            if let Some((held_offset, count)) = self.push_ack {
+            if let Some((held_offset, count)) = framer.push_ack {
                 if offset != held_offset {
                     return FrameState::Error(Error::Invalid("pending TS input offset"));
                 }
-                return match self.complete(work, cancel) {
+                return match framer.complete(work, cancel) {
                     Ok(Some(packet)) => {
                         consumed = count;
-                        self.push_ack = None;
+                        framer.push_ack = None;
                         FrameState::Packet(packet)
                     }
                     Ok(None) => FrameState::Yield,
                     Err(error) => {
                         if !crate::retryable(error) {
                             consumed = count;
-                            self.push_ack = None;
+                            framer.push_ack = None;
                         }
                         FrameState::Error(error)
                     }
                 };
             }
-            if self.next.is_some_and(|expected| expected != offset) {
+            if framer.next.is_some_and(|expected| expected != offset) {
                 return FrameState::Error(Error::Invalid("non-contiguous transport input"));
             }
-            let carry = &mut self.carry;
-            let missing = self.format.bytes() - carry.len();
+            let carry = &mut framer.carry;
+            let missing = framer.format.bytes() - carry.len();
             if missing != 0 {
                 if input.is_empty() {
                     return FrameState::NeedInput;
@@ -737,27 +756,27 @@ impl TransportFramer {
                 if let Err(error) = carry.try_extend_from_slice(&input[..count]) {
                     return FrameState::Error(error);
                 }
-                if self.start.is_none() {
-                    self.start = Some(offset);
+                if framer.start.is_none() {
+                    framer.start = Some(offset);
                 }
-                self.next = Some(next);
-                if carry.len() != self.format.bytes() {
+                framer.next = Some(next);
+                if carry.len() != framer.format.bytes() {
                     consumed = count;
                     return FrameState::NeedInput;
                 }
                 // Hold acknowledgement of this final chunk until its actual field
                 // inspection finishes. Retried input is never copied/read again.
-                self.push_ack = Some((offset, count));
+                framer.push_ack = Some((offset, count));
             }
-            match self.complete(work, cancel) {
+            match framer.complete(work, cancel) {
                 Ok(Some(packet)) => {
-                    consumed = self.push_ack.take().map_or(0, |(_, count)| count);
+                    consumed = framer.push_ack.take().map_or(0, |(_, count)| count);
                     FrameState::Packet(packet)
                 }
                 Ok(None) => FrameState::Yield,
                 Err(error) => {
                     if !crate::retryable(error) {
-                        consumed = self.push_ack.take().map_or(0, |(_, count)| count);
+                        consumed = framer.push_ack.take().map_or(0, |(_, count)| count);
                     }
                     FrameState::Error(error)
                 }
@@ -771,10 +790,10 @@ impl TransportFramer {
     /// Fails with `Truncated` when a partial packet is held and with `Invalid` while a packet's
     /// inspection is pending.
     pub fn finish(&self) -> Result<()> {
-        if self.inspection.is_some() || self.push_ack.is_some() {
+        if self.0.inspection.is_some() || self.0.push_ack.is_some() {
             return Err(Error::Invalid("TS inspection pending"));
         }
-        if !self.carry.is_empty() {
+        if !self.0.carry.is_empty() {
             Err(Error::Truncated)
         } else {
             Ok(())

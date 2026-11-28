@@ -10,6 +10,6 @@ pub use carrier::{
     RejectedTransport, TransportInspection, TransportInspector, TransportObservation,
 };
 pub use continuity::{Continuity, ContinuityOutcome};
-pub use framer::{FrameState, FrameStep, NullCarrierRun, TransportFramer};
+pub use framer::{FrameState, FrameStep, NullCarrierRun, SliceTransportFramer, TransportFramer};
 pub use packet::{Adaptation, PacketFormat, Pcr, PcrPolicy, TransportPacket, parse_transport};
 pub(crate) use packet::{PCR_ENCODING, SCRAMBLED_PAYLOAD, TRANSPORT_ERROR_INDICATOR};

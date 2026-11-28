@@ -82,7 +82,7 @@ file.
 | Whole stream, one program | `TransportStream::{new, new_with_namespace}` |
 | One HLS segment (TS188, in-band PAT/PMT) | `TransportStream::new_single_program_segment`, `new_single_program_feed` |
 | Sequential TS188 playback input | `TransportStream::new_single_program_progressive_feed` |
-| Packets only | `transport::{parse_transport, TransportFramer, TransportInspector}` |
+| Packets only | `transport::{parse_transport, TransportFramer, SliceTransportFramer, TransportInspector}` |
 | Continuity | `transport::Continuity::observe` → `ContinuityOutcome` |
 | PSI | `psi::{SectionAssembler, PatReader, PmtReader, PatCollector}` |
 | Track classification | `psi::ElementaryStream` implements `triergon_core::container::TrackInfo` |
@@ -116,6 +116,9 @@ every coded language and its role.
 `psi::PrivateAudioCarriage` identifies AC-3 and E-AC-3 from the supplied PMT
 descriptor loops. `transport::PcrPolicy` selects how the transport checks
 PCR reserved bits. Its default checks the wire syntax.
+
+`TransportFramer` reads an `InputCursor`. `SliceTransportFramer` accepts
+successive slices and checks the final packet boundary at logical EOF.
 
 ## Access units
 
