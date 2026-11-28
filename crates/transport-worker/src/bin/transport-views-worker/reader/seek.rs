@@ -1,5 +1,7 @@
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicBool;
+use triergon_mpegts::reader::SeekOptions;
 
 use triergon_core::container::{
     Event, PacketInfo, RandomAccess, SeekMethod, SeekPolicy, SeekRequest, TrackId,
@@ -123,7 +125,14 @@ impl SeekCase {
         trace: &mut Option<&mut dyn Write>,
     ) -> Result<(), String> {
         reader
-            .request_seek_in_epoch_and_index(self.request, self.epochs, 4096)
+            .request_seek_with_options(
+                self.request,
+                SeekOptions {
+                    epochs: Some(self.epochs),
+                    index_entries: NonZeroUsize::new(4096),
+                    ..SeekOptions::default()
+                },
+            )
             .map_err(explain)?;
         self.drain(reader, bytes, work, trace, SeekMethod::BoundedScan)?;
         if let Some(target) = self.repeat {
@@ -132,7 +141,13 @@ impl SeekCase {
                 ..self.request
             };
             reader
-                .request_seek_in_epoch(request, self.epochs)
+                .request_seek_with_options(
+                    request,
+                    SeekOptions {
+                        epochs: Some(self.epochs),
+                        ..SeekOptions::default()
+                    },
+                )
                 .map_err(explain)?;
             self.drain(reader, bytes, work, trace, SeekMethod::Index)?;
         }

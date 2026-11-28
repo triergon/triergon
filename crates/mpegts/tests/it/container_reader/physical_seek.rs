@@ -1,5 +1,7 @@
 //! Authored physical offsets are independent of the reader's elementary view.
 use super::*;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use triergon_core::container::{SeekMethod, SeekPolicy, SeekRequest};
 use triergon_mpegts::clock::{SourceClockAnchor, SourceClockSample, SourceTimePolicy};
@@ -242,7 +244,10 @@ fn indexed_physical_seek_reads_no_prefix_and_matches_every_packet_fact() {
         let mut source = Source::new(&ts.bytes, chunk, grant, ReaderLimits::default());
         source
             .reader
-            .request_seek_and_index(request(2), FRAMES)
+            .request_seek_with_options(
+                request(2),
+                seek_options(None, None, NonZeroUsize::new(FRAMES)),
+            )
             .unwrap();
         let (result, packets) = source.suffix().unwrap();
         assert_eq!(result.unwrap().method, SeekMethod::BoundedScan);
@@ -293,7 +298,10 @@ fn offsets_without_a_local_table_proof_keep_prefix_replay() {
     let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
     source
         .reader
-        .request_seek_and_index(request(2), FRAMES)
+        .request_seek_with_options(
+            request(2),
+            seek_options(None, None, NonZeroUsize::new(FRAMES)),
+        )
         .unwrap();
     source.suffix().unwrap();
     let start = source.reader.request_seek(request(7)).unwrap();
@@ -313,7 +321,10 @@ fn changed_checkpoint_bytes_are_refused_before_landing() {
         let mut source = Source::new(&ts.bytes, 7, 43, ReaderLimits::default());
         source
             .reader
-            .request_seek_and_index(request(2), FRAMES)
+            .request_seek_with_options(
+                request(2),
+                seek_options(None, None, NonZeroUsize::new(FRAMES)),
+            )
             .unwrap();
         source.suffix().unwrap();
         source.reader.request_seek(request(7)).unwrap();
@@ -349,7 +360,10 @@ fn exact_anchored_clocks_survive_direct_restore() {
     let mut source = Source::new(&ts.bytes, 4096, 8192, limits);
     let mut seek = request(3);
     seek.target = Time::new((1_i128 << 33) + 90_001 + 3 * 2160, 90_000).unwrap();
-    source.reader.request_seek_and_index(seek, FRAMES).unwrap();
+    source
+        .reader
+        .request_seek_with_options(seek, seek_options(None, None, NonZeroUsize::new(FRAMES)))
+        .unwrap();
     source.suffix().unwrap();
     assert_eq!(source.reader.request_seek(seek).unwrap().offset, offsets[3]);
     source.floor = offsets[3];
@@ -371,7 +385,10 @@ fn independent_layers_and_fractional_sample_durations_keep_exact_facts() {
         let mut source = Source::new(&ts.bytes, 7, 1, ReaderLimits::default());
         source
             .reader
-            .request_seek_and_index(request(4), FRAMES)
+            .request_seek_with_options(
+                request(4),
+                seek_options(None, None, NonZeroUsize::new(FRAMES)),
+            )
             .unwrap();
         source.suffix().unwrap();
         assert_eq!(
@@ -395,7 +412,10 @@ fn layer_three_and_multi_carrier_pes_keep_indexed_replay() {
         let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
         source
             .reader
-            .request_seek_and_index(request(4), FRAMES)
+            .request_seek_with_options(
+                request(4),
+                seek_options(None, None, NonZeroUsize::new(FRAMES)),
+            )
             .unwrap();
         source.suffix().unwrap();
         assert_eq!(
@@ -430,7 +450,10 @@ fn optional_checkpoint_pressure_releases_it_and_restarts_replay() {
         let mut source = Source::new(&ts.bytes, 4096, 8192, limits);
         source
             .reader
-            .request_seek_and_index(request(4), FRAMES)
+            .request_seek_with_options(
+                request(4),
+                seek_options(None, None, NonZeroUsize::new(FRAMES)),
+            )
             .unwrap();
         source.suffix().unwrap();
         let start = source.reader.request_seek(request(6)).unwrap();
@@ -476,7 +499,10 @@ fn cancellation_during_direct_bootstrap_releases_the_checkpoint() {
     let mut source = Source::new(&ts.bytes, 7, 1, ReaderLimits::default());
     source
         .reader
-        .request_seek_and_index(request(3), FRAMES)
+        .request_seek_with_options(
+            request(3),
+            seek_options(None, None, NonZeroUsize::new(FRAMES)),
+        )
         .unwrap();
     source.suffix().unwrap();
     let start = source.reader.request_seek(request(6)).unwrap();
@@ -520,7 +546,10 @@ fn tied_landings_and_untimed_frames_preserve_one_use_clocks() {
     let mut source = Source::new(&ts.bytes, 7, 1, ReaderLimits::default());
     source
         .reader
-        .request_seek_and_index(request(3), FRAMES)
+        .request_seek_with_options(
+            request(3),
+            seek_options(None, None, NonZeroUsize::new(FRAMES)),
+        )
         .unwrap();
     assert_eq!(source.suffix().unwrap().1, expected[4..]);
     assert_eq!(
@@ -537,7 +566,10 @@ fn checkpoint_capacity_refusal_preserves_the_last_tied_timestamp_index() {
     frame[..4].copy_from_slice(&[0xff, 0xfd, 0x14, 0xc0]);
     let (ts, _) = input_timed_frames(true, &frame, |_| Some(90_000));
     let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
-    source.reader.request_seek_and_index(request(0), 1).unwrap();
+    source
+        .reader
+        .request_seek_with_options(request(0), seek_options(None, None, NonZeroUsize::new(1)))
+        .unwrap();
     let first = source.suffix().unwrap();
     assert_eq!(first.1.len(), 1);
     // One timestamp slot still fits. Its optional physical proof table filled
@@ -554,7 +586,10 @@ fn checkpoint_allocation_is_also_bounded_by_the_source_extent() {
     let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
     source
         .reader
-        .request_seek_and_index(request(3), usize::MAX)
+        .request_seek_with_options(
+            request(3),
+            seek_options(None, None, NonZeroUsize::new(usize::MAX)),
+        )
         .unwrap();
     let first = source.suffix().unwrap();
     assert_eq!(
@@ -610,7 +645,10 @@ fn black_box_ffmpeg_packet_copy_matches_the_direct_suffix() {
     let mut source = Source::new(&ts.bytes, 7, 43, ReaderLimits::default());
     source
         .reader
-        .request_seek_and_index(request(3), FRAMES)
+        .request_seek_with_options(
+            request(3),
+            seek_options(None, None, NonZeroUsize::new(FRAMES)),
+        )
         .unwrap();
     source.suffix().unwrap();
     assert_eq!(
@@ -650,7 +688,10 @@ fn m2ts_multi_carrier_restart_preserves_prefixes_and_all_coordinates() {
             let mut source = Source::new(&bytes, chunk, grant, limits);
             source
                 .reader
-                .request_seek_and_index(request(2), FRAMES)
+                .request_seek_with_options(
+                    request(2),
+                    seek_options(None, None, NonZeroUsize::new(FRAMES)),
+                )
                 .unwrap();
             assert_eq!(source.suffix().unwrap().1, expected[2..]);
             for index in [7, 1, 4] {
@@ -675,7 +716,10 @@ fn m2ts_multi_carrier_restart_preserves_prefixes_and_all_coordinates() {
             let mut source = Source::new(&bytes, 7, 1, limits);
             source
                 .reader
-                .request_seek_and_index(request(2), FRAMES)
+                .request_seek_with_options(
+                    request(2),
+                    seek_options(None, None, NonZeroUsize::new(FRAMES)),
+                )
                 .unwrap();
             source.suffix().unwrap();
             let offset = offsets[7] / 188 * 192;
@@ -724,7 +768,7 @@ fn generated_m2ts_audio_comparisons_read_directly_after_indexing() {
             let mut source = Source::new(bytes, chunk, grant, limits);
             source
                 .reader
-                .request_seek_and_index(seek(first), FRAMES)
+                .request_seek_with_options(seek(first), seek_options(None, None, NonZeroUsize::new(FRAMES)))
                 .unwrap();
             assert_eq!(source.suffix().unwrap().1, expected[first..]);
             let offset = ((17 + repeated * (2 + carriers)) * 192) as u64;

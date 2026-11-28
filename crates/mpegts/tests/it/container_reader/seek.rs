@@ -1,4 +1,6 @@
 use super::*;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
 use triergon_core::container::{SeekMethod, SeekPolicy, SeekRequest};
 
 #[path = "seek_epochs.rs"]
@@ -480,7 +482,9 @@ fn repeated_seeks_use_the_index_and_land_on_the_last_tied_timestamp() {
         target: clock(92_000),
         policy: SeekPolicy::PlaybackPreroll,
     };
-    reader.request_seek_and_index(request, 3).unwrap();
+    reader
+        .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(3)))
+        .unwrap();
     for (method, time, packet_offset) in [
         (SeekMethod::BoundedScan, clock(90_000), 0),
         (SeekMethod::Index, clock(101_000), 2 * frame.len()),
@@ -543,7 +547,9 @@ fn a_full_or_nonmonotonic_index_falls_back_to_a_scan() {
             target: clock(105_000),
             policy: SeekPolicy::PreviousRandomAccess,
         };
-        reader.request_seek_and_index(request, cap).unwrap();
+        reader
+            .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(cap)))
+            .unwrap();
         for _ in 0..2 {
             loop {
                 match next(&mut reader, &pool, &ts.bytes, 4096, 8192)
@@ -662,9 +668,13 @@ fn seek_across_entities_replays_a_split_pes_and_continues_through_eof() {
             (90_000, 90_000, 3, false, false, SeekMethod::Index),
         ] {
             let request = if collect_index {
-                reader.request_seek_in_entities_and_index(seek(target), &plan, 16)
+                reader.request_seek_with_options(
+                    seek(target),
+                    seek_options(None, Some(&plan), NonZeroUsize::new(16)),
+                )
             } else {
-                reader.request_seek_in_entities(seek(target), &plan)
+                reader
+                    .request_seek_with_options(seek(target), seek_options(None, Some(&plan), None))
             }
             .unwrap();
             assert_eq!((request.source, request.offset), (ID, 0));
@@ -765,7 +775,9 @@ fn indexed_seek_recognises_landing_after_a_transport_byte_run_change() {
         target: clock(90_000),
         policy: SeekPolicy::PreviousRandomAccess,
     };
-    reader.request_seek_and_index(request, 16).unwrap();
+    reader
+        .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(16)))
+        .unwrap();
     for method in [SeekMethod::BoundedScan, SeekMethod::Index] {
         let mut packets = 0;
         while let Some(event) = next(&mut reader, &pool, &ts.bytes, 127, 39).unwrap() {

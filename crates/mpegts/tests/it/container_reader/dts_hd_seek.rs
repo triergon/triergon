@@ -1,6 +1,8 @@
 //! Structural recovery controls; the external FATE test also checks decoded PCM.
 use super::*;
 use crate::sha256;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
 
 #[derive(Debug)]
 struct SeekResult {
@@ -412,7 +414,7 @@ fn tracked_xll_inputs_preserve_both_landings_policies_and_indexed_suffixes() {
                     policy,
                 };
                 if ordinal == 0 {
-                    reader.request_seek_and_index(request, 8).unwrap();
+                    reader.request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(8))).unwrap();
                 } else {
                     reader.request_seek(request).unwrap();
                 }
@@ -760,7 +762,9 @@ fn xll_index_keeps_the_last_entry_on_a_tied_timestamp() {
         target: clock(90_500),
         policy: SeekPolicy::PlaybackPreroll,
     };
-    reader.request_seek_and_index(request, 8).unwrap();
+    reader
+        .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(8)))
+        .unwrap();
     for indexed in [false, true] {
         if indexed {
             reader.request_seek(request).unwrap();
@@ -867,7 +871,9 @@ fn fate_lossless_only_entries_decode_the_exact_pcm_suffix() {
             policy: SeekPolicy::PlaybackPreroll,
         };
         if ordinal == 0 {
-            reader.request_seek_and_index(request, 8).unwrap();
+            reader
+                .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(8)))
+                .unwrap();
         } else {
             reader.request_seek(request).unwrap();
         }
@@ -964,7 +970,12 @@ fn mode_zero_separate_core_xll_preserves_full_suffix_and_history_refusal() {
                     policy,
                 };
                 if ordinal == 0 {
-                    reader.request_seek_and_index(request, 8).unwrap();
+                    reader
+                        .request_seek_with_options(
+                            request,
+                            seek_options(None, None, NonZeroUsize::new(8)),
+                        )
+                        .unwrap();
                 } else {
                     reader.request_seek(request).unwrap();
                 }

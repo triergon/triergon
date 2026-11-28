@@ -40,3 +40,16 @@ pub fn avc_scope(
         epochs,
     }
 }
+
+/// The scope used by a fixture's seek.
+pub fn seek_options(
+    epochs: Option<triergon_mpegts::SourceEpochs>,
+    entities: Option<&[triergon_mpegts::reader::SeekEntity]>,
+    index_entries: Option<std::num::NonZeroUsize>,
+) -> triergon_mpegts::reader::SeekOptions<'_> {
+    triergon_mpegts::reader::SeekOptions {
+        epochs,
+        entities,
+        index_entries,
+    }
+}

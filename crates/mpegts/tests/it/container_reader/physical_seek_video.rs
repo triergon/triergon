@@ -1,4 +1,6 @@
 use super::*;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
 use triergon_framing::nal::{AnnexBUnits, Codec, NalHeader};
 
 // Real coded first pictures, with SEI omitted explicitly. The direct profile
@@ -101,7 +103,10 @@ fn independent_video_reads_no_prefix_and_preserves_the_complete_suffix() {
                 let mut source = Source::new(&ts.bytes, chunk, grant, limits);
                 source
                     .reader
-                    .request_seek_and_index(request(3), FRAMES)
+                    .request_seek_with_options(
+                        request(3),
+                        seek_options(None, None, NonZeroUsize::new(FRAMES)),
+                    )
                     .unwrap();
                 assert_eq!(source.suffix().unwrap().1, expected[3..]);
                 for index in [7, 1, 4, 4, 9] {
@@ -137,7 +142,10 @@ fn every_video_checkpoint_carrier_is_verified_before_any_landing() {
             let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
             source
                 .reader
-                .request_seek_and_index(request(3), FRAMES)
+                .request_seek_with_options(
+                    request(3),
+                    seek_options(None, None, NonZeroUsize::new(FRAMES)),
+                )
                 .unwrap();
             source.suffix().unwrap();
             let start = source.reader.request_seek(request(7)).unwrap();
@@ -165,7 +173,10 @@ fn replay_only(ts: &Transport) {
     let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
     source
         .reader
-        .request_seek_and_index(request(3), FRAMES)
+        .request_seek_with_options(
+            request(3),
+            seek_options(None, None, NonZeroUsize::new(FRAMES)),
+        )
         .unwrap();
     let expected = source.suffix().unwrap().1;
     assert_eq!(source.reader.request_seek(request(3)).unwrap().offset, 0);
@@ -280,7 +291,10 @@ fn direct_video_preserves_bounded_anchored_clocks_and_output_limits() {
         let mut source = Source::new(&ts.bytes, 7, 1, limits);
         let mut seek = request(5);
         seek.target = Time::new((1_i128 << 33) + 90_001 + 5 * 2160, 90_000).unwrap();
-        source.reader.request_seek_and_index(seek, FRAMES).unwrap();
+        source
+            .reader
+            .request_seek_with_options(seek, seek_options(None, None, NonZeroUsize::new(FRAMES)))
+            .unwrap();
         source.suffix().unwrap();
         assert_eq!(source.reader.request_seek(seek).unwrap().offset, offsets[5]);
         source.floor = offsets[5];
@@ -295,7 +309,10 @@ fn video_checkpoint_pressure_restarts_safe_replay_with_original_facts() {
         let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
         source
             .reader
-            .request_seek_and_index(request(6), FRAMES)
+            .request_seek_with_options(
+                request(6),
+                seek_options(None, None, NonZeroUsize::new(FRAMES)),
+            )
             .unwrap();
         let expected = source.suffix().unwrap().1;
         let start = source.reader.request_seek(request(6)).unwrap();

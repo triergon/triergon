@@ -8,6 +8,7 @@ use super::{AccessUnit, MpegAudioFrame, Packet, PacketTracks, Reader, ReaderEven
 use crate::stream::TraceEvent;
 use crate::{SourceEpochs, clock::SourceTimePolicy};
 use retained::{Retain, RetainedOutput};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{
     CodecId, Event, PacketInfo, ReaderStep, SeekMethod, SeekPolicy, SeekReceipt, SeekRequest,
@@ -29,6 +30,20 @@ pub struct SeekEntity {
     pub source: SourceId,
     /// Known byte length of this entity, used to bound reads and the combined scan.
     pub length: u64,
+}
+
+/// Source scope and optional landing index for a seek.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SeekOptions<'a> {
+    /// The clock and configuration epoch of eligible units. Without a pair the scan
+    /// refuses a change of either epoch.
+    pub epochs: Option<SourceEpochs>,
+    /// Consecutive parts of one logical stream, in source order. Without a plan the
+    /// seek stays in the current entity.
+    pub entities: Option<&'a [SeekEntity]>,
+    /// Maximum distinct landing times cached for later seeks of the same track and
+    /// scope. The seek still completes if the optional index cannot be retained.
+    pub index_entries: Option<NonZeroUsize>,
 }
 
 impl SeekEntity {
@@ -550,167 +565,40 @@ impl Reader {
         self.begin_seek(request, None, None, None)
     }
 
-    /// Seek within the exact source clock and configuration pair reported by
-    /// [Packet::epochs] in this entity. Only access units with this pair compete
-    /// for the landing, even when other epochs have overlapping timestamps;
-    /// [`Self::request_seek`] refuses a scan that crosses epochs.
+    /// Seek within the scope set by `options`.
     ///
-    /// Scans and replays one length-known, seekable entity from its start,
-    /// reconstructing transport state and original provenance. Replay publishes
-    /// program tables, clock transitions and selected-epoch video header groups
-    /// before the landing. The landing and complete following suffix retain
-    /// decode order, source clocks and track configurations. The caller supplies
-    /// any additional decoder configuration needed at the landing.
-    /// Only an index built for the same explicit pair can be reused.
-    /// The source must remain stable between scan and replay.
+    /// The reader requests each length-known entity in source order. Index reuse
+    /// requires the same track, epoch pair, source IDs, lengths and ordering. Buffers
+    /// and source bytes must stay stable across scanning, replay and index reuse.
     ///
-    /// # Errors
-    ///
-    /// Returns the source, track, clock and scan-limit errors of [Self::request_seek].
-    /// A missing pair, no eligible access unit at or before the target in that
-    /// pair, or an ambiguous clock wrap within it is refused during the scan.
-    #[cold]
-    pub fn request_seek_in_epoch(
+    /// Fails as [`Self::request_seek`] does. An empty or repeated adjacent entity,
+    /// an invalid byte extent or an unresolved epoch also fails.
+    #[inline(always)]
+    pub fn request_seek_with_options(
         &mut self,
         request: SeekRequest,
-        epochs: SourceEpochs,
+        options: SeekOptions<'_>,
     ) -> Result<InputRequest> {
-        self.begin_seek(request, None, None, Some(epochs))
+        let plan = if let Some(entities) = options.entities {
+            self.healthy()?;
+            Some(EntityPlan::new(
+                &self.pool,
+                entities,
+                self.limits.maximum_seek_scan_bytes,
+            )?)
+        } else {
+            None
+        };
+        self.begin_seek(
+            request,
+            options.index_entries.map(NonZeroUsize::get),
+            plan,
+            options.epochs,
+        )
     }
 
-    /// Seek in one explicit epoch and cache at most `maximum_entries` distinct
-    /// landing times. Only requests for this track and epoch pair reuse the index.
-    /// Storage exhaustion or unordered times discard the optional index.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [Self::request_seek_in_epoch], or an invalid limit
-    /// when `maximum_entries` is zero.
-    #[cold]
-    pub fn request_seek_in_epoch_and_index(
-        &mut self,
-        request: SeekRequest,
-        epochs: SourceEpochs,
-        maximum_entries: usize,
-    ) -> Result<InputRequest> {
-        if maximum_entries == 0 {
-            return Err(Error::Invalid("MPEG-TS seek index entry limit"));
-        }
-        self.begin_seek(request, Some(maximum_entries), None, Some(epochs))
-    }
-
-    /// Seek in an explicit clock/configuration pair over ordered contiguous
-    /// entities. Replay preserves original PES coordinates across boundaries.
-    ///
-    /// # Errors
-    ///
-    /// Returns the layout errors of [Self::request_seek_in_entities] and the
-    /// selection errors of [Self::request_seek_in_epoch].
-    #[cold]
-    pub fn request_seek_in_entities_in_epoch(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-        epochs: SourceEpochs,
-    ) -> Result<InputRequest> {
-        self.healthy()?;
-        let plan = EntityPlan::new(&self.pool, entities, self.limits.maximum_seek_scan_bytes)?;
-        self.begin_seek(request, None, Some(plan), Some(epochs))
-    }
-
-    /// Cache a bounded explicit-epoch index for this exact ordered entity plan.
-    /// Reuse requires identical source IDs, lengths, order, track and epoch pair.
-    /// Sources must remain stable between requests. Index limits and fallback
-    /// follow [Self::request_seek_in_epoch_and_index].
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [Self::request_seek_in_entities_in_epoch] or an
-    /// invalid limit when `maximum_entries` is zero.
-    #[cold]
-    pub fn request_seek_in_entities_in_epoch_and_index(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-        epochs: SourceEpochs,
-        maximum_entries: usize,
-    ) -> Result<InputRequest> {
-        if maximum_entries == 0 {
-            return Err(Error::Invalid("MPEG-TS seek index entry limit"));
-        }
-        self.healthy()?;
-        let plan = EntityPlan::new(&self.pool, entities, self.limits.maximum_seek_scan_bytes)?;
-        self.begin_seek(request, Some(maximum_entries), Some(plan), Some(epochs))
-    }
-
-    /// Seek and retain an index of up to `maximum_entries` distinct landing
-    /// times for later seeks to this track in the same entity. The source must
-    /// remain stable between requests. A reset, close or continuation drops
-    /// the index. If landing times are out of order or the index exceeds its
-    /// entry or storage bound, the current seek still completes normally.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [Self::request_seek], or an invalid-limit
-    /// error if `maximum_entries` is zero.
-    #[cold]
-    pub fn request_seek_and_index(
-        &mut self,
-        request: SeekRequest,
-        maximum_entries: usize,
-    ) -> Result<InputRequest> {
-        if maximum_entries == 0 {
-            return Err(Error::Invalid("MPEG-TS seek index entry limit"));
-        }
-        self.begin_seek(request, Some(maximum_entries), None, None)
-    }
-
-    /// Seek over consecutive parts of one logical transport stream. Supply
-    /// the exact order and lengths of up to 4096 seekable entities. The reader
-    /// requests each part by its source ID, preserving parser state across
-    /// boundaries including a PES or access unit split across parts. Supply
-    /// input by source ID as usual and signal EOF for the final entity.
-    ///
-    /// # Errors
-    ///
-    /// Refuses empty parts, adjacent repeated source IDs, scan limits and
-    /// unresolved clock or configuration epochs.
-    #[cold]
-    pub fn request_seek_in_entities(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-    ) -> Result<InputRequest> {
-        self.seek_in_entity_plan(request, entities, None)
-    }
-
-    /// Build a bounded landing index over the declared contiguous entities.
-    /// Later calls to [Self::request_seek_in_entities] can reuse it if the
-    /// track, source IDs, lengths and order match. The sources must remain stable.
-    #[cold]
-    pub fn request_seek_in_entities_and_index(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-        maximum_entries: usize,
-    ) -> Result<InputRequest> {
-        if maximum_entries == 0 {
-            return Err(Error::Invalid("MPEG-TS seek index entry limit"));
-        }
-        self.seek_in_entity_plan(request, entities, Some(maximum_entries))
-    }
-
-    fn seek_in_entity_plan(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-        maximum_entries: Option<usize>,
-    ) -> Result<InputRequest> {
-        self.healthy()?;
-        let plan = EntityPlan::new(&self.pool, entities, self.limits.maximum_seek_scan_bytes)?;
-        self.begin_seek(request, maximum_entries, Some(plan), None)
-    }
-
+    // Outlining the options wrapper added 12–13 instructions per seek comparison.
+    #[inline(never)]
     fn begin_seek(
         &mut self,
         request: SeekRequest,

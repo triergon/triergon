@@ -18,7 +18,7 @@ pub use model::{
     LatmPes, LoasFrame, MpegAudioFrame, MpegPictureCoding, MpegVideoPicture, Packet, PacketClock,
     PayloadSource, ReaderEvent, SourceEvent, Track, UnframedAudio,
 };
-pub use seek::SeekEntity;
+pub use seek::{SeekEntity, SeekOptions};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, ReaderStep, SeekRequest, TrackId};
 use triergon_core::{

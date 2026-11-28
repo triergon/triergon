@@ -1,6 +1,7 @@
 //! Selected elementary packets for the transport seek and free-format comparisons.
 use crate::runner::{Invocation, MAX_INPUT, Result, Totals, measure};
 use crate::ts_input::{self, FIRST_SOURCE, Request};
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{
@@ -11,6 +12,7 @@ use triergon_core::{
 };
 use triergon_harness_protocol::digest::{fold, fold_framed, signed};
 use triergon_mpegts::reader::SeekEntity;
+use triergon_mpegts::reader::SeekOptions;
 use triergon_mpegts::{AccessUnit, Reader, ReaderLimits, SourceEpochs};
 
 #[derive(Clone, Copy)]
@@ -143,43 +145,25 @@ fn execute(
             },
         ]
     });
+    let scope = SeekOptions {
+        entities: entities.as_ref().map(|parts| &parts[..]),
+        epochs: follow_up.epochs,
+        index_entries: None,
+    };
     if let Some(request) = seek {
-        if let Some(epochs) = follow_up.epochs {
-            match (entities.as_ref(), follow_up.repeated.is_some()) {
-                (Some(parts), true) => reader
-                    .request_seek_in_entities_in_epoch_and_index(request, parts, epochs, 4096)?,
-                (Some(parts), false) => {
-                    reader.request_seek_in_entities_in_epoch(request, parts, epochs)?
-                }
-                (None, true) => reader.request_seek_in_epoch_and_index(request, epochs, 4096)?,
-                (None, false) => reader.request_seek_in_epoch(request, epochs)?,
-            };
-        } else {
-            match (entities.as_ref(), follow_up.repeated.is_some()) {
-                (Some(parts), true) => {
-                    reader.request_seek_in_entities_and_index(request, parts, 4096)?
-                }
-                (Some(parts), false) => reader.request_seek_in_entities(request, parts)?,
-                (None, true) => reader.request_seek_and_index(request, 4096)?,
-                (None, false) => reader.request_seek(request)?,
-            };
-        }
+        reader.request_seek_with_options(
+            request,
+            SeekOptions {
+                index_entries: follow_up.repeated.and(NonZeroUsize::new(4096)),
+                ..scope
+            },
+        )?;
     }
     let mut out = Totals::default();
     drain(&mut reader, input, track, kind, follow_up, false, &mut out)?;
     if let (Some(mut request), Some(target)) = (seek, follow_up.repeated) {
         request.target = target;
-        if let Some(epochs) = follow_up.epochs {
-            if let Some(parts) = &entities {
-                reader.request_seek_in_entities_in_epoch(request, parts, epochs)?;
-            } else {
-                reader.request_seek_in_epoch(request, epochs)?;
-            }
-        } else if let Some(parts) = &entities {
-            reader.request_seek_in_entities(request, parts)?;
-        } else {
-            reader.request_seek(request)?;
-        }
+        reader.request_seek_with_options(request, scope)?;
         drain(&mut reader, input, track, kind, follow_up, true, &mut out)?;
     }
     Ok(out)
@@ -510,7 +494,15 @@ mod tests {
                 target: Time::new(90_001 + first * step, 90_000).unwrap(),
                 policy: SeekPolicy::PlaybackPreroll,
             };
-            reader.request_seek_and_index(request, 4096).unwrap();
+            reader
+                .request_seek_with_options(
+                    request,
+                    SeekOptions {
+                        index_entries: NonZeroUsize::new(4096),
+                        ..SeekOptions::default()
+                    },
+                )
+                .unwrap();
             drain(
                 &mut reader,
                 &input,

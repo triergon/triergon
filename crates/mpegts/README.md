@@ -223,13 +223,13 @@ An unindexed LOAS seek checks the envelope layout for potential landings through
 the target time. The scan still observes later clocks and preserves later
 packets in the output suffix.
 
-| Method | Adds |
+Use `request_seek_with_options` to set the scope of a seek.
+
+| Option | Effect |
 | --- | --- |
-| `request_seek_in_epoch` | land only within one clock/configuration pair from `Packet::epochs()` |
-| `request_seek_in_entities` | an ordered `SeekEntity` plan of contiguous entities; the scan bound covers their total, and short single-track suffixes can be retained through the cuts |
-| `request_seek_and_index` | a bounded landing index for later seeks to the same track |
-| `request_seek_in_epoch_and_index` | the same, keyed by the epoch pair |
-| `request_seek_in_entities_in_epoch`, `request_seek_in_entities_in_epoch_and_index` | both |
+| `epochs` | Select one clock and configuration pair from `Packet::epochs()`. |
+| `entities` | Scan an ordered `SeekEntity` plan. The byte bound covers all entities. |
+| `index_entries` | Cache a nonzero, bounded number of distinct landing times. |
 
 Explicit-epoch seeks replay from the start, publishing the original tables, clock
 transitions and selected-epoch `VideoHeaders` before the landing. An index is reused
