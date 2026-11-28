@@ -584,7 +584,7 @@ impl ParserOperation {
         })
     }
     /// Advances the two readers in turns, as far as `work` allows. Besides the
-    /// readers' own work, one unit is charged for each turn and 128 for the clock of
+    /// readers' own work, one unit is charged for each turn and 168 for the clock of
     /// each parser packet.
     ///
     /// [`Error::Backpressure`] and [`Error::Allocation`] leave the operation as it was:
