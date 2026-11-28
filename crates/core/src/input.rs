@@ -5,6 +5,7 @@ use crate::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const INLINE_INPUT_BYTES: usize = 12;
+const _: () = assert!(usize::BITS <= u64::BITS);
 
 /// The caller's name for one source entity: a file, or one segment of a
 /// playlist. The cursor only compares it.
@@ -98,7 +99,7 @@ impl InputWindow {
     /// end exceeds `u64::MAX`.
     pub fn new(source: SourceId, token: InputToken, offset: u64, bytes: Bytes) -> Result<Self> {
         offset
-            .checked_add(u64::try_from(bytes.len()).map_err(|_| Error::Overflow)?)
+            .checked_add(bytes.len() as u64)
             .ok_or(Error::Overflow)?;
         Ok(Self {
             source,
@@ -348,9 +349,7 @@ impl InputCursor {
                 maximum,
             });
         }
-        let end = offset
-            .checked_add(u64::try_from(length).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
+        let end = offset.checked_add(length as u64).ok_or(Error::Overflow)?;
         if self.capabilities.length.is_some_and(|length| end > length) {
             return Err(Error::Invalid("input window exceeds source length"));
         }
@@ -429,7 +428,7 @@ impl InputCursor {
         self.healthy()?;
         let end = self
             .position
-            .checked_add(u64::try_from(self.remaining()).map_err(|_| Error::Overflow)?)
+            .checked_add(self.remaining() as u64)
             .ok_or(Error::Overflow)?;
         if self.capabilities.length.is_some_and(|length| length != end) {
             self.failure = Some(Stopped::Truncated);
@@ -512,8 +511,7 @@ impl InputCursor {
         if buffered.is_empty() {
             return Ok(self.wait());
         }
-        let maximum =
-            u64::try_from(output.len().min(buffered.len())).map_err(|_| Error::Overflow)?;
+        let maximum = output.len().min(buffered.len()) as u64;
         let count = work.take(maximum) as usize; // bounded by the original slice length
         if count == 0 {
             return Ok(Step::Yield);
@@ -540,7 +538,7 @@ impl InputCursor {
         if remaining == 0 {
             return Ok(self.wait());
         }
-        let maximum = u64::try_from(maximum.min(remaining)).map_err(|_| Error::Overflow)?;
+        let maximum = maximum.min(remaining) as u64;
         let count = work.take(maximum) as usize; // bounded by the buffered window
         if count == 0 {
             return Ok(Step::Yield);
@@ -577,7 +575,7 @@ impl InputCursor {
         if buffered.is_empty() {
             return Ok(self.wait());
         }
-        let maximum = u64::try_from(maximum.min(buffered.len())).map_err(|_| Error::Overflow)?;
+        let maximum = maximum.min(buffered.len()) as u64;
         let count = work.remaining().min(maximum) as usize; // bounded by the buffered slice
         if count == 0 {
             return Ok(Step::Yield);
@@ -634,7 +632,7 @@ impl InputCursor {
         if self.remaining() == 0 {
             return Ok(self.wait());
         }
-        let maximum = u64::try_from(maximum.min(self.remaining())).map_err(|_| Error::Overflow)?;
+        let maximum = maximum.min(self.remaining()) as u64;
         if work.remaining() == 0 {
             return Ok(Step::Yield);
         }
