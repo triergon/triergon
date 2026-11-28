@@ -193,13 +193,94 @@ pub(super) struct Point {
 
 /// Index in one axis's segment array.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct SegmentId(pub(in super::super) usize);
 
 /// Index in one axis's edge array.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct EdgeId(pub(in super::super) usize);
+
+impl EdgeId {
+    pub(super) const fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+
+    pub(super) fn before(self) -> impl DoubleEndedIterator<Item = Self> {
+        (0..self.0).map(Self)
+    }
+
+    pub(super) fn until(self, end: Self) -> impl Iterator<Item = Self> {
+        (self.0..end.0).map(Self)
+    }
+}
+
+impl From<EdgeId> for usize {
+    fn from(value: EdgeId) -> Self {
+        value.0
+    }
+}
+
+impl From<SegmentId> for usize {
+    fn from(value: SegmentId) -> Self {
+        value.0
+    }
+}
+
+/// Storage addressed by indexes in one axis.
+#[repr(transparent)]
+#[derive(Debug)]
+pub(super) struct Records<S, I>(S, std::marker::PhantomData<I>);
+
+impl<T, I> Records<BudgetVec<T>, I> {
+    fn new(budget: &Budget) -> Self {
+        Self(BudgetVec::new(budget), std::marker::PhantomData)
+    }
+
+    pub(super) fn view(&self) -> Records<&[T], I> {
+        Records(self.as_slice(), std::marker::PhantomData)
+    }
+
+    pub(super) fn view_mut(&mut self) -> Records<&mut [T], I> {
+        Records(self.as_mut_slice(), std::marker::PhantomData)
+    }
+}
+
+impl<S, I> std::ops::Deref for Records<S, I> {
+    type Target = S;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<S, I> std::ops::DerefMut for Records<S, I> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<T, S: std::ops::Deref<Target = [T]>, I: Into<usize>> std::ops::Index<I> for Records<S, I> {
+    type Output = T;
+
+    fn index(&self, index: I) -> &Self::Output {
+        &self.0[index.into()]
+    }
+}
+
+impl<T, S: std::ops::DerefMut<Target = [T]>, I: Into<usize>> std::ops::IndexMut<I>
+    for Records<S, I>
+{
+    fn index_mut(&mut self, index: I) -> &mut Self::Output {
+        &mut self.0[index.into()]
+    }
+}
+
+type Edges = Records<BudgetVec<Edge>, EdgeId>;
+pub(super) type EdgeSlice<'a> = Records<&'a mut [Edge], EdgeId>;
+type Segments = Records<BudgetVec<Segment>, SegmentId>;
+pub(super) type SegmentSlice<'a> = Records<&'a [Segment], SegmentId>;
+pub(super) type SegmentSliceMut<'a> = Records<&'a mut [Segment], SegmentId>;
 
 /// A segment: consecutive points about aligned along a dimension.
 #[derive(Clone, Copy, Debug)]
@@ -305,10 +386,10 @@ pub(super) struct Edge {
 /// The segments and edges of one dimension.
 #[derive(Debug)]
 pub(super) struct AxisHints {
-    pub(super) segments: BudgetVec<Segment>,
+    pub(super) segments: Segments,
     /// Sorted by position, ascending, or descending for vertical edges of
     /// scripts hinted top to bottom.
-    pub(super) edges: BudgetVec<Edge>,
+    pub(super) edges: Edges,
     /// The direction of the outline's outer contours along the dimension.
     pub(super) major_dir: i8,
 }
@@ -316,8 +397,8 @@ pub(super) struct AxisHints {
 impl AxisHints {
     fn new(budget: &Budget) -> Self {
         Self {
-            segments: BudgetVec::new(budget),
-            edges: BudgetVec::new(budget),
+            segments: Segments::new(budget),
+            edges: Edges::new(budget),
             major_dir: direction::NONE,
         }
     }
@@ -325,7 +406,7 @@ impl AxisHints {
     /// Makes room for a new edge at `fpos` in direction `dir`, keeping the
     /// edges in order; returns its index. An edge in the minor direction
     /// goes before edges at the same position in the major one.
-    pub(super) fn new_edge(&mut self, fpos: i16, dir: i8, top_to_bottom: bool) -> Result<usize> {
+    pub(super) fn new_edge(&mut self, fpos: i16, dir: i8, top_to_bottom: bool) -> Result<EdgeId> {
         let mut at = self.edges.len();
         self.edges.try_push(Edge::default()).map_err(|e| e.error)?;
         let edges = self.edges.as_mut_slice();
@@ -342,7 +423,7 @@ impl AxisHints {
             edges[at] = before;
             at -= 1;
         }
-        Ok(at)
+        Ok(EdgeId(at))
     }
 }
 
@@ -594,7 +675,7 @@ impl GlyphHints {
             let Some(edge) = segment.edge else {
                 continue;
             };
-            let position = axis.edges[edge.0].pos;
+            let position = axis.edges[edge].pos;
             let mut p = segment.first;
             loop {
                 charge(work, 1)?;
@@ -629,11 +710,11 @@ impl GlyphHints {
             Dimension::Horizontal => point::TOUCH_X,
             Dimension::Vertical => point::TOUCH_Y,
         };
-        let edges = self.axis[dim.index()].edges.as_mut_slice();
+        let mut edges = self.axis[dim.index()].edges.view_mut();
         let Some(&last) = edges.last() else {
             return Ok(());
         };
-        let first = edges[0];
+        let first = edges[EdgeId(0)];
         charge(work, 8 * self.points.len())?;
         for p in self.points.as_mut_slice() {
             if p.flags & (touch | point::WEAK) != 0 {
@@ -648,13 +729,13 @@ impl GlyphHints {
             } else if u - i64::from(last.fpos) >= 0 {
                 wrap(last.pos + (ou - last.opos))
             } else {
-                match enclosing(edges, u) {
+                match enclosing(&edges, u) {
                     Ok(on) => edges[on].pos,
                     Err(after) => {
                         // The first edge is before the point and the last
                         // after it.
-                        let after = after.clamp(1, edges.len() - 1);
-                        let (next, before) = (edges[after], &mut edges[after - 1]);
+                        let after = after.clamp(EdgeId(1), EdgeId(edges.len() - 1));
+                        let (next, before) = (edges[after], &mut edges[EdgeId(after.0 - 1)]);
                         if before.scale.0 == 0 {
                             before.scale = EdgeScale::between(before, &next);
                         }
@@ -760,13 +841,17 @@ fn delta_of(to: usize, from: usize) -> i64 {
 /// The edge at font-unit position `u` (`Ok`), or the index of the first
 /// edge after it (`Err`), for a position strictly inside the edges: a linear
 /// search over at most eight edges, else a binary one.
-fn enclosing(edges: &[Edge], u: i64) -> std::result::Result<usize, usize> {
-    let fpos = |i: usize| i64::from(edges[i].fpos);
+fn enclosing(edges: &EdgeSlice<'_>, u: i64) -> std::result::Result<EdgeId, EdgeId> {
+    let fpos = |i: usize| i64::from(edges[EdgeId(i)].fpos);
     if edges.len() <= 8 {
         let at = (0..edges.len())
             .find(|&i| fpos(i) >= u)
             .unwrap_or(edges.len() - 1);
-        return if fpos(at) == u { Ok(at) } else { Err(at) };
+        return if fpos(at) == u {
+            Ok(EdgeId(at))
+        } else {
+            Err(EdgeId(at))
+        };
     }
     let (mut min, mut max) = (0, edges.len());
     while min < max {
@@ -776,10 +861,10 @@ fn enclosing(edges: &[Edge], u: i64) -> std::result::Result<usize, usize> {
         } else if u > fpos(mid) {
             min = mid + 1;
         } else {
-            return Ok(mid);
+            return Ok(EdgeId(mid));
         }
     }
-    Err(min)
+    Err(EdgeId(min))
 }
 
 /// Moves points `p1..=p2` but `reference` by the move of `reference` (`u`

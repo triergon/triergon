@@ -5,7 +5,9 @@
 //!
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, Edge, EdgeFlags, GlyphHints, Point, Segment};
+use super::super::hints::{
+    Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point, SegmentSlice,
+};
 use super::super::style::NONBASE;
 use super::super::tables::{SCRIPTS, STYLES};
 use super::adjust;
@@ -174,8 +176,8 @@ fn stem_width(
 
 /// The edges of one dimension and what fitting them reads.
 struct Fitter<'a> {
-    edges: &'a mut [Edge],
-    segments: &'a [Segment],
+    edges: EdgeSlice<'a>,
+    segments: SegmentSlice<'a>,
     points: &'a [Point],
     axis: &'a Axis,
     dim: Dimension,
@@ -184,7 +186,7 @@ struct Fitter<'a> {
 
 impl Fitter<'_> {
     /// Places edge `stem` at its fitted stem width from edge `base`.
-    fn align_linked(&mut self, base: usize, stem: usize) {
+    fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
         let dist = wrap(stem_edge.opos - base_edge.opos);
         let base_delta = wrap(base_edge.pos - base_edge.opos);
@@ -201,7 +203,7 @@ impl Fitter<'_> {
     }
 
     /// The fitted stem width between two edges, taking the first as unmoved.
-    fn width(&self, from: usize, to: usize) -> i64 {
+    fn width(&self, from: EdgeId, to: EdgeId) -> i64 {
         let (a, b) = (self.edges[from], self.edges[to]);
         stem_width(
             self.axis,
@@ -216,9 +218,9 @@ impl Fitter<'_> {
 
     /// The extent along the edge of `e`'s first and last segments: the `v`
     /// of their end points, as the points hold them now.
-    fn extent(&self, e: usize) -> (i64, i64) {
+    fn extent(&self, e: EdgeId) -> (i64, i64) {
         let edge = self.edges[e];
-        let ends = [self.segments[edge.first.0], self.segments[edge.last.0]];
+        let ends = [self.segments[edge.first], self.segments[edge.last]];
         ends.iter()
             .flat_map(|s| [self.points[s.first].v, self.points[s.last].v])
             .fold((i64::MAX, i64::MIN), |(min, max), v| {
@@ -227,12 +229,12 @@ impl Fitter<'_> {
     }
     /// Places blue edges and fits their opposite edges at the stem width.
     #[inline]
-    fn align_blues(&mut self, anchor: &mut Option<usize>) {
-        for e in 0..self.edges.len() {
+    fn align_blues(&mut self, anchor: &mut Option<EdgeId>) {
+        for e in (0..self.edges.len()).map(EdgeId) {
             if self.edges[e].flags.contains(EdgeFlags::DONE) {
                 continue;
             }
-            let mut link = self.edges[e].link.map(|link| link.0);
+            let mut link = self.edges[e].link;
             // A stem with a neutral and another blue zone keeps the other;
             // with two neutral ones, the first.
             if let Some(l) = link
@@ -274,7 +276,7 @@ impl Fitter<'_> {
 
     /// Fits stems in edge order around the first fitted edge.
     #[inline]
-    fn fit_stems(&mut self, anchor: &mut Option<usize>, top_to_bottom: bool) -> bool {
+    fn fit_stems(&mut self, anchor: &mut Option<EdgeId>, top_to_bottom: bool) -> bool {
         let count = self.edges.len();
         // Whether `pos` lies before the position `limit` in the edges' order.
         let before = |pos: i64, limit: i64| {
@@ -285,11 +287,11 @@ impl Fitter<'_> {
             }
         };
         let mut has_non_stem_edges = false;
-        for e in 0..count {
+        for e in (0..count).map(EdgeId) {
             if self.edges[e].flags.contains(EdgeFlags::DONE) {
                 continue;
             }
-            let Some(link) = self.edges[e].link.map(|link| link.0) else {
+            let Some(link) = self.edges[e].link else {
                 has_non_stem_edges = true;
                 continue;
             };
@@ -349,9 +351,11 @@ impl Fitter<'_> {
             }
             self.edges[e].flags.insert(EdgeFlags::DONE);
             self.edges[link].flags.insert(EdgeFlags::DONE);
-            if e > 0 && before(self.edges[e].pos, self.edges[e - 1].pos) {
+            if let Some(previous) = e.before().next_back()
+                && before(self.edges[e].pos, self.edges[previous].pos)
+            {
                 // Unless the stem would (almost, by 1/4 pixel) disappear.
-                let previous = self.edges[e - 1].pos;
+                let previous = self.edges[previous].pos;
                 if abs(self.edges[link].pos - previous) > 16 {
                     self.edges[e].pos = previous;
                 }
@@ -366,23 +370,23 @@ impl Fitter<'_> {
         // A lowercase m: six vertical edges sans serif, twelve with. Its three
         // stems keep their even spacing if they had it.
         if self.dim == Dimension::Horizontal && (count == 6 || count == 12) {
-            let (e1, e2, e3) = if count == 6 { (0, 2, 4) } else { (1, 5, 9) };
+            let [e1, e2, e3] = (if count == 6 { [0, 2, 4] } else { [1, 5, 9] }).map(EdgeId);
             let dist1 = self.edges[e2].opos - self.edges[e1].opos;
             let dist2 = self.edges[e3].opos - self.edges[e2].opos;
             if abs(dist1 - dist2) < 8 {
                 let delta = self.edges[e3].pos - (2 * self.edges[e2].pos - self.edges[e1].pos);
                 let shift = |edge: &mut Edge| edge.pos = wrap(edge.pos - delta);
                 shift(&mut self.edges[e3]);
-                if let Some(link) = self.edges[e3].link.map(|link| link.0) {
+                if let Some(link) = self.edges[e3].link {
                     shift(&mut self.edges[link]);
                 }
                 // The serifs move with the stem.
                 if count == 12 {
-                    shift(&mut self.edges[8]);
-                    shift(&mut self.edges[11]);
+                    shift(&mut self.edges[EdgeId(8)]);
+                    shift(&mut self.edges[EdgeId(11)]);
                 }
                 self.edges[e3].flags.insert(EdgeFlags::DONE);
-                if let Some(link) = self.edges[e3].link.map(|link| link.0) {
+                if let Some(link) = self.edges[e3].link {
                     self.edges[link].flags.insert(EdgeFlags::DONE);
                 }
             }
@@ -391,16 +395,16 @@ impl Fitter<'_> {
 
     /// Follows the stem for a nearby serif and places standalone edges.
     #[inline]
-    fn fit_remaining(&mut self, anchor: &mut Option<usize>) {
+    fn fit_remaining(&mut self, anchor: &mut Option<EdgeId>) {
         let count = self.edges.len();
         // Serifs and single edges. None of them has a link, so FreeType's
         // checks against crossing a neighbour never apply here.
-        for e in 0..count {
+        for e in (0..count).map(EdgeId) {
             if self.edges[e].flags.contains(EdgeFlags::DONE) {
                 continue;
             }
             let mut delta = 1000;
-            if let Some(serif) = self.edges[e].serif.map(|serif| serif.0) {
+            if let Some(serif) = self.edges[e].serif {
                 delta = wrap(self.edges[serif].opos - self.edges[e].opos);
                 let (top, bottom) = if delta < 0 {
                     delta = wrap(-delta);
@@ -414,7 +418,7 @@ impl Fitter<'_> {
                     let (top_min, top_max) = self.extent(top);
                     let (bottom_min, bottom_max) = self.extent(bottom);
                     let (min_pos, max_pos) = (top_min.min(bottom_min), top_max.max(bottom_max));
-                    let overlapped = (bottom + 1..top).any(|between| {
+                    let overlapped = bottom.next().until(top).any(|between| {
                         let (e_min, e_max) = self.extent(between);
                         !((e_min < min_pos && e_max < min_pos)
                             || (e_min > max_pos && e_max > max_pos))
@@ -427,12 +431,12 @@ impl Fitter<'_> {
             let opos = self.edges[e].opos;
             if delta < 64 + 16 {
                 // A serif within 1.25 pixels of its base follows it.
-                let base = self.edges[self.edges[e].serif.map_or(e, |serif| serif.0)];
+                let base = self.edges[self.edges[e].serif.unwrap_or(e)];
                 self.edges[e].pos = wrap(base.pos + (opos - base.opos));
             } else if let Some(a) = *anchor {
-                let done = |i: &usize| self.edges[*i].flags.contains(EdgeFlags::DONE);
-                let previous = (0..e).rev().find(done);
-                let next = (e + 1..count).find(done);
+                let done = |i: &EdgeId| self.edges[*i].flags.contains(EdgeFlags::DONE);
+                let previous = e.before().rev().find(done);
+                let next = e.next().until(EdgeId(count)).find(done);
                 self.edges[e].pos = wrap(if let (Some(b), Some(n)) = (previous, next) {
                     // Between the fitted edges around it.
                     let (b, n) = (self.edges[b], self.edges[n]);
@@ -477,8 +481,8 @@ fn hint_edges(
     let count = axis_hints.edges.len();
     charge(work, count * count + 1)?;
     let mut fit = Fitter {
-        edges: axis_hints.edges.as_mut_slice(),
-        segments: axis_hints.segments.as_slice(),
+        edges: axis_hints.edges.view_mut(),
+        segments: axis_hints.segments.view(),
         points: hints.points.as_slice(),
         axis: &metrics.axis[dim.index()],
         dim,

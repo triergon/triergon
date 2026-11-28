@@ -3,7 +3,7 @@
 //! standard widths and without the light, monochrome and LCD modes'
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, Edge, EdgeFlags, GlyphHints, point};
+use super::super::hints::{Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, point};
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, wrap};
 use crate::work::charge;
@@ -64,20 +64,20 @@ fn stem_width(axis: &Axis, width: i64) -> i64 {
 
 /// The edges of one dimension and the axis metrics fitting them reads.
 struct Fitter<'a> {
-    edges: &'a mut [Edge],
+    edges: EdgeSlice<'a>,
     axis: &'a Axis,
 }
 
 impl Fitter<'_> {
     /// Places edge `stem` at its fitted stem width from edge `base`.
-    fn align_linked(&mut self, base: usize, stem: usize) {
+    fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
         let fitted = stem_width(self.axis, wrap(stem_edge.opos - base_edge.opos));
         self.edges[stem].pos = wrap(base_edge.pos + fitted);
     }
 
     /// Moves edge `serif` as edge `base` moved.
-    fn align_serif(&mut self, base: usize, serif: usize) {
+    fn align_serif(&mut self, base: EdgeId, serif: EdgeId) {
         let base = self.edges[base];
         let serif = &mut self.edges[serif];
         serif.pos = wrap(base.pos + (serif.opos - base.opos));
@@ -86,7 +86,7 @@ impl Fitter<'_> {
     /// Fits the stem between edges `e` and `link` at its fitted width,
     /// centred on its original centre moved by `anchor`, then shifts it as
     /// [`stem_shift`] says. Returns the shift.
-    fn normal_stem(&mut self, e: usize, link: usize, anchor: i64) -> i64 {
+    fn normal_stem(&mut self, e: EdgeId, link: EdgeId, anchor: i64) -> i64 {
         let (edge1, edge2) = (self.edges[e], self.edges[link]);
         let cur_len = stem_width(self.axis, wrap(edge2.opos - edge1.opos));
         let org_center = wrap(wrap(edge1.opos + edge2.opos) / 2 + anchor);
@@ -173,7 +173,7 @@ fn hint_edges(
     let count = axis_hints.edges.len();
     charge(work, count * count + 1)?;
     let mut fit = Fitter {
-        edges: axis_hints.edges.as_mut_slice(),
+        edges: axis_hints.edges.view_mut(),
         axis,
     };
     let done = |fitted: &Edge| fitted.flags.contains(EdgeFlags::DONE);
@@ -184,11 +184,11 @@ fn hint_edges(
     let mut skipped = 0_i32;
     let mut last_stem: Option<i64> = None;
 
-    for e in 0..count {
+    for e in (0..count).map(EdgeId) {
         if done(&fit.edges[e]) {
             continue;
         }
-        let mut link = fit.edges[e].link.map(|link| link.0);
+        let mut link = fit.edges[e].link;
         let (blued, blue) = if let Some(blue) = fit.edges[e].blue_edge {
             (e, blue)
         } else if let Some((l, blue)) = link.and_then(|l| fit.edges[l].blue_edge.map(|b| (l, b))) {
@@ -210,11 +210,11 @@ fn hint_edges(
     }
 
     // The stems, in order.
-    for e in 0..count {
+    for e in (0..count).map(EdgeId) {
         if done(&fit.edges[e]) {
             continue;
         }
-        let Some(link) = fit.edges[e].link.map(|link| link.0) else {
+        let Some(link) = fit.edges[e].link else {
             skipped += 1;
             continue;
         };
@@ -253,23 +253,23 @@ fn hint_edges(
     // A lowercase m: six vertical edges sans serif, twelve with. Its three
     // stems keep their even spacing if they had it.
     if dim == Dimension::Horizontal && (count == 6 || count == 12) {
-        let (e1, e2, e3) = if count == 6 { (0, 2, 4) } else { (1, 5, 9) };
+        let [e1, e2, e3] = (if count == 6 { [0, 2, 4] } else { [1, 5, 9] }).map(EdgeId);
         let span = abs(wrap(
             (fit.edges[e2].opos - fit.edges[e1].opos) - (fit.edges[e3].opos - fit.edges[e2].opos),
         ));
-        let stem = |e: usize| fit.edges[e].link.is_some_and(|link| link.0 == e + 1);
+        let stem = |e: EdgeId| fit.edges[e].link.is_some_and(|link| link == e.next());
         if stem(e1) && stem(e2) && stem(e3) && span < 8 {
             let delta = wrap(fit.edges[e3].pos - wrap(2 * fit.edges[e2].pos - fit.edges[e1].pos));
-            let mut shift = |e: usize| fit.edges[e].pos = wrap(fit.edges[e].pos - delta);
+            let mut shift = |e: EdgeId| fit.edges[e].pos = wrap(fit.edges[e].pos - delta);
             shift(e3);
-            shift(e3 + 1);
+            shift(e3.next());
             // The serifs move with the stem.
             if count == 12 {
-                shift(8);
-                shift(11);
+                shift(EdgeId(8));
+                shift(EdgeId(11));
             }
             fit.edges[e3].flags.insert(EdgeFlags::DONE);
-            fit.edges[e3 + 1].flags.insert(EdgeFlags::DONE);
+            fit.edges[e3.next()].flags.insert(EdgeFlags::DONE);
         }
     }
     if skipped == 0 {
@@ -277,11 +277,11 @@ fn hint_edges(
     }
 
     // Serifs follow their base.
-    for e in 0..count {
+    for e in (0..count).map(EdgeId) {
         if done(&fit.edges[e]) {
             continue;
         }
-        if let Some(serif) = fit.edges[e].serif.map(|serif| serif.0) {
+        if let Some(serif) = fit.edges[e].serif {
             fit.align_serif(serif, e);
             fit.edges[e].flags.insert(EdgeFlags::DONE);
             skipped -= 1;
@@ -293,12 +293,12 @@ fn hint_edges(
 
     // The other edges, between the fitted ones around them; these are not
     // marked fitted, so later ones look past them.
-    for e in 0..count {
+    for e in (0..count).map(EdgeId) {
         if done(&fit.edges[e]) {
             continue;
         }
-        let before = (0..e).rev().find(|&b| done(&fit.edges[b]));
-        let after = (e + 1..count).find(|&a| done(&fit.edges[a]));
+        let before = e.before().rev().find(|&b| done(&fit.edges[b]));
+        let after = e.next().until(EdgeId(count)).find(|&a| done(&fit.edges[a]));
         match (before, after) {
             (None, None) => {}
             (None, Some(a)) => fit.align_serif(a, e),
@@ -328,7 +328,7 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
         let delta = wrap(edge.pos - edge.opos);
         let mut s = edge.first;
         loop {
-            let segment = axis.segments[s.0];
+            let segment = axis.segments[s];
             let mut p = segment.first;
             loop {
                 charge(work, 1)?;

@@ -5,8 +5,8 @@
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    AxisHints, Dimension, Edge, EdgeFlags, EdgeId, GlyphHints, Segment, SegmentId, Width,
-    direction, point,
+    AxisHints, Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Segment, SegmentId,
+    SegmentSliceMut, Width, direction, point,
 };
 use super::{Axis, Metrics, blue, constant};
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, wrap};
@@ -92,8 +92,8 @@ pub(in super::super) fn compute_segments(
         let mut last = points[point].prev;
         let mut extent = Extent::EMPTY;
         let mut previous_extent = Extent::EMPTY;
-        let mut previous: Option<usize> = None;
-        let mut current: Option<usize> = None;
+        let mut previous: Option<SegmentId> = None;
+        let mut current: Option<SegmentId> = None;
         // Starting on an edge: go back to its start.
         if points[point].flags & point::IGNORE == 0
             && points[last].out_dir.abs() == major_dir
@@ -147,7 +147,7 @@ pub(in super::super) fn compute_segments(
                         Some(prev) => {
                             let same_direction = points[segments[prev].last].in_dir == p.in_dir;
                             merge_segments(
-                                segments.as_mut_slice(),
+                                segments.view_mut(),
                                 prev,
                                 index,
                                 point,
@@ -182,7 +182,7 @@ pub(in super::super) fn compute_segments(
                 }
                 segment_dir = p.out_dir;
                 charge(work, 1)?;
-                let index = segments.len();
+                let index = SegmentId(segments.len());
                 segments
                     .try_push(Segment {
                         dir: segment_dir,
@@ -255,9 +255,9 @@ pub(in super::super) fn compute_segments(
 /// otherwise the longer one stays, in `previous`'s place.
 #[allow(clippy::too_many_arguments, reason = "the state of the segment walk")]
 fn merge_segments(
-    segments: &mut [Segment],
-    previous: usize,
-    current: usize,
+    mut segments: SegmentSliceMut<'_>,
+    previous: SegmentId,
+    current: SegmentId,
     point: usize,
     same_direction: bool,
     extent: &mut Extent,
@@ -316,17 +316,17 @@ pub(super) fn link_segments(
 ) -> Result<()> {
     let axis = &mut hints.axis[dim.index()];
     let major_dir = axis.major_dir;
-    let segments = axis.segments.as_mut_slice();
+    let mut segments = axis.segments.view_mut();
     charge(work, segments.len() * segments.len())?;
     let max_width = widths.last().map_or(0, |w| w.org);
     let len_threshold = constant(units_per_em, 8).max(1);
     let len_score = constant(units_per_em, 6000);
     let dist_score = 3000;
-    for i in 0..segments.len() {
+    for i in (0..segments.len()).map(SegmentId) {
         if segments[i].dir != major_dir {
             continue;
         }
-        for j in 0..segments.len() {
+        for j in (0..segments.len()).map(SegmentId) {
             let (first, second) = (segments[i], segments[j]);
             let (pos1, pos2) = (i64::from(first.pos), i64::from(second.pos));
             if i32::from(first.dir) + i32::from(second.dir) != 0 || pos2 <= pos1 {
@@ -356,20 +356,20 @@ pub(super) fn link_segments(
             let score = dist_demerit + len_score / len;
             if score < segments[i].score {
                 segments[i].score = score;
-                segments[i].link = Some(SegmentId(j));
+                segments[i].link = Some(j);
             }
             if score < segments[j].score {
                 segments[j].score = score;
-                segments[j].link = Some(SegmentId(i));
+                segments[j].link = Some(i);
             }
         }
     }
-    for i in 0..segments.len() {
+    for i in (0..segments.len()).map(SegmentId) {
         if let Some(link) = segments[i].link
-            && segments[link.0].link != Some(SegmentId(i))
+            && segments[link].link != Some(i)
         {
             segments[i].link = None;
-            segments[i].serif = segments[link.0].link;
+            segments[i].serif = segments[link].link;
         }
     }
     Ok(())
@@ -406,7 +406,7 @@ pub(super) fn compute_edges(
     let axis = &mut hints.axis[dim.index()];
     axis.edges.clear();
     let count = axis.segments.len();
-    for s in 0..count {
+    for s in (0..count).map(SegmentId) {
         let segment = axis.segments[s];
         let height = i64::from(segment.height);
         if height < segment_length_threshold
@@ -425,11 +425,11 @@ pub(super) fn compute_edges(
         });
         match found {
             None => start_edge(axis, s, scale, top_to_bottom)?,
-            Some(e) => add_to_edge(axis.segments.as_mut_slice(), &mut axis.edges[e], s),
+            Some(e) => add_to_edge(axis.segments.view_mut(), &mut axis.edges[EdgeId(e)], s),
         }
     }
     // One-point segments without a direction join an edge near them.
-    for s in 0..count {
+    for s in (0..count).map(SegmentId) {
         let segment = axis.segments[s];
         if segment.dir != direction::NONE {
             continue;
@@ -439,14 +439,10 @@ pub(super) fn compute_edges(
             (i64::from(segment.pos) - i64::from(e.fpos)).abs() < edge_distance_threshold
         });
         if let Some(e) = found {
-            add_to_edge(axis.segments.as_mut_slice(), &mut axis.edges[e], s);
+            add_to_edge(axis.segments.view_mut(), &mut axis.edges[EdgeId(e)], s);
         }
     }
-    edge_properties(
-        axis.segments.as_mut_slice(),
-        axis.edges.as_mut_slice(),
-        work,
-    )
+    edge_properties(axis.segments.view_mut(), axis.edges.view_mut(), work)
 }
 
 /// Finishes grouped edges, for the latin and CJK writing systems alike:
@@ -456,38 +452,36 @@ pub(super) fn compute_edges(
 /// link or serif to a segment on no edge is passed over, which the CJK
 /// writing system, putting every segment on one, never needs.
 pub(in super::super) fn edge_properties(
-    segments: &mut [Segment],
-    edges: &mut [Edge],
+    mut segments: SegmentSliceMut<'_>,
+    mut edges: EdgeSlice<'_>,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    for (e, edge) in edges.iter().enumerate() {
+    for (e, edge) in (0..edges.len()).map(EdgeId).zip(edges.iter()) {
         let mut s = edge.first;
         loop {
-            segments[s.0].edge = Some(EdgeId(e));
-            s = segments[s.0].edge_next.unwrap_or(edge.first);
+            segments[s].edge = Some(e);
+            s = segments[s].edge_next.unwrap_or(edge.first);
             if s == edge.first {
                 break;
             }
         }
     }
     charge(work, segments.len())?;
-    for e in 0..edges.len() {
+    for e in (0..edges.len()).map(EdgeId) {
         let (mut round, mut straight) = (0, 0);
         let mut s = edges[e].first;
         loop {
-            let segment = segments[s.0];
+            let segment = segments[s];
             if segment.flags.contains(EdgeFlags::ROUND) {
                 round += 1;
             } else {
                 straight += 1;
             }
             // A serif segment's link is ignored.
-            let serif = segment.serif.filter(|&serif| {
-                segments[serif.0]
-                    .edge
-                    .is_some_and(|other| other != EdgeId(e))
-            });
-            let link = segment.link.filter(|&link| segments[link.0].edge.is_some());
+            let serif = segment
+                .serif
+                .filter(|&serif| segments[serif].edge.is_some_and(|other| other != e));
+            let link = segment.link.filter(|&link| segments[link].edge.is_some());
             if let Some(other) = serif.or(link) {
                 let current = if serif.is_some() {
                     edges[e].serif
@@ -499,21 +493,21 @@ pub(in super::super) fn edge_properties(
                 let target = match current {
                     Some(found) => {
                         let edge_delta =
-                            (i64::from(edges[e].fpos) - i64::from(edges[found.0].fpos)).abs();
+                            (i64::from(edges[e].fpos) - i64::from(edges[found].fpos)).abs();
                         let seg_delta =
-                            (i64::from(segment.pos) - i64::from(segments[other.0].pos)).abs();
+                            (i64::from(segment.pos) - i64::from(segments[other].pos)).abs();
                         if seg_delta < edge_delta {
-                            segments[other.0].edge
+                            segments[other].edge
                         } else {
                             Some(found)
                         }
                     }
-                    None => segments[other.0].edge,
+                    None => segments[other].edge,
                 };
                 if serif.is_some() {
                     edges[e].serif = target;
                     if let Some(target) = target {
-                        edges[target.0].flags.insert(EdgeFlags::SERIF);
+                        edges[target].flags.insert(EdgeFlags::SERIF);
                     }
                 } else {
                     edges[e].link = target;
@@ -541,7 +535,7 @@ pub(in super::super) fn edge_properties(
 /// position and direction, at the segment's position scaled by `scale`.
 pub(in super::super) fn start_edge(
     axis: &mut AxisHints,
-    s: usize,
+    s: SegmentId,
     scale: i64,
     top_to_bottom: bool,
 ) -> Result<()> {
@@ -553,19 +547,23 @@ pub(in super::super) fn start_edge(
         opos,
         pos: opos,
         dir: segment.dir,
-        first: SegmentId(s),
-        last: SegmentId(s),
+        first: s,
+        last: s,
         ..Edge::default()
     };
-    axis.segments[s].edge_next = Some(SegmentId(s));
+    axis.segments[s].edge_next = Some(s);
     Ok(())
 }
 
 /// Adds segment `s` to the circular segment list of `edge`.
-pub(in super::super) fn add_to_edge(segments: &mut [Segment], edge: &mut Edge, s: usize) {
+pub(in super::super) fn add_to_edge(
+    mut segments: SegmentSliceMut<'_>,
+    edge: &mut Edge,
+    s: SegmentId,
+) {
     segments[s].edge_next = Some(edge.first);
-    segments[edge.last.0].edge_next = Some(SegmentId(s));
-    edge.last = SegmentId(s);
+    segments[edge.last].edge_next = Some(s);
+    edge.last = s;
 }
 
 /// Finds the features of `dim`: segments, their links and edges.

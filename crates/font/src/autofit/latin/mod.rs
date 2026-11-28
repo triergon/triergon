@@ -110,17 +110,18 @@ impl Stems {
                 compute_segments(&mut hints, dim, units_per_em, work)?;
                 analysis::link_segments(&mut hints, dim, units_per_em, &[], work)?;
                 let axis = &mut stems[dim.index()];
-                let segments = hints.axis[dim.index()].segments.as_slice();
+                let segments = hints.axis[dim.index()].segments.view();
                 let mut count = 0;
-                for (index, segment) in segments.iter().enumerate() {
+                for (index, segment) in (0..segments.len())
+                    .map(super::hints::SegmentId)
+                    .zip(segments.iter())
+                {
                     // Stems only: segments linked to each other, once.
-                    let Some(link) = segment.link.filter(|l| l.0 > index) else {
+                    let Some(link) = segment.link.filter(|l| *l > index) else {
                         continue;
                     };
-                    if segments[link.0].link.is_some_and(|back| back.0 == index)
-                        && count < MAX_WIDTHS
-                    {
-                        let distance = i64::from(segment.pos) - i64::from(segments[link.0].pos);
+                    if segments[link].link == Some(index) && count < MAX_WIDTHS {
+                        let distance = i64::from(segment.pos) - i64::from(segments[link].pos);
                         axis.widths[count].org = distance.abs();
                         count += 1;
                     }
