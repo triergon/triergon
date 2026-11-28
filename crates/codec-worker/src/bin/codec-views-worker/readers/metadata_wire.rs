@@ -4,8 +4,8 @@ use std::sync::atomic::AtomicBool;
 use triergon::elementary::{Ac3, Adts, Flac, FlacBlockKind, Format, MpegAudio, TagKind};
 use triergon::framing::mpeg_audio::{MpegInfoKind, MpegVersion};
 
+use super::Totals;
 use super::metadata::opened;
-use super::{Totals, record};
 
 type Emit<'a> = dyn FnMut(u64, &[u64], &[u8]) -> Result<(), String> + 'a;
 
@@ -208,10 +208,8 @@ pub(super) fn run(
     work: &mut Totals,
     mut trace: Option<&mut dyn Write>,
 ) -> Result<(), String> {
-    let mut emit = |kind, words: &[u64], bytes: &[u8]| {
-        let dest = trace.as_mut().map(|writer| &mut **writer as &mut dyn Write);
-        record(work, dest, kind, words, bytes)
-    };
+    let mut emit =
+        |kind, words: &[u64], bytes: &[u8]| work.record_trace(&mut trace, kind, words, bytes);
     match format {
         "flac" => inspect::<Flac>(input, &mut emit, flac),
         "mp3" => inspect::<MpegAudio>(input, &mut emit, mpeg),

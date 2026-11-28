@@ -81,28 +81,6 @@ pub(super) fn command(command: &str, _arguments: &[OsString]) -> Result<(), Stri
     Err(format!("usage: {command} operation is unavailable"))
 }
 
-fn record(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    fields: &[u64],
-    payload: &[u8],
-) -> Result<(), String> {
-    work.record(kind, fields, payload);
-    if let Some(trace) = trace {
-        write!(trace, "{kind}").map_err(|error| error.to_string())?;
-        for value in fields {
-            write!(trace, " {value}").map_err(|error| error.to_string())?;
-        }
-        if !payload.is_empty() {
-            write!(trace, " {}", triergon_harness_protocol::hex(payload))
-                .map_err(|error| error.to_string())?;
-        }
-        writeln!(trace).map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
 fn ac3_header(input: &[u8]) -> Operation<'_> {
     Operation {
         name: "ac3-frame-header",
@@ -115,7 +93,7 @@ fn ac3_header(input: &[u8]) -> Operation<'_> {
                     continue;
                 }
                 let Ok(header) = ac3::parse_header(rest) else {
-                    record(work, &mut trace, 8, &[pos as u64], &[])?;
+                    work.record_trace(&mut trace, 8, &[pos as u64], &[])?;
                     break;
                 };
                 let extent = framing::probe_header(rest)
@@ -131,7 +109,7 @@ fn ac3_header(input: &[u8]) -> Operation<'_> {
                     u64::from(header.lfeon),
                     extent.min(rest.len()) as u64,
                 ];
-                record(work, &mut trace, 3, &fields, &[])?;
+                work.record_trace(&mut trace, 3, &fields, &[])?;
                 pos += extent;
             }
             Ok(())
@@ -224,7 +202,7 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
                 Lane::File => refused = file_layouts(input, &mut frame, work, &mut trace)?,
             }
             if refused && work.packets == 0 {
-                record(work, &mut trace, 8, &[], &[])?;
+                work.record_trace(&mut trace, 8, &[], &[])?;
             }
             Ok(())
         }),
@@ -329,8 +307,7 @@ fn frame_info(
         Err(_) => (0, 0),
     };
     let service = if mode == 7 && info.acmod > 1 { 8 } else { mode };
-    record(
-        work,
+    work.record_trace(
         trace,
         4,
         &[
@@ -450,7 +427,7 @@ fn layout(
         });
     }
     fields.push(name.len() as u64);
-    record(work, trace, 4, &fields, name.as_bytes())?;
+    work.record_trace(trace, 4, &fields, name.as_bytes())?;
 
     for coded in [Some(layout.speakers()), vorbis_order(layout.channels())] {
         let mut fields = Vec::new();
@@ -464,11 +441,10 @@ fn layout(
         } else {
             fields.push(0);
         }
-        record(work, trace, 3, &fields, &[])?;
+        work.record_trace(trace, 3, &fields, &[])?;
     }
     if let Some(levels) = levels {
-        record(
-            work,
+        work.record_trace(
             trace,
             3,
             &[
@@ -502,7 +478,7 @@ fn downmix(
         info.surround_mix_level_ltrt.map_or(u64::MAX, gain),
         info.lfe_mix_level.map_or(u64::MAX, gain),
     ];
-    record(work, trace, 3, &fields, &[])
+    work.record_trace(trace, 3, &fields, &[])
 }
 
 fn ac3_tools(input: &[u8]) -> Operation<'_> {
@@ -515,12 +491,12 @@ fn ac3_tools(input: &[u8]) -> Operation<'_> {
             while offset < input.len() {
                 let bytes = &input[offset..];
                 let Ok(header) = ac3::parse_header(bytes) else {
-                    return record(work, &mut trace, 8, &[offset as u64], &[]);
+                    return work.record_trace(&mut trace, 8, &[offset as u64], &[]);
                 };
                 let packet = &bytes[..header.frame_bytes.min(bytes.len())];
                 frame.clear();
                 let Ok(info) = decoder.decode(packet, &mut frame) else {
-                    return record(work, &mut trace, 8, &[offset as u64], &[]);
+                    return work.record_trace(&mut trace, 8, &[offset as u64], &[]);
                 };
                 let f = info.features;
                 let flags = [
@@ -546,7 +522,7 @@ fn ac3_tools(input: &[u8]) -> Operation<'_> {
                 for (out, flag) in fields[1..].iter_mut().zip(flags) {
                     *out = u64::from(flag);
                 }
-                record(work, &mut trace, 4, &fields, &[])?;
+                work.record_trace(&mut trace, 4, &fields, &[])?;
                 offset += packet.len();
             }
             Ok(())

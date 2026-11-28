@@ -7,8 +7,8 @@ use triergon::{
 };
 use triergon_harness_protocol::md5;
 
+use super::Totals;
 use super::metadata::opened;
-use super::{Totals, record};
 
 // Fixed-block frame, 16 mono samples at 32 kHz, constant signed value -32767.
 const MONO_FRAME: &[u8] = b"\xff\xf8\x68\x08\x00\x0f\x26\x00\x80\x01\x6e\x8c";
@@ -92,9 +92,8 @@ pub(super) fn run(
         next = source.next_packet(&cancel).map_err(|e| error(&e))?;
     }
     let (rate, channels, bits) = format.ok_or("no decoded FLAC frames")?;
-    record(
-        work,
-        trace.as_mut().map(|writer| &mut **writer as &mut dyn Write),
+    work.record_trace(
+        &mut trace,
         3,
         &[u64::from(rate), channels as u64, u64::from(bits), samples],
         &md5::digest(&pcm),
@@ -106,9 +105,8 @@ pub(super) fn run(
         decode(&mut decoder, MONO_FRAME, &mut integer)?;
         pcm.clear();
         pack(&integer, &mut pcm)?;
-        record(
-            work,
-            trace,
+        work.record_trace(
+            &mut trace,
             3,
             &[
                 u64::from(integer.sample_rate),
@@ -163,9 +161,8 @@ fn check_crc(
                 result.map_err(|error| format!("{error:?}"))?;
                 pack(&integer, &mut pcm)?;
             }
-            record(
-                work,
-                trace.as_mut().map(|writer| &mut **writer as &mut dyn Write),
+            work.record_trace(
+                &mut trace,
                 4,
                 &[
                     mode as u64,

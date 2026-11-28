@@ -3,7 +3,7 @@ use std::io::Write;
 
 use triergon_bitstream::cabac::{Engine, FullRegister, RegisterLayout, WithHeadroom, init_state};
 
-use super::{Operation, Totals, number, row, text};
+use super::{Operation, Totals, number, text};
 
 #[derive(Clone, Copy)]
 enum Call {
@@ -170,7 +170,7 @@ fn run<L: RegisterLayout>(
                 current.next_byte() as u64,
             ]);
         }
-        row(&mut trace, work, kind, &words, bytes)?;
+        work.record_trace(&mut trace, kind, &words, bytes)?;
     }
     Ok(())
 }

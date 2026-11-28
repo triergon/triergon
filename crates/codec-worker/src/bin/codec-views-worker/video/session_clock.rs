@@ -63,23 +63,6 @@ fn enqueue(
     Ok(())
 }
 
-fn record(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    fields: &[u64],
-) -> Result<(), String> {
-    work.record(fields[0], &fields[1..], &[]);
-    if let Some(out) = trace {
-        let row = fields
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
-        writeln!(out, "{row}").map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 fn produce(
     input: &[u8],
     coding: (Codec, VideoCodec),
@@ -137,17 +120,17 @@ fn produce(
         {
             return Err(format!("clocked picture {index} changed its canvas"));
         }
-        record(
-            work,
+        work.record_trace(
             &mut trace,
+            1,
             &[
-                1,
                 picture.sequence,
                 picture.generation,
                 signed(picture.pts.ok_or("clocked picture PTS absent")?),
                 clocked.canvas().width() as u64,
                 clocked.canvas().height() as u64,
             ],
+            &[],
         )?;
     }
     if clocked.step(None)
@@ -181,15 +164,15 @@ fn produce(
     if picture.rgba.as_ref() != canvases[0].1.as_ref() {
         return Err("the restarted lane changed the first picture".into());
     }
-    record(
-        work,
+    work.record_trace(
         &mut trace,
+        2,
         &[
-            2,
             picture.sequence,
             picture.generation,
             signed(picture.pts.ok_or("restart picture PTS absent")?),
         ],
+        &[],
     )?;
     clocked.load(None);
     if clocked.state() != SessionState::Idle
@@ -198,7 +181,7 @@ fn produce(
     {
         return Err("stop kept the previous timeline or picture".into());
     }
-    record(work, &mut trace, &[3, clocked.generation()])?;
+    work.record_trace(&mut trace, 3, &[clocked.generation()], &[])?;
     refusal(
         video,
         codec,
@@ -238,7 +221,7 @@ fn refusal(
     if failed.last_refusal() != Some(error) {
         return Err("fail policy lost the typed decoder error".into());
     }
-    record(work, trace, &[4, failed.refusals()])?;
+    work.record_trace(trace, 4, &[failed.refusals()], &[])?;
 
     let mut skipping =
         VideoSession::with_canvas(QueueLimits::VIDEO, canvas).on_refusal(OnRefusal::Skip);
@@ -254,7 +237,7 @@ fn refusal(
     {
         return Err("skip policy did not preserve the first valid picture or refusal".into());
     }
-    record(work, trace, &[5, skipping.refusals()])
+    work.record_trace(trace, 5, &[skipping.refusals()], &[])
 }
 
 pub(super) fn prepare<'a>(input: &'a [u8], args: &[OsString]) -> Result<Operation<'a>, String> {

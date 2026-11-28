@@ -116,9 +116,8 @@ pub(super) fn prepare(input: &[u8]) -> Result<Operation<'_>, String> {
                         ["try_charge", n] => u64::from(budget.try_charge(number(Some(n))?)),
                         _ => return Err("invalid work budget step".into()),
                     };
-                    row(
+                    work.record_trace(
                         &mut trace,
-                        work,
                         3,
                         &[outcome, budget.spent(), budget.remaining()],
                         &[],
@@ -143,13 +142,12 @@ pub(super) fn prepare(input: &[u8]) -> Result<Operation<'_>, String> {
             };
             let budget = match Budget::new(limit) {
                 Ok(budget) => budget,
-                Err(error) => return row(&mut trace, work, 8, &[verdict(Err(error))], &[]),
+                Err(error) => return work.record_trace(&mut trace, 8, &[verdict(Err(error))], &[]),
             };
             let mut live = BTreeMap::new();
             let shared_pool = budget.clone();
-            row(
+            work.record_trace(
                 &mut trace,
-                work,
                 3,
                 &[
                     u64::from(budget.same_pool(&shared_pool)),
@@ -174,9 +172,8 @@ pub(super) fn prepare(input: &[u8]) -> Result<Operation<'_>, String> {
                     .available()
                     .checked_sub(owner - live_header)
                     .ok_or("storage charge consumed the reserved owner header")?;
-                row(
+                work.record_trace(
                     &mut trace,
-                    work,
                     3,
                     &[outcome, charged as u64, remaining as u64],
                     &[],

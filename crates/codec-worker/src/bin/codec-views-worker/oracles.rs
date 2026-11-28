@@ -27,33 +27,6 @@ fn number<T: str::FromStr>(field: Option<&str>) -> Result<T, String> {
         .ok_or_else(|| "missing or invalid numeric operand".into())
 }
 
-fn row(
-    trace: &mut Option<&mut dyn Write>,
-    work: &mut Totals,
-    kind: u64,
-    words: &[u64],
-    data: &[u8],
-) -> Result<(), String> {
-    work.record(kind, words, data);
-    if let Some(trace) = trace.as_deref_mut() {
-        (|| {
-            write!(trace, "{kind}")?;
-            for word in words {
-                write!(trace, " {word}")?;
-            }
-            if !data.is_empty() {
-                write!(trace, " ")?;
-                for byte in data {
-                    write!(trace, "{byte:02x}")?;
-                }
-            }
-            writeln!(trace)
-        })()
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
 fn no_arguments(arguments: &[OsString]) -> Result<(), String> {
     if arguments.is_empty() {
         Ok(())
@@ -255,9 +228,8 @@ fn prepare_bits<'a>(input: &'a [u8], arguments: &[OsString]) -> Result<Operation
             for &step in &steps {
                 let value = reader.step(step);
                 let (position, overrun) = reader.status();
-                row(
+                work.record_trace(
                     &mut trace,
-                    work,
                     if value.is_some() { 3 } else { 8 },
                     &[value.unwrap_or(0), position as u64, u64::from(overrun)],
                     &[],
@@ -309,18 +281,16 @@ fn prepare_rbsp(input: &[u8]) -> Result<Operation<'_>, String> {
                     .enumerate()
                 {
                     let (bytes, terminal) = read_rbsp(reader);
-                    row(
+                    work.record_trace(
                         &mut trace,
-                        work,
                         if terminal == 0 { 3 } else { 8 },
                         &[i as u64, mode as u64, terminal, bytes.len() as u64],
                         &bytes,
                     )?;
                 }
                 for (part, bytes) in runs(payload).enumerate() {
-                    row(
+                    work.record_trace(
                         &mut trace,
-                        work,
                         3,
                         &[i as u64, 2, part as u64, bytes.len() as u64],
                         bytes,
@@ -344,14 +314,13 @@ fn opus<'a>(input: &'a [u8], arguments: &[OsString]) -> Result<Operation<'a>, St
             let mut frame = AudioFrame::default();
             for (i, packet) in packets.iter().enumerate() {
                 match decoder.decode(packet, &mut frame) {
-                    Ok(()) => row(
+                    Ok(()) => work.record_trace(
                         &mut trace,
-                        work,
                         3,
                         &[i as u64, u64::from(decoder.final_range())],
                         &[],
                     )?,
-                    Err(_) => row(&mut trace, work, 8, &[i as u64], &[])?,
+                    Err(_) => work.record_trace(&mut trace, 8, &[i as u64], &[])?,
                 }
             }
             Ok(())
@@ -402,9 +371,8 @@ fn division(input: &[u8]) -> Result<Operation<'_>, String> {
                 let result = [q as u32 as u64, u64::from(u)];
                 if u64::from(n) * u64::from(d) < 1 << 31 {
                     let (q, r) = divisor.div_rem(n);
-                    row(
+                    work.record_trace(
                         &mut trace,
-                        work,
                         3,
                         &[
                             result[0],
@@ -416,7 +384,7 @@ fn division(input: &[u8]) -> Result<Operation<'_>, String> {
                         &[],
                     )?;
                 } else {
-                    row(&mut trace, work, 3, &result, &[])?;
+                    work.record_trace(&mut trace, 3, &result, &[])?;
                 }
             }
             Ok(())
@@ -449,7 +417,7 @@ fn windows(input: &[u8]) -> Result<Operation<'_>, String> {
                     .into_iter()
                     .flat_map(|value| value.to_bits().to_be_bytes())
                     .collect();
-                row(&mut trace, work, 3, &[n as u64, u64::from(alpha)], &bits)?;
+                work.record_trace(&mut trace, 3, &[n as u64, u64::from(alpha)], &bits)?;
             }
             Ok(())
         }),

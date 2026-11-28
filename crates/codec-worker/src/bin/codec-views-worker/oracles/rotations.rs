@@ -8,7 +8,7 @@ use triergon::render::shape::{
 };
 use triergon::{Budget, Bytes, WorkBudget};
 
-use super::{Operation, row};
+use super::{Operation, Totals};
 
 #[derive(Clone, Copy)]
 enum First {
@@ -62,47 +62,44 @@ pub(super) fn prepare<'a>(
                 u32::from(upper),
                 0x10ffff,
             ] {
-                row(
+                work.record_trace(
                     &mut trace,
-                    work,
                     3,
                     &[0, u64::from(code), u64::from(rotates(code))],
                     &[],
                 )?;
             }
             let glyph_word = |glyph: Option<GlyphId>| glyph.map_or(0, |id| u64::from(id.0));
-            row(
+            work.record_trace(
                 &mut trace,
-                work,
                 3,
                 &[1, u64::from(glyph.0), glyph_word(upper_glyph)],
                 &[],
             )?;
 
             let rotations = RefCell::new(GlyphRotations::new(&budget));
-            let run_face = |key, first, work: &mut _, trace: &mut _| -> Result<(), String> {
+            let run_face = |key, first, work: &mut Totals, trace: &mut _| -> Result<(), String> {
                 let face = FaceRotations::new(&rotations, key);
                 let mut budgeted_work = WorkBudget::new(1 << 22);
                 let metrics = SizedMetrics::new(sized, &mut budgeted_work)
                     .map_err(|error| error.to_string())?
                     .rotating(&face);
-                let nominal = |code, work: &mut _, trace: &mut _| {
+                let nominal = |code, work: &mut Totals, trace: &mut _| {
                     let found = metrics.nominal_glyph(code);
-                    row(
+                    work.record_trace(
                         trace,
-                        work,
                         3,
                         &[2, u64::from(u32::from(code)), glyph_word(found)],
                         &[],
                     )
                 };
-                let advance = |work: &mut _, trace: &mut _| {
+                let advance = |work: &mut Totals, trace: &mut _| {
                     let advance = metrics
                         .h_advance(glyph)
                         .map_err(|error| error.to_string())?;
-                    row(trace, work, 3, &[3, advance as u64], &[])
+                    work.record_trace(trace, 3, &[3, advance as u64], &[])
                 };
-                let extents = |work: &mut _, trace: &mut _| {
+                let extents = |work: &mut Totals, trace: &mut _| {
                     let extent = metrics.extents(glyph).map_err(|error| error.to_string())?;
                     let words = extent.map_or_else(
                         || vec![4, 0],
@@ -117,7 +114,7 @@ pub(super) fn prepare<'a>(
                             ]
                         },
                     );
-                    row(trace, work, 3, &words, &[])
+                    work.record_trace(trace, 3, &words, &[])
                 };
                 match first {
                     First::Lower => nominal(lower, work, trace)?,
@@ -131,7 +128,7 @@ pub(super) fn prepare<'a>(
                 extents(work, trace)?;
                 advance(work, trace)?;
                 metrics.finish().map_err(|error| error.to_string())?;
-                row(trace, work, 3, &[5], &[])
+                work.record_trace(trace, 3, &[5], &[])
             };
             run_face(0_u8, first, work, &mut trace)?;
             // A new handle to the same key must keep its earlier decision, and

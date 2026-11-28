@@ -45,7 +45,7 @@ pub(super) fn operation<'a>(
             let whole = prefix.len() == input.len();
             Ok(Operation {
                 name: "media-probe",
-                run: Box::new(move |work, trace| {
+                run: Box::new(move |work, mut trace| {
                     let [verdict, more] = if elementary {
                         match elementary::probe(prefix) {
                             Some(Kind::Flac) => [1, 0],
@@ -66,7 +66,7 @@ pub(super) fn operation<'a>(
                             Probed::Unrecognised => [0, 0],
                         }
                     };
-                    record(work, trace, 3, &[verdict, more], &[])
+                    work.record_trace(&mut trace, 3, &[verdict, more], &[])
                 }),
             })
         }
@@ -125,33 +125,6 @@ fn container_verdict(format: SourceFormat) -> u64 {
     }
 }
 
-fn record(
-    work: &mut Totals,
-    trace: Option<&mut dyn Write>,
-    kind: u64,
-    words: &[u64],
-    payload: &[u8],
-) -> Result<(), String> {
-    work.record(kind, words, payload);
-    if let Some(trace) = trace {
-        let mut emit = || -> std::io::Result<()> {
-            write!(trace, "{kind}")?;
-            for word in words {
-                write!(trace, " {word}")?;
-            }
-            if !payload.is_empty() {
-                write!(trace, " ")?;
-                for byte in payload {
-                    write!(trace, "{byte:02x}")?;
-                }
-            }
-            writeln!(trace)
-        };
-        emit().map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
 fn pages(
     mut input: &[u8],
     work: &mut Totals,
@@ -159,12 +132,11 @@ fn pages(
 ) -> Result<(), String> {
     let mut rewritten = Vec::new();
     while !input.is_empty() {
-        let dest = trace.as_mut().map(|writer| &mut **writer as &mut dyn Write);
         let Ok(header) = PageHeader::parse(input) else {
-            return record(work, dest, 8, &[], &[]);
+            return work.record_trace(&mut trace, 8, &[], &[]);
         };
         let Some(page) = input.get(..header.page_len()) else {
-            return record(work, dest, 8, &[], &[]);
+            return work.record_trace(&mut trace, 8, &[], &[]);
         };
         let lacing = header.lacing(page);
         rewritten.clear();
@@ -187,9 +159,8 @@ fn pages(
             u64::from(header.crc_ok(page)),
             lacing.len() as u64,
         ];
-        record(work, dest, 3, &fields, lacing)?;
-        let dest = trace.as_mut().map(|writer| &mut **writer as &mut dyn Write);
-        record(work, dest, 1, &[rewritten.len() as u64], &rewritten)?;
+        work.record_trace(&mut trace, 3, &fields, lacing)?;
+        work.record_trace(&mut trace, 1, &[rewritten.len() as u64], &rewritten)?;
         input = &input[header.page_len()..];
     }
     Ok(())

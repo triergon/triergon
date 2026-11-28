@@ -110,30 +110,6 @@ impl AudioDecoder for CallerPcm {
     }
 }
 
-fn record(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    values: &[u64],
-    bytes: &[u8],
-) -> Result<(), String> {
-    work.record(kind, values, bytes);
-    if let Some(out) = trace {
-        write!(out, "{kind}")
-            .and_then(|()| {
-                for value in values {
-                    write!(out, " {value}")?;
-                }
-                if !bytes.is_empty() {
-                    write!(out, " {}", triergon_harness_protocol::hex(bytes))?;
-                }
-                writeln!(out)
-            })
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 fn block(
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
@@ -155,8 +131,7 @@ fn block(
     {
         return Err("session changed a planar sample".into());
     }
-    record(
-        work,
+    work.record_trace(
         trace,
         kind,
         &[
@@ -252,7 +227,7 @@ fn lifecycle(
     if session.state() != SessionState::Idle || session.feed(after, None) != Err(FeedError::Idle) {
         return Err("unload retained queued audio".into());
     }
-    record(work, &mut trace, 4, &[session.generation()], &[])
+    work.record_trace(&mut trace, 4, &[session.generation()], &[])
 }
 
 fn refusals(
@@ -292,8 +267,7 @@ fn refusals(
         if lane.last_refusal() != Some(REFUSED) {
             return Err("the session lost its last typed refusal".into());
         }
-        record(
-            work,
+        work.record_trace(
             &mut trace,
             5,
             &[mode, consumed as u64, lane.refusals()],
@@ -313,8 +287,7 @@ fn refusals(
         {
             return Err("the same policy did not govern a drain-only error".into());
         }
-        record(
-            work,
+        work.record_trace(
             &mut trace,
             7,
             &[mode, lane.refusals(), lane.generation()],
@@ -344,8 +317,7 @@ fn refusals(
     if audio.state() != SessionState::Starved || video.state() != SessionState::Starved {
         return Err("the admitted stream did not load both sessions".into());
     }
-    record(
-        work,
+    work.record_trace(
         &mut trace,
         8,
         &[audio.generation(), video.generation()],

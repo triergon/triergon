@@ -13,8 +13,6 @@ use triergon_core::{
     blocking::{Blocking, Feed, seekable_capabilities},
     container::{ContainerReader, Event, PacketInfo, SeekPolicy, SeekRequest, TrackInfo},
 };
-use triergon_harness_protocol::hex;
-
 use triergon_harness_runner::{Operation, Totals};
 
 const SOURCE: SourceId = SourceId(1);
@@ -27,30 +25,6 @@ fn caps(length: Option<u64>, random_access: bool) -> SourceCapabilities {
         length,
         random_access,
     }
-}
-
-fn row(
-    trace: &mut Option<&mut dyn Write>,
-    work: &mut Totals,
-    kind: u64,
-    values: &[u64],
-    bytes: &[u8],
-) -> Result<(), String> {
-    work.record(kind, values, bytes);
-    if let Some(out) = trace {
-        write!(out, "{kind}")
-            .and_then(|()| {
-                for value in values {
-                    write!(out, " {value}")?;
-                }
-                if !bytes.is_empty() {
-                    write!(out, " {}", hex(bytes))?;
-                }
-                writeln!(out)
-            })
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 fn window(
@@ -321,24 +295,16 @@ fn cursor(
         appended_end,
         discarded_end,
     ] = offsets;
-    row(
+    work.record_trace(
         trace,
-        work,
         1,
         &[copied_end, span_end, appended_end, discarded_end],
         &copied[..2],
     )?;
-    row(trace, work, 2, &[span_start, span_end], span.as_ref())?;
-    row(
+    work.record_trace(trace, 2, &[span_start, span_end], span.as_ref())?;
+    work.record_trace(trace, 3, &[span_end, appended_end], accumulated.as_slice())?;
+    work.record_trace(
         trace,
-        work,
-        3,
-        &[span_end, appended_end],
-        accumulated.as_slice(),
-    )?;
-    row(
-        trace,
-        work,
         4,
         &[
             end.source.0,
@@ -420,20 +386,13 @@ fn feed(input: &[u8], trace: &mut Option<&mut dyn Write>, work: &mut Totals) -> 
         })()
         .map_err(|e| e.to_string())?;
         let (data, end, linear, repositioned, reread) = observations;
-        row(
+        work.record_trace(
             trace,
-            work,
             5,
             &[maximum as u64, end.source.0, end.offset, linear as u64],
             &data,
         )?;
-        row(
-            trace,
-            work,
-            6,
-            &[maximum as u64, repositioned as u64],
-            &reread,
-        )?;
+        work.record_trace(trace, 6, &[maximum as u64, repositioned as u64], &reread)?;
     }
     Ok(())
 }
@@ -468,9 +427,8 @@ fn blocking(
                 .reader()
                 .track(0)
                 .ok_or("no track for an ADTS packet")?;
-            row(
+            work.record_trace(
                 trace,
-                work,
                 7,
                 &[
                     u64::from(random_access),
@@ -481,9 +439,8 @@ fn blocking(
                 packet.payload(),
             )?;
         }
-        row(
+        work.record_trace(
             trace,
-            work,
             8,
             &[
                 u64::from(random_access),
@@ -515,7 +472,7 @@ fn blocking(
     {
         return Err("blocking cancellation was not sticky".into());
     }
-    row(trace, work, 9, &[driver.into_inner().inner.position()], &[])
+    work.record_trace(trace, 9, &[driver.into_inner().inner.position()], &[])
 }
 
 fn blocking_seek(
@@ -554,9 +511,8 @@ fn blocking_seek(
     if receipt.landing != zero || receipt.requested != zero {
         return Err("the reader did not restart at time zero".into());
     }
-    row(
+    work.record_trace(
         trace,
-        work,
         10,
         &[
             packet.track().0,

@@ -2,7 +2,7 @@ use std::ffi::OsString;
 
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
 
-use super::{Operation, row};
+use super::Operation;
 
 pub(super) fn prepare<'a>(
     input: &'a [u8],
@@ -29,9 +29,8 @@ pub(super) fn prepare<'a>(
         name: "ycbcr-palette",
         run: Box::new(move |work, mut trace| {
             for &[y, cr, cb, alpha] in colors {
-                row(
+                work.record_trace(
                     &mut trace,
-                    work,
                     3,
                     &[
                         u64::from(y),

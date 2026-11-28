@@ -7,7 +7,7 @@ use triergon::elementary::{self, Ac3, Adts, Flac, Format, MpegAudio};
 use triergon::ogg;
 use triergon::{CodecId, PacketInfo, TrackInfo};
 
-use super::{Totals, record, tags};
+use super::{Totals, tags};
 
 mod ogg_wire;
 
@@ -99,13 +99,7 @@ fn emit_comments(
 ) -> Result<(), String> {
     for (key, value) in pairs {
         let payload = [key.as_slice(), value.as_slice()].concat();
-        record(
-            work,
-            trace.as_mut().map(|writer| &mut **writer as &mut dyn Write),
-            5,
-            &[key.len() as u64, value.len() as u64],
-            &payload,
-        )?;
+        work.record_trace(trace, 5, &[key.len() as u64, value.len() as u64], &payload)?;
     }
     Ok(())
 }
@@ -146,10 +140,10 @@ pub(super) fn ogg_tracks(
 ) -> Result<(), String> {
     let Ok(reader) = ogg::BlockingReader::open_seekable(Cursor::new(input), ogg::Limits::default())
     else {
-        return record(work, trace, 8, &[], &[]);
+        return work.record_trace(&mut trace, 8, &[], &[]);
     };
     if reader.tracks().is_empty() {
-        return record(work, trace, 8, &[], &[]);
+        return work.record_trace(&mut trace, 8, &[], &[]);
     }
     let mut attachments = Vec::new();
     for track in reader.tracks() {
@@ -175,21 +169,9 @@ pub(super) fn ogg_tracks(
             u64::from(track.is_configured()),
             track.codec_tag().len() as u64,
         ];
-        record(
-            work,
-            trace.as_mut().map(|writer| &mut **writer as &mut dyn Write),
-            2,
-            &fields,
-            track.codec_tag(),
-        )?;
+        work.record_trace(&mut trace, 2, &fields, track.codec_tag())?;
         for block in [identification, setup] {
-            record(
-                work,
-                trace.as_mut().map(|writer| &mut **writer as &mut dyn Write),
-                3,
-                &[block.len() as u64],
-                block,
-            )?;
+            work.record_trace(&mut trace, 3, &[block.len() as u64], block)?;
         }
         let prefix = match track.codec() {
             CodecId::Vorbis => b"\x03vorbis".as_slice(),
@@ -213,23 +195,11 @@ pub(super) fn ogg_tracks(
             }
         });
         emit_comments(&pairs, work, &mut trace)?;
-        record(
-            work,
-            trace.as_mut().map(|writer| &mut **writer as &mut dyn Write),
-            7,
-            &[pairs.len() as u64],
-            &[],
-        )?;
+        work.record_trace(&mut trace, 7, &[pairs.len() as u64], &[])?;
     }
     attachments.sort();
     for image in attachments {
-        record(
-            work,
-            trace.as_mut().map(|writer| &mut **writer as &mut dyn Write),
-            6,
-            &[image.len() as u64],
-            &image,
-        )?;
+        work.record_trace(&mut trace, 6, &[image.len() as u64], &image)?;
     }
     Ok(())
 }
@@ -255,10 +225,10 @@ fn elementary_fields<F: Format>(
     mut trace: Option<&mut dyn Write>,
 ) -> Result<(), String> {
     let Ok((mut reader, first)) = opened::<F>(input) else {
-        return record(work, trace, 8, &[], &[]);
+        return work.record_trace(&mut trace, 8, &[], &[]);
     };
     let Some(track) = reader.reader().stream() else {
-        return record(work, trace, 8, &[], &[]);
+        return work.record_trace(&mut trace, 8, &[], &[]);
     };
     if matches!(family, "aac" | "eac3") {
         let first = first
@@ -290,13 +260,7 @@ fn elementary_fields<F: Format>(
             .unwrap_or(0) as u64,
         config.len() as u64,
     ];
-    record(
-        work,
-        trace.as_mut().map(|writer| &mut **writer as &mut dyn Write),
-        2,
-        &fields,
-        config,
-    )?;
+    work.record_trace(&mut trace, 2, &fields, config)?;
     // The push reader can only discover footer tags by reaching them.
     if family == "mp3" {
         let cancel = AtomicBool::new(false);
@@ -334,7 +298,7 @@ fn elementary_fields<F: Format>(
     }
     let pairs: Vec<_> = pairs.into_iter().collect();
     emit_comments(&pairs, work, &mut trace)?;
-    record(work, trace, 7, &[pairs.len() as u64], &[])
+    work.record_trace(&mut trace, 7, &[pairs.len() as u64], &[])
 }
 
 fn check_audio_properties(
