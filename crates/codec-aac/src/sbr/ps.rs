@@ -251,15 +251,24 @@ struct Raw {
     ipd: Option<PhaseData>,
 }
 
-/// What the current frame does.
+/// Whether PS has a header and a frame usable for synthesis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status {
-    /// No PS data was read in this frame.
-    Absent,
-    /// The PS data was read and runs.
-    Run,
-    /// The PS does not run: mono output.
-    Mono,
+#[repr(u8)]
+enum Running {
+    /// No header has been read.
+    Never,
+    /// An invalid frame disables synthesis until the next header.
+    Off,
+    /// A discontinuity cleared the frame, but the header remains valid.
+    AwaitingFrame,
+    /// The last accepted frame can be synthesized or repeated.
+    On,
+}
+
+impl Running {
+    fn accepts_headerless(self) -> bool {
+        matches!(self, Self::AwaitingFrame | Self::On)
+    }
 }
 
 /// Error frames differ in the envelope count they leave.
@@ -400,9 +409,7 @@ fn to_config<T: Index>(src: &[T], nb: usize, bands: Bands, out: &mut [T; MAX_PAR
 #[derive(Debug)]
 pub(crate) struct Ps {
     header: Header,
-    /// A header has been read; the PS runs (a header and no error since).
-    seen_header: bool,
-    active: bool,
+    running: Running,
     /// Some header enabled IID; the band count of the last IID mode.
     seen_iid: bool,
     iid_bands: usize,
@@ -428,14 +435,12 @@ pub(crate) struct Ps {
     bands: Option<Bands>,
     previous_bands: Option<Bands>,
     frame: Frame,
-    have_frame: bool,
     /// Target matrices per envelope index, real and imaginary parts, and the start
     /// matrix of the last frame that ran (read when the frame before counted no envelope).
     store_re: [[[f32; 4]; MAX_PAR]; MAX_ENV],
     store_im: [[[f32; 4]; MAX_PAR]; MAX_ENV],
     start_re: [[f32; 4]; MAX_PAR],
     start_im: [[f32; 4]; MAX_PAR],
-    status: Status,
     pub(crate) policy: Policy,
 }
 
@@ -473,8 +478,7 @@ impl Ps {
     pub(crate) fn new() -> Ps {
         Ps {
             header: Header::default(),
-            seen_header: false,
-            active: false,
+            running: Running::Never,
             seen_iid: false,
             iid_bands: 10,
             kept_iid: [[0; MAX_PAR]; 4],
@@ -490,12 +494,10 @@ impl Ps {
             bands: Some(Bands::Twenty),
             previous_bands: None,
             frame: Frame::new(),
-            have_frame: false,
             store_re: [[[0.0; 4]; MAX_PAR]; MAX_ENV],
             store_im: [[[0.0; 4]; MAX_PAR]; MAX_ENV],
             start_re: [[0.0; 4]; MAX_PAR],
             start_im: [[0.0; 4]; MAX_PAR],
-            status: Status::Absent,
             policy: Policy::default(),
         }
     }
@@ -512,16 +514,16 @@ impl Ps {
         self.count_before = 0;
         self.bands = Some(Bands::Twenty);
         self.previous_bands = None;
-        self.have_frame = false;
-        self.status = Status::Absent;
+        if self.running == Running::On {
+            self.running = Running::AwaitingFrame;
+        }
     }
 
     /// Return to the state of `new`.
     pub(crate) fn renew(&mut self) {
         self.reset();
         self.header = Header::default();
-        self.seen_header = false;
-        self.active = false;
+        self.running = Running::Never;
         self.seen_iid = false;
         self.iid_bands = 10;
         self.kept_iid = [[0; MAX_PAR]; 4];
@@ -544,12 +546,11 @@ impl Ps {
         let taken = match raw {
             None => {
                 // reserved mode: nothing after the header is read
-                self.seen_header = true;
                 self.fault(None);
                 bits_left
             }
-            Some(raw) if raw.header.is_none() && !self.active => {
-                if self.seen_header {
+            Some(raw) if raw.header.is_none() && !self.running.accepts_headerless() => {
+                if self.running == Running::Off {
                     self.read_only(&raw, used > bits_left);
                 }
                 // before any header the extension is skipped
@@ -812,8 +813,7 @@ impl Ps {
         if self.policy == Policy::Conceal {
             self.phase_on = false;
         }
-        self.active = false;
-        self.status = Status::Mono;
+        self.running = Running::Off;
     }
 
     /// The values of envelopes read with the current modes, or `None` on an invalid value.
@@ -857,13 +857,11 @@ impl Ps {
         self.count_before = self.count;
         self.count = n;
         self.read_config(self.config(self.header));
-        self.status = Status::Mono;
     }
 
     /// Resolve a frame read with a header or while the PS runs; false for an error frame.
     fn apply_raw(&mut self, raw: &Raw, overrun: bool) -> bool {
         if let Some(h) = raw.header {
-            self.seen_header = true;
             self.header = h;
             if let Some(m) = h.iid {
                 self.seen_iid = true;
@@ -982,9 +980,7 @@ impl Ps {
         self.count_before = self.count;
         self.count = envelopes;
         self.read_config(bands);
-        self.have_frame = true;
-        self.active = true;
-        self.status = Status::Run;
+        self.running = Running::On;
         true
     }
 
@@ -993,13 +989,7 @@ impl Ps {
     #[inline(never)] // kept out of the SBR loops, which run without PS too
     pub(crate) fn apply(&mut self, stereo: &mut Stereo, x: &mut BudgetVec<[Cpx; 64]>) {
         let Stereo { synth, right: x_r } = stereo;
-        let status = std::mem::replace(&mut self.status, Status::Absent);
-        let run = match status {
-            Status::Run => true,
-            Status::Absent => self.active && self.have_frame,
-            Status::Mono => false,
-        };
-        if !run {
+        if self.running != Running::On {
             for i in 0..SLOTS {
                 x_r[i] = x[i];
             }
