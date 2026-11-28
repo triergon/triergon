@@ -36,14 +36,14 @@ fn decode<F: Format>(
         .next_packet(&cancel)
         .map_err(|error| error.to_string())?
     {
-        let levels = decoder
+        let decoded = decoder
             .decode(packet.payload(), &mut frame)
             .map_err(|error| format!("{error:?}"))?;
         if frame.samples_per_channel == 0 {
             continue;
         }
         pcm.clear();
-        downmix.mix(&frame, levels.unwrap_or_default(), &mut pcm);
+        downmix.mix(&frame, decoded.downmix.unwrap_or_default(), &mut pcm);
         bytes.clear();
         bytes.extend(pcm.iter().flat_map(|sample| sample.to_le_bytes()));
         out.digest.update(&bytes);

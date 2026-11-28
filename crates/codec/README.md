@@ -28,7 +28,11 @@ fn video(decoder: &mut DynVideoDecoder, au: &[u8], pts: i64) -> Result<(), Error
 // A concrete decoder refuses with its crate's own error.
 fn audio<D: AudioDecoder>(decoder: &mut D, au: &[u8]) -> Result<(), D::Error> {
     let mut frame = AudioFrame::default();
-    let levels = decoder.decode(au, &mut frame)?.unwrap_or_default(); // DownmixLevels
+    let decoded = decoder.decode(au, &mut frame)?;
+    let _levels = decoded.downmix.unwrap_or_default();
+    if !decoded.concealment.is_clean() {
+        // Apply the application's policy for this access unit.
+    }
     if let Some(i) = frame.layout.position(Speaker::LowFrequency) {
         let _lfe = &frame.planes[i][..frame.samples_per_channel];
     }
@@ -46,17 +50,28 @@ Implementations: `triergon_codec_h264::Decoder` and `triergon_codec_hevc::Decode
 `triergon_codec_dca::Decoder`, and the FLAC, Opus, Vorbis and MPEG audio decoders
 (`AudioDecoder`). [triergon-session](../session/README.md) selects the decoder for a codec.
 
+## Concealment
+
+A successful decode returns PCM and the conditions the decoder encountered in that
+access unit. Use `decoded.concealment.is_clean()` to check whether any condition
+was reported and `contains` to inspect a specific flag. Conditions can occur together.
+A player can render the samples and log the flags. A caller that requires verified
+checksums can reject output with `CHECKSUM_FAILED` or `CHECKSUM_UNVERIFIED` and
+select a checking policy when the decoder offers one. The flags describe the access
+unit as a whole. An end-of-stream flush emits previously decoded samples.
+
 ## Supported
 
 | Item | Meaning |
 |---|---|
 | `VideoDecoder` | `send(au, pts) -> Result<(), Self::Error>`, `receive() -> Option<PictureView>`, `flush`, `reset`; `Send` |
-| `AudioDecoder` | `decode(au, &mut AudioFrame) -> Result<Option<DownmixLevels>, Self::Error>`, `reset`; `delay()` (samples a stream starts with that carry no signal, 0 by default) and `flush(&mut AudioFrame)` (samples held back at the end, none by default); `Send` |
+| `AudioDecoder` | `decode(au, &mut AudioFrame) -> Result<Decoded, Self::Error>`, `reset`; `delay()` (samples a stream starts with that carry no signal, 0 by default) and `flush(&mut AudioFrame)` (samples held back at the end, none by default); `Send` |
 | `AudioFrame` | `sample_rate`, `layout`, `samples_per_channel`, `planes`: planar `f32`, full scale 1.0; `sample_format` (`SampleFormat::Float`, `S16`, `S32`): the decoder's native format, for mixing as FFmpeg mixes it |
 | `ChannelLayout` | speaker of each plane in plane order; `new`, `unspecified(n)` (no positions), `speakers`, `channels`, `position`, `mask`, `EMPTY`, `MONO`, `STEREO`, `CAPACITY` |
 | `vorbis_order`, `flac_order`, `native_order` | the Vorbis/Opus and FLAC coded channel orders, and the plane each coded channel goes to |
 | `mdct::Imdct` | inverse MDCT and DCT-IV for any `N` with `N / 4` a product of 2, 3 and 5: an iterative mixed-radix FFT over split real and imaginary planes; `new` charges its tables to a budget |
 | `Speaker` | loudspeaker position; `mask()` gives its WAVEFORMATEXTENSIBLE or extended bit |
+| `Decoded` | optional stream downmix levels and a set of concealment conditions for the access unit |
 | `DownmixLevels` | `center`, `surround`, `lfe` gains and `SurroundEncoding` (`None`, `Dolby`, `ProLogicII`) |
 | `Error` (associated) | the decoder's error type: `DecodeError`, or a codec crate's own `DecodeError` with the same classes and more detail; each is `Copy` and converts to `triergon_core::Error` without formatting or allocating |
 | `DecodeError` | `Unsupported`, `Invalid`, `Policy` (each with a `&'static str` naming the feature, check or cap) and `Budget` (a refused storage charge): the error of the H.264, HEVC, DTS, MPEG audio, Opus and Vorbis decoders |

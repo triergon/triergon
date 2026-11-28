@@ -2,12 +2,14 @@
 #![cfg(feature = "codecs")]
 use triergon::ogg::page::{BEGIN_OF_STREAM, END_OF_STREAM, write_page};
 use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open_seekable};
-use triergon_codec::{AudioFrame, Speaker};
+use triergon_codec::{AudioFrame, Concealment, Speaker};
 use triergon_session::{AudioSession, Discard, Error, PcmBlock, QueueLimits, TrackDecoder};
+
+const CODED_OPUS: &[u8] = &[0xfc, 0xff, 0xfe];
 
 /// Ogg Opus: five 20 ms CELT packets, the supplied pre-skip, and a final granule (which
 /// counts the pre-skip) 100 samples before the end of the last packet.
-fn opus_file(pre_skip: u16) -> Vec<u8> {
+fn opus_file(pre_skip: u16, first_packet: &[u8]) -> Vec<u8> {
     let mut head = *b"OpusHead\x01\x02\x00\x00\x80\xbb\x00\x00\x00\x00\x00";
     head[10..12].copy_from_slice(&pre_skip.to_le_bytes());
     let tags = b"OpusTags\x04\x00\x00\x00test\x00\x00\x00\x00";
@@ -22,16 +24,11 @@ fn opus_file(pre_skip: u16) -> Vec<u8> {
         &mut file,
     );
     write_page(0, 0, 9, 1, &[tags.len() as u8], tags, &mut file);
-    let body = [0xfc, 0xff, 0xfe].repeat(5);
-    write_page(
-        END_OF_STREAM,
-        5 * 960 - 100,
-        9,
-        2,
-        &[3; 5],
-        &body,
-        &mut file,
-    );
+    let mut body = first_packet.to_vec();
+    body.extend(CODED_OPUS.repeat(4));
+    let mut sizes = [CODED_OPUS.len() as u8; 5];
+    sizes[0] = first_packet.len() as u8;
+    write_page(END_OF_STREAM, 5 * 960 - 100, 9, 2, &sizes, &body, &mut file);
     file
 }
 
@@ -53,7 +50,8 @@ fn opus_block_starts_at_the_first_sample_after_pre_skip() {
 
 fn opus_session(pre_skip: u16, clocked: bool) -> (PcmBlock, usize) {
     let pool = Budget::new(16 << 20).unwrap();
-    let mut source = open_seekable(std::io::Cursor::new(opus_file(pre_skip)), &pool).unwrap();
+    let mut source =
+        open_seekable(std::io::Cursor::new(opus_file(pre_skip, CODED_OPUS)), &pool).unwrap();
     let mut session = AudioSession::new(QueueLimits::AUDIO);
     let mut loaded = false;
     while let Some(packet) = source.next_packet().unwrap() {
@@ -78,9 +76,27 @@ fn opus_session(pre_skip: u16, clocked: bool) -> (PcmBlock, usize) {
 }
 
 #[test]
+fn a_track_decoder_reports_a_fully_trimmed_packet_without_coded_data() {
+    let pool = Budget::new(16 << 20).unwrap();
+    let stream = opus_file(960, &[0xfc]);
+    let mut source = open_seekable(std::io::Cursor::new(stream), &pool).unwrap();
+    let first = source.next_packet().unwrap().unwrap();
+    let mut decoder = TrackDecoder::new(source.reader().track(0).unwrap()).unwrap();
+    let mut frame = AudioFrame::default();
+    let decoded = decoder.decode(&first, &mut frame).unwrap();
+    assert_eq!(decoded.concealment, Concealment::DATA_MISSING);
+    assert_eq!(frame.samples_per_channel, 0);
+    let next = source.next_packet().unwrap().unwrap();
+    let decoded = decoder.decode(&next, &mut frame).unwrap();
+    assert!(decoded.concealment.is_clean());
+    assert_eq!(frame.samples_per_channel, 960);
+}
+
+#[test]
 fn a_track_decoder_charges_its_configuration_to_the_callers_pool() {
     let pool = Budget::new(16 << 20).unwrap();
-    let mut source = open_seekable(std::io::Cursor::new(opus_file(312)), &pool).unwrap();
+    let mut source =
+        open_seekable(std::io::Cursor::new(opus_file(312, CODED_OPUS)), &pool).unwrap();
     source.next_packet().unwrap();
     let track = source.reader().track(0).unwrap();
     let tiny = Budget::new(Budget::control_storage_bytes() + 8).unwrap();

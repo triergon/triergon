@@ -100,7 +100,7 @@ fn frames_decode_to_their_layer_and_version_shape() {
     ] {
         assert_eq!(
             AudioDecoder::decode(&mut decoder, &silent_frame(header), &mut out).unwrap(),
-            None
+            triergon_codec::Decoded::default()
         );
         assert_eq!((out.samples_per_channel, out.sample_rate), (samples, rate));
         assert_eq!(out.layout.speakers(), speakers);

@@ -30,6 +30,9 @@ Matroska), read through the `triergon` facade, to interleaved f32le: the decoder
 output, without container trims. `--per-frame` prints each frame's format and
 `--reject-crc` rejects frames whose CRC fails.
 
+The `AudioDecoder` report marks unchecked CRCs under `Ignore` and failed CRCs
+under `Report`. Use `Reject` to refuse frames with a failed CRC.
+
 ## Supported
 
 The whole decoding process of RFC 9639: CONSTANT, VERBATIM, FIXED (orders 0 to 4) and LPC

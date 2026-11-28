@@ -271,7 +271,7 @@ fn file_layouts(
         {
             frame.clear();
             match codec.decode(&packet, frame) {
-                Ok(levels) => layout(work, trace, frame, levels)?,
+                Ok(decoded) => layout(work, trace, frame, decoded.downmix)?,
                 Err(_) => refused = true,
             }
         }

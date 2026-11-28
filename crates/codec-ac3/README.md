@@ -38,6 +38,10 @@ output conventions (`compat::ffmpeg::Policy`).
 |---|---|---|
 | `reference-trace` | off | `Decoder::set_trace` and `Decoder::trace`: the bit positions of each access unit's frames and blocks (`FrameTrace`, `BlockTrace`), for comparison |
 
+The `AudioDecoder` report combines block repeats, truncation, unsupported coding
+tools and checksum conditions across the access unit. `FrameInfo::concealed`
+holds the reason for the first substituted block.
+
 ## Supported
 
 | Area | Coverage |

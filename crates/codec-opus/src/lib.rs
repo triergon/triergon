@@ -23,7 +23,7 @@ use compat::ffmpeg::Policy;
 use multistream::Mapping;
 use packet::PacketLayout;
 use stream::{MAX_HELD, Staging, StreamDecoder, Workspace};
-use triergon_codec::{AudioDecoder, BudgetVec, Charged, DownmixLevels, Reservation};
+use triergon_codec::{AudioDecoder, BudgetVec, Charged, Concealment, Decoded, Reservation};
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 use triergon_framing::opus::{self, OpusHead};
 
@@ -380,13 +380,16 @@ impl StreamTail {
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Decoder::decode(self, au, out)?;
-        Ok(None)
+        Ok(Decoded {
+            downmix: None,
+            concealment: if self.missing_frame {
+                Concealment::DATA_MISSING
+            } else {
+                Concealment::default()
+            },
+        })
     }
 
     fn delay(&self) -> usize {

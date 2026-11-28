@@ -1,6 +1,8 @@
 //! A boxed decoder forwards every call, the provided ones included, and converts only
 //! its refusals.
-use triergon_codec::{AudioDecoder, AudioFrame, DownmixLevels, DynAudioDecoder, Error};
+use triergon_codec::{
+    AudioDecoder, AudioFrame, Concealment, Decoded, DownmixLevels, DynAudioDecoder, Error,
+};
 
 struct Refusal;
 
@@ -16,16 +18,15 @@ struct Holding;
 impl AudioDecoder for Holding {
     type Error = Refusal;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, Refusal> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, Refusal> {
         if au.is_empty() {
             return Err(Refusal);
         }
         out.samples_per_channel = au.len();
-        Ok(Some(DownmixLevels::default()))
+        Ok(Decoded {
+            downmix: Some(DownmixLevels::default()),
+            concealment: Concealment::DATA_MISSING,
+        })
     }
     fn delay(&self) -> usize {
         312
@@ -44,7 +45,10 @@ fn a_boxed_audio_decoder_forwards_every_call_and_converts_refusals() {
     assert_eq!(decoder.delay(), 312);
     assert_eq!(
         decoder.decode(&[1, 2], &mut frame),
-        Ok(Some(DownmixLevels::default()))
+        Ok(Decoded {
+            downmix: Some(DownmixLevels::default()),
+            concealment: Concealment::DATA_MISSING,
+        })
     );
     assert_eq!(frame.samples_per_channel, 2);
     assert_eq!(

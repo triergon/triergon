@@ -35,7 +35,7 @@ pub use error::{DecodeError, Feature};
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
 
 use triergon_bitstream::CachedBitReader;
-use triergon_codec::{AudioDecoder, DownmixLevels};
+use triergon_codec::{AudioDecoder, Decoded};
 
 use compat::ffmpeg::Policy;
 use decoder::{AdtsBlock, Framing, RawBlock};
@@ -60,30 +60,7 @@ impl Default for Limits {
 }
 
 /// Conditions encountered while decoding an ADTS access unit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DecodeInfo(u8);
-
-impl DecodeInfo {
-    /// An SBR payload could not be applied.
-    pub const EXTENSION_SKIPPED: Self = Self(1 << 0);
-    /// A channel using SBR had no SBR payload in a raw data block.
-    pub const EXTENSION_MISSING: Self = Self(1 << 1);
-    /// An invalid Parametric Stereo payload led to mono synthesis.
-    pub const STEREO_FALLBACK: Self = Self(1 << 2);
-    /// A configured channel element was absent and its output filled with silence.
-    pub const DATA_MISSING: Self = Self(1 << 3);
-    /// A signalled ADTS or SBR checksum was left unchecked.
-    pub const CHECKSUM_UNVERIFIED: Self = Self(1 << 4);
-
-    /// Whether every supplied condition occurred in the access unit.
-    pub const fn contains(self, conditions: Self) -> bool {
-        self.0 & conditions.0 == conditions.0
-    }
-
-    pub(crate) fn insert(&mut self, condition: Self) {
-        self.0 |= condition.0;
-    }
-}
+pub use triergon_codec::Concealment as DecodeInfo;
 
 /// ADTS AAC decoder.
 #[derive(Debug)]
@@ -189,13 +166,12 @@ impl Decoder {
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Decoder::decode(self, au, out)?;
-        Ok(None)
+        Ok(Decoded {
+            downmix: None,
+            concealment: self.decode_info(),
+        })
     }
 
     fn reset(&mut self) {
@@ -339,13 +315,9 @@ impl RawLcDecoder {
 impl AudioDecoder for RawLcDecoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         RawLcDecoder::decode(self, au, out)?;
-        Ok(None)
+        Ok(Decoded::default())
     }
 
     fn reset(&mut self) {

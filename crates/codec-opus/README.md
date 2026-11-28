@@ -37,6 +37,8 @@ facade (Matroska/WebM, Ogg), or an RFC 6716 `.bit` test vector (whose recorded f
 range it checks per packet), to interleaved f32le: the decoder's whole output, without
 the pre-skip or other container trims.
 
+The `AudioDecoder` report marks packets that contain a frame without coded data.
+
 ## Supported
 
 - Packets (RFC 6716 section 3): frame packing codes 0 to 3, constant and variable

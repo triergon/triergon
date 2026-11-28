@@ -19,7 +19,7 @@ mod synthesis;
 
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 
-use triergon_codec::{AudioDecoder, Charged, DownmixLevels, Reservation};
+use triergon_codec::{AudioDecoder, Charged, Decoded, Reservation};
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegLayer};
 
 use compat::ffmpeg::Policy;
@@ -159,13 +159,9 @@ impl Decoder {
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Decoder::decode(self, au, out)?;
-        Ok(None)
+        Ok(Decoded::default())
     }
 
     fn reset(&mut self) {

@@ -1,5 +1,6 @@
 //! Opus packet decoding through the public API.
 
+use triergon_codec::{AudioDecoder, Concealment};
 use triergon_codec_opus::{AudioFrame, Budget, DecodeError, Decoder, Limits, Speaker};
 
 /// An `OpusHead` for `channels` with mapping `family` (and its table when not 0).
@@ -336,10 +337,12 @@ fn multistream_narrowband_latency_keeps_celt_in_step() {
 fn the_packet_report_identifies_an_absent_coded_frame() {
     let mut decoder = Decoder::new(&head(1, 0, 0, 0, &[], 0)).unwrap();
     let mut frame = AudioFrame::default();
-    decoder.decode(&[0xf8], &mut frame).unwrap();
+    let decoded = AudioDecoder::decode(&mut decoder, &[0xf8], &mut frame).unwrap();
+    assert_eq!(decoded.concealment, Concealment::DATA_MISSING);
     assert!(decoder.missing_frame());
     assert!(decoder.decode(&[], &mut frame).is_err());
     assert!(!decoder.missing_frame());
-    decoder.decode(&[0xf8, 0xff], &mut frame).unwrap();
+    let decoded = AudioDecoder::decode(&mut decoder, &[0xf8, 0xff], &mut frame).unwrap();
+    assert!(decoded.concealment.is_clean());
     assert!(!decoder.missing_frame());
 }

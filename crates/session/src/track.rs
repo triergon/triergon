@@ -1,6 +1,6 @@
 //! Decoding the packets of one container audio track.
 use std::sync::atomic::AtomicBool;
-use triergon_codec::{AudioDecoder, AudioFrame, Budget, DownmixLevels, DynAudioDecoder};
+use triergon_codec::{AudioDecoder, AudioFrame, Budget, Decoded, DynAudioDecoder};
 use triergon_core::container::{PacketInfo, TrackInfo};
 use triergon_core::{BudgetVec, Bytes, Error, SourceId, WorkBudget};
 use triergon_framing::{
@@ -113,12 +113,13 @@ impl TrackDecoder {
         self.codec
     }
 
-    /// Replace `out` with the presented output of `packet`.
+    /// Replace `out` with the presented output of `packet` and return the access
+    /// unit's report, even when trimming removes all its samples.
     pub fn decode(
         &mut self,
         packet: &impl PacketInfo,
         out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, Error> {
+    ) -> Result<Decoded, Error> {
         decode_discarding(
             self.decoder.as_mut(),
             packet.payload(),
@@ -126,7 +127,7 @@ impl TrackDecoder {
             &mut self.delay,
             || Discard::of(packet),
         )
-        .map(|(levels, _)| levels)
+        .map(|(decoded, _)| decoded)
     }
 
     /// End of stream: replace `out` with the samples the decoder still holds back.

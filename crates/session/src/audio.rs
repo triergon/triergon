@@ -11,7 +11,9 @@ use crate::discard::decode_discarding;
 use crate::lane::{OnRefusal, Phase, Refusals};
 use crate::mix::Downmix;
 use crate::queue::{FeedError, QueueLimits, UnitQueue, packet_pts};
-use triergon_codec::{AudioFrame, ChannelLayout, DownmixLevels, DynAudioDecoder, Error};
+use triergon_codec::{
+    AudioFrame, ChannelLayout, Concealment, Decoded, DownmixLevels, DynAudioDecoder, Error,
+};
 use triergon_core::container::PacketInfo;
 
 /// One block of output at one sample rate, its samples in the lane's [`PcmForm`]: by
@@ -25,6 +27,8 @@ pub struct PcmBlock<S = Vec<i16>> {
     pub pts: Option<i64>,
     /// The samples; for the default form left and right samples in turn.
     pub samples: S,
+    /// Combined reports from the access units whose samples are in this block.
+    pub concealment: Concealment,
 }
 
 /// How an audio lane turns decoded frames into the samples of its [`PcmBlock`]s.
@@ -275,9 +279,9 @@ impl<F: PcmForm> AudioSession<F> {
                 &mut self.delay,
                 || unit.discard,
             ) {
-                Ok((levels, skipped)) => {
+                Ok((decoded, skipped)) => {
                     self.output
-                        .append(&self.frame, levels, unit.pts, skipped, out);
+                        .append(&self.frame, decoded, unit.pts, skipped, out);
                 }
                 Err(error) => {
                     if self.refusals.refuse(error) == OnRefusal::Fail {
@@ -300,7 +304,8 @@ impl<F: PcmForm> AudioSession<F> {
         };
         self.phase = match decoder.flush(&mut self.frame) {
             Ok(()) => {
-                self.output.append(&self.frame, None, None, 0, out);
+                self.output
+                    .append(&self.frame, Decoded::default(), None, 0, out);
                 Phase::Drained
             }
             Err(error) => match self.refusals.refuse(error) {
@@ -339,7 +344,7 @@ impl<F: PcmForm> Output<F> {
     fn append(
         &mut self,
         frame: &AudioFrame,
-        levels: Option<DownmixLevels>,
+        decoded: Decoded,
         pts: Option<i64>,
         skipped: usize,
         out: &mut PcmBlock<F::Samples>,
@@ -355,6 +360,7 @@ impl<F: PcmForm> Output<F> {
             self.carry.get_or_insert_with(PcmBlock::default)
         };
         if F::is_empty(&target.samples) {
+            target.concealment = Concealment::default();
             target.sample_rate = frame.sample_rate;
             target.pts = if skipped == 0 {
                 pts
@@ -362,8 +368,12 @@ impl<F: PcmForm> Output<F> {
                 pts.map(|pts| retained_pts(pts, skipped, frame.sample_rate))
             };
         }
-        self.form
-            .append(frame, levels.unwrap_or_default(), &mut target.samples);
+        self.form.append(
+            frame,
+            decoded.downmix.unwrap_or_default(),
+            &mut target.samples,
+        );
+        target.concealment.insert(decoded.concealment);
     }
 }
 

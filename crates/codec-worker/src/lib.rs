@@ -29,7 +29,7 @@ pub mod packets;
 use std::io::Write;
 use triergon::framing::{compat::nal::AccessUnitSplitter, nal::Codec};
 use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open};
-use triergon_codec::{AudioDecoder, AudioFrame, DownmixLevels, VideoDecoder};
+use triergon_codec::{AudioDecoder, AudioFrame, Decoded, VideoDecoder};
 use triergon_harness_protocol::interleaved::InterleavedDigest;
 use triergon_harness_runner::{BenchLine, Boundary, Timer};
 use triergon_pixel::letterbox::{Canvas, Scaler};
@@ -190,9 +190,9 @@ fn decode_audio_units(
     // more instructions on a DTS core with an XLL extension.
     audio_units(codec, data, |unit| match decoder.decode(unit, &mut frame) {
         Ok(_) if frame.samples_per_channel == 0 => {}
-        Ok(levels) => {
+        Ok(decoded) => {
             pcm.clear();
-            downmix.mix(&frame, levels.unwrap_or_default(), &mut pcm);
+            downmix.mix(&frame, decoded.downmix.unwrap_or_default(), &mut pcm);
             bytes.clear();
             bytes.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
             out.emit(&bytes);
@@ -227,7 +227,7 @@ fn file_audio(data: &[u8], out: &mut Output) {
         emit_mixed(decoded, &frame, &mut downmix, &mut pcm, &mut bytes, out);
     }
     if let Some((_, decoder)) = decoder.as_mut() {
-        let flushed = decoder.flush(&mut frame).map(|()| None);
+        let flushed = decoder.flush(&mut frame).map(|()| Decoded::default());
         emit_mixed(
             flushed.map_err(Refusal::from),
             &frame,
@@ -241,7 +241,7 @@ fn file_audio(data: &[u8], out: &mut Output) {
 
 /// Mix one decode result to stereo s16 and emit it.
 fn emit_mixed(
-    decoded: Result<Option<DownmixLevels>, Refusal>,
+    decoded: Result<Decoded, Refusal>,
     frame: &AudioFrame,
     downmix: &mut Downmix,
     pcm: &mut Vec<i16>,
@@ -250,9 +250,9 @@ fn emit_mixed(
 ) {
     match decoded {
         Ok(_) if frame.samples_per_channel == 0 => {}
-        Ok(levels) => {
+        Ok(decoded) => {
             pcm.clear();
-            downmix.mix(frame, levels.unwrap_or_default(), pcm);
+            downmix.mix(frame, decoded.downmix.unwrap_or_default(), pcm);
             bytes.clear();
             bytes.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
             out.emit(bytes);

@@ -27,9 +27,7 @@ mod test_bits;
 
 use triergon_bitstream::LsbReader;
 use triergon_codec::mdct::Imdct;
-use triergon_codec::{
-    AudioDecoder, BudgetVec, DownmixLevels, Reservation, native_order, vorbis_order,
-};
+use triergon_codec::{AudioDecoder, BudgetVec, Decoded, Reservation, native_order, vorbis_order};
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 use triergon_framing::vorbis::{VorbisHeaders, VorbisIdentification};
 
@@ -478,13 +476,9 @@ fn output_layout(channels: usize) -> Option<(ChannelLayout, [u8; ChannelLayout::
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Decoder::decode(self, au, out)?;
-        Ok(None)
+        Ok(Decoded::default())
     }
 
     fn reset(&mut self) {

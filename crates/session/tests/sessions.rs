@@ -1,8 +1,8 @@
 //! Lifecycle tests for both session lanes with scripted decoders.
 use std::collections::VecDeque;
 use triergon_codec::{
-    AudioDecoder, AudioFrame, ChannelLayout, Colour, DownmixLevels, Error, PictureView, Plane,
-    SampleAspectRatio, Speaker, VideoDecoder,
+    AudioDecoder, AudioFrame, ChannelLayout, Colour, Concealment, Decoded, Error, PictureView,
+    Plane, SampleAspectRatio, Speaker, VideoDecoder,
 };
 use triergon_session::{
     AudioSession, Canvas, FeedError, OnRefusal, PcmBlock, Planar, QueueLimits, SessionState,
@@ -226,7 +226,7 @@ impl Tones {
 impl AudioDecoder for Tones {
     type Error = Error;
 
-    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Option<DownmixLevels>, Error> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, Error> {
         out.clear();
         if au[0] == 0 {
             return Err(Error::Invalid("bad sync"));
@@ -235,7 +235,14 @@ impl AudioDecoder for Tones {
         out.layout = self.layout;
         out.samples_per_channel = 4;
         out.planes = vec![vec![f32::from(au[1]) / 100.0; 4]; self.layout.channels()];
-        Ok(None)
+        Ok(Decoded {
+            downmix: None,
+            concealment: match au[1] {
+                1 => Concealment::DATA_MISSING,
+                2 => Concealment::CHECKSUM_FAILED,
+                _ => Concealment::default(),
+            },
+        })
     }
     fn reset(&mut self) {}
 }
@@ -302,9 +309,9 @@ impl Holding {
 impl AudioDecoder for Holding {
     type Error = Error;
 
-    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Option<DownmixLevels>, Error> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, Error> {
         Self::stereo(out, 4, f32::from(au[0]) / 100.0);
-        Ok(None)
+        Ok(Decoded::default())
     }
     fn flush(&mut self, out: &mut AudioFrame) -> Result<(), Error> {
         self.flush?;
@@ -462,7 +469,7 @@ struct Channels;
 impl AudioDecoder for Channels {
     type Error = Error;
 
-    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Option<DownmixLevels>, Error> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, Error> {
         let speakers: &[Speaker] = match au[0] {
             1 => &[Speaker::FrontCenter],
             _ => &[Speaker::FrontLeft, Speaker::FrontRight],
@@ -471,7 +478,7 @@ impl AudioDecoder for Channels {
         out.layout = ChannelLayout::new(speakers.iter().copied()).unwrap();
         out.samples_per_channel = 4;
         out.planes = vec![vec![f32::from(au[1]) / 100.0; 4]; speakers.len()];
-        Ok(None)
+        Ok(Decoded::default())
     }
     fn reset(&mut self) {}
 }
@@ -527,4 +534,28 @@ fn a_video_decoder_charges_the_callers_budget() {
         .send(&stream, None)
         .unwrap_err();
     assert!(matches!(error, Error::Limit { .. }), "{error:?}");
+}
+
+#[test]
+fn audio_blocks_combine_reports_and_keep_the_carried_frames_report_separate() {
+    let mut audio = AudioSession::new(QueueLimits::AUDIO);
+    audio.load(Some(Tones::new([Speaker::FrontLeft, Speaker::FrontRight])));
+    for unit in [[48, 1], [48, 2], [44, 2]] {
+        audio.feed(&unit, None).unwrap();
+    }
+    let mut block = PcmBlock::default();
+    assert_eq!(audio.pull(None, 0, &mut block), 3);
+    assert_eq!(block.samples.len(), 16);
+    assert!(block.concealment.contains(Concealment::DATA_MISSING));
+    assert!(block.concealment.contains(Concealment::CHECKSUM_FAILED));
+
+    block.samples.clear();
+    assert_eq!(audio.pull(None, 0, &mut block), 0);
+    assert_eq!(block.sample_rate, 44_000);
+    assert_eq!(block.concealment, Concealment::CHECKSUM_FAILED);
+
+    block.samples.clear();
+    audio.feed(&[44, 3], None).unwrap();
+    assert_eq!(audio.pull(None, 0, &mut block), 1);
+    assert!(block.concealment.is_clean());
 }

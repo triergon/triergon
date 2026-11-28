@@ -60,6 +60,9 @@ Without `simd` the crate builds on stable and uses the scalar code. Each vector 
 performs the scalar operations in the same order, so output is identical where the vector
 unit follows IEEE 754 (AArch64); ARMv7 NEON flushes subnormals to zero.
 
+The `AudioDecoder` report combines skipped or missing SBR, PS fallback, missing
+channel elements and unchecked CRCs across the raw blocks of an ADTS access unit.
+
 ## Supported
 
 | Area | Coverage |

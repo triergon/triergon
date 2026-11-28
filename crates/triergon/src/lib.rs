@@ -106,8 +106,8 @@ pub use triergon_subtitles as subtitles;
 #[cfg(feature = "session")]
 pub mod codec {
     pub use triergon_codec::{
-        AudioDecoder, AudioFrame, ChannelLayout, Colour, DecodeError, DownmixLevels,
-        DynAudioDecoder, DynVideoDecoder, PictureView, Plane, SampleFormat, Speaker,
+        AudioDecoder, AudioFrame, ChannelLayout, Colour, Concealment, DecodeError, Decoded,
+        DownmixLevels, DynAudioDecoder, DynVideoDecoder, PictureView, Plane, SampleFormat, Speaker,
         SurroundEncoding, VideoDecoder,
     };
     /// Pixel formats, colour conversion and letterboxing.

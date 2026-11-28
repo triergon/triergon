@@ -3,6 +3,7 @@
 mod common;
 
 use common::{configuration, frame, rice_residual, subframe_header, verbatim};
+use triergon_codec::{AudioDecoder, Concealment};
 use triergon_codec_flac::compat::ffmpeg::CrcPolicy;
 use triergon_codec_flac::{AudioFrame, Budget, DecodeError, Decoder, Limits};
 
@@ -240,7 +241,12 @@ fn crc_mismatches_decode_unless_rejected() {
     let mut au = frame(2, 0, S16, &|b| verbatim(b, 16, &[1, 2]));
     *au.last_mut().unwrap() ^= 1;
     assert_eq!(integers(&mut decoder(1, 16), &au).unwrap(), [vec![1, 2]]);
+    let mut pcm = AudioFrame::default();
+    let ignored = AudioDecoder::decode(&mut decoder(1, 16), &au, &mut pcm).unwrap();
+    assert_eq!(ignored.concealment, Concealment::CHECKSUM_UNVERIFIED);
     let mut reporting = decoder(1, 16).with_crc_policy(CrcPolicy::Report);
+    let reported = AudioDecoder::decode(&mut reporting, &au, &mut pcm).unwrap();
+    assert_eq!(reported.concealment, Concealment::CHECKSUM_FAILED);
     let mut out = reporting.integer_frame();
     let info = reporting.decode_integer(&au, &mut out).unwrap();
     assert_eq!(info.crc_ok, Some(false));
@@ -253,6 +259,8 @@ fn crc_mismatches_decode_unless_rejected() {
         Some(true)
     );
     assert!(integers(&mut strict, &au).is_ok());
+    let decoded = AudioDecoder::decode(&mut reporting, &au, &mut pcm).unwrap();
+    assert!(decoded.concealment.is_clean());
 }
 
 #[test]

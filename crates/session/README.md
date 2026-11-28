@@ -52,6 +52,19 @@ and Vorbis (see `audio_configuration`) and ignores it for the others. Without th
 `codecs` feature, implement `VideoDecoder` and `AudioDecoder` (re-exported from
 triergon-codec) yourself.
 
+## Concealment
+
+Check `PcmBlock::concealment` before submitting a block to the sink. It combines the
+reports of the access units that contributed samples, including a partly trimmed
+unit. A unit that contributes no samples adds no flags. A frame carried across a
+change in rate or layout contributes its report to the block that receives it.
+The end-of-stream drain adds no new access-unit report.
+
+Use `TrackDecoder::decode` when the caller needs a separate report for each packet.
+It returns `Decoded` alongside the output in `AudioFrame`, including a report for
+packets whose samples are fully trimmed. Inspect `concealment` before rendering or
+storing the PCM and use `downmix` for stream-supplied mix levels.
+
 ## Features
 
 | Feature | Default | Effect |

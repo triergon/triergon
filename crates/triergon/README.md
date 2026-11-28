@@ -122,6 +122,15 @@ and for ISO BMFF on a sequential source it reads the movie: the tracks, every pa
 track, size, times and bytes, and how the read ended, against FFmpeg's MOV demuxer on
 the same pipe.
 
+### Audio concealment
+
+`session::TrackDecoder::decode` fills the presented PCM and returns
+`codec::Decoded` for the packet. Inspect `decoded.concealment` before using
+the samples. A player can play the output and log conditions such as missing
+coded data. A caller that requires verified checksums can reject output
+flagged as failed or unverified. A clocked `session::AudioSession` combines
+reports from the contributing packets in `session::PcmBlock::concealment`.
+
 ## Features and lower-level crates
 
 | Feature | Default | Module | Through `AnyReader` |

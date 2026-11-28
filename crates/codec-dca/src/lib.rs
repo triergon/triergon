@@ -32,7 +32,7 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, 
 
 use compat::ffmpeg::Policy;
 use frame::FrameDecoder;
-use triergon_codec::{AudioDecoder, BudgetVec, DownmixLevels};
+use triergon_codec::{AudioDecoder, BudgetVec, Decoded};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,13 +139,9 @@ impl Decoder {
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Decoder::decode(self, au, out)?;
-        Ok(None)
+        Ok(Decoded::default())
     }
 
     fn reset(&mut self) {

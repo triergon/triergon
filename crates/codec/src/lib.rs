@@ -164,6 +164,55 @@ pub enum SurroundEncoding {
     ProLogicII,
 }
 
+/// Conditions encountered while producing audio for one or more access units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Concealment(u16);
+
+impl Concealment {
+    /// A signalled audio extension was skipped.
+    pub const EXTENSION_SKIPPED: Self = Self(1 << 0);
+    /// An expected audio extension was absent.
+    pub const EXTENSION_MISSING: Self = Self(1 << 1);
+    /// Unusable stereo parameters caused the decoder to fall back.
+    pub const STEREO_FALLBACK: Self = Self(1 << 2);
+    /// Coded data needed for part of the output was absent.
+    pub const DATA_MISSING: Self = Self(1 << 3);
+    /// A signalled checksum was left unchecked.
+    pub const CHECKSUM_UNVERIFIED: Self = Self(1 << 4);
+    /// The decoder reused previous audio or substituted silence for a repeated block.
+    pub const FRAME_REPEATED: Self = Self(1 << 5);
+    /// The access unit ended before the coded data was complete.
+    pub const INPUT_TRUNCATED: Self = Self(1 << 6);
+    /// A checked checksum failed.
+    pub const CHECKSUM_FAILED: Self = Self(1 << 7);
+    /// An unsupported coding tool caused the decoder to fall back.
+    pub const UNSUPPORTED_TOOL: Self = Self(1 << 8);
+
+    /// Whether the decoder reported no conditions.
+    pub const fn is_clean(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether all the supplied conditions occurred.
+    pub const fn contains(self, conditions: Self) -> bool {
+        self.0 & conditions.0 == conditions.0
+    }
+
+    /// Adds conditions to the report.
+    pub fn insert(&mut self, conditions: Self) {
+        self.0 |= conditions.0;
+    }
+}
+
+/// Stream metadata and decoding conditions for one successful audio access unit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Decoded {
+    /// Downmix parameters carried by the stream, when available.
+    pub downmix: Option<DownmixLevels>,
+    /// Conditions encountered while decoding the access unit.
+    pub concealment: Concealment,
+}
+
 /// An Annex-B video decoder with caller timestamps carried through reordering.
 pub trait VideoDecoder: Send {
     /// Why the decoder refuses an access unit: [`DecodeError`], or its crate's own enum
@@ -208,13 +257,9 @@ pub trait AudioDecoder: Send {
     type Error;
 
     /// Replace `out` with the output of `au` (`samples_per_channel == 0` when it
-    /// produced none). Returns the stream's downmix metadata, if it carries any. A
-    /// refused access unit leaves the decoder usable.
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, Self::Error>;
+    /// produced none). Returns any stream downmix metadata and the access unit's
+    /// concealment report. A refused access unit leaves the decoder usable.
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, Self::Error>;
     /// Samples at the start of the stream that carry no signal and are discarded unless
     /// the container says otherwise (the Opus pre-skip); 0 for most decoders.
     fn delay(&self) -> usize {
@@ -289,7 +334,7 @@ where
 {
     type Error = E;
 
-    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Option<DownmixLevels>, E> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, E> {
         self.decoder.decode(au, out).map_err(Into::into)
     }
     fn delay(&self) -> usize {

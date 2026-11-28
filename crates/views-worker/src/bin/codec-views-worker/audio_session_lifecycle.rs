@@ -3,7 +3,7 @@
 use std::{ffi::OsString, io::Write};
 
 use triergon::{Error, PacketInfo, RandomAccess, TimeBase, TrackId, Trim};
-use triergon_codec::{AudioDecoder, AudioFrame, ChannelLayout, DownmixLevels, SampleFormat};
+use triergon_codec::{AudioDecoder, AudioFrame, ChannelLayout, Decoded, SampleFormat};
 use triergon_harness_protocol::digest::signed;
 use triergon_session::{
     AudioCodec, AudioSession, Discard, FeedError, OnRefusal, PcmBlock, Planar, Planes, QueueLimits,
@@ -76,17 +76,13 @@ impl CallerPcm {
 impl AudioDecoder for CallerPcm {
     type Error = Error;
 
-    fn decode(
-        &mut self,
-        unit: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, Error> {
+    fn decode(&mut self, unit: &[u8], out: &mut AudioFrame) -> Result<Decoded, Error> {
         let ([scale @ (1 | 2)], data) = unit.split_at_checked(1).ok_or(REFUSED)? else {
             return Err(REFUSED);
         };
         Self::frame(out, data, u32::from(*scale) * RATE)?;
         self.had_input = true;
-        Ok(None)
+        Ok(Decoded::default())
     }
 
     fn delay(&self) -> usize {

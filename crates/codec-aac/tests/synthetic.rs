@@ -1,5 +1,5 @@
 //! Self-contained ADTS tests with synthetic (self-authored) bitstreams.
-use triergon_codec::Budget;
+use triergon_codec::{AudioDecoder, Budget, Concealment};
 use triergon_codec_aac::compat::ffmpeg::Policy;
 use triergon_codec_aac::{
     AudioFrame, DecodeError, Decoder, Feature, Limits, RawLcConfig, RawLcDecoder, Speaker,
@@ -462,27 +462,26 @@ fn crc_protected_and_multiple_raw_data_blocks() {
 
     let mut d = Decoder::new();
     let mut f = AudioFrame::default();
-    d.decode(&adts(1, 3, 2, &[block(true)], true), &mut f)
-        .unwrap();
+    let report =
+        AudioDecoder::decode(&mut d, &adts(1, 3, 2, &[block(true)], true), &mut f).unwrap();
     assert_eq!(f.samples_per_channel, 1024);
-    assert!(d.decode_info().contains(DecodeInfo::CHECKSUM_UNVERIFIED));
+    assert!(report.concealment.contains(DecodeInfo::CHECKSUM_UNVERIFIED));
     assert_eq!(
         f.layout.speakers(),
         &[Speaker::FrontLeft, Speaker::FrontRight]
     );
     // three raw_data_blocks in one ADTS frame, with and without CRC
     for crc in [false, true] {
-        d.decode(
+        let decoded = AudioDecoder::decode(
+            &mut d,
             &adts(1, 3, 2, &[block(true), block(true), block(true)], crc),
             &mut f,
         )
         .unwrap();
         assert_eq!(f.samples_per_channel, 3 * 1024);
         assert_eq!(f.planes.len(), 2);
-        assert_eq!(
-            d.decode_info().contains(DecodeInfo::CHECKSUM_UNVERIFIED),
-            crc
-        );
+        assert_eq!(decoded.concealment.is_clean(), !crc);
+        assert_eq!(decoded.concealment, d.decode_info());
     }
     assert!(d.decode(&[], &mut f).is_err());
     assert_eq!(d.decode_info(), DecodeInfo::default());
@@ -866,16 +865,57 @@ fn an_sbr_payload_that_does_not_parse_leaves_the_frame_without_sbr_data() {
     let mut decoder = Decoder::new();
     let mut frame = AudioFrame::default();
     let (mut at, mut samples) = (0, 0);
-    let mut skipped_extension = false;
+    let mut report = Concealment::default();
     while let Some((offset, header)) = triergon_codec_aac::adts::find_frame(&stream, at) {
         let end = offset + header.frame_length;
-        decoder.decode(&stream[offset..end], &mut frame).unwrap();
-        skipped_extension |= decoder
-            .decode_info()
-            .contains(DecodeInfo::EXTENSION_SKIPPED);
+        let decoded = AudioDecoder::decode(&mut decoder, &stream[offset..end], &mut frame).unwrap();
+        report.insert(decoded.concealment);
         samples += frame.samples_per_channel;
         at = end;
     }
     assert_eq!(samples, 4 * 2048);
-    assert!(skipped_extension);
+    assert!(report.contains(DecodeInfo::EXTENSION_SKIPPED));
+}
+
+#[test]
+fn an_access_unit_reports_a_missing_configured_element_in_any_raw_block() {
+    let mut decoder = Decoder::new();
+    let mut frame = AudioFrame::default();
+    let good = block(true);
+    let damaged = adts(1, 3, 2, &[good.clone(), vec![0xe0], good], false);
+    let report = AudioDecoder::decode(&mut decoder, &damaged, &mut frame).unwrap();
+    assert!(report.concealment.contains(Concealment::DATA_MISSING));
+    assert_eq!(frame.samples_per_channel, 3 * 1024);
+    assert!(
+        frame
+            .planes
+            .iter()
+            .all(|plane| plane[1024..2048].iter().all(|&s| s == 0.0))
+    );
+}
+
+#[test]
+fn reports_missing_sbr_and_invalid_stereo_parameters() {
+    for (stream, expected) in [
+        (
+            &include_bytes!("../../../harness/codecs/aac/ps/open/ps-open-sbr-after-missing.adts")[..],
+            Concealment::EXTENSION_MISSING,
+        ),
+        (
+            &include_bytes!("../../../harness/codecs/aac/ps/open/ps-open-noext-after-error.adts")[..],
+            Concealment::STEREO_FALLBACK,
+        ),
+    ] {
+        let mut decoder = Decoder::new();
+        let mut frame = AudioFrame::default();
+        let mut at = 0;
+        let mut report = Concealment::default();
+        while let Some((offset, header)) = triergon_codec_aac::adts::find_frame(stream, at) {
+            at = offset + header.frame_length;
+            let decoded =
+                AudioDecoder::decode(&mut decoder, &stream[offset..at], &mut frame).unwrap();
+            report.insert(decoded.concealment);
+        }
+        assert!(report.contains(expected), "{report:?}");
+    }
 }

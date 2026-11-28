@@ -38,7 +38,7 @@ use header::AudioCodingMode;
 use header::{check_crc, peek_chanmap};
 use quant::{GROUP_TABLES, GroupTables};
 use substream::{BlockSink, LFE, NCH, PlaneMap, Substream};
-use triergon_codec::{AudioDecoder, Charged, DownmixLevels, Reservation};
+use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
 
 /// Maximum number of output channels (A/52 Annex E 3.8.2: at most 16 per program).
 pub const MAX_CHANNELS: usize = 16;
@@ -118,6 +118,8 @@ pub struct FrameInfo {
     /// Set when some or all blocks were replaced by a repeat of the last decoded block
     /// (A/52 7.10 "block repeat" concealment, which FFmpeg 9.0.2 also applies).
     pub concealed: Option<DecodeError>,
+    /// Combined report across every syncframe in the access unit.
+    pub concealment: Concealment,
     /// Coding tools independent substream 0 used.
     pub features: FrameFeatures,
     /// Downmix metadata codes of independent substream 0 as transmitted.
@@ -337,6 +339,9 @@ impl Decoder {
         self.prepare_output(out, &layout, rate, samples)?;
         let mut info = FrameInfo::new(&first, layout, rate);
         info.crc_ok = crc_ok;
+        if !crc_ok {
+            info.concealment.insert(Concealment::CHECKSUM_FAILED);
+        }
         self.decode_substreams(au, &program, &maps, out, &mut info)?;
         self.remember_last_block(out, dual_mono);
         if self.opts.compat == Policy::Specification {
@@ -429,7 +434,7 @@ impl Decoder {
                 {
                     return Err(e);
                 }
-                info.concealed.get_or_insert(e);
+                info.report_repeat(e);
                 let repeat_from = (self.last_layout == Some((info.layout, info.dual_mono)))
                     .then_some(&*self.last_block);
                 repeat_blocks(out, &map, blk..h.num_blocks, repeat_from);
@@ -548,9 +553,8 @@ impl Decoder {
                 }
             }
         }
-        Ok(FrameInfo {
+        let mut info = FrameInfo {
             dialnorm,
-            concealed: Some(truncated),
             downmix_codes: self.indep.downmix,
             // The header of the truncated frame is not decoded; repeat the last info.
             downmix: if same {
@@ -564,11 +568,24 @@ impl Decoder {
                 )
             },
             ..FrameInfo::new(first, layout, rate)
-        })
+        };
+        info.report_repeat(truncated);
+        info.concealment.insert(Concealment::CHECKSUM_UNVERIFIED);
+        Ok(info)
     }
 }
 
 impl FrameInfo {
+    fn report_repeat(&mut self, reason: DecodeError) {
+        self.concealed.get_or_insert(reason);
+        self.concealment.insert(Concealment::FRAME_REPEATED);
+        match reason {
+            DecodeError::Truncated { .. } => self.concealment.insert(Concealment::INPUT_TRUNCATED),
+            DecodeError::Unsupported(_) => self.concealment.insert(Concealment::UNSUPPORTED_TOOL),
+            _ => {}
+        }
+    }
+
     /// The summary of an access unit led by `first`, before any syncframe is decoded.
     fn new(first: &FrameHeader, layout: ChannelLayout, sample_rate: u32) -> Self {
         FrameInfo {
@@ -584,6 +601,7 @@ impl FrameInfo {
             substreams: 0,
             crc_ok: false,
             concealed: None,
+            concealment: Concealment::default(),
             features: FrameFeatures::default(),
             downmix_codes: DownmixCodes::default(),
             downmix: None,
@@ -735,13 +753,12 @@ fn dependent<'a>(
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         let info = Decoder::decode(self, au, out)?;
-        Ok(info.downmix.map(|info| info.levels()))
+        Ok(Decoded {
+            downmix: info.downmix.map(|info| info.levels()),
+            concealment: info.concealment,
+        })
     }
 
     fn reset(&mut self) {

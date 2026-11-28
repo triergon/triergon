@@ -31,7 +31,7 @@ use compat::ffmpeg::CrcPolicy;
 use frame::FrameDecoder;
 use output::{FloatOutput, IntegerOutput};
 use stream::Stream;
-use triergon_codec::{AudioDecoder, DownmixLevels, Reservation};
+use triergon_codec::{AudioDecoder, Concealment, Decoded, Reservation};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,13 +151,16 @@ impl Decoder {
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
-        Decoder::decode(self, au, out)?;
-        Ok(None)
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
+        let info = Decoder::decode(self, au, out)?;
+        Ok(Decoded {
+            downmix: None,
+            concealment: match info.crc_ok {
+                Some(true) => Concealment::default(),
+                Some(false) => Concealment::CHECKSUM_FAILED,
+                None => Concealment::CHECKSUM_UNVERIFIED,
+            },
+        })
     }
 
     fn reset(&mut self) {

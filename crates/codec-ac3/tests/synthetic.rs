@@ -2,7 +2,7 @@
 //! typed errors. The frames are built bit by bit from the A/52:2018 syntax tables.
 
 use triergon_bitstream::crc::crc16_a52 as crc16;
-use triergon_codec::{Budget, Error};
+use triergon_codec::{AudioDecoder, Budget, Concealment, Error};
 use triergon_codec_ac3::compat::ffmpeg::Policy;
 use triergon_codec_ac3::{
     AudioFrame, CrcPolicy, DecodeError, Decoder, DecoderOptions, Feature, Limits, NoiseMode,
@@ -176,7 +176,8 @@ fn decodes_silent_mono_frame() {
     assert_eq!(out.samples_per_channel, 1536);
     assert!(out.planes[0].iter().all(|&v| v == 0.0));
     assert!(info.downmix.is_none());
-    dec.decode(&mono_frame(0), &mut out).unwrap();
+    let decoded = AudioDecoder::decode(&mut dec, &mono_frame(0), &mut out).unwrap();
+    assert!(decoded.concealment.is_clean());
     assert_eq!(out.samples_per_channel, 1536);
     assert_eq!(out.planes[0].len(), 1536);
 }
@@ -229,6 +230,8 @@ fn crc_mismatch_is_reported_or_rejected() {
         !info.crc_ok,
         "default policy decodes and reports (FFmpeg-compatible)"
     );
+    let decoded = AudioDecoder::decode(&mut Decoder::new(), &f, &mut out).unwrap();
+    assert_eq!(decoded.concealment, Concealment::CHECKSUM_FAILED);
     let mut strict = Decoder::new().with_options(DecoderOptions {
         crc: CrcPolicy::Reject,
         ..Default::default()
@@ -269,6 +272,16 @@ fn truncated_ac3_frame_repeats_last_block() {
     ));
     assert_eq!(out.samples_per_channel, 1536);
     assert_eq!(info.dialnorm, 27);
+    let decoded = AudioDecoder::decode(&mut dec, &f[..100], &mut out).unwrap();
+    assert_eq!(decoded.concealment, info.concealment);
+    for flag in [
+        Concealment::FRAME_REPEATED,
+        Concealment::INPUT_TRUNCATED,
+        Concealment::CHECKSUM_UNVERIFIED,
+    ] {
+        assert!(decoded.concealment.contains(flag));
+    }
+    assert!(!decoded.concealment.contains(Concealment::CHECKSUM_FAILED));
 }
 
 #[test]
@@ -342,6 +355,43 @@ fn eac3_header(strmtyp: u32, sid: u32, frmsiz: u32) -> Vec<u8> {
     w.put(0, 1);
     w.put(16, 5);
     w.bytes(16)
+}
+
+#[test]
+fn unsupported_enhanced_coupling_is_reported_when_audio_is_repeated() {
+    let mut w = BitWriter::default();
+    w.put(0x0b77, 16);
+    w.put(0, 2 + 3); // independent substream 0
+    w.put(31, 11); // 64-byte syncframe
+    w.put(0, 2); // 48 kHz
+    w.put(0, 2); // one block
+    w.put(2, 3); // stereo
+    w.put(0, 1); // no LFE
+    w.put(16, 5); // E-AC-3
+    w.put(27, 5); // dialnorm
+    w.put(0, 5); // no compression, mix metadata, info metadata, convsync or additional BSI
+    w.put(0, 2 + 8); // frame SNR strategy and optional fields disabled
+    w.put(1, 1); // coupling in the first block
+    w.put(0, 2 * 3); // exponent strategies
+    w.put(0, 1); // no converter exponent strategy
+    w.put(0, 10); // frame SNR
+    w.put(0, 2); // no dynamic range or spectral extension
+    w.put(1, 1); // enhanced coupling
+    let mut unit = w.bytes(64);
+    let crc = crc16(0, &unit[2..62]);
+    unit[62..].copy_from_slice(&crc.to_be_bytes());
+
+    let mut frame = AudioFrame::default();
+    let mut decoder = Decoder::new().with_options(DecoderOptions {
+        compat: Policy::Reference,
+        ..Default::default()
+    });
+    let mut expected = Concealment::FRAME_REPEATED;
+    expected.insert(Concealment::UNSUPPORTED_TOOL);
+    let decoded = AudioDecoder::decode(&mut decoder, &unit, &mut frame).unwrap();
+    assert_eq!(decoded.concealment, expected);
+    assert_eq!(frame.samples_per_channel, 256);
+    assert!(AudioDecoder::decode(&mut Decoder::new(), &unit, &mut frame).is_err());
 }
 
 #[test]
