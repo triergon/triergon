@@ -946,6 +946,14 @@ pub(crate) fn tns_filter(
     coef: &mut [f32],
     kind: TnsKind,
 ) {
+    match kind {
+        TnsKind::AllPole => walk_tns::<true>(tns, info, cfg, coef),
+        TnsKind::AllZero => walk_tns::<false>(tns, info, cfg, coef),
+    }
+}
+
+#[inline(never)] // Keep the order-dependent recurrence outside the channel parser.
+fn walk_tns<const ALL_POLE: bool>(tns: &Tns, info: &IcsInfo, cfg: &CoreCfg, coef: &mut [f32]) {
     let short = info.window_sequence == WindowSequence::EightShort;
     let max_bands = if short {
         TNS_MAX_BANDS_SHORT[cfg.sf_index]
@@ -978,23 +986,14 @@ pub(crate) fn tns_filter(
                 };
                 let x = spec[k];
                 let mut y = x;
-                if kind == TnsKind::AllPole {
-                    for j in 0..order {
-                        y = (-state[j]).mul_add(lpc[j + 1], y);
-                    }
-                    for j in (1..order).rev() {
-                        state[j] = state[j - 1];
-                    }
-                    state[0] = y;
-                } else {
-                    for j in 0..order {
-                        y = state[j].mul_add(lpc[j + 1], y);
-                    }
-                    for j in (1..order).rev() {
-                        state[j] = state[j - 1];
-                    }
-                    state[0] = x;
+                for j in 0..order {
+                    let tap = if ALL_POLE { -state[j] } else { state[j] };
+                    y = tap.mul_add(lpc[j + 1], y);
                 }
+                for j in (1..order).rev() {
+                    state[j] = state[j - 1];
+                }
+                state[0] = if ALL_POLE { y } else { x };
                 spec[k] = y;
             }
         }
