@@ -168,18 +168,16 @@ mod worker {
         }
     }
 
-    fn play(
+    fn open_engine(
         pool: &Budget,
         data: &Bytes,
-        next: Option<&Bytes>,
         layout: Layout,
-        views: &mut Views<'_>,
-    ) -> triergon_core::Result<()> {
-        let cancel = AtomicBool::new(false);
+        cancel: &AtomicBool,
+    ) -> triergon_core::Result<(Engine, SourceOwner<ByteSource>)> {
         let work = || WorkBudget::new(1 << 16);
         let capabilities = caps(data, layout.seekable());
         let source = SourceOwner::new(ByteSource::new(SOURCE, data.clone(), WINDOW)?);
-        let (engine, source) = match layout {
+        let opened = match layout {
             Layout::Matroska => (
                 Engine::matroska(triergon_matroska::Reader::new(
                     pool,
@@ -229,7 +227,7 @@ mod worker {
                     )?,
                     _ => Mp4Open::new(selected, limits)?,
                 };
-                while !matches!(opener.advance(&mut work(), &cancel)?, OpenProgress::Ready) {}
+                while !matches!(opener.advance(&mut work(), cancel)?, OpenProgress::Ready) {}
                 let opened = opener.finish()?;
                 let limits = PlanLimits::default();
                 let mut index = if layout == Layout::TimingPolicy {
@@ -237,7 +235,7 @@ mod worker {
                 } else {
                     Mp4IndexJob::new(&opened.movie, limits)?
                 };
-                while !index.poll(&mut work(), &cancel)? {}
+                while !index.poll(&mut work(), cancel)? {}
                 let mut plan = index.finish()?;
                 while !plan.identify_tracks(ConfigurationLimits::default(), &mut work())? {}
                 let engine = if layout == Layout::Progressive {
@@ -253,6 +251,19 @@ mod worker {
                 (engine, opened.source)
             }
         };
+        Ok(opened)
+    }
+
+    fn play(
+        pool: &Budget,
+        data: &Bytes,
+        next: Option<&Bytes>,
+        layout: Layout,
+        views: &mut Views<'_>,
+    ) -> triergon_core::Result<()> {
+        let cancel = AtomicBool::new(false);
+        let work = || WorkBudget::new(1 << 16);
+        let (engine, source) = open_engine(pool, data, layout, &cancel)?;
         let has_mp4 = engine.mp4_plan().is_some();
         let has_matroska = engine.matroska_reader().is_some();
         if has_mp4
