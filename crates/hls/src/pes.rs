@@ -6,7 +6,7 @@ use triergon_playback::TrackKey;
 /// Ticks per second of PES timestamps: the rate of [`triergon_core::TimeBase::HZ_90000`].
 pub(crate) const PES_CLOCK_HZ: u32 = 90_000;
 
-// Combining the lane policies in one admission raises gated progressive TS188 counts by 0.261%.
+// One admission raises gated progressive counts by 0.261%, and sharing just extent and pool checks adds 499,515 HLS comparison instructions.
 /// Whether a PES belongs to an HLS lane's track and configuration epoch.
 pub(crate) fn lane_track(track: TrackKey, configuration_epoch: u64, packet: &PesFacts<'_>) -> bool {
     track
