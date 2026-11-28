@@ -971,20 +971,7 @@ pub(crate) fn confirm_control_only_entity(
                 }
             }
             Step::Yield => {}
-            Step::NeedInput(request) => {
-                let offset = usize::try_from(request.offset)?;
-                let end = raw.len().min(offset.saturating_add(request.maximum));
-                if offset < end {
-                    input.provide_owned(InputWindow::new(
-                        request.source,
-                        request.token,
-                        request.offset,
-                        raw.slice(offset..end)?,
-                    )?)?;
-                } else {
-                    input.finish(request.source, request.token)?;
-                }
-            }
+            Step::NeedInput(request) => provide_input(&mut input, raw, request)?,
             Step::End(_) => {
                 let end = demux
                     .media_entity_end(&mut input, &mut WorkBudget::new(WORK), cancel)?
