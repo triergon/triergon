@@ -1,6 +1,4 @@
-//! The reader-facing control of the envelope: compact typed delivery of leaf
-//! events, typed leaf admission, scan prefixes, and the storage walk of the
-//! envelope's state. There is one core `InputCursor` and no second buffered layer.
+//! Envelope event projection, leaf admission, scan prefixes and storage accounting.
 use super::{
     Admit, BodyStage, ElementHeader, ElementReader, ParseStep, Phase, SIMPLE_BLOCK, ScanBody,
 };
@@ -68,8 +66,7 @@ impl ElementReader {
             _ => None,
         }
     }
-    /// One shared envelope engine pauses before leaf allocation for typed
-    /// admission. No zero-work probe, one-unit facade, second parser or I/O.
+    /// Advance the envelope until typed admission needs to approve a leaf allocation.
     #[cfg(test)]
     pub(crate) fn step_typed_envelope(
         &mut self,

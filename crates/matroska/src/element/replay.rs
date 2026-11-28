@@ -310,10 +310,8 @@ impl ElementReader {
             }
         }
     }
-    /// The seek byte policy, with the ordinary typed leaf admission
-    /// boundary exposed to the state-history job. One parser and one cursor.
-    /// With `admission`, that job's own admission rule is applied inside the
-    /// envelope instead of pausing for it after each leaf header.
+    /// Advance the seek scan within its byte allowance. When present, `admission`
+    /// decides whether to retain a leaf as soon as its header is known.
     pub(crate) fn step_typed_seek_operation(
         &mut self,
         remaining: &mut u64,

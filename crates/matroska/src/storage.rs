@@ -138,8 +138,7 @@ impl<T: AsRef<str> + ?Sized> PartialEq<T> for SharedText {
 }
 impl Eq for SharedText {}
 
-/// Internal compatibility wrapper: slices remain convenient while all vector
-/// growth goes through the core's old-plus-replacement reservation protocol.
+/// Pool-charged vector whose growth holds both allocations until copying finishes.
 #[derive(Debug)]
 pub(crate) struct StorageVec<T>(pub(crate) BudgetVec<T>);
 impl<T> StorageVec<T> {

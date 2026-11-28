@@ -224,7 +224,9 @@ ContentEncodingType, ContentCompAlgo and ContentCompSettings keep their last occ
 because tracking their occurrences was measured to cost every open of an encoded track
 0.1% instructions. A second Cues or Attachments element fails (`duplicate Cues`,
 `duplicate Attachments`): it is refused after its bytes are read, and passing it over
-there would leave the slot the reader reserved for it in use.
+there would leave the slot the reader reserved for it in use. Additional Tracks
+elements extend the current configuration. Each Info or Chapters element is
+available as a separate document.
 
 **Reference compatibility.** The reader follows the specifications. The `compat`
 modules reproduce FFmpeg's Matroska demuxer where a consumer needs its result, and
@@ -233,6 +235,11 @@ clock, `compat::seek` its block-start audio selection after a subtitle seek, and
 `compat::block_additions` configures readers to admit WebM VP9's implicit ITU-T T.35
 addition (BlockAddID 4 without a declared MaxBlockAdditionID) and projects block
 additions to the packet side data and HDR10+ events FFmpeg attaches to packets.
+The reader's compatibility policy enables implicit WebM additions in block
+validation and uses block-start audio selection for the compatibility seek.
+The compatibility seek clock uses the integral sample rate for recovery delay
+and 48 kHz for Opus. For immutable input, the source created by
+`compat::block_additions::owned_source` enables the same admission policy.
 
 **Segment metadata.** Each `metadata::SharedDocument` owns one source buffer; `Edition`,
 `Chapter`, `Tag`, `SimpleTag`, `SegmentInfo` and `Attachment` are borrowed views with no

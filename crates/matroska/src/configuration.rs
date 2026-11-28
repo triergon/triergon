@@ -176,9 +176,7 @@ pub(crate) struct ConfigurationJob {
     webm_vp9_t35: bool,
 }
 impl ConfigurationJob {
-    /// Internal seam, not a public raw-Track admission API. The future Tracks
-    /// builder must create this vector in pool and complete all source validation
-    /// before calling it. No untracked Vec is adopted here.
+    /// Wrap tracks already validated and allocated in `pool` by the Tracks builder.
     pub(crate) fn from_validated_vec(
         tracks: BudgetVec<Track>,
         pool: &Budget,

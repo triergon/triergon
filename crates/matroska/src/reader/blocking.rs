@@ -72,8 +72,8 @@ const SOURCE: SourceId = SourceId(1);
 /// Input window and per-step work of a blocking reader.
 const WINDOW: usize = 8192;
 const WORK: u64 = 8192;
-/// Blocking adapter over the same retained typed jobs. It adds only std I/O
-/// supply; it does not own a second input cursor, parser, clock or pool.
+/// Read Matroska packets from a blocking I/O source using the push reader's
+/// parser, clock and storage pool.
 #[derive(Debug)]
 pub struct BlockingReader<R: Read> {
     reader: Reader,
