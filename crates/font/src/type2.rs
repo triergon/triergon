@@ -135,7 +135,7 @@ operators! {
 pub enum Operand<T> {
     /// A complete signed integer or 16.16 operand, converted to the requested unit.
     Number(T),
-    /// The byte begins an operator. No more bytes were read.
+    /// The byte does not begin an operand of this kind. No more bytes were read.
     Operator,
     /// The input ends inside a multibyte integer operand.
     ShortInteger,

@@ -97,23 +97,7 @@ impl TryFrom<Time> for Timestamp {
 
 /// Renders frames of scripts as libass's renderer does.
 ///
-/// ```no_run
-/// use triergon_ass::{Fonts, Options, Renderer, Script, Settings, Size, Timestamp};
-/// use triergon_core::{Budget, Bytes};
-///
-/// let budget = Budget::new(256 << 20)?;
-/// let font = Bytes::try_from_vec(&budget, std::fs::read("Arimo-Regular.ttf")?).map_err(|e| e.error)?;
-/// let fonts = Fonts { attached: vec![font], ..Fonts::default() };
-/// let mut settings = Settings::new(Size::new(1920, 1080));
-/// settings.storage = Some(Size::new(1280, 720));
-/// let mut renderer = Renderer::new(&budget, &settings, &fonts)?;
-/// let script = Script::parse(&budget, &std::fs::read("subtitles.ass")?, &Options::default())?;
-/// let time = Timestamp::from_milliseconds(1500);
-/// for image in renderer.render(&script, time)?.images {
-///     let _ = (image.kind, image.x, image.y, image.colour, image.rows());
-/// }
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
+/// See the [crate's compositing example](crate#usage) for rendering into an RGBA frame.
 #[derive(Debug)]
 pub struct Renderer {
     canvas: Canvas,

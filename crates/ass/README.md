@@ -229,9 +229,9 @@ first, never an entry the previous frame's images still hold, so eviction never
 changes a change value. Requested fonts and the faces they gathered are kept up to
 `CacheLimits::fonts` font descriptions (10,000 by default); libass keeps them
 all, so a caller that wants libass's behaviour sets it to `usize::MAX`. Shaping
-plans are kept up to 256. The renderer keeps its own collision placements for each live script. Renderers
-can share a parsed script and preserve their own placements across frames. Cache
-and collision storage are charged to the renderer's budget.
+plans are kept up to 256. Renderers can share a parsed script, and each keeps its
+own collision placements across frames. Cache and collision storage are charged
+to the renderer's budget.
 
 ## Target-dependent results
 

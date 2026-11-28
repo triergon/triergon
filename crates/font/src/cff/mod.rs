@@ -65,7 +65,6 @@ struct Private {
 /// Adobe charmap a name-keyed CFF face gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Encoding {
-    /// The Adobe encoding of this charmap.
     pub(crate) id: EncodingKind,
     /// The glyph of each code, zero for none.
     pub(crate) glyphs: [u16; 256],
