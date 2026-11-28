@@ -184,8 +184,6 @@ pub struct Encoder {
     // Option<NonZeroU8> spilled macroblock-loop registers and added up to 0.37% instructions.
     skipped_at: BudgetVec<u8>,
     /// Macroblocks skipped again from `skipped_at` without coding a residual.
-    #[cfg(test)]
-    reused_skips: usize,
     /// Macroblocks identical to the previous source (scene-score scratch).
     unchanged: BudgetVec<u32>,
     /// Per-block quantised levels of the macroblock being coded; entries are
@@ -252,8 +250,6 @@ impl Encoder {
                 2 * g.chroma_stride() * g.macroblock_height() * 8,
             )?,
             skipped_at: BudgetVec::try_filled(budget, 0, mbs)?,
-            #[cfg(test)]
-            reused_skips: 0,
             unchanged: BudgetVec::try_filled(budget, 0, mbs)?,
             levels: [[0; 64]; 6],
             index: 0,

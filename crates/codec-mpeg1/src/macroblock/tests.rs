@@ -209,11 +209,6 @@ fn skips_reused_for_a_repeated_picture_match_the_computed_path() {
         assert_eq!(reused.reference.cb(), computed.reference.cb());
         assert_eq!(reused.reference.cr(), computed.reference.cr());
     }
-    assert!(
-        reused.reused_skips > 0,
-        "no macroblock was skipped for reuse"
-    );
-    assert_eq!(computed.reused_skips, 0);
 }
 
 #[test]
@@ -241,4 +236,31 @@ fn the_intra_probe_counts_the_same_bits_without_reconstructing() {
     assert!(probe.recon.cb().iter().all(|&sample| sample == 2));
     assert!(probe.recon.cr().iter().all(|&sample| sample == 3));
     assert_ne!(probe.recon.y(), final_pass.recon.y());
+}
+
+#[test]
+fn a_reused_skip_leaves_reconstructed_samples_in_place() {
+    let mut e = encoder();
+    let mut picture = CodedPicture::new(e.cfg.geometry);
+    picture.y_mut().fill(13);
+    e.reference.y_mut().fill(13);
+    e.recon.y_mut().fill(42);
+    e.skipped_at[0] = 4;
+    let inter = Inter {
+        mv: Mv::ZERO,
+        f_code: 1,
+        edge: false,
+        tight: false,
+        repeated: true,
+    };
+    let mut state = SliceState::new(4);
+    e.inter_mb(&picture, 0, 0, 0, &mut state, inter);
+    assert_eq!(state.skipped, 1);
+    assert!(e.recon.y().iter().all(|&sample| sample == 42));
+
+    e.skipped_at[0] = 0;
+    let mut state = SliceState::new(4);
+    e.inter_mb(&picture, 0, 0, 0, &mut state, inter);
+    assert_eq!(state.skipped, 1);
+    assert!(e.recon.y().iter().all(|&sample| sample == 13));
 }
