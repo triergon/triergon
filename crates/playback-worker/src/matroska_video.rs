@@ -10,10 +10,14 @@ use crate::matroska::{AVC_AAC, HEVC_DOLBY, WORK, ready};
 use crate::runner::{Invocation, Result, Totals, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::matroska::{
-    MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep, MatroskaFeedSetup,
-    MatroskaHevcDolbySetup, MatroskaPacketTiming, MatroskaVideoSeekGate,
+    MatroskaAvcClock, MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
+    MatroskaFeedSetup, MatroskaHevcClock, MatroskaHevcDolbyFeed, MatroskaHevcDolbySetup,
+    MatroskaPacketTiming, MatroskaTrackFeed, MatroskaVideoSeekGate,
 };
-use triergon_core::{Budget, Bytes, SourceId, Time, WorkBudget};
+use triergon_core::{
+    Budget, Bytes, SourceId, Time, WorkBudget,
+    container::{MediaKind, TrackInfo},
+};
 use triergon_harness_protocol::digest::{fold, signed};
 use triergon_matroska::{Event as MkvEvent, Reader};
 use triergon_playback::{
@@ -91,6 +95,16 @@ impl Work {
     }
 }
 
+enum Feed {
+    Avc(MatroskaTrackFeed),
+    Hevc(MatroskaHevcDolbyFeed),
+}
+
+enum TimedFeed<'a> {
+    Avc(&'a MatroskaTrackFeed, MatroskaAvcClock<'a>),
+    Hevc(&'a MatroskaHevcDolbyFeed, MatroskaHevcClock<'a>),
+}
+
 /// Discover, optionally seek, and fold one video session from the validated corpus.
 // Propagating session errors through the runner cost up to +2.92% on the Matroska video workloads.
 fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
@@ -136,7 +150,7 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
         .tracks()
         .iter()
         .enumerate()
-        .find(|(_, track)| track.kind == 1)
+        .find(|(_, track)| track.kind() == MediaKind::Video)
         .unwrap();
     let key = TrackKey::Matroska(descriptor.number);
     let mut pending = None;
@@ -201,25 +215,23 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
             None
         }
     };
-    let (avc, hevc) = match configuration.tracks()[track].codec.as_str() {
+    let feed = match configuration.tracks()[track].codec.as_str() {
         "V_MPEG4/ISO/AVC" => {
             let mut setup =
                 MatroskaFeedSetup::new(pool, id, &configuration, track, AVC_AAC).unwrap();
-            (Some(ready(|work| setup.step(work, &cancel)).unwrap()), None)
+            Feed::Avc(ready(|work| setup.step(work, &cancel)).unwrap())
         }
         "V_MPEGH/ISO/HEVC" => {
             let mut setup =
                 MatroskaHevcDolbySetup::new(pool, id, &configuration, track, HEVC_DOLBY).unwrap();
-            (None, Some(ready(|work| setup.step(work, &cancel)).unwrap()))
+            Feed::Hevc(ready(|work| setup.step(work, &cancel)).unwrap())
         }
         _ => panic!("unknown video codec"),
     };
-    let mut avc_clock = avc
-        .as_ref()
-        .map(|feed| feed.demux_avc_clock().unwrap().unwrap());
-    let mut hevc_clock = hevc
-        .as_ref()
-        .map(|feed| feed.demux_hevc_clock().unwrap().unwrap());
+    let mut feed = match &feed {
+        Feed::Avc(feed) => TimedFeed::Avc(feed, feed.demux_avc_clock().unwrap().unwrap()),
+        Feed::Hevc(feed) => TimedFeed::Hevc(feed, feed.demux_hevc_clock().unwrap().unwrap()),
+    };
     let mut work = Work::default();
     let mut output = |event: &Output| {
         let Event::Matroska(MkvEvent::Packet(packet)) = event.event() else {
@@ -232,18 +244,19 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
         {
             return;
         }
-        let timing = if let (Some(feed), Some(clock)) = (&avc, &mut avc_clock) {
-            let mut job = feed.packet(event).unwrap().unwrap();
-            clock
-                .observe(&ready(|work| job.step(work, &cancel)).unwrap())
-                .unwrap()
-        } else {
-            let mut job = hevc.as_ref().unwrap().packet(event).unwrap().unwrap();
-            hevc_clock
-                .as_mut()
-                .unwrap()
-                .observe(&ready(|work| job.step(work, &cancel)).unwrap())
-                .unwrap()
+        let timing = match &mut feed {
+            TimedFeed::Avc(feed, clock) => {
+                let mut job = feed.packet(event).unwrap().unwrap();
+                clock
+                    .observe(&ready(|work| job.step(work, &cancel)).unwrap())
+                    .unwrap()
+            }
+            TimedFeed::Hevc(feed, clock) => {
+                let mut job = feed.packet(event).unwrap().unwrap();
+                clock
+                    .observe(&ready(|work| job.step(work, &cancel)).unwrap())
+                    .unwrap()
+            }
         };
         work.packet(timing, packet.packet.data.as_ref());
     };
