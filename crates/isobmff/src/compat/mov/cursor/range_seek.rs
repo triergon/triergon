@@ -566,7 +566,7 @@ impl<'a> RangeSeekJob<'a> {
                         }
                         *scan = Some(TrackSeek::new(
                             points,
-                            search_target(points, self.timestamp)?,
+                            search_target(points, self.timestamp),
                         )?);
                         continue;
                     };
@@ -650,8 +650,11 @@ impl<'a> RangeSeekJob<'a> {
                                 (target, Roll::Unneeded)
                             }
                         };
+                        if target == i64::MIN {
+                            return Err(Error::Unsupported("seek timestamp is the null value"));
+                        }
                         *scan = Some(TrackSearch {
-                            seek: TrackSeek::new(points, search_target(points, target)?)?,
+                            seek: TrackSeek::new(points, search_target(points, target))?,
                             roll,
                         });
                         continue;
@@ -770,12 +773,13 @@ fn opus_recovery<'a>(
 /// composition shift used by the full index search.
 /// A query below the signed index range still lands at its first key; every
 /// checkpoint has a defined decode time above the null value.
-fn search_target(points: &[Checkpoint<'_>], target: i64) -> Result<i64> {
-    if target == i64::MIN {
-        return Err(Error::Unsupported("seek timestamp is the null value"));
-    }
+fn search_target(points: &[Checkpoint<'_>], target: i64) -> i64 {
     let slot = &points[0].slot;
-    let timestamp =
-        i128::from(target) - i128::from(slot.seek_offset()) - i128::from(slot.composition_shift());
-    Ok(timestamp.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
+    // Binding an edit plan requires a source edit, which excludes the composition shift.
+    let offset = if slot.track.edits.is_some() {
+        slot.seek_offset()
+    } else {
+        slot.composition_shift()
+    };
+    target.saturating_sub(offset)
 }
