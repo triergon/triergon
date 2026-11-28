@@ -137,6 +137,7 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
         run: Box::new(move |work, mut trace| {
             let mut frame = AudioFrame::default();
             let mut refused = false;
+            let mut aac_refusal = None;
             match lane {
                 Lane::Ac3 | Lane::Ac3Info => {
                     let mut decoder = ac3::Decoder::new();
@@ -177,11 +178,13 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
                         },
                         |packet| {
                             frame.clear();
-                            if decoder.decode(packet, &mut frame).is_ok() {
-                                layout(work, &mut trace, &frame, None)
-                            } else {
-                                refused = true;
-                                Ok(())
+                            match decoder.decode(packet, &mut frame) {
+                                Ok(()) => layout(work, &mut trace, &frame, None),
+                                Err(error) => {
+                                    refused = true;
+                                    aac_refusal.get_or_insert(error);
+                                    Ok(())
+                                }
                             }
                         },
                     )?;
@@ -202,7 +205,12 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
                 Lane::File => refused = file_layouts(input, &mut frame, work, &mut trace)?,
             }
             if refused && work.packets == 0 {
-                work.record_trace(&mut trace, 8, &[], &[])?;
+                if let (Some(error), Some(trace)) = (aac_refusal, trace.as_mut()) {
+                    work.record(8, &[], &[]);
+                    writeln!(trace, "8 {error}").map_err(|error| error.to_string())?;
+                } else {
+                    work.record_trace(&mut trace, 8, &[], &[])?;
+                }
             }
             Ok(())
         }),

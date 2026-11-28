@@ -21,6 +21,36 @@
    ]
   }
  ],
+ "open_deviations": [
+  {
+   "reading": "A reserved MPEG-2 Layer III intensity position selects ordinary stereo coding",
+   "clause": "ISO/IEC 13818-3 §2.4.3.2 reserves the maximum intensity position for the selected partition and scalefactor length.",
+   "candidate": "Uses ordinary stereo or mid/side coding for the affected bands, as selected by the stream.",
+   "reference": "Uses intensity stereo for the affected bands. Sample counts and rates agree, while planar PCM and stereo output differ.",
+   "compat": "triergon_codec_mp3::compat::ffmpeg::Policy::Reference",
+   "cases": [
+    "l3_22k_intensity_s0_ms0_slen2.mp3", "l3_22k_intensity_s0_ms0_slen3.mp3", "l3_22k_intensity_s0_ms0_slen4.mp3",
+    "l3_22k_intensity_s0_ms1_slen2.mp3", "l3_22k_intensity_s0_ms1_slen3.mp3", "l3_22k_intensity_s0_ms1_slen4.mp3",
+    "l3_22k_intensity_s1_ms0_slen2.mp3", "l3_22k_intensity_s1_ms0_slen3.mp3", "l3_22k_intensity_s1_ms0_slen4.mp3",
+    "l3_22k_intensity_s1_ms1_slen2.mp3", "l3_22k_intensity_s1_ms1_slen3.mp3", "l3_22k_intensity_s1_ms1_slen4.mp3"
+   ]
+  },
+  {
+   "reading": "Opus file decoding uses the specified SILK reconstruction and mode transitions",
+   "clause": "RFC 6716 §§4.2.7.5.7–8, 4.2.8, 4.2.9 and 4.5 define SILK coefficient arithmetic, stereo reconstruction, rate changes and CELT overlap.",
+   "candidate": "Limits SILK coefficients and truncates the products, delays mono by one internal-rate sample, retains the carried side sample, resets prediction state at rate changes and applies CELT overlap after a hybrid frame.",
+   "reference": "Uses wrapping coefficient conversion and rounded products, delays mono by two internal-rate samples, clears the carried side sample, retains prediction state at rate changes and omits CELT overlap. Sample counts agree while planar PCM and stereo output differ.",
+   "compat": "triergon_codec_opus::compat::ffmpeg::Policy::Reference",
+   "cases": [
+    "silk-lbrr-mono.mka", "testvector02.mka", "testvector03.mka", "testvector04.mka",
+    "testvector05.mka", "testvector06.mka", "testvector10.mka", "testvector12.mka",
+    "hybrid_mo_20.opus", "mc_255.opus", "mc_3.opus", "mc_5.opus", "mc_6_voip.opus",
+    "silk_nb_10.opus", "silk_nb_20.opus", "silk_nb_40.opus", "silk_nb_60.opus",
+    "silk_wb_10.opus", "silk_wb_20.opus", "silk_wb_40.opus", "silk_wb_60.opus",
+    "ts71.mka", "opus-speech-24-mono.opus"
+   ]
+  }
+ ],
  "open_policies": [
    {
      "policy": "A FLAC layout of front left, top back centre and top back right has no reference on the stereo device path",

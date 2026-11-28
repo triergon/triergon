@@ -1365,7 +1365,27 @@
       "cause": "Codec workloads measure audio decode. This operation adds layout views and downmix metadata."
     }
   ],
+  "open_refusals": [
+    {
+      "reason": "ADTS configuration 2 declares a stereo pair but the raw block contains one single channel element.",
+      "clause": "ISO/IEC 14496-3:2009 §1.A.4.3 and Table 1.19 assign a channel pair element to channel configuration 2.",
+      "class": "invalid",
+      "detail": "invalid data: element not in channel configuration",
+      "evidence": "trace",
+      "cases": ["aac-aac-sce-in-stereo.adts"]
+    }
+  ],
   "open_policies": [
+    {
+      "policy": "The caller controls discard of leading ADTS samples",
+      "undecided": "ISO/IEC 14496-3:2009 §1.A.4.3 defines the ADTS fields and assigns no priming trim to an encoder signature.",
+      "rule": "Publishes the layout of the first frame and the following 860 frames.",
+      "documented": "crates/codec-aac/README.md#behaviour-and-limits",
+      "states": "ADTS leaves leading sample discard to the caller by default",
+      "reference_rule": "Recognizes the encoder signature and skips the initial block, publishing layout records for 860 frames.",
+      "compat": "triergon_codec_aac::compat::ffmpeg::Policy::Reference",
+      "cases": ["aac-ct_faac-adts.adts"]
+    },
     {
       "policy": "Fixed AAC channel configuration 6 names its surround pair side left and side right; the reference names it back left and back right",
       "undecided": "ISO/IEC 14496-3:2009/Amd.4 §1.6.3.5 and Table 1.19 name left and right surround. ISO/IEC 23001-8 Table 7 distinguishes Ls/Rs from rear Lsr/Rsr. An Ls and Rs pair at 110 degrees lies between the 90 degree side and the 135 degree rear positions the two labels stand for, so no clause decides the label; the PCM planes agree.",

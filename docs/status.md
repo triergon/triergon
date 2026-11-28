@@ -81,12 +81,12 @@ with the specification; every other listed case withholds its comparison's accep
 
 | Comparison | departs | policy | unimplemented | refuses | defect | listed | cases |
 |---|---|---|---|---|---|---|---|
-| [`codecs/correctness-manifest`](../harness/codecs/correctness-manifest.json) |  | 1 | 35 | 1 |  | 37 |  |
+| [`codecs/correctness-manifest`](../harness/codecs/correctness-manifest.json) | 35 | 1 | 35 | 1 |  | 72 |  |
 | [`codecs/nodither-streams`](../harness/codecs/nodither-streams.json) | 5 | 2 |  |  |  | 7 |  |
 | [`codecs/pcm-policies`](../harness/codecs/pcm-policies.json) | 42 | 22 |  |  |  | 64 |  |
 | [`codecs/play-manifest`](../harness/codecs/play-manifest.json) | 4 | 5 |  |  |  | 9 |  |
 | [`codecs/reader-seeks`](../harness/codecs/reader-seeks.json) | 20 | 10 |  |  |  | 30 |  |
-| [`codecs/session-cases`](../harness/codecs/session-cases.json) | 40 | 188 | 31 |  | 2 | 261 |  |
+| [`codecs/session-cases`](../harness/codecs/session-cases.json) | 42 | 190 | 31 | 1 | 2 | 266 |  |
 | [`aac-adts-frames`](../harness/features/aac-adts-frames/contract.json) |  | 4 | 7 |  |  | 11 | 96 |
 | [`ac3-frame-info`](../harness/features/ac3-frame-info/contract.json) | 2 | 3 |  |  |  | 5 | 19 |
 | [`adts-sync`](../harness/features/adts-sync/contract.json) | 7 |  |  |  |  | 7 | 104 |
@@ -101,7 +101,7 @@ with the specification; every other listed case withholds its comparison's accep
 | [`carriage-trace`](../harness/features/carriage-trace/contract.json) | 9 |  |  |  |  | 9 | 278 |
 | [`charset-streams`](../harness/features/charset-streams/contract.json) |  | 13 |  |  |  | 13 | 108 |
 | [`codec-config-views`](../harness/features/codec-config-views/contract.json) |  | 9 | 6 |  |  | 15 | 169 |
-| [`codec-layouts`](../harness/features/codec-layouts/contract.json) | 2 | 4 |  |  |  | 6 | 437 |
+| [`codec-layouts`](../harness/features/codec-layouts/contract.json) | 2 | 5 |  | 1 |  | 8 | 437 |
 | [`dsp-imdct`](../harness/features/dsp-imdct/contract.json) | 19 / 0 |  |  |  |  | 19 / 0 | 110 |
 | [`dts-core-frames`](../harness/features/dts-core-frames/contract.json) | 12 | 10 | 10 | 45 |  | 77 | 238 |
 | [`dts-packed-frames`](../harness/features/dts-packed-frames/contract.json) | 95 | 17 |  | 64 |  | 176 | 777 |
@@ -153,7 +153,7 @@ with the specification; every other listed case withholds its comparison's accep
 | [`tx3g-configuration`](../harness/features/tx3g-configuration/contract.json) | 1 | 55 |  |  |  | 56 | 84 |
 | [`video-nal-input`](../harness/features/video-nal-input/contract.json) |  | 2 | 52 |  |  | 54 | 597 |
 | [`vobsub-index`](../harness/features/vobsub-index/contract.json) | 2 | 1 |  |  |  | 3 | 210 |
-| **Total** | 1776 / 1757 | 2578 / 2570 | 187 | 147 | 2 | 4642 / 4615 | 43252 |
+| **Total** | 1813 / 1794 | 2581 / 2573 | 187 | 149 | 2 | 4684 / 4657 | 43252 |
 
 ## Linux AArch64
 
@@ -557,7 +557,7 @@ AArch64, and no codec workload is open on this target.
 | AC-3 and E-AC-3 frame headers | Parity pending on ARMv7. [Comparison](../harness/features/ac3-frame-header/contract.json) | parity only (Awaiting runtime, peak heap and total RSS collection on isolated AArch64 and ARMv7 gate hosts.) | parity only (Awaiting runtime, peak heap and total RSS collection on isolated AArch64 and ARMv7 gate hosts.) |
 | AC-3 and E-AC-3 frame information | Parity pending on ARMv7. [Comparison](../harness/features/ac3-frame-info/contract.json) | parity only (Codec workloads measure AC-3 and E-AC-3 decode. This operation adds the published per-frame facts.) | parity only (Codec workloads measure AC-3 and E-AC-3 decode. This operation adds the published per-frame facts.) |
 | AC-3 audio block features | Parity pending on ARMv7. [Comparison](../harness/features/ac3-features/contract.json) | parity only (The specification oracle has no equivalent live reference operation.) | parity only (The specification oracle has no equivalent live reference operation.) |
-| Codec channel layouts and downmix | ARMv7 parity pending. The [contract](../harness/features/codec-layouts/contract.json) lists 1 listed difference. | parity only (Codec workloads measure audio decode. This operation adds layout views and downmix metadata.) | parity only (Codec workloads measure audio decode. This operation adds layout views and downmix metadata.) |
+| Codec channel layouts and downmix | ARMv7 parity pending. The [contract](../harness/features/codec-layouts/contract.json) lists seven differences and one justified refusal. | parity only (Codec workloads measure audio decode. This operation adds layout views and downmix metadata.) | parity only (Codec workloads measure audio decode. This operation adds layout views and downmix metadata.) |
 | Video NAL input | ARMv7 parity pending. The [contract](../harness/features/video-nal-input/contract.json) lists 2 listed differences and 52 listed refusals. | parity only (The NAL workload list holds the deferred decode bounds. This operation checks native planes and timestamps.) | parity only (The NAL workload list holds the deferred decode bounds. This operation checks native planes and timestamps.) |
 | Video NAL workloads | Parity pending on ARMv7. [Comparison](../harness/codecs/nal-workloads.json) | Runtime, peak heap and total RSS collection pending on isolated gate hosts. | Runtime, peak heap and total RSS collection pending on isolated gate hosts. |
 

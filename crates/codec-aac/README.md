@@ -129,8 +129,9 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
 
 ## Known differences from FFmpeg
 
-- A configuration-2 frame that carries a single SCE: FFmpeg leaves FR unwritten (stale
-  buffer contents); this decoder outputs silence on FR.
+- The default decoder refuses a configuration-2 frame that carries a single SCE.
+  With the reference policy it decodes the left channel and writes silence on the
+  right. FFmpeg leaves the right channel unwritten.
 
 ## Conformance
 

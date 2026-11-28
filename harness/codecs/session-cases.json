@@ -2583,6 +2583,22 @@
  ],
  "open_deviations": [
   {
+   "reading": "MPEG-2 Layer III keeps the reserved intensity position out of stereo reconstruction after a track reset",
+   "clause": "ISO/IEC 13818-3 §2.4.3.2 defines the reserved intensity position.",
+   "candidate": "Uses ordinary stereo coding at the reserved position and delivers 13,248 samples per channel.",
+   "reference": "Applies intensity stereo at the reserved position and delivers different PCM of the same extent.",
+   "compat": "triergon_codec_mp3::compat::ffmpeg::Policy::Reference",
+   "cases": ["reset-track-mpeg-audio-layer3"]
+  },
+  {
+   "reading": "Resetting an Opus track retains the specified SILK mono delay",
+   "clause": "RFC 6716 §4.2.8 defines mid-side reconstruction and its sample delay.",
+   "candidate": "Delays mono by one internal-rate sample and carries the delayed side sample, producing 383,976 samples per channel.",
+   "reference": "Delays mono by two samples and clears the carried side sample, producing different PCM of the same extent.",
+   "compat": "triergon_codec_opus::compat::ffmpeg::Policy::Reference",
+   "cases": ["reset-track-opus-ogg"]
+  },
+  {
    "reading": "The Opus drain tail has no independent caller packet timestamp",
    "clause": "RFC 7845 §§4.3–4.4 describe the 48 kHz PCM position and end trimming; AudioSession timestamps output from the first input unit",
    "candidate": "emits the final 24 samples at 48000 Hz as a drain-only untimestamped block; planar PCM and device output match",
@@ -2744,6 +2760,26 @@
    "skip-flip-25 - variable blocksize file created with flake revision 264, modified to create smaller blocks.flac": "The FLAC reader resumes at verified frame boundaries. The reference groups damaged frames differently, assigns different timestamps and produces different PCM. Its device output stops at the first decode error. The session has no compatibility policy for this damaged stream."
  },
  "open_policies": [
+   {
+     "policy": "ADTS leading sample discard belongs to the caller",
+     "undecided": "ISO/IEC 14496-3:2009 §1.A.4.3 defines ADTS semantics and carries no trim for an encoder signature.",
+     "rule": "Deliver 861 complete blocks, starting at 0 ns, with 881,664 PCM samples per channel.",
+     "documented": "crates/codec-aac/README.md#behaviour-and-limits",
+     "states": "ADTS leaves leading sample discard to the caller by default",
+     "reference_rule": "Recognize the encoder's signature and skip the first 1,024 samples. Deliver 860 blocks starting at 23,219,955 ns.",
+     "compat": "triergon_codec_aac::compat::ffmpeg::Policy::Reference",
+     "cases": ["session-aac:.research/codec-derived/aac/ct_faac-adts.adts"]
+   },
+   {
+     "policy": "AC-3 dither sequence after a track reset",
+     "undecided": "ATSC A/52:2018 §7.3.4 defines dither without prescribing the random-number sequence.",
+     "rule": "Use the private xorshift sequence and deliver 95,232 samples per channel.",
+     "documented": "crates/codec-ac3/README.md#reference-compatibility",
+     "states": "specification mode uses a private xorshift generator",
+     "reference_rule": "Use a seed-zero additive lagged sequence and deliver different PCM of the same extent.",
+     "compat": "triergon_codec_ac3::compat::ffmpeg::Policy::Reference",
+     "cases": ["reset-track-reset-millers_crossing_4.0.ac3"]
+   },
    {
      "policy": "From a CRC-damaged FLAC stream the reader returns only the frames it can confirm; the reference returns damaged frames too",
      "undecided": "RFC 9639 §§5, 9.1.5, 9.1.8 and 9.3 define the frame clock and CRCs and leave the decoding of invalid data to the decoder, so no clause decides which frames of a damaged stream are returned",
@@ -2987,6 +3023,21 @@
      ],
      "states": "sync search (1 MiB)"
    }
+ ],
+ "open_refusals": [
+  {
+   "kind": "audio-session-grade",
+   "reason": "The ADTS header declares configuration 2 but its first raw block supplies a single channel element instead of a channel pair.",
+   "clause": "ISO/IEC 14496-3:2009 Table 1.19 assigns a channel_pair_element() to channel configuration 2.",
+   "class": "invalid",
+   "detail": "invalid data: element not in channel configuration",
+   "cases": [
+    {
+     "id": "session-aac:.research/codec-derived/aac/aac-sce-in-stereo.adts",
+     "sha256": "04947370585296a25c63f1e31252c4290328151a0fa2ecf3271518b4d4db8796"
+    }
+   ]
+  }
  ],
  "open_unimplemented": [
    {

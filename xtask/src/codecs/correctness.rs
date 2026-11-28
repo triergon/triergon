@@ -995,7 +995,7 @@ fn audio_decoder(
         row.push(("worst_abs".into(), Value::Null));
         status(&mut row, "fail");
     }
-    if variant_manifest(lane).is_some()
+    if (variant_manifest(lane).is_some() || matches!(lane, "mp3" | "opus"))
         && row
             .last()
             .is_some_and(|(key, value)| key == "status" && value.as_str() == Some("fail"))
@@ -1194,6 +1194,12 @@ fn output_path(
     row.push(("differing_samples".into(), Value::int(differing as i64)));
     row.push(("exact".into(), Value::Bool(differing == 0)));
     let pass = i64::from(worst) <= a.rules.lsb;
+    if !pass && matches!(lane, "mp3" | "opus") {
+        row.extend([
+            ("ours_sha256".into(), Value::str(sha256::hex(&co))),
+            ("reference_sha256".into(), Value::str(sha256::hex(&cr))),
+        ]);
+    }
     row.push((
         "status".into(),
         Value::str(if pass { "pass" } else { "fail" }),

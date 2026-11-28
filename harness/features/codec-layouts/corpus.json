@@ -206,10 +206,16 @@
       "arguments": [
         "aac"
       ],
-      "expected": {
-        "packets": 651,
-        "bytes": 1302,
-        "digest": 4894047047394053457
+      "candidate_expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: element not in channel configuration"
+          }
+        ]
       }
     },
     {
@@ -585,6 +591,11 @@
         "packets": 2580,
         "bytes": 5160,
         "digest": 11185744974798390268
+      },
+      "candidate_expected": {
+        "packets": 2583,
+        "bytes": 5166,
+        "digest": 14303607999534404917
       }
     },
     {

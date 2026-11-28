@@ -227,6 +227,78 @@ fn refusal_line<'a>(row: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("registered video refusal needs {key}"))
 }
 
+struct InvalidAudioSession<'a> {
+    sha256: &'a str,
+    reason: &'a str,
+    detail: &'a str,
+}
+
+fn invalid_audio_sessions(
+    manifest: &Value,
+) -> Result<BTreeMap<&str, InvalidAudioSession<'_>>, String> {
+    let mut refusals = BTreeMap::new();
+    if let Some(groups) = manifest.get(JUSTIFIED) {
+        for group in groups.as_array().ok_or("open_refusals must be an array")? {
+            if text(group.get("kind")) != Some("audio-session-grade") {
+                continue;
+            }
+            let reason = refusal_line(group, "reason")?;
+            refusal_line(group, "clause")?;
+            let detail = refusal_line(group, "detail")?
+                .strip_prefix("invalid data: ")
+                .ok_or("an invalid audio session refusal needs an invalid data detail")?;
+            if refusal_line(group, "class")? != "invalid" {
+                return Err("audio session refusals require the invalid class".into());
+            }
+            let cases = group
+                .get("cases")
+                .and_then(Value::as_array)
+                .filter(|cases| !cases.is_empty())
+                .ok_or("an audio session refusal needs cases")?;
+            for case in cases {
+                let id = refusal_line(case, "id")?;
+                let sha256 = refusal_line(case, "sha256")?;
+                if !id.starts_with("session-")
+                    || sha256.len() != 64
+                    || !sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    || refusals
+                        .insert(
+                            id,
+                            InvalidAudioSession {
+                                sha256,
+                                reason,
+                                detail,
+                            },
+                        )
+                        .is_some()
+                {
+                    return Err(format!("{id}: invalid or duplicate audio session refusal"));
+                }
+            }
+        }
+    }
+    Ok(refusals)
+}
+
+impl InvalidAudioSession<'_> {
+    fn matches(&self, row: &Value, decoder: &Value, output: &Value) -> bool {
+        let diagnostic = format!("Error: Invalid({:?})", self.detail);
+        let refused = |phase: &Value, count: &str| {
+            text(phase.get("status")) == Some("fail")
+                && phase.get("ours_rc") == Some(&Value::int(1))
+                && phase.get(count) == Some(&Value::int(0))
+                && text(phase.get("ours_stderr_tail")).and_then(|tail| tail.lines().last())
+                    == Some(diagnostic.as_str())
+        };
+        text(row.get("sha256")) == Some(self.sha256)
+            && row.get("open_case") != Some(&Value::Bool(true))
+            && refused(decoder, "ours_pcm_bytes")
+            && refused(output, "samples_ours")
+    }
+}
+
 impl VideoException<'_> {
     fn matches(&self, row: &Value, decoder: &Value, output: &Value) -> bool {
         // The planar decoder that reports its refusal and decodes on: its pictures
@@ -513,17 +585,16 @@ fn summarize_with(
     let mut moved = Vec::new();
     let mut variant_manifests = BTreeMap::new();
     let target = super::memory::gate_target()?;
-    let session_manifest = if rows.iter().any(|row| {
-        matches!(
-            text(get(row, "lane")),
-            Some("session-h264" | "session-hevc")
-        )
-    }) {
+    let session_manifest = if rows
+        .iter()
+        .any(|row| text(get(row, "lane")).is_some_and(|lane| lane.starts_with("session-")))
+    {
         json::read(Path::new(session::CASES))?
     } else {
         Value::Null
     };
     let session_refusals = session::registered_refusals(&session_manifest)?;
+    let invalid_audio = invalid_audio_sessions(&session_manifest)?;
     let video_manifest = if rows
         .iter()
         .any(|row| matches!(text(get(row, "lane")), Some("h264" | "hevc")))
@@ -544,8 +615,22 @@ fn summarize_with(
         let session_refusal = session_refusals
             .get(name.as_str().unwrap_or_default())
             .filter(|_| matches!(lane.as_str(), "session-h264" | "session-hevc"));
+        let audio_refusal = invalid_audio
+            .get(name.as_str().unwrap_or_default())
+            .filter(|_| lane.starts_with("session-"));
         let mut reading = None;
-        let c = if let Some(refusal) = session_refusal {
+        let c = if let Some(refusal) = audio_refusal {
+            if refusal.matches(row, decoder, output) {
+                "registered refusal".into()
+            } else {
+                changed.push(format!(
+                    "{} (expected invalid audio session: {})",
+                    python::str(&name),
+                    refusal.detail
+                ));
+                "FAIL".into()
+            }
+        } else if let Some(refusal) = session_refusal {
             if refusal.matches(row, decoder, output) {
                 "registered refusal".into()
             } else {
@@ -679,8 +764,9 @@ fn summarize_with(
                 ("open_case", Value::Bool(c == "open")),
             ]));
         }
-        let refusal_reason = session_refusal
+        let refusal_reason = audio_refusal
             .map(|refusal| refusal.reason)
+            .or_else(|| session_refusal.map(|refusal| refusal.reason))
             .or_else(|| expected.map(|refusal| refusal.reason));
         let mut listed_row = vec![
             ("lane", Value::str(lane.as_str())),
@@ -760,7 +846,7 @@ fn summarize_with(
     }
     if !changed.is_empty() {
         return Err(format!(
-            "registered video dispositions changed: {}",
+            "registered refusal dispositions changed: {}",
             changed.join(", ")
         ));
     }
@@ -797,6 +883,31 @@ mod tests {
 
     fn row(text: &str) -> Value {
         json::parse(text).unwrap()
+    }
+
+    #[test]
+    fn registered_audio_refusal_requires_both_outputs_to_refuse_without_pcm() {
+        let refusal = InvalidAudioSession {
+            sha256: "pinned input",
+            reason: "invalid channel element",
+            detail: "unexpected channel element",
+        };
+        let run = row(r#"{"sha256":"pinned input"}"#);
+        let decode = row(
+            r#"{"status":"fail","ours_rc":1,"ours_pcm_bytes":0,"ours_stderr_tail":"Error: Invalid(\"unexpected channel element\")\n"}"#,
+        );
+        let device = |samples, diagnostic| {
+            Value::object([
+                ("status", Value::str("fail")),
+                ("ours_rc", Value::int(1)),
+                ("samples_ours", Value::int(samples)),
+                ("ours_stderr_tail", Value::str(diagnostic)),
+            ])
+        };
+        let diagnostic = "Error: Invalid(\"unexpected channel element\")\n";
+        assert!(refusal.matches(&run, &decode, &device(0, diagnostic)));
+        assert!(!refusal.matches(&run, &decode, &device(1, diagnostic)));
+        assert!(!refusal.matches(&run, &decode, &device(0, "unrelated refusal")));
     }
 
     #[test]
@@ -938,7 +1049,7 @@ mod tests {
             fs::write(&run, changed).unwrap();
             let error = summarize(run.to_str().unwrap(), &out, true, false).unwrap_err();
             assert!(
-                error.contains("registered video dispositions changed"),
+                error.contains("registered refusal dispositions changed"),
                 "{error}"
             );
         }

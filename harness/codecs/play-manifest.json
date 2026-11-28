@@ -132,12 +132,12 @@
   ],
   "open_policies": [
     {
-      "policy": "The transport reader interleaves the AVC and AC-3 access units in another order than the reference, and reports coded time stamps only",
-      "undecided": "ITU-T H.222.0 (08/2023) sections 2.4.3.3 and 2.4.3.6–2.4.3.7 describe carrier multiplexing, contiguous per-stream PES data and timestamp anchoring. ContainerReader's Packet event promises decode order within a track; the order of access units of different streams is set by no clause, and each track's own order agrees",
-      "rule": "Reports all 87 access units in track decode order with source clock presence. The lead AVC unit has PTS 126480 and absent DTS and duration. Its second AVC unit follows seven AC-3 units in the published sequence.",
+    "policy": "Transport delivery reports coded clocks and the default AC-3 decoder uses its own dither sequence",
+    "undecided": "ITU-T H.222.0 (08/2023) sections 2.4.3.3 and 2.4.3.6–2.4.3.7 leave the interstream order and derived clocks to the reader. ATSC A/52:2018 §7.3.4 defines dither without prescribing the random-number sequence.",
+    "rule": "Reports all 87 access units in track decode order. The lead AVC unit has PTS 126480 and absent DTS and duration. Its second AVC unit follows seven AC-3 units. Audio uses the decoder's private xorshift sequence.",
       "documented": "crates/mpegts/README.md#packets-events-and-timing",
-      "reference_rule": "Publishes the same 87 units in the same per-track sequences. It gives the lead AVC unit DTS 126480 and duration 7500 and returns its second AVC unit after six AC-3 units.",
-      "compat": "none: source order preserves packet positions and each track's decode order, while derived clocks need an explicit consumer policy",
+    "reference_rule": "Publishes the same 87 units in the same per-track sequences. It gives the lead AVC unit DTS 126480 and duration 7500 and returns its second AVC unit after six AC-3 units. Audio uses a seed-zero additive lagged sequence.",
+    "compat": "none: transport delivery preserves packet positions and source clocks. The AC-3 decoder exposes a reference audio policy independently.",
       "cases": [
         "replay-avc-ac3-00"
       ],
@@ -152,11 +152,22 @@
       "compat": "none: source timing keeps an absent DTS distinct from a derived clock used for presentation",
       "cases": [
         "baseline-stereo",
-        "media-00",
-        "replay-avc-eac3-00",
-        "dvb-hevc-eac3-32000"
+      "media-00"
       ],
       "states": "Missing DTS and unanchored per-frame timestamps stay absent"
+  },
+  {
+    "policy": "Transport delivery reports coded clocks and the default E-AC-3 decoder uses its own noise sequence",
+    "undecided": "ITU-T H.222.0 (08/2023) sections 2.4.3.5–2.4.3.7 leave derived clocks and flags to the reader. ATSC A/52:2018 §7.3.4 defines dither without prescribing the random-number sequence.",
+    "rule": "Reports clocks and duration from the coded data and flags no audio packet key. The audio decoder uses its private xorshift sequence.",
+    "documented": "crates/mpegts/README.md#packets-events-and-timing",
+    "reference_rule": "Derives missing decode clocks, durations and audio key flags. Audio uses a seed-zero additive lagged sequence.",
+    "compat": "none: transport delivery preserves source clocks. The E-AC-3 decoder exposes a reference audio policy independently.",
+    "cases": [
+      "replay-avc-eac3-00",
+      "dvb-hevc-eac3-32000"
+    ],
+    "states": "Missing DTS and unanchored per-frame timestamps stay absent"
     }
   ],
   "observations": {
