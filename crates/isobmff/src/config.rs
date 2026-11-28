@@ -714,8 +714,8 @@ impl AacWaveFields {
         Ok(())
     }
 
-    fn complete(&self, require_format_and_marker: bool) -> bool {
-        self.terminator && (!require_format_and_marker || (self.format && self.marker))
+    fn complete(&self, require_marker: bool) -> bool {
+        self.terminator && (!require_marker || self.marker)
     }
 }
 
@@ -846,6 +846,21 @@ mod aac_entry_tests {
                 Next::End
             ));
         }
+    }
+
+    #[test]
+    fn quicktime_aac_wave_does_not_require_the_format_atom() {
+        let wave = wave_config(b"mp4a", false);
+        assert_eq!(&wave[4..8], b"frma");
+        let (entry, _) = description(&wave[12..], true);
+        let mut job = AacConfigurationJob::new(&entry, ConfigurationLimits::default()).unwrap();
+        let result = job
+            .poll(&mut WorkBudget::new(1024), &AtomicBool::new(false))
+            .unwrap();
+        let Next::Item(config) = result else {
+            panic!("missing AAC configuration");
+        };
+        assert_eq!(config.bytes.as_ref(), ASC);
     }
 
     #[test]
