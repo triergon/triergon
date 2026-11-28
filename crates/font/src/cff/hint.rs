@@ -27,14 +27,23 @@ const MIN_COUNTER: Fixed = 0x8000;
 const EM_BOX_BOTTOM: Fixed = -120 << 16;
 const EM_BOX_TOP: Fixed = 880 << 16;
 
-/// `a × b / 65536`, rounded half away from zero, narrowed to 32 bits.
-pub(super) fn mul(a: Fixed, b: Fixed) -> Fixed {
-    mul_fix(i64::from(a), i64::from(b)) as Fixed
-}
+/// A signed 16.16 ratio between character space and device space.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct HintScale(pub(super) Fixed);
 
-/// `a × 65536 / b`, rounded half away from zero, narrowed to 32 bits.
-fn div(a: Fixed, b: Fixed) -> Fixed {
-    div_fix(i64::from(a), i64::from(b)) as Fixed
+impl HintScale {
+    fn ratio(numerator: Fixed, denominator: Fixed) -> Self {
+        Self(div_fix(i64::from(numerator), i64::from(denominator)) as Fixed)
+    }
+
+    pub(super) fn apply(self, value: Fixed) -> Fixed {
+        self.apply_wide(value) as Fixed
+    }
+
+    fn apply_wide(self, value: Fixed) -> i64 {
+        mul_fix(i64::from(value), i64::from(self.0))
+    }
 }
 
 /// To the nearest whole number, halves up.
@@ -91,14 +100,14 @@ struct Edge {
     index: u8,
     cs: Fixed,
     ds: Fixed,
-    scale: Fixed,
+    scale: HintScale,
 }
 
 impl Edge {
     /// The bottom or top edge of horizontal stem `index`, moved by the accent
     /// offset `origin`. A stem placed by an earlier hint map keeps its place,
     /// locked.
-    fn new(stem: Stem, index: usize, cs: Fixed, scale: Fixed, flags: EdgeFlags) -> Self {
+    fn new(stem: Stem, index: usize, cs: Fixed, scale: HintScale, flags: EdgeFlags) -> Self {
         let mut edge = Self {
             flags,
             // Stems beyond 96 never reach a hint map.
@@ -115,7 +124,7 @@ impl Edge {
             };
             edge.flags = edge.flags.with(EdgeFlags::LOCKED);
         } else {
-            edge.ds = mul(edge.cs, scale);
+            edge.ds = scale.apply(edge.cs);
         }
         edge
     }
@@ -148,7 +157,7 @@ impl Edge {
     }
 
     /// A locked, synthetic ghost edge (the em box's and the baseline's).
-    const fn synthetic(ghost: EdgeFlags, cs: Fixed, ds: Fixed, scale: Fixed) -> Self {
+    const fn synthetic(ghost: EdgeFlags, cs: Fixed, ds: Fixed, scale: HintScale) -> Self {
         Self {
             flags: ghost.with(EdgeFlags::LOCKED).with(EdgeFlags::SYNTHETIC),
             index: 0,
@@ -325,7 +334,7 @@ struct Zone {
 /// The blue zones of a Private DICT at a scale.
 #[derive(Clone, Debug)]
 pub(super) struct Blues {
-    scale: Fixed,
+    scale: HintScale,
     zones: [Zone; MAX_ZONES],
     count: usize,
     suppress_overshoot: bool,
@@ -338,7 +347,7 @@ pub(super) struct Blues {
 
 impl Blues {
     /// The zones of `dict` at the 16.16 vertical `scale`, without darkening.
-    pub(super) fn new(dict: &HintDict, scale: Fixed) -> Self {
+    pub(super) fn new(dict: &HintDict, scale: HintScale) -> Self {
         let mut blues = Self {
             scale,
             zones: [Zone::default(); MAX_ZONES],
@@ -361,13 +370,13 @@ impl Blues {
                 Edge::synthetic(
                     EdgeFlags::GHOST_BOTTOM,
                     bottom,
-                    round(mul(bottom, scale)).wrapping_sub(MIN_COUNTER),
+                    round(scale.apply(bottom)).wrapping_sub(MIN_COUNTER),
                     scale,
                 ),
                 Edge::synthetic(
                     EdgeFlags::GHOST_TOP,
                     top,
-                    round(mul(top, scale)).wrapping_add(MIN_COUNTER),
+                    round(scale.apply(top)).wrapping_add(MIN_COUNTER),
                     scale,
                 ),
             ]);
@@ -397,7 +406,7 @@ impl Blues {
             blues.count += 1;
         }
         // A family edge within a pixel replaces a zone's flat edge.
-        let units_per_pixel = div(ONE, scale);
+        let units_per_pixel = HintScale::ratio(ONE, scale.0).0;
         let family = &dict.family_blues;
         for zone in &mut blues.zones[..blues.count] {
             let flat = zone.flat;
@@ -429,11 +438,11 @@ impl Blues {
                 }
             }
         }
-        let mut blue_scale = div_fix(dict.blue_scale, 1000 << 16) as Fixed;
+        let mut blue_scale = HintScale(div_fix(dict.blue_scale, 1000 << 16) as Fixed);
         if max_height > 0 {
             let most = div_fix(i64::from(ONE), i64::from(max_height));
-            if i64::from(blue_scale) > most {
-                blue_scale = most as Fixed;
+            if i64::from(blue_scale.0) > most {
+                blue_scale = HintScale(most as Fixed);
             }
         }
         // Below BlueScale, overshoot is suppressed and zones are boosted, by
@@ -442,12 +451,12 @@ impl Blues {
         if scale < blue_scale {
             blues.suppress_overshoot = true;
             let six_tenths = 39322;
-            boost = (six_tenths - mul_div(six_tenths, i64::from(scale), i64::from(blue_scale)))
+            boost = (six_tenths - mul_div(six_tenths, i64::from(scale.0), i64::from(blue_scale.0)))
                 as Fixed;
             boost = boost.min(0x7fff);
         }
         for zone in &mut blues.zones[..blues.count] {
-            let device = mul_fix(i64::from(zone.flat), i64::from(scale));
+            let device = scale.apply_wide(zone.flat);
             let boosted = if zone.is_bottom {
                 device - i64::from(boost)
             } else {
@@ -509,7 +518,7 @@ impl HintMap {
                 index: 0,
                 cs: 0,
                 ds: 0,
-                scale: 0,
+                scale: HintScale(0),
             }; MAX_EDGES],
             count: 0,
         }
@@ -524,16 +533,16 @@ impl HintMap {
     /// The device space coordinate of `cs`: uniformly scaled by `scale`
     /// without edges, else placed from the highest edge at or below `cs` at
     /// that edge's scale, or below them all from the first at `scale`.
-    pub(super) fn map(&self, cs: Fixed, scale: Fixed) -> Fixed {
+    pub(super) fn map(&self, cs: Fixed, scale: HintScale) -> Fixed {
         let edges = &self.edges[..self.count];
         let Some(&lowest) = edges.first() else {
-            return mul(cs, scale);
+            return scale.apply(cs);
         };
         let (edge, scale) = match edges.partition_point(|e| e.cs <= cs) {
             0 => (lowest, scale),
             n => (edges[n - 1], edges[n - 1].scale),
         };
-        mul(cs.wrapping_sub(edge.cs), scale).wrapping_add(edge.ds)
+        scale.apply(cs.wrapping_sub(edge.cs)).wrapping_add(edge.ds)
     }
 
     /// Inserts a stem's edges, either of which may be absent, unless they
@@ -543,7 +552,7 @@ impl HintMap {
         &mut self,
         stem: StemEdges,
         initial: Option<&Self>,
-        scale: Fixed,
+        scale: HintScale,
         work: &mut WorkBudget,
     ) -> Result<()> {
         charge(work, self.count + 1)?;
@@ -572,7 +581,7 @@ impl HintMap {
                 // width at the nominal scale.
                 let half = second.cs.wrapping_sub(first.cs) / 2;
                 let middle = initial.map(first.cs.wrapping_add(half), scale);
-                let half = mul(half, scale);
+                let half = scale.apply(half);
                 first.ds = middle.wrapping_sub(half);
                 second.ds = middle.wrapping_add(half);
             } else {
@@ -641,7 +650,7 @@ impl HintMap {
             }
             for k in i..=j {
                 if k > 0 && edges[k].cs != edges[k - 1].cs {
-                    edges[k - 1].scale = div(
+                    edges[k - 1].scale = HintScale::ratio(
                         edges[k].ds.wrapping_sub(edges[k - 1].ds),
                         edges[k].cs.wrapping_sub(edges[k - 1].cs),
                     );
@@ -686,7 +695,7 @@ impl StemEdges {
         }
     }
 
-    fn edges(stems: &Stems, i: usize, origin: Fixed, scale: Fixed) -> Self {
+    fn edges(stems: &Stems, i: usize, origin: Fixed, scale: HintScale) -> Self {
         let stem = stems[i];
         let edge = |position: Fixed, flags| {
             Edge::new(stem, i, position.wrapping_add(origin), scale, flags)

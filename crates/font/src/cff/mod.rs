@@ -27,7 +27,7 @@ use crate::{GlyphId, Limits};
 use dict::{
     CFF_PRIVATE_STACK, CFF_TOP_STACK, CFF2_PRIVATE_STACK, CFF2_TOP_STACK, Entry, Kind, Weights, op,
 };
-use hint::{Blues, HintDict};
+use hint::{Blues, HintDict, HintScale};
 use index::Index;
 use matrix::FontMatrix;
 use number::Operand;
@@ -1003,6 +1003,7 @@ impl Cff {
             return self.load(data, glyph, scale, outline, limits, work);
         }
         let index = u32::from(glyph.0);
+        let (x, y) = (HintScale(x), HintScale(y));
         let scaling = Scaling {
             x,
             y,

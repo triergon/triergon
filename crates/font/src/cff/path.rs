@@ -18,7 +18,7 @@
 //! left with one point. A path can also be run into no contours at all, for
 //! the interpreter's observers alone.
 
-use super::hint::{Blues, HintMap, Hints, mul};
+use super::hint::{Blues, HintMap, HintScale, Hints};
 use crate::outline::{Outline, Point, PointKind};
 use crate::read::Reader;
 use triergon_core::{Result, WorkBudget};
@@ -30,16 +30,16 @@ pub(super) type Fixed = i32;
 /// of its Private DICT when hinting.
 #[derive(Debug)]
 pub(super) struct Scaling {
-    pub(super) x: Fixed,
-    pub(super) y: Fixed,
+    pub(super) x: HintScale,
+    pub(super) y: HintScale,
     pub(super) blues: Option<Blues>,
 }
 
 impl Scaling {
     /// Font units: a scale of 1/64 (`0x400`), unhinted.
     pub(super) const UNHINTED: Self = Self {
-        x: 0x400,
-        y: 0x400,
+        x: HintScale(0x400),
+        y: HintScale(0x400),
         blues: None,
     };
 }
@@ -123,10 +123,10 @@ impl<'s> Path<'s> {
     /// one.
     fn device_point(&self, map: Option<&HintMap>, p: (Fixed, Fixed)) -> (Fixed, Fixed) {
         let y = map.map_or_else(
-            || mul(p.1, self.scaling.y),
+            || self.scaling.y.apply(p.1),
             |map| map.map(p.1, self.scaling.y),
         );
-        (mul(self.scaling.x, p.0), y)
+        (self.scaling.x.apply(p.0), y)
     }
 
     /// Moves to `to`, closing the open subpath; a new hint mask takes effect.
