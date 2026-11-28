@@ -5,7 +5,7 @@
 use crate::DecodeError;
 use crate::bits::BitReader;
 use crate::books;
-use crate::header::{MAX_SET_CH, SetHeader};
+use crate::header::{LfeInterpolation, MAX_SET_CH, SetHeader};
 use crate::tables::{JOINT_SCALE, SCALE_6BIT, SCALE_7BIT, STEP_LOSSLESS, STEP_LOSSY};
 use crate::vq::{ADPCM_VQ, HF_VQ};
 use triergon_codec::{Budget, BudgetVec, Error};
@@ -172,7 +172,7 @@ pub(crate) struct SubframeParams {
     /// Core only: DYNF present (RANGE read after the joint scale factors).
     pub dynamic_range_present: bool,
     /// Core only: LFF (decimated LFE samples read after the high-frequency VQ).
-    pub lfe_mode: u8,
+    pub lfe_mode: LfeInterpolation,
 }
 
 #[inline]
@@ -353,7 +353,7 @@ pub(crate) fn decode_subframe(
         }
     }
     if let Some(lfe) = lfe {
-        let count = 2 * p.lfe_mode as usize * nssc;
+        let count = p.lfe_mode.decimated_per_subsubframe() * nssc;
         let mut q = [0i32; 64];
         for v in q.iter_mut().take(count) {
             *v = br.read_signed(8);

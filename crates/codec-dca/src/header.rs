@@ -9,6 +9,86 @@ const SFREQ_HZ: [u32; 16] = [
     0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 0, 0,
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ArrangementMode {
+    #[default]
+    Mono,
+    DualMono,
+    Stereo,
+    SumDifference,
+    TotalStereo,
+    ThreeFront,
+    StereoBackCenter,
+    ThreeFrontBackCenter,
+    StereoSurroundPair,
+    ThreeFrontSurroundPair,
+    Unsupported,
+}
+
+impl ArrangementMode {
+    fn from_bits(bits: u8) -> Self {
+        use ArrangementMode::{
+            DualMono, Mono, Stereo, StereoBackCenter, StereoSurroundPair, SumDifference,
+            ThreeFront, ThreeFrontBackCenter, ThreeFrontSurroundPair, TotalStereo, Unsupported,
+        };
+        [
+            Mono,
+            DualMono,
+            Stereo,
+            SumDifference,
+            TotalStereo,
+            ThreeFront,
+            StereoBackCenter,
+            ThreeFrontBackCenter,
+            StereoSurroundPair,
+            ThreeFrontSurroundPair,
+            Unsupported,
+        ][usize::from(bits.min(10))]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum LfeInterpolation {
+    #[default]
+    Off,
+    By128,
+    By64,
+    Reserved,
+}
+
+impl LfeInterpolation {
+    fn from_bits(bits: u8) -> Self {
+        [Self::Off, Self::By128, Self::By64, Self::Reserved][usize::from(bits & 3)]
+    }
+
+    pub(crate) fn decimated_per_subsubframe(self) -> usize {
+        2 * self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ExtensionAudio {
+    Xch = 0,
+    X96 = 2,
+    Xxch = 6,
+    #[default]
+    Other,
+}
+
+impl ExtensionAudio {
+    fn from_bits(bits: u8) -> Self {
+        match bits {
+            0 => Self::Xch,
+            2 => Self::X96,
+            6 => Self::Xxch,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// Decoded core frame header fields (Table 5-1).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FrameHeader {
@@ -18,16 +98,16 @@ pub(crate) struct FrameHeader {
     pub blocks: usize,
     /// FSIZE + 1 bytes.
     pub frame_bytes: usize,
-    pub audio_mode: u8,
+    pub audio_mode: ArrangementMode,
     pub sample_rate: u32,
     pub rate: u8,
     pub dynamic_range_present: bool,
     pub timestamp_present: bool,
     pub auxiliary_data_present: bool,
-    pub extension_type: u8,
+    pub extension_type: ExtensionAudio,
     pub extension_present: bool,
     pub sync_each_subsubframe: bool,
-    pub lfe_mode: u8,
+    pub lfe_mode: LfeInterpolation,
     pub predictor_history: bool,
     pub perfect_reconstruction: bool,
     pub front_sum_difference: bool,
@@ -46,7 +126,7 @@ impl FrameHeader {
             crc_present: br.bit(),
             blocks: br.read(7) as usize + 1,
             frame_bytes: br.read(14) as usize + 1,
-            audio_mode: br.read(6) as u8,
+            audio_mode: ArrangementMode::from_bits(br.read(6) as u8),
             ..Default::default()
         };
         let sfreq = br.read(4) as usize;
@@ -57,10 +137,10 @@ impl FrameHeader {
         h.timestamp_present = br.bit();
         h.auxiliary_data_present = br.bit();
         let _hdcd = br.bit();
-        h.extension_type = br.read(3) as u8;
+        h.extension_type = ExtensionAudio::from_bits(br.read(3) as u8);
         h.extension_present = br.bit();
         h.sync_each_subsubframe = br.bit();
-        h.lfe_mode = br.read(2) as u8;
+        h.lfe_mode = LfeInterpolation::from_bits(br.read(2) as u8);
         h.predictor_history = br.bit();
         if h.crc_present {
             let _hcrc = br.read(16);
@@ -82,7 +162,7 @@ impl FrameHeader {
         if h.frame_bytes < 96 {
             return Err(DecodeError::Invalid("FSIZE below 95"));
         }
-        if h.lfe_mode == 3 {
+        if h.lfe_mode == LfeInterpolation::Reserved {
             return Err(DecodeError::Invalid("LFF = 3"));
         }
         Ok(h)

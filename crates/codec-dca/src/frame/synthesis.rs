@@ -3,6 +3,7 @@
 //! synthesis and LFE interpolation.
 
 use super::{CoreFrame, FrameDecoder, MAX_SLOTS, X96Bank};
+use crate::header::{ArrangementMode, LfeInterpolation};
 use crate::qmf::{Qmf, QmfState};
 use crate::subframe::{HIST, SubBuf};
 use crate::{AudioFrame, ChannelLayout, DecodeError, Speaker};
@@ -28,7 +29,7 @@ impl FrameDecoder {
             self.tbuf.try_resize(blocks * bands, 0.0)?;
         }
         let n48 = blocks * 32;
-        if have_x96 && f.h.lfe_mode > 0 && self.lfe48.len() < n48 {
+        if have_x96 && f.h.lfe_mode != LfeInterpolation::Off && self.lfe48.len() < n48 {
             self.lfe48.try_resize(n48, 0.0)?;
         }
 
@@ -104,7 +105,7 @@ impl FrameDecoder {
             Some(xb) if have_x96 => (xb, 64),
             _ => (&mut self.sub, 32),
         };
-        let fpair = if h.front_sum_difference || h.audio_mode == 3 {
+        let fpair = if h.front_sum_difference || h.audio_mode == ArrangementMode::SumDifference {
             front_pair(h.audio_mode)
         } else {
             None
@@ -189,7 +190,11 @@ impl FrameDecoder {
         let h = &f.h;
         let blocks = h.blocks;
         let nsamples = blocks * if have_x96 { 64 } else { 32 };
-        let factor = if h.lfe_mode == 1 { 128 } else { 64 };
+        let factor = if h.lfe_mode == LfeInterpolation::By128 {
+            128
+        } else {
+            64
+        };
         let n48 = blocks * 32;
         let ndec = n48 / factor;
         let plane = &mut out.planes[lp];
@@ -236,7 +241,7 @@ impl FrameDecoder {
             order[n] = (Speaker::BackCenter, Some(set.nch as u8));
             n += 1;
         }
-        if h.lfe_mode > 0 {
+        if h.lfe_mode != LfeInterpolation::Off {
             order[n] = (Speaker::LowFrequency, None);
             n += 1;
         }
@@ -284,18 +289,25 @@ fn run_bank<const TAPS: usize, const LEN: usize>(
 }
 
 /// Coded slot indices of the front and surround L/R pairs for sum/difference decoding.
-fn front_pair(audio_mode: u8) -> Option<(usize, usize)> {
+fn front_pair(audio_mode: ArrangementMode) -> Option<(usize, usize)> {
+    use ArrangementMode::{
+        Stereo, StereoBackCenter, StereoSurroundPair, SumDifference, ThreeFront,
+        ThreeFrontBackCenter, ThreeFrontSurroundPair, TotalStereo,
+    };
     match audio_mode {
-        2..=4 | 6 | 8 => Some((0, 1)),
-        5 | 7 | 9 => Some((1, 2)),
+        Stereo | SumDifference | TotalStereo | StereoBackCenter | StereoSurroundPair => {
+            Some((0, 1))
+        }
+        ThreeFront | ThreeFrontBackCenter | ThreeFrontSurroundPair => Some((1, 2)),
         _ => None,
     }
 }
 
-fn surround_pair(audio_mode: u8) -> Option<(usize, usize)> {
+fn surround_pair(audio_mode: ArrangementMode) -> Option<(usize, usize)> {
+    use ArrangementMode::{StereoSurroundPair, ThreeFrontSurroundPair};
     match audio_mode {
-        8 => Some((2, 3)),
-        9 => Some((3, 4)),
+        StereoSurroundPair => Some((2, 3)),
+        ThreeFrontSurroundPair => Some((3, 4)),
         _ => None,
     }
 }

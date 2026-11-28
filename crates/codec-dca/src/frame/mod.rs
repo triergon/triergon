@@ -6,7 +6,7 @@ mod synthesis;
 
 use crate::bits::BitReader;
 use crate::compat::ffmpeg::Policy;
-use crate::header::{FrameHeader, SetHeader};
+use crate::header::{ArrangementMode, ExtensionAudio, FrameHeader, LfeInterpolation, SetHeader};
 use crate::lfe::{Lfe2x, LfeFir, LfeState};
 use crate::qmf::{Qmf, QmfState};
 use crate::subframe::{self, SideInfo, SubBuf, SubframeParams};
@@ -26,9 +26,9 @@ const QMF64_GAIN: f64 = 0.25 * 256.0 * std::f64::consts::SQRT_2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Config {
-    audio_mode: u8,
+    audio_mode: ArrangementMode,
     nch: usize,
-    lfe_mode: u8,
+    lfe_mode: LfeInterpolation,
     perfect_reconstruction: bool,
     rate: u32,
 }
@@ -172,7 +172,7 @@ impl FrameDecoder {
 
         // Core-embedded extensions (clause 6).
         if f.h.extension_present
-            && f.h.extension_type == 6
+            && f.h.extension_type == ExtensionAudio::Xxch
             && aligned_syncs(f.data, core_end, XXCH_SYNC, 4)
                 .next()
                 .is_some()
@@ -186,7 +186,7 @@ impl FrameDecoder {
         let mut nslots = f.set.nch;
         let mut xch = false;
         if f.h.extension_present
-            && f.h.extension_type == 0
+            && f.h.extension_type == ExtensionAudio::Xch
             && let Some(pos) = find_xch(f.data, core_end)
         {
             self.decode_xch(&f, pos, &mut nsubs_all)?;
@@ -196,7 +196,7 @@ impl FrameDecoder {
         self.prev_xch = xch;
         let mut have_x96 = false;
         if f.h.extension_present
-            && f.h.extension_type == 2
+            && f.h.extension_type == ExtensionAudio::X96
             && let Some(pos) = find_x96(f.data, core_end)
         {
             have_x96 = self.decode_x96(&f, pos)?;
@@ -313,7 +313,7 @@ impl FrameDecoder {
                 nssc,
                 ..*params_base
             };
-            let lfe = if h.lfe_mode > 0 {
+            let lfe = if h.lfe_mode != LfeInterpolation::Off {
                 Some(&mut self.lfe_dec[lfe_pos..])
             } else {
                 None
@@ -330,7 +330,7 @@ impl FrameDecoder {
                 nsubs_all,
             )?;
             t0 += nssc * 8;
-            lfe_pos += 2 * h.lfe_mode as usize * nssc;
+            lfe_pos += h.lfe_mode.decimated_per_subsubframe() * nssc;
         }
         if t0 != h.blocks {
             return Err(DecodeError::Invalid("subframes do not fill NBLKS"));
@@ -370,7 +370,7 @@ impl FrameDecoder {
             let p = SubframeParams {
                 nssc,
                 dynamic_range_present: false,
-                lfe_mode: 0,
+                lfe_mode: LfeInterpolation::Off,
                 ..f.params
             };
             subframe::decode_subframe(
@@ -448,17 +448,21 @@ fn optional_info(br: &mut BitReader<'_>, f: &CoreFrame<'_>) -> usize {
 
 /// Core audio channel arrangements supported (AMODE 0..=9, Table 5-4): coded channel
 /// order mapped to speakers.
-fn audio_mode_speakers(audio_mode: u8) -> Option<&'static [Speaker]> {
+fn audio_mode_speakers(audio_mode: ArrangementMode) -> Option<&'static [Speaker]> {
+    use ArrangementMode::{
+        DualMono, Mono, Stereo, StereoBackCenter, StereoSurroundPair, SumDifference, ThreeFront,
+        ThreeFrontBackCenter, ThreeFrontSurroundPair, TotalStereo, Unsupported,
+    };
     use Speaker::{BackCenter, FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight};
     Some(match audio_mode {
-        0 => &[FrontCenter],
-        1..=4 => &[FrontLeft, FrontRight],
-        5 => &[FrontCenter, FrontLeft, FrontRight],
-        6 => &[FrontLeft, FrontRight, BackCenter],
-        7 => &[FrontCenter, FrontLeft, FrontRight, BackCenter],
-        8 => &[FrontLeft, FrontRight, SideLeft, SideRight],
-        9 => &[FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight],
-        _ => return None,
+        Mono => &[FrontCenter],
+        DualMono | Stereo | SumDifference | TotalStereo => &[FrontLeft, FrontRight],
+        ThreeFront => &[FrontCenter, FrontLeft, FrontRight],
+        StereoBackCenter => &[FrontLeft, FrontRight, BackCenter],
+        ThreeFrontBackCenter => &[FrontCenter, FrontLeft, FrontRight, BackCenter],
+        StereoSurroundPair => &[FrontLeft, FrontRight, SideLeft, SideRight],
+        ThreeFrontSurroundPair => &[FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight],
+        Unsupported => return None,
     })
 }
 
