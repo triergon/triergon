@@ -346,7 +346,7 @@ mod tests {
             classes.len(),
             &partner,
             0,
-            super::Resolved {
+            Resolved {
                 types: &mut types,
                 levels: &mut out,
                 depths: &mut depths,
@@ -385,7 +385,7 @@ mod tests {
                 classes.len(),
                 &partner,
                 0,
-                super::Resolved {
+                Resolved {
                     types: &mut types,
                     levels: &mut out,
                     depths: &mut depths,
