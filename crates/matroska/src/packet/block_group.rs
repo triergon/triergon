@@ -404,7 +404,6 @@ pub(crate) struct GroupJob {
     raw: SharedBytes,
     pool: Budget,
     limit: usize,
-    maximum: u64,
     highest: u64,
     location: Option<GroupLocation>,
     frames: [Frame; 3],
@@ -429,7 +428,6 @@ pub(crate) struct GroupJob {
 impl GroupJob {
     pub(crate) fn new(
         raw: SharedBytes,
-        maximum: u64,
         location: Option<GroupLocation>,
         limits: Limits,
         pool: &Budget,
@@ -457,7 +455,6 @@ impl GroupJob {
             raw,
             pool: pool.clone(),
             limit: limits.metadata_nodes,
-            maximum,
             highest: 0,
             location,
             frames: [group; 3],
@@ -609,10 +606,6 @@ impl GroupJob {
                 let Some(data) = more.data else {
                     return Err(Error::Invalid("BlockMore without BlockAdditional"));
                 };
-                // Removing this bound and its slot adds up to 0.29662% demux instructions.
-                if more.id > self.maximum {
-                    return Err(Error::Invalid("BlockAddID exceeds track maximum"));
-                }
                 self.highest = self.highest.max(more.id);
                 self.queue(Pending::Addition(Addition {
                     id: more.id,

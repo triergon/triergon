@@ -39,7 +39,7 @@ fn group_alias_graph_equals_actual_charges_and_can_outlive_source_and_reader_sta
     );
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
     let group =
-        finish_group(GroupJob::new(source.clone(), 0, None, Limits::default(), &pool).unwrap());
+        finish_group(GroupJob::new(source.clone(), None, Limits::default(), &pool).unwrap());
     assert_eq!(group.references(), [-1]);
     let used = pool.used();
     let alias = group.clone();
@@ -202,7 +202,7 @@ fn group_own_storage_is_a_permanent_limit_not_an_infinite_backpressure_facade() 
     let peak = {
         let pool = Budget::new(1 << 16).unwrap();
         let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-        let mut job = GroupJob::new(source, 0, None, Limits::default(), &pool).unwrap();
+        let mut job = GroupJob::new(source, None, Limits::default(), &pool).unwrap();
         let mut peak = pool.used();
         loop {
             match job.step(&mut WorkBudget::new(1), &cancel) {
@@ -215,7 +215,7 @@ fn group_own_storage_is_a_permanent_limit_not_an_infinite_backpressure_facade() 
     };
     let pool = Budget::new(peak - 1).unwrap();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = GroupJob::new(source, 0, None, Limits::default(), &pool).unwrap();
+    let mut job = GroupJob::new(source, None, Limits::default(), &pool).unwrap();
     let mut requested = None;
     for _ in 0..100_000 {
         match job.step(&mut WorkBudget::new(1), &cancel) {

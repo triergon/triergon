@@ -416,13 +416,7 @@ impl PacketBatchJob {
         let side = if simple {
             SideJob::Idle
         } else {
-            SideJob::Group(GroupJob::new(
-                source.clone(),
-                u64::MAX,
-                location,
-                limits,
-                pool,
-            )?)
+            SideJob::Group(GroupJob::new(source.clone(), location, limits, pool)?)
         };
         Ok(Self {
             source,

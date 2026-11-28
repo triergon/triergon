@@ -436,7 +436,6 @@ impl EpochRestoreJob {
                                     BLOCK_GROUP => {
                                         let job = GroupJob::new(
                                             data,
-                                            u64::MAX,
                                             Some(GroupLocation {
                                                 source: reader.request().source,
                                                 segment_data: self.target.segment_data,
