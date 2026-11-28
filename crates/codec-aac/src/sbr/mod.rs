@@ -1495,8 +1495,24 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
             }
         }
     }
-    // assembling (4.6.18.7.6)
-    let smooth = !hdr.smoothing_mode;
+    assemble_high_bands(c, ft, &gain, &qm, &sm, !hdr.smoothing_mode, reset);
+    for mm in 0..64 {
+        c.s_index_prev[mm] = if mm < m { s_idx[ne - 1][mm] } else { false };
+    }
+    c.prev_num_env = ne;
+}
+
+/// Assemble gain, noise and sine components over all envelope time slots (4.6.18.7.6).
+fn assemble_high_bands(
+    c: &mut Chan,
+    ft: &FreqTables,
+    gain: &[[f32; 64]; 5],
+    qm: &[[f32; 64]; 5],
+    sm: &[[f32; 64]; 5],
+    smooth: bool,
+    reset: bool,
+) {
+    let (kx, m, ne) = (ft.kx, ft.m, c.num_env);
     let h_sl = if smooth { 4 } else { 0 };
     if reset {
         for j in 0..4 {
@@ -1563,10 +1579,6 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     }
     c.index_noise = idx_noise;
     c.index_sine = idx_sine;
-    for mm in 0..64 {
-        c.s_index_prev[mm] = if mm < m { s_idx[ne - 1][mm] } else { false };
-    }
-    c.prev_num_env = ne;
 }
 
 #[cfg(test)]
