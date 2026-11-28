@@ -514,7 +514,6 @@ impl Sbr {
                     &tables.patch_num,
                 )?;
                 saved_limiter = Some(core::mem::replace(&mut tables.lim, limiter));
-                tables.n_lim = tables.lim.len() - 1;
             }
             running.header = hdr;
         }
@@ -525,7 +524,6 @@ impl Sbr {
             } else if let (Some(running), Some(header)) = (&mut self.running, previous) {
                 running.header = header;
                 if let Some(limiter) = saved_limiter {
-                    running.tables.n_lim = limiter.len() - 1;
                     running.tables.lim = limiter;
                 }
             }
@@ -616,12 +614,12 @@ impl Sbr {
         }
         parse_grid(br, c)?;
         parse_dtdf(br, c);
-        parse_invf(br, c, ft.n_q);
+        parse_invf(br, c, ft.noise_bands());
         parse_envelope(br, c, ft, amp, false)?;
         parse_noise(br, c, ft, false)?;
         c.add_harmonic_flag = br.bit();
         if c.add_harmonic_flag {
-            for h in &mut c.add_harmonic[..ft.n_high] {
+            for h in &mut c.add_harmonic[..ft.high_bands()] {
                 *h = br.bit();
             }
         } else {
@@ -646,7 +644,7 @@ impl Sbr {
             c1.restore_grid(c0.save_grid());
             parse_dtdf(br, c0);
             parse_dtdf(br, c1);
-            parse_invf(br, c0, ft.n_q);
+            parse_invf(br, c0, ft.noise_bands());
             c1.invf = c0.invf;
             parse_envelope(br, c0, ft, amp, false)?;
             parse_noise(br, c0, ft, false)?;
@@ -657,8 +655,8 @@ impl Sbr {
             parse_grid(br, c1)?;
             parse_dtdf(br, c0);
             parse_dtdf(br, c1);
-            parse_invf(br, c0, ft.n_q);
-            parse_invf(br, c1, ft.n_q);
+            parse_invf(br, c0, ft.noise_bands());
+            parse_invf(br, c1, ft.noise_bands());
             parse_envelope(br, c0, ft, amp, false)?;
             parse_envelope(br, c1, ft, amp, false)?;
             parse_noise(br, c0, ft, false)?;
@@ -667,7 +665,7 @@ impl Sbr {
         for c in [c0, c1] {
             c.add_harmonic_flag = br.bit();
             if c.add_harmonic_flag {
-                for h in &mut c.add_harmonic[..ft.n_high] {
+                for h in &mut c.add_harmonic[..ft.high_bands()] {
                     *h = br.bit();
                 }
             } else {
@@ -1055,7 +1053,7 @@ fn parse_envelope(
         (true, true) => (&bk.sbr[6], &bk.sbr[7], 12, 5),
     };
     let delta = if balance { 2 } else { 1 };
-    let n_res = |r: bool| if r { ft.n_high } else { ft.n_low };
+    let n_res = |r: bool| if r { ft.high_bands() } else { ft.low_bands() };
     for e in 0..c.num_env {
         let res = c.freq_res[e];
         let n = n_res(res);
@@ -1071,11 +1069,15 @@ fn parse_envelope(
                     c.env_q[e][j]
                 } else if res {
                     // high from low: f_low[k] <= f_high[j] < f_low[k + 1]
-                    let k = (j + (ft.n_high & 1)) >> 1;
+                    let k = (j + (ft.high_bands() & 1)) >> 1;
                     c.env_q[e][k]
                 } else {
                     // low from high: f_high[k] == f_low[j]
-                    let k = if j == 0 { 0 } else { 2 * j - (ft.n_high & 1) };
+                    let k = if j == 0 {
+                        0
+                    } else {
+                        2 * j - (ft.high_bands() & 1)
+                    };
                     c.env_q[e][k]
                 };
                 c.env_q[e + 1][j] = base + d;
@@ -1107,13 +1109,13 @@ fn parse_noise(
     let delta = if balance { 2 } else { 1 };
     for n in 0..c.num_noise {
         if c.df_noise[n] {
-            for j in 0..ft.n_q {
+            for j in 0..ft.noise_bands() {
                 let d = delta * (huff(br, t)? - lav);
                 c.noise_q[n + 1][j] = c.noise_q[n][j] + d;
             }
         } else {
             c.noise_q[n + 1][0] = delta * br.read(5) as i32;
-            for j in 1..ft.n_q {
+            for j in 1..ft.noise_bands() {
                 let d = delta * (huff(br, f)? - lav);
                 c.noise_q[n + 1][j] = c.noise_q[n + 1][j - 1] + d;
             }
@@ -1134,7 +1136,11 @@ fn dequant(chans: &mut [Chan], ci: usize, ft: &FreqTables, coupling: bool, nch: 
         let alpha = if c0.amp_res { 1.0f32 } else { 0.5 };
         let pan = if c0.amp_res { 12.0f32 } else { 24.0 };
         for e in 0..c0.num_env {
-            let n = if c0.freq_res[e] { ft.n_high } else { ft.n_low };
+            let n = if c0.freq_res[e] {
+                ft.high_bands()
+            } else {
+                ft.low_bands()
+            };
             for k in 0..n {
                 let t1 = (c0.env_q[e + 1][k] as f32 * alpha + 7.0).exp2();
                 let t2 = ((pan - c1.env_q[e + 1][k] as f32) * alpha).exp2();
@@ -1143,7 +1149,7 @@ fn dequant(chans: &mut [Chan], ci: usize, ft: &FreqTables, coupling: bool, nch: 
             }
         }
         for nn in 0..c0.num_noise {
-            for k in 0..ft.n_q {
+            for k in 0..ft.noise_bands() {
                 let t1 = (6.0 - c0.noise_q[nn + 1][k] as f32 + 1.0).exp2();
                 let t2 = (12.0 - c1.noise_q[nn + 1][k] as f32).exp2();
                 c0.q_orig[nn][k] = t1 / (1.0 + t2);
@@ -1158,13 +1164,17 @@ fn dequant(chans: &mut [Chan], ci: usize, ft: &FreqTables, coupling: bool, nch: 
     let c = &mut chans[ci];
     let alpha = if c.amp_res { 1.0f32 } else { 0.5 };
     for e in 0..c.num_env {
-        let n = if c.freq_res[e] { ft.n_high } else { ft.n_low };
+        let n = if c.freq_res[e] {
+            ft.high_bands()
+        } else {
+            ft.low_bands()
+        };
         for k in 0..n {
             c.e_orig[e][k] = (c.env_q[e + 1][k] as f32 * alpha + 6.0).exp2();
         }
     }
     for nn in 0..c.num_noise {
-        for k in 0..ft.n_q {
+        for k in 0..ft.noise_bands() {
             c.q_orig[nn][k] = (6.0 - c.noise_q[nn + 1][k] as f32).exp2();
         }
     }
@@ -1209,7 +1219,7 @@ fn chirp(c: &mut Chan, n_q: usize) -> [f32; 5] {
 
 /// HF generation (4.6.18.6): LPC estimation on the low band and patching.
 fn hf_generate(c: &mut Chan, ft: &FreqTables) {
-    let bw = chirp(c, ft.n_q);
+    let bw = chirp(c, ft.noise_bands());
     let s0 = 2 * c.t_env[0] + T_HFADJ;
     let s1 = 2 * c.t_env[c.num_env] + T_HFADJ;
     // the prediction coefficients of every source band, once each: patches can share
@@ -1315,12 +1325,12 @@ fn map_envelopes(
             }
         }
         let nf = usize::from(c.num_noise > 1 && c.t_env[e] >= c.t_q[1]);
-        for i in 0..ft.n_q {
+        for i in 0..ft.noise_bands() {
             for mm in ft.noise[i]..ft.noise[i + 1] {
                 q_m[e][mm - kx] = c.q_orig[nf][i];
             }
         }
-        for i in 0..ft.n_high {
+        for i in 0..ft.high_bands() {
             let mid = (ft.high[i] + ft.high[i + 1]) >> 1;
             // a sinusoid starts at the transient envelope, or continues from the last
             // envelope of the previous frame (4.6.18.7.2)
@@ -1396,7 +1406,7 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     // Limiter pruning can drop the final low-band boundary after a short
     // patch is discarded. No gain, noise, or sinusoid is defined above
     // the last retained limiter boundary.
-    let adjusted_bands = ft.lim[ft.n_lim] - kx;
+    let adjusted_bands = ft.lim[ft.limiter_bands()] - kx;
     for e in 0..ne {
         let delta = !(e as i32 == c.l_a || e as i32 == c.l_a_prev);
         for mm in 0..adjusted_bands {
@@ -1412,7 +1422,7 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
                 (eo * q / ((1.0 + ec) * (1.0 + q))).sqrt()
             };
         }
-        for k in 0..ft.n_lim {
+        for k in 0..ft.limiter_bands() {
             let lo = ft.lim[k] - kx;
             let hi = ft.lim[k + 1] - kx;
             let (mut so, mut sc) = (0f32, 0f32);
@@ -1628,7 +1638,7 @@ mod tests {
         channel.num_env = 1;
         channel.num_noise = 1;
         channel.t_env[1] = NUM_TIME_SLOTS;
-        channel.e_orig[0][..bands.n_low].fill(4096.0);
+        channel.e_orig[0][..bands.low_bands()].fill(4096.0);
         channel.q_orig[0][0] = 0.25;
         hf_adjust(&mut channel, &bands, &header, true);
 

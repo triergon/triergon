@@ -63,12 +63,26 @@ pub(crate) struct FreqTables {
     pub low: Bands,
     pub noise: Bands,
     pub lim: Bands,
-    pub n_high: usize,
-    pub n_low: usize,
-    pub n_q: usize,
-    pub n_lim: usize,
     pub patch_num: Bands,
     pub patch_start: Bands,
+}
+
+impl FreqTables {
+    pub(super) fn high_bands(&self) -> usize {
+        self.high.len().saturating_sub(1)
+    }
+
+    pub(super) fn low_bands(&self) -> usize {
+        self.low.len().saturating_sub(1)
+    }
+
+    pub(super) fn noise_bands(&self) -> usize {
+        self.noise.len().saturating_sub(1)
+    }
+
+    pub(super) fn limiter_bands(&self) -> usize {
+        self.lim.len().saturating_sub(1)
+    }
 }
 
 /// startMin / stopMin offset table (ISO/IEC 14496-3 Table 4.82) rows by fs_SBR.
@@ -332,7 +346,6 @@ pub(crate) fn compute(h: &Header, fs: u32) -> Result<FreqTables> {
     let mut tables = derived_tables(h, &master, k2)?;
     (tables.patch_num, tables.patch_start) = patches(&master, tables.kx, tables.m, fs)?;
     tables.lim = limiter_table(h.limiter_bands, &tables.low, tables.kx, &tables.patch_num)?;
-    tables.n_lim = tables.lim.len() - 1;
     Ok(tables)
 }
 
