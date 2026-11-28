@@ -666,6 +666,9 @@ impl InputCursor {
         if !self.capabilities.random_access && offset != 0 {
             return Err(Error::Unsupported("random-access input"));
         }
+        self.validate_length(offset)
+    }
+    fn validate_length(&self, offset: u64) -> Result<()> {
         if self
             .capabilities
             .length
@@ -701,7 +704,7 @@ impl InputCursor {
         if !self.capabilities.random_access {
             return Err(Error::Unsupported("random-access input"));
         }
-        self.validate_offset(offset)?;
+        self.validate_length(offset)?;
         let request = self.token.request.checked_add(1).ok_or(Error::Overflow)?;
         if reuse
             && let Some(window) = &self.window
