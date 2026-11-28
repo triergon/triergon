@@ -33,21 +33,20 @@ impl Reader {
             .last()
             .ok_or(Error::Invalid("pending DVB subtitle PES"))?;
         let pes = piece.source.pes();
-        let envelope = match &mut self.pending {
-            Some(envelope) => envelope,
-            None => {
-                if !work.try_charge(1) {
-                    return Ok(None);
-                }
-                if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
-                    || pes.header.declared_packet_length == 0
-                    || !pes.header.data_alignment_indicator
-                    || pes.header.pts_raw33.is_none()
-                {
-                    return Err(Error::Invalid("DVB subtitle PES header"));
-                }
-                self.pending.insert(Envelope::new())
+        let envelope = if let Some(envelope) = &mut self.pending {
+            envelope
+        } else {
+            if !work.try_charge(1) {
+                return Ok(None);
             }
+            if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
+                || pes.header.declared_packet_length == 0
+                || !pes.header.data_alignment_indicator
+                || pes.header.pts_raw33.is_none()
+            {
+                return Err(Error::Invalid("DVB subtitle PES header"));
+            }
+            self.pending.insert(Envelope::new())
         };
         if !envelope.scan(pes, self.policy, work, cancel)? {
             return Ok(None);
@@ -232,13 +231,12 @@ impl Envelope {
         let contiguous = first.as_ref().len() >= self.complete_end;
         let size = self.complete_end - WRAPPER.len();
         let pool = pieces.budget();
-        let storage = match &mut self.storage {
-            Some(storage) => storage,
-            None => {
-                let storage = Storage::new(pes, pieces, (!contiguous).then_some(size))?;
-                self.cursor = Cursor::default();
-                self.storage.insert(storage)
-            }
+        let storage = if let Some(storage) = &mut self.storage {
+            storage
+        } else {
+            let storage = Storage::new(pes, pieces, (!contiguous).then_some(size))?;
+            self.cursor = Cursor::default();
+            self.storage.insert(storage)
         };
         if !storage.step(pes, work, cancel)? {
             return Ok(None);
@@ -254,16 +252,15 @@ impl Envelope {
                     .slice(WRAPPER.len()..self.complete_end)?,
             ));
         }
-        let buffer = match &mut self.buffer {
-            Some(buffer) => buffer,
-            None => {
-                if !work.try_charge(1) {
-                    return Ok(None);
-                }
-                let mut buffer = BudgetVec::new(pool);
-                buffer.try_reserve_exact(size)?;
-                self.buffer.insert(buffer)
+        let buffer = if let Some(buffer) = &mut self.buffer {
+            buffer
+        } else {
+            if !work.try_charge(1) {
+                return Ok(None);
             }
+            let mut buffer = BudgetVec::new(pool);
+            buffer.try_reserve_exact(size)?;
+            self.buffer.insert(buffer)
         };
         while self.cursor.position < self.complete_end {
             if cancel.load(Ordering::Relaxed) {
