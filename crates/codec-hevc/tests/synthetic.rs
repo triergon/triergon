@@ -3,7 +3,7 @@
 use triergon_codec_hevc::{DecodeError, Decoder};
 
 mod support;
-use support::{access_unit, bare_nal, slice_segment};
+use support::{access_unit, bare_nal, idr_slice, pps, slice_segment, sps};
 
 /// A picture whose first slice references nothing, then a P slice of it that does: the
 /// P slice is refused, and a later slice of the same picture, fed NAL unit by NAL unit,
@@ -47,4 +47,19 @@ fn a_refused_first_irap_allows_trailing_pictures_but_suppresses_rasl() {
     assert_eq!(decoder.send_nal(&cra, None), missing_pps);
     assert_eq!(decoder.send_nal(&rasl, None), Ok(()));
     assert_eq!(decoder.send_nal(&trail, None), missing_pps);
+}
+
+#[test]
+fn a_nal_timestamp_applies_only_to_the_picture_it_starts() {
+    for pts in [None, Some(22)] {
+        let mut decoder = Decoder::new();
+        decoder
+            .send_nal(&bare_nal(33, &sps(64, 64, 8, 2)), None)
+            .unwrap();
+        decoder.send_nal(&bare_nal(34, &pps()), Some(11)).unwrap();
+        // Filler can refuse the slice data after admitting the picture.
+        let _result = decoder.send_nal(&bare_nal(19, &idr_slice()), pts);
+        decoder.flush();
+        assert_eq!(decoder.receive().unwrap().pts, pts);
+    }
 }

@@ -30,8 +30,8 @@ fn decode_stream(stream: &[u8]) -> Result<(), DecodeError> {
 }
 ```
 
-`send_nal` takes one NAL unit without start code; `reset` drops the DPB and any partial
-picture. `Decoder::with_limits(Limits { live_storage_bytes })` sets the storage budget;
+`send_nal` takes one NAL unit without start code, with a timestamp for any picture it
+starts. `reset` drops the DPB and any partial picture. `Decoder::with_limits(Limits { live_storage_bytes })` sets the storage budget;
 `Decoder::new_in` charges a caller's `Budget` instead. `Plane::raw()` gives zero-copy
 access to the backing plane and `write_raw` appends u8 or little-endian u16 samples.
 `examples/decode_hevc.rs IN.hevc OUT.yuv|-|null` writes planar YUV and one JSON line per

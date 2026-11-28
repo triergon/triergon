@@ -429,11 +429,8 @@ fn decode(
             }
         } else {
             let framing = units(input, codec, |unit| {
-                for (index, nal) in unit.nals().iter().enumerate() {
-                    record_first_error(
-                        &mut error,
-                        decoder.send_nal(nal.bytes().as_ref(), (index == 0).then_some(pts)),
-                    );
+                for nal in unit.nals() {
+                    record_first_error(&mut error, decoder.send_nal(nal.bytes().as_ref(), Some(pts)));
                 }
                 pts += 1;
                 drain(&mut decoder, &mut output)

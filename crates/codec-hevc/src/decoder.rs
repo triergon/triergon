@@ -234,18 +234,16 @@ impl Decoder {
         decoded.and(finished)
     }
 
-    /// Decode one NAL unit without start code. A picture is complete when the next one
-    /// starts, at an end of sequence or bitstream unit, or on [`Decoder::flush`]. A `pts`
-    /// given here replaces the one the next picture started takes.
+    /// Decode one NAL unit without start code. The supplied timestamp applies to a
+    /// picture started by this unit. A picture is complete when the next one starts,
+    /// at an end of sequence or bitstream unit, or on [`Decoder::flush`].
     ///
     /// # Errors
     ///
     /// When the unit is invalid, unsupported, refers to a missing parameter set, or its
     /// storage does not fit the budget.
     pub fn send_nal(&mut self, nalu: &[u8], pts: Option<i64>) -> Result<()> {
-        if pts.is_some() {
-            self.ctx.pending_pts = pts;
-        }
+        self.ctx.pending_pts = pts;
         self.decode_nal(nalu)
     }
 
