@@ -164,6 +164,7 @@ impl SideInfo {
 }
 
 /// Per-frame parameters that apply to every subframe of a channel set.
+#[derive(Clone, Copy)]
 pub(crate) struct SubframeParams {
     pub nssc: usize,
     pub sync_each_subsubframe: bool,
@@ -220,6 +221,47 @@ pub(crate) fn decode_subframe(
     lfe: Option<&mut [f32]>,
     nsubs_all: &[u8; 8],
 ) -> Result<(), DecodeError> {
+    read_side_information(br, hdr, side, p, slot0, nsubs_all)?;
+    read_audio_arrays(br, hdr, side, p, buf, slot0, t0, lfe)?;
+    apply_joint(hdr, side, buf, slot0, t0, p.nssc * 8, nsubs_all);
+    Ok(())
+}
+
+/// Reads prediction flags followed by predictor vector indices in channel order.
+#[inline(always)]
+pub(crate) fn read_prediction<const BANDS: usize>(
+    br: &mut BitReader<'_>,
+    modes: &mut [[bool; BANDS]],
+    vectors: &mut [[u16; BANDS]],
+    first: usize,
+    end: impl Fn(usize) -> usize,
+) {
+    for (ch, row) in modes.iter_mut().enumerate() {
+        let end = end(ch);
+        row.fill(false);
+        for mode in &mut row[first..end.max(first)] {
+            *mode = br.bit();
+        }
+    }
+    for (ch, (modes, row)) in modes.iter().zip(vectors).enumerate() {
+        for band in first..end(ch) {
+            if modes[band] {
+                row[band] = br.read(12) as u16;
+            }
+        }
+    }
+}
+
+/// Reads the core subframe side information (Table 5-28).
+#[inline(always)]
+fn read_side_information(
+    br: &mut BitReader<'_>,
+    hdr: &SetHeader,
+    side: &mut SideInfo,
+    p: &SubframeParams,
+    slot0: usize,
+    nsubs_all: &[u8; 8],
+) -> Result<(), DecodeError> {
     let nch = hdr.nch;
     // JOINX counts channels globally (core channels first, then extension channels);
     // the source must precede the joint channel (Table 5-22).
@@ -230,21 +272,9 @@ pub(crate) fn decode_subframe(
         }
     }
     let nssc = p.nssc;
-    let nsamp = nssc * 8;
-
-    // --- side information (Table 5-28) ---
-    for ch in 0..nch {
-        for n in 0..32 {
-            side.pmode[ch][n] = n < hdr.nsubs[ch] as usize && br.bit();
-        }
-    }
-    for ch in 0..nch {
-        for n in 0..hdr.nsubs[ch] as usize {
-            if side.pmode[ch][n] {
-                side.pvq[ch][n] = br.read(12) as u16;
-            }
-        }
-    }
+    read_prediction(br, &mut side.pmode[..nch], &mut side.pvq[..nch], 0, |ch| {
+        usize::from(hdr.nsubs[ch])
+    });
     for ch in 0..nch {
         let sel = hdr.bhuff[ch];
         let nvq = (hdr.nvqsub[ch] as usize).min(32);
@@ -329,7 +359,28 @@ pub(crate) fn decode_subframe(
         return Err(DecodeError::Invalid("side information past frame end"));
     }
 
-    // --- audio data arrays (Table 5-29) ---
+    Ok(())
+}
+
+/// Reads the core audio data arrays (Table 5-29).
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the output rows, LFE and channel slot are independent destinations"
+)]
+fn read_audio_arrays(
+    br: &mut BitReader<'_>,
+    hdr: &SetHeader,
+    side: &SideInfo,
+    p: &SubframeParams,
+    buf: &mut SubBuf,
+    slot0: usize,
+    t0: usize,
+    lfe: Option<&mut [f32]>,
+) -> Result<(), DecodeError> {
+    let nch = hdr.nch;
+    let nssc = p.nssc;
+    let nsamp = nssc * 8;
     // Bands below NSUBS are written in full below (quantized or VQ samples); clear this
     // subframe's span of the others, which only joint intensity may fill.
     for ch in 0..nch {
@@ -416,7 +467,21 @@ pub(crate) fn decode_subframe(
     if br.overrun() {
         return Err(DecodeError::Invalid("audio data past frame end"));
     }
-    // Joint intensity (C.3.4): copy scaled source subbands.
+    Ok(())
+}
+
+/// Reconstructs higher bands by scaling the source subbands (C.3.4).
+#[inline(always)]
+fn apply_joint(
+    hdr: &SetHeader,
+    side: &SideInfo,
+    buf: &mut SubBuf,
+    slot0: usize,
+    t0: usize,
+    nsamp: usize,
+    nsubs_all: &[u8; 8],
+) {
+    let nch = hdr.nch;
     for ch in 0..nch {
         if hdr.joinx[ch] > 0 {
             let src = hdr.joinx[ch] as usize - 1;
@@ -425,7 +490,6 @@ pub(crate) fn decode_subframe(
             }
         }
     }
-    Ok(())
 }
 
 /// Reads the eight quantization indices of one subband and subsubframe into `q`

@@ -4,7 +4,9 @@
 use crate::DecodeError;
 use crate::bits::BitReader;
 use crate::books;
-use crate::subframe::{HIST, SubBuf, adpcm, joint_copy, read_indices, sat24};
+use crate::subframe::{
+    HIST, SubBuf, SubframeParams, adpcm, joint_copy, read_indices, read_prediction, sat24,
+};
 use crate::tables::{JOINT_SCALE, SCALE_6BIT, STEP_LOSSLESS, STEP_LOSSY};
 use crate::vq::HF_VQ;
 
@@ -163,37 +165,55 @@ impl Noise {
 
 /// Decode one X96 subframe (residual subband samples of bands 0..64) into `buf`
 /// rows `ch`, samples `t0 .. t0 + nssc * 8`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the extension's header, side information and state, borrowed field by field"
-)]
 pub(crate) fn decode_subframe(
     br: &mut BitReader<'_>,
     h: &X96Header,
     side: &mut X96Side,
-    nssc: usize,
-    sync_each_subsubframe: bool,
-    crc_present: bool,
-    lossless: bool,
+    p: &SubframeParams,
     buf: &mut SubBuf,
     t0: usize,
     noise: Option<&mut Noise>,
 ) -> Result<(), DecodeError> {
+    read_side_information(br, h, side, p)?;
+    read_audio_arrays(br, h, side, p, buf, t0)?;
+    let nsamp = p.nssc * 8;
     let nch = h.nch;
-    let nsamp = nssc * 8;
-    let maxabits = if h.highres { 15 } else { 7 };
-    for ch in 0..nch {
-        for n in 0..64 {
-            side.pmode[ch][n] = n >= h.sbs && n < h.sbe[ch] && br.bit();
-        }
+    if let Some(noise) = noise {
+        noise.fill_zero_bit_bands(h, side, buf, HIST + t0..HIST + t0 + nsamp);
     }
+    // Inverse ADPCM over the subframe.
     for ch in 0..nch {
         for n in h.sbs..h.sbe[ch] {
             if side.pmode[ch][n] {
-                side.pvq[ch][n] = br.read(12) as u16;
+                adpcm(
+                    buf.row_mut(ch, n),
+                    HIST + t0..HIST + t0 + nsamp,
+                    side.pvq[ch][n],
+                );
             }
         }
     }
+    apply_joint(h, side, buf, t0, nsamp);
+    Ok(())
+}
+
+/// Reads X96 side information (Table 6-9).
+#[inline(always)]
+fn read_side_information(
+    br: &mut BitReader<'_>,
+    h: &X96Header,
+    side: &mut X96Side,
+    p: &SubframeParams,
+) -> Result<(), DecodeError> {
+    let nch = h.nch;
+    let maxabits = if h.highres { 15 } else { 7 };
+    read_prediction(
+        br,
+        &mut side.pmode[..nch],
+        &mut side.pvq[..nch],
+        h.sbs,
+        |ch| h.sbe[ch],
+    );
     for ch in 0..nch {
         side.abits[ch] = [0; 64];
         let sel = h.bhuff[ch] as usize;
@@ -257,13 +277,29 @@ pub(crate) fn decode_subframe(
             }
         }
     }
-    if crc_present {
+    if p.crc_present {
         let _sicrc96 = br.read(16);
     }
     if br.overrun() {
         return Err(DecodeError::Invalid("X96 side information past frame end"));
     }
 
+    Ok(())
+}
+
+/// Reads the extension audio data arrays (Table 6-10).
+#[inline(always)]
+fn read_audio_arrays(
+    br: &mut BitReader<'_>,
+    h: &X96Header,
+    side: &X96Side,
+    p: &SubframeParams,
+    buf: &mut SubBuf,
+    t0: usize,
+) -> Result<(), DecodeError> {
+    let nch = h.nch;
+    let nssc = p.nssc;
+    let nsamp = nssc * 8;
     // Clear the subframe span of every band.
     for ch in 0..nch {
         for b in 0..64 {
@@ -289,7 +325,7 @@ pub(crate) fn decode_subframe(
             }
         }
     }
-    let steps: &[u32; 27] = if lossless {
+    let steps: &[u32; 27] = if p.lossless {
         &STEP_LOSSLESS
     } else {
         &STEP_LOSSY
@@ -317,29 +353,19 @@ pub(crate) fn decode_subframe(
                 }
             }
         }
-        if (ssf == nssc - 1 || sync_each_subsubframe) && br.read(16) != 0xFFFF {
+        if (ssf == nssc - 1 || p.sync_each_subsubframe) && br.read(16) != 0xFFFF {
             return Err(DecodeError::Invalid("X96 DSYNC"));
         }
     }
     if br.overrun() {
         return Err(DecodeError::Invalid("X96 audio data past frame end"));
     }
-    if let Some(noise) = noise {
-        noise.fill_zero_bit_bands(h, side, buf, HIST + t0..HIST + t0 + nsamp);
-    }
-    // Inverse ADPCM over the subframe.
-    for ch in 0..nch {
-        for n in h.sbs..h.sbe[ch] {
-            if side.pmode[ch][n] {
-                adpcm(
-                    buf.row_mut(ch, n),
-                    HIST + t0..HIST + t0 + nsamp,
-                    side.pvq[ch][n],
-                );
-            }
-        }
-    }
-    // Joint intensity.
+    Ok(())
+}
+
+#[inline(always)]
+fn apply_joint(h: &X96Header, side: &X96Side, buf: &mut SubBuf, t0: usize, nsamp: usize) {
+    let nch = h.nch;
     for ch in 0..nch {
         if h.joinx[ch] > 0 {
             let src = h.joinx[ch] as usize - 1;
@@ -348,5 +374,4 @@ pub(crate) fn decode_subframe(
             }
         }
     }
-    Ok(())
 }
