@@ -25,6 +25,11 @@ use triergon_core::{Budget, BudgetVec, WorkBudget};
 
 pub(crate) use crate::ids::VIDEO;
 
+// The first nine occurrence slots are track flags.
+const LANGUAGE_SEEN: u16 = 9;
+const LANGUAGE_BCP_47_SEEN: u16 = 10;
+const CONTENT_ENCODINGS_SEEN: u16 = 11;
+
 /// Where the reading of one TrackEntry stands. A phase owns no storage, so a
 /// phase change never drops one; the jobs it starts run in `TrackJob::side`.
 #[derive(Clone, Copy, Debug)]
@@ -162,10 +167,8 @@ struct TrackJob {
     phase: TrackPhase,
     side: TrackSide,
     codec_nonempty: bool,
-    encoded: bool,
     prefixes: Encodings,
-    flags_seen: u16,
-    languages_seen: u8,
+    options_seen: u16,
     // The single-occurrence children read so far, one bit each (`once`).
     seen: u16,
     compressed_private: bool,
@@ -196,10 +199,8 @@ impl TrackJob {
             phase: TrackPhase::Fields,
             side: TrackSide::Idle,
             codec_nonempty: false,
-            encoded: false,
             prefixes: Encodings::default(),
-            flags_seen: 0,
-            languages_seen: 0,
+            options_seen: 0,
             seen: 0,
             compressed_private: false,
             has_extensions: false,
@@ -330,13 +331,14 @@ impl TrackJob {
                                         continue;
                                     }
                                     if matches!(child.id, LANGUAGE | LANGUAGE_BCP_47) {
-                                        // A repeated Language or LanguageBCP47 is passed over
-                                        // (RFC 8794 §12).
-                                        let mask = if child.id == LANGUAGE { 1 } else { 2 };
-                                        if self.languages_seen & mask != 0 {
+                                        let slot = if child.id == LANGUAGE {
+                                            LANGUAGE_SEEN
+                                        } else {
+                                            LANGUAGE_BCP_47_SEEN
+                                        };
+                                        if !once(&mut self.options_seen, slot) {
                                             continue;
                                         }
-                                        self.languages_seen |= mask;
                                         if child.id == LANGUAGE && bytes.is_empty() {
                                             t.language = SharedText::constant("eng");
                                             continue;
@@ -377,13 +379,11 @@ impl TrackJob {
                                         FLAG_ENABLED => 0,
                                         FLAG_LACING => 1,
                                         FLAG_DEFAULT => 2,
-                                        _ => 3 + (child.id - FLAG_FORCED) as u32,
+                                        _ => 3 + (child.id - FLAG_FORCED) as u16,
                                     };
-                                    let bit = 1 << index;
-                                    if self.flags_seen & bit != 0 {
+                                    if !once(&mut self.options_seen, index) {
                                         continue;
                                     }
-                                    self.flags_seen |= bit;
                                     let value = if bytes.is_empty()
                                         && matches!(
                                             child.id,
@@ -427,11 +427,9 @@ impl TrackJob {
                                 {
                                     return Err(Error::Unsupported("TrackTimestampScale"));
                                 }
-                                CONTENT_ENCODINGS => {
-                                    if self.encoded {
-                                        continue;
-                                    }
-                                    self.encoded = true;
+                                CONTENT_ENCODINGS
+                                    if once(&mut self.options_seen, CONTENT_ENCODINGS_SEEN) =>
+                                {
                                     self.side = TrackSide::Encodings(EncodingsJob::new(
                                         self.source.clone(),
                                         child.payload,
