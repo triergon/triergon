@@ -760,12 +760,6 @@ impl Lane {
         }
         Ok(())
     }
-    // Cold refusals here measured +0.207% on MPEG-2 video (+162 adds an iteration in this step:
-    // its registers are allocated around the inlined picture scan), the piece reads alone +0.069%.
-    #[expect(
-        clippy::expect_used,
-        reason = "typed fragment copy +0.04 to +0.26%, cold refusals +0.069 to +0.21%"
-    )]
     pub(super) fn step(
         &mut self,
         draining: bool,
@@ -831,7 +825,15 @@ impl Lane {
                 if !ready {
                     return Ok(LaneStep::Yield);
                 }
-                self.supplied = pieces.last().expect("unframed PES").range.end;
+                let Some(piece) = pieces.last() else {
+                    self.residue = None;
+                    return Ok(if draining {
+                        LaneStep::End
+                    } else {
+                        LaneStep::NeedPayload
+                    });
+                };
+                self.supplied = piece.range.end;
                 if !draining {
                     return Ok(LaneStep::NeedPayload);
                 }
@@ -904,13 +906,10 @@ impl Lane {
                         && self.completed == 0
                         && self.limits.unframed_video_policy == UnframedVideo::Report =>
                 {
-                    let end = self
-                        .pieces
-                        .as_slice()
-                        .last()
-                        .expect("video input PES")
-                        .range
-                        .end;
+                    let Some(piece) = self.pieces.as_slice().last() else {
+                        return Err(ANNEX_B_LEADING_BYTES);
+                    };
+                    let end = piece.range.end;
                     self.check_video_residue_extent(end)?;
                     // Recheck all retained bytes, including the portion the
                     // framer already read and any unsupplied part of this PES.
