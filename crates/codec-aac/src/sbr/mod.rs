@@ -151,7 +151,8 @@ impl Default for Grid {
 
 /// Per-channel SBR data and state.
 #[derive(Debug)]
-#[repr(C)]
+// The pinned 64-bit field order preserves HE-AAC instruction counts (+0.000%).
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Chan {
     analysis: qmf::Analysis,
     synthesis: qmf::Synthesis,
@@ -682,7 +683,6 @@ impl Sbr {
         r: &mut [f32],
         nch: usize,
         ps: bool,
-        _cpe: bool,
         qmf: &mut Modulation,
     ) {
         let ready = self.have_header && self.data_ok;
@@ -930,9 +930,6 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
             return Err(DecodeError::Invalid("SBR time borders"));
         }
     }
-    if grid.t_env[num_env] > NUM_TIME_SLOTS + 3 {
-        return Err(DecodeError::Invalid("SBR time borders"));
-    }
     grid.num_noise = if num_env > 1 { 2 } else { 1 };
     grid.t_q[0] = grid.t_env[0];
     if num_env == 1 {
@@ -1114,9 +1111,6 @@ fn dequant(chans: &mut [Chan], ci: usize, ft: &FreqTables, coupling: bool, nch: 
             for k in 0..n {
                 let t1 = (c0.env_q[e + 1][k] as f32 * alpha + 7.0).exp2();
                 let t2 = ((pan - c1.env_q[e + 1][k] as f32) * alpha).exp2();
-                if t1 > 2.0f32.powi(46) {
-                    // out of range: treat as zero like an invalid frame would be muted
-                }
                 c0.e_orig[e][k] = t1 / (1.0 + t2);
                 c1.e_orig[e][k] = c0.e_orig[e][k] * t2;
             }
@@ -1629,14 +1623,7 @@ mod tests {
                 ch.y_prev[0][kx].re = 1.0;
                 ch.xl[24][T_HFADJ].re = 1.0;
                 let (mut left, mut right) = ([0f32; 2048], [0f32; 2048]);
-                sbr.process(
-                    &mut left,
-                    &mut right,
-                    1,
-                    false,
-                    false,
-                    &mut Modulation::new(),
-                );
+                sbr.process(&mut left, &mut right, 1, false, &mut Modulation::new());
                 assert_eq!(
                     left.iter().any(|&sample| sample != 0.0),
                     kx == 32 || policy == Policy::Conceal

@@ -1023,14 +1023,7 @@ impl Core {
                 let ps = ps_active && e.kind == ElementId::Sce;
                 let nch = if e.kind == ElementId::Cpe { 2 } else { 1 };
                 let (o0, o1) = e.out.split_at_mut(1);
-                s.process(
-                    &mut o0[0],
-                    &mut o1[0],
-                    nch,
-                    ps,
-                    e.kind == ElementId::Cpe,
-                    &mut self.qmf,
-                );
+                s.process(&mut o0[0], &mut o1[0], nch, ps, &mut self.qmf);
             }
         }
     }
@@ -1603,7 +1596,6 @@ pub(crate) mod tests {
         let limit = crate::Limits::default().live_storage_bytes;
         let pool = Budget::new(limit).unwrap().used();
         let worst = pool + 48 * element + 16 * cce + output;
-        eprintln!("element {element}, cce {cce}, output {output}, worst {worst}");
         assert!(worst <= limit, "{worst} > {limit}");
     }
 }

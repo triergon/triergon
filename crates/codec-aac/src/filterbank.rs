@@ -103,7 +103,6 @@ impl Filterbank {
 
     /// Inverse transform + windowing of one frame. `out` receives 1024 samples
     /// (overlap + new first half), `overlap` is replaced by the new second half.
-    /// If `full` is given it receives the complete windowed 2048-sample block (for LTP).
     pub(crate) fn synth(
         &mut self,
         coef: &[f32],

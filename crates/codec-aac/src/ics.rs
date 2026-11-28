@@ -90,7 +90,7 @@ pub(crate) enum WindowShape {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct IcsInfo {
     pub ltp: [Ltp; 2],
     pub swb: &'static [u16],

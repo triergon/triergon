@@ -7,7 +7,7 @@ use triergon_bitstream::CachedBitReader;
 
 /// Two-level lookup table. Primary table indexed by the next `PRIMARY` bits.
 /// Entry encoding (u32): bits 0..5 = code length (0 = invalid / escape to subtable),
-/// bit 5 = subtable flag, bits 8.. = symbol (or subtable offset).
+/// bit 6 = subtable flag, bits 8.. = symbol (or subtable offset).
 pub(crate) struct Vlc {
     primary_bits: u32,
     table: Vec<u32>,

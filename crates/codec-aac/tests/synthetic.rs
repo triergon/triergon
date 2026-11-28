@@ -1,5 +1,6 @@
 //! Self-contained ADTS tests with synthetic (self-authored) bitstreams.
 use triergon_codec::Budget;
+use triergon_codec_aac::compat::ffmpeg::Policy;
 use triergon_codec_aac::{
     AudioFrame, DecodeError, Decoder, Feature, Limits, RawLcConfig, RawLcDecoder, Speaker,
 };
@@ -691,7 +692,7 @@ fn noise_block(pce: bool, cpe: bool, sbr: bool) -> Vec<u8> {
 /// Decode `units`; the access unit at `refused` is decoded with the pool exhausted and must
 /// be refused. Returns every other access unit's output, in order.
 fn decode_refusing(units: &[Vec<u8>], refused: Option<usize>) -> Vec<Vec<Vec<f32>>> {
-    decode_refusing_with(units, refused, 0, Default::default())
+    decode_refusing_with(units, refused, 0, Policy::Specification)
 }
 
 /// [`decode_refusing`], with `spare` bytes of the pool left free for the refused one.
@@ -699,7 +700,7 @@ fn decode_refusing_with(
     units: &[Vec<u8>],
     refused: Option<usize>,
     spare: usize,
-    policy: triergon_codec_aac::compat::ffmpeg::Policy,
+    policy: Policy,
 ) -> Vec<Vec<Vec<f32>>> {
     let budget = Budget::new(8 << 20).unwrap();
     let mut d = Decoder::new_in(&budget).with_policy(policy);
@@ -736,7 +737,7 @@ fn a_refusal_with_spare_is_as_if_the_access_unit_never_arrived(
     let expected = decode_refusing(&without, None);
     assert!(expected.iter().flatten().flatten().any(|&s| s != 0.0));
     assert_eq!(
-        decode_refusing_with(units, Some(refused), spare, Default::default()),
+        decode_refusing_with(units, Some(refused), spare, Policy::Specification),
         expected
     );
 }
