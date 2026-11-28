@@ -172,6 +172,6 @@ impl UnboundedPes {
 
     /// The specification error a strict reader reports for this PES.
     pub fn rejection(&self) -> Error {
-        crate::pes::UNBOUNDED_NON_VIDEO
+        UNBOUNDED_NON_VIDEO
     }
 }
