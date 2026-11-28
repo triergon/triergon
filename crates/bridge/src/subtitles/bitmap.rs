@@ -40,8 +40,7 @@ pub struct BitmapInput<M> {
 }
 #[derive(Debug)]
 struct Data<M> {
-    // A direct input field behind an out-of-line accessor raises one PGS comparison by 0.064%.
-    input: Option<BitmapInput<M>>,
+    input: BitmapInput<M>,
     /// Keeps the owner's allocation charged to the pool while it lives.
     _charge: Reservation,
 }
@@ -55,12 +54,9 @@ impl<M> Clone for BitmapOwner<M> {
 }
 impl<M> BitmapOwner<M> {
     /// The packet.
-    #[expect(
-        clippy::expect_used,
-        reason = "every owner is built holding its input and never gives it up"
-    )]
+    #[inline(never)]
     pub fn input(&self) -> &BitmapInput<M> {
-        self.0.input.as_ref().expect("published bitmap packet")
+        &self.0.input
     }
 }
 /// A refused packet, returned with the reason.
@@ -133,8 +129,8 @@ fn allocate_owner<M>(
     pool: &Budget,
     input: BitmapInput<M>,
 ) -> std::result::Result<BitmapOwner<M>, BitmapRejection<M>> {
-    // An `Arc` allocates two atomic counters, then the data at its alignment;
-    // the charge includes the padding the caller metadata's alignment adds.
+    // Estimate the Arc allocation as two atomic counters followed by the data,
+    // including the padding required by the caller metadata's alignment.
     let layout = match std::alloc::Layout::new::<[std::sync::atomic::AtomicUsize; 2]>()
         .extend(std::alloc::Layout::new::<Data<M>>())
     {
@@ -151,7 +147,7 @@ fn allocate_owner<M>(
         Err(error) => return Err(BitmapRejection { input, error }),
     };
     Ok(BitmapOwner(Arc::new(Data {
-        input: Some(input),
+        input,
         _charge: charge,
     })))
 }
