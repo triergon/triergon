@@ -349,37 +349,23 @@ impl Encoder {
         self.skipped_at[address] = None;
         self.write_address(s);
         let requant = cbp != 0 && s.target_q != s.q;
-        match (cbp != 0, zero) {
-            (true, true) => {
-                let (code, len) = if requant {
-                    MB_P_NOMC_CODED_QUANT
-                } else {
-                    MB_P_NOMC_CODED
-                };
-                self.writer.put(code, len);
-                if requant {
-                    self.writer.put(s.target_q, 5);
-                    s.q = s.target_q;
-                }
-                s.pmv = Mv::ZERO;
-            }
-            (true, false) => {
-                let (code, len) = if requant {
-                    MB_P_MC_CODED_QUANT
-                } else {
-                    MB_P_MC_CODED
-                };
-                self.writer.put(code, len);
-                if requant {
-                    self.writer.put(s.target_q, 5);
-                    s.q = s.target_q;
-                }
-                self.write_mv(s, mv, f_code);
-            }
-            (false, _) => {
-                self.writer.put(MB_P_MC_NOT_CODED.0, MB_P_MC_NOT_CODED.1);
-                self.write_mv(s, mv, f_code);
-            }
+        let no_motion = cbp != 0 && zero;
+        let (code, len) = match (cbp != 0, no_motion, requant) {
+            (false, _, _) => MB_P_MC_NOT_CODED,
+            (true, true, false) => MB_P_NOMC_CODED,
+            (true, true, true) => MB_P_NOMC_CODED_QUANT,
+            (true, false, false) => MB_P_MC_CODED,
+            (true, false, true) => MB_P_MC_CODED_QUANT,
+        };
+        self.writer.put(code, len);
+        if requant {
+            self.writer.put(s.target_q, 5);
+            s.q = s.target_q;
+        }
+        if no_motion {
+            s.pmv = Mv::ZERO;
+        } else {
+            self.write_mv(s, mv, f_code);
         }
         if cbp != 0 {
             let (code, len) = CODED_BLOCK_PATTERN[cbp as usize];
