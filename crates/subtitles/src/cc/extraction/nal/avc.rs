@@ -276,6 +276,17 @@ struct Key {
     reference: bool,
 }
 
+/// Progress towards the first displayable picture.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Recovery {
+    #[default]
+    Searching,
+    /// The frame number named by a recovery point SEI.
+    Awaiting(u32),
+    Complete,
+}
+
 /// H.264 output state between pictures.
 // Keep the 64-bit field offsets stable for the picture loop.
 #[cfg_attr(target_pointer_width = "64", repr(C))]
@@ -286,8 +297,7 @@ pub(super) struct AvcState {
     early: EarlyHold,
     /// The order count of the last picture decoded.
     previous: Option<i32>,
-    /// The `frame_num` a recovery point SEI names.
-    target: Option<u32>,
+    recovery: Recovery,
     /// Pictures from this order count on are recovered: a recovery point
     /// above the first intra picture.
     recovered_from: Option<i32>,
@@ -309,8 +319,6 @@ pub(super) struct AvcState {
     holds: bool,
     /// A B picture has been decoded (no bitstream restriction).
     b_seen: bool,
-    // A recovery enum carrying the target adds four instructions per short AVC transport stream.
-    recovered: bool,
     /// Pictures above the first intra picture were counted during the start
     /// hold, their recovery not yet decided.
     pub(super) deferred: bool,
@@ -654,14 +662,14 @@ impl NalDecode {
         let header = &slice.header;
         let state = &mut self.progress.avc;
         if slice.idr {
-            state.recovered = true;
+            state.recovery = Recovery::Complete;
         }
         if let Some(count) = recovery
-            && !state.recovered
-            && state.target.is_none()
+            && state.recovery == Recovery::Searching
         {
             let max_frame_num = 1u32 << fields.frame_num_bits.min(16);
-            state.target = Some(u32::from(header.frame_num).wrapping_add(count) % max_frame_num);
+            state.recovery =
+                Recovery::Awaiting(u32::from(header.frame_num).wrapping_add(count) % max_frame_num);
         }
         // Before recovery: the pictures above the first intra picture up to
         // the reorder depth are not recovered, and the stream recovers at the
@@ -672,15 +680,14 @@ impl NalDecode {
         // are reference pictures, or a non-reference one that is the
         // stream's first picture with `frame_num` other than 0.
         let key = header.intra() && slice.reference;
-        let first_key = !state.recovered
+        let first_key = state.recovery != Recovery::Complete
             && state.key.is_none()
             && header.intra()
             && (slice.reference || state.decoded == 1 && header.frame_num != 0);
         // The reference picture a recovery point names, and the first intra
         // picture's order count before this picture.
-        let target = !state.recovered
-            && slice.reference
-            && state.target == Some(u32::from(header.frame_num));
+        let target =
+            slice.reference && state.recovery == Recovery::Awaiting(u32::from(header.frame_num));
         let key_poc = state.key.and_then(|first| first.poc);
         let deferring = state.holds && !state.early.ended;
         if state.deferred && !deferring {
@@ -688,7 +695,7 @@ impl NalDecode {
         }
         let state = &mut self.progress.avc;
         let mut unrecovered = false;
-        let recovered = state.recovered;
+        let recovered = state.recovery == Recovery::Complete;
         if !recovered
             && !first_key
             && let Some(first) = &mut state.key
@@ -708,7 +715,7 @@ impl NalDecode {
             }
         }
         let state = &mut self.progress.avc;
-        if (!state.recovered || unrecovered) && (key || first_key) {
+        if (state.recovery != Recovery::Complete || unrecovered) && (key || first_key) {
             held.key = true;
         }
         if first_key {
@@ -723,11 +730,13 @@ impl NalDecode {
             });
         }
         if target {
-            state.target = None;
+            if matches!(state.recovery, Recovery::Awaiting(_)) {
+                state.recovery = Recovery::Searching;
+            }
             if first_key || key_poc.is_none_or(|key| order < key) {
                 // Before any intra picture, at the first or below it: the
                 // recovery point recovers the pictures still waiting too.
-                state.recovered = true;
+                state.recovery = Recovery::Complete;
                 state.floor = Some(state.floor.map_or(order, |old| old.min(order)));
                 for mut entry in self.pictures.entries_mut() {
                     entry.picture_mut().recovered = true;
@@ -775,7 +784,7 @@ impl NalDecode {
             self.emit_avc(out);
         }
         let state = &self.progress.avc;
-        held.recovered = state.recovered && !unrecovered
+        held.recovered = state.recovery == Recovery::Complete && !unrecovered
             || state.recovered_from.is_some_and(|from| order >= from);
         let new = NewPicture {
             poc: order,
@@ -847,7 +856,7 @@ impl NalDecode {
         if let Some(key) = &mut state.key {
             key.poc = None;
         }
-        state.recovered = true;
+        state.recovery = Recovery::Complete;
         if state.recovery_depth() == 0 {
             if state.b_window == BWindow::Open {
                 state.choice = Some(StartChoice::default());
@@ -937,7 +946,7 @@ impl NalDecode {
             }
             state.late.admit(poc);
             if held.key {
-                state.recovered = true;
+                state.recovery = Recovery::Complete;
             }
             if let Some(shown) = &mut self.progress.shown {
                 shown.output();
