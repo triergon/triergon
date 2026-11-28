@@ -598,11 +598,10 @@ impl Reader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Read> {
-        let pool = input.budget().clone();
         let range = &reading.sample.range;
         let length = usize::try_from(range.end - range.start).map_err(|_| Error::Overflow)?;
         if length == 0 {
-            return Ok(Read::Payload(Bytes::copy_from_slice(&pool, &[])?));
+            return Ok(Read::Payload(Bytes::copy_from_slice(input.budget(), &[])?));
         }
         if let Some(buffer) = reading.buffer.take_if(|buffer| buffer.len() == length) {
             return match buffer.freeze() {
@@ -634,7 +633,7 @@ impl Reader {
         let buffer = if let Some(buffer) = &mut reading.buffer {
             buffer
         } else {
-            let mut buffer = BudgetVec::new(&pool);
+            let mut buffer = BudgetVec::new(input.budget());
             buffer.try_reserve_exact(length)?;
             reading.buffer.insert(buffer)
         };
