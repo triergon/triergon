@@ -9,10 +9,65 @@ use ebml_kit::{abc_laces, cluster, element, mkv, simple, track, uint, zlib_encod
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
 use triergon_core::Step;
+use triergon_core::container::{PacketInfo, Trim};
 use triergon_core::{
     Budget, Bytes, InputWindow, SourceCapabilities, SourceFailure, SourceId, WorkBudget,
 };
 use triergon_matroska::{BlockingReader, Error, Event, Limits, PayloadOwnership, Reader};
+
+#[test]
+fn neutral_packet_trim_reports_the_padded_edge() {
+    let cases: [(i64, Trim); 4] = [
+        (
+            -42,
+            Trim {
+                start: Some(42),
+                end: None,
+            },
+        ),
+        (0, Trim::default()),
+        (
+            42,
+            Trim {
+                start: None,
+                end: Some(42),
+            },
+        ),
+        (
+            i64::MIN,
+            Trim {
+                start: Some(i64::MAX),
+                end: None,
+            },
+        ),
+    ];
+    let groups: Vec<_> = cases
+        .iter()
+        .flat_map(|(padding, _)| {
+            element(
+                0xa0,
+                &[
+                    element(0xa1, &[0x81, 0, 0, 0, b'x']),
+                    element(0x75a2, &padding.to_be_bytes()),
+                ]
+                .concat(),
+            )
+        })
+        .collect();
+    let raw = mkv(&[
+        element(0x1654ae6b, &track(1, 1, &[])),
+        element(0x1f43b675, &[uint(0xe7, 0), groups].concat()),
+    ]
+    .concat());
+    let mut reader = BlockingReader::open(Cursor::new(raw), Limits::default()).unwrap();
+    let cancel = AtomicBool::new(false);
+    for (padding, trim) in cases {
+        let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
+        assert_eq!(packet.packet.discard_padding_ns, padding);
+        assert_eq!(packet.trim(), trim);
+    }
+    assert!(reader.next_typed_packet(&cancel).unwrap().is_none());
+}
 
 fn stored_laced_source(bad: bool) -> Vec<u8> {
     let block = abc_laces(bad);

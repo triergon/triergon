@@ -66,9 +66,17 @@ impl PacketInfo for Packet {
     }
     #[inline]
     fn trim(&self) -> Trim {
-        Trim {
-            start: None,
-            end: (self.packet.discard_padding_ns != 0).then_some(self.packet.discard_padding_ns),
+        let padding = self.packet.discard_padding_ns;
+        if padding < 0 {
+            Trim {
+                start: Some(padding.saturating_neg()),
+                end: None,
+            }
+        } else {
+            Trim {
+                start: None,
+                end: (padding != 0).then_some(padding),
+            }
         }
     }
 }
