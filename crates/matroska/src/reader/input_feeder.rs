@@ -28,6 +28,14 @@ struct Pending {
     buffer: Option<BudgetVec<u8>>,
     phase: Phase,
 }
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Body,
+    Discard,
+    Header { fallback: Option<usize> },
+}
+
 // Sealed to the explicit Cursor<Bytes> constructor below. Generic Read/Seek
 // sources cannot opt into immutable views or acquire an implicit input cache.
 #[derive(Debug)]
@@ -106,7 +114,7 @@ impl<R: Read> InputFeeder<R> {
         input: &mut InputCursor,
         cancel: &AtomicBool,
     ) -> Result<FeedStep> {
-        self.feed(input, cancel, None, None, false)
+        self.feed(input, cancel, None, None, Mode::Body)
     }
     #[cfg(test)]
     pub(crate) fn feed_sequential_request(
@@ -115,7 +123,7 @@ impl<R: Read> InputFeeder<R> {
         request: &InputRequest,
         cancel: &AtomicBool,
     ) -> Result<FeedStep> {
-        self.feed(input, cancel, None, Some(request), false)
+        self.feed(input, cancel, None, Some(request), Mode::Body)
     }
     #[inline]
     pub(crate) fn feed_typed_request(
@@ -126,7 +134,12 @@ impl<R: Read> InputFeeder<R> {
         cancel: &AtomicBool,
         reposition: Option<fn(&mut R, u64) -> io::Result<u64>>,
     ) -> Result<FeedStep> {
-        self.feed(input, cancel, reposition, Some(request), header)
+        let mode = if header {
+            Mode::Header { fallback: None }
+        } else {
+            Mode::Body
+        };
+        self.feed(input, cancel, reposition, Some(request), mode)
     }
     /// Bytes the parser discards cannot become a payload owner. An immutable
     /// source supplies them as a view of its charged root, with the exact same
@@ -138,12 +151,7 @@ impl<R: Read> InputFeeder<R> {
         cancel: &AtomicBool,
         reposition: Option<fn(&mut R, u64) -> io::Result<u64>>,
     ) -> Result<FeedStep> {
-        match self.advance_with(input, cancel, reposition, Some(request), false, None, true) {
-            Err(Error::Backpressure(triergon_core::Backpressure { requested, .. })) => {
-                Ok(FeedStep::Backpressure { requested })
-            }
-            other => other,
-        }
+        self.feed(input, cancel, reposition, Some(request), Mode::Discard)
     }
     /// A bounded widened discard (see `bounded_discard_refill`); immutable only.
     pub(crate) fn feed_typed_discard_refill(
@@ -167,19 +175,15 @@ impl<R: Read> InputFeeder<R> {
         cancel: &AtomicBool,
         reposition: Option<fn(&mut R, u64) -> io::Result<u64>>,
     ) -> Result<FeedStep> {
-        match self.advance(
+        self.feed(
             input,
             cancel,
             reposition,
             Some(plan.expanded()),
-            true,
-            Some(plan.exact().maximum),
-        ) {
-            Err(Error::Backpressure(triergon_core::Backpressure { requested, .. })) => {
-                Ok(FeedStep::Backpressure { requested })
-            }
-            other => other,
-        }
+            Mode::Header {
+                fallback: Some(plan.exact().maximum),
+            },
+        )
     }
     fn feed(
         &mut self,
@@ -187,9 +191,9 @@ impl<R: Read> InputFeeder<R> {
         cancel: &AtomicBool,
         reposition: Option<fn(&mut R, u64) -> io::Result<u64>>,
         requested: Option<&InputRequest>,
-        inline_header: bool,
+        mode: Mode,
     ) -> Result<FeedStep> {
-        match self.advance(input, cancel, reposition, requested, inline_header, None) {
+        match self.advance(input, cancel, reposition, requested, mode) {
             Err(Error::Backpressure(triergon_core::Backpressure { requested, .. })) => {
                 Ok(FeedStep::Backpressure { requested })
             }
@@ -202,32 +206,7 @@ impl<R: Read> InputFeeder<R> {
         cancel: &AtomicBool,
         reposition: Option<fn(&mut R, u64) -> io::Result<u64>>,
         requested: Option<&InputRequest>,
-        inline_header: bool,
-        inline_fallback: Option<usize>,
-    ) -> Result<FeedStep> {
-        self.advance_with(
-            input,
-            cancel,
-            reposition,
-            requested,
-            inline_header,
-            inline_fallback,
-            false,
-        )
-    }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the one feed loop behind every header, body and discard read takes its mode as arguments"
-    )]
-    fn advance_with(
-        &mut self,
-        input: &mut InputCursor,
-        cancel: &AtomicBool,
-        reposition: Option<fn(&mut R, u64) -> io::Result<u64>>,
-        requested: Option<&InputRequest>,
-        inline_header: bool,
-        mut inline_fallback: Option<usize>,
-        discard: bool,
+        mode: Mode,
     ) -> Result<FeedStep> {
         // Probe starvation without consuming a byte or fabricating EOF from a
         // declared length. An unread core window yields with zero work.
@@ -289,6 +268,10 @@ impl<R: Read> InputFeeder<R> {
                 input.finish(request.source, request.token)?;
                 return Ok(FeedStep::End);
             }
+            let mut inline_fallback = match mode {
+                Mode::Header { fallback } => fallback,
+                Mode::Body | Mode::Discard => None,
+            };
             if let Some(exact) = inline_fallback {
                 if exact == 0 || exact > InputCursor::INLINE_CAPACITY || exact > request.maximum {
                     return Err(Error::Invalid("invalid exact header fallback"));
@@ -302,13 +285,15 @@ impl<R: Read> InputFeeder<R> {
                     inline_fallback = None;
                 }
             }
-            if inline_header && request.maximum.min(self.maximum) <= InputCursor::INLINE_CAPACITY {
+            if matches!(mode, Mode::Header { .. })
+                && request.maximum.min(self.maximum) <= InputCursor::INLINE_CAPACITY
+            {
                 return self.read_inline_header(input, request, cancel);
             }
             // Only expanded header supply uses immutable views. Exact body
             // refills keep the capacity-N/direct-body/work path.
             // Inline headers and the pre-read exact fallback above are literal.
-            if (inline_header || discard) && self.owned.is_some() {
+            if !matches!(mode, Mode::Body) && self.owned.is_some() {
                 return self.read_owned_header(input, request, cancel);
             }
             self.pending = Some(Pending {
