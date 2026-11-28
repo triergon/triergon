@@ -182,27 +182,25 @@ impl TransportStream {
             }
         };
         let payload = &mut packet.payload;
+        let bytes = payload.take().ok_or(Error::Invalid("TS payload missing"))?;
         let assembler = &mut self.routes.as_mut_slice()[index].assembler;
-        if !pusi
-            && self.feed_omissions.is_none()
-            && assembler.retain_body_carrier(
-                payload,
+        let bytes = if !pusi && self.feed_omissions.is_none() {
+            let Some(bytes) = assembler.retain_body_carrier(
+                bytes,
                 SourceLocation {
                     source: entity,
                     offset,
                 },
                 work,
-            )
-        {
-            held.stage = Stage::Release;
-            return Ok(());
-        }
-        let pushed = assembler.push(
-            payload.take().ok_or(Error::Invalid("TS payload missing"))?,
-            pusi,
-            entity,
-            offset,
-        );
+            ) else {
+                held.stage = Stage::Release;
+                return Ok(());
+            };
+            bytes
+        } else {
+            bytes
+        };
+        let pushed = assembler.push(bytes, pusi, entity, offset);
         match pushed {
             Ok(()) => held.stage = Stage::Assemble,
             Err(rejected) => {

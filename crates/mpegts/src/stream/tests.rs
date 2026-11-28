@@ -589,10 +589,10 @@ fn retained_continuation_keeps_the_grant_and_original_storage() {
     };
     let before = pool.used();
     let mut work = WorkBudget::new(0);
-    assert!(!assembler.retain_body_carrier(&mut body, location, &mut work));
+    body = assembler.retain_body_carrier(body.unwrap(), location, &mut work);
     assert_eq!(body.as_ref().unwrap().storage_address(), address);
     let mut work = WorkBudget::new(1);
-    assert!(assembler.retain_body_carrier(&mut body, location, &mut work));
+    body = assembler.retain_body_carrier(body.unwrap(), location, &mut work);
     assert_eq!(work.spent(), 1);
     assert_eq!(pool.used(), before);
     assert!(body.is_none());
@@ -603,7 +603,7 @@ fn retained_continuation_keeps_the_grant_and_original_storage() {
         ..location
     };
     let mut work = WorkBudget::new(1);
-    assert!(!assembler.retain_body_carrier(&mut last, location, &mut work));
+    last = assembler.retain_body_carrier(last.unwrap(), location, &mut work);
     assert_eq!(work.spent(), 0);
     assembler
         .push(last.unwrap(), false, SOURCE, location.offset)
