@@ -169,19 +169,7 @@ impl IntegerFrame {
     }
 }
 
-/// Lossless integer samples.
-#[derive(Debug)]
-pub(crate) struct IntegerOutput<'a> {
-    frame: &'a mut IntegerFrame,
-}
-
-impl<'a> IntegerOutput<'a> {
-    pub(crate) fn new(frame: &'a mut IntegerFrame) -> Self {
-        IntegerOutput { frame }
-    }
-}
-
-impl Output for IntegerOutput<'_> {
+impl Output for IntegerFrame {
     fn begin(&mut self, frame: &FrameInfo) -> Result<(), DecodeError> {
         let len = frame.samples_per_channel;
         let total = frame
@@ -189,23 +177,23 @@ impl Output for IntegerOutput<'_> {
             .channels()
             .checked_mul(len)
             .ok_or(Error::Overflow)?;
-        self.frame.samples.try_resize(total, 0)?;
-        self.frame.sample_rate = frame.sample_rate;
-        self.frame.layout = frame.layout;
-        self.frame.bits_per_sample = frame.bits_per_sample;
-        self.frame.samples_per_channel = len;
+        self.samples.try_resize(total, 0)?;
+        self.sample_rate = frame.sample_rate;
+        self.layout = frame.layout;
+        self.bits_per_sample = frame.bits_per_sample;
+        self.samples_per_channel = len;
         Ok(())
     }
 
     #[inline]
     fn put(&mut self, plane: usize, samples: impl Iterator<Item = i32>) {
-        if let Some(plane) = self.frame.plane_mut(plane) {
+        if let Some(plane) = self.plane_mut(plane) {
             plane.iter_mut().zip(samples).for_each(|(out, x)| *out = x);
         }
     }
 
     fn abandon(&mut self) {
-        self.frame.samples_per_channel = 0;
-        self.frame.samples.clear();
+        self.samples_per_channel = 0;
+        self.samples.clear();
     }
 }

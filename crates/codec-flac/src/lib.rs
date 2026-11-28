@@ -29,7 +29,7 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
 
 use compat::ffmpeg::CrcPolicy;
 use frame::FrameDecoder;
-use output::{FloatOutput, IntegerOutput};
+use output::FloatOutput;
 use stream::Stream;
 use triergon_codec::{AudioDecoder, Concealment, Decoded, Reservation};
 
@@ -138,8 +138,7 @@ impl Decoder {
         au: &[u8],
         out: &mut IntegerFrame,
     ) -> Result<FrameInfo, DecodeError> {
-        let mut output = IntegerOutput::new(out);
-        self.frames.decode(au, &mut output)
+        self.frames.decode(au, out)
     }
 
     /// Forgets the sample size learned from a headerless stream.
