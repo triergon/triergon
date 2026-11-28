@@ -250,7 +250,6 @@ pub struct PreparedMp4 {
     pub(crate) tracks: BudgetVec<PlanTrack>,
     pub(crate) media: BudgetVec<Range<u64>>,
     pub(crate) media_cache: BudgetVec<CachedMedia>,
-    pub(crate) raw_roots: BudgetVec<BoxView>,
     pub(crate) encoded_edits: Option<BudgetVec<Option<iso::compat::mov::edits::EncodedEditPlan>>>,
     pub(crate) pool: Budget,
     pub(crate) source: triergon_core::SourceId,
@@ -415,7 +414,6 @@ impl PreparedMp4 {
 #[repr(u8)]
 enum IndexPhase {
     Tracks = 0,
-    Roots = 1,
     Media = 2,
     SourceRows = 3,
     RangeCheck = 4,
@@ -439,7 +437,6 @@ pub struct Mp4IndexJob<'a> {
     track: usize,
     description: usize,
     fragment_aac_trim: Option<FragmentAacTrimJob>,
-    root: usize,
     extent: usize,
     pending_source: Option<SourceRow>,
     pending_demux: Option<PacketOccurrence>,
@@ -852,7 +849,6 @@ impl<'a> Mp4IndexJob<'a> {
                 media_cache: BudgetVec::new(b),
                 forward_regular_extents: None,
                 terminal_mdat: movie.terminal_mdat(),
-                raw_roots: BudgetVec::new(b),
                 movie_base: movie.header().time_base()?,
                 pool: b.clone(),
             },
@@ -864,7 +860,6 @@ impl<'a> Mp4IndexJob<'a> {
             track: 0,
             description: 0,
             fragment_aac_trim: None,
-            root: 0,
             extent: 0,
             pending_source: None,
             pending_demux: None,
@@ -890,7 +885,6 @@ impl<'a> Mp4IndexJob<'a> {
         }
         match self.phase {
             IndexPhase::Tracks => self.index_tracks(w),
-            IndexPhase::Roots => self.copy_roots(w),
             IndexPhase::Media => self.copy_media(w),
             IndexPhase::SourceRows => self.merge_source_rows(w, c),
             IndexPhase::RangeCheck => self.check_range(w, c),
@@ -1040,20 +1034,6 @@ impl<'a> Mp4IndexJob<'a> {
             }
             self.track += 1;
             self.description = 0;
-        } else {
-            self.phase = IndexPhase::Roots;
-        }
-        Ok(false)
-    }
-
-    fn copy_roots(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = &mut self.plan;
-        if let Some(raw) = self.movie.raw_roots().get(self.root) {
-            if !w.try_charge(1) {
-                return Ok(false);
-            }
-            push(&mut p.raw_roots, raw.clone())?;
-            self.root += 1;
         } else {
             self.phase = IndexPhase::Media;
         }
