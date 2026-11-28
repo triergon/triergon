@@ -153,6 +153,165 @@ fn stem_shift(start: i64, len: i64) -> i64 {
     }
 }
 
+impl Fitter<'_> {
+    #[inline]
+    fn align_blues(&mut self) -> bool {
+        let mut anchored = false;
+        for e in (0..self.edges.len()).map(EdgeId) {
+            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+                continue;
+            }
+            let mut link = self.edges[e].link;
+            let (blued, blue) = if let Some(blue) = self.edges[e].blue_edge {
+                (e, blue)
+            } else if let Some((l, blue)) =
+                link.and_then(|l| self.edges[l].blue_edge.map(|b| (l, b)))
+            {
+                // The other edge of the stem is in a zone.
+                link = Some(e);
+                (l, blue)
+            } else {
+                continue;
+            };
+            self.edges[blued].pos = blue;
+            self.edges[blued].flags.insert(EdgeFlags::DONE);
+            if let Some(other) = link
+                && self.edges[other].blue_edge.is_none()
+            {
+                self.align_linked(blued, other);
+                self.edges[other].flags.insert(EdgeFlags::DONE);
+            }
+            anchored = true;
+        }
+        anchored
+    }
+
+    #[inline]
+    fn fit_stems(&mut self, dim: Dimension, mut anchored: bool) -> i32 {
+        let mut last_stem = None;
+        let mut delta = 0;
+        let mut skipped = 0;
+        for e in (0..self.edges.len()).map(EdgeId) {
+            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+                continue;
+            }
+            let Some(link) = self.edges[e].link else {
+                skipped += 1;
+                continue;
+            };
+            // An edge too close to the last stem would merge with it: it is
+            // interpolated below instead.
+            if let Some(last) = last_stem {
+                let limit = wrap(last + 64);
+                if self.edges[e].pos < limit || self.edges[link].pos < limit {
+                    skipped += 1;
+                    continue;
+                }
+            }
+            if self.edges[link].blue_edge.is_some() {
+                // The linked edge sits on a blue zone: this one follows it.
+                self.align_linked(link, e);
+                self.edges[e].flags.insert(EdgeFlags::DONE);
+                continue;
+            }
+            if link < e {
+                self.align_linked(link, e);
+                self.edges[e].flags.insert(EdgeFlags::DONE);
+                last_stem = Some(self.edges[e].pos);
+                continue;
+            }
+            if dim == Dimension::Horizontal && !anchored {
+                delta = self.normal_stem(e, link, 0);
+            } else {
+                self.normal_stem(e, link, delta);
+            }
+            anchored = true;
+            self.edges[e].flags.insert(EdgeFlags::DONE);
+            self.edges[link].flags.insert(EdgeFlags::DONE);
+            last_stem = Some(self.edges[link].pos);
+        }
+        skipped
+    }
+
+    #[inline]
+    fn balance_three_stems(&mut self, dim: Dimension) {
+        let count = self.edges.len();
+        // A lowercase m: six vertical edges sans serif, twelve with. Its three
+        // stems keep their even spacing if they had it.
+        if dim == Dimension::Horizontal && (count == 6 || count == 12) {
+            let [e1, e2, e3] = (if count == 6 { [0, 2, 4] } else { [1, 5, 9] }).map(EdgeId);
+            let span = abs(wrap(
+                (self.edges[e2].opos - self.edges[e1].opos)
+                    - (self.edges[e3].opos - self.edges[e2].opos),
+            ));
+            let stem = |e: EdgeId| self.edges[e].link.is_some_and(|link| link == e.next());
+            if stem(e1) && stem(e2) && stem(e3) && span < 8 {
+                let delta =
+                    wrap(self.edges[e3].pos - wrap(2 * self.edges[e2].pos - self.edges[e1].pos));
+                let mut shift = |e: EdgeId| self.edges[e].pos = wrap(self.edges[e].pos - delta);
+                shift(e3);
+                shift(e3.next());
+                // The serifs move with the stem.
+                if count == 12 {
+                    shift(EdgeId(8));
+                    shift(EdgeId(11));
+                }
+                self.edges[e3].flags.insert(EdgeFlags::DONE);
+                self.edges[e3.next()].flags.insert(EdgeFlags::DONE);
+            }
+        }
+    }
+
+    #[inline]
+    fn align_serifs(&mut self, mut skipped: i32) -> i32 {
+        // Serifs follow their base.
+        for e in (0..self.edges.len()).map(EdgeId) {
+            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+                continue;
+            }
+            if let Some(serif) = self.edges[e].serif {
+                self.align_serif(serif, e);
+                self.edges[e].flags.insert(EdgeFlags::DONE);
+                skipped -= 1;
+            }
+        }
+        skipped
+    }
+
+    #[inline]
+    fn interpolate_remaining(&mut self) {
+        let count = self.edges.len();
+        let done = |edge: &Edge| edge.flags.contains(EdgeFlags::DONE);
+        // The other edges, between the fitted ones around them; these are not
+        // marked fitted, so later ones look past them.
+        for e in (0..count).map(EdgeId) {
+            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+                continue;
+            }
+            let before = e.before().rev().find(|&b| done(&self.edges[b]));
+            let after = e
+                .next()
+                .until(EdgeId(count))
+                .find(|&a| done(&self.edges[a]));
+            match (before, after) {
+                (None, None) => {}
+                (None, Some(a)) => self.align_serif(a, e),
+                (Some(b), None) => self.align_serif(b, e),
+                (Some(b), Some(a)) => {
+                    let (b, a) = (self.edges[b], self.edges[a]);
+                    let fpos = i64::from(self.edges[e].fpos);
+                    let (b_fpos, a_fpos) = (i64::from(b.fpos), i64::from(a.fpos));
+                    self.edges[e].pos = if a_fpos == b_fpos {
+                        b.pos
+                    } else {
+                        wrap(b.pos + mul_div(fpos - b_fpos, a.pos - b.pos, a_fpos - b_fpos))
+                    };
+                }
+            }
+        }
+    }
+}
+
 /// Fits the edges of `dim`.
 ///
 /// Edges in blue zones go to the zones' fitted positions first, with the
@@ -176,144 +335,11 @@ fn hint_edges(
         edges: axis_hints.edges.view_mut(),
         axis,
     };
-    let done = |fitted: &Edge| fitted.flags.contains(EdgeFlags::DONE);
-    // Whether an edge was fitted yet.
-    let mut anchored = false;
-    let mut delta = 0;
-    // Edges left to the serif and interpolation passes.
-    let mut skipped = 0_i32;
-    let mut last_stem: Option<i64> = None;
-
-    for e in (0..count).map(EdgeId) {
-        if done(&fit.edges[e]) {
-            continue;
-        }
-        let mut link = fit.edges[e].link;
-        let (blued, blue) = if let Some(blue) = fit.edges[e].blue_edge {
-            (e, blue)
-        } else if let Some((l, blue)) = link.and_then(|l| fit.edges[l].blue_edge.map(|b| (l, b))) {
-            // The other edge of the stem is in a zone.
-            link = Some(e);
-            (l, blue)
-        } else {
-            continue;
-        };
-        fit.edges[blued].pos = blue;
-        fit.edges[blued].flags.insert(EdgeFlags::DONE);
-        if let Some(other) = link
-            && fit.edges[other].blue_edge.is_none()
-        {
-            fit.align_linked(blued, other);
-            fit.edges[other].flags.insert(EdgeFlags::DONE);
-        }
-        anchored = true;
-    }
-
-    // The stems, in order.
-    for e in (0..count).map(EdgeId) {
-        if done(&fit.edges[e]) {
-            continue;
-        }
-        let Some(link) = fit.edges[e].link else {
-            skipped += 1;
-            continue;
-        };
-        // An edge too close to the last stem would merge with it: it is
-        // interpolated below instead.
-        if let Some(last) = last_stem {
-            let limit = wrap(last + 64);
-            if fit.edges[e].pos < limit || fit.edges[link].pos < limit {
-                skipped += 1;
-                continue;
-            }
-        }
-        if fit.edges[link].blue_edge.is_some() {
-            // The linked edge sits on a blue zone: this one follows it.
-            fit.align_linked(link, e);
-            fit.edges[e].flags.insert(EdgeFlags::DONE);
-            continue;
-        }
-        if link < e {
-            fit.align_linked(link, e);
-            fit.edges[e].flags.insert(EdgeFlags::DONE);
-            last_stem = Some(fit.edges[e].pos);
-            continue;
-        }
-        if dim == Dimension::Horizontal && !anchored {
-            delta = fit.normal_stem(e, link, 0);
-        } else {
-            fit.normal_stem(e, link, delta);
-        }
-        anchored = true;
-        fit.edges[e].flags.insert(EdgeFlags::DONE);
-        fit.edges[link].flags.insert(EdgeFlags::DONE);
-        last_stem = Some(fit.edges[link].pos);
-    }
-
-    // A lowercase m: six vertical edges sans serif, twelve with. Its three
-    // stems keep their even spacing if they had it.
-    if dim == Dimension::Horizontal && (count == 6 || count == 12) {
-        let [e1, e2, e3] = (if count == 6 { [0, 2, 4] } else { [1, 5, 9] }).map(EdgeId);
-        let span = abs(wrap(
-            (fit.edges[e2].opos - fit.edges[e1].opos) - (fit.edges[e3].opos - fit.edges[e2].opos),
-        ));
-        let stem = |e: EdgeId| fit.edges[e].link.is_some_and(|link| link == e.next());
-        if stem(e1) && stem(e2) && stem(e3) && span < 8 {
-            let delta = wrap(fit.edges[e3].pos - wrap(2 * fit.edges[e2].pos - fit.edges[e1].pos));
-            let mut shift = |e: EdgeId| fit.edges[e].pos = wrap(fit.edges[e].pos - delta);
-            shift(e3);
-            shift(e3.next());
-            // The serifs move with the stem.
-            if count == 12 {
-                shift(EdgeId(8));
-                shift(EdgeId(11));
-            }
-            fit.edges[e3].flags.insert(EdgeFlags::DONE);
-            fit.edges[e3.next()].flags.insert(EdgeFlags::DONE);
-        }
-    }
-    if skipped == 0 {
-        return Ok(());
-    }
-
-    // Serifs follow their base.
-    for e in (0..count).map(EdgeId) {
-        if done(&fit.edges[e]) {
-            continue;
-        }
-        if let Some(serif) = fit.edges[e].serif {
-            fit.align_serif(serif, e);
-            fit.edges[e].flags.insert(EdgeFlags::DONE);
-            skipped -= 1;
-        }
-    }
-    if skipped == 0 {
-        return Ok(());
-    }
-
-    // The other edges, between the fitted ones around them; these are not
-    // marked fitted, so later ones look past them.
-    for e in (0..count).map(EdgeId) {
-        if done(&fit.edges[e]) {
-            continue;
-        }
-        let before = e.before().rev().find(|&b| done(&fit.edges[b]));
-        let after = e.next().until(EdgeId(count)).find(|&a| done(&fit.edges[a]));
-        match (before, after) {
-            (None, None) => {}
-            (None, Some(a)) => fit.align_serif(a, e),
-            (Some(b), None) => fit.align_serif(b, e),
-            (Some(b), Some(a)) => {
-                let (b, a) = (fit.edges[b], fit.edges[a]);
-                let fpos = i64::from(fit.edges[e].fpos);
-                let (b_fpos, a_fpos) = (i64::from(b.fpos), i64::from(a.fpos));
-                fit.edges[e].pos = if a_fpos == b_fpos {
-                    b.pos
-                } else {
-                    wrap(b.pos + mul_div(fpos - b_fpos, a.pos - b.pos, a_fpos - b_fpos))
-                };
-            }
-        }
+    let anchored = fit.align_blues();
+    let skipped = fit.fit_stems(dim, anchored);
+    fit.balance_three_stems(dim);
+    if skipped != 0 && fit.align_serifs(skipped) != 0 {
+        fit.interpolate_remaining();
     }
     Ok(())
 }
