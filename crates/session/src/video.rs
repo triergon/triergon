@@ -183,9 +183,12 @@ impl VideoSession {
                 });
                 continue;
             }
-            match self.queue.pop() {
-                Some(unit) => {
-                    if let Err(error) = decoder.send(&unit.data, unit.pts)
+            match self
+                .queue
+                .pop_if(|_| true, |data, pts, _| decoder.send(data, pts))
+            {
+                Some(result) => {
+                    if let Err(error) = result
                         && self.refusals.refuse(error) == OnRefusal::Fail
                     {
                         self.phase = Phase::Failed(error);

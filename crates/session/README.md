@@ -122,7 +122,8 @@ The `mix` module holds the stereo downmix and the s16 conversion.
 ## Behaviour and limits
 
 - **Queues.** `QueueLimits::VIDEO` holds 120 units / 32 MiB (16 MiB per unit);
-  `QueueLimits::AUDIO` 256 units / 4 MiB (1 MiB per unit). A full queue
+  `QueueLimits::AUDIO` 256 units / 4 MiB (1 MiB per unit). Queued payloads share
+  a byte buffer that releases capacity as the queue drains. A full queue
   returns `FeedError::Backpressure` and the caller keeps the unit. Empty or
   oversized units, units too large for an empty queue, units fed to a queue of
   zero slots, and units fed after `end_of_stream`, are `FeedError::Invalid`.

@@ -68,17 +68,17 @@ impl std::fmt::Display for FeedError {
 impl std::error::Error for FeedError {}
 
 #[derive(Debug)]
-pub(crate) struct Unit {
-    pub(crate) data: Vec<u8>,
-    pub(crate) pts: Option<i64>,
-    pub(crate) discard: Discard,
+struct Unit {
+    len: usize,
+    pts: Option<i64>,
+    discard: Discard,
 }
 
 #[derive(Debug)]
 pub(crate) struct UnitQueue {
     limits: QueueLimits,
     units: VecDeque<Unit>,
-    available: usize,
+    bytes: VecDeque<u8>,
 }
 
 impl UnitQueue {
@@ -86,7 +86,7 @@ impl UnitQueue {
         Self {
             limits,
             units: VecDeque::new(),
-            available: limits.bytes,
+            bytes: VecDeque::new(),
         }
     }
     pub(crate) fn push(&mut self, data: &[u8], pts: Option<i64>) -> Result<(), FeedError> {
@@ -101,36 +101,61 @@ impl UnitQueue {
         if data.is_empty() || data.len() > self.limits.unit_bytes {
             return Err(FeedError::Invalid);
         }
-        if self.units.len() < self.limits.units
-            && let Some(available) = self.available.checked_sub(data.len())
-        {
-            self.available = available;
-            self.units.push_back(Unit {
-                data: data.to_vec(),
-                pts,
-                discard,
-            });
-            return Ok(());
+        if self.limits.units == 0 || data.len() > self.limits.bytes {
+            return Err(FeedError::Invalid);
         }
-        Err(
-            if self.limits.units == 0 || data.len() > self.limits.bytes {
-                FeedError::Invalid
-            } else {
-                FeedError::Backpressure
-            },
-        )
+        if self.units.len() == self.limits.units
+            || data.len() > self.limits.bytes - self.bytes.len()
+        {
+            return Err(FeedError::Backpressure);
+        }
+        let needed = self.bytes.len() + data.len();
+        if needed > self.bytes.capacity() {
+            let capacity = needed.max(
+                self.bytes
+                    .capacity()
+                    .saturating_mul(2)
+                    .min(self.limits.bytes),
+            );
+            self.bytes.reserve_exact(capacity - self.bytes.len());
+        }
+        self.units.push_back(Unit {
+            len: data.len(),
+            pts,
+            discard,
+        });
+        self.bytes.extend(data.iter().copied());
+        Ok(())
     }
-    pub(crate) fn pop(&mut self) -> Option<Unit> {
-        let unit = self.units.pop_front()?;
-        self.available += unit.data.len();
-        Some(unit)
-    }
-    /// The front unit, if there is one and `due` accepts its timestamp.
-    pub(crate) fn pop_if(&mut self, due: impl FnOnce(Option<i64>) -> bool) -> Option<Unit> {
-        if !due(self.units.front()?.pts) {
+    /// Decode the front unit if `due` accepts its timestamp.
+    pub(crate) fn pop_if<T>(
+        &mut self,
+        due: impl FnOnce(Option<i64>) -> bool,
+        decode: impl FnOnce(&[u8], Option<i64>, Discard) -> T,
+    ) -> Option<T> {
+        let &Unit { len, pts, discard } = self.units.front()?;
+        if !due(pts) {
             return None;
         }
-        self.pop()
+        let first = self.bytes.as_slices().0;
+        let data = if first.len() >= len {
+            &first[..len]
+        } else {
+            &self.bytes.make_contiguous()[..len]
+        };
+        let decoded = decode(data, pts, discard);
+        self.units.pop_front();
+        if self.units.is_empty() {
+            self.bytes = VecDeque::new();
+        } else {
+            drop(self.bytes.drain(..len));
+            let capacity = self.bytes.capacity();
+            // Shrinking at half capacity left peak heap 1,936 bytes higher on AAC.
+            if capacity - self.bytes.len() >= (capacity / 32).max(512) {
+                self.bytes.shrink_to_fit();
+            }
+        }
+        Some(decoded)
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.units.is_empty()
@@ -141,7 +166,7 @@ impl UnitQueue {
     }
     pub(crate) fn clear(&mut self) {
         self.units.clear();
-        self.available = self.limits.bytes;
+        self.bytes = VecDeque::new();
     }
 }
 
@@ -161,7 +186,7 @@ mod tests {
         queue.push(&[1; 4], Some(1)).unwrap();
         queue.push(&[2; 4], Some(2)).unwrap();
         assert_eq!(queue.push(&[3], Some(3)), Err(FeedError::Backpressure));
-        assert_eq!(queue.pop().unwrap().pts, Some(1));
+        assert_eq!(queue.pop_if(|_| true, |_, pts, _| pts), Some(Some(1)));
         assert_eq!(
             queue.push(&[3; 7], Some(3)),
             Err(FeedError::Backpressure),
@@ -184,6 +209,30 @@ mod tests {
             });
             assert_eq!(queue.push(&[1, 2], None), Err(FeedError::Invalid));
             assert!(queue.is_empty());
+        }
+    }
+
+    #[test]
+    fn wrapped_payload_keeps_its_bytes_and_timestamp() {
+        let mut queue = UnitQueue::new(QueueLimits {
+            units: 3,
+            bytes: 8,
+            unit_bytes: 8,
+        });
+        queue.push(&[1; 5], Some(1)).unwrap();
+        queue.push(&[2; 3], Some(2)).unwrap();
+        queue.pop_if(|_| true, |_, _, _| ()).unwrap();
+        queue.push(&[3; 4], Some(3)).unwrap();
+        for (value, size) in [(2, 3), (3, 4)] {
+            queue
+                .pop_if(
+                    |_| true,
+                    |data, pts, _| {
+                        assert_eq!(data, &vec![value; size]);
+                        assert_eq!(pts, Some(i64::from(value)));
+                    },
+                )
+                .unwrap();
         }
     }
 }

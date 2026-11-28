@@ -269,19 +269,21 @@ impl<F: PcmForm> AudioSession<F> {
         let mut consumed = 0;
         // A failed lane's queue is empty.
         while self.output.carry.is_none()
-            && let Some(unit) = self.queue.pop_if(due)
+            && let Some(decoded) = self.queue.pop_if(due, |data, pts, discard| {
+                decode_discarding(
+                    decoder.as_mut(),
+                    data,
+                    &mut self.frame,
+                    &mut self.delay,
+                    || discard,
+                )
+                .map(|(decoded, skipped)| (decoded, skipped, pts))
+            })
         {
             consumed += 1;
-            match decode_discarding(
-                decoder.as_mut(),
-                &unit.data,
-                &mut self.frame,
-                &mut self.delay,
-                || unit.discard,
-            ) {
-                Ok((decoded, skipped)) => {
-                    self.output
-                        .append(&self.frame, decoded, unit.pts, skipped, out);
+            match decoded {
+                Ok((decoded, skipped, pts)) => {
+                    self.output.append(&self.frame, decoded, pts, skipped, out);
                 }
                 Err(error) => {
                     if self.refusals.refuse(error) == OnRefusal::Fail {
