@@ -56,8 +56,6 @@ pub struct Decoder {
 struct State {
     synthesis: [Synthesis; 2],
     layer3: Layer3,
-    mono: ChannelLayout,
-    stereo: ChannelLayout,
 }
 
 impl Default for Decoder {
@@ -141,9 +139,9 @@ impl Decoder {
         out.try_resize(channels, samples, &mut self.output_charge)?;
         out.sample_rate = header.sample_rate;
         out.layout = if channels == 1 {
-            state.mono
+            ChannelLayout::MONO
         } else {
-            state.stereo
+            ChannelLayout::STEREO
         };
         out.samples_per_channel = samples;
         let planes = &mut out.planes;
@@ -182,8 +180,6 @@ impl State {
         State {
             synthesis: [Synthesis::default(), Synthesis::default()],
             layer3: Layer3::new(),
-            mono: ChannelLayout::MONO,
-            stereo: ChannelLayout::STEREO,
         }
     }
 }

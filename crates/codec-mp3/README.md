@@ -10,8 +10,7 @@ ISO/IEC 13818-3 (low sampling frequencies), with the MPEG-2.5 extension to 8, 11
 ## Usage
 
 ```rust
-use triergon_codec::AudioFrame;
-use triergon_codec_mp3::{DecodeError, Decoder};
+use triergon_codec_mp3::{AudioFrame, DecodeError, Decoder};
 
 fn decode(frames: &[&[u8]]) -> Result<(), DecodeError> {
     // MPEG audio has no configuration: every frame header describes its frame.
@@ -82,9 +81,10 @@ Not supported: free-format frames (bit rate index 0), refused as
   `DecodeError::Budget`, leaves the frame empty, and the decoder stays usable. The
   Huffman lookups and the `|x|^(4/3)` and transform tables (about 62 KiB) are built
   once per process.
-- Malformed data never panics: it is `DecodeError::Invalid`, and the next frame decodes
-  normally. `reset` drops the reservoir, overlap and synthesis history, and keeps the
-  scalefactors a following granule may reuse (`scfsi`), as FFmpeg's flush does.
+- An invalid header returns `DecodeError::Invalid`. The decoder can zero-extend a cut
+  frame and emits silence for Layer III granules whose main data is unavailable.
+  `reset` drops the reservoir, overlap and synthesis history, and retains scalefactors
+  that a subsequent granule may reuse (`scfsi`).
 
 ## Conformance
 
