@@ -1009,12 +1009,8 @@ fn media_audio_matches(
 
 fn reserve_one<T>(list: &mut BudgetVec<T>, maximum: usize) -> Result<()> {
     let needed = list.len().checked_add(1).ok_or(Error::Overflow)?;
-    // Policy errors for the frame and unit counts raise gated HLS counts by 0.133%.
     if needed > maximum {
-        return Err(Error::Limit {
-            requested: needed,
-            maximum,
-        });
+        return Err(access_unit_count_limit());
     }
     if needed > list.capacity() {
         let target = list.capacity().saturating_mul(2).max(4).min(maximum);
@@ -1026,6 +1022,13 @@ fn reserve_one<T>(list: &mut BudgetVec<T>, maximum: usize) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Constructing the count error inline raises gated AVC/AAC segment counts by 0.134%.
+#[cold]
+#[inline(never)]
+fn access_unit_count_limit() -> Error {
+    Error::Policy("HLS access unit count")
 }
 
 struct LimitedSource<S> {
