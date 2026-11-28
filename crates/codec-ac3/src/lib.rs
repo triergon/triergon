@@ -333,6 +333,21 @@ impl Decoder {
             return self.conceal_truncated(&first, layout, rate, truncated, dialnorm, out);
         }
 
+        let crc_ok = self.check_crcs(au, &program)?;
+        self.prepare_output(out, &layout, rate, samples)?;
+        let mut info = FrameInfo::new(&first, layout, rate);
+        info.crc_ok = crc_ok;
+        self.decode_substreams(au, &program, &maps, out, &mut info)?;
+        self.remember_last_block(out, dual_mono);
+        if self.opts.compat == Policy::Specification {
+            info.downmix = self.specification_downmix();
+        }
+        self.last_downmix = info.downmix;
+        Ok(info)
+    }
+
+    #[inline(always)]
+    fn check_crcs(&self, au: &[u8], program: &Program) -> Result<bool, DecodeError> {
         let mut crc_ok = true;
         for f in program.frames() {
             let (c1, c2) = check_crc(&au[f.offset..f.offset + f.header.frame_bytes], &f.header);
@@ -346,16 +361,20 @@ impl Decoder {
                 }
             }
         }
+        Ok(crc_ok)
+    }
 
-        self.prepare_output(out, &layout, rate, samples)?;
+    #[inline(always)]
+    fn decode_substreams(
+        &mut self,
+        au: &[u8],
+        program: &Program,
+        maps: &[PlaneMap],
+        out: &mut AudioFrame,
+        info: &mut FrameInfo,
+    ) -> Result<(), DecodeError> {
         self.trace.frames.clear();
-        let mut concealed = None;
-        let mut info_dialnorm = 0;
-        let mut features = FrameFeatures::default();
-        let mut downmix_codes = DownmixCodes::default();
-        let mut downmix = None;
-        let mut decoded = 0;
-        for (i, (f, &map)) in program.frames().iter().zip(&maps).enumerate() {
+        for (i, (f, &map)) in program.frames().iter().zip(maps).enumerate() {
             let h = f.header;
             let fb = &au[f.offset..f.offset + h.frame_bytes];
             self.buf[..fb.len()].copy_from_slice(fb);
@@ -386,18 +405,18 @@ impl Decoder {
             if let Some(t) = self.trace.frames.get_mut(ntrace) {
                 t.offset = f.offset;
             }
-            downmix = downmix_info(
+            info.downmix = downmix_info(
                 Policy::Reference,
                 sub.eac3,
                 sub.audio_coding_mode,
                 &sub.downmix,
             );
             if i == 0 {
-                info_dialnorm = sub.dialnorm;
-                features = sub.features;
-                downmix_codes = sub.downmix;
+                info.dialnorm = sub.dialnorm;
+                info.features = sub.features;
+                info.downmix_codes = sub.downmix;
             }
-            decoded += 1;
+            info.substreams += 1;
             if let Err((blk, e)) = r {
                 if blk == 0
                     && i == 0
@@ -410,32 +429,23 @@ impl Decoder {
                 {
                     return Err(e);
                 }
-                concealed.get_or_insert(e);
-                let repeat_from =
-                    (self.last_layout == Some((layout, dual_mono))).then_some(&*self.last_block);
+                info.concealed.get_or_insert(e);
+                let repeat_from = (self.last_layout == Some((info.layout, info.dual_mono)))
+                    .then_some(&*self.last_block);
                 repeat_blocks(out, &map, blk..h.num_blocks, repeat_from);
             }
         }
-        // Remember the last block for concealment.
-        let last = samples - 256;
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn remember_last_block(&mut self, out: &AudioFrame, dual_mono: bool) {
+        let layout = out.layout;
+        let last = out.samples_per_channel - 256;
         for p in 0..layout.channels() {
             self.last_block[p].copy_from_slice(&out.planes[p][last..last + 256]);
         }
         self.last_layout = Some((layout, dual_mono));
-        if self.opts.compat == Policy::Specification {
-            downmix = self.specification_downmix();
-        }
-        self.last_downmix = downmix;
-        Ok(FrameInfo {
-            dialnorm: info_dialnorm,
-            substreams: decoded,
-            crc_ok,
-            concealed,
-            features,
-            downmix_codes,
-            downmix,
-            ..FrameInfo::new(&first, layout, rate)
-        })
     }
 
     /// The syncframes of program 0 that `au` starts with: independent substream 0 and
