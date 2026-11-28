@@ -260,7 +260,11 @@ and 48 kHz for Opus. For immutable input, the source created by
 `Chapter`, `Tag`, `SimpleTag`, `SegmentInfo` and `Attachment` are borrowed views with no
 string or payload copies. Attachments stay valid after the reader is dropped. Chapter
 times are exact unsigned nanoseconds; ordered editions are reported, not executed.
-Building a document validates every node once in resumable, work-charged steps.
+Building a document validates its structure and typed fields in resumable,
+work-charged steps.
+Each Chapter, Edition or AttachedFile uses its first UID child. Repeated UID
+children remain visible in the raw document, and distinct parents must have
+distinct UIDs within each namespace.
 The `ids` module names document kinds and the four tag target IDs accepted by
 `metadata::Targets::uids`.
 An EBML string ends at its first NUL (RFC 8794 §13). Bytes after that NUL remain

@@ -105,6 +105,60 @@ fn uid_namespaces_keep_full_u64_values_and_reject_only_same_kind_duplicates() {
 }
 
 #[test]
+fn repeated_uid_children_do_not_claim_another_parents_identity() {
+    let atom = |uid, repeated| {
+        element(
+            0xb6,
+            &[
+                uint(0x73c4, uid),
+                uint(0x73c4, repeated),
+                uint(0x73c4, 0),
+                uint(0x91, 0),
+            ]
+            .concat(),
+        )
+    };
+    let raw = [
+        element(
+            0x45b9,
+            &[uint(0x45bc, 4), uint(0x45bc, 5), atom(1, 2)].concat(),
+        ),
+        element(0x45b9, &[uint(0x45bc, 5), atom(2, 1)].concat()),
+    ]
+    .concat();
+    for quantum in [1, 7, 8192] {
+        let (document, _) = parse(&raw, quantum).unwrap();
+        assert_eq!(document.raw(), raw);
+        for (edition, (edition_uid, chapter_uid)) in document.editions().zip([(4, 1), (5, 2)]) {
+            assert_eq!(edition.uid().unwrap(), Some(edition_uid));
+            assert_eq!(
+                edition.chapters().next().unwrap().uid().unwrap(),
+                chapter_uid
+            );
+        }
+        let first_edition = document.root().children().next().unwrap();
+        assert!(
+            first_edition
+                .children()
+                .filter(|child| child.id() == 0x45bc)
+                .map(|child| child.uint().unwrap())
+                .eq([4, 5])
+        );
+        let first_chapter = first_edition
+            .children()
+            .find(|child| child.id() == 0xb6)
+            .unwrap();
+        assert!(
+            first_chapter
+                .children()
+                .filter(|child| child.id() == 0x73c4)
+                .map(|child| child.uint().unwrap())
+                .eq([1, 2, 0])
+        );
+    }
+}
+
+#[test]
 fn chapter_displays_repeat_and_a_repeated_enabled_flag_keeps_the_first() {
     let mut fields = [
         uint(0x73c4, 1),

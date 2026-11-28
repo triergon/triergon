@@ -23,8 +23,16 @@ use triergon_core::{Budget, BudgetVec, Reservation, WorkBudget};
 /// stack index `d` is at nesting depth `d`.
 #[derive(Debug)]
 enum Frame {
-    Parse { node: u16, cursor: ChildCursor },
-    Validate { end: u16, context: Context },
+    Parse {
+        node: u16,
+        cursor: ChildCursor,
+        uid: u64,
+        seen_uid: bool,
+    },
+    Validate {
+        end: u16,
+        context: Context,
+    },
 }
 /// The bounds a chapter's start must lie in: the chapter ancestors up to the
 /// nearest Edition, and whether that Edition is ordered.
@@ -497,6 +505,13 @@ impl DocumentJob {
                             self.stack[self.stack_len] = Some(Frame::Parse {
                                 node: self.pending_index,
                                 cursor: ChildCursor::new(self.pending_range.clone()),
+                                uid: match id {
+                                    0x61a7 => 0x46ae,
+                                    0xb6 => 0x73c4,
+                                    0x45b9 => 0x45bc,
+                                    _ => 0,
+                                },
+                                seen_uid: false,
                             });
                             self.stack_len += 1;
                             *phase = Phase::Parse;
@@ -581,8 +596,12 @@ impl DocumentJob {
                         other => return crate::step::pending(other),
                     },
                     Phase::Parse => {
-                        let Some(Frame::Parse { node, cursor }) =
-                            &mut self.stack[self.stack_len - 1]
+                        let Some(Frame::Parse {
+                            node,
+                            cursor,
+                            uid,
+                            seen_uid,
+                        }) = &mut self.stack[self.stack_len - 1]
                         else {
                             return Err(Error::Invalid("missing metadata parse frame"));
                         };
@@ -607,8 +626,12 @@ impl DocumentJob {
                                 }
                             }
                             Ok(ChildStep::Child(child)) => {
+                                let mut id = child.id as u32;
+                                if child.id == *uid && std::mem::replace(seen_uid, true) {
+                                    id |= super::REPEATED_UID;
+                                }
                                 self.pending = Node {
-                                    id: child.id as u32,
+                                    id,
                                     header: child.header as u32,
                                     next: 0,
                                     parent: *node,

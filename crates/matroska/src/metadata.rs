@@ -29,6 +29,9 @@ struct Node {
     parent: u16,
 }
 
+// EBML element IDs use at most 29 bits. The high bit excludes passed-over UIDs from validation.
+const REPEATED_UID: u32 = 1 << 31;
+
 /// One validated Info, Chapters, Tags or Attachments element: its payload and a
 /// preorder arena of its nodes. Readers hand it out as a [`SharedDocument`].
 #[derive(Debug)]
@@ -103,7 +106,7 @@ impl<'a> Element<'a> {
     }
     /// The EBML element ID, marker bits included.
     pub fn id(self) -> u64 {
-        u64::from(self.doc.nodes[self.index as usize].id)
+        u64::from(self.doc.nodes[self.index as usize].id & !REPEATED_UID)
     }
     /// Byte range of the payload within [`Document::raw`]; all of it for the root.
     pub fn range(self) -> Range<usize> {
@@ -118,7 +121,7 @@ impl<'a> Element<'a> {
         // nodes at twelve bytes. During construction, LEN remains authoritative:
         // a completed prefix tail need not be the final raw-source child yet.
         let n = self.doc.nodes[self.index as usize];
-        let at = n.header as usize + ebml::id_len(n.id);
+        let at = n.header as usize + ebml::id_len(n.id & !REPEATED_UID);
         let width = ebml::vint_width(raw[at]);
         let start = at + width;
         if n.next > self.index && self.doc.nodes[0].next as usize == self.doc.nodes.len() {
