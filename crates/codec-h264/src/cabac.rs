@@ -343,6 +343,7 @@ impl<'a> Cabac<'a> {
     /// Returns the number of non-zero coefficients.
     #[inline(never)]
     pub(crate) fn residual(&mut self, cat: usize, field: bool, max: usize, out: &mut [i32]) -> u32 {
+        // A local engine keeps the arithmetic state in registers through the coefficient loop.
         let mut eng = self.e;
         let ctx = &mut self.ctx;
         let e = &mut eng;
@@ -375,113 +376,111 @@ fn residual_inner(
     max: usize,
     out: &mut [i32],
 ) -> u32 {
-    {
-        let mut sig_pos = [0u8; 64];
-        let mut n = 0usize;
-        let last = max - 1;
-        if cat == 5 {
-            let (so, lo) = if field {
-                (off::SIG8_FIELD, off::LAST8_FIELD)
-            } else {
-                (off::SIG8_FRAME, off::LAST8_FRAME)
-            };
-            let sinc = if field {
-                &SIG8_FIELD_INC
-            } else {
-                &SIG8_FRAME_INC
-            };
-            let mut i = 0;
-            while i < last {
-                e.refill();
-                if decide_nr(e, ctx, so + sinc[i] as usize) == 1 {
-                    sig_pos[n] = i as u8;
-                    n += 1;
-                    if decide_nr(e, ctx, lo + LAST8_INC[i] as usize) == 1 {
-                        break;
-                    }
-                }
-                i += 1;
-            }
-            e.refill();
-            if i == last {
-                sig_pos[n] = last as u8;
-                n += 1;
-            }
+    let mut sig_pos = [0u8; 64];
+    let mut n = 0usize;
+    let last = max - 1;
+    if cat == 5 {
+        let (so, lo) = if field {
+            (off::SIG8_FIELD, off::LAST8_FIELD)
         } else {
-            let (so, lo) = if field {
-                (off::SIG_FIELD, off::LAST_FIELD)
-            } else {
-                (off::SIG_FRAME, off::LAST_FRAME)
-            };
-            let so = so + SIG_CAT_OFF[cat];
-            let lo = lo + SIG_CAT_OFF[cat];
-            let mut i = 0;
-            while i < last {
-                let inc = if cat == 3 { i.min(2) } else { i };
-                e.refill();
-                if decide_nr(e, ctx, so + inc) == 1 {
-                    sig_pos[n] = i as u8;
-                    n += 1;
-                    if decide_nr(e, ctx, lo + inc) == 1 {
-                        break;
-                    }
-                }
-                i += 1;
-            }
-            e.refill();
-            if i == last {
-                sig_pos[n] = last as u8;
-                n += 1;
-            }
-        }
-        let ao = if cat == 5 {
-            off::ABS8
-        } else {
-            off::ABS_LEVEL + ABS_CAT_OFF[cat]
+            (off::SIG8_FRAME, off::LAST8_FRAME)
         };
-        let gt1_max = if cat == 3 { 3 } else { 4 };
-        let mut eq1 = 0usize;
-        let mut gt1 = 0usize;
-        for k in (0..n).rev() {
-            let inc0 = if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
-            let mut abs;
-            if decide(e, ctx, ao + inc0) == 0 {
-                abs = 1;
-            } else {
-                let inc = 5 + gt1.min(gt1_max);
-                let mut prefix = 1;
-                while prefix < 14 && decide(e, ctx, ao + inc) == 1 {
-                    prefix += 1;
-                }
-                abs = prefix + 1;
-                if prefix >= 14 {
-                    // Exp-Golomb k = 0 suffix.
-                    let mut kk = 0;
-                    while e.bypass() == 1 {
-                        abs += 1 << kk;
-                        kk += 1;
-                        if kk > 24 {
-                            break;
-                        }
-                    }
-                    let mut s = 0;
-                    while kk > 0 {
-                        kk -= 1;
-                        s |= (e.bypass() as i32) << kk;
-                    }
-                    abs += s;
+        let sinc = if field {
+            &SIG8_FIELD_INC
+        } else {
+            &SIG8_FRAME_INC
+        };
+        let mut i = 0;
+        while i < last {
+            e.refill();
+            if decide_nr(e, ctx, so + sinc[i] as usize) == 1 {
+                sig_pos[n] = i as u8;
+                n += 1;
+                if decide_nr(e, ctx, lo + LAST8_INC[i] as usize) == 1 {
+                    break;
                 }
             }
-            if abs == 1 {
-                eq1 += 1;
-            } else {
-                gt1 += 1;
-            }
-            let v = if e.bypass() == 1 { -abs } else { abs };
-            out[(sig_pos[k] & 63) as usize] = v;
+            i += 1;
         }
-        n as u32
+        e.refill();
+        if i == last {
+            sig_pos[n] = last as u8;
+            n += 1;
+        }
+    } else {
+        let (so, lo) = if field {
+            (off::SIG_FIELD, off::LAST_FIELD)
+        } else {
+            (off::SIG_FRAME, off::LAST_FRAME)
+        };
+        let so = so + SIG_CAT_OFF[cat];
+        let lo = lo + SIG_CAT_OFF[cat];
+        let mut i = 0;
+        while i < last {
+            let inc = if cat == 3 { i.min(2) } else { i };
+            e.refill();
+            if decide_nr(e, ctx, so + inc) == 1 {
+                sig_pos[n] = i as u8;
+                n += 1;
+                if decide_nr(e, ctx, lo + inc) == 1 {
+                    break;
+                }
+            }
+            i += 1;
+        }
+        e.refill();
+        if i == last {
+            sig_pos[n] = last as u8;
+            n += 1;
+        }
     }
+    let ao = if cat == 5 {
+        off::ABS8
+    } else {
+        off::ABS_LEVEL + ABS_CAT_OFF[cat]
+    };
+    let gt1_max = if cat == 3 { 3 } else { 4 };
+    let mut eq1 = 0usize;
+    let mut gt1 = 0usize;
+    for k in (0..n).rev() {
+        let inc0 = if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
+        let mut abs;
+        if decide(e, ctx, ao + inc0) == 0 {
+            abs = 1;
+        } else {
+            let inc = 5 + gt1.min(gt1_max);
+            let mut prefix = 1;
+            while prefix < 14 && decide(e, ctx, ao + inc) == 1 {
+                prefix += 1;
+            }
+            abs = prefix + 1;
+            if prefix >= 14 {
+                // Exp-Golomb k = 0 suffix.
+                let mut kk = 0;
+                while e.bypass() == 1 {
+                    abs += 1 << kk;
+                    kk += 1;
+                    if kk > 24 {
+                        break;
+                    }
+                }
+                let mut s = 0;
+                while kk > 0 {
+                    kk -= 1;
+                    s |= (e.bypass() as i32) << kk;
+                }
+                abs += s;
+            }
+        }
+        if abs == 1 {
+            eq1 += 1;
+        } else {
+            gt1 += 1;
+        }
+        let v = if e.bypass() == 1 { -abs } else { abs };
+        out[(sig_pos[k] & 63) as usize] = v;
+    }
+    n as u32
 }
 
 #[cfg(test)]

@@ -231,16 +231,19 @@ pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stri
     let mut p = [0u8; 16];
     match mode {
         0 => {
+            // Vertical
             for y in 0..4 {
                 p[y * 4..y * 4 + 4].copy_from_slice(&e.top[0..4]);
             }
         }
         1 => {
+            // Horizontal
             for y in 0..4 {
                 p[y * 4..y * 4 + 4].fill(e.left[y]);
             }
         }
         2 => {
+            // DC
             let st: i32 = e.top[0..4].iter().map(|&v| v as i32).sum();
             let sl: i32 = e.left.iter().map(|&v| v as i32).sum();
             let v = if e.has_top && e.has_left {
@@ -255,6 +258,7 @@ pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stri
             p.fill(v as u8);
         }
         3 => {
+            // Diagonal_Down_Left
             for y in 0..4i32 {
                 for x in 0..4i32 {
                     let v = if x == 3 && y == 3 {
@@ -267,6 +271,7 @@ pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stri
             }
         }
         4 => {
+            // Diagonal_Down_Right
             for y in 0..4i32 {
                 for x in 0..4i32 {
                     let v = if x > y {
@@ -281,6 +286,7 @@ pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stri
             }
         }
         5 => {
+            // Vertical_Right
             for y in 0..4i32 {
                 for x in 0..4i32 {
                     let z = 2 * x - y;
@@ -298,6 +304,7 @@ pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stri
             }
         }
         6 => {
+            // Horizontal_Down
             for y in 0..4i32 {
                 for x in 0..4i32 {
                     let z = 2 * y - x;
@@ -315,6 +322,7 @@ pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stri
             }
         }
         7 => {
+            // Vertical_Left
             for y in 0..4i32 {
                 for x in 0..4i32 {
                     let i = x + (y >> 1);
@@ -328,6 +336,7 @@ pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stri
             }
         }
         _ => {
+            // Horizontal_Up
             for y in 0..4i32 {
                 for x in 0..4i32 {
                     let z = x + 2 * y;
@@ -401,6 +410,7 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
     let mut p = [0u8; 64];
     match mode {
         0 => {
+            // Vertical
             for y in 0..8 {
                 for x in 0..8 {
                     p[y * 8 + x] = tp[x] as u8;
@@ -408,11 +418,13 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
             }
         }
         1 => {
+            // Horizontal
             for y in 0..8 {
                 p[y * 8..y * 8 + 8].fill(lp[y] as u8);
             }
         }
         2 => {
+            // DC
             let st: i32 = tp[0..8].iter().sum();
             let sl: i32 = lp.iter().sum();
             let v = if e.has_top && e.has_left {
@@ -427,6 +439,7 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
             p.fill(v as u8);
         }
         3 => {
+            // Diagonal_Down_Left
             for y in 0..8i32 {
                 for x in 0..8i32 {
                     let v = if x == 7 && y == 7 {
@@ -439,6 +452,7 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
             }
         }
         4 => {
+            // Diagonal_Down_Right
             for y in 0..8i32 {
                 for x in 0..8i32 {
                     let v = if x > y {
@@ -453,6 +467,7 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
             }
         }
         5 => {
+            // Vertical_Right
             for y in 0..8i32 {
                 for x in 0..8i32 {
                     let z = 2 * x - y;
@@ -470,6 +485,7 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
             }
         }
         6 => {
+            // Horizontal_Down
             for y in 0..8i32 {
                 for x in 0..8i32 {
                     let z = 2 * y - x;
@@ -487,6 +503,7 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
             }
         }
         7 => {
+            // Vertical_Left
             for y in 0..8i32 {
                 for x in 0..8i32 {
                     let i = x + (y >> 1);
@@ -500,6 +517,7 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
             }
         }
         _ => {
+            // Horizontal_Up
             for y in 0..8i32 {
                 for x in 0..8i32 {
                     let z = x + 2 * y;

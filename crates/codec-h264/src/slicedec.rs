@@ -342,6 +342,7 @@ impl<'a> SliceDecoder<'a> {
     /// Clause 6.4.12: neighbouring location (xN, yN) relative to the current MB, for luma
     /// (max 16x16) or chroma (max 8x8). Returns (mbAddrN, xW, yW).
     #[inline]
+    // The branches follow the neighbour locations and pair cases of Table 6-4.
     pub(crate) fn loc(&self, xn: i32, yn: i32, maxw: i32, maxh: i32) -> Option<(usize, i32, i32)> {
         // xW and yW (6-34, 6-35) as masks: maxW and maxH are 16 or 8 here.
         debug_assert!(maxw.count_ones() == 1 && maxh.count_ones() == 1);

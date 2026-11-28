@@ -31,8 +31,10 @@ assert!(pictures > 0);
 ```
 
 `send_nals` accepts Annex B data without an implied access-unit boundary; `send_nal`
-takes one NAL unit without start code. `send` and `send_nals` stop at the first refused
-NAL unit. Pictures completed before the refusal can still be drained.
+takes one NAL unit without start code, with a timestamp for any picture it starts.
+`send` and `send_nals` stop at the first refused NAL unit and skip all later units in
+the buffer, including slices of the same picture. Pictures completed before the refusal
+can still be drained. Feed `send_nal` one unit at a time to continue after a refusal.
 `reset` drops the DPB and keeps parameter sets.
 `examples/decode_h264.rs IN.264 OUT.yuv` writes raw yuv420p and one JSON line per picture.
 

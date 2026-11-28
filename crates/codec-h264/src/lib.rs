@@ -1,13 +1,13 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![warn(
+    missing_docs,
     missing_debug_implementations,
+    unreachable_pub,
     clippy::print_stdout,
     clippy::print_stderr,
     clippy::unwrap_used,
-    clippy::expect_used,
-    unreachable_pub,
-    missing_docs
+    clippy::expect_used
 )]
 // Sample kernels and per-block steps take their geometry and operands as plain
 // arguments, not parameter structs: the shape the hot paths are measured in.
@@ -59,8 +59,7 @@ use triergon_framing::picture_output::{
     AvcPicture, DecodedPictures, Leave, Marking, NewPicture, PictureId, View,
 };
 
-/// Error of the slice data path, which charges no storage. Without a `Budget` case it keeps
-/// every macroblock-level `Result` as small as before the budget existed.
+/// Error of the allocation-free slice data path. A macroblock-level `Result` stays two words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SliceError {
     Unsupported(&'static str),
@@ -276,10 +275,11 @@ fn target_store<'a>(
 /// list counts as the largest), or `max_dec_frame_buffering` where the VUI gives it, and
 /// at least `max_num_ref_frames`.
 fn dpb_frames(sps: &Sps) -> usize {
+    const CONSTRAINT_SET3_FLAG: u8 = 0x10;
     let frame_mbs = (sps.pic_width_in_mbs * sps.frame_height_in_mbs()).max(1);
     let level_mbs = max_dpb_mbs(
         sps.profile_idc,
-        sps.constraint_flags & 0x10 != 0,
+        sps.constraint_flags & CONSTRAINT_SET3_FLAG != 0,
         sps.level_idc,
     )
     .unwrap_or(696_320);
@@ -359,7 +359,8 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns the first NAL unit error and leaves the remaining units unread.
+    /// The first refusal ends the call. Later units, including subsequent slices of the
+    /// same picture, are skipped. Use [`Self::send_nal`] per unit to continue after a refusal.
     pub fn send_nals(&mut self, data: &[u8], pts: Option<i64>) -> Result<(), DecodeError> {
         self.pending_pts = pts;
         for nal in AnnexBUnits::new(data) {
@@ -745,6 +746,7 @@ impl Decoder {
             }
         }
         self.uid = self.uid.wrapping_add(1);
+        // ref_id packs the identifier with two field bits in a positive i32.
         fs.uid = self.uid & 0x1FFF_FFFF;
         Ok(fs)
     }

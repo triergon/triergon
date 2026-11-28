@@ -571,6 +571,7 @@ impl SliceDecoder<'_> {
     /// Co-located 4x4 partition (8.4.1.2.1) for luma location (xCol, yCol) of the current MB.
     /// Returns (mvCol, refIdxCol, refPicCol id, vertMvScale).
     #[inline(never)]
+    // Table 8-6 derives the colocated picture, block and motion scale together.
     fn colocated(
         &self,
         xcol: i32,
