@@ -185,21 +185,26 @@ impl Filterbank {
         let buf = &mut self.buf;
         let ws_prev = &self.win.short[prev_shape as usize];
         let ws_cur = &self.win.short[shape as usize];
-        for v in buf.iter_mut() {
-            *v = 0.0;
-        }
-        for w in 0..8 {
-            self.imdct_short
-                .imdct(&coef[w * 128..w * 128 + 128], &mut self.tmp);
-            let wr = if w == 0 { ws_prev } else { ws_cur };
-            let base = 448 + 128 * w;
-            for i in 0..128 {
-                buf[base + i] += self.tmp[i] * wr[i];
-                buf[base + 128 + i] += self.tmp[128 + i] * ws_cur[127 - i];
+        buf.fill(0.0);
+        for (window, spectrum) in coef[..1024].as_chunks::<128>().0.iter().enumerate() {
+            self.imdct_short.imdct(spectrum, &mut self.tmp);
+            let rise = if window == 0 { ws_prev } else { ws_cur };
+            let base = 448 + 128 * window;
+            let (first, second) = buf[base..base + 256].split_at_mut(128);
+            let (head, tail) = self.tmp.split_at(128);
+            for ((out, &sample), &gain) in first.iter_mut().zip(head).zip(rise) {
+                *out += sample * gain;
+            }
+            for ((out, &sample), &gain) in second.iter_mut().zip(tail).zip(ws_cur.iter().rev()) {
+                *out += sample * gain;
             }
         }
-        for i in 0..1024 {
-            out[i] = overlap[i] + buf[i];
+        for ((out, &previous), &next) in out[..1024]
+            .iter_mut()
+            .zip(&overlap[..1024])
+            .zip(&buf[..1024])
+        {
+            *out = previous + next;
         }
         overlap[..1024].copy_from_slice(&buf[1024..2048]);
     }
@@ -222,31 +227,27 @@ impl Filterbank {
         buf[..2048].copy_from_slice(&time[..2048]);
         match seq {
             WindowSequence::LongStop => {
-                for v in &mut buf[0..448] {
-                    *v = 0.0;
-                }
-                for i in 0..128 {
-                    buf[448 + i] *= ws_prev[i];
+                buf[..448].fill(0.0);
+                for (value, gain) in buf[448..576].iter_mut().zip(ws_prev) {
+                    *value *= gain;
                 }
             }
             _ => {
-                for i in 0..1024 {
-                    buf[i] *= wl_prev[i];
+                for (value, gain) in buf[..1024].iter_mut().zip(wl_prev) {
+                    *value *= gain;
                 }
             }
         }
         match seq {
             WindowSequence::LongStart => {
-                for i in 0..128 {
-                    buf[1472 + i] *= ws_cur[127 - i];
+                for (value, gain) in buf[1472..1600].iter_mut().zip(ws_cur.iter().rev()) {
+                    *value *= gain;
                 }
-                for v in &mut buf[1600..2048] {
-                    *v = 0.0;
-                }
+                buf[1600..2048].fill(0.0);
             }
             _ => {
-                for i in 0..1024 {
-                    buf[1024 + i] *= wl_cur[1023 - i];
+                for (value, gain) in buf[1024..2048].iter_mut().zip(wl_cur.iter().rev()) {
+                    *value *= gain;
                 }
             }
         }
