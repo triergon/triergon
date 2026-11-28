@@ -9,7 +9,7 @@ fn maximal_single_packet_sdt_is_complete_and_has_valid_crc() {
     })
     .unwrap();
     let mut out = Vec::new();
-    mux.write_picture(&[0; 7], 3000, 0, true, &mut out);
+    mux.write_picture(&[0; 7], 3000, 0, true, &mut out).unwrap();
     assert_eq!(out.len() % 188, 0);
     let s = &out[5..188];
     assert_eq!(s.len(), 183);
@@ -31,7 +31,7 @@ fn names_one_byte_beyond_the_service_descriptor_are_rejected() {
             ..MuxConfig::default()
         })
         .unwrap_err(),
-        Error::Unsupported("service descriptor length")
+        Error::Invalid("service descriptor length")
     );
 }
 #[test]
@@ -151,4 +151,29 @@ fn zero_program_and_unselected_stream_types_are_rejected() {
         })
         .is_ok()
     );
+}
+
+#[test]
+fn dts_outside_the_pcr_range_leaves_the_muxer_retryable() {
+    let config = MuxConfig::default();
+    let mut actual = Muxer::new(&config).unwrap();
+    let mut control = Muxer::new(&config).unwrap();
+    let mut out = Vec::new();
+    let mut expected = Vec::new();
+    for invalid in [i64::MIN / 300 - 1, i64::MAX / 300 + 1] {
+        assert_eq!(
+            actual.write_picture(&[0], 0, invalid, true, &mut out),
+            Err(Error::Invalid("DTS outside the muxer PCR range"))
+        );
+        assert!(out.is_empty());
+    }
+    for dts in [i64::MIN / 300, i64::MAX / 300, 0] {
+        actual
+            .write_picture(&[0], dts, dts, true, &mut out)
+            .unwrap();
+        control
+            .write_picture(&[0], dts, dts, true, &mut expected)
+            .unwrap();
+    }
+    assert_eq!(out, expected);
 }

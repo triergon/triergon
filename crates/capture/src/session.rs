@@ -158,13 +158,15 @@ impl Session {
         let picture = self.encoder.encode(&self.input, &mut self.es)?;
         let dts_quarters = picture.index * self.frame_quarter_ticks;
         self.ts.clear();
-        self.muxer.write_picture(
-            &self.es,
-            ((dts_quarters + self.frame_quarter_ticks) / 4) as i64,
-            (dts_quarters / 4) as i64,
-            picture.key,
-            &mut self.ts,
-        );
+        self.muxer
+            .write_picture(
+                &self.es,
+                ((dts_quarters + self.frame_quarter_ticks) / 4) as i64,
+                (dts_quarters / 4) as i64,
+                picture.key,
+                &mut self.ts,
+            )
+            .map_err(CaptureError::Mux)?;
         if sink.send(&self.ts).is_err() {
             self.closed = true;
             return Err(CaptureError::Sink);

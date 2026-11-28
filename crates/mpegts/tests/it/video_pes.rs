@@ -75,7 +75,8 @@ fn muxed(stream_type: u8) -> Vec<u8> {
             3003 * i64::from(n),
             n == 0,
             &mut ts,
-        );
+        )
+        .unwrap();
     }
     for packet in ts.chunks_exact_mut(188) {
         let pid = (u16::from(packet[1] & 0x1f) << 8) | u16::from(packet[2]);

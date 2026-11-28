@@ -79,13 +79,16 @@ fn config(args: &[OsString]) -> Option<MuxConfig> {
     })
 }
 
-fn mux(config: &MuxConfig, pictures: &[Picture<'_>]) -> triergon_core::Result<Vec<u8>> {
-    let mut muxer = Muxer::new(config)?;
+fn mux(
+    config: &MuxConfig,
+    mut muxer: Muxer,
+    pictures: &[Picture<'_>],
+) -> triergon_core::Result<Vec<u8>> {
     let mut ts = Vec::new();
     let mut wire = MuxWire::default();
     for picture in pictures {
         let begin = ts.len();
-        muxer.write_picture(picture.data, picture.pts, picture.dts, picture.key, &mut ts);
+        muxer.write_picture(picture.data, picture.pts, picture.dts, picture.key, &mut ts)?;
         wire.check_picture(config, picture, &ts[begin..])?;
     }
     Ok(ts)
@@ -273,7 +276,7 @@ pub(super) fn operation<'a>(
     input: &'a [u8],
     arguments: &[OsString],
 ) -> Result<Operation<'a>, String> {
-    // A registered refusal case asks the worker to name its typed unsupported detail.
+    // A registered refusal case asks the worker to report its configuration error.
     let (report_refusal, arguments) = match arguments.split_last() {
         Some((last, rest)) if last == "--report-refusal" => (true, rest),
         _ => (false, arguments),
@@ -292,21 +295,25 @@ pub(super) fn operation<'a>(
         name: "ts-mux-readback",
         run: Box::new(move |work, trace| {
             let mut rows = Rows { work, trace };
-            match mux(&config, &pictures) {
-                Ok(ts) => {
-                    if let Some(path) = &export {
-                        std::fs::write(path, ts).map_err(|error| error.to_string())
-                    } else {
-                        read_back(&ts, &mut rows)
-                    }
-                }
-                Err(Error::Unsupported(detail)) => {
+            let muxer = match Muxer::new(&config) {
+                Ok(muxer) => muxer,
+                Err(error) => {
                     if report_refusal {
-                        rows.work.unsupported = Some(detail);
+                        rows.work.unsupported = Some(match error {
+                            Error::Invalid("service name encoding: control character") => {
+                                "invalid data: service name encoding: control character"
+                            }
+                            _ => return Err(error.to_string()),
+                        });
                     }
-                    rows.record(8, &[], &[])
+                    return rows.record(8, &[], &[]);
                 }
-                Err(error) => Err(error.to_string()),
+            };
+            let ts = mux(&config, muxer, &pictures).map_err(|error| error.to_string())?;
+            if let Some(path) = &export {
+                std::fs::write(path, ts).map_err(|error| error.to_string())
+            } else {
+                read_back(&ts, &mut rows)
             }
         }),
     })

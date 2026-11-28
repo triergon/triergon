@@ -314,7 +314,7 @@ use triergon_mpegts::mux::{MuxConfig, Muxer};
 let picture: &[u8] = &[0, 0, 1, 0xb3, 1, 2, 3]; // one coded picture
 let mut muxer = Muxer::new(&MuxConfig::default())?;
 let mut out = Vec::new();
-muxer.write_picture(picture, 3000, 0, true, &mut out); // 90 kHz pts, dts, key; appends to `out`
+muxer.write_picture(picture, 3000, 0, true, &mut out)?; // 90 kHz PTS and DTS.
 assert_eq!(out.len() % 188, 0);
 # Ok::<(), triergon_core::Error>(())
 ```
@@ -334,10 +334,14 @@ assert_eq!(out.len() % 188, 0);
   "Triergon", service "Service01".
 - Names: printable ASCII is written as it is; other text as UTF-8 behind the 0x15
   selector of EN 300 468 Annex A.
-- `Muxer::new` returns `Error::Unsupported` for names with control characters,
+- `Muxer::new` returns `Error::Invalid` for names with control characters,
   encoded names longer than 252 bytes together (one service descriptor), program
   number 0, a PMT or video PID outside 0x0020–0x1FFE, equal PMT and video PIDs, and
   stream types other than 0x01, 0x02 and 0x1b.
+- `write_picture` accepts signed 90 kHz timestamps and wraps them to 33 bits
+  on the wire. DTS must be within `i64::MIN / 300..=i64::MAX / 300`. A DTS
+  outside that range returns `Invalid` before the muxer or output advances.
+  The tables and output allocate outside a `Budget`.
 
 | Item | FFmpeg 9.0.2 | `mux` | Reason |
 |---|---|---|---|

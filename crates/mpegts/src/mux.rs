@@ -8,10 +8,10 @@
 
 use crate::pes::stream_id;
 use crate::psi::{PsiCrc32, descriptor_tag, stream_type};
-use crate::transport::pid;
+use crate::transport::{carrier::TS188_BYTES, pid};
 use triergon_core::{Error, Result};
 
-const PACKET: usize = 188;
+const PACKET: usize = TS188_BYTES;
 const PCR_HZ_PER_90K: i64 = 300;
 const PAT_PERIOD: i64 = 27_000_000 / 10;
 const SDT_PERIOD: i64 = 27_000_000 / 2;
@@ -78,7 +78,7 @@ const CC_VIDEO: usize = 3;
 impl Muxer {
     /// A muxer for the program `cfg` describes, with its PAT, PMT and SDT serialised once.
     ///
-    /// Fails with `Unsupported` when a name has a control character, the encoded names exceed
+    /// Fails with `Invalid` when a name has a control character, the encoded names exceed
     /// the service descriptor, the program number is 0, a PID is outside 0x0020..0x1FFF or the
     /// two PIDs are equal, or the stream type is not 0x01, 0x02 or 0x1B.
     pub fn new(cfg: &MuxConfig) -> Result<Muxer> {
@@ -86,23 +86,23 @@ impl Muxer {
         let service = service_text(&cfg.service_name)?;
         // The service descriptor's 8-bit length covers the type and both length-prefixed names.
         if provider.len() + service.len() > 255 - 3 {
-            return Err(Error::Unsupported("service descriptor length"));
+            return Err(Error::Invalid("service descriptor length"));
         }
         if cfg.program_number == 0 {
-            return Err(Error::Unsupported("zero program number"));
+            return Err(Error::Invalid("zero program number"));
         }
         if !(0x20..pid::NULL).contains(&cfg.pmt_pid) || !(0x20..pid::NULL).contains(&cfg.video_pid)
         {
-            return Err(Error::Unsupported("PMT/video PID must be usable13-bit PID"));
+            return Err(Error::Invalid("PMT/video PID must be usable 13-bit PIDs"));
         }
         if cfg.pmt_pid == cfg.video_pid {
-            return Err(Error::Unsupported("PMT/video PID collision"));
+            return Err(Error::Invalid("PMT/video PID collision"));
         }
         if !matches!(
             cfg.stream_type,
             stream_type::MPEG1_VIDEO | stream_type::MPEG2_VIDEO | stream_type::H264
         ) {
-            return Err(Error::Unsupported("unselected stream type"));
+            return Err(Error::Invalid("unselected stream type"));
         }
 
         let mut pat = Vec::new();
@@ -150,44 +150,63 @@ impl Muxer {
         })
     }
 
-    /// Append the TS packets for one picture to `out`. `pts`/`dts` are 90 kHz.
-    pub fn write_picture(&mut self, es: &[u8], pts: i64, dts: i64, key: bool, out: &mut Vec<u8>) {
-        let pcr = dts * PCR_HZ_PER_90K;
-        if self.last_sdt.is_none_or(|last| pcr - last >= SDT_PERIOD) {
+    /// Append the TS packets for one picture to `out`. The 90 kHz timestamps
+    /// wrap to 33 bits on the wire. `dts` must be in
+    /// `i64::MIN / 300..=i64::MAX / 300` to compute PCR.
+    ///
+    /// Returns `Invalid` for an out-of-range DTS before appending bytes or
+    /// advancing any muxer state. The retained tables and output use ordinary
+    /// heap allocation.
+    pub fn write_picture(
+        &mut self,
+        es: &[u8],
+        pts: i64,
+        dts: i64,
+        key: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let pcr = dts
+            .checked_mul(PCR_HZ_PER_90K)
+            .ok_or(Error::Invalid("DTS outside the muxer PCR range"))?;
+        if self
+            .last_sdt
+            .is_none_or(|last| pcr.saturating_sub(last) >= SDT_PERIOD)
+        {
             self.last_sdt = Some(self.last_sdt.map_or(pcr, |l| l.max(pcr)));
-            let sdt = std::mem::take(&mut self.sdt);
-            self.write_section(pid::DVB_SDT, CC_SDT, &sdt, out);
-            self.sdt = sdt;
+            Self::write_section(pid::DVB_SDT, &mut self.cc[CC_SDT], &self.sdt, out);
         }
         let force = key && !self.previous_key;
-        if force || self.last_pat.is_none_or(|last| pcr - last >= PAT_PERIOD) {
+        if force
+            || self
+                .last_pat
+                .is_none_or(|last| pcr.saturating_sub(last) >= PAT_PERIOD)
+        {
             self.last_pat = Some(self.last_pat.map_or(pcr, |l| l.max(pcr)));
-            let (pat, pmt) = (std::mem::take(&mut self.pat), std::mem::take(&mut self.pmt));
-            self.write_section(pid::PAT, CC_PAT, &pat, out);
-            self.write_section(self.pmt_pid, CC_PMT, &pmt, out);
-            (self.pat, self.pmt) = (pat, pmt);
+            Self::write_section(pid::PAT, &mut self.cc[CC_PAT], &self.pat, out);
+            Self::write_section(self.pmt_pid, &mut self.cc[CC_PMT], &self.pmt, out);
         }
         self.write_pes(es, pts, dts, pcr, key, out);
         self.previous_key = key;
+        Ok(())
     }
 
-    fn next_cc(&mut self, which: usize) -> u8 {
-        let cc = self.cc[which];
-        self.cc[which] = (cc + 1) & 0x0F;
+    fn next_cc(counter: &mut u8) -> u8 {
+        let cc = *counter;
+        *counter = (cc + 1) & 0x0F;
         cc
     }
 
     /// One section from a payload unit start with a zero pointer field, continued across
     /// further packets of `pid` when it does not fit; the last one is stuffed with 0xFF.
-    fn write_section(&mut self, pid: u16, which: usize, section: &[u8], out: &mut Vec<u8>) {
-        let cc = self.next_cc(which);
+    fn write_section(pid: u16, counter: &mut u8, section: &[u8], out: &mut Vec<u8>) {
+        let cc = Self::next_cc(counter);
         let start = out.len();
         out.extend_from_slice(&[0x47, 0x40 | (pid >> 8) as u8, pid as u8, 0x10 | cc, 0x00]);
         let (first, mut rest) = section.split_at(section.len().min(PACKET - 5));
         out.extend_from_slice(first);
         out.resize(start + PACKET, 0xFF);
         while !rest.is_empty() {
-            let cc = self.next_cc(which);
+            let cc = Self::next_cc(counter);
             let start = out.len();
             out.extend_from_slice(&[0x47, (pid >> 8) as u8, pid as u8, 0x10 | cc]);
             let (part, tail) = rest.split_at(rest.len().min(PACKET - 4));
@@ -216,7 +235,7 @@ impl Muxer {
         let mut first = true;
         while first || !payload.is_empty() {
             let packet_start = out.len();
-            let cc = self.next_cc(CC_VIDEO);
+            let cc = Self::next_cc(&mut self.cc[CC_VIDEO]);
             let pusi = if first { 0x40 } else { 0x00 };
             out.extend_from_slice(&[
                 0x47,
@@ -265,9 +284,7 @@ impl Muxer {
 /// Control characters, which the table assigns to presentation codes, are refused.
 fn service_text(name: &str) -> Result<Vec<u8>> {
     if name.chars().any(char::is_control) {
-        return Err(Error::Unsupported(
-            "service name encoding: control character",
-        ));
+        return Err(Error::Invalid("service name encoding: control character"));
     }
     let mut text = Vec::new();
     if !name.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
@@ -275,7 +292,7 @@ fn service_text(name: &str) -> Result<Vec<u8>> {
     }
     text.extend_from_slice(name.as_bytes());
     if text.len() > 255 {
-        return Err(Error::Unsupported("service name length"));
+        return Err(Error::Invalid("service name length"));
     }
     Ok(text)
 }
@@ -370,7 +387,7 @@ mod tests {
         });
         assert_eq!(
             refused.unwrap_err(),
-            Error::Unsupported("service name encoding: control character")
+            Error::Invalid("service name encoding: control character")
         );
     }
 
@@ -384,7 +401,7 @@ mod tests {
         let mut m = Muxer::new(&config).unwrap();
         assert!(m.sdt.len() > PACKET - 5);
         let mut out = Vec::new();
-        m.write_picture(&[0; 10], 3000, 0, true, &mut out);
+        m.write_picture(&[0; 10], 3000, 0, true, &mut out).unwrap();
         let sdt: Vec<&[u8]> = out
             .chunks(PACKET)
             .filter(|p| u16::from_be_bytes([p[1] & 0x1F, p[2]]) == pid::DVB_SDT)
@@ -420,7 +437,7 @@ mod tests {
         let mut m = Muxer::new(&MuxConfig::default()).unwrap();
         let es: Vec<u8> = (0..1000u32).map(|i| i as u8).collect();
         let mut out = Vec::new();
-        m.write_picture(&es, 3000, 0, true, &mut out);
+        m.write_picture(&es, 3000, 0, true, &mut out).unwrap();
         assert_eq!(out.len() % PACKET, 0);
         let packets: Vec<&[u8]> = out.chunks(PACKET).collect();
         // SDT, PAT, PMT, then the PES.
@@ -457,7 +474,8 @@ mod tests {
         let mut pat_at = Vec::new();
         for k in 0..61i64 {
             let mut out = Vec::new();
-            m.write_picture(&[0; 10], 3000 * (k + 1), 3000 * k, k % 30 == 0, &mut out);
+            m.write_picture(&[0; 10], 3000 * (k + 1), 3000 * k, k % 30 == 0, &mut out)
+                .unwrap();
             let pids: Vec<u16> = out
                 .chunks(PACKET)
                 .map(|p| u16::from_be_bytes([p[1] & 0x1F, p[2]]))
