@@ -17,8 +17,8 @@ pub struct AacAdtsStreamLimits {
     /// Most bytes one frame may hold, header included; a header that declares more
     /// is [`Error::Limit`].
     pub maximum_frame_bytes: usize,
-    /// Most frames the reader returns between resets; a further one is
-    /// [`Error::Limit`].
+    /// Most frames the reader returns between resets. A further one returns
+    /// [`Error::Policy`].
     pub maximum_frames: usize,
     /// Most bytes one input window may carry.
     pub maximum_input_window: usize,

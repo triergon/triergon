@@ -987,7 +987,7 @@ impl Ac3FrameReader {
                     if !work.try_charge(1) {
                         return Ok(Step::Yield);
                     }
-                    // Typed header phases measured +1.03%, and a prefix fallback +0.05% on AC-3 preroll.
+                    // Typed header phases measured +1.03%, and a prefix fallback +0.051% on AC-3 preroll.
                     let header = self
                         .header
                         .ok_or(Error::Invalid("missing audio frame header"))?;

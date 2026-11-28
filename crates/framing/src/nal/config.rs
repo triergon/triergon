@@ -248,7 +248,7 @@ impl AnnexBConfigParser {
     ///
     /// Fails with [`Error::Unsupported`] for a NAL unit that is not a parameter set of
     /// the codec; [`Error::Invalid`] for a source that holds no parameter set;
-    /// [`Error::Limit`] past `maximum_parameter_sets`; the errors of
+    /// [`Error::Policy`] past `maximum_parameter_sets`; the errors of
     /// [`NalReader::step`](crate::nal::NalReader::step) for the Annex B framing;
     /// [`Error::Cancelled`] when `cancel` is set. [`Error::Backpressure`] and
     /// [`Error::Allocation`] are retryable: the parser keeps its progress. Every other
