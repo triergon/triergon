@@ -13,6 +13,9 @@ mod matrix;
 mod number;
 mod path;
 
+use std::num::NonZeroU16;
+use std::sync::{Mutex, PoisonError};
+
 use crate::fixed::wrap32::mul_div;
 use crate::fixed::{Scale, div_fix, mul_fix};
 use crate::glyf::narrow;
@@ -90,20 +93,71 @@ struct FdSelect {
     format: FdSelectFormat,
 }
 
-/// The lowest glyph with a charset SID. The glyph count bounds its index below u16::MAX.
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug)]
-struct SidGlyph(u16);
+/// Charset indexing deferred until a glyph or custom encoding needs it.
+#[derive(Debug)]
+struct SidIndex {
+    len: usize,
+    entries: Mutex<BudgetVec<Option<NonZeroU16>>>,
+}
 
-impl SidGlyph {
-    // A one-based optional index cost up to 0.1002% more instructions.
-    const MISSING: Self = Self(u16::MAX);
+impl SidIndex {
+    fn new(budget: &Budget) -> Self {
+        Self {
+            len: 0,
+            entries: Mutex::new(BudgetVec::new(budget)),
+        }
+    }
 
-    #[inline]
-    fn glyph(self) -> Option<u32> {
-        (self.0 != Self::MISSING.0).then_some(u32::from(self.0))
+    fn prepare(&mut self, sids: &[u16], work: &mut WorkBudget) -> Result<()> {
+        let most = sids.iter().copied().max().map_or(0, usize::from);
+        charge(work, sids.len() + most)?;
+        let entries = self
+            .entries
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        entries.try_reserve_exact(most + 1)?;
+        self.len = most + 1;
+        Ok(())
+    }
+
+    fn glyph(&self, sids: &[u16], sid: u16) -> Result<Option<u32>> {
+        if usize::from(sid) >= self.len {
+            return Ok(None);
+        }
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.is_empty() {
+            entries.try_resize(self.len, None)?;
+            for (glyph, &sid) in sids.iter().enumerate().rev() {
+                entries[usize::from(sid)] = NonZeroU16::new(glyph as u16 + 1);
+            }
+        }
+        Ok(entries[usize::from(sid)].map(|glyph| u32::from(glyph.get() - 1)))
     }
 }
+
+/// The codes carrying each SID in a predefined encoding. The Expert
+/// encoding assigns two codes to one SID. Zero denotes an unused code.
+const fn codes_by_sid(encoding: &[u16; 256]) -> [[u8; 2]; 391] {
+    assert!(encoding[0] == 0);
+    let mut codes = [[0; 2]; 391];
+    let mut code = 1;
+    while code < encoding.len() {
+        let sid = encoding[code] as usize;
+        if sid != 0 {
+            if codes[sid][0] == 0 {
+                codes[sid][0] = code as u8;
+            } else {
+                assert!(codes[sid][1] == 0);
+                codes[sid][1] = code as u8;
+            }
+        }
+        code += 1;
+    }
+    codes
+}
+
+const STANDARD_CODES: [[u8; 2]; 391] = codes_by_sid(&crate::postscript::STANDARD_ENCODING);
+const EXPERT_CODES: [[u8; 2]; 391] = codes_by_sid(&crate::postscript::EXPERT_ENCODING);
 
 #[derive(Debug)]
 struct Charset {
@@ -135,7 +189,7 @@ impl VariationStore {
 enum Keying {
     Name {
         charset: Charset,
-        glyphs_by_sid: BudgetVec<SidGlyph>,
+        glyphs_by_sid: SidIndex,
         encoding: Option<Encoding>,
     },
     Cid {
@@ -192,7 +246,7 @@ impl Cff {
                         strings: Index::default(),
                         identifiers: BudgetVec::new(budget),
                     },
-                    glyphs_by_sid: BudgetVec::new(budget),
+                    glyphs_by_sid: SidIndex::new(budget),
                     encoding: None,
                 },
                 Version::Cff2 => Keying::Cff2 {
@@ -268,7 +322,7 @@ impl Cff {
                 work,
             )?;
             if !top.ros {
-                Self::index_sids(&charset.identifiers, glyphs_by_sid, work)?;
+                glyphs_by_sid.prepare(&charset.identifiers, work)?;
                 let encoding = cff.read_encoding(bytes, top.encoding)?;
                 if let Keying::Name {
                     encoding: current, ..
@@ -651,26 +705,17 @@ impl Cff {
         Ok(&store.scalars.as_slice()[first..first + len])
     }
 
-    /// The first glyph whose charset SID is `sid`, for `seac` and encodings.
-    pub(super) fn glyph_for_sid(&self, sid: u16) -> Option<u32> {
-        let Keying::Name { glyphs_by_sid, .. } = &self.keying else {
-            return None;
+    /// The first glyph whose charset SID is `sid`.
+    pub(super) fn glyph_for_sid(&self, sid: u16) -> Result<Option<u32>> {
+        let Keying::Name {
+            charset,
+            glyphs_by_sid,
+            ..
+        } = &self.keying
+        else {
+            return Ok(None);
         };
-        glyphs_by_sid.get(usize::from(sid))?.glyph()
-    }
-
-    fn index_sids(
-        sids: &[u16],
-        glyphs: &mut BudgetVec<SidGlyph>,
-        work: &mut WorkBudget,
-    ) -> Result<()> {
-        let most = sids.iter().copied().max().map_or(0, usize::from);
-        charge(work, sids.len() + most)?;
-        glyphs.try_resize(most + 1, SidGlyph::MISSING)?;
-        for (glyph, &sid) in sids.iter().enumerate().rev() {
-            glyphs[usize::from(sid)] = SidGlyph(glyph as u16);
-        }
-        Ok(())
+        glyphs_by_sid.glyph(&charset.identifiers, sid)
     }
 
     fn charset(&self) -> Option<&Charset> {
@@ -777,37 +822,35 @@ impl Cff {
     /// charset; `None` when no code has a glyph, where FreeType lists no
     /// Adobe charmap.
     fn read_encoding(&self, table: &[u8], offset: usize) -> Result<Option<Encoding>> {
-        let count = self
-            .charset()
-            .map_or(0, |charset| charset.identifiers.len());
+        let Some(charset) = self.charset() else {
+            return Ok(None);
+        };
+        let sids = charset.identifiers.as_slice();
+        let count = sids.len();
         let mut glyphs = [0_u16; 256];
         let narrow = |glyph: usize| u16::try_from(glyph).map_err(|_| Error::Overflow);
         let (id, coded) = match offset {
             0 | 1 => {
-                let encoding = if offset == 0 {
-                    &crate::postscript::STANDARD_ENCODING
+                let (encoding, codes) = if offset == 0 {
+                    (EncodingKind::Standard, &STANDARD_CODES)
                 } else {
-                    &crate::postscript::EXPERT_ENCODING
+                    (EncodingKind::Expert, &EXPERT_CODES)
                 };
-                // The lowest glyph of each SID.
+                // Visit the lowest glyph for each SID last.
                 let mut coded = 0;
-                for (code, &sid) in encoding.iter().enumerate() {
-                    if sid == 0 {
-                        continue;
-                    }
-                    if let Some(glyph) = self.glyph_for_sid(sid).filter(|&g| g != 0) {
-                        glyphs[code] = narrow(glyph as usize)?;
-                        coded = code + 1;
+                for (glyph, &sid) in sids.iter().enumerate().skip(1).rev() {
+                    if let Some(&[first, second]) = codes.get(usize::from(sid))
+                        && first != 0
+                    {
+                        let glyph = narrow(glyph)?;
+                        glyphs[usize::from(first)] = glyph;
+                        if second != 0 {
+                            glyphs[usize::from(second)] = glyph;
+                        }
+                        coded = 1;
                     }
                 }
-                (
-                    if offset == 0 {
-                        EncodingKind::Standard
-                    } else {
-                        EncodingKind::Expert
-                    },
-                    coded,
-                )
+                (encoding, coded)
             }
             _ => {
                 let mut r = Reader::at(table, offset)?;
@@ -844,7 +887,7 @@ impl Cff {
                     for _ in 0..r.u8()? {
                         let code = usize::from(r.u8()?);
                         let sid = r.u16()?;
-                        if let Some(glyph) = self.glyph_for_sid(sid) {
+                        if let Some(glyph) = self.glyph_for_sid(sid)? {
                             glyphs[code] = narrow(glyph as usize)?;
                         }
                     }

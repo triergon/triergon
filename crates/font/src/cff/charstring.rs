@@ -642,7 +642,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 let sid = STANDARD_ENCODING[code];
                 let component = self
                     .cff
-                    .glyph_for_sid(sid)
+                    .glyph_for_sid(sid)?
                     .ok_or(Error::Invalid("seac component"))?;
                 self.glyph::<N, CFF2>(component, at, false)?;
             }
