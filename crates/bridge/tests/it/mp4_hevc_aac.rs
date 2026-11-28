@@ -171,11 +171,12 @@ fn real_aac_mp4_adts_bridge_uses_source_asc_and_keeps_whole_raw_packet() {
                 break x;
             }
         };
-        assert_eq!(o.source.source.sample, sample);
-        assert_eq!(o.source.source.payload.as_ref(), bytes.as_ref());
-        assert_eq!(o.adts.payload_bytes().unwrap().as_ref(), bytes.as_ref());
-        assert_eq!(o.adts.constructed_header().coded_frequency_hz(), Some(core));
-        assert_eq!(o.adts.payload_source().offset, sample.range.start);
+        let original = job.into_source();
+        assert_eq!(original.source.sample, sample);
+        assert_eq!(original.source.payload.as_ref(), bytes.as_ref());
+        assert_eq!(o.payload_bytes().unwrap().as_ref(), bytes.as_ref());
+        assert_eq!(o.constructed_header().coded_frequency_hz(), Some(core));
+        assert_eq!(o.payload_source().offset, sample.range.start);
     }
 }
 
@@ -291,7 +292,7 @@ fn mp4_playback_feeds_real_simulator_decoders_across_clock_and_seek() {
                 b"mp4a" => {
                     let mut job = aac_bridge.packet(packet.clone()).unwrap();
                     let unit = ready(|work| job.step(work, &cancel).unwrap());
-                    audio.feed(unit.adts.bytes().as_ref(), pts).unwrap();
+                    audio.feed(unit.bytes().as_ref(), pts).unwrap();
                 }
                 codec => panic!("unexpected fixture codec {codec:?}"),
             }

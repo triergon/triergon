@@ -210,19 +210,19 @@ fn aac_bridge_opens_its_first_published_frame_with_the_program_config_element() 
         BuildStep::Yield
     ));
     let first = ready(|work| job.step(work, &off()).unwrap());
-    let adts = first.adts.bytes();
+    let adts = first.bytes();
     assert_eq!(channel_configuration(adts), 0);
     assert_eq!(frame_length(adts), adts.len());
     assert_eq!(&adts[7..20], element.as_slice());
     assert_eq!(&adts[20..], audio[0].source.payload.as_ref());
     assert_eq!(
-        first.adts.payload_source().offset,
+        first.payload_source().offset,
         audio[0].source.sample.range.start
     );
     for packet in &audio[1..] {
         let mut job = bridge.packet(packet.clone()).unwrap();
         let output = ready(|work| job.step(work, &off()).unwrap());
-        assert_eq!(&output.adts.bytes()[7..], packet.source.payload.as_ref());
+        assert_eq!(&output.bytes()[7..], packet.source.payload.as_ref());
     }
 }
 

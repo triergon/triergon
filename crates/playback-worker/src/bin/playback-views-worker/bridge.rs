@@ -589,7 +589,7 @@ fn frame(
                 let bridge = &mut aac_bridge.as_mut().ok_or("missing AAC bridge")?.1;
                 let mut job = bridge.packet(packet.clone())?;
                 let unit = ready(|w| job.step(w, CANCEL))?;
-                rows.record(1, &[cfg.stream as u64], Some(unit.adts.bytes()));
+                rows.record(1, &[cfg.stream as u64], Some(unit.bytes()));
             }
             Operation::Av1 => {
                 let (input, revision) = match output.event() {

@@ -28,19 +28,11 @@ pub struct AacBridge {
 /// The ADTS framing of one MP4 packet, stepped within a work budget.
 #[derive(Debug)]
 pub struct AacPacketJob<'a> {
-    source: Option<Mp4Packet>,
+    source: Mp4Packet,
     writer: AacAdtsWriter,
     /// The bridge's `program_pending` when this frame opens with the program config
     /// element, cleared once the frame is published.
     program_pending: Option<&'a mut bool>,
-}
-/// One MP4 packet framed as ADTS.
-#[derive(Debug)]
-pub struct AacPacketOutput {
-    /// The MP4 packet the frame was made from, with its clocks and configuration.
-    pub source: Mp4Packet,
-    /// The ADTS header and the packet's payload.
-    pub adts: AacAdtsOutput,
 }
 impl AacBridge {
     /// A bridge for `track` of `source` at configuration `revision`, writing frames of at
@@ -104,7 +96,7 @@ impl AacBridge {
             self.maximum,
         )?;
         Ok(AacPacketJob {
-            source: Some(packet),
+            source: packet,
             writer,
             program_pending: None,
         })
@@ -127,36 +119,32 @@ impl AacBridge {
             self.maximum,
         )?;
         Ok(AacPacketJob {
-            source: Some(packet),
+            source: packet,
             writer,
             program_pending: Some(&mut self.program_pending),
         })
     }
 }
 impl AacPacketJob<'_> {
-    /// Writes the frame within `w`: `Ready` once, then `Complete`.
+    /// Writes the ADTS frame within `work`: `Ready` once, then `Complete`.
     pub fn step(
         &mut self,
-        w: &mut triergon_core::WorkBudget,
-        c: &AtomicBool,
-    ) -> Result<BuildStep<AacPacketOutput>> {
-        Ok(match self.writer.step(w, c)? {
-            BuildStep::Yield => BuildStep::Yield,
-            BuildStep::Complete => BuildStep::Complete,
-            BuildStep::Ready(adts) => {
-                if let Some(pending) = self.program_pending.take() {
-                    *pending = false;
-                }
-                BuildStep::Ready(AacPacketOutput {
-                    source: self
-                        .source
-                        .take()
-                        // A typed job phase raises AAC access-unit comparison counts by 0.30–0.31%.
-                        .ok_or(Error::Invalid("AAC source output already consumed"))?,
-                    adts,
-                })
-            }
-        })
+        work: &mut triergon_core::WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<BuildStep<AacAdtsOutput>> {
+        let step = self.writer.step(work, cancel)?;
+        if matches!(step, BuildStep::Ready(_))
+            && let Some(pending) = self.program_pending.take()
+        {
+            *pending = false;
+        }
+        Ok(step)
+    }
+
+    /// Recovers the original packet with its clocks and configuration. Consuming
+    /// the job before its frame is ready abandons framing.
+    pub fn into_source(self) -> Mp4Packet {
+        self.source
     }
 }
 
