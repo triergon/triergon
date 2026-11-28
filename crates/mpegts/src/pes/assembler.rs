@@ -9,7 +9,7 @@ use triergon_core::{
 };
 
 use super::header::{START_CODE, parse_header, parse_timed_header};
-use super::{HEADER_MAX, Pes, PesHeader, PesSpan, stream_id};
+use super::{HEADER_MAX, HeaderStage, HeaderTarget, Pes, PesHeader, PesSpan, stream_id};
 
 #[derive(Debug)]
 struct Payload {
@@ -136,7 +136,7 @@ pub struct PesAssembler {
     fault: Option<Error>,
     raw_header: [u8; HEADER_MAX],
     header_used: usize,
-    header_target: usize,
+    header_target: HeaderTarget,
     header: Option<PesHeader>,
     total: Option<usize>,
     seen: usize,
@@ -184,7 +184,7 @@ impl PesAssembler {
             fault: None,
             raw_header: [0; HEADER_MAX],
             header_used: 0,
-            header_target: 6,
+            header_target: HeaderTarget::PACKET_PREFIX,
             header: None,
             total: None,
             seen: 0,
@@ -432,7 +432,7 @@ impl PesAssembler {
             self.fault = Some(Error::Overflow);
         }
         self.header_used = 0;
-        self.header_target = 6;
+        self.header_target = HeaderTarget::PACKET_PREFIX;
         self.header = None;
         self.total = None;
         self.seen = 0;
@@ -519,7 +519,7 @@ impl PesAssembler {
         self.elementary_offset = next;
         self.active = false;
         self.header_used = 0;
-        self.header_target = 6;
+        self.header_target = HeaderTarget::PACKET_PREFIX;
         self.total = None;
         self.seen = 0;
         self.payload_len = 0;
@@ -568,7 +568,7 @@ impl PesAssembler {
         self.span_growth = SpanGrowth::Credit(0);
         work.take(used as u64 + 3);
         self.header_used = used;
-        self.header_target = used;
+        self.header_target = HeaderTarget::from_complete(&header);
         self.seen = used;
         self.total = total;
         self.header = Some(header);
@@ -732,15 +732,18 @@ impl PesAssembler {
                 self.payload = None;
                 return self.emit::<RETAIN>();
             }
-            if self.active && self.header.is_none() && self.header_used == self.header_target {
+            if self.active
+                && self.header.is_none()
+                && self.header_used == self.header_target.bytes()
+            {
                 // Outlining both header steps added 0.449% to split PES reads and inlining added 0.308%.
                 let retry = matches!(self.span_growth, SpanGrowth::HeaderBlocked(_));
                 if work.remaining() == 0 {
                     return Ok(AssemblyStep::Yield);
                 }
                 work.take(u64::from(!retry));
-                match self.header_used {
-                    6 => {
+                match self.header_target.stage() {
+                    HeaderStage::PacketPrefix => {
                         let prefix = super::PacketPrefix::read(&self.raw_header)
                             .ok_or(Error::Invalid(START_CODE))?;
                         let id = prefix.stream_id();
@@ -768,21 +771,24 @@ impl PesAssembler {
                             }
                             self.total = Some(total);
                         }
-                        self.header_target = 9;
+                        self.header_target = HeaderTarget::OPTIONAL_PREFIX;
                     }
-                    9 => {
-                        self.header_target = 9 + usize::from(self.raw_header[8]);
-                        if self.total.is_some_and(|total| self.header_target > total) {
+                    HeaderStage::OptionalPrefix => {
+                        self.header_target = HeaderTarget::with_optional_data(self.raw_header[8]);
+                        if self
+                            .total
+                            .is_some_and(|total| self.header_target.bytes() > total)
+                        {
                             return Err(Error::Invalid("PES header exceeds length"));
                         }
-                        if self.header_target > self.limits.pes_bytes {
-                            return Err(limit(self.header_target, self.limits.pes_bytes));
+                        if self.header_target.bytes() > self.limits.pes_bytes {
+                            return Err(limit(self.header_target.bytes(), self.limits.pes_bytes));
                         }
-                        if self.header_target == 9 {
+                        if self.header_target == HeaderTarget::OPTIONAL_PREFIX {
                             self.header = Some(parse_header(&self.budget, &self.raw_header[..9])?);
                         }
                     }
-                    _ => {
+                    HeaderStage::OptionalData => {
                         let parsed =
                             parse_header(&self.budget, &self.raw_header[..self.header_used]);
                         let header = match parsed {
@@ -871,7 +877,7 @@ impl PesAssembler {
                 if self.seen == self.limits.pes_bytes {
                     return Err(limit(self.seen.saturating_add(1), self.limits.pes_bytes));
                 }
-                let count = (self.header_target - self.header_used)
+                let count = (self.header_target.bytes() - self.header_used)
                     .min(self.limits.pes_bytes - self.seen)
                     .min(available)
                     .min(grant.min(HEADER_MAX as u64) as usize);
