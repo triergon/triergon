@@ -117,7 +117,9 @@ impl Layer3 {
         synthesis: &mut [Synthesis; 2],
         planes: &mut [Vec<f32>],
         policy: crate::compat::ffmpeg::Policy,
-    ) -> Result<(), DecodeError> {
+    ) -> Result<triergon_codec::Concealment, DecodeError> {
+        use triergon_codec::Concealment;
+
         let lsf = header.version != MpegVersion::Mpeg1;
         let channels = usize::from(header.channels());
         let bands =
@@ -204,8 +206,15 @@ impl Layer3 {
                 }
             }
         }
+        let mut concealment = Concealment::default();
+        if missing != 0 {
+            concealment.insert(Concealment::DATA_MISSING);
+        }
+        if main.position.saturating_sub(missing) > main.main.len() * 8 {
+            concealment.insert(Concealment::INPUT_TRUNCATED);
+        }
         self.reservoir.retire();
-        Ok(())
+        Ok(concealment)
     }
 }
 

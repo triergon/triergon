@@ -19,7 +19,7 @@ mod synthesis;
 
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 
-use triergon_codec::{AudioDecoder, Charged, Decoded, Reservation};
+use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegLayer};
 
 use compat::ffmpeg::Policy;
@@ -108,7 +108,7 @@ impl Decoder {
     ///
     /// Refuses an invalid or free-format frame and a storage charge the pool cannot cover.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        self.decode_frame(au, out).inspect_err(|_| out.clear())
+        self.decode_frame(au, out).map(drop)
     }
 
     /// Clears the bit reservoir, filter bank and overlap history after a discontinuity.
@@ -122,7 +122,15 @@ impl Decoder {
         }
     }
 
-    fn decode_frame(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
+    fn decode_frame(
+        &mut self,
+        au: &[u8],
+        out: &mut AudioFrame,
+    ) -> Result<Concealment, DecodeError> {
+        self.decode_pcm(au, out).inspect_err(|_| out.clear())
+    }
+
+    fn decode_pcm(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
         let header = MpegAudioHeader::from_bytes(au).ok_or(DecodeError::Invalid("frame header"))?;
         let length = header
             .frame_bytes()
@@ -143,16 +151,27 @@ impl Decoder {
         };
         out.samples_per_channel = samples;
         let planes = &mut out.planes;
+        let mut concealment = Concealment::default();
+        if header.crc {
+            concealment.insert(Concealment::CHECKSUM_UNVERIFIED);
+        }
+        if frame.len() < length {
+            concealment.insert(Concealment::INPUT_TRUNCATED);
+        }
         match header.layer {
             MpegLayer::I => layer1::decode(&header, frame, &mut state.synthesis, planes),
             MpegLayer::II => layer2::decode(&header, frame, &mut state.synthesis, planes),
             MpegLayer::III => {
-                state
-                    .layer3
-                    .decode(&header, frame, &mut state.synthesis, planes, self.policy)?;
+                concealment.insert(state.layer3.decode(
+                    &header,
+                    frame,
+                    &mut state.synthesis,
+                    planes,
+                    self.policy,
+                )?);
             }
         }
-        Ok(())
+        Ok(concealment)
     }
 }
 
@@ -160,8 +179,10 @@ impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
     fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
-        Decoder::decode(self, au, out)?;
-        Ok(Decoded::default())
+        Ok(Decoded {
+            downmix: None,
+            concealment: self.decode_frame(au, out)?,
+        })
     }
 
     fn reset(&mut self) {

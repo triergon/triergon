@@ -1,6 +1,6 @@
 //! Behaviour through the public API: output shape, budgets, and malformed input.
 
-use triergon_codec::{AudioDecoder, AudioFrame, Budget, Error, Speaker};
+use triergon_codec::{AudioDecoder, AudioFrame, Budget, Concealment, Error, Speaker};
 use triergon_codec_mp3::{DecodeError, Decoder, Limits};
 use triergon_framing::mpeg_audio::MpegAudioHeader;
 
@@ -69,8 +69,22 @@ fn reservoir_supplies_main_data_until_reset() {
     assert_eq!(out.planes, expected.planes);
 
     decoder.reset();
-    decoder.decode(&borrowed, &mut out).unwrap();
+    let decoded = AudioDecoder::decode(&mut decoder, &borrowed, &mut out).unwrap();
+    assert_eq!(decoded.concealment, Concealment::DATA_MISSING);
     assert!(out.planes[0].iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
+fn a_short_crc_protected_frame_reports_both_conditions() {
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    let mut unit = silent_frame(LAYER2 & !(1 << 16));
+    unit.truncate(unit.len() - 1);
+    let decoded = AudioDecoder::decode(&mut decoder, &unit, &mut out).unwrap();
+    let mut report = Concealment::INPUT_TRUNCATED;
+    report.insert(Concealment::CHECKSUM_UNVERIFIED);
+    assert_eq!(decoded.concealment, report);
+    assert_ne!(out.samples_per_channel, 0);
 }
 
 #[test]

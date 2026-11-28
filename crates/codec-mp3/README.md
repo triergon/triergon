@@ -32,6 +32,9 @@ decoder its own pool and `Decoder::new_in` charges a caller's `Budget`; framing'
 container), read through the `triergon` facade, to interleaved f32le: the decoder's whole
 output, without container trims. `--reset-at N` resets the decoder before access unit N.
 
+The `AudioDecoder` report marks truncated frames, missing Layer III reservoir
+data and unchecked CRCs.
+
 ## Supported
 
 - Layer III: MPEG-1, MPEG-2 and MPEG-2.5 side information, the bit reservoir, MPEG-1
