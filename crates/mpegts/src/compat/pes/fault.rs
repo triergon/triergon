@@ -783,6 +783,15 @@ impl TransportFaultJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<()>> {
+        self.poll_qualified::<false>(inner, work, cancel)
+    }
+
+    fn poll_qualified<const OPCR_VIEW: bool>(
+        &mut self,
+        inner: &DemuxObserver,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<()>> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -844,19 +853,24 @@ impl TransportFaultJob {
                     FaultPhase::CheckPrefix
                 }
                 FaultPhase::CheckPrefix => {
-                    if body.len() < 9 || body[..4] != [0, 0, 1, stream_id::VIDEO_FIRST] {
-                        return Err(Error::Unsupported(
-                            "selected diagnostic PES prefix unobserved",
-                        ));
+                    let minimum = if OPCR_VIEW { 14 } else { 9 };
+                    if body.len() < minimum || body[..4] != [0, 0, 1, stream_id::VIDEO_FIRST] {
+                        return Err(Error::Unsupported(if OPCR_VIEW {
+                            "rejected carrier lacks a complete AVC PES header"
+                        } else {
+                            "selected diagnostic PES prefix unobserved"
+                        }));
                     }
                     FaultPhase::CheckLength
                 }
                 FaultPhase::CheckLength => {
                     let declared = usize::from(u16::from_be_bytes([body[4], body[5]]));
                     if declared == 0 || declared + 6 != body.len() {
-                        return Err(Error::Unsupported(
-                            "selected incomplete/unbounded finite PES unobserved",
-                        ));
+                        return Err(Error::Unsupported(if OPCR_VIEW {
+                            "rejected carrier does not contain one complete finite PES"
+                        } else {
+                            "selected incomplete/unbounded finite PES unobserved"
+                        }));
                     }
                     if body.len() > inner.limits().pes_bytes {
                         return Err(crate::limit(body.len(), inner.limits().pes_bytes));
@@ -870,12 +884,14 @@ impl TransportFaultJob {
                         || (!forbidden && body[8] != 5)
                         || (forbidden && !matches!(body[8], 0 | 5))
                     {
-                        return Err(Error::Unsupported(
-                            "selected diagnostic additional header fault/context",
-                        ));
+                        return Err(Error::Unsupported(if OPCR_VIEW {
+                            "rejected PES requires an MPEG-2 PTS-only header with no extra flags"
+                        } else {
+                            "selected diagnostic additional header fault/context"
+                        }));
                     }
                     self.header_len = 9 + usize::from(body[8]);
-                    if body.len() <= self.header_len {
+                    if !OPCR_VIEW && body.len() <= self.header_len {
                         return Err(Error::Unsupported(
                             "selected diagnostic empty/truncated PES unobserved",
                         ));
@@ -889,9 +905,13 @@ impl TransportFaultJob {
                         if time[0] >> 4 != 2
                             || markers == (self.kind == PesFaultKind::TimestampMarkers)
                         {
-                            return Err(Error::Unsupported(
-                                "selected diagnostic additional timestamp fault/prefix",
-                            ));
+                            return Err(if OPCR_VIEW {
+                                Error::Invalid("invalid PTS prefix or marker bits in rejected PES")
+                            } else {
+                                Error::Unsupported(
+                                    "selected diagnostic additional timestamp fault/prefix",
+                                )
+                            });
                         }
                         if self.kind != PesFaultKind::ForbiddenTimeFlags {
                             self.pts = Some(crate::pes::timestamp_bits(time));
@@ -901,7 +921,11 @@ impl TransportFaultJob {
                 }
                 FaultPhase::ReserveHeaderRange => {
                     let result = self.header_ranges.try_reserve_exact(1);
-                    self.check_reservation(inner, result)?;
+                    if OPCR_VIEW {
+                        result?;
+                    } else {
+                        self.check_reservation(inner, result)?;
+                    }
                     FaultPhase::RecordHeaderRange
                 }
                 FaultPhase::RecordHeaderRange => {
@@ -916,10 +940,19 @@ impl TransportFaultJob {
                 }
                 FaultPhase::ReservePayloadSpan => {
                     let result = self.spans.try_reserve_exact(1);
-                    self.check_reservation(inner, result)?;
+                    if OPCR_VIEW {
+                        result?;
+                    } else {
+                        self.check_reservation(inner, result)?;
+                    }
                     FaultPhase::RecordPayloadSpan
                 }
                 FaultPhase::RecordPayloadSpan => {
+                    if OPCR_VIEW && body.len() == self.header_len {
+                        return Err(Error::Unsupported(
+                            "rejected carrier has an empty PES payload",
+                        ));
+                    }
                     self.spans
                         .try_push(DemuxSpan {
                             bytes: self
@@ -954,6 +987,9 @@ impl TransportFaultJob {
                             .map(|_| self.kind != PesFaultKind::TimestampMarkers),
                         time_flags: body[7] >> 6,
                     });
+                    if OPCR_VIEW {
+                        self.position = inner.media_position(self.carrier.source_offset())?;
+                    }
                     self.phase = FaultPhase::Complete;
                     return Ok(AssemblyStep::Output(()));
                 }
@@ -1005,6 +1041,49 @@ impl TransportFaultJob {
 /// The entry points of the comparison-only selected-AVC view.
 #[cfg(feature = "reference-trace")]
 impl TransportFaultJob {
+    /// A fully checked rejected OPCR carrier whose envelope was admitted by the source view.
+    pub(crate) fn comparison_opcr(
+        rejection: crate::transport::RejectedTransport,
+        input: SourceContext,
+        scope: DemuxScope,
+        budget: &triergon_core::Budget,
+    ) -> Self {
+        let start = rejection.envelope().payload_start;
+        let diagnostic = TraceFault {
+            kind: FaultKind::Transport,
+            pid: None,
+            location: SourceLocation {
+                source: scope.entity,
+                offset: rejection.source_offset(),
+            },
+            error: rejection.error(),
+            rejected: Some(rejection.clone()),
+        };
+        Self {
+            carrier: PesFaultCarrier::Rejected(rejection),
+            kind: PesFaultKind::OpcrWithoutPcr,
+            input,
+            diagnostic: Some((diagnostic, input)),
+            start,
+            phase: FaultPhase::CheckPrefix,
+            pts: None,
+            header_len: 0,
+            header: None,
+            position: 0,
+            header_ranges: BudgetVec::new(budget),
+            spans: BudgetVec::new(budget),
+        }
+    }
+
+    pub(crate) fn poll_comparison_opcr(
+        &mut self,
+        inner: &DemuxObserver,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<()>> {
+        self.poll_qualified::<true>(inner, work, cancel)
+    }
+
     /// The job for an accepted carrier whose PES header has a timing fault, positioned by
     /// `cursor`.
     #[expect(

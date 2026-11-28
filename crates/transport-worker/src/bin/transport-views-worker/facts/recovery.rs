@@ -6,7 +6,7 @@ use triergon_core::{Budget, Error, WorkBudget};
 use triergon_mpegts::SourceRange;
 use triergon_mpegts::compat::pes::{DemuxSpan, PesFaultPacket, SourceContext};
 use triergon_mpegts::psi::{PatTable, ProgramAssociation, TableStep};
-use triergon_mpegts::reference_trace::recovery::{PatRoute, PatSelection, RecoveredPacket};
+use triergon_mpegts::reference_trace::recovery::{PatRoute, PatSelection};
 
 use super::{SOURCE, Stop, WORK};
 
@@ -125,11 +125,13 @@ fn check_spans(source: &[u8], spans: &[DemuxSpan], length: usize) -> Result<(), 
 
 pub(super) fn check_rejected(
     source: &[u8],
-    packet: &RecoveredPacket,
+    packet: &PesFaultPacket,
     program: u16,
 ) -> Result<(), Stop> {
-    let range = packet
-        .rejection
+    let triergon_mpegts::compat::pes::PesFaultCarrier::Rejected(rejection) = &packet.carrier else {
+        return Err("recovered output lost its rejected carrier".into());
+    };
+    let range = rejection
         .source_range()
         .ok_or("rejection has no original range")?;
     let wire = original(source, range).ok_or("rejected carrier lies outside the source")?;
@@ -137,8 +139,8 @@ pub(super) fn check_rejected(
     if packet.program != program
         || packet.source_origin.source != SOURCE
         || packet.source_origin.offset != range.offset
-        || packet.source_epochs != packet.context.epochs
-        || wire != packet.rejection.bytes().as_ref()
+        || packet.source_epochs != packet.input_context.epochs
+        || wire != rejection.bytes().as_ref()
         || packet.pid != u16::from_be_bytes([wire[sync + 1] & 31, wire[sync + 2]])
         || packet.encoded_header.as_bytes().get(3) != Some(&packet.stream_id)
     {

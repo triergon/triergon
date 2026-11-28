@@ -777,7 +777,7 @@ fn check_rejected_original(source: &[u8]) {
                     );
                     assert_eq!(packet.payload_len, raw.len() - start - 14);
                     assert_eq!(packet.encoded_header.as_bytes(), &raw[start..start + 14]);
-                    assert_eq!(packet.encoded_header.encoded_pts_raw33(), 90000);
+                    assert_eq!(packet.encoded_header.encoded_pts_raw33(), Some(90000));
                     assert_eq!(packet.encoded_header.encoded_dts_raw33(), None);
                     assert_eq!(
                         packet.header_source_ranges.as_slice(),
@@ -801,18 +801,17 @@ fn check_rejected_original(source: &[u8]) {
                     assert_eq!(spans[0].transport.bytes, 188);
                     assert_eq!(spans[0].context, ctx);
                     let time = clock
-                        .project_encoded_header(
-                            packet.pid,
-                            &packet.encoded_header,
+                        .project_pes_fault(
+                            &packet,
                             &mut WorkBudget::new(1),
                             &AtomicBool::new(false),
                         )
                         .unwrap()
                         .unwrap();
-                    assert_eq!((time.pts90, time.dts90), (90000, 90000));
+                    assert_eq!((time.pts90, time.dts90), (Some(90000), Some(90000)));
                     assert_eq!(
                         (time.encoded_pts_raw33, time.encoded_dts_raw33),
-                        (90000, None)
+                        (Some(90000), None)
                     );
                 }
                 AssemblyStep::NeedPayload => {

@@ -513,7 +513,7 @@ impl Recovery {
                 AssemblyStep::Output(DemuxObservation::FromRejectedCarrier(packet)) => {
                     recovery::check_rejected(source, &packet, program)?;
                     let time = checked_projection(packet.pid, &mut grant, cancel, |pid, w, c| {
-                        clock.project_encoded_header(pid, &packet.encoded_header, w, c)
+                        clock.project_diagnostic_header(pid, &packet.encoded_header, w, c)
                     })?;
                     let raw = packet
                         .encoded_header
@@ -522,18 +522,18 @@ impl Recovery {
                         .and_then(wire_timestamp)
                         .ok_or("missing encoded PTS")?;
                     let expected = clock_origin(first, Some(raw)).ok_or("missing clock origin")?;
-                    if time.encoded_pts_raw33 != raw
+                    if time.encoded_pts_raw33 != Some(raw)
                         || time.encoded_dts_raw33.is_some()
-                        || time.origin != expected
-                        || time.pts90 != lift(expected, raw)
+                        || time.origin != Some(expected)
+                        || time.pts90 != Some(lift(expected, raw))
                         || time.dts90 != time.pts90
                     {
                         return Err("encoded header clock differs from the source bits".into());
                     }
                     out.packet(
                         packet.pid,
-                        Some(time.pts90),
-                        Some(time.dts90),
+                        time.pts90,
+                        time.dts90,
                         packet.position,
                         packet.flags,
                         packet.payload(),

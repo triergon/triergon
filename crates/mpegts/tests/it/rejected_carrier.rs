@@ -6,7 +6,7 @@ use triergon_core::{
 };
 use triergon_mpegts::compat::pes::{DemuxClock, RegisteredCarriage, SourceContext};
 use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveredPacket, RecoveryObserver, RejectedPolicy,
+    DemuxObservation, RecoveryObserver, RejectedPolicy,
 };
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::transport::{RejectedTransport, TransportInspection, TransportInspector};
@@ -60,7 +60,7 @@ fn original(budget: &Budget) -> RejectedTransport {
         SourceId(1),
     )
 }
-fn recovered(observer: &mut RecoveryObserver) -> RecoveredPacket {
+fn recovered(observer: &mut RecoveryObserver) -> triergon_mpegts::compat::pes::PesFaultPacket {
     let mut result = None;
     for _ in 0..1024 {
         match observer
@@ -164,7 +164,7 @@ fn rejection_and_demux_outputs_keep_full_hidden_backing_until_last_alias_drops()
     let mut parser = observer(&budget);
     parser.push_rejected(rejection, context(8)).unwrap();
     let packet = recovered(&mut parser);
-    assert!(packet.rejection.bytes().shares_storage_with(&backing));
+    assert!(packet.carrier.backing_bytes().shares_storage_with(&backing));
     assert!(
         packet
             .encoded_header
@@ -369,30 +369,20 @@ fn demux_rejected_zero_work_cancel_and_resume_preserve_boundary() {
     );
     cancel.store(false, Ordering::Relaxed);
     let packet = recovered(&mut parser);
-    assert_eq!(packet.context.source_event_ordinal, 8);
+    assert_eq!(packet.input_context.source_event_ordinal, 8);
     assert_eq!(packet.position, 376);
     let mut clock = DemuxClock::new(1).unwrap();
     assert!(
         clock
-            .project_encoded_header(
-                256,
-                &packet.encoded_header,
-                &mut WorkBudget::new(0),
-                &cancel
-            )
+            .project_pes_fault(&packet, &mut WorkBudget::new(0), &cancel)
             .unwrap()
             .is_none()
     );
     let time = clock
-        .project_encoded_header(
-            256,
-            &packet.encoded_header,
-            &mut WorkBudget::new(1),
-            &cancel,
-        )
+        .project_pes_fault(&packet, &mut WorkBudget::new(1), &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!((time.pts90, time.dts90), (90000, 90000));
+    assert_eq!((time.pts90, time.dts90), (Some(90000), Some(90000)));
     assert_eq!(time.encoded_dts_raw33, None);
 }
 

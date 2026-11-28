@@ -40,8 +40,6 @@ pub(crate) mod fault;
 mod feed;
 pub(crate) mod observer;
 
-#[cfg(feature = "reference-trace")]
-pub use clock::EncodedTimeView;
 pub use clock::{ClockOrigin, DemuxClock, DemuxTimeView, DiagnosticTimeView, TimestampOrigin};
 pub use completion::{NoMediaConfirmation, PacketCompletion};
 pub use cutter::{CutPes, PesCutter, pcr_bounded_pts};

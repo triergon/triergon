@@ -56,22 +56,6 @@ pub struct DemuxTimeView {
     pub origin: Option<ClockOrigin>,
 }
 
-/// Demux encoded-header time, without validated source timestamp fields.
-#[cfg(feature = "reference-trace")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EncodedTimeView {
-    /// The PTS as encoded in the faulted header, 33 bits.
-    pub encoded_pts_raw33: u64,
-    /// Always `None`: an encoded DTS is not placed.
-    pub encoded_dts_raw33: Option<u64>,
-    /// The encoded PTS placed in the demuxer's interval, in 90 kHz ticks.
-    pub pts90: i128,
-    /// Equal to `pts90`, as for a PTS-only header.
-    pub dts90: i128,
-    /// The interval the PTS was placed in.
-    pub origin: ClockOrigin,
-}
-
 /// The window of 2³³ ticks the demuxer places every timestamp of a program in,
 /// opened by the program's first 33-bit timestamp `reference`.
 ///
@@ -153,49 +137,6 @@ impl DemuxClock {
             work,
             cancel,
         )
-    }
-    /// Explicit compatibility input from checked encoding in a rejected carrier.
-    /// Shares the demux interval context, never creates a source PesHeader/time.
-    #[cfg(feature = "reference-trace")]
-    pub fn project_encoded_header(
-        &mut self,
-        pid: u16,
-        header: &crate::reference_trace::recovery::EncodedHeader,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<EncodedTimeView>> {
-        self.project_encoded_pts(pid, header.encoded_pts_raw33(), work, cancel)
-    }
-    #[cfg(feature = "reference-trace")]
-    fn project_encoded_pts(
-        &mut self,
-        pid: u16,
-        raw: u64,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<EncodedTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if !work.try_charge(1) {
-            return Ok(None);
-        }
-        crate::checked_pid(pid)?;
-        check_raw33(raw)?;
-        let origin = self.origin.unwrap_or_else(|| initial_interval(raw));
-        let ticks = representative(Some(raw), Some(origin))?
-            .ok_or(Error::Invalid("encoded demux timestamp missing"))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        self.origin = Some(origin);
-        Ok(Some(EncodedTimeView {
-            encoded_pts_raw33: raw,
-            encoded_dts_raw33: None,
-            pts90: ticks,
-            dts90: ticks,
-            origin,
-        }))
     }
     /// A clock for `program` with no interval opened yet.
     ///
