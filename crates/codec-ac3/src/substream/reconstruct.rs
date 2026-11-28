@@ -225,13 +225,7 @@ impl Substream {
                 continue;
             }
             let short = ch != LFE && self.blksw[ch];
-            let out: &mut [f32] = match sink.map[ch] {
-                Some(p) => {
-                    let o = blk * 256;
-                    &mut sink.planes[p][o..o + 256]
-                }
-                None => &mut sink.scratch[..],
-            };
+            let out = sink.block(ch, blk);
             if short {
                 imdct.short(&self.coef[ch], &mut self.delay[ch], out);
             } else {

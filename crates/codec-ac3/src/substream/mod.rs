@@ -225,6 +225,15 @@ pub(crate) struct BlockSink<'a> {
     pub scratch: &'a mut [f32; 256],
 }
 
+impl BlockSink<'_> {
+    fn block(&mut self, channel: usize, block: usize) -> &mut [f32; 256] {
+        match self.map[channel] {
+            Some(plane) => &mut self.planes[plane].as_chunks_mut::<256>().0[block],
+            None => self.scratch,
+        }
+    }
+}
+
 /// Speaker/channel description of a coded channel, used by the layout logic.
 pub(crate) fn acmod_channels(acmod: u8) -> &'static [crate::Speaker] {
     use crate::Speaker::{BackCenter, FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight};
