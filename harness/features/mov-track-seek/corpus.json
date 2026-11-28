@@ -56290,17 +56290,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56321,17 +56310,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56352,17 +56330,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56383,17 +56350,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56414,17 +56370,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56445,17 +56390,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56476,17 +56410,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56507,17 +56430,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56538,17 +56450,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56569,17 +56470,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56600,17 +56490,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56631,17 +56510,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56662,17 +56530,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56693,17 +56550,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56724,17 +56570,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56755,17 +56590,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56786,17 +56610,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -56817,17 +56630,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57313,17 +57115,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57344,17 +57135,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57375,17 +57155,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57406,17 +57175,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57437,17 +57195,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57468,17 +57215,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57499,17 +57235,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57530,17 +57255,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57561,17 +57275,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57592,17 +57295,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57623,17 +57315,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57654,17 +57335,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57685,17 +57355,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57716,17 +57375,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57747,17 +57395,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57778,17 +57415,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57809,17 +57435,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -57840,17 +57455,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 83451563055
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58336,17 +57940,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58387,17 +57980,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58418,17 +58000,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58469,17 +58040,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58500,17 +58060,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58551,17 +58100,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58582,17 +58120,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58633,17 +58160,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58664,17 +58180,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58715,17 +58220,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58746,17 +58240,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58797,17 +58280,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 84049081142
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58828,17 +58300,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58879,17 +58340,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58910,17 +58360,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58961,17 +58400,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -58992,17 +58420,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -59043,17 +58460,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -59074,17 +58480,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -59125,17 +58520,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -59156,17 +58540,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
@@ -59207,17 +58580,6 @@
         "packets": 1,
         "bytes": 0,
         "digest": 169969780901
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "Invalid(\"sample outside media extent\")"
-          }
-        ]
       }
     },
     {
