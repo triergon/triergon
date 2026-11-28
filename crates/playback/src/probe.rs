@@ -37,20 +37,25 @@ pub enum ProbeProgress {
     /// The format is known: call `finish`.
     Selected(Format),
 }
+#[derive(Clone, Copy, Debug)]
+enum ProbeState {
+    Reading,
+    Selected(Format),
+    Failed,
+}
+
 /// Selects the container format of a source from its first bytes alone, within
 /// work budgets. Three sync bytes one packet apart tell TS188 from M2TS192; a source
 /// that ends first is decided by the bytes it holds ([`detect_container_whole`]).
 #[derive(Debug)]
 pub struct Probe<S: Source> {
-    // Putting the input and source in a probe phase raises the facade pipeline comparison total by 0.000020%.
-    input: Option<InputCursor>,
-    source: Option<SourceOwner<S>>,
+    input: InputCursor,
+    source: SourceOwner<S>,
     prefix: [u8; MAXIMUM_CACHED_PREFIX_BYTES],
     used: usize,
     request: Option<InputRequest>,
     pending_reply: Option<SourceReply>,
-    chosen: Option<Format>,
-    failed: bool,
+    state: ProbeState,
     window: usize,
     cache: BudgetVec<CachedWindow>,
 }
@@ -63,17 +68,16 @@ impl<S: Source> Probe<S> {
         window: usize,
         source: S,
     ) -> Result<Self> {
-        let owner = SourceOwner::new(source);
+        let source = SourceOwner::new(source);
         let input = InputCursor::new(pool, id, caps, window)?;
         Ok(Self {
-            input: Some(input),
-            source: Some(owner),
+            input,
+            source,
             prefix: [0; MAXIMUM_CACHED_PREFIX_BYTES],
             used: 0,
             request: None,
             pending_reply: None,
-            chosen: None,
-            failed: false,
+            state: ProbeState::Reading,
             window,
             cache: BudgetVec::new(pool),
         })
@@ -82,46 +86,32 @@ impl<S: Source> Probe<S> {
     /// signature matches and with `Invalid` when both TS packet sizes match. A failure
     /// other than backpressure closes the source and is final.
     pub fn advance(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<ProbeProgress> {
-        if self.failed {
+        if matches!(self.state, ProbeState::Failed) {
             return Err(Error::Closed);
         }
         let result = self.advance_inner(w, c);
         if result.is_err() && !matches!(&result, Err(Error::Backpressure { .. })) {
-            self.failed = true;
-            if let Some(source) = self.source.as_mut() {
-                source.close();
-            }
+            self.state = ProbeState::Failed;
+            self.source.close();
         }
         result
     }
     fn advance_inner(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<ProbeProgress> {
         if c.load(Ordering::Relaxed) {
-            self.source
-                .as_mut()
-                .ok_or(Error::Invalid("closed probe"))?
-                .close();
             return Err(Error::Cancelled);
         }
-        if let Some(f) = self.chosen {
-            return Ok(ProbeProgress::Selected(f));
+        if let ProbeState::Selected(format) = self.state {
+            return Ok(ProbeProgress::Selected(format));
         }
         if w.remaining() == 0 {
             return Ok(ProbeProgress::Yield);
         }
-        let input = self
-            .input
-            .as_mut()
-            .ok_or(Error::Invalid("finished probe"))?;
+        let input = &mut self.input;
         if let Some(r) = self.request.clone() {
             // A transport reply has already consumed the producer operation.
             // Keep its exact owner/request across retryable cache pressure.
             if self.pending_reply.is_none() {
-                self.pending_reply = Some(
-                    self.source
-                        .as_mut()
-                        .ok_or(Error::Invalid("closed probe"))?
-                        .poll(&r, w, c)?,
-                );
+                self.pending_reply = Some(self.source.poll(&r, w, c)?);
             }
             let reply = self
                 .pending_reply
@@ -158,7 +148,7 @@ impl<S: Source> Probe<S> {
             && self.prefix.starts_with(b"\0\0\0\x01")))
             && let Some(f) = detect_container(&self.prefix[..self.used])?
         {
-            self.chosen = Some(f);
+            self.state = ProbeState::Selected(f);
             return Ok(ProbeProgress::Selected(f));
         }
         if self.used == self.prefix.len() {
@@ -192,7 +182,7 @@ impl<S: Source> Probe<S> {
                 detect_container_whole(&self.prefix[..self.used])?
             } {
                 Some(f) => {
-                    self.chosen = Some(f);
+                    self.state = ProbeState::Selected(f);
                     Ok(ProbeProgress::Selected(f))
                 }
                 None => Err(Error::Unsupported(
@@ -204,21 +194,22 @@ impl<S: Source> Probe<S> {
     /// The selected input, replaying the probed prefix. Fails with `Closed` after a
     /// failure and with `Invalid` before selection.
     pub fn finish(mut self) -> Result<SelectedInput<ReplaySource<S>>> {
-        if self.failed {
-            return Err(Error::Closed);
-        }
-        let format = self.chosen.ok_or(Error::Invalid("format not selected"))?;
-        let old = self.input.take().ok_or(Error::Invalid("probe consumed"))?;
-        let input = InputCursor::new(old.budget(), old.source(), old.capabilities(), self.window)?;
-        let mut source = self
-            .source
-            .take()
-            .ok_or(Error::Invalid("probe source consumed"))?;
-        source.invalidate();
+        let format = match self.state {
+            ProbeState::Selected(format) => format,
+            ProbeState::Reading => return Err(Error::Invalid("format not selected")),
+            ProbeState::Failed => return Err(Error::Closed),
+        };
+        let input = InputCursor::new(
+            self.input.budget(),
+            self.input.source(),
+            self.input.capabilities(),
+            self.window,
+        )?;
+        self.source.invalidate();
         let source = SourceOwner::new(ReplaySource {
             source: input.source(),
-            inner: source,
-            cache: std::mem::replace(&mut self.cache, BudgetVec::new(input.budget())),
+            inner: self.source,
+            cache: self.cache,
         });
         Ok(SelectedInput {
             input,
