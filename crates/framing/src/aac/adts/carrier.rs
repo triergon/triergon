@@ -22,10 +22,10 @@ pub enum AacAdtsCarrierBoundary {
     /// short of a complete header or frame, or without any header.
     ExplicitEofFragment,
     /// A header found by scanning: the unit is the bytes before it. Only a reader
-    /// made by [`AacAdtsCarrierReader::for_parser_packets`] ends units this way.
+    /// made by [`compat::adts::for_parser_packets`](crate::compat::adts::for_parser_packets) ends units this way.
     FollowingEnvelope,
     /// The `aac_frame_length` of the header the unit starts with, whose `layer` is
-    /// not 0. Only a reader made by [`AacAdtsCarrierReader::for_parser_packets`]
+    /// not 0. Only a reader made by [`compat::adts::for_parser_packets`](crate::compat::adts::for_parser_packets)
     /// ends units this way.
     ParserLengthCandidate,
 }
@@ -132,35 +132,6 @@ pub struct AacAdtsCarrierReader {
     pub(crate) inner: AacAdtsStreamReader,
 }
 impl AacAdtsCarrierReader {
-    /// A reader of `source` whose units follow the packets of FFmpeg's AAC parser.
-    /// Bytes before a header found by scanning become a unit of their own
-    /// ([`AacAdtsCarrierBoundary::FollowingEnvelope`]) once the seven bytes of
-    /// that header are read; a reader made by [`new`](Self::new) keeps them in one
-    /// unit with the header's frame. A header whose `layer` is not 0 also
-    /// delimits a unit ([`AacAdtsCarrierBoundary::ParserLengthCandidate`]): the
-    /// unit keeps [`Error::Invalid`] as its diagnostic, and its syntax is not
-    /// validated.
-    ///
-    /// Fails when a limit is zero.
-    pub fn for_parser_packets(
-        pool: &Budget,
-        source: SourceId,
-        capabilities: SourceCapabilities,
-        limits: AacAdtsCarrierLimits,
-    ) -> Result<Self> {
-        Ok(Self {
-            inner: AacAdtsStreamReader::new_parser_packets(
-                pool,
-                source,
-                capabilities,
-                AacAdtsStreamLimits {
-                    maximum_frame_bytes: limits.maximum_packet_bytes,
-                    maximum_frames: limits.maximum_packets,
-                    maximum_input_window: limits.maximum_input_window,
-                },
-            )?,
-        })
-    }
     /// A reader of `source` from offset zero, with windows charged to `pool`. Bytes
     /// before a header found by scanning stay in one unit with that header's frame
     /// ([`AacAdtsCarrierBoundary::DeclaredEnvelope`] with a nonzero

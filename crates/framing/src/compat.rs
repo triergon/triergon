@@ -9,4 +9,5 @@
 //! Projections that exist only to compare traces with FFmpeg are not policies. They
 //! are compiled only with the `reference-trace` feature.
 
+pub mod adts;
 pub mod nal;

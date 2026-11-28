@@ -45,7 +45,14 @@ impl AacAdtsStreamReader {
 
     #[inline]
     fn start_frame(&mut self) -> Result<Flow> {
-        self.frame_start = self.position();
+        self.clear_frame(self.position());
+        self.phase = Phase::Prefix;
+        Ok(NEXT)
+    }
+
+    #[inline]
+    pub(super) fn clear_frame(&mut self, offset: u64) {
+        self.frame_start = offset;
         self.used = 0;
         self.copied = 0;
         self.frame_bytes = 0;
@@ -55,8 +62,6 @@ impl AacAdtsStreamReader {
         self.header_offset = 0;
         self.eof_fragment = false;
         self.selected_error = None;
-        self.phase = Phase::Prefix;
-        Ok(NEXT)
     }
 
     #[inline]

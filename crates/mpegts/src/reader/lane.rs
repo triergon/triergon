@@ -152,7 +152,7 @@ impl Framer {
             )?)),
             stream_type::AAC_ADTS if limits.adts_packet_policy == PacketPolicy::ReportFragments => {
                 Ok(Self::AdtsFragments(
-                    AacAdtsCarrierReader::for_parser_packets(
+                    triergon_framing::compat::adts::for_parser_packets(
                         pool,
                         source,
                         caps,

@@ -48,7 +48,7 @@ enum Mode {
     /// Carrier units ([`AacAdtsCarrierReader::new`](super::AacAdtsCarrierReader::new)).
     Carrier,
     /// Carrier units split at headers found by scanning
-    /// ([`AacAdtsCarrierReader::for_parser_packets`](super::AacAdtsCarrierReader::for_parser_packets)).
+    /// ([`crate::compat::adts::for_parser_packets`]).
     ParserPackets,
 }
 impl Mode {
@@ -134,7 +134,7 @@ impl AacAdtsStreamReader {
     ) -> Result<Self> {
         Self::create(pool, source, capabilities, limits, Mode::Carrier)
     }
-    pub(super) fn new_parser_packets(
+    pub(crate) fn new_parser_packets(
         pool: &Budget,
         source: SourceId,
         capabilities: SourceCapabilities,
@@ -278,18 +278,9 @@ impl AacAdtsStreamReader {
         }
         self.input = ReaderInput::Open(next);
         self.phase = Phase::Start;
-        self.used = 0;
-        self.copied = 0;
-        self.frame_start = offset;
-        self.frame_bytes = 0;
-        self.header = None;
+        self.clear_frame(offset);
         self.buffer = None;
-        self.growth_target = 0;
-        self.growth_copy_credit = 0;
         self.completed = 0;
-        self.header_offset = 0;
-        self.eof_fragment = false;
-        self.selected_error = None;
         Ok(self.request())
     }
     /// Frames returned since the reader was made or last reset.

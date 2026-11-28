@@ -424,7 +424,7 @@ fn carrier_capacity_tracks_actual_progress_and_retained_output_releases() {
 #[test]
 fn parser_packet_view_preserves_recovery_prefix_separately_before_incomplete_body() {
     let pool = Budget::new(10000).unwrap();
-    let mut r = AacAdtsCarrierReader::for_parser_packets(
+    let mut r = triergon_framing::compat::adts::for_parser_packets(
         &pool,
         SourceId(73),
         SourceCapabilities {
@@ -835,7 +835,7 @@ fn reserved_frequency_with_following_frame() -> Vec<u8> {
     [bad, adts(&[1, 2, 3], 0)].concat()
 }
 fn parser_reader(pool: &Budget, packets: usize) -> AacAdtsCarrierReader {
-    AacAdtsCarrierReader::for_parser_packets(
+    triergon_framing::compat::adts::for_parser_packets(
         pool,
         SourceId(73),
         SourceCapabilities {
