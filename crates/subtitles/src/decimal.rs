@@ -1,9 +1,8 @@
 //! Decimal numbers as the receivers write them into their text.
 
 /// Hands `write` the decimal digits of `value`, most significant first,
-/// without leading zeros (0 is `0`). The digits live in the caller's frame:
-/// the loop unrolls into one call of `write` per length, each with a slice of
-/// that fixed length.
+/// without leading zeros (0 is `0`).
+// The loop unrolls into one call of `write` per length with a fixed-length slice.
 pub(crate) fn decimal<R>(mut value: u32, write: impl FnOnce(&[u8]) -> R) -> R {
     let mut digits = [0; 10];
     let mut start = digits.len();

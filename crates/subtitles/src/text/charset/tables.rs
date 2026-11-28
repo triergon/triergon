@@ -1,5 +1,4 @@
-// Generated mapping DATA only from Microsoft/Unicode CP1251/CP1252 tables.
-// Unicode licence and source hashes retained; no implementation body reused.
+// High-byte mappings from the Microsoft/Unicode CP1251 and CP1252 tables.
 pub(super) const CP1251: [u32; 128] = [
     0x402, 0x403, 0x201a, 0x453, 0x201e, 0x2026, 0x2020, 0x2021, 0x20ac, 0x2030, 0x409, 0x2039,
     0x40a, 0x40c, 0x40b, 0x40f, 0x452, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,

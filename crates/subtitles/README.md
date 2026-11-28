@@ -14,11 +14,12 @@ glyphs, scale or composite bitmaps, or schedule presentation; those belong to th
 ## Usage
 
 Decoders charge storage to a shared `Budget` and spend a caller `WorkBudget` as
-they advance. Cooperative text and PGS calls take a cancellation flag. Owned
+they advance. Cooperative text, DVB and PGS calls take a cancellation flag. Owned
 `Bytes` stay valid after the decoder is reset or dropped. Borrowed views stay
 tied to the decoder. `NeedInput`, `Yield` and `NeedOutput` request more input,
 more work or more room for output respectively. `Ready` reports a completed
-result and `End` reports that the operation has finished.
+result and `End` reports that the operation has finished. The charset, tx3g
+configuration and tx3g semantics jobs use `Pending` for work exhaustion.
 
 ```rust
 use std::sync::atomic::AtomicBool;
@@ -49,9 +50,9 @@ return the subtitle FFmpeg's decoder returns for it, if any:
 `compat::pgs::Decoder`, `compat::cc::Decoder::decode` (fed by
 `compat::cc::CaptionExtractor` from video access units) and
 `compat::teletext::Decoder::decode`. The DVB and DVD receivers charge their work
-before doing it and return `Status::Yield` when the budget runs out; the caller
-decodes the same packet again, and the work already granted counts towards it,
-so a packet completes after enough calls. A teletext call needs
+before doing it and return `Status::Yield` when the budget runs out. Call
+`resume` to continue the retained packet with its accumulated work credit, or
+`abandon` to discard it before submitting a new packet. A teletext call needs
 `Decoder::MAX_PACKET_WORK` units available and a caption call
 `Decoder::packet_work(len)`; with less, either refuses with `Error::Backpressure` and
 changes nothing. A DVB receiver rectangle carries its region depth's `palette`, as
@@ -66,7 +67,7 @@ until `Ready`, then `take_output`.
 | --- | --- |
 | `text` | `Extractor` (packets), `charset::CharsetJob`, `tx3g_config::ConfigJob`, `tx3g_semantics::SemanticJob` |
 | `dvb` | `SourceConfiguration`, `DvbPacket`: a service's configuration and its packets with their original clocks |
-| `pgs` | `SegmentIter`: segments of a packet or SUP stream; `Clock`, the clock a bitmap receiver takes each packet with |
+| `pgs` | `SegmentIter`: segments of a packet or SUP stream; `Clock`: the timestamps supplied with a PGS packet |
 | `dvd` | `vobsub` (`.idx` text), `program_stream` (MPEG-2 program streams) |
 | `cc` | `video::nal::{Codec, Framing}`: how a video stream carries its NAL units, for `compat::cc::VideoCoding` |
 | `context` | `Builder`: track header, metadata and attachment bytes handed to a renderer |
@@ -187,13 +188,14 @@ fields have fixed 32-bit bounds across targets.
   `compat::dvb::PesParser` cuts a DVB PES data field into codec packets as FFmpeg's
   demuxer does). An empty packet is an event, not end of stream; only `finish_input` ends
   input.
-- **Bounds.** Every operation takes a finite `Limits` struct (input bytes, cues,
-  modifiers, planes, objects, palettes). Exceeding one returns `Error::Limit`;
-  a valid but oversized input is an explicit failure, never silently truncated.
+- **Bounds.** Operations with configurable bounds take a `Limits` struct
+  (input bytes, cues, modifiers, planes, objects, palettes). The remaining
+  operations use format-specific bounds and the caller's storage budget.
+  Consult each operation for its limits and handling of oversized input.
 - **Errors.** In the specification operations malformed syntax and resource
   failures are sticky until `reset`. The receivers recover as the reference
   does: a packet it refuses is refused and the next one is decoded.
-  Cancellation is resumable in the text operations and receivers.
+  Cancellation handling is documented on each operation that accepts a flag.
 - **Time.** Raw PTS/DTS/duration ticks and their clock are kept next to exact
   rational `Time` values. Unknown time stays `None`; no duration is inferred from
   the next packet and nothing is rounded to microseconds except in named native
