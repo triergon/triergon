@@ -51,8 +51,7 @@ fn bounded(value: u64, maximum: u64) -> Result<()> {
     }
     Ok(())
 }
-mod description;
-pub use description::PcmDescription;
+use crate::quicktime::PcmDescription;
 
 fn header_binding(header: &TrackHeader) -> Result<()> {
     let raw = TrackHeader::parse(&header.raw_tkhd, &header.raw_mdhd, &header.raw_hdlr)?;

@@ -1,9 +1,13 @@
-//! QuickTime version 0 sound descriptions and their PCM samples. [`SoundDescriptionV0`]
-//! reads a description's fields, [`PcmLayout`] names a supported PCM format, and
+//! QuickTime sound descriptions and PCM samples. [`SoundDescriptionV0`] reads the
+//! version 0 fields, [`PcmDescription`] holds a PCM layout from versions 0 to 2, and
 //! [`PcmSampleReader`] reads one sample as whole PCM frames. FFmpeg's grouping of samples
 //! into packets is in [`compat::mov::pcm`](crate::compat::mov::pcm).
 //!
 //! Specification: Apple QuickTime File Format (sound sample descriptions, sound data).
+mod pcm;
+
+pub use pcm::PcmDescription;
+
 use crate::{
     Sample, fields,
     movie::{SampleDescription, TrackHeader},

@@ -18,7 +18,7 @@ pub struct PcmDescription {
 }
 
 impl PcmDescription {
-    pub(super) fn parse(header: &TrackHeader, entry: &SampleDescription) -> Result<Self> {
+    pub(crate) fn parse(header: &TrackHeader, entry: &SampleDescription) -> Result<Self> {
         let body = entry.raw().payload();
         let version = fields::u16_at(body, 8)?;
         let prefix = match version {
@@ -117,11 +117,11 @@ impl PcmDescription {
         self.sample_rate
     }
 
-    pub(super) fn revision(&self) -> u16 {
+    pub(crate) fn revision(&self) -> u16 {
         self.revision
     }
 
-    pub(super) fn vendor(&self) -> [u8; 4] {
+    pub(crate) fn vendor(&self) -> [u8; 4] {
         self.vendor
     }
 }

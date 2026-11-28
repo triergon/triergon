@@ -155,7 +155,8 @@ pub mod mov {
         //! [`PcmCursor`] groups QuickTime PCM samples into demux packets.
         //! [`PcmReader`] reads the grouped payloads.
         pub use super::pcm_packets::{
-            PcmCursor, PcmDescription, PcmLimits, PcmPacket, PcmPayload, PcmReader, PcmStream,
+            PcmCursor, PcmLimits, PcmPacket, PcmPayload, PcmReader, PcmStream,
         };
+        pub use crate::quicktime::PcmDescription;
     }
 }
