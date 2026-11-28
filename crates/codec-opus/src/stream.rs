@@ -3,7 +3,7 @@
 
 use crate::DecodeError;
 use crate::celt::{self, CeltDecoder, Emphasis, FrameLayout, HYBRID_START_BAND};
-use crate::packet::{Mode, Packet, Toc};
+use crate::packet::{Mode, Packet, PacketLayout, Toc};
 use crate::range::{Position, RangeDecoder};
 use crate::silk::{MAX_PACKET_PULSES, Scratch, SilkConfig, SilkDecoder, SilkLayer};
 use triergon_codec::{Budget, BudgetVec, Error};
@@ -61,6 +61,7 @@ pub(crate) struct StagedFrame {
 /// a packet of 120 ms.
 #[derive(Debug)]
 pub(crate) struct Staging {
+    pub(crate) layouts: BudgetVec<PacketLayout>,
     frames: BudgetVec<StagedFrame>,
     pulses: BudgetVec<i32>,
 }
@@ -69,8 +70,19 @@ impl Staging {
     pub(crate) fn new(streams: usize, budget: &Budget) -> Result<Staging, Error> {
         let room = |per_stream: usize| streams.checked_mul(per_stream).ok_or(Error::Overflow);
         Ok(Staging {
+            layouts: BudgetVec::try_filled(budget, PacketLayout::default(), streams)?,
             frames: BudgetVec::try_filled(budget, StagedFrame::default(), room(MAX_SILK_FRAMES)?)?,
             pulses: BudgetVec::try_filled(budget, 0, room(MAX_PACKET_PULSES)?)?,
+        })
+    }
+
+    /// The validated packets of an access unit, in stream order.
+    pub(crate) fn packets<'a>(&'a self, au: &'a [u8]) -> impl Iterator<Item = Packet<'a>> {
+        let mut rest = au;
+        self.layouts.iter().map(move |layout| {
+            let packet = layout.packet(rest);
+            rest = &rest[layout.len..];
+            packet
         })
     }
 
@@ -179,9 +191,8 @@ impl StreamDecoder {
         let toc = packet.toc;
         if let Some(silk) = SilkConfig::of(toc) {
             debug_assert!(packet.frames().len() * silk.pulses_len() <= pulses.len());
-            let frames = packet.frames().iter().zip(staged);
-            for ((&data, staged), pulses) in frames.zip(pulses.chunks_exact_mut(silk.pulses_len()))
-            {
+            let frames = packet.frames().zip(staged);
+            for ((data, staged), pulses) in frames.zip(pulses.chunks_exact_mut(silk.pulses_len())) {
                 let mut rc = RangeDecoder::new(data);
                 let layer = SilkLayer::parse(&mut rc, silk, pulses);
                 *staged = StagedFrame {
@@ -240,15 +251,14 @@ impl StreamDecoder {
         let mut at = 0;
         match SilkConfig::of(toc) {
             Some(silk) => {
-                let frames = packet.frames().iter().zip(staged);
-                for ((&data, staged), pulses) in frames.zip(pulses.chunks_exact(silk.pulses_len()))
-                {
+                let frames = packet.frames().zip(staged);
+                for ((data, staged), pulses) in frames.zip(pulses.chunks_exact(silk.pulses_len())) {
                     let silk = Some((silk, staged, pulses));
                     at += self.decode_frame(toc, data, silk, at, work, Emphasis::Apply);
                 }
             }
             None => {
-                for &data in packet.frames() {
+                for data in packet.frames() {
                     at += self.decode_frame(toc, data, None, at, work, emphasis);
                 }
             }

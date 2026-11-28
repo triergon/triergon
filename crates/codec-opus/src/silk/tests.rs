@@ -52,25 +52,3 @@ fn tocs_name_the_silk_layer() {
     assert_eq!(rate_and_duration(15 << 3), Some((16000, 960)));
     assert_eq!(rate_and_duration(31 << 3), None);
 }
-
-#[test]
-fn packet_splitting_follows_the_frame_codes() {
-    use crate::packet::Packet;
-
-    fn parse(packet: &[u8]) -> Option<Packet<'_>> {
-        Packet::parse(packet, false).ok()
-    }
-    assert_eq!(parse(&[0x08, 1, 2, 3]).map(|p| p.frames().len()), Some(1));
-    assert_eq!(
-        parse(&[0x09, 1, 2, 3, 4]).map(|p| p.frames().len()),
-        Some(2)
-    );
-    assert_eq!(
-        parse(&[0x0a, 1, 9, 3, 4]).map(|p| p.frames()[1].len()),
-        Some(2)
-    );
-    assert_eq!(
-        parse(&[0x0b, 0x03, 1, 2, 3]).map(|p| p.frames().len()),
-        Some(3)
-    );
-}

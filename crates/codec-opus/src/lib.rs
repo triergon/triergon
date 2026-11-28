@@ -21,7 +21,7 @@ mod stream;
 use celt::Emphasis;
 use compat::ffmpeg::Policy;
 use multistream::Mapping;
-use packet::Packet;
+use packet::PacketLayout;
 use stream::{Staging, StreamDecoder, Workspace};
 use triergon_codec::{AudioDecoder, BudgetVec, Charged, DownmixLevels, Reservation};
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
@@ -184,8 +184,7 @@ impl Decoder {
         let (samples, emphasis) = self.check(au).inspect_err(|_| out.clear())?;
         out.try_resize(self.mapping.channels(), samples, &mut self.output_charge)
             .inspect_err(|_| out.clear())?;
-        // `check` parsed every sub-packet.
-        let packets = sub_packets(au, self.streams.len()).map_while(Result::ok);
+        let packets = self.staging.packets(au);
         for (index, (stream, packet)) in self.streams.iter_mut().zip(packets).enumerate() {
             let staged = self.staging.stream(index);
             let produced = stream.decode(&packet, staged, &mut self.work, emphasis);
@@ -238,9 +237,12 @@ impl Decoder {
     fn check(&mut self, au: &[u8]) -> Result<(usize, Emphasis), DecodeError> {
         let mut samples = None;
         let mut emphasis = Emphasis::Defer;
-        let packets = sub_packets(au, self.streams.len());
-        for (index, (stream, packet)) in self.streams.iter().zip(packets).enumerate() {
-            let packet = packet?;
+        let mut rest = au;
+        for (index, stream) in self.streams.iter().enumerate() {
+            // All but the last elementary packet carry their own length.
+            let layout = PacketLayout::parse(rest, index + 1 < self.streams.len())
+                .map_err(|error| DecodeError::Invalid(error.message()))?;
+            let packet = layout.packet(rest);
             let len = stream.check(&packet, self.staging.stream_mut(index))?;
             if *samples.get_or_insert(len) != len {
                 return Err(DecodeError::Invalid("streams of unequal duration"));
@@ -248,6 +250,8 @@ impl Decoder {
             if !stream.can_defer_emphasis(&packet) {
                 emphasis = Emphasis::Apply;
             }
+            rest = &rest[layout.len..];
+            self.staging.layouts[index] = layout;
         }
         Ok((samples.unwrap_or(0), emphasis))
     }
@@ -258,18 +262,6 @@ impl Decoder {
         out.layout = self.mapping.layout();
         out.samples_per_channel = samples;
     }
-}
-
-/// The sub-packets of the `streams` streams of a packet: all but the last are
-/// self-delimited (RFC 6716 Appendix B), and the last takes the rest.
-fn sub_packets(au: &[u8], streams: usize) -> impl Iterator<Item = Result<Packet<'_>, DecodeError>> {
-    let mut rest = au;
-    (0..streams).map(move |index| {
-        let packet = Packet::parse(rest, index + 1 < streams)
-            .map_err(|error| DecodeError::Invalid(error.message()))?;
-        rest = &rest[packet.len..];
-        Ok(packet)
-    })
 }
 
 impl AudioDecoder for Decoder {

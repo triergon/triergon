@@ -155,27 +155,62 @@ pub(crate) const MAX_FRAMES: usize = 48;
 /// Longest frame.
 const MAX_FRAME_BYTES: usize = 1275;
 
-/// A parsed packet: its TOC and frames, which borrow the packet bytes.
+/// A packet's byte extent, TOC, and coded frame lengths.
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct PacketLayout {
+    toc: Toc,
+    sizes: [u16; MAX_FRAMES],
+    count: u8,
+    pub(crate) len: usize,
+    payload: usize,
+}
+
+impl Default for PacketLayout {
+    fn default() -> Self {
+        Self {
+            toc: Toc::parse(0),
+            sizes: [0; MAX_FRAMES],
+            count: 0,
+            len: 0,
+            payload: 0,
+        }
+    }
+}
+
+/// Frame data borrowed from a packet whose lengths have been checked.
+#[derive(Debug)]
 pub(crate) struct Packet<'a> {
     pub(crate) toc: Toc,
-    frames: [&'a [u8]; MAX_FRAMES],
-    count: usize,
-    /// Bytes of the input the packet occupies (all of it unless self-delimited).
-    pub(crate) len: usize,
+    payload: &'a [u8],
+    sizes: &'a [u16],
 }
 
 impl<'a> Packet<'a> {
-    pub(crate) fn frames(&self) -> &[&'a [u8]] {
-        &self.frames[..self.count]
+    pub(crate) fn frames(&self) -> impl ExactSizeIterator<Item = &'a [u8]> + use<'a> {
+        let mut rest = self.payload;
+        self.sizes.iter().map(move |&length| {
+            let (frame, tail) = rest.split_at(usize::from(length));
+            rest = tail;
+            frame
+        })
+    }
+}
+
+impl PacketLayout {
+    pub(crate) fn packet<'a>(&'a self, data: &'a [u8]) -> Packet<'a> {
+        Packet {
+            toc: self.toc,
+            payload: &data[self.payload..self.len],
+            sizes: &self.sizes[..usize::from(self.count)],
+        }
     }
 
     /// Parse `data`. A self-delimited packet (all but the last of a multistream packet)
     /// codes the length of its last frame and may be followed by more data.
-    pub(crate) fn parse(data: &'a [u8], self_delimited: bool) -> Result<Packet<'a>, PacketError> {
+    pub(crate) fn parse(data: &[u8], self_delimited: bool) -> Result<Self, PacketError> {
         let (&toc_byte, mut rest) = data.split_first().ok_or(PacketError::Empty)?;
         let toc = Toc::parse(toc_byte);
-        let mut sizes = [0usize; MAX_FRAMES];
+        let mut sizes = [0u16; MAX_FRAMES];
         let count;
         // Code 1 and CBR code 3: all frames share one length.
         let mut cbr = false;
@@ -191,16 +226,17 @@ impl<'a> Packet<'a> {
                         return Err(PacketError::OddPayload);
                     }
                     last_size = rest.len() / 2;
-                    sizes[0] = last_size;
+                    sizes[0] = last_size as u16;
                 }
             }
             2 => {
                 count = 2;
-                sizes[0] = read_size(&mut rest)?;
-                if sizes[0] > rest.len() {
+                let first_size = read_size(&mut rest)?;
+                if first_size > rest.len() {
                     return Err(PacketError::Truncated);
                 }
-                last_size = rest.len() - sizes[0];
+                sizes[0] = first_size as u16;
+                last_size = rest.len() - first_size;
             }
             _ => {
                 (count, cbr, last_size, padding) =
@@ -224,43 +260,42 @@ impl<'a> Packet<'a> {
                 if size * count > available {
                     return Err(PacketError::Truncated);
                 }
-                sizes[..count].fill(size);
+                sizes[..count].fill(size as u16);
             } else {
                 // The length bytes come out of the last frame's share.
                 if bytes + size > last_size {
                     return Err(PacketError::Truncated);
                 }
-                sizes[count - 1] = size;
+                sizes[count - 1] = size as u16;
             }
         } else {
             if last_size > MAX_FRAME_BYTES {
                 return Err(PacketError::FrameTooLong);
             }
-            sizes[count - 1] = last_size;
+            sizes[count - 1] = last_size as u16;
         }
 
-        let mut frames = [&data[..0]; MAX_FRAMES];
-        let mut at = if self_delimited {
+        let payload = if self_delimited {
             data.len() - rest.len()
         } else {
             start
         };
-        for (frame, &size) in frames.iter_mut().zip(&sizes[..count]) {
-            *frame = &data[at..at + size];
-            at += size;
-        }
-        // A self-delimited packet ends after its frames and their padding; otherwise it
-        // takes all of `data`.
         let len = if self_delimited {
-            at + padding
+            payload
+                + sizes[..count]
+                    .iter()
+                    .map(|&n| usize::from(n))
+                    .sum::<usize>()
+                + padding
         } else {
             data.len()
         };
-        Ok(Packet {
+        Ok(Self {
             toc,
-            frames,
-            count,
+            sizes,
+            count: count as u8,
             len,
+            payload,
         })
     }
 }
@@ -269,7 +304,7 @@ impl<'a> Packet<'a> {
 #[inline(always)]
 fn read_multiframe_header(
     rest: &mut &[u8],
-    sizes: &mut [usize; MAX_FRAMES],
+    sizes: &mut [u16; MAX_FRAMES],
     duration: FrameDuration,
     self_delimited: bool,
 ) -> Result<(usize, bool, usize, usize), PacketError> {
@@ -303,7 +338,7 @@ fn read_multiframe_header(
             if last_size * count != payload {
                 return Err(PacketError::UnevenFrames);
             }
-            sizes[..count - 1].fill(last_size);
+            sizes[..count - 1].fill(last_size as u16);
             last_size
         }
     } else {
@@ -311,14 +346,15 @@ fn read_multiframe_header(
         let mut sum = 0;
         for size in &mut sizes[..count - 1] {
             let before = rest.len();
-            *size = read_size(rest)?;
+            let length = read_size(rest)?;
             available = available
                 .checked_sub(before - rest.len())
                 .ok_or(PacketError::Truncated)?;
-            if *size > available {
+            if length > available {
                 return Err(PacketError::Truncated);
             }
-            sum += *size;
+            *size = length as u16;
+            sum += length;
         }
         available.checked_sub(sum).ok_or(PacketError::Truncated)?
     };
@@ -345,7 +381,8 @@ mod tests {
     use super::*;
 
     fn frame_lengths(data: &[u8]) -> Result<Vec<usize>, PacketError> {
-        Packet::parse(data, false).map(|p| p.frames().iter().map(|f| f.len()).collect())
+        PacketLayout::parse(data, false)
+            .map(|layout| layout.packet(data).frames().map(<[u8]>::len).collect())
     }
 
     #[test]
@@ -441,17 +478,26 @@ mod tests {
     #[test]
     fn self_delimited_packets_code_their_last_length() {
         let data = [0xf8, 2, 7, 7, 0xf8, 1];
-        let packet = Packet::parse(&data, true).unwrap();
-        assert_eq!((packet.frames(), packet.len), (&[&[7u8, 7][..]][..], 4));
+        let packet = PacketLayout::parse(&data, true).unwrap();
+        assert_eq!(
+            (
+                packet.packet(&data).frames().collect::<Vec<_>>().as_slice(),
+                packet.len
+            ),
+            (&[&[7u8, 7][..]][..], 4)
+        );
         let data = [0xf9, 1, 5, 6, 0xaa];
-        let packet = Packet::parse(&data, true).unwrap();
-        assert_eq!((packet.frames().len(), packet.len), (2, 4));
-        assert!(Packet::parse(&[0xf8, 3, 1], true).is_err());
+        let packet = PacketLayout::parse(&data, true).unwrap();
+        assert_eq!((packet.packet(&data).frames().len(), packet.len), (2, 4));
+        assert!(PacketLayout::parse(&[0xf8, 3, 1], true).is_err());
         // CBR code 3 with padding: the padding follows the frames.
         let data = [0xfb, 0x42, 1, 1, 7, 8, 0, 9];
-        let packet = Packet::parse(&data, true).unwrap();
+        let packet = PacketLayout::parse(&data, true).unwrap();
         assert_eq!(
-            (packet.frames(), packet.len),
+            (
+                packet.packet(&data).frames().collect::<Vec<_>>().as_slice(),
+                packet.len
+            ),
             (&[&[7u8][..], &[8u8][..]][..], 7)
         );
     }
@@ -468,9 +514,9 @@ mod tests {
                     })
                     .collect();
                 for delimited in [false, true] {
-                    if let Ok(packet) = Packet::parse(&data, delimited) {
+                    if let Ok(packet) = PacketLayout::parse(&data, delimited) {
                         assert!(packet.len <= data.len());
-                        assert!(packet.frames().iter().all(|f| f.len() <= 1275));
+                        assert!(packet.packet(&data).frames().all(|f| f.len() <= 1275));
                     }
                 }
             }
