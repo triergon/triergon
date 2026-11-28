@@ -27,16 +27,16 @@ fn comment() -> Vec<u8> {
     c
 }
 
-/// A setup with one two-entry VQ codebook (values 0 and 1), one floor 1 without
+/// A setup with one two-entry VQ codebook, one floor 1 without
 /// partitions, one type 2 residue over the whole spectrum with one class coding pass 0,
 /// one mapping coupling channels 0 and 1, and a short and a long mode.
-fn setup(channels: u32, residue_end: u64) -> Vec<u8> {
+fn setup(channels: u32, residue_end: u64, minimum: u64) -> Vec<u8> {
     let mut b = Bits::default();
     b.put(0, 8); // one codebook
     b.put(0x56_4342, 24).put(1, 16).put(2, 24); // sync, dimensions 1, 2 entries
     b.put(0, 1).put(0, 1).put(0, 5).put(0, 5); // unordered, dense, lengths 1 and 1
     b.put(1, 4); // lookup type 1
-    b.put(0, 32); // minimum 0
+    b.put(minimum, 32); // packed minimum of the residue codebook
     b.put(768 << 21 | 0x10_0000, 32); // delta 1.0
     b.put(0, 4).put(0, 1); // 1-bit values, no sequence
     b.put(0, 1).put(1, 1); // multiplicands 0, 1
@@ -100,7 +100,7 @@ fn configuration(channels: u8) -> Vec<u8> {
     laced(
         &identification(channels, 0x76),
         &comment(),
-        &setup(u32::from(channels), 64),
+        &setup(u32::from(channels), 64, 0),
     )
 }
 
@@ -158,7 +158,7 @@ fn configuration_is_the_laced_headers() {
     let decoder = Decoder::new(&configuration(1)).unwrap();
     assert_eq!(decoder.sample_rate(), 48_000);
     assert_eq!(decoder.layout().channels(), 1);
-    let (id, c, s) = (identification(1, 0x76), comment(), setup(1, 64));
+    let (id, c, s) = (identification(1, 0x76), comment(), setup(1, 64, 0));
     let budget = Budget::new(1 << 20).unwrap();
     let packets = Decoder::from_headers_in(&id, &c, &s, &budget).unwrap();
     assert_eq!(packets.layout(), decoder.layout());
@@ -180,7 +180,7 @@ fn a_small_budget_is_refused() {
     assert!(matches!(decoder(2, tiny), Err(DecodeError::Budget(_))));
     // A shared pool carries the decoder's charge while it lives.
     let budget = Budget::new(1 << 20).unwrap();
-    let eight = laced(&identification(8, 0xd6), &comment(), &setup(8, 64));
+    let eight = laced(&identification(8, 0xd6), &comment(), &setup(8, 64, 0));
     let decoder = Decoder::new_in(&eight, &budget).unwrap();
     let used = budget.used();
     // Eight channels' spectra, overlaps and floors of 4096-sample blocks.
@@ -252,8 +252,19 @@ fn malformed_packets_fail_without_disturbing_the_decoder() {
 
 #[test]
 fn exhausted_floor_laps_a_silent_block_in_every_channel() {
-    let mut candidate = decoder(2, Limits::default()).unwrap();
-    let mut reference = decoder(2, Limits::default()).unwrap();
+    use triergon_codec_vorbis::compat::ffmpeg::Policy;
+
+    // The zero codeword denotes a nonzero vector, making zero extension observable.
+    let config = laced(
+        &identification(2, 0x76),
+        &comment(),
+        &setup(2, 64, 768 << 21 | 0x10_0000),
+    );
+    let mut candidate = Decoder::new(&config).unwrap();
+    let mut reference = Decoder::new(&config).unwrap();
+    let mut compatible = Decoder::new(&config)
+        .unwrap()
+        .with_policy(Policy::Reference);
     let mut actual = AudioFrame::default();
     let mut expected = AudioFrame::default();
     let full = audio(2, 0, 200, &[1; 96]);
@@ -264,6 +275,9 @@ fn exhausted_floor_laps_a_silent_block_in_every_channel() {
     candidate.decode(&full[..3], &mut actual).unwrap();
     reference.decode(&[0], &mut expected).unwrap();
     assert_eq!(actual.planes, expected.planes);
+    compatible.decode(&full, &mut expected).unwrap();
+    compatible.decode(&full[..3], &mut expected).unwrap();
+    assert_ne!(actual.planes, expected.planes);
     assert!(actual.planes[0].iter().any(|&sample| sample != 0.0));
 }
 
@@ -288,7 +302,7 @@ fn reset_drops_the_overlap() {
 #[test]
 fn malformed_setups_are_rejected() {
     let id = identification(2, 0x76);
-    let mut setup = setup(2, 64);
+    let mut setup = setup(2, 64, 0);
     let budget = Budget::new(Limits::default().live_storage_bytes).unwrap();
     for len in 0..setup.len() {
         assert!(Decoder::from_headers_in(&id, &comment(), &setup[..len], &budget).is_err());
@@ -298,7 +312,7 @@ fn malformed_setups_are_rejected() {
     assert!(Decoder::from_headers_in(&id, &comment(), &setup, &budget).is_err());
     let mut seed = 99u32;
     for _ in 0..500 {
-        let mut setup = self::setup(2, 64);
+        let mut setup = self::setup(2, 64, 0);
         for _ in 0..3 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let at = 7 + (seed >> 8) as usize % (setup.len() - 7);
