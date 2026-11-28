@@ -1,5 +1,4 @@
-//! Child of content_encoding. Reuses Decoder/DecodeStep/Encodings.
-//! Eight entries are the fixed policy, not an unbounded recursive model.
+//! Resumable parsing of up to eight ContentEncoding entries.
 use super::{DecodeStep, Decoder, Encodings};
 use crate::ebml::{ChildCursor, ChildStep};
 use crate::step::check;
@@ -7,6 +6,13 @@ use crate::zlib::restore::CopyJob;
 use crate::{Error, Result, ebml, step::ParseStep, storage::SharedBytes};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{Budget, BudgetVec, WorkBudget};
+
+const ORDER_SEEN: u16 = 0;
+const SCOPE_SEEN: u16 = 1;
+const KIND_SEEN: u16 = 2;
+const ALGORITHM_SEEN: u16 = 3;
+const SETTINGS_SEEN: u16 = 4;
+
 #[derive(Debug, Default)]
 struct Entry {
     order: u64,
@@ -44,7 +50,7 @@ pub(crate) struct EncodingsJob {
     compression_range: Option<Range<usize>>,
     entries: [Entry; 8],
     count: usize,
-    // Occurrence bits for these scalars cost up to 0.103% more instructions.
+    seen: u16,
     order: u64,
     scope: u64,
     kind: u64,
@@ -89,6 +95,7 @@ impl EncodingsJob {
             compression_range: None,
             entries: std::array::from_fn(|_| Entry::default()),
             count: 0,
+            seen: 0,
             order: 0,
             scope: 1,
             kind: 0,
@@ -174,6 +181,7 @@ impl EncodingsJob {
                                 self.order = 0;
                                 self.scope = 1;
                                 self.kind = 0;
+                                self.seen = 0;
                                 self.compression_range = None;
                                 self.phase = Phase::Entry(ChildCursor::new(child.payload));
                             }
@@ -182,9 +190,15 @@ impl EncodingsJob {
                     Phase::Entry(entry) => match entry.step(&self.source, work, cancel)? {
                         ChildStep::Yield => return Ok(ParseStep::Yield),
                         ChildStep::Child(child) => match child.id {
-                            0x5031 => self.order = ebml::uint(&self.source[child.payload])?,
-                            0x5032 => self.scope = ebml::uint(&self.source[child.payload])?,
-                            0x5033 => self.kind = ebml::uint(&self.source[child.payload])?,
+                            0x5031 if ebml::once(&mut self.seen, ORDER_SEEN) => {
+                                self.order = ebml::uint(&self.source[child.payload])?;
+                            }
+                            0x5032 if ebml::once(&mut self.seen, SCOPE_SEEN) => {
+                                self.scope = ebml::uint(&self.source[child.payload])?;
+                            }
+                            0x5033 if ebml::once(&mut self.seen, KIND_SEEN) => {
+                                self.kind = ebml::uint(&self.source[child.payload])?;
+                            }
                             // A repeated ContentCompression is passed over (RFC 8794 §12).
                             0x5034 => {
                                 self.compression_range.get_or_insert(child.payload);
@@ -214,8 +228,12 @@ impl EncodingsJob {
                         match compression.step(&self.source, work, cancel)? {
                             ChildStep::Yield => return Ok(ParseStep::Yield),
                             ChildStep::Child(child) => match child.id {
-                                0x4254 => self.algorithm = ebml::uint(&self.source[child.payload])?,
-                                0x4255 => self.settings = child.payload,
+                                0x4254 if ebml::once(&mut self.seen, ALGORITHM_SEEN) => {
+                                    self.algorithm = ebml::uint(&self.source[child.payload])?;
+                                }
+                                0x4255 if ebml::once(&mut self.seen, SETTINGS_SEEN) => {
+                                    self.settings = child.payload;
+                                }
                                 _ => (),
                             },
                             ChildStep::End => {
@@ -409,3 +427,51 @@ impl EncodingsJob {
 crate::storage::usage::storage!(EncodingsJob, |s| [
     s.source, s.header, s.copy, s.out, s.prefix
 ]);
+
+#[cfg(test)]
+mod tests {
+    use crate::ebml_kit::{element, uint};
+    use crate::test_kit::seed_configuration;
+    use triergon_core::Budget;
+
+    #[test]
+    fn repeated_encoding_scalars_and_settings_keep_the_first_value() {
+        let compression = element(
+            0x5034,
+            &[
+                uint(0x4254, 3),
+                uint(0x4254, 7),
+                element(0x4255, b"first"),
+                element(0x4255, b"ignored"),
+            ]
+            .concat(),
+        );
+        let encoding = element(
+            0x6240,
+            &[
+                uint(0x5031, 1),
+                uint(0x5031, 0),
+                uint(0x5032, 1),
+                uint(0x5032, 0),
+                uint(0x5033, 0),
+                uint(0x5033, 1),
+                compression,
+            ]
+            .concat(),
+        );
+        let first = element(
+            0x6240,
+            &element(
+                0x5034,
+                &[uint(0x4254, 3), element(0x4255, b"base")].concat(),
+            ),
+        );
+        let encodings = element(0x6d80, &[first, encoding].concat());
+        let pool = Budget::new(128 * 1024).unwrap();
+        let configuration = seed_configuration(&pool, &encodings);
+        assert_eq!(
+            configuration.tracks()[0].packet_prefix.as_ref(),
+            b"basefirst"
+        );
+    }
+}
