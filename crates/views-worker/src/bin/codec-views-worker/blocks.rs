@@ -55,7 +55,7 @@ fn crc_operation<'a>(data: &'a [u8], args: &[OsString]) -> Result<Operation<'a>,
     };
     Ok(Operation {
         name: "crc-values",
-        run: Box::new(move |work, trace| {
+        run: Box::new(move |work, mut trace| {
             let (head, tail) = data.split_at(split.unwrap_or(data.len()));
             let result = match function {
                 Crc::Mpeg if split.is_none() => u64::from(Crc32Mpeg::of(data)),
@@ -103,11 +103,7 @@ fn crc_operation<'a>(data: &'a [u8], args: &[OsString]) -> Result<Operation<'a>,
                     })
                 }
             };
-            work.record(3, &[data.len() as u64, result], &[]);
-            if let Some(trace) = trace {
-                writeln!(trace, "3 {} {result}", data.len()).map_err(|error| error.to_string())?;
-            }
-            Ok(())
+            work.record_trace(&mut trace, 3, &[data.len() as u64, result], &[])
         }),
     })
 }

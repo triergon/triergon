@@ -65,7 +65,7 @@ fn run(
     {
         return Err("insufficient constructor storage changed the error or leaked".into());
     }
-    row(work, &mut trace, 1, &[])?;
+    work.record_trace(&mut trace, 1, &[], &[])?;
 
     let pool = Budget::new(1 << 20).map_err(explain)?;
     let idle = pool.used();
@@ -85,7 +85,7 @@ fn run(
         return Err("failed encode changed the output or configuration".into());
     }
     drop(held);
-    row(work, &mut trace, 2, &[])?;
+    work.record_trace(&mut trace, 2, &[], &[])?;
 
     for index in 0..3 {
         let picture = encoder.encode(&input, &mut output).map_err(explain)?;
@@ -101,14 +101,13 @@ fn run(
         if picture.key {
             sequence(cfg, &output)?;
         }
-        row(work, &mut trace, 3, &[index, u64::from(picture.key)])?;
+        work.record_trace(&mut trace, 3, &[index, u64::from(picture.key)], &[])?;
     }
     drop(encoder);
     if pool.used() != idle {
         return Err("encoder ownership leaked caller storage".into());
     }
-    row(
-        work,
+    work.record_trace(
         &mut trace,
         4,
         &[
@@ -117,6 +116,7 @@ fn run(
             u64::from(cfg.max_rate.div_ceil(400)),
             u64::from(cfg.vbv_bits.div_ceil(16_384)),
         ],
+        &[],
     )
 }
 
@@ -134,23 +134,6 @@ fn sequence(cfg: EncoderConfig, bytes: &[u8]) -> Result<(), String> {
         || (word >> 3) & 0x3ff != u64::from(cfg.vbv_bits.div_ceil(16_384))
     {
         return Err("sequence header differs from the coded geometry, rate or VBV settings".into());
-    }
-    Ok(())
-}
-
-fn row(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    words: &[u64],
-) -> Result<(), String> {
-    work.record(kind, words, &[]);
-    if let Some(out) = trace {
-        write!(out, "{kind}").map_err(explain)?;
-        for word in words {
-            write!(out, " {word}").map_err(explain)?;
-        }
-        writeln!(out).map_err(explain)?;
     }
     Ok(())
 }
