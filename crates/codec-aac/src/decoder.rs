@@ -1298,7 +1298,7 @@ fn front_slots(front: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool 
     let channels: usize = front.clone().map(|e| 1 + usize::from(e.is_cpe)).sum();
     let mut front = front.peekable();
     let mut unordered = false;
-    if channels % 2 != 0 {
+    if !channels.is_multiple_of(2) {
         if let Some(center) = front.next_if(|e| !e.is_cpe) {
             slots.push(sce_slot(center.tag, FrontCenter));
         } else {
