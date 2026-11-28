@@ -529,13 +529,8 @@ fn inspect(pool: &Budget, identity: DtsSourceIdentity, bytes: Bytes) -> Result<D
 fn ready<T>(
     mut step: impl FnMut() -> triergon_core::Result<BuildStep<T>>,
 ) -> triergon_core::Result<T> {
-    loop {
-        match step()? {
-            BuildStep::Ready(value) => return Ok(value),
-            BuildStep::Yield => {}
-            BuildStep::Complete => return Err(Error::Invalid("DTS job did not publish a result")),
-        }
-    }
+    triergon_framing::run_build(|_| step())?
+        .ok_or(Error::Invalid("DTS job did not publish a result"))
 }
 
 fn verify_inspectors(owned: &DtsInspection, packed: &dts::DtsPackedHeader) -> Result<()> {

@@ -111,13 +111,9 @@ impl BuildError {
 fn ready<T>(
     mut step: impl FnMut(&mut WorkBudget, &AtomicBool) -> triergon_core::Result<BuildStep<T>>,
 ) -> Result<T, BuildError> {
-    loop {
-        match step(&mut WorkBudget::new(65_536), &NO).map_err(BuildError::Job)? {
-            BuildStep::Ready(value) => return Ok(value),
-            BuildStep::Yield => {}
-            BuildStep::Complete => return Err(BuildError::Complete),
-        }
-    }
+    triergon_framing::run_build(|_| step(&mut WorkBudget::new(65_536), &NO))
+        .map_err(BuildError::Job)?
+        .ok_or(BuildError::Complete)
 }
 
 pub(super) fn operation<'a>(
