@@ -3,27 +3,10 @@
 use triergon_codec::{AudioFrame, Budget};
 use triergon_codec_vorbis::{DecodeError, Decoder, Limits};
 
-/// LSB-first bit packing (Vorbis I section 2).
-#[derive(Default)]
-struct Bits {
-    bytes: Vec<u8>,
-    at: usize,
-}
+#[path = "support/bits.rs"]
+mod bits;
 
-impl Bits {
-    fn put(&mut self, value: u64, width: u32) -> &mut Self {
-        for bit in 0..width {
-            if self.at.is_multiple_of(8) {
-                self.bytes.push(0);
-            }
-            if value >> bit & 1 != 0 {
-                *self.bytes.last_mut().unwrap() |= 1 << (self.at % 8);
-            }
-            self.at += 1;
-        }
-        self
-    }
-}
+use bits::Bits;
 
 fn identification(channels: u8, sizes: u8) -> Vec<u8> {
     let mut id = b"\x01vorbis".to_vec();
@@ -144,6 +127,33 @@ fn packets_yield_the_span_between_block_centres() {
 }
 
 #[test]
+fn one_residue_coefficient_matches_the_inverse_transform() {
+    use core::f64::consts::{FRAC_PI_2, PI};
+
+    let mut decoder = decoder(1, Limits::default()).unwrap();
+    let mut frame = AudioFrame::default();
+    // Class zero, a unit coefficient in the first spectral line and zero elsewhere.
+    let mut residue = [0; 48];
+    residue[1] = 1;
+    decoder
+        .decode(&audio(1, 0, 255, &residue), &mut frame)
+        .unwrap();
+    decoder.decode(&[0], &mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 32);
+    for (index, &sample) in frame.planes[0].iter().enumerate() {
+        let overlap_index = index.min(31 - index);
+        let previous = -(PI * (15.5 - overlap_index as f64) / 64.0).cos();
+        let phase = PI * (31.5 - index as f64) / 64.0;
+        let window = (FRAC_PI_2 * phase.sin().powi(2)).sin();
+        let expected = (previous * window) as f32;
+        assert!(
+            (sample - expected).abs() < 2e-6,
+            "{index}: {sample} != {expected}"
+        );
+    }
+}
+
+#[test]
 fn configuration_is_the_laced_headers() {
     let decoder = Decoder::new(&configuration(1)).unwrap();
     assert_eq!(decoder.sample_rate(), 48_000);
@@ -154,7 +164,11 @@ fn configuration_is_the_laced_headers() {
     assert_eq!(packets.layout(), decoder.layout());
     assert!(matches!(
         Decoder::new(&s),
-        Err(DecodeError::Invalid("Vorbis configuration"))
+        Err(DecodeError::Invalid("truncated Vorbis configuration"))
+    ));
+    assert!(matches!(
+        Decoder::new(&[0]),
+        Err(DecodeError::Invalid("Vorbis configuration packet count"))
     ));
 }
 

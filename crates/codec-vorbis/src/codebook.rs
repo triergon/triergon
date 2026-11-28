@@ -465,6 +465,7 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_bits::Bits;
 
     fn tree(lengths: &[u8]) -> Result<Tree, DecodeError> {
         let budget = Budget::new(1 << 20).unwrap();
@@ -475,20 +476,11 @@ mod tests {
 
     /// Packs MSB-first codewords into an LSB-first Vorbis bitstream.
     fn pack(codewords: &[&str]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut at = 0usize;
-        for codeword in codewords {
-            for bit in codeword.bytes() {
-                if at.is_multiple_of(8) {
-                    out.push(0);
-                }
-                if bit == b'1' {
-                    *out.last_mut().unwrap() |= 1 << (at % 8);
-                }
-                at += 1;
-            }
+        let mut out = Bits::default();
+        for bit in codewords.iter().flat_map(|word| word.bytes()) {
+            out.put(u64::from(bit == b'1'), 1);
         }
-        out
+        out.bytes
     }
 
     #[test]
@@ -562,7 +554,7 @@ mod tests {
     /// A codebook header without lookup table: `entries` entries whose lengths are
     /// given as `(width, value)` fields after the ordered flag.
     fn header(entries: u32, ordered: bool, fields: &[(u32, u32)]) -> Vec<u8> {
-        let mut fields = [
+        let fields = [
             (24, 0x56_4342),
             (16, 1),
             (24, entries),
@@ -570,20 +562,12 @@ mod tests {
         ]
         .into_iter()
         .chain(fields.iter().copied())
-        .chain([(4, 0)])
-        .collect::<Vec<_>>();
-        let mut out = Vec::new();
-        let mut at = 0usize;
-        for (width, value) in fields.drain(..) {
-            for bit in 0..width {
-                if at.is_multiple_of(8) {
-                    out.push(0);
-                }
-                *out.last_mut().unwrap() |= ((value >> bit & 1) as u8) << (at % 8);
-                at += 1;
-            }
+        .chain([(4, 0)]);
+        let mut out = Bits::default();
+        for (width, value) in fields {
+            out.put(u64::from(value), width);
         }
-        out
+        out.bytes
     }
 
     #[test]

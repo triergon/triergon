@@ -21,6 +21,10 @@ mod spectra;
 mod tables;
 mod window;
 
+#[cfg(test)]
+#[path = "../tests/support/bits.rs"]
+mod test_bits;
+
 use triergon_bitstream::LsbReader;
 use triergon_codec::mdct::Imdct;
 use triergon_codec::{
@@ -125,12 +129,38 @@ impl Decoder {
     /// As [`Decoder::new`], charging the caller's pool.
     pub fn new_in(configuration: &[u8], budget: &Budget) -> Result<Decoder, DecodeError> {
         let headers = VorbisHeaders::from_laced(configuration)
-            .map_err(|_| DecodeError::Invalid("Vorbis configuration"))?;
+            .map_err(|error| header_error(error, "truncated Vorbis configuration"))?;
         Decoder::from_headers_in(
             headers.identification,
             headers.comment,
             headers.setup,
             budget,
+        )
+    }
+
+    /// A decoder for the three separate header packets, with the default storage limit.
+    /// Fails if a required header is invalid or its setup exceeds the storage limit.
+    pub fn from_headers(
+        identification: &[u8],
+        comment: &[u8],
+        setup: &[u8],
+    ) -> Result<Decoder, DecodeError> {
+        Decoder::from_headers_with_limits(identification, comment, setup, Limits::default())
+    }
+
+    /// As [`Decoder::from_headers`], with its own pool of `limits.live_storage_bytes`.
+    /// A limit below the pool's own charge also fails.
+    pub fn from_headers_with_limits(
+        identification: &[u8],
+        comment: &[u8],
+        setup: &[u8],
+        limits: Limits,
+    ) -> Result<Decoder, DecodeError> {
+        Decoder::from_headers_in(
+            identification,
+            comment,
+            setup,
+            &Budget::new(limits.live_storage_bytes)?,
         )
     }
 
@@ -142,10 +172,8 @@ impl Decoder {
         setup: &[u8],
         budget: &Budget,
     ) -> Result<Decoder, DecodeError> {
-        let id = VorbisIdentification::parse(identification).map_err(|error| match error {
-            Error::Unsupported(what) => DecodeError::Unsupported(what),
-            _ => DecodeError::Invalid("identification header"),
-        })?;
+        let id = VorbisIdentification::parse(identification)
+            .map_err(|error| header_error(error, "truncated Vorbis identification header"))?;
         if !comment.starts_with(b"\x03vorbis") {
             return Err(DecodeError::Invalid("comment header"));
         }
@@ -316,6 +344,15 @@ impl Decoder {
         }
         self.previous = Some(block);
         Ok(())
+    }
+}
+
+fn header_error(error: Error, truncated: &'static str) -> DecodeError {
+    match error {
+        Error::Invalid(detail) => DecodeError::Invalid(detail),
+        Error::Unsupported(detail) => DecodeError::Unsupported(detail),
+        Error::Truncated => DecodeError::Invalid(truncated),
+        error => error.into(),
     }
 }
 

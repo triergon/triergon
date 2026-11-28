@@ -80,7 +80,7 @@ impl Mapping {
         let mut submaps = BudgetVec::new(budget);
         submaps.try_reserve_exact(submap_count)?;
         for _ in 0..submap_count {
-            r.read(8);
+            r.read(8); // Reserved time configuration placeholder (Vorbis I 4.2.4).
             let submap = Submap {
                 floor: r.read(8) as u8,
                 residue: r.read(8) as u8,
