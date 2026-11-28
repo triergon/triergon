@@ -58,21 +58,71 @@ pub(crate) struct BlueString {
     pub(crate) properties: u8,
 }
 
+/// The flags a scaled blue zone carries.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BlueFlags(u8);
+
+impl BlueFlags {
+    pub(super) const ACTIVE: Self = Self(1 << 0);
+    pub(super) const TOP: Self = Self(1 << 1);
+    pub(super) const SUB_TOP: Self = Self(1 << 2);
+    pub(super) const NEUTRAL: Self = Self(1 << 3);
+    /// The x height, which the vertical scale is fitted to.
+    pub(super) const ADJUSTMENT: Self = Self(1 << 4);
+    pub(super) const BOTTOM: Self = Self(1 << 5);
+    pub(super) const BOTTOM_SMALL: Self = Self(1 << 6);
+
+    pub(super) const EMPTY: Self = Self(0);
+
+    pub(super) const fn intersects(self, flags: Self) -> bool {
+        self.0 & flags.0 != 0
+    }
+
+    pub(super) const fn insert(&mut self, flags: Self) {
+        self.0 |= flags.0;
+    }
+
+    pub(super) const fn remove(&mut self, flags: Self) {
+        self.0 &= !flags.0;
+    }
+    pub(super) const fn union(self, flags: Self) -> Self {
+        Self(self.0 | flags.0)
+    }
+
+    pub(super) const fn contains(self, flags: Self) -> bool {
+        self.0 & flags.0 == flags.0
+    }
+}
+
 /// The most blue zones one style has.
 pub(crate) const MAX_BLUES: usize = 8;
 /// The most clusters one blue string has.
 pub(crate) const MAX_CLUSTERS: usize = 51;
 
-/// The bits of a glyph's entry in [`Coverage`] that hold its style.
-pub(crate) const STYLE_MASK: u16 = 0x1FFF;
-/// A glyph no style covers yet.
-const UNASSIGNED: u16 = STYLE_MASK;
-/// The glyph of an ASCII digit.
-pub(crate) const DIGIT: u16 = 0x8000;
-/// A glyph blue zones do not apply to.
-pub(crate) const NONBASE: u16 = 0x4000;
-/// A glyph the charmap maps a character to.
-const HAS_CMAP_ENTRY: u16 = 0x2000;
+/// A glyph's style identifier and its digit and non-base flags.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CoverageEntry(u16);
+
+impl CoverageEntry {
+    const STYLE_MASK: u16 = 0x1fff;
+    const DIGIT: u16 = 0x8000;
+    const NONBASE: u16 = 0x4000;
+    const UNASSIGNED: Self = Self(Self::STYLE_MASK);
+
+    const fn style(self) -> u16 {
+        self.0 & Self::STYLE_MASK
+    }
+
+    pub(super) const fn is_digit(self) -> bool {
+        self.0 & Self::DIGIT != 0
+    }
+
+    pub(super) const fn is_nonbase(self) -> bool {
+        self.0 & Self::NONBASE != 0
+    }
+}
 
 /// The characters of a string of space-separated clusters: each cluster's
 /// character, or `None` for a cluster of several characters, which the
@@ -110,11 +160,10 @@ pub(super) fn blue_positions(
     }
 }
 
-/// The style of each glyph of a face and its `DIGIT`, `NONBASE` and
-/// `HAS_CMAP_ENTRY` bits.
+/// The style of each glyph of a face and its per-glyph flags.
 #[derive(Debug)]
 pub(crate) struct Coverage {
-    entries: BudgetVec<u16>,
+    entries: BudgetVec<CoverageEntry>,
 }
 
 impl Coverage {
@@ -132,7 +181,8 @@ impl Coverage {
         budget: &Budget,
         work: &mut WorkBudget,
     ) -> Result<Self> {
-        let mut entries = BudgetVec::try_filled(budget, UNASSIGNED, usize::from(glyph_count))?;
+        let mut entries =
+            BudgetVec::try_filled(budget, CoverageEntry::UNASSIGNED, usize::from(glyph_count))?;
         if let Some(charmap) = charmap {
             // Every mapping, in order of code.
             let mut mappings = BudgetVec::new(budget);
@@ -160,8 +210,8 @@ impl Coverage {
                     for &(_, glyph) in within(first, last) {
                         charge(work, 1)?;
                         let entry = &mut entries[usize::from(glyph)];
-                        if *entry & STYLE_MASK == UNASSIGNED {
-                            *entry = style_index | HAS_CMAP_ENTRY;
+                        if entry.style() == CoverageEntry::UNASSIGNED.style() {
+                            *entry = CoverageEntry(style_index);
                         }
                     }
                 }
@@ -169,37 +219,37 @@ impl Coverage {
                     for &(_, glyph) in within(first, last) {
                         charge(work, 1)?;
                         let entry = &mut entries[usize::from(glyph)];
-                        if *entry & STYLE_MASK == style_index {
-                            *entry |= NONBASE;
+                        if entry.style() == style_index {
+                            entry.0 |= CoverageEntry::NONBASE;
                         }
                     }
                 }
             }
             for digit in 0x30..=0x39 {
                 if let Some(glyph) = charmap.glyph(digit) {
-                    entries[usize::from(glyph.0)] |= DIGIT;
+                    entries[usize::from(glyph.0)].0 |= CoverageEntry::DIGIT;
                 }
             }
         }
         for entry in entries.iter_mut() {
-            if *entry & STYLE_MASK == UNASSIGNED {
-                *entry = (*entry & !STYLE_MASK) | STYLE_FALLBACK;
+            if entry.style() == CoverageEntry::UNASSIGNED.style() {
+                entry.0 = (entry.0 & !CoverageEntry::STYLE_MASK) | STYLE_FALLBACK;
             }
         }
         Ok(Self { entries })
     }
 
     /// The entry of `glyph`, a glyph of the face.
-    pub(crate) fn entry(&self, glyph: u16) -> u16 {
+    pub(crate) fn entry(&self, glyph: u16) -> CoverageEntry {
         self.entries
             .get(usize::from(glyph))
             .copied()
-            .unwrap_or(STYLE_FALLBACK)
+            .unwrap_or(CoverageEntry(STYLE_FALLBACK))
     }
 
     /// The style of `glyph`, an index into [`STYLES`].
     pub(crate) fn style(&self, glyph: u16) -> usize {
-        usize::from(self.entry(glyph) & STYLE_MASK)
+        usize::from(self.entry(glyph).style())
     }
 }
 

@@ -14,7 +14,7 @@ pub(super) use fit::apply;
 use super::Face;
 use super::hints::{Dimension, Width};
 use super::latin::{self, Stems};
-use super::style::{MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
+use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::STYLES;
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, pix_round, wrap};
 use crate::fixed_list::FixedList;
@@ -22,19 +22,18 @@ use crate::outline::{Outline, OutlinePoint};
 use triergon_core::{Result, WorkBudget};
 
 /// The properties of a blue string.
-mod property {
-    /// A top zone, or with [`HORIZ`] a right one.
-    pub(super) const TOP: u8 = 1 << 0;
-    /// A zone of x coordinates.
-    pub(super) const HORIZ: u8 = 1 << 1;
-}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BlueProperties(u8);
 
-/// The flags of a blue zone.
-mod blue {
-    /// At most 3/4 pixel tall at the current size.
-    pub(super) const ACTIVE: u8 = 1 << 0;
-    /// A top (or right) zone.
-    pub(super) const TOP: u8 = 1 << 1;
+impl BlueProperties {
+    /// A top zone, or with [`HORIZ`] a right one.
+    pub(super) const TOP: Self = Self(1 << 0);
+    /// A zone of x coordinates.
+    pub(super) const HORIZ: Self = Self(1 << 1);
+    const fn intersects(self, flags: Self) -> bool {
+        self.0 & flags.0 != 0
+    }
 }
 
 /// A blue zone: its reference and overshoot positions.
@@ -43,7 +42,7 @@ mod blue {
 struct Blue {
     reference: Width,
     shoot: Width,
-    flags: u8,
+    flags: BlueFlags,
 }
 
 /// One dimension's metrics: standard widths and blue zones. The widths
@@ -62,7 +61,7 @@ impl Axis {
         blues: FixedList::new(Blue {
             reference: Width::ZERO,
             shoot: Width::ZERO,
-            flags: 0,
+            flags: BlueFlags::EMPTY,
         }),
     };
 
@@ -123,8 +122,9 @@ impl Metrics {
         work: &mut WorkBudget,
     ) -> Result<()> {
         for string in STYLES[style].blues {
-            let horizontal = string.properties & property::HORIZ != 0;
-            let top = string.properties & property::TOP != 0;
+            let properties = BlueProperties(string.properties);
+            let horizontal = properties.intersects(BlueProperties::HORIZ);
+            let top = properties.intersects(BlueProperties::TOP);
             let mut fills = FixedList::<_, MAX_CLUSTERS>::new(0);
             let mut flats = fills;
             let mut fill = true;
@@ -167,7 +167,11 @@ impl Metrics {
                     org: shoot,
                     ..Width::default()
                 },
-                flags: if top { blue::TOP } else { 0 },
+                flags: if top {
+                    BlueFlags::TOP
+                } else {
+                    BlueFlags::EMPTY
+                },
             });
         }
         Ok(())
@@ -198,7 +202,7 @@ impl Metrics {
             zone.reference.fit = zone.reference.cur;
             zone.shoot.cur = mul_fix(zone.shoot.org, scale);
             zone.shoot.fit = zone.shoot.cur;
-            zone.flags &= !blue::ACTIVE;
+            zone.flags.remove(BlueFlags::ACTIVE);
             let distance = mul_fix(zone.reference.org - zone.shoot.org, scale);
             if (-48..=48).contains(&distance) {
                 zone.reference.fit = pix_round(zone.reference.cur);
@@ -209,7 +213,7 @@ impl Metrics {
                     delta2 = wrap(-delta2);
                 }
                 zone.shoot.fit = wrap(zone.reference.fit - delta2);
-                zone.flags |= blue::ACTIVE;
+                zone.flags.insert(BlueFlags::ACTIVE);
             }
         }
     }
@@ -258,7 +262,7 @@ fn extremum(points: &[OutlinePoint], ends: &[u32], horizontal: bool, top: bool) 
 #[cfg(test)]
 mod tests {
     use super::super::hints::Dimension;
-    use super::{Axis, Blue, Metrics, blue, extremum};
+    use super::{Axis, Blue, BlueFlags, Metrics, extremum};
     use crate::outline::{OutlinePoint, Point, PointKind};
 
     fn points(coordinates: &[(i32, i32)]) -> Vec<OutlinePoint> {
@@ -295,7 +299,7 @@ mod tests {
         axis.blues.push(Blue {
             reference: width(830),
             shoot: width(820),
-            flags: blue::TOP,
+            flags: BlueFlags::TOP,
         });
         axis.blues.push(Blue {
             reference: width(-80),
@@ -315,7 +319,7 @@ mod tests {
         // units: under half a pixel, so the overshoot joins it.
         assert_eq!(zones[0].reference.cur, 664);
         assert_eq!((zones[0].reference.fit, zones[0].shoot.fit), (640, 640));
-        assert_ne!(zones[0].flags & blue::ACTIVE, 0);
+        assert!(zones[0].flags.intersects(BlueFlags::ACTIVE));
         // The bottom zone is 32 26.6 units tall, -31.99 rounding away from
         // zero: active. Its reference, at -64, is 40 units under the
         // overshoot, 32 26.6 units, which round to a pixel above it.
@@ -324,7 +328,7 @@ mod tests {
         // and inactive, keeping its scaled positions.
         let scaled = metrics.scaled(0x1_9999, 0x1_9999);
         let zones = scaled.axis[Dimension::Vertical.index()].blues();
-        assert_eq!(zones[1].flags & blue::ACTIVE, 0);
+        assert!(!zones[1].flags.intersects(BlueFlags::ACTIVE));
         assert_eq!((zones[1].reference.fit, zones[1].shoot.fit), (-128, -64));
     }
 }

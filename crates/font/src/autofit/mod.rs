@@ -33,7 +33,7 @@ use crate::fixed::wrap32::{mul_fix, pix_ceil, pix_round, to_i32, wrap};
 use crate::sized::linear_advance;
 use hints::GlyphHints;
 use latin::Scope;
-use style::{Coverage, DIGIT, WritingSystem};
+use style::{Coverage, WritingSystem};
 use tables::{ADJUSTMENTS, STYLES};
 
 use crate::cmap::Charmap;
@@ -526,7 +526,7 @@ impl GlyphLoad<'_> {
     fn advances(&self, units: Advances, (pp1x, pp2x): (i64, i64)) -> (i64, i64) {
         let (x_scale, y_scale) = self.hinter.scales(self.scaler);
         let digits_same = self.hinter.digits_have_same_width();
-        let digit = self.globals.coverage.entry(self.glyph.0) & DIGIT != 0;
+        let digit = self.globals.coverage.entry(self.glyph.0).is_digit();
         let horizontal = if self.globals.fixed_pitch || (digit && digits_same) {
             mul_fix(units.horizontal, x_scale)
         } else if units.horizontal != 0 {
@@ -542,12 +542,12 @@ impl GlyphLoad<'_> {
 impl Globals {
     /// The adjustment database's flags for `glyph`, through the reverse
     /// charmap: those of the last code point listed for it.
-    fn adjustment(&self, glyph: GlyphId) -> u16 {
+    fn adjustment(&self, glyph: GlyphId) -> latin::Adjustment {
         let entries = self.reverse.as_slice();
         let end = entries.partition_point(|&(g, _)| g <= glyph.0);
         match end.checked_sub(1).map(|last| entries[last]) {
             Some((g, code)) if g == glyph.0 => latin::adjustment(code),
-            _ => 0,
+            _ => latin::Adjustment::default(),
         }
     }
 }

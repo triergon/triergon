@@ -12,13 +12,14 @@ mod adjust;
 mod analysis;
 mod fit;
 
+pub(super) use adjust::Adjustment;
 pub(super) use adjust::adjustment;
 pub(super) use analysis::{add_to_edge, compute_segments, edge_properties, start_edge};
 pub(super) use fit::{Glyph, Scope, apply};
 
 use super::Face;
 use super::hints::{Dimension, GlyphHints, Width, sort_and_quantize_widths};
-use super::style::{MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
+use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::{SCRIPTS, STYLES};
 use crate::fixed::wrap32::{self, abs, mul_div, mul_fix, pix_round, wrap};
 use crate::fixed_list::FixedList;
@@ -29,27 +30,24 @@ use triergon_core::{Result, WorkBudget};
 const MAX_WIDTHS: usize = 16;
 
 /// The properties of a blue string.
-mod property {
-    pub(super) const TOP: u8 = 1 << 0;
-    pub(super) const SUB_TOP: u8 = 1 << 1;
-    pub(super) const NEUTRAL: u8 = 1 << 2;
-    pub(super) const X_HEIGHT: u8 = 1 << 3;
-    pub(super) const LONG: u8 = 1 << 4;
-    pub(super) const CAPITAL_BOTTOM: u8 = 1 << 5;
-    pub(super) const SMALL_BOTTOM: u8 = 1 << 6;
-}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BlueProperties(u8);
 
-/// The flags of a blue zone.
-mod blue {
-    /// Less than 3/4 pixel tall at the current size.
-    pub(super) const ACTIVE: u8 = 1 << 0;
-    pub(super) const TOP: u8 = 1 << 1;
-    pub(super) const SUB_TOP: u8 = 1 << 2;
-    pub(super) const NEUTRAL: u8 = 1 << 3;
-    /// The x height, which the vertical scale is fitted to.
-    pub(super) const ADJUSTMENT: u8 = 1 << 4;
-    pub(super) const BOTTOM: u8 = 1 << 5;
-    pub(super) const BOTTOM_SMALL: u8 = 1 << 6;
+impl BlueProperties {
+    pub(super) const TOP: Self = Self(1 << 0);
+    pub(super) const SUB_TOP: Self = Self(1 << 1);
+    pub(super) const NEUTRAL: Self = Self(1 << 2);
+    pub(super) const X_HEIGHT: Self = Self(1 << 3);
+    pub(super) const LONG: Self = Self(1 << 4);
+    pub(super) const CAPITAL_BOTTOM: Self = Self(1 << 5);
+    pub(super) const SMALL_BOTTOM: Self = Self(1 << 6);
+    const fn intersects(self, flags: Self) -> bool {
+        self.0 & flags.0 != 0
+    }
+    const fn union(self, flags: Self) -> Self {
+        Self(self.0 | flags.0)
+    }
 }
 
 /// `value`, given for 2048 units per em, scaled to the face's units per em.
@@ -169,7 +167,7 @@ struct Blue {
     shoot: Width,
     ascender: i64,
     descender: i64,
-    flags: u8,
+    flags: BlueFlags,
 }
 
 /// One dimension's metrics: standard widths, and for the vertical dimension
@@ -193,7 +191,7 @@ impl Axis {
             shoot: Width::ZERO,
             ascender: 0,
             descender: 0,
-            flags: 0,
+            flags: BlueFlags::EMPTY,
         }),
     };
 
@@ -259,7 +257,7 @@ impl Metrics {
         let units_per_em = i64::from(self.units_per_em);
         let axis = &mut self.axis[Dimension::Vertical.index()];
         for string in STYLES[self.style].blues {
-            let properties = string.properties;
+            let properties = BlueProperties(string.properties);
             let mut flats = FixedList::<_, MAX_CLUSTERS>::new(0);
             let mut rounds = flats;
             let (mut ascender, mut descender) = (0, 0);
@@ -294,23 +292,23 @@ impl Metrics {
                     flats.push(y);
                 }
             }
-            let upward = properties & (property::TOP | property::SUB_TOP) != 0;
+            let upward = properties.intersects(BlueProperties::TOP.union(BlueProperties::SUB_TOP));
             let Some((reference, shoot)) =
                 blue_positions(flats.as_mut_slice(), rounds.as_mut_slice(), upward)
             else {
                 continue;
             };
-            let mut flags = 0;
+            let mut flags = BlueFlags::EMPTY;
             for (from, to) in [
-                (property::TOP, blue::TOP),
-                (property::SUB_TOP, blue::SUB_TOP),
-                (property::NEUTRAL, blue::NEUTRAL),
-                (property::CAPITAL_BOTTOM, blue::BOTTOM),
-                (property::SMALL_BOTTOM, blue::BOTTOM_SMALL),
-                (property::X_HEIGHT, blue::ADJUSTMENT),
+                (BlueProperties::TOP, BlueFlags::TOP),
+                (BlueProperties::SUB_TOP, BlueFlags::SUB_TOP),
+                (BlueProperties::NEUTRAL, BlueFlags::NEUTRAL),
+                (BlueProperties::CAPITAL_BOTTOM, BlueFlags::BOTTOM),
+                (BlueProperties::SMALL_BOTTOM, BlueFlags::BOTTOM_SMALL),
+                (BlueProperties::X_HEIGHT, BlueFlags::ADJUSTMENT),
             ] {
-                if properties & from != 0 {
-                    flags |= to;
+                if properties.intersects(from) {
+                    flags.insert(to);
                 }
             }
             axis.blues.push(Blue {
@@ -332,7 +330,7 @@ impl Metrics {
         }
         // Sort the zones bottom to top, then lower each top that reaches into
         // the next zone.
-        let upward = |b: &Blue| b.flags & (blue::TOP | blue::SUB_TOP) != 0;
+        let upward = |b: &Blue| b.flags.intersects(BlueFlags::TOP.union(BlueFlags::SUB_TOP));
         let bottom = |b: &Blue| {
             if upward(b) {
                 b.reference.org
@@ -386,7 +384,7 @@ impl Metrics {
             && let Some(x_height) = vertical
                 .blues()
                 .iter()
-                .find(|b| b.flags & blue::ADJUSTMENT != 0)
+                .find(|b| b.flags.intersects(BlueFlags::ADJUSTMENT))
         {
             let scaled = mul_fix(x_height.shoot.org, scale);
             let fitted = wrap((scaled + 40) & !63);
@@ -419,7 +417,7 @@ impl Metrics {
             zone.reference.fit = zone.reference.cur;
             zone.shoot.cur = mul_fix(zone.shoot.org, scale);
             zone.shoot.fit = zone.shoot.cur;
-            zone.flags &= !blue::ACTIVE;
+            zone.flags.remove(BlueFlags::ACTIVE);
             let distance = mul_fix(zone.reference.org - zone.shoot.org, scale);
             if (-48..=48).contains(&distance) {
                 let step = if distance.abs() < 32 {
@@ -432,23 +430,25 @@ impl Metrics {
                 let step = if distance < 0 { -step } else { step };
                 zone.reference.fit = pix_round(zone.reference.cur);
                 zone.shoot.fit = wrap(zone.reference.fit - step);
-                zone.flags |= blue::ACTIVE;
+                zone.flags.insert(BlueFlags::ACTIVE);
             }
         }
         // A sub-top zone only acts where it does not overlap another zone.
         for n in 0..axis.blues.len() {
             let zone = axis.blues.as_slice()[n];
-            if zone.flags & blue::SUB_TOP == 0 || zone.flags & blue::ACTIVE == 0 {
+            if !zone.flags.intersects(BlueFlags::SUB_TOP)
+                || !zone.flags.intersects(BlueFlags::ACTIVE)
+            {
                 continue;
             }
             let overlaps = axis.blues().iter().any(|b| {
-                b.flags & blue::SUB_TOP == 0
-                    && b.flags & blue::ACTIVE != 0
+                !b.flags.intersects(BlueFlags::SUB_TOP)
+                    && b.flags.intersects(BlueFlags::ACTIVE)
                     && b.reference.fit <= zone.shoot.fit
                     && b.shoot.fit >= zone.reference.fit
             });
             if overlaps {
-                axis.blues.as_mut_slice()[n].flags &= !blue::ACTIVE;
+                axis.blues.as_mut_slice()[n].flags.remove(BlueFlags::ACTIVE);
             }
         }
     }
@@ -473,12 +473,12 @@ impl Metrics {
 fn extremum(
     points: &[OutlinePoint],
     ends: &[u32],
-    properties: u8,
+    properties: BlueProperties,
     units_per_em: i64,
     ascender: &mut i64,
     descender: &mut i64,
 ) -> Option<(i64, bool)> {
-    let upward = properties & (property::TOP | property::SUB_TOP) != 0;
+    let upward = properties.intersects(BlueProperties::TOP.union(BlueProperties::SUB_TOP));
     let mut best: Option<(i64, usize, usize, usize)> = None;
     let mut first = 0;
     for &end in ends {
@@ -515,7 +515,7 @@ fn extremum(
     let mut segment = BlueSegment::at(&contour, best);
     contour.extend(&mut segment, best, false);
     contour.extend(&mut segment, best, true);
-    if properties & property::LONG != 0 {
+    if properties.intersects(BlueProperties::LONG) {
         (segment, y) = contour.long_segment(segment, best, units_per_em)?;
     }
     let flat = segment
@@ -523,7 +523,10 @@ fn extremum(
         .zip(segment.on_last)
         .is_some_and(|(first, last)| abs(contour.x(last) - contour.x(first)) > units_per_em / 14);
     let round = !flat && !(contour.on(segment.first) && contour.on(segment.last));
-    if (round && properties & property::NEUTRAL != 0) || y == wrap32::MIN || y == wrap32::MAX {
+    if (round && properties.intersects(BlueProperties::NEUTRAL))
+        || y == wrap32::MIN
+        || y == wrap32::MAX
+    {
         return None;
     }
     Some((y, round))
@@ -688,7 +691,7 @@ impl BlueContour<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{extremum, property};
+    use super::{BlueProperties, extremum};
     use crate::outline::{OutlinePoint, Point, PointKind};
 
     #[test]
@@ -702,7 +705,7 @@ mod tests {
             extremum(
                 &points,
                 &[3],
-                property::TOP,
+                BlueProperties::TOP,
                 2048,
                 &mut ascender,
                 &mut descender,

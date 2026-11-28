@@ -8,7 +8,7 @@
 use super::super::hints::{
     Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point, SegmentSlice,
 };
-use super::super::style::NONBASE;
+use super::super::style::CoverageEntry;
 use super::super::tables::{SCRIPTS, STYLES};
 use super::adjust;
 use super::{Axis, Metrics, analysis};
@@ -28,11 +28,11 @@ pub(in super::super) enum Scope {
 /// What hinting needs to know of the glyph besides its outline.
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct Glyph {
-    /// Its entry in the style coverage, with its `NONBASE` bit.
-    pub(in super::super) coverage: u16,
+    /// Its entry in the style coverage.
+    pub(in super::super) coverage: CoverageEntry,
     /// Its flags in the adjustment database, through the reverse charmap;
     /// zero for none.
-    pub(in super::super) adjustment: u16,
+    pub(in super::super) adjustment: super::Adjustment,
     /// The size's pixels per em.
     pub(in super::super) ppem: u16,
     /// Whether the face is italic, which turns horizontal hinting off.
@@ -90,7 +90,7 @@ pub(in super::super) fn apply(
     }
     let accent_height_limit =
         adjust::prepare(hints, metrics, glyph.adjustment, script.top_to_bottom, work)?;
-    if glyph.coverage & NONBASE == 0 {
+    if !glyph.coverage.is_nonbase() {
         analysis::compute_blue_edges(hints, metrics, work)?;
     }
     for dim in Dimension::BOTH {

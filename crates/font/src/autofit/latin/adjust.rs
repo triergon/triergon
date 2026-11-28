@@ -13,42 +13,55 @@
 
 use super::super::hints::{Dimension, EdgeFlags, GlyphHints, Point, PointFlags};
 use super::super::tables::ADJUSTMENTS;
-use super::{Blue, Metrics, analysis, blue};
+use super::{Blue, BlueFlags, Metrics, analysis};
 use crate::fixed::wrap32::{self, mul_fix, pix_round, wrap};
 use crate::work::charge;
 use triergon_core::{Result, WorkBudget};
 
 /// The flags of an entry in the adjustment database.
-mod flag {
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in super::super) struct Adjustment(u16);
+
+impl Adjustment {
     /// Push the topmost contour up, clear of the rest.
-    pub(super) const UP: u16 = 0x01;
+    pub(super) const UP: Self = Self(0x01);
     /// Push the bottommost contour down.
-    pub(super) const DOWN: u16 = 0x02;
+    pub(super) const DOWN: Self = Self(0x02);
     /// Push the contour below the topmost one up, with it.
-    pub(super) const UP2: u16 = 0x04;
+    pub(super) const UP2: Self = Self(0x04);
     /// Push the contour above the bottommost one down, with it.
-    pub(super) const DOWN2: u16 = 0x08;
+    pub(super) const DOWN2: Self = Self(0x08);
     /// The topmost contour is a tilde.
-    pub(super) const TILDE_TOP: u16 = 0x10;
-    pub(super) const TILDE_BOTTOM: u16 = 0x20;
+    pub(super) const TILDE_TOP: Self = Self(0x10);
+    pub(super) const TILDE_BOTTOM: Self = Self(0x20);
     /// The contour below the topmost one is a tilde.
-    pub(super) const TILDE_TOP2: u16 = 0x40;
-    pub(super) const TILDE_BOTTOM2: u16 = 0x80;
+    pub(super) const TILDE_TOP2: Self = Self(0x40);
+    pub(super) const TILDE_BOTTOM2: Self = Self(0x80);
     /// Ignore diacritics on top of a capital letter for blue zones.
-    pub(super) const IGNORE_CAPITAL_TOP: u16 = 0x100;
-    pub(super) const IGNORE_CAPITAL_BOTTOM: u16 = 0x200;
-    pub(super) const IGNORE_SMALL_TOP: u16 = 0x400;
-    pub(super) const IGNORE_SMALL_BOTTOM: u16 = 0x800;
+    pub(super) const IGNORE_CAPITAL_TOP: Self = Self(0x100);
+    pub(super) const IGNORE_CAPITAL_BOTTOM: Self = Self(0x200);
+    pub(super) const IGNORE_SMALL_TOP: Self = Self(0x400);
+    pub(super) const IGNORE_SMALL_BOTTOM: Self = Self(0x800);
     /// Adjust whatever the diacritic's height.
-    pub(super) const NO_HEIGHT_CHECK: u16 = 0x1000;
+    pub(super) const NO_HEIGHT_CHECK: Self = Self(0x1000);
+    const EMPTY: Self = Self(0);
+
+    const fn intersects(self, flags: Self) -> bool {
+        self.0 & flags.0 != 0
+    }
+
+    const fn union(self, flags: Self) -> Self {
+        Self(self.0 | flags.0)
+    }
 }
 
 /// The flags of `code`, by binary search over the database in FreeType's
 /// order, which is not sorted throughout (so that a few code points are
 /// never found).
-pub(in super::super) fn adjustment(code: u32) -> u16 {
+pub(in super::super) fn adjustment(code: u32) -> Adjustment {
     crate::read::bsearch(ADJUSTMENTS.len(), |index| ADJUSTMENTS[index].0.cmp(&code))
-        .map_or(0, |index| ADJUSTMENTS[index].1)
+        .map_or(Adjustment::EMPTY, |index| Adjustment(ADJUSTMENTS[index].1))
 }
 
 /// Prepares the vertical hinting: tildes stretched and aligned, horizontal
@@ -58,12 +71,15 @@ pub(in super::super) fn adjustment(code: u32) -> u16 {
 pub(super) fn prepare(
     hints: &mut GlyphHints,
     metrics: &Metrics,
-    adjustment: u16,
+    adjustment: Adjustment,
     top_to_bottom: bool,
     work: &mut WorkBudget,
 ) -> Result<i64> {
-    let has = |f: u16| adjustment & f != 0;
-    let tilde = flag::TILDE_TOP | flag::TILDE_BOTTOM | flag::TILDE_TOP2 | flag::TILDE_BOTTOM2;
+    let has = |flags| adjustment.intersects(flags);
+    let tilde = Adjustment::TILDE_TOP
+        .union(Adjustment::TILDE_BOTTOM)
+        .union(Adjustment::TILDE_TOP2)
+        .union(Adjustment::TILDE_BOTTOM2);
     // A glyph without contours has no tilde: the contour searches would
     // return a contour 0 it lacks. FreeType hints only outlines with points,
     // and so with contours.
@@ -71,10 +87,10 @@ pub(super) fn prepare(
         compute_vertical_extrema(hints, work)?;
         // Inner tildes first.
         for (side, inner, flag) in [
-            (Side::Top, true, flag::TILDE_TOP2),
-            (Side::Bottom, true, flag::TILDE_BOTTOM2),
-            (Side::Top, false, flag::TILDE_TOP),
-            (Side::Bottom, false, flag::TILDE_BOTTOM),
+            (Side::Top, true, Adjustment::TILDE_TOP2),
+            (Side::Bottom, true, Adjustment::TILDE_BOTTOM2),
+            (Side::Top, false, Adjustment::TILDE_TOP),
+            (Side::Bottom, false, Adjustment::TILDE_BOTTOM),
         ] {
             if has(flag) {
                 let contour = side.outermost(hints, inner);
@@ -91,10 +107,10 @@ pub(super) fn prepare(
     analysis::detect_features(hints, Dimension::Vertical, metrics, top_to_bottom, work)?;
     let (mut capital, mut small) = ((None, None), (None, None));
     let mut accent_height_limit = 0;
-    if adjustment != 0 {
+    if adjustment != Adjustment::EMPTY {
         capital = base_glyph_blues(metrics, true);
         small = base_glyph_blues(metrics, false);
-        if !has(flag::NO_HEIGHT_CHECK) {
+        if !has(Adjustment::NO_HEIGHT_CHECK) {
             // A heuristic height an accent stays under: 2/3 of the small
             // letters' zone, else half the capitals', else 0.4 em.
             accent_height_limit = match (small, capital) {
@@ -107,10 +123,14 @@ pub(super) fn prepare(
     for ((top, bottom), ignore_top, ignore_bottom) in [
         (
             capital,
-            flag::IGNORE_CAPITAL_TOP,
-            flag::IGNORE_CAPITAL_BOTTOM,
+            Adjustment::IGNORE_CAPITAL_TOP,
+            Adjustment::IGNORE_CAPITAL_BOTTOM,
         ),
-        (small, flag::IGNORE_SMALL_TOP, flag::IGNORE_SMALL_BOTTOM),
+        (
+            small,
+            Adjustment::IGNORE_SMALL_TOP,
+            Adjustment::IGNORE_SMALL_BOTTOM,
+        ),
     ] {
         let (Some(top), Some(bottom)) = (top, bottom) else {
             continue;
@@ -139,14 +159,14 @@ pub(super) fn prepare(
 /// letters.
 fn base_glyph_blues(metrics: &Metrics, capital: bool) -> (Option<Blue>, Option<Blue>) {
     let (top, bottom) = if capital {
-        (blue::TOP, blue::BOTTOM)
+        (BlueFlags::TOP, BlueFlags::BOTTOM)
     } else {
-        (blue::ADJUSTMENT, blue::BOTTOM_SMALL)
+        (BlueFlags::ADJUSTMENT, BlueFlags::BOTTOM_SMALL)
     };
     let blues = metrics.axis[Dimension::Vertical.index()].blues();
-    let find = |f: u8| {
-        let f = f | blue::ACTIVE;
-        blues.iter().find(|b| b.flags & f == f).copied()
+    let find = |f: BlueFlags| {
+        let f = f.union(BlueFlags::ACTIVE);
+        blues.iter().find(|b| b.flags.contains(f)).copied()
     };
     (find(top), find(bottom))
 }
@@ -229,10 +249,10 @@ impl Side {
         let mut best = 0;
         for c in 0..count {
             let (inner, outer) = self.extrema(hints, c);
-            if let Some((first, limit)) = exclude {
-                if c == first || !self.beyond(limit, inner) {
-                    continue;
-                }
+            if let Some((first, limit)) = exclude
+                && (c == first || !self.beyond(limit, inner))
+            {
+                continue;
             }
             if self.beyond(outer, best_outer)
                 || (!second && outer == best_outer && self.beyond(inner, best_inner))
@@ -414,26 +434,26 @@ fn overlaps_horizontally(hints: &GlyphHints, c: usize) -> bool {
 /// it; a tilde whose bottom then lands on a pixel is re-centred.
 pub(super) fn separate_vertically(
     hints: &mut GlyphHints,
-    adjustment: u16,
+    adjustment: Adjustment,
     accent_height_limit: i64,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    let has = |f: u16| adjustment & f != 0;
+    let has = |flags| adjustment.intersects(flags);
     let contours = hints.contours.len();
     let sides = [
         (
             Side::Top,
-            flag::UP,
-            flag::UP2,
-            flag::TILDE_TOP,
-            flag::TILDE_TOP2,
+            Adjustment::UP,
+            Adjustment::UP2,
+            Adjustment::TILDE_TOP,
+            Adjustment::TILDE_TOP2,
         ),
         (
             Side::Bottom,
-            flag::DOWN,
-            flag::DOWN2,
-            flag::TILDE_BOTTOM,
-            flag::TILDE_BOTTOM2,
+            Adjustment::DOWN,
+            Adjustment::DOWN2,
+            Adjustment::TILDE_BOTTOM,
+            Adjustment::TILDE_BOTTOM2,
         ),
     ];
     let wanted = |outer, inner| has(outer) && contours >= 2 || has(inner) && contours >= 3;
@@ -576,12 +596,12 @@ mod tests {
     #[test]
     fn the_database_is_searched_in_freetypes_order() {
         // `!` and `?` need no height check.
-        assert_eq!(adjustment(0x21), 0x1001);
-        assert_eq!(adjustment(0x3F), 0x1001);
+        assert_eq!(adjustment(0x21).0, 0x1001);
+        assert_eq!(adjustment(0x3F).0, 0x1001);
         // `Q` is listed out of order, before `?`, and never found.
-        assert_eq!(adjustment(0x51), 0);
-        assert_eq!(adjustment(0x69), 0x01);
-        assert_eq!(adjustment(0x20), 0);
-        assert_eq!(adjustment(0xF_FFFF), 0);
+        assert_eq!(adjustment(0x51).0, 0);
+        assert_eq!(adjustment(0x69).0, 0x01);
+        assert_eq!(adjustment(0x20).0, 0);
+        assert_eq!(adjustment(0xF_FFFF).0, 0);
     }
 }

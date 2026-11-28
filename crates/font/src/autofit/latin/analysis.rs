@@ -8,7 +8,7 @@ use super::super::hints::{
     AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PointFlags,
     Segment, SegmentId, SegmentSliceMut, Width,
 };
-use super::{Axis, Metrics, blue, constant};
+use super::{Axis, BlueFlags, Metrics, constant};
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, wrap};
 use crate::work::charge;
 use triergon_core::{Result, WorkBudget};
@@ -608,11 +608,13 @@ pub(super) fn compute_blue_edges(
         let mut best: Option<(i64, bool)> = None;
         let fpos = i64::from(edge.fpos);
         for zone in latin.blues() {
-            if zone.flags & blue::ACTIVE == 0 {
+            if !zone.flags.intersects(BlueFlags::ACTIVE) {
                 continue;
             }
-            let top = zone.flags & (blue::TOP | blue::SUB_TOP) != 0;
-            let neutral = zone.flags & blue::NEUTRAL != 0;
+            let top = zone
+                .flags
+                .intersects(BlueFlags::TOP.union(BlueFlags::SUB_TOP));
+            let neutral = zone.flags.intersects(BlueFlags::NEUTRAL);
             let major = edge.dir == major_dir;
             if !(top != major || neutral) {
                 continue;

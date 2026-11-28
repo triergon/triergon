@@ -5,7 +5,7 @@
 
 use super::super::hints::{Dimension, EdgeId, GlyphHints, SegmentId};
 use super::super::latin::{self, add_to_edge, edge_properties, start_edge};
-use super::{Axis, Metrics, blue};
+use super::{Axis, BlueFlags, Metrics};
 use crate::fixed::wrap32::{abs, div_fix, mul_fix};
 use crate::work::charge;
 use triergon_core::{Result, WorkBudget};
@@ -241,10 +241,10 @@ pub(super) fn compute_blue_edges(
         let mut best_dist = best_dist0;
         let mut best = None;
         for zone in cjk.blues() {
-            if zone.flags & blue::ACTIVE == 0 {
+            if !zone.flags.intersects(BlueFlags::ACTIVE) {
                 continue;
             }
-            let top = zone.flags & blue::TOP != 0;
+            let top = zone.flags.intersects(BlueFlags::TOP);
             if top == (edge.dir == major_dir) {
                 continue;
             }
