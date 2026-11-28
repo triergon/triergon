@@ -7,13 +7,24 @@
 use crate::stream::Limits;
 use crate::syntax::{Gap, Length, Probe, Syntax, TrackFacts};
 use triergon_core::container::CodecId;
-use triergon_core::{Budget, BudgetVec, Error, Result};
+use triergon_core::{Budget, BudgetVec, Result};
 use triergon_framing::aac::{self, AacAdtsHeader};
 
 /// ADTS stream facts.
 #[derive(Debug)]
 pub struct Adts {
     first: Option<AacAdtsHeader>,
+}
+
+/// A frame's wire header and its validated sample rate.
+#[derive(Clone, Copy, Debug)]
+#[allow(
+    unreachable_pub,
+    reason = "The sealed format trait names the header type."
+)]
+pub struct FrameHeader {
+    wire: AacAdtsHeader,
+    sample_rate: u32,
 }
 
 impl Adts {
@@ -24,7 +35,7 @@ impl Adts {
 }
 
 impl Syntax for Adts {
-    type Header = AacAdtsHeader;
+    type Header = FrameHeader;
     type FrameClock = std::convert::Infallible;
     const PROBE: usize = 7;
     const SYNC: u8 = 0xff;
@@ -41,7 +52,7 @@ impl Syntax for Adts {
         Adts { first: None }
     }
 
-    fn probe(&self, bytes: &[u8]) -> Probe<AacAdtsHeader> {
+    fn probe(&self, bytes: &[u8]) -> Probe<FrameHeader> {
         if bytes.len() < 7 {
             let sync = bytes.first().is_none_or(|&b| b == 0xff)
                 && bytes.get(1).is_none_or(|&b| b & 0xf6 == 0xf0);
@@ -51,39 +62,39 @@ impl Syntax for Adts {
             return Probe::Invalid;
         };
         let header_bytes = if header.protection_absent() { 7 } else { 9 };
-        let valid = header.syncword() == 0xfff
+        if header.syncword() == 0xfff
             && header.layer() == 0
-            && header.coded_frequency_hz().is_some()
-            && usize::from(header.frame_length()) > header_bytes;
-        if valid {
-            Probe::Header(header)
-        } else {
-            Probe::Invalid
+            && let Some(sample_rate) = header.coded_frequency_hz()
+            && usize::from(header.frame_length()) > header_bytes
+        {
+            return Probe::Header(FrameHeader {
+                wire: header,
+                sample_rate,
+            });
         }
+        Probe::Invalid
     }
 
-    fn length(&self, header: &AacAdtsHeader) -> Length {
-        Length::Known(usize::from(header.frame_length()))
+    fn length(&self, header: &FrameHeader) -> Length {
+        Length::Known(usize::from(header.wire.frame_length()))
     }
 
-    fn continues(&self, reference: &AacAdtsHeader, next: &AacAdtsHeader) -> bool {
-        reference.frequency_index() == next.frequency_index()
-            && reference.mpeg2_id() == next.mpeg2_id()
+    fn continues(&self, reference: &FrameHeader, next: &FrameHeader) -> bool {
+        reference.wire.frequency_index() == next.wire.frequency_index()
+            && reference.wire.mpeg2_id() == next.wire.mpeg2_id()
     }
 
-    fn samples(&self, header: &AacAdtsHeader) -> u32 {
-        1024 * (u32::from(header.raw_blocks_minus_one()) + 1)
+    fn samples(&self, header: &FrameHeader) -> u32 {
+        1024 * (u32::from(header.wire.raw_blocks_minus_one()) + 1)
     }
 
-    fn adopt(&mut self, header: &AacAdtsHeader, budget: &Budget) -> Result<TrackFacts> {
-        self.first = Some(*header);
+    fn adopt(&mut self, header: &FrameHeader, budget: &Budget) -> Result<TrackFacts> {
+        self.first = Some(header.wire);
         Ok(TrackFacts {
             codec_tag: b"adts",
             codec: CodecId::Aac,
-            sample_rate: header
-                .coded_frequency_hz()
-                .ok_or(Error::Invalid("ADTS sampling frequency index"))?,
-            channels: header.coded_channel_count(),
+            sample_rate: header.sample_rate,
+            channels: header.wire.coded_channel_count(),
             configuration: BudgetVec::new(budget),
             duration: None,
         })
