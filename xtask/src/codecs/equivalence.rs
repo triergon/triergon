@@ -219,16 +219,12 @@ pub fn run(
     let mut jobs = Vec::new();
     for (codec, folders) in DECODERS {
         let example = format!("decode_{}", if codec == "dca" { "dts" } else { codec });
-        cargo_build(
-            root,
-            &[
-                "--example",
-                &example,
-                "-p",
-                &format!("triergon-codec-{codec}"),
-            ],
-            true,
-        )?;
+        let package = format!("triergon-codec-{codec}");
+        let mut args = vec!["--example", &example, "-p", &package];
+        if matches!(codec, "h264" | "hevc") {
+            args.extend(["--features", "reference-trace"]);
+        }
+        cargo_build(root, &args, true)?;
         let copy = python::path(&examples.join(&example));
         for folder in folders {
             for vector in files(&suite.join(folder)) {
