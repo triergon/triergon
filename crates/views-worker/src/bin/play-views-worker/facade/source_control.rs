@@ -9,7 +9,7 @@ use triergon::{
     SourceFormat, SourceId, Step, WorkBudget,
 };
 
-use super::{Operation, Totals};
+use super::Operation;
 
 const SOURCE: SourceId = SourceId(1);
 
@@ -54,17 +54,6 @@ fn respond_with_failure(
         }
     }
     Ok(())
-}
-
-fn record(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    caps: SourceCapabilities,
-) -> Result<(), String> {
-    let length = caps.length.unwrap_or(0);
-    let random_access = u64::from(caps.random_access);
-    work.record_trace(trace, kind, &[length, random_access], &[])
 }
 
 pub(super) fn prepare<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, String> {
@@ -113,7 +102,16 @@ pub(super) fn prepare<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a
                                 "a restarted reader accepted the previous generation".into()
                             );
                         }
-                        record(work, &mut trace, kind, reader.capabilities())?;
+                        let observed = reader.capabilities();
+                        work.record_trace(
+                            &mut trace,
+                            kind,
+                            &[
+                                observed.length.unwrap_or(0),
+                                u64::from(observed.random_access),
+                            ],
+                            &[],
+                        )?;
                     }
                     expect_request(&mut reader, &request)?;
                 }

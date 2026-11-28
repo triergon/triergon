@@ -7,9 +7,8 @@ use std::io::{Cursor, Write};
 
 use triergon::mpegts::{AccessUnit, Packet};
 use triergon::{
-    AnyPacket, AnyReader, Blocking, Budget, ContainerReader, Event, PacketInfo, RandomAccess,
-    Rounding, SeekPolicy, SeekRequest, SourceCapabilities, SourceFormat, SourceId, Time, TimeBase,
-    TrackId,
+    AnyPacket, AnyReader, Blocking, Budget, ContainerReader, PacketInfo, RandomAccess, Rounding,
+    SeekPolicy, SeekRequest, SourceCapabilities, SourceFormat, SourceId, Time, TimeBase, TrackId,
 };
 use triergon_harness_protocol::digest::{fold, fold_bytes, fold_framed, signed};
 
@@ -20,12 +19,10 @@ fn reader(input: &[u8], pool: &Budget, format: SourceFormat) -> Result<AnyReader
         length: Some(input.len() as u64),
         random_access: true,
     };
-    let reader = AnyReader::open(input, pool, SourceId(1), capabilities)
-        .map_err(|error| error.to_string())?;
     if triergon::probe(input) != triergon::Probed::Format(format) {
         return Err("the requested format differs from the facade probe".into());
     }
-    Ok(reader)
+    AnyReader::of(format, pool, SourceId(1), capabilities).map_err(|error| error.to_string())
 }
 
 fn transport_size(text: &str) -> Result<(u64, SourceFormat), String> {
@@ -91,12 +88,22 @@ fn access_units<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, Str
                     .ok_or("packet track is absent")?;
                 ts_packet(&packet, size, index, work, &mut trace)?;
                 if exact_duration {
-                    let AccessUnit::MpegAudio(frame) = packet.access_unit() else {
+                    if !matches!(packet.access_unit(), AccessUnit::MpegAudio(_)) {
                         return Err("exact MPEG audio duration needs a framed packet".into());
-                    };
+                    }
+                    let duration = packet
+                        .sample_duration()
+                        .ok_or("missing coded audio duration")?;
+                    let base = packet.time_base();
                     let ticks = Time::new(
-                        i128::from(frame.header().samples_per_frame()) * 90_000,
-                        u128::from(frame.header().sample_rate),
+                        duration
+                            .numerator()
+                            .checked_mul(i128::from(base.denominator()))
+                            .ok_or("duration numerator overflow")?,
+                        duration
+                            .denominator()
+                            .checked_mul(u128::from(base.numerator()))
+                            .ok_or("duration denominator overflow")?,
                     )
                     .map_err(|error| error.to_string())?;
                     let (num, den) = (ticks.numerator(), ticks.denominator());
@@ -132,7 +139,7 @@ fn ts_admission(
     input: &[u8],
     pool: &Budget,
     work: &mut Totals,
-    trace: Option<&mut dyn Write>,
+    mut trace: Option<&mut dyn Write>,
 ) -> Result<(), String> {
     use triergon::Error;
     let caps = SourceCapabilities {
@@ -159,11 +166,7 @@ fn ts_admission(
         triergon::Probed::Need(_) => 1,
         triergon::Probed::Unrecognised => 2,
     };
-    work.record(9, &[reason, prefix], &[]);
-    if let Some(trace) = trace {
-        writeln!(trace, "9 {reason} {prefix}").map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    work.record_trace(&mut trace, 9, &[reason, prefix], &[])
 }
 
 fn ts_packet(
@@ -240,56 +243,42 @@ fn seek(
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
 ) -> Result<(), String> {
-    reader
-        .begin_seek(request)
-        .map_err(|error| error.to_string())?;
-    let mut landed = false;
-    let mut packets = 0;
-    while let Some(event) = reader.next_event().map_err(|error| error.to_string())? {
-        match event {
-            Event::Seek(receipt) if !landed => {
-                let times = [receipt.requested, receipt.landing, receipt.discard_until]
-                    .map(|time| time.to_ticks(base, Rounding::TowardZero));
-                for time in times {
-                    let time = time.map_err(|error| error.to_string())?;
-                    fold(
-                        &mut work.digest,
-                        signed(i64::try_from(time).map_err(|error| error.to_string())?),
-                    );
-                }
-                if let Some(trace) = trace {
-                    writeln!(trace, "seek {receipt:?}").map_err(|error| error.to_string())?;
-                }
-                landed = true;
-            }
-            Event::Packet(packet) if packet.track() == request.track => {
-                if !landed {
-                    return Err("a packet preceded the facade seek receipt".into());
-                }
-                let pts = packet.pts().unwrap_or(i64::MIN);
-                let dts = packet.dts().or(packet.pts()).unwrap_or(i64::MIN);
-                let sync = u64::from(packet.random_access() == RandomAccess::Sync);
-                for value in [signed(pts), signed(dts), sync] {
-                    fold(&mut work.digest, value);
-                }
-                fold_framed(&mut work.digest, packet.payload());
-                work.packets += 1;
-                work.bytes += packet.payload().len() as u64;
-                packets += 1;
-                if let Some(trace) = trace {
-                    writeln!(
-                        trace,
-                        "{pts} {dts} {sync} {} {}",
-                        packet.payload().len(),
-                        triergon_harness_protocol::md5::hex_digest(packet.payload())
-                    )
-                    .map_err(|error| error.to_string())?;
-                }
-            }
-            _ => {}
+    let receipt = reader.seek(request).map_err(|error| error.to_string())?;
+    for time in [receipt.requested, receipt.landing, receipt.discard_until] {
+        let ticks = time
+            .to_i64_ticks(base, Rounding::TowardZero)
+            .map_err(|error| error.to_string())?;
+        fold(&mut work.digest, signed(ticks));
+    }
+    if let Some(trace) = trace {
+        writeln!(trace, "seek {receipt:?}").map_err(|error| error.to_string())?;
+    }
+    let before = work.packets;
+    while let Some(packet) = reader.next_packet().map_err(|error| error.to_string())? {
+        if packet.track() != request.track {
+            continue;
+        }
+        let pts = packet.pts().unwrap_or(i64::MIN);
+        let dts = packet.dts().or(packet.pts()).unwrap_or(i64::MIN);
+        let sync = u64::from(packet.random_access() == RandomAccess::Sync);
+        for value in [signed(pts), signed(dts), sync] {
+            fold(&mut work.digest, value);
+        }
+        let payload = packet.payload();
+        fold_framed(&mut work.digest, payload);
+        work.packets += 1;
+        work.bytes += payload.len() as u64;
+        if let Some(trace) = trace {
+            writeln!(
+                trace,
+                "{pts} {dts} {sync} {} {}",
+                payload.len(),
+                triergon_harness_protocol::md5::hex_digest(payload)
+            )
+            .map_err(|error| error.to_string())?;
         }
     }
-    if !landed || packets == 0 {
+    if work.packets == before {
         return Err("the facade seek did not deliver a packet suffix".into());
     }
     Ok(())
@@ -449,9 +438,6 @@ fn container_seek<'a>(
                 target,
                 policy,
             };
-            driver
-                .begin_seek(request)
-                .map_err(|error| error.to_string())?;
             container_suffix(&mut driver, request, base, limit, work, trace)
         }),
     })
@@ -465,74 +451,50 @@ fn container_suffix(
     work: &mut Totals,
     mut trace: Option<&mut dyn Write>,
 ) -> Result<(), String> {
-    let mut receipt = false;
-    let mut packets = 0;
-    while packets < limit
-        && let Some(event) = driver.next_event().map_err(|error| error.to_string())?
-    {
-        match event {
-            Event::Seek(seek) if !receipt => {
-                if seek.requested != request.target {
-                    return Err("seek receipt changed its request".into());
-                }
-                let ticks = |time: Time| {
-                    time.to_ticks(base, Rounding::TowardZero)
-                        .map_err(|error| error.to_string())
-                };
-                let (requested, landing, discard) = (
-                    ticks(seek.requested)?,
-                    ticks(seek.landing)?,
-                    ticks(seek.discard_until)?,
-                );
-                work.record(3, &[requested as u64, landing as u64, discard as u64], &[]);
-                if let Some(trace) = &mut trace {
-                    writeln!(trace, "{{\"receipt\":[{requested},{landing},{discard}]}}")
-                        .map_err(|error| error.to_string())?;
-                }
-                receipt = true;
-            }
-            Event::Packet(packet) if receipt => {
-                let reader = driver.reader();
-                let stream = (0..reader.track_count())
-                    .find(|&i| {
-                        reader
-                            .track(i)
-                            .is_some_and(|track| track.id() == packet.track())
-                    })
-                    .ok_or("seek packet track is absent")?;
-                let [pts, dts, duration] = native_clocks(&packet);
-                let payload = packet.payload();
-                let sync = packet.random_access() == RandomAccess::Sync;
-                work.record(
-                    1,
-                    &[
-                        stream as u64,
-                        packet.track().0,
-                        pts,
-                        dts,
-                        duration,
-                        u64::from(sync),
-                    ],
-                    payload,
-                );
-                if let Some(trace) = &mut trace {
-                    let tick =
-                        |value: Option<i64>| value.map_or("null".into(), |tick| tick.to_string());
-                    writeln!(
-                        trace,
-                        "{{\"stream\":{stream},\"track\":{},\"pts\":{},\"dts\":{},\"duration\":{},\"key\":{sync},\"payload\":\"{}\"}}",
-                        packet.track().0, tick(packet.pts()), tick(packet.dts()), tick(packet.duration()),
-                        triergon_harness_protocol::hex(payload),
-                    ).map_err(|error| error.to_string())?;
-                }
-                packets += 1;
-            }
-            Event::Packet(_) => return Err("a packet preceded the facade seek receipt".into()),
-            _ => {}
-        }
+    let seek = driver.seek(request).map_err(|error| error.to_string())?;
+    if seek.requested != request.target {
+        return Err("seek receipt changed its request".into());
     }
-    if !receipt {
-        return Err("the facade did not publish a seek receipt".into());
+    let ticks = |time: Time| {
+        time.to_ticks(base, Rounding::TowardZero)
+            .map_err(|error| error.to_string())
+    };
+    let (requested, landing, discard) = (
+        ticks(seek.requested)?,
+        ticks(seek.landing)?,
+        ticks(seek.discard_until)?,
+    );
+    work.record(3, &[requested as u64, landing as u64, discard as u64], &[]);
+    if let Some(trace) = &mut trace {
+        writeln!(trace, "{{\"receipt\":[{requested},{landing},{discard}]}}")
+            .map_err(|error| error.to_string())?;
+    }
+    for _ in 0..limit {
+        let Some(packet) = driver.next_packet().map_err(|error| error.to_string())? else {
+            break;
+        };
+        let reader = driver.reader();
+        let track = packet.track();
+        let stream = (0..reader.track_count())
+            .find(|&i| reader.track(i).is_some_and(|info| info.id() == track))
+            .ok_or("seek packet track is absent")?;
+        let [pts, dts, duration] = native_clocks(&packet);
+        let payload = packet.payload();
+        let sync = packet.random_access() == RandomAccess::Sync;
+        work.record(
+            1,
+            &[stream as u64, track.0, pts, dts, duration, u64::from(sync)],
+            payload,
+        );
+        if let Some(trace) = &mut trace {
+            let tick = |value: Option<i64>| value.map_or("null".into(), |tick| tick.to_string());
+            writeln!(
+                trace,
+                "{{\"stream\":{stream},\"track\":{},\"pts\":{},\"dts\":{},\"duration\":{},\"key\":{sync},\"payload\":\"{}\"}}",
+                track.0, tick(packet.pts()), tick(packet.dts()), tick(packet.duration()),
+                triergon_harness_protocol::hex(payload),
+            ).map_err(|error| error.to_string())?;
+        }
     }
     Ok(())
 }
@@ -549,8 +511,8 @@ pub(super) fn operation<'a>(
     match (prefix, args.as_slice()) {
         ("facade-probe-", args) => probe::prepare(input, args),
         ("any-ts-au-" | "ts-au-", args) => access_units(input, args),
-        ("any-ts-controls-", [size]) => ts_controls::prepare(input, size),
-        ("any-ts-controls-", [size, "boundary"]) => ts_controls::prepare_boundary(input, size),
+        ("any-ts-controls-", [size]) => ts_controls::prepare(input, size, false),
+        ("any-ts-controls-", [size, "boundary"]) => ts_controls::prepare(input, size, true),
         ("ts-seek-", args) | ("any-seek-", ["ts", args @ ..]) => transport_seek(input, args),
         ("any-seek-", ["mkv", args @ ..]) => container_seek(input, SourceFormat::Matroska, args),
         ("any-seek-", ["mp4", args @ ..]) => container_seek(input, SourceFormat::Isobmff, args),

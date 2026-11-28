@@ -98,48 +98,6 @@ fn source_event(
     }
 }
 
-pub(super) fn prepare<'a>(input: &'a [u8], size: &str) -> Result<Operation<'a>, String> {
-    let (_, format) = transport_size(size)?;
-    let pool = Budget::new(64 << 20).map_err(|error| error.to_string())?;
-    Ok(Operation {
-        name: "facade-mpegts-controls",
-        run: Box::new(move |work, mut trace| {
-            let reader = reader(input, &pool, format)?;
-            let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
-            while let Some(event) = driver.next_event().map_err(|error| error.to_string())? {
-                match event {
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::Transport(packet))) => work
-                        .record_trace(
-                            &mut trace,
-                            1,
-                            &[
-                                packet
-                                    .source_id
-                                    .ok_or("facade carrier lacks a source identity")?
-                                    .0,
-                                packet.source_offset,
-                                u64::from(packet.pid),
-                                u64::from(packet.continuity_counter),
-                                u64::from(packet.payload_unit_start),
-                                packet.payload_source_offset,
-                            ],
-                            &packet.source,
-                        )?,
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::Continuity { pid, outcome })) => {
-                        continuity(work, &mut trace, pid, outcome)?;
-                    }
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::Source(event))) => {
-                        source_event(work, &mut trace, event.event())?;
-                    }
-                    Event::Packet(_) => {}
-                    other => return Err(format!("unexpected transport control: {other:?}")),
-                }
-            }
-            Ok(())
-        }),
-    })
-}
-
 fn fault_fields(fault: &triergon::mpegts::stream::TraceFault) -> Result<[u64; 3], String> {
     use triergon::Error;
     use triergon::mpegts::stream::FaultKind;
@@ -294,9 +252,11 @@ fn packet_boundary(
     )
 }
 
-pub(super) fn prepare_boundary<'a>(input: &'a [u8], size: &str) -> Result<Operation<'a>, String> {
-    use triergon::{AnyPacket, Error};
-
+pub(super) fn prepare<'a>(
+    input: &'a [u8],
+    size: &str,
+    boundary: bool,
+) -> Result<Operation<'a>, String> {
     let (_, format) = transport_size(size)?;
     let pool = Budget::new(64 << 20).map_err(|error| error.to_string())?;
     Ok(Operation {
@@ -305,57 +265,93 @@ pub(super) fn prepare_boundary<'a>(input: &'a [u8], size: &str) -> Result<Operat
             let reader = reader(input, &pool, format)?;
             let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
             while let Some(event) = driver.next_event().map_err(|error| error.to_string())? {
-                match event {
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::Source(source))) => {
-                        boundary_source(source.event(), work, &mut trace)?;
+                if boundary {
+                    match event {
+                        Event::Other(AnyOther::MpegTs(event)) => {
+                            boundary_event(event, work, &mut trace)?;
+                        }
+                        Event::Packet(triergon::AnyPacket::MpegTs(packet)) => {
+                            packet_boundary(18, &packet, work, &mut trace)?;
+                        }
+                        other => {
+                            return Err(format!(
+                                "unexpected facade event at transport boundary: {other:?}"
+                            ));
+                        }
                     }
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::Interrupted {
-                        track,
-                        elementary_range,
-                        cause,
-                    })) => interrupted_access_unit(
-                        &track,
-                        elementary_range,
-                        cause.event(),
-                        work,
-                        &mut trace,
-                    )?,
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::InterruptedPes {
-                        source,
-                        boundary,
-                    })) => {
-                        interrupted_pes(source.event(), boundary.event(), work, &mut trace)?;
-                    }
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::VideoHeaders(packet))) => {
-                        packet_boundary(16, &packet, work, &mut trace)?;
-                    }
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::Unsupported {
-                        track,
-                        error:
-                            Error::Unsupported("MPEG-TS carriage has no admitted access-unit framer"),
-                    })) => {
-                        let stream = track.stream();
-                        work.record_trace(
-                            &mut trace,
-                            17,
-                            &[u64::from(stream.pid), u64::from(stream.stream_type)],
-                            &stream.descriptor_bytes,
-                        )?;
-                    }
-                    Event::Packet(AnyPacket::MpegTs(packet)) => {
-                        packet_boundary(18, &packet, work, &mut trace)?;
-                    }
-                    Event::Other(AnyOther::MpegTs(
-                        ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. },
-                    )) => {}
-                    other => {
-                        return Err(format!(
-                            "unexpected facade event at transport boundary: {other:?}"
-                        ));
+                } else {
+                    match event {
+                        Event::Other(AnyOther::MpegTs(event)) => {
+                            carrier_event(event, work, &mut trace)?;
+                        }
+                        Event::Packet(_) => {}
+                        other => return Err(format!("unexpected transport control: {other:?}")),
                     }
                 }
             }
             Ok(())
         }),
     })
+}
+
+fn carrier_event(
+    event: ReaderEvent,
+    work: &mut Totals,
+    trace: &mut Option<&mut dyn Write>,
+) -> Result<(), String> {
+    match event {
+        ReaderEvent::Transport(packet) => work.record_trace(
+            trace,
+            1,
+            &[
+                packet
+                    .source_id
+                    .ok_or("facade carrier lacks a source identity")?
+                    .0,
+                packet.source_offset,
+                u64::from(packet.pid),
+                u64::from(packet.continuity_counter),
+                u64::from(packet.payload_unit_start),
+                packet.payload_source_offset,
+            ],
+            &packet.source,
+        ),
+        ReaderEvent::Continuity { pid, outcome } => continuity(work, trace, pid, outcome),
+        ReaderEvent::Source(event) => source_event(work, trace, event.event()),
+        other => Err(format!("unexpected transport control: {other:?}")),
+    }
+}
+
+fn boundary_event(
+    event: ReaderEvent,
+    work: &mut Totals,
+    trace: &mut Option<&mut dyn Write>,
+) -> Result<(), String> {
+    match event {
+        ReaderEvent::Source(source) => boundary_source(source.event(), work, trace),
+        ReaderEvent::Interrupted {
+            track,
+            elementary_range,
+            cause,
+        } => interrupted_access_unit(&track, elementary_range, cause.event(), work, trace),
+        ReaderEvent::InterruptedPes { source, boundary } => {
+            interrupted_pes(source.event(), boundary.event(), work, trace)
+        }
+        ReaderEvent::VideoHeaders(packet) => packet_boundary(16, &packet, work, trace),
+        ReaderEvent::Unsupported {
+            track,
+            error:
+                triergon::Error::Unsupported("MPEG-TS carriage has no admitted access-unit framer"),
+        } => {
+            let stream = track.stream();
+            work.record_trace(
+                trace,
+                17,
+                &[u64::from(stream.pid), u64::from(stream.stream_type)],
+                &stream.descriptor_bytes,
+            )
+        }
+        ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. } => Ok(()),
+        other => Err(format!("unexpected transport boundary event: {other:?}")),
+    }
 }
