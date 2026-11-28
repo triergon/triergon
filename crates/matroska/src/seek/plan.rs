@@ -3,7 +3,7 @@
 //! complete on the reader's sole core InputCursor before any receipt is emitted.
 use super::Cue;
 use crate::configuration::Configuration;
-use crate::step::{ParseStep, Required, check};
+use crate::step::{ParseStep, check};
 use crate::track::Track;
 use crate::{Error, Result};
 use std::sync::atomic::AtomicBool;
@@ -84,8 +84,8 @@ enum Phase {
     Preroll,
     Clock,
     Index,
-    Stop,
-    Done,
+    Stop(Cue),
+    Done(SeekPlan),
 }
 #[derive(Debug)]
 pub(crate) struct SeekPlanJob {
@@ -109,7 +109,6 @@ pub(crate) struct SeekPlanJob {
     track_count: usize,
     before: usize,
     stop: Option<u64>,
-    result: Option<SeekPlan>,
     failed: bool,
 }
 impl SeekPlanJob {
@@ -158,7 +157,6 @@ impl SeekPlanJob {
             track_count: 0,
             before: 0,
             stop: None,
-            result: None,
             failed: false,
         })
     }
@@ -185,7 +183,7 @@ impl SeekPlanJob {
     ) -> Result<ParseStep<SeekPlan>> {
         loop {
             check(cancel)?;
-            if let Some(result) = self.result {
+            if let Phase::Done(result) = self.phase {
                 return Ok(ParseStep::Event(result));
             }
             if !work.try_charge(1) {
@@ -234,8 +232,7 @@ impl SeekPlanJob {
                                 self.preroll && i128::from(cue.ticks) <= self.requested_ticks
                             })
                         });
-                        self.best = cue;
-                        if cue.is_none() {
+                        let Some(cue) = cue else {
                             self.finish(LandingPlan::Scan(ScanPlan {
                                 start: self.first_cluster,
                                 stop: None,
@@ -245,9 +242,9 @@ impl SeekPlanJob {
                                 replay_whole_cluster: self.preroll,
                             }));
                             continue;
-                        }
+                        };
                         self.at = 0;
-                        self.phase = Phase::Stop;
+                        self.phase = Phase::Stop(cue);
                         continue;
                     }
                     let cue = cues[self.at];
@@ -273,8 +270,7 @@ impl SeekPlanJob {
                         }
                     }
                 }
-                Phase::Stop => {
-                    let cue = self.best.required("missing planned cue")?;
+                Phase::Stop(cue) => {
                     let tail_gap = self.preroll
                         && self.before == self.track_count
                         && i128::from(cue.ticks) < self.target_ticks;
@@ -319,12 +315,12 @@ impl SeekPlanJob {
                             Some(self.stop.map_or(next.cluster, |old| old.min(next.cluster)));
                     }
                 }
-                Phase::Done => return Err(Error::Invalid("missing completed seek plan")),
+                Phase::Done(result) => return Ok(ParseStep::Event(result)),
             }
         }
     }
     fn finish(&mut self, landing: LandingPlan) {
-        self.result = Some(SeekPlan {
+        self.phase = Phase::Done(SeekPlan {
             requested_ns: self.requested,
             discard_until_ns: self.requested,
             preroll_ns: self.roll,
@@ -335,7 +331,6 @@ impl SeekPlanJob {
             },
             landing,
         });
-        self.phase = Phase::Done;
     }
 }
 
