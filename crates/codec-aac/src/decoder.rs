@@ -671,7 +671,7 @@ impl Core {
         block_start: usize,
         out: &mut AudioFrame,
         blocks: usize,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         for e in &mut self.elements {
             e.decoded = DecodedChannels::None;
         }
@@ -683,7 +683,6 @@ impl Core {
         let fixed_raw = F::RAW && self.configuration().channel_config != 0;
         let mut raw_elements = 0;
         let mut last_elem: Option<usize> = None;
-        let mut layout_changed = false;
         loop {
             if br.left() < 3 {
                 return Err(DecodeError::Invalid("missing END element"));
@@ -747,7 +746,6 @@ impl Core {
                             channel_config: 2,
                             ..self.configuration()
                         });
-                        layout_changed = true;
                         ei = self.element_index(id, tag, o);
                     }
                     let ei =
@@ -778,14 +776,11 @@ impl Core {
                         let (slots, unordered) = pce_slots(&p, true);
                         self.switch_layout(slots, unordered, out, blocks)?;
                         self.pce = Some(p);
-                        layout_changed = true;
                     }
                     last_elem = None;
                 }
                 ElementId::Fil => {
-                    if self.decode_fil::<F>(br, last_elem, out, blocks)? {
-                        layout_changed = true;
-                    }
+                    self.decode_fil::<F>(br, last_elem, out, blocks)?;
                 }
                 ElementId::End => break,
             }
@@ -808,25 +803,25 @@ impl Core {
             ));
         }
         F::finish(self, out);
-        Ok(layout_changed)
+        Ok(())
     }
 
     /// fill_element(): an SBR payload for `last_elem`, the element it follows, or an
-    /// encoder signature. Returns whether the payload changed the layout.
+    /// encoder signature.
     fn decode_fil<F: Framing>(
         &mut self,
         br: &mut CachedBitReader<'_>,
         last_elem: Option<usize>,
         out: &mut AudioFrame,
         blocks: usize,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let mut count = br.read(4) as usize;
         if count == 15 {
             count += br.read(8) as usize;
             count -= 1;
         }
         if count == 0 {
-            return Ok(false);
+            return Ok(());
         }
         let end = br.position() + count * 8;
         if (br.left() as usize) < count * 8 {
@@ -845,14 +840,13 @@ impl Core {
         {
             self.skip_samples = 1024;
         }
-        let mut layout_changed = false;
         if let (EXT_SBR_DATA | EXT_SBR_DATA_CRC, Some(ei)) = (ext, last_elem) {
             let saved_end = br.end();
             br.set_end(end);
             let crc = ext == EXT_SBR_DATA_CRC;
             let r = self.decode_sbr_ext(br, ei, crc, bits, out, blocks);
             br.set_end(saved_end);
-            layout_changed = r?;
+            r?;
         }
         // skip the remainder of the fill element
         let pos = br.position();
@@ -861,7 +855,7 @@ impl Core {
         } else if pos > end {
             return Err(DecodeError::Invalid("extension payload overrun"));
         }
-        Ok(layout_changed)
+        Ok(())
     }
 
     fn decode_sce(
@@ -922,7 +916,7 @@ impl Core {
         bits: usize,
         out: &mut AudioFrame,
         blocks: usize,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let sf_index = self.configuration().frequency_index();
         let is_cpe = self.elements[ei].kind == ElementId::Cpe;
         // A mono stream whose very first frame carries SBR is output as stereo (FFmpeg assumes
@@ -930,12 +924,11 @@ impl Core {
         let to_stereo =
             self.frames_out == 0 && !self.ps_active() && !is_cpe && self.slots.len() == 1;
         let channels = if to_stereo { 2 } else { self.layout.channels() };
-        let mut changed = false;
         if !self.sbr_active() {
             // implicit SBR signalling: FFmpeg switches the output to twice the core rate
             if SAMPLE_RATES[sf_index] > 48000 {
                 self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
-                return Ok(false);
+                return Ok(());
             }
             // Every element runs SBR from now on; its state and the longer output are
             // charged before SBR starts.
@@ -958,7 +951,6 @@ impl Core {
                 }
             }
             self.extension = ExtensionMode::Sbr;
-            changed = true;
         } else if to_stereo {
             self.make_room(out, channels, self.frame_len(), blocks)?;
         }
@@ -990,9 +982,8 @@ impl Core {
         if to_stereo {
             self.extension = ExtensionMode::SbrWithParametricStereo;
             self.rebuild_layout()?;
-            changed = true;
         }
-        Ok(changed)
+        Ok(())
     }
 
     fn finish_raw(&mut self, frame: &mut AudioFrame) {
