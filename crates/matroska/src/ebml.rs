@@ -214,7 +214,7 @@ impl ChildCursor {
             .checked_add(usize::try_from(size).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
         if end > self.end {
-            return Err(Error::Truncated);
+            return Err(Error::Invalid("element exceeds parent"));
         }
         self.at = end;
         Ok(ChildStep::Child(Child {
@@ -249,6 +249,19 @@ mod tests {
         assert!(matches!(
             cursor.step(b"abc", &mut WorkBudget::new(1), &AtomicBool::new(false)),
             Err(Error::Truncated)
+        ));
+    }
+
+    #[test]
+    fn a_child_cannot_cross_a_complete_parent_boundary() {
+        let mut cursor = ChildCursor::new(0..3);
+        assert!(matches!(
+            cursor.step(
+                &[0xec, 0x82, 0],
+                &mut WorkBudget::new(1),
+                &AtomicBool::new(false)
+            ),
+            Err(Error::Invalid("element exceeds parent"))
         ));
     }
 }

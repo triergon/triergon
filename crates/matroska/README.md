@@ -171,6 +171,8 @@ Both blocking openers accept a complete Segment with Tracks and no Clusters.
 Its metadata is available and packet reads return end of input (RFC 9559 §4.5).
 A seekable source that reports a position different from the requested byte
 offset returns `Error::Transport`.
+A child whose declared body crosses its complete parent's boundary is invalid.
+When the source ends before the parent is complete, the error is `Error::Truncated`.
 Empty Channels, SamplingFrequency and TrackTimestampScale elements take their
 schema defaults of 1, 8000 Hz and 1.0, respectively.
 After a source or parse error, `BlockingReader::restart_with` opens a fresh
