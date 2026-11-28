@@ -71,13 +71,15 @@ use triergon_ass::{Change, Fonts, Options, Renderer, Script, Settings, Size};
 use triergon_core::{Budget, Bytes};
 
 let budget = Budget::new(256 << 20)?;
-let font = Bytes::copy_from_slice(&budget, &std::fs::read("Arimo-Regular.ttf")?)?;
+let font = Bytes::try_from_vec(&budget, std::fs::read("Arimo-Regular.ttf")?)
+    .map_err(|refused| refused.error)?;
 let fonts = Fonts {
     attached: vec![font],
     default_family: Some(b"Arimo".to_vec()),
     default_font: None,
 };
-let mut settings = Settings::new(Size::new(1920, 1080));
+let (width, height) = (1920, 1080);
+let mut settings = Settings::new(Size::new(width as u32, height as u32));
 settings.storage = Some(Size::new(1280, 720)); // the video's size
 let mut renderer = Renderer::new(&budget, &settings, &fonts)?;
 let options = Options { extract_fonts: true, ..Options::default() };
@@ -86,11 +88,10 @@ let frame = renderer.render(&mut script, 61_500)?;
 if frame.change == Change::None {
     // Keep showing the previous frame's images.
 }
+let stride = width * 4;
+let mut rgba = vec![0; height * stride];
 for image in frame.images {
-    // Blend `image.colour` (alpha inverted) through each alpha row.
-    for (row, alpha) in image.rows().enumerate() {
-        let _ = (image.x, image.y + row as i32, alpha);
-    }
+    image.blend_rgba(&mut rgba, width, height, stride)?;
 }
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -203,6 +204,10 @@ selective style overrides), in the frame and storage size and margins of its
   `ass_render_frame` reports: `Change::Content` when the image count differs or an image's size,
   stride, colour or bitmap does, `Change::Positions` when only places do, else
   `Change::None`. A frame of a script without events reports new content.
+
+`Image::blend_rgba` composites an image over a caller-owned straight-alpha
+RGBA frame, clipped to the frame dimensions. Draw the images in order and use
+`Rgba::opacity` for colour opacity when compositing in another format.
 
 Settings beyond the frame and storage size (margins, `use_margins`, a pixel
 aspect, font scale, line spacing and position) follow libass's formulas.

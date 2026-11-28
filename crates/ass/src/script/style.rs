@@ -58,6 +58,11 @@ impl Rgba {
         self.0 as u8
     }
 
+    /// Opacity: 0 is invisible, 255 opaque.
+    pub const fn opacity(self) -> u8 {
+        255 - self.a()
+    }
+
     /// The colour with its alpha replaced.
     #[must_use]
     pub const fn with_alpha(self, alpha: u8) -> Self {

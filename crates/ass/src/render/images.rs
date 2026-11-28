@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use triergon_core::{Budget, BudgetVec, Result};
+use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_raster::compat::libass::{Clip, ClipFrame, Colour, PlacedBitmap};
 use triergon_raster::{Bitmap, Limits, Rect};
 
@@ -156,6 +156,62 @@ impl Image {
         })
     }
 
+    /// Composites this image over a straight-alpha RGBA frame, clipped to its
+    /// `width` and `height` in pixels. `stride` is the distance in bytes between
+    /// row starts. Pixels outside the image and row padding keep their values.
+    /// Each resulting component is rounded to the nearest byte.
+    ///
+    /// Returns [`Error::Invalid`] for a short stride, [`Error::Truncated`] for
+    /// a short frame, or [`Error::Overflow`] if its extent overflows `usize`.
+    /// Validation precedes any pixel writes.
+    pub fn blend_rgba(
+        &self,
+        frame: &mut [u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+    ) -> Result<()> {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let row_bytes = width.checked_mul(4).ok_or(Error::Overflow)?;
+        if stride < row_bytes {
+            return Err(Error::Invalid("RGBA frame stride"));
+        }
+        let extent = (height - 1)
+            .checked_mul(stride)
+            .and_then(|at| at.checked_add(row_bytes))
+            .ok_or(Error::Overflow)?;
+        let frame = frame.get_mut(..extent).ok_or(Error::Truncated)?;
+        let (left, skip_x, columns) = overlap(self.x, self.width, width);
+        let (top, skip_y, rows) = overlap(self.y, self.height, height);
+        let opacity = u32::from(self.colour.opacity());
+        if columns == 0 || opacity == 0 {
+            return Ok(());
+        }
+        let colour = [self.colour.r(), self.colour.g(), self.colour.b()];
+        for (y, coverages) in self.rows().skip(skip_y).take(rows).enumerate() {
+            let start = (top + y) * stride + left * 4;
+            let pixels = frame[start..start + columns * 4].chunks_exact_mut(4);
+            for (pixel, &coverage) in pixels.zip(&coverages[skip_x..skip_x + columns]) {
+                let alpha = u32::from(coverage) * opacity;
+                if alpha == 0 {
+                    continue;
+                }
+                const FULL: u32 = 255 * 255;
+                let source = alpha * 255;
+                let destination = (FULL - alpha) * u32::from(pixel[3]);
+                let combined = source + destination;
+                for (channel, component) in pixel[..3].iter_mut().zip(colour) {
+                    let value = u32::from(component) * source + u32::from(*channel) * destination;
+                    *channel = ((value + combined / 2) / combined) as u8;
+                }
+                pixel[3] = ((combined + FULL / 2) / FULL) as u8;
+            }
+        }
+        Ok(())
+    }
+
     /// Moves the image down by `shift` rows, cutting it to `frame_height`.
     pub(super) fn shift(&mut self, shift: i32, frame_height: i32) {
         let mut y = self.y.wrapping_add(shift);
@@ -178,6 +234,50 @@ impl Image {
 
     fn is_transparent(&self) -> bool {
         self.colour.0 & 0xff == 0xff
+    }
+}
+
+fn overlap(origin: i32, length: usize, frame_length: usize) -> (usize, usize, usize) {
+    let start = origin.max(0) as usize;
+    let skipped = origin.min(0).unsigned_abs() as usize;
+    let count = length
+        .saturating_sub(skipped)
+        .min(frame_length.saturating_sub(start));
+    (start, skipped, count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn straight_alpha_blend_clips_and_preserves_padding() -> Result<()> {
+        let budget = Budget::new(4096)?;
+        let mut bitmap = Bitmap::new(&budget, 3, 2, &Limits::default())?;
+        for (row, coverage) in bitmap.rows_mut().zip([[255; 3], [0, 128, 255]]) {
+            row.copy_from_slice(&coverage);
+        }
+        let image = Image {
+            kind: ImageKind::Fill,
+            x: -1,
+            y: -1,
+            colour: Rgba(0xff00_007f),
+            width: 3,
+            height: 2,
+            column: 0,
+            row: 0,
+            stride: bitmap.stride(),
+            source: Source::Own(Arc::new(bitmap)),
+        };
+        let mut frame = [0, 0, 255, 128, 10, 20, 30, 0, 11, 22, 33, 44];
+        assert_eq!(
+            image.blend_rgba(&mut frame[..7], 2, 1, 12),
+            Err(Error::Truncated)
+        );
+        assert_eq!(frame, [0, 0, 255, 128, 10, 20, 30, 0, 11, 22, 33, 44]);
+        image.blend_rgba(&mut frame, 2, 1, 12)?;
+        assert_eq!(frame, [102, 0, 153, 160, 255, 0, 0, 128, 11, 22, 33, 44]);
+        Ok(())
     }
 }
 
