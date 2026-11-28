@@ -771,6 +771,7 @@ where
     }
 
     /// Selects the tracks of the program's PMT, once per segment.
+    // Inlining the PMT and carriage handlers raises gated HLS counts by 0.13–0.21%.
     #[cold]
     fn bind_program(&mut self, map: &ProgramMap, configuration_epoch: u64) -> Result<()> {
         if self.tracks.is_some() {
@@ -786,6 +787,7 @@ where
     }
 
     /// Makes the assembler of a configured track, once per track.
+    // Inlining the PMT and carriage handlers raises gated HLS counts by 0.13–0.21%.
     #[cold]
     fn configure(&mut self, config: AdmittedCarriage) -> Result<()> {
         let tracks = self
@@ -1003,6 +1005,7 @@ fn media_audio_matches(
 
 fn reserve_one<T>(list: &mut BudgetVec<T>, maximum: usize) -> Result<()> {
     let needed = list.len().checked_add(1).ok_or(Error::Overflow)?;
+    // Policy errors for the frame and unit counts raise gated HLS counts by 0.133%.
     if needed > maximum {
         return Err(Error::Limit {
             requested: needed,

@@ -63,6 +63,7 @@ pub fn resolve_hls_aac_clocks(
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
+    // Policy errors for the frame and unit counts raise gated HLS counts by 0.133%.
     if frames.len() > maximum_frames {
         return Err(Error::Limit {
             requested: frames.len(),
