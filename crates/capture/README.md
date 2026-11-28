@@ -11,9 +11,9 @@ caller.
 ## Usage
 
 ```rust
-use triergon_capture::{Orientation, Session, SessionConfig};
+use triergon_capture::{FrameRate, Orientation, Session, SessionConfig};
 
-let mut session = Session::open(&SessionConfig::with_rate_rule(320, 180, 500_000))?;
+let mut session = Session::open(&SessionConfig::new(320, 180, 500_000, FrameRate::Fps30))?;
 let rgba = vec![0u8; 320 * 180 * 4];           // one frame from the caller
 let mut out = Vec::new();                       // any `Sink`
 let report = session.encode(&rgba, Orientation::BottomUp, &mut out)?;
@@ -23,7 +23,8 @@ assert!(report.picture.key && out.len() == report.ts_bytes && out.len() % 188 ==
 ```
 
 `SessionConfig` holds `width`, `height`, `bit_rate`, `max_rate`, `vbv_bits`, `gop` and
-`mux` (a `MuxConfig`). `SessionConfig::with_rate_rule(width, height, b)` sets
+`mux` (a `MuxConfig`), plus the MPEG-1 `frame_rate`.
+`SessionConfig::new(width, height, b, frame_rate)` sets
 `max_rate = b·7/5`, `vbv_bits = b/7`, `gop = 30` and the default multiplex. `Session::geometry()`
 gives the visible and coded sizes. The optional `reference-trace` feature exposes the
 last converted input, reconstructed picture and accumulated VBV underflow bits through
@@ -38,9 +39,9 @@ does on Linux AArch64.
 | Stage | Behaviour |
 |---|---|
 | Conversion | `triergon_pixel::Converter`: BT.601, limited range, top-down or bottom-up input |
-| Encoding | `triergon_codec_mpeg1::Encoder`: I and P pictures, sequence header before every I picture, 30 Hz |
+| Encoding | `triergon_codec_mpeg1::Encoder`: I and P pictures, sequence header before every I picture, any MPEG-1 picture rate |
 | Multiplex | `triergon_mpegts::mux::Muxer`: PAT, PMT, DVB SDT, one PES per picture |
-| Timing | Picture k has PTS = 3000·(k+1) and DTS = 3000·k on the 90 kHz clock; PCR = DTS·300 |
+| Timing | DTS is the frame index times the exact period, and PTS is one period ahead. Both round down to 90 kHz ticks. PCR is DTS·300. |
 | Start | The first output is SDT, PAT, PMT and a sequence-header I picture |
 
 ## Behaviour and limits

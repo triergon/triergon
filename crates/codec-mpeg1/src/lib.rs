@@ -58,7 +58,8 @@ pub enum FrameRate {
 }
 
 impl FrameRate {
-    const fn ratio(self) -> (u32, u32) {
+    /// The exact picture rate as a numerator and denominator in pictures per second.
+    pub const fn ratio(self) -> (u32, u32) {
         match self {
             Self::Fps24Ntsc => (24_000, 1_001),
             Self::Fps24 => (24, 1),

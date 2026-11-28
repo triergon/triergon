@@ -15,7 +15,7 @@ mod session;
 
 pub use error::{CaptureError, Result, SinkError};
 pub use session::{FrameReport, Session, SessionConfig, Sink};
-pub use triergon_codec_mpeg1::EncodedPicture;
+pub use triergon_codec_mpeg1::{EncodedPicture, FrameRate};
 pub use triergon_mpegts::mux::MuxConfig;
 pub use triergon_pixel::Orientation;
 #[cfg(feature = "reference-trace")]

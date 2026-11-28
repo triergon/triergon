@@ -19,7 +19,9 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use triergon_capture::{Orientation, PictureView, Plane, Session, SessionConfig, Sink, SinkError};
+use triergon_capture::{
+    FrameRate, Orientation, PictureView, Plane, Session, SessionConfig, Sink, SinkError,
+};
 use triergon_harness_runner::{BenchLine, Boundary, Timer, failed};
 
 struct HashSink {
@@ -204,7 +206,7 @@ fn worker_main() -> ExitCode {
     };
     let options = &args[positional..];
     let config = |bitrate| {
-        let mut cfg = SessionConfig::with_rate_rule(w, h, bitrate);
+        let mut cfg = SessionConfig::new(w, h, bitrate, FrameRate::Fps30);
         if !options.is_empty() {
             configure(&mut cfg, options)?;
         }
@@ -215,7 +217,7 @@ fn worker_main() -> ExitCode {
             let Some(rgba) = load(&args[6]) else {
                 return fail("input");
             };
-            let cfg = SessionConfig::with_rate_rule(w, h, 2_500_000);
+            let cfg = SessionConfig::new(w, h, 2_500_000, FrameRate::Fps30);
             let converted = |s: &Session, out: &mut Vec<u8>| {
                 out.extend_from_slice(&s.converted().visible_yuv420());
             };

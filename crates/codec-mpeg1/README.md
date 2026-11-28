@@ -76,7 +76,7 @@ charges a caller's `Budget`.
   source picture (a keepalive). The first I picture runs a trial pass to seed the intra
   rate model.
 - The picture rate controls the sequence header, GOP time code and VBV refill.
-  Timestamps belong to the caller or muxer.
+  `FrameRate::ratio()` gives the exact rate for callers assigning timestamps.
 - A nonzero `vbv_underflow_bits` means some picture exceeded the modelled buffer
   occupancy.
 
