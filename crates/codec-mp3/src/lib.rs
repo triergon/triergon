@@ -108,19 +108,7 @@ impl Decoder {
     ///
     /// Refuses an invalid or free-format frame and a storage charge the pool cannot cover.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        let header = MpegAudioHeader::from_bytes(au).ok_or_else(|| {
-            out.clear();
-            DecodeError::Invalid("frame header")
-        })?;
-        let length = header.frame_bytes().ok_or_else(|| {
-            out.clear();
-            DecodeError::Unsupported("free-format frame")
-        })?;
-        let decoded = self.decode_body(&header, &au[..length.min(au.len())], out);
-        if decoded.is_err() {
-            out.clear();
-        }
-        decoded
+        self.decode_frame(au, out).inspect_err(|_| out.clear())
     }
 
     /// Drop the bit reservoir and the filter bank and overlap history after a
@@ -135,12 +123,12 @@ impl Decoder {
         }
     }
 
-    fn decode_body(
-        &mut self,
-        header: &MpegAudioHeader,
-        frame: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<(), DecodeError> {
+    fn decode_frame(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
+        let header = MpegAudioHeader::from_bytes(au).ok_or(DecodeError::Invalid("frame header"))?;
+        let length = header
+            .frame_bytes()
+            .ok_or(DecodeError::Unsupported("free-format frame"))?;
+        let frame = &au[..length.min(au.len())];
         let state: &mut State = match &mut self.state {
             Some(state) => state,
             slot => slot.insert(Charged::boxed(&self.budget, State::new())?),
@@ -157,12 +145,12 @@ impl Decoder {
         out.samples_per_channel = samples;
         let planes = &mut out.planes;
         match header.layer {
-            MpegLayer::I => layer1::decode(header, frame, &mut state.synthesis, planes),
-            MpegLayer::II => layer2::decode(header, frame, &mut state.synthesis, planes),
+            MpegLayer::I => layer1::decode(&header, frame, &mut state.synthesis, planes),
+            MpegLayer::II => layer2::decode(&header, frame, &mut state.synthesis, planes),
             MpegLayer::III => {
                 state
                     .layer3
-                    .decode(header, frame, &mut state.synthesis, planes, self.policy)?;
+                    .decode(&header, frame, &mut state.synthesis, planes, self.policy)?;
             }
         }
         Ok(())
