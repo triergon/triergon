@@ -144,6 +144,28 @@ fn an_unrelated_pool_cannot_admit_a_charged_source_as_operation_storage() {
 }
 
 #[test]
+fn owned_openers_without_an_explicit_pool_use_the_input_pool() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let cancel = AtomicBool::new(false);
+    for make_source in [
+        BlockingSource::owned,
+        triergon_matroska::compat::block_additions::owned_source,
+    ] {
+        let input = OwnedInputBytes::try_from_vec(&pool, source()).unwrap();
+        let root = input.as_bytes().clone();
+        let mut reader = BlockingReader::open_source(
+            make_source(input).with_payload_ownership(PayloadOwnership::SharedBounded),
+            Limits::default(),
+        )
+        .unwrap();
+        let packet = reader.next_packet(&cancel).unwrap().unwrap();
+        assert_eq!(packet.data.as_ref().as_ptr(), input_payload(&root).as_ptr());
+        assert_eq!(packet.data.as_ref(), b"xy");
+    }
+    assert_eq!(pool.used(), Budget::control_storage_bytes());
+}
+
+#[test]
 fn explicit_seek_preserves_old_retained_packet_and_current_input_owner() {
     let (_, root, mut reader) = open(PayloadOwnership::SharedBounded);
     let cancel = AtomicBool::new(false);

@@ -39,9 +39,9 @@ while let Some(p) = reader.next_typed_packet(&cancel)? {
 Use `BlockingReader::open` for forward-only input and
 `BlockingReader::open_seekable` for random access. The corresponding `_in`
 methods accept the caller's pool. Use `BlockingSource::owned(input)` with
-`BlockingReader::open_source_in` to read and seek
-within an already charged `OwnedInputBytes`. A `BlockingSource` also selects
-the payload ownership policy. `open_in` uses the caller's `Budget`.
+`BlockingReader::open_source` to read and seek within an `OwnedInputBytes`
+using its existing pool. If you pass a pool through `open_source_in`, it must
+match the input's pool. A `BlockingSource` also selects the payload ownership policy.
 `compat::block_additions::owned_source` selects the WebM compatibility policy
 for immutable input.
 `next_packet` returns the plain `Packet` and refuses packets that carry block
