@@ -106,6 +106,21 @@ impl<S: Source> Source for MatroskaStartupSource<S> {
     }
 }
 
+/// Readiness after a bounded inspection of the current packet.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Observed {
+    NotReady = 0,
+    Ready = 1,
+    Pending = 2,
+}
+
+impl Observed {
+    const fn decided(ready: bool) -> Self {
+        if ready { Self::Ready } else { Self::NotReady }
+    }
+}
+
 #[derive(Debug)]
 struct Readiness {
     configuration: Configuration,
@@ -178,13 +193,14 @@ impl Readiness {
             _ => None,
         };
         if let Some(observed) = observed {
-            let Some(ready) = observed else {
-                return Ok(false);
-            };
-            if ready {
-                self.waiting &= !bit;
-            }
-            return Ok(true);
+            return Ok(match observed {
+                Observed::Pending => false,
+                Observed::Ready => {
+                    self.waiting &= !bit;
+                    true
+                }
+                Observed::NotReady => true,
+            });
         }
         if self.pgs & bit == 0 {
             return Ok(true);

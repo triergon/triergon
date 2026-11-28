@@ -1,4 +1,5 @@
 //! Audio parameter observations for the admitted Matroska startup profiles.
+use super::Observed;
 use crate::matroska::superseded_aac::superseded_aac_lc_parameters;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};
@@ -26,7 +27,7 @@ impl AudioProbe {
         track: &Track,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Observed> {
         let parser = match &mut self.aac {
             Some(parser) => parser,
             slot @ None => {
@@ -37,10 +38,10 @@ impl AudioProbe {
                     _ if track.legacy_aac_profile() == Some(LegacyAacProfile::LowComplexity) => {
                         None
                     }
-                    _ => return Ok(Some(false)),
+                    _ => return Ok(Observed::NotReady),
                 };
                 if !work.try_charge(1) {
-                    return Ok(None);
+                    return Ok(Observed::Pending);
                 }
                 let payload = packet.packet.data.as_ref();
                 if payload.is_empty()
@@ -48,7 +49,7 @@ impl AudioProbe {
                         .pts
                         .is_none()
                 {
-                    return Ok(Some(false));
+                    return Ok(Observed::NotReady);
                 }
                 if let Some(family) = dolby {
                     // AC-3 decoder initialization already supplies a sample format.
@@ -56,7 +57,7 @@ impl AudioProbe {
                     // channel count available for discovery, independent of decoding.
                     let declared = (1.0..=f64::from(i32::MAX)).contains(&track.sample_rate)
                         && (1..=i32::MAX as u64).contains(&track.channels);
-                    return Ok(Some(
+                    return Ok(Observed::decided(
                         declared
                             || ac3::probe_header(payload).is_ok_and(|header| {
                                 header.family == family
@@ -73,7 +74,7 @@ impl AudioProbe {
                 }
                 let bit = 1_u64 << packet.packet.track;
                 if self.unavailable_aac & bit != 0 {
-                    return Ok(Some(false));
+                    return Ok(Observed::NotReady);
                 }
                 let configuration = &packet.configuration;
                 let Some(raw) = configuration.initialization_bytes(packet.packet.track) else {
@@ -84,7 +85,7 @@ impl AudioProbe {
                     if !ready {
                         self.unavailable_aac |= bit;
                     }
-                    return Ok(Some(ready));
+                    return Ok(Observed::decided(ready));
                 };
                 let source = AacSource {
                     source: output.source_id(),
@@ -107,15 +108,15 @@ impl AudioProbe {
                     }
                     Err(_) => {
                         self.unavailable_aac |= bit;
-                        return Ok(Some(false));
+                        return Ok(Observed::NotReady);
                     }
                 }
             }
         };
         let ready = Self::poll_aac(parser, work, cancel)?;
-        if let Some(ready) = ready {
+        if !matches!(ready, Observed::Pending) {
             self.aac = None;
-            if !ready {
+            if matches!(ready, Observed::NotReady) {
                 self.unavailable_aac |= 1_u64 << packet.packet.track;
             }
         }
@@ -126,9 +127,9 @@ impl AudioProbe {
         parser: &mut AacAscParser,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Observed> {
         let ready = match parser.step(work, cancel) {
-            Ok(BuildStep::Yield) => return Ok(None),
+            Ok(BuildStep::Yield) => return Ok(Observed::Pending),
             Ok(BuildStep::Ready(config)) => {
                 let facts = config.facts();
                 !facts.sbr.is_present()
@@ -142,6 +143,6 @@ impl AudioProbe {
             }
             Err(_) => false,
         };
-        Ok(Some(ready))
+        Ok(Observed::decided(ready))
     }
 }
