@@ -105,12 +105,8 @@ impl LatmPes {
     }
 
     /// The complete validated LATM PES, with its wire header and source ranges.
-    // Typed only with the PES shared apart from `TraceEvent::Pes`, as `SourceEvent::pes`.
     pub fn pes(&self) -> &crate::pes::Pes {
-        let TraceEvent::Pes(pes) = self.source.event() else {
-            unreachable!("LATM packet owns its source PES");
-        };
-        pes
+        self.source.pes()
     }
 }
 
