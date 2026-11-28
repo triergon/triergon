@@ -10,9 +10,9 @@ use crate::{
     CursorStatus, Next, Sample,
     compat::mov::{
         clocks::ClockField,
-        view::{PacketProjector, PacketView, ProjectedEdit},
+        view::{PacketProjector, PacketView},
     },
-    movie::EditList,
+    movie::{EditList, ProjectedEdit},
     table::{DecodeDeltas, SampleCursor, SampleTable},
 };
 use triergon_core::{Error, Result, Rounding, Time, TimeBase, WorkBudget};

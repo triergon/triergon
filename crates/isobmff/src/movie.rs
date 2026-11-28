@@ -74,6 +74,41 @@ fn raw_clock_fields(b: &[u8]) -> Result<(u32, u64)> {
     Ok((scale, duration))
 }
 
+/// The time base a track's `mdhd` timescale declares, or none for a zero timescale.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct SourceTimeBase(Option<TimeBase>);
+
+impl SourceTimeBase {
+    /// No usable time base: the declared timescale is zero.
+    pub const UNAVAILABLE: Self = Self(None);
+
+    /// The declared time base, `None` for a zero timescale.
+    pub const fn get(self) -> Option<TimeBase> {
+        self.0
+    }
+
+    /// The declared time base; `Error::Invalid` for a zero timescale.
+    pub fn require(self) -> Result<TimeBase> {
+        self.0.ok_or(Error::Invalid("zero media/movie timescale"))
+    }
+}
+
+impl From<TimeBase> for SourceTimeBase {
+    fn from(base: TimeBase) -> Self {
+        Self(Some(base))
+    }
+}
+
+impl std::fmt::Debug for SourceTimeBase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(base) => base.fmt(f),
+            None => f.write_str("Unavailable"),
+        }
+    }
+}
+
 /// A track's identity, media clock and handler, from its `tkhd`, `mdhd` and `hdlr` boxes,
 /// which are kept as read.
 #[derive(Debug)]
@@ -236,6 +271,7 @@ pub struct EditEntry {
     /// Fractional part of the media rate, in 1/65536 units.
     pub rate_fraction: i16,
 }
+
 impl EditEntry {
     /// Whether this is an empty edit (`media_time` -1), which presents no media.
     pub fn is_empty(&self) -> bool {
@@ -268,6 +304,18 @@ impl EditEntry {
                 .checked_add(movie_start)?,
         ))
     }
+}
+
+/// An edit-list entry placed on the movie timeline.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectedEdit {
+    /// The source edit with duration in movie ticks and origin in media ticks.
+    pub entry: EditEntry,
+    /// The presentation time at which the edit starts: the sum of the durations of
+    /// the entries before it.
+    pub movie_start: Time,
+    /// The `mvhd` time base in which `entry.segment_duration` counts.
+    pub movie_base: TimeBase,
 }
 
 /// A checked `elst` box of version 0 (32-bit fields) or 1 (64-bit fields), as Adobe F4V

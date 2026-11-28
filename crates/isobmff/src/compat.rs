@@ -30,10 +30,9 @@ pub mod mov {
     pub mod clock {
         //! Exact and stored packet times, track time bases and the clocks used
         //! by [`seekable_head_precedes`] to compare packets across tracks.
-        pub use super::clocks::{
-            ClockField, MediaClock, MediaClockCause, SchedulingClock, SourceTimeBase,
-        };
+        pub use super::clocks::{ClockField, MediaClock, MediaClockCause, SchedulingClock};
         pub use super::cursor::{ClockOrigin, PredecessorClock, seekable_head_precedes};
+        pub use crate::movie::SourceTimeBase;
     }
 
     pub mod packets {
@@ -60,7 +59,7 @@ pub mod mov {
             EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan,
             fragment_aac::FragmentAacTrimJob,
         };
-        pub use super::view::ProjectedEdit;
+        pub use crate::movie::ProjectedEdit;
     }
 
     pub mod seek {

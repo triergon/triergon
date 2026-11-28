@@ -2,42 +2,8 @@
 //! field holds it beside its exact value, a track's stream clock and the clock that
 //! orders packets across tracks. They are projections of the source ticks, which
 //! they never replace.
+use crate::movie::SourceTimeBase;
 use triergon_core::{Error, Result, Rounding, TickScale, Time, TimeBase};
-
-/// The time base a track's `mdhd` timescale declares, or none for a zero timescale.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct SourceTimeBase(Option<TimeBase>);
-
-impl SourceTimeBase {
-    /// No usable time base: the declared timescale is zero.
-    pub const UNAVAILABLE: Self = Self(None);
-
-    /// The declared time base, `None` for a zero timescale.
-    pub const fn get(self) -> Option<TimeBase> {
-        self.0
-    }
-
-    /// The declared time base; `Error::Invalid` for a zero timescale.
-    pub fn require(self) -> Result<TimeBase> {
-        self.0.ok_or(Error::Invalid("zero media/movie timescale"))
-    }
-}
-
-impl From<TimeBase> for SourceTimeBase {
-    fn from(base: TimeBase) -> Self {
-        Self(Some(base))
-    }
-}
-
-impl std::fmt::Debug for SourceTimeBase {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            Some(base) => base.fmt(f),
-            None => f.write_str("Unavailable"),
-        }
-    }
-}
 
 /// Why a track's stream clock is what it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -4,23 +4,11 @@ use crate::{
     Access, Sample,
     compat::mov::clocks::{ClockField, MediaClock},
     fields,
-    movie::{EditEntry, SampleDescription, TrackHeader},
+    movie::{ProjectedEdit, SampleDescription, TrackHeader},
     table::SampleTable,
 };
 use std::ops::Range;
 use triergon_core::{Bytes, Error, Result, Rounding, Time, TimeBase};
-
-/// An edit-list entry placed on the movie timeline.
-#[derive(Clone, Copy, Debug)]
-pub struct ProjectedEdit {
-    /// The source edit with duration in movie ticks and origin in media ticks.
-    pub entry: EditEntry,
-    /// The presentation time at which the edit starts: the sum of the durations of
-    /// the entries before it.
-    pub movie_start: Time,
-    /// The `mvhd` time base in which `entry.segment_duration` counts.
-    pub movie_base: TimeBase,
-}
 
 /// Projects one source sample, on its own, to the packet FFmpeg's MOV demuxer
 /// reports for it.
