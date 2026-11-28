@@ -115,103 +115,38 @@ struct FrameConfig {
 const _: () = assert!(size_of::<Option<FrameConfig>>() == 4);
 
 #[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Substream {
-    // ---- frame configuration ----
-    pub eac3: bool,
-    pub stream_type: StreamType,
-    pub audio_coding_mode: AudioCodingMode,
-    pub lfeon: bool,
+    phsflginu_pos: Option<usize>,
+    pub downmix: DownmixCodes,
+    pub features: FrameFeatures,
+    dba: [Dba; NCH],
     pub nfchans: usize,
-    pub fscod: u8,
     /// Index into the hearing-threshold table (fscod, or fscod2 for reduced rates).
     hth_idx: usize,
-    /// AC-3 bsid 9/10 (half/quarter rate) sample-rate shift for the bit allocation
-    /// (decays and hth band; FFmpeg 9.0.2, black-box; A/52:2018 has no such rule). 0 otherwise.
-    rate_shift: u32,
     pub num_blocks: usize,
-    pub bsid: u8,
-    pub dialnorm: u8,
-    pub chanmap: Option<u16>,
-    pub downmix: DownmixCodes,
-    configuration: Option<FrameConfig>,
-
-    // ---- E-AC-3 audfrm ----
-    ahte: bool,
-    snroffststr: u8,
-    blkswe: bool,
-    dithflage: bool,
-    bamode: bool,
-    frmfgaincode: bool,
-    dbaflde: bool,
-    skipflde: bool,
-    cplstre_blk: [bool; 6],
-    cplinu_blk: [bool; 6],
-    /// Exponent strategy per channel (fbw, CPL, LFE) per block.
-    expstr: [[ExpStrategy; 6]; NCH],
-    aht: [bool; NCH],
-    aht_read: [bool; NCH],
-    frmcsnroffst: u8,
-    frmfsnroffst: u8,
-    chinspxatten: [bool; 5],
-    spxattencod: [u8; 5],
-    firstspxcos: [bool; 5],
-    firstcplcos: [bool; 5],
-    firstcplleak: bool,
-    cplbndstrc_set_in_frame: bool,
-
-    // ---- block state ----
-    blksw: [bool; 5],
-    dithflag: [bool; 5],
     dynrng: [f32; 2],
-
-    spxinu: bool,
-    chinspx: [bool; 5],
     spxstrtf: usize,
     spxbegf: usize,
     spx_begin: usize,
     spx_end: usize,
-    spxbndstrc: [bool; 18],
     nspxbnds: usize,
     spxbndsz: [usize; 18],
     spxco: [[f32; 18]; 5],
     nblend: [[f32; 18]; 5],
     sblend: [[f32; 18]; 5],
-
-    cplinu: bool,
-    chincpl: [bool; 5],
-    phsflginu: bool,
-    phsflginu_pos: Option<usize>,
-    cplbegf: i32,
-    cplendf: i32,
-    cplbndstrc: [bool; 18],
     ncplsubnd: usize,
     ncplbnd: usize,
-    /// Coupling band index of each coupling sub-band (relative to cplbegf).
-    cpl_sb_band: [u8; 18],
     /// Coupling coordinates in Q29 (1.0 = 2^29); every coordinate is exact in it.
     cplco: [[i32; 18]; 5],
-    phsflg: [bool; 18],
     cplstrtmant: usize,
     cplendmant: usize,
-
-    rematflg: [bool; 4],
     nrematbd: usize,
-
     exps: [[u8; 256]; NCH],
     endmant: [usize; NCH],
     strtmant: [usize; NCH],
     bap: [[u8; 256]; NCH],
-    /// Bit allocation stages to re-run per channel.
-    ba_rerun: [BaRerun; NCH],
     ba_cache: [BaCache; NCH],
-    ba: BaParams,
-    csnroffst: u8,
-    fsnroffst: [u8; NCH],
-    fgaincod: [u8; NCH],
-    cplfleak: u8,
-    cplsleak: u8,
-    dba: [Dba; NCH],
-
     /// AHT: dequantized and inverse-DCT'd mantissas [ch][blk][bin] (before exponents).
     aht_coef: [[[f32; 256]; 6]; NCH],
     /// Current block transform coefficients as Q23 integers after the exponent shift.
@@ -222,10 +157,68 @@ pub(crate) struct Substream {
     coef_end: [usize; NCH],
     /// Overlap-add delay lines per coded channel (index CPL unused).
     pub delay: [[f32; 256]; NCH],
-
-    pub features: FrameFeatures,
+    pub chanmap: Option<u16>,
+    rematflg: [bool; 4],
+    configuration: Option<FrameConfig>,
+    /// AC-3 bsid 9/10 (half/quarter rate) sample-rate shift for the bit allocation
+    /// (decays and hth band; FFmpeg 9.0.2, black-box; A/52:2018 has no such rule). 0 otherwise.
+    rate_shift: u32,
+    cplbegf: i32,
+    cplendf: i32,
+    cplstre_blk: [bool; 6],
+    cplinu_blk: [bool; 6],
+    spxbndstrc: [bool; 18],
+    cplbndstrc: [bool; 18],
+    phsflg: [bool; 18],
+    /// Exponent strategy per channel (fbw, CPL, LFE) per block.
+    expstr: [[ExpStrategy; 6]; NCH],
+    /// Coupling band index of each coupling sub-band (relative to cplbegf).
+    cpl_sb_band: [u8; 18],
+    pub eac3: bool,
+    pub lfeon: bool,
+    ahte: bool,
+    blkswe: bool,
+    dithflage: bool,
+    bamode: bool,
+    frmfgaincode: bool,
+    dbaflde: bool,
+    skipflde: bool,
+    aht: [bool; NCH],
+    aht_read: [bool; NCH],
+    chinspxatten: [bool; 5],
+    firstspxcos: [bool; 5],
+    firstcplcos: [bool; 5],
+    firstcplleak: bool,
+    cplbndstrc_set_in_frame: bool,
+    blksw: [bool; 5],
+    dithflag: [bool; 5],
+    spxinu: bool,
+    chinspx: [bool; 5],
+    cplinu: bool,
+    chincpl: [bool; 5],
+    phsflginu: bool,
     pub reference_compat: bool,
+    pub stream_type: StreamType,
+    /// Bit allocation stages to re-run per channel.
+    ba_rerun: [BaRerun; NCH],
+    pub audio_coding_mode: AudioCodingMode,
+    pub fscod: u8,
+    pub bsid: u8,
+    pub dialnorm: u8,
+    snroffststr: u8,
+    frmcsnroffst: u8,
+    frmfsnroffst: u8,
+    spxattencod: [u8; 5],
+    ba: BaParams,
+    csnroffst: u8,
+    fsnroffst: [u8; NCH],
+    fgaincod: [u8; NCH],
+    cplfleak: u8,
+    cplsleak: u8,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Substream>() == 80_512);
 
 /// Output routing for one substream: coded channel -> plane index.
 pub(crate) type PlaneMap = [Option<usize>; NCH];
