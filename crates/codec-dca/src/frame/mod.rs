@@ -63,33 +63,70 @@ struct X96Bank {
     state: BudgetVec<QmfState<1024>>,
 }
 
-/// Decoder state of the frame stages, apart from the normalization buffer.
+/// Rows are allocated at the first supported X96 header. The synthesis bank
+/// is charged only after the extension has decoded and the output fits.
+#[derive(Debug)]
+struct X96Rows {
+    rows: SubBuf,
+    bank: Option<Charged<Box<X96Bank>>>,
+}
+
+struct X96Ready<'a> {
+    rows: &'a mut SubBuf,
+    bank: &'a mut X96Bank,
+}
+
+impl X96Rows {
+    fn ready(&mut self, budget: &Budget) -> Result<X96Ready<'_>, Error> {
+        let bank = match &mut self.bank {
+            Some(bank) => bank,
+            slot => slot.insert(X96Bank::new(budget)?),
+        };
+        Ok(X96Ready {
+            rows: &mut self.rows,
+            bank,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct X96Decoder {
+    rows: Option<X96Rows>,
+    side: Box<x96::X96Side>,
+    noise: x96::Noise,
+}
+
+struct X96Frame<'a> {
+    rows: &'a mut X96Rows,
+    noise: x96::Noise,
+}
+
+/// Frame decoding state apart from the normalization buffer.
 #[derive(Debug)]
 pub(crate) struct FrameDecoder {
     sub: SubBuf,
     side: Box<SideInfo>,
+    prev: Option<Config>,
+    prev_xch: bool,
+    policy: Policy,
+    max_blocks: usize,
+    x96: X96Decoder,
+    synthesis: Synthesis,
+    budget: Budget,
+}
+
+#[derive(Debug)]
+struct Synthesis {
     qmf_np: &'static Qmf<512>,
     qmf_pr: &'static Qmf<512>,
-    /// One history per coded slot.
     qstate: Box<[History32]>,
     lfe_state: LfeState,
     lfe_dec: [f32; 128],
     /// Time-major synthesis input of one slot (blocks x bands).
     tbuf: BudgetVec<f32>,
-    prev: Option<Config>,
-    prev_xch: bool,
     prev_x96: bool,
-    policy: Policy,
-    max_blocks: usize,
-    x96buf: Option<SubBuf>,
-    x96side: Box<x96::X96Side>,
-    x96_noise: x96::Noise,
-    x96: Option<Charged<Box<X96Bank>>>,
     lfe2x: Lfe2x,
     lfe48: BudgetVec<f32>,
-    /// Pool of the stream-dependent storage above.
-    budget: Budget,
-    /// Charge of the output frame the last frame sized.
     output_charge: Reservation,
 }
 
@@ -117,46 +154,54 @@ impl FrameDecoder {
         Self {
             sub: SubBuf::new(budget, MAX_SLOTS, 32),
             side: Box::new(SideInfo::new()),
-            qmf_np: &QMF_NONPERFECT,
-            qmf_pr: perfect_bank(policy),
-            qstate: (0..MAX_SLOTS).map(|_| QmfState::new()).collect(),
-            lfe_state: LfeState::default(),
-            lfe_dec: [0.0; 128],
-            tbuf: BudgetVec::new(budget),
             prev: None,
             prev_xch: false,
-            prev_x96: false,
-            policy,
             max_blocks: 0,
-            x96buf: None,
-            x96side: Box::new(x96::X96Side::new()),
-            x96_noise: x96::Noise::INITIAL,
-            x96: None,
-            lfe2x: Lfe2x::default(),
-            lfe48: BudgetVec::new(budget),
+            policy,
+            x96: X96Decoder {
+                rows: None,
+                side: Box::new(x96::X96Side::new()),
+                noise: x96::Noise::INITIAL,
+            },
+            synthesis: Synthesis {
+                qmf_np: &QMF_NONPERFECT,
+                qmf_pr: perfect_bank(policy),
+                qstate: (0..MAX_SLOTS).map(|_| QmfState::new()).collect(),
+                lfe_state: LfeState::default(),
+                lfe_dec: [0.0; 128],
+                tbuf: BudgetVec::new(budget),
+                prev_x96: false,
+                lfe2x: Lfe2x::default(),
+                lfe48: BudgetVec::new(budget),
+                output_charge: Reservation::empty(budget),
+            },
             budget: budget.clone(),
-            output_charge: Reservation::empty(budget),
         }
     }
 
     pub(crate) fn set_policy(&mut self, policy: Policy) {
         if self.policy != policy {
             self.policy = policy;
-            self.qmf_pr = perfect_bank(policy);
+            self.synthesis.qmf_pr = perfect_bank(policy);
             self.reset();
         }
     }
 
     pub(crate) fn reset(&mut self) {
-        for q in &mut self.qstate {
+        for q in &mut self.synthesis.qstate {
             q.reset();
         }
-        if let Some(bank) = &mut self.x96 {
+        if let Some(bank) = self
+            .x96
+            .rows
+            .as_mut()
+            .and_then(|x96| x96.bank.as_deref_mut())
+        {
             bank.reset();
         }
-        self.lfe_state.reset();
-        self.lfe2x.reset();
-        self.x96_noise = x96::Noise::INITIAL;
+        self.synthesis.lfe_state.reset();
+        self.synthesis.lfe2x.reset();
+        self.x96.noise = x96::Noise::INITIAL;
         self.prev = None;
         self.max_blocks = 0;
     }
@@ -214,26 +259,53 @@ impl FrameDecoder {
             xch = true;
         }
         self.prev_xch = xch;
-        let mut x96_noise = None;
-        if f.h.extension_present
+        let x96 = if f.h.extension_present
             && f.h.extension_type == ExtensionAudio::X96
             && let Some(pos) = find_x96(f.data, core_end)
         {
-            x96_noise = self.decode_x96(&f, pos)?;
-        }
-
-        let have_x96 = x96_noise.is_some();
-        // Storage is sized before the first history update, so a refused charge drops
-        // the frame like any other failure.
-        let (plane_of, lfe_plane) = self.output_layout(out, &f, xch, have_x96)?;
-        self.prepare_synthesis(&f, nslots, have_x96)?;
-        self.postprocess_subbands(&f, xch, have_x96)?;
-        self.synthesize(out, &f, nslots, have_x96, &plane_of)?;
-        if let Some(noise) = x96_noise {
-            self.x96_noise = noise;
+            self.x96
+                .decode(&f, pos, &self.budget, self.synthesis.prev_x96, self.policy)?
+        } else {
+            None
+        };
+        let have_x96 = x96.is_some();
+        // Charge all output and synthesis storage before committing any more history.
+        let (plane_of, lfe_plane) = self.synthesis.output_layout(out, &f, xch, have_x96)?;
+        let mut x96 = x96
+            .map(|frame| {
+                frame
+                    .rows
+                    .ready(&self.budget)
+                    .map(|ready| (ready, frame.noise))
+            })
+            .transpose()?;
+        self.synthesis.prepare_synthesis(
+            &mut self.sub,
+            &f,
+            nslots,
+            x96.as_mut().map(|(ready, _)| ready),
+        )?;
+        synthesis::postprocess_subbands(
+            &mut self.sub,
+            &f,
+            xch,
+            x96.as_mut().map(|(ready, _)| &mut *ready.rows),
+        );
+        let next_noise = x96.as_ref().map(|(_, noise)| *noise);
+        self.synthesis.synthesize(
+            &self.sub,
+            out,
+            &f,
+            nslots,
+            x96.map(|(ready, _)| ready),
+            &plane_of,
+        );
+        if let Some(noise) = next_noise {
+            self.x96.noise = noise;
         }
         if let Some(lp) = lfe_plane {
-            self.synthesize_lfe(out, lp, &f, have_x96);
+            self.synthesis
+                .synthesize_lfe(out, lp, &f, have_x96, self.policy);
         }
 
         Ok(())
@@ -286,7 +358,7 @@ impl FrameDecoder {
         let grows = h.blocks > self.max_blocks && self.policy == Policy::Reference;
         if grows {
             self.max_blocks = h.blocks;
-            self.lfe_state.reset();
+            self.synthesis.lfe_state.reset();
         }
         let keep = same && h.predictor_history && !grows;
         self.prev = Some(cfg);
@@ -338,7 +410,7 @@ impl FrameDecoder {
                 ..*params_base
             };
             let lfe = if h.lfe_mode != LfeInterpolation::Off {
-                Some(&mut self.lfe_dec[lfe_pos..])
+                Some(&mut self.synthesis.lfe_dec[lfe_pos..])
             } else {
                 None
             };
@@ -381,8 +453,13 @@ impl FrameDecoder {
         nsubs_all[set.nch] = xset.nsubs[0];
         if !self.prev_xch {
             // The Cs synthesis history starts fresh when XCh (re)appears.
-            self.qstate[set.nch].reset();
-            if let Some(bank) = &mut self.x96 {
+            self.synthesis.qstate[set.nch].reset();
+            if let Some(bank) = self
+                .x96
+                .rows
+                .as_mut()
+                .and_then(|x96| x96.bank.as_deref_mut())
+            {
                 bank.state[set.nch].reset();
             }
         }
@@ -412,40 +489,46 @@ impl FrameDecoder {
         }
         Ok(())
     }
+}
 
-    /// X96 extension (clause 6.2.4): the residual of a 64-band synthesis at twice the core
-    /// rate. Returns the next noise state if the frame carries a supported extension.
+impl X96Decoder {
+    /// Decodes the residual rows of a supported 64-band extension (clause 6.2.4).
     #[inline(always)]
-    fn decode_x96(
+    fn decode(
         &mut self,
         f: &CoreFrame<'_>,
         pos: usize,
-    ) -> Result<Option<x96::Noise>, DecodeError> {
+        budget: &Budget,
+        previous: bool,
+        policy: Policy,
+    ) -> Result<Option<X96Frame<'_>>, DecodeError> {
         let (h, set) = (&f.h, &f.set);
         let mut xb = BitReader::new(f.data);
         xb.seek(pos + 32);
         let Some(xh) = x96::X96Header::parse(&mut xb, set.nch, h.crc_present)? else {
             return Ok(None);
         };
-        let buf = self
-            .x96buf
-            .get_or_insert_with(|| SubBuf::new(&self.budget, 5, 64));
-        buf.start_frame(0..set.nch, h.blocks, f.keep && self.prev_x96)?;
-        let mut noise = self.x96_noise;
+        let x96 = self.rows.get_or_insert_with(|| X96Rows {
+            rows: SubBuf::new(budget, 5, 64),
+            bank: None,
+        });
+        x96.rows
+            .start_frame(0..set.nch, h.blocks, f.keep && previous)?;
+        let mut noise = self.noise;
         let mut xt0 = 0;
         for &nssc in &f.sf_nssc[..f.nsubfs] {
             x96::decode_subframe(
                 &mut xb,
                 &xh,
-                &mut self.x96side,
+                &mut self.side,
                 &SubframeParams { nssc, ..f.params },
-                buf,
+                &mut x96.rows,
                 xt0,
-                (self.policy == Policy::Specification).then_some(&mut noise),
+                (policy == Policy::Specification).then_some(&mut noise),
             )?;
             xt0 += nssc * 8;
         }
-        Ok(Some(noise))
+        Ok(Some(X96Frame { rows: x96, noise }))
     }
 }
 

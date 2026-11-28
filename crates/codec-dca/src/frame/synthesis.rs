@@ -2,28 +2,27 @@
 //! post-processing (X96 recombination, XCh down-mix removal, sum/difference), QMF
 //! synthesis and LFE interpolation.
 
-use super::{CoreFrame, FrameDecoder, LFE_FIR, MAX_SLOTS, X96Bank};
+use super::{CoreFrame, LFE_FIR, MAX_SLOTS, Synthesis, X96Ready};
+use crate::compat::ffmpeg::Policy;
 use crate::header::{ArrangementMode, LfeInterpolation};
 use crate::qmf::{Qmf, QmfState};
 use crate::subframe::{HIST, SubBuf};
 use crate::{AudioFrame, ChannelLayout, DecodeError, Speaker};
 use triergon_codec::Error;
 
-impl FrameDecoder {
-    /// Allocates the 64-band filter bank on first use and sizes the synthesis scratch,
-    /// then resets filter bank histories on an output rate change and saves the subband
-    /// histories for the next frame. Storage is sized before any history changes.
+impl Synthesis {
+    /// Charges synthesis scratch, then saves the predictor history and resets filter
+    /// banks on output rate changes.
     #[inline(always)]
     pub(super) fn prepare_synthesis(
         &mut self,
+        core: &mut SubBuf,
         f: &CoreFrame<'_>,
         nslots: usize,
-        have_x96: bool,
+        x96: Option<&mut X96Ready<'_>>,
     ) -> Result<(), Error> {
         let blocks = f.h.blocks;
-        if have_x96 && self.x96.is_none() {
-            self.x96 = Some(X96Bank::new(&self.budget)?);
-        }
+        let have_x96 = x96.is_some();
         let bands = if have_x96 { 64 } else { 32 };
         if self.tbuf.len() < blocks * bands {
             self.tbuf.try_resize(blocks * bands, 0.0)?;
@@ -34,98 +33,19 @@ impl FrameDecoder {
         }
 
         if have_x96 != self.prev_x96 {
-            // Output rate changes: filter bank histories do not carry over.
             for q in &mut self.qstate {
                 q.reset();
             }
-            if let Some(bank) = &mut self.x96 {
-                bank.reset();
-            }
             self.lfe2x.reset();
         }
+        core.save_history(0..nslots, blocks);
+        if let Some(x96) = x96 {
+            if !self.prev_x96 {
+                x96.bank.reset();
+            }
+            x96.rows.save_history(0..f.set.nch, blocks);
+        }
         self.prev_x96 = have_x96;
-
-        // Histories for the next frame are taken before any in-place post-processing.
-        self.sub.save_history(0..nslots, blocks);
-        if have_x96 && let Some(xb) = self.x96buf.as_mut() {
-            xb.save_history(0..f.set.nch, blocks);
-        }
-        Ok(())
-    }
-
-    /// Subband-domain post-processing, in place on the synthesis source rows.
-    #[inline(always)]
-    pub(super) fn postprocess_subbands(
-        &mut self,
-        f: &CoreFrame<'_>,
-        xch: bool,
-        have_x96: bool,
-    ) -> Result<(), DecodeError> {
-        let (h, set) = (&f.h, &f.set);
-        let blocks = h.blocks;
-        if have_x96 {
-            // X96 recombination: core subband samples join the residual's lower 32 bands
-            // (no saturation, observed `x96_s58` / `x96_s60`).
-            let xbuf = self
-                .x96buf
-                .as_mut()
-                .ok_or(DecodeError::Invalid("X96 buffer"))?;
-            for ch in 0..set.nch {
-                for b in 0..32 {
-                    let core_row = self.sub.row(ch, b);
-                    let row = xbuf.row_mut(ch, b);
-                    for t in HIST..HIST + blocks {
-                        row[t] += core_row[t];
-                    }
-                }
-            }
-        }
-        if xch && let Some((l, r)) = surround_pair(h.audio_mode) {
-            // XCh carries Cs; the core surrounds hold Ls + 0.7071 Cs and
-            // Rs + 0.7071 Cs (clause 6.4.1). Remove the embedded down-mix.
-            for b in 0..32 {
-                for pair_ch in [l, r] {
-                    let (row, cs): (&mut [f32], &[f32]) = match self.x96buf.as_mut() {
-                        Some(xb) if have_x96 => (xb.row_mut(pair_ch, b), self.sub.row(set.nch, b)),
-                        _ => {
-                            let (row, cs) = self.sub.row_pair_mut(pair_ch, set.nch, b);
-                            (row, cs)
-                        }
-                    };
-                    for (v, &c) in row[HIST..HIST + blocks]
-                        .iter_mut()
-                        .zip(&cs[HIST..HIST + blocks])
-                    {
-                        *v -= c * core::f32::consts::FRAC_1_SQRT_2;
-                    }
-                }
-            }
-        }
-        let (src, sbands): (&mut SubBuf, usize) = match self.x96buf.as_mut() {
-            Some(xb) if have_x96 => (xb, 64),
-            _ => (&mut self.sub, 32),
-        };
-        let fpair = if h.front_sum_difference || h.audio_mode == ArrangementMode::SumDifference {
-            front_pair(h.audio_mode)
-        } else {
-            None
-        };
-        let spair = if h.surround_sum_difference {
-            surround_pair(h.audio_mode)
-        } else {
-            None
-        };
-        for (l, r) in [fpair, spair].into_iter().flatten() {
-            for b in 0..sbands {
-                let (ll, rr) = src.row_pair_mut(l, r, b);
-                for (a, c) in ll[HIST..HIST + blocks]
-                    .iter_mut()
-                    .zip(&mut rr[HIST..HIST + blocks])
-                {
-                    (*a, *c) = (*a + *c, *a - *c);
-                }
-            }
-        }
         Ok(())
     }
 
@@ -134,48 +54,40 @@ impl FrameDecoder {
     #[inline(always)]
     pub(super) fn synthesize(
         &mut self,
+        core: &SubBuf,
         out: &mut AudioFrame,
         f: &CoreFrame<'_>,
         nslots: usize,
-        have_x96: bool,
+        x96: Option<X96Ready<'_>>,
         plane_of: &[usize; MAX_SLOTS],
-    ) -> Result<(), DecodeError> {
-        let h = &f.h;
-        let bands = if have_x96 { 64 } else { 32 };
-        let blocks = h.blocks;
-        let mut x96 = if have_x96 {
-            let bank = self.x96.as_deref_mut();
-            Some(bank.ok_or(DecodeError::Invalid("X96 filter bank"))?)
+    ) {
+        let blocks = f.h.blocks;
+        if let Some(x96) = x96 {
+            synthesize_slots::<1024, 64, 32>(
+                x96.rows,
+                x96.bank.qmf,
+                &mut x96.bank.state,
+                &mut self.tbuf,
+                &mut out.planes,
+                &plane_of[..nslots],
+                blocks,
+            );
         } else {
-            None
-        };
-        let qmf = if h.perfect_reconstruction {
-            self.qmf_pr
-        } else {
-            self.qmf_np
-        };
-        for ch in 0..nslots {
-            let (srcbuf, sb): (&SubBuf, usize) = match self.x96buf.as_ref() {
-                Some(xb) if have_x96 && ch < f.set.nch => (xb, 64),
-                _ => (&self.sub, 32),
+            let qmf = if f.h.perfect_reconstruction {
+                self.qmf_pr
+            } else {
+                self.qmf_np
             };
-            let tb = &mut self.tbuf[..blocks * bands];
-            if sb < bands {
-                tb.fill(0.0);
-            }
-            for b in 0..sb {
-                let row = &srcbuf.row(ch, b)[HIST..HIST + blocks];
-                for (t, &v) in row.iter().enumerate() {
-                    tb[t * bands + b] = v;
-                }
-            }
-            let plane = &mut out.planes[plane_of[ch]];
-            match &mut x96 {
-                Some(bank) => run_bank(bank.qmf, &mut bank.state[ch], tb, plane, blocks),
-                None => run_bank(qmf, &mut self.qstate[ch], tb, plane, blocks),
-            }
+            synthesize_slots::<512, 32, 16>(
+                core,
+                qmf,
+                &mut self.qstate,
+                &mut self.tbuf,
+                &mut out.planes,
+                &plane_of[..nslots],
+                blocks,
+            );
         }
-        Ok(())
     }
 
     /// LFE interpolation into output plane `lp` (with the 2x stage at the X96 rate).
@@ -186,6 +98,7 @@ impl FrameDecoder {
         lp: usize,
         f: &CoreFrame<'_>,
         have_x96: bool,
+        policy: Policy,
     ) {
         let h = &f.h;
         let blocks = h.blocks;
@@ -204,17 +117,17 @@ impl FrameDecoder {
                 factor,
                 &self.lfe_dec[..ndec],
                 &mut self.lfe48[..n48],
-                self.policy,
+                policy,
             );
             self.lfe2x
-                .interpolate(&self.lfe48[..n48], &mut plane[..nsamples], self.policy);
+                .interpolate(&self.lfe48[..n48], &mut plane[..nsamples], policy);
         } else {
             self.lfe_state.interpolate(
                 &LFE_FIR,
                 factor,
                 &self.lfe_dec[..ndec],
                 &mut plane[..nsamples],
-                self.policy,
+                policy,
             );
         }
     }
@@ -266,6 +179,90 @@ impl FrameDecoder {
             }
         }
         Ok((plane_of, lfe_plane))
+    }
+}
+
+/// Recombines X96 rows and restores uncoupled full-band channels in place.
+#[inline(always)]
+pub(super) fn postprocess_subbands(
+    core: &mut SubBuf,
+    f: &CoreFrame<'_>,
+    xch: bool,
+    x96: Option<&mut SubBuf>,
+) {
+    let (h, set) = (&f.h, &f.set);
+    let blocks = h.blocks;
+    let (src, sbands) = if let Some(rows) = x96 {
+        for ch in 0..set.nch {
+            for b in 0..32 {
+                let core_row = core.row(ch, b);
+                let row = rows.row_mut(ch, b);
+                for t in HIST..HIST + blocks {
+                    row[t] += core_row[t];
+                }
+            }
+        }
+        (rows, 64)
+    } else {
+        if xch && let Some((l, r)) = surround_pair(h.audio_mode) {
+            // Remove the centre-surround contribution from the core surrounds (6.4.1).
+            for b in 0..32 {
+                for ch in [l, r] {
+                    let (row, cs) = core.row_pair_mut(ch, set.nch, b);
+                    for (v, &c) in row[HIST..HIST + blocks]
+                        .iter_mut()
+                        .zip(&cs[HIST..HIST + blocks])
+                    {
+                        *v -= c * core::f32::consts::FRAC_1_SQRT_2;
+                    }
+                }
+            }
+        }
+        (core, 32)
+    };
+    let fpair = if h.front_sum_difference || h.audio_mode == ArrangementMode::SumDifference {
+        front_pair(h.audio_mode)
+    } else {
+        None
+    };
+    let spair = if h.surround_sum_difference {
+        surround_pair(h.audio_mode)
+    } else {
+        None
+    };
+    for (l, r) in [fpair, spair].into_iter().flatten() {
+        for b in 0..sbands {
+            let (ll, rr) = src.row_pair_mut(l, r, b);
+            for (a, c) in ll[HIST..HIST + blocks]
+                .iter_mut()
+                .zip(&mut rr[HIST..HIST + blocks])
+            {
+                (*a, *c) = (*a + *c, *a - *c);
+            }
+        }
+    }
+}
+
+/// Transposes each slot's subband rows and synthesizes its output plane.
+#[inline(always)]
+fn synthesize_slots<const TAPS: usize, const BANDS: usize, const HALF: usize>(
+    source: &SubBuf,
+    qmf: &Qmf<TAPS>,
+    state: &mut [QmfState<TAPS>],
+    scratch: &mut [f32],
+    planes: &mut [Vec<f32>],
+    plane_of: &[usize],
+    blocks: usize,
+) {
+    let tb = &mut scratch[..blocks * BANDS];
+    for (ch, (&plane, state)) in plane_of.iter().zip(state).enumerate() {
+        for b in 0..BANDS {
+            let row = &source.row(ch, b)[HIST..HIST + blocks];
+            for (t, &value) in row.iter().enumerate() {
+                tb[t * BANDS + b] = value;
+            }
+        }
+        run_bank::<TAPS, TAPS>(qmf, state, tb, &mut planes[plane], blocks);
     }
 }
 
