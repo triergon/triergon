@@ -501,6 +501,7 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
     let deblocking_filter_control_present = r.bit();
     let constrained_intra_pred = r.bit();
     let redundant_pic_cnt_present = r.bit();
+    // PPS scaling-list fallback uses the SPS present when the PPS is parsed.
     let sps = spss.get(sps_id as usize).and_then(|s| s.as_deref());
     let (mut s4, mut s8) = match sps {
         Some(s) => (s.scaling4, s.scaling8),

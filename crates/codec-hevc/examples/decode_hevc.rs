@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use triergon_codec_hevc::{DecodeError, Decoder, Picture, Row};
 use triergon_framing::{compat::nal::AccessUnitSplitter, nal::Codec};
 
+// Use the refusal labels expected by consumers of the comparison output.
 fn refusal_text(error: DecodeError) -> String {
     match error {
         DecodeError::Unsupported(detail) => format!("unsupported HEVC feature: {detail}"),
