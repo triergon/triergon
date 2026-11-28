@@ -225,7 +225,14 @@ fn common_header(section: &Section, id: u8, budget: &Budget) -> Result<SectionHe
             "PSI compatibility source section identity/CRC",
         ));
     }
-    Ok(fields::section_header(b, id))
+    Ok(SectionHeader {
+        table_id: id,
+        extension: u16::from_be_bytes([b[3], b[4]]),
+        version: (b[5] >> 1) & 31,
+        current_next: b[5] & 1 != 0,
+        section_number: b[6],
+        last_section_number: b[7],
+    })
 }
 fn validate_carrier(
     packet: &TransportPacket,
