@@ -115,9 +115,11 @@ pub(super) fn resolve(
         end,
         &storage.partner,
         level,
-        &mut storage.types.as_mut_slice()[..end],
-        &mut levels[..end],
-        &mut storage.depths.as_mut_slice()[..end],
+        explicit::Resolved {
+            types: &mut storage.types.as_mut_slice()[..end],
+            levels: &mut levels[..end],
+            depths: &mut storage.depths.as_mut_slice()[..end],
+        },
         work,
     )?;
     // Separators right after the first stay at its depth.

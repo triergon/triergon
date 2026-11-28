@@ -114,6 +114,14 @@ struct Status {
 /// The deepest isolate depth tracked: deeper isolates share it.
 pub(super) const MAX_ISOLATE_DEPTH: u8 = 124;
 
+/// The values assigned to each character by explicit resolution.
+#[derive(Debug)]
+pub(super) struct Resolved<'a> {
+    pub(super) types: &'a mut [BidiClass],
+    pub(super) levels: &'a mut [Level],
+    pub(super) depths: &'a mut [u8],
+}
+
 /// Rules X1 to X9 over the first `end` characters of a paragraph, up to its
 /// first paragraph separator: the explicit level of every character, the class
 /// the overrides and FSI resolution give it (BN in `types` for the characters
@@ -138,18 +146,16 @@ pub(super) const MAX_ISOLATE_DEPTH: u8 = 124;
 ///   leaves the depth as it is.
 /// - A PDI keeps its class inside an override.
 /// - A PDI that closes no isolate becomes ON.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the pass fills distinct output slices"
-)]
 pub(super) fn levels(
     classes: &[BidiClass],
     end: usize,
     partner: &[Partner],
     paragraph_level: u8,
-    types: &mut [BidiClass],
-    levels: &mut [Level],
-    depths: &mut [u8],
+    Resolved {
+        types,
+        levels,
+        depths,
+    }: Resolved<'_>,
     work: &mut WorkBudget,
 ) -> Result<()> {
     charge(work, end)?;
@@ -340,9 +346,11 @@ mod tests {
             classes.len(),
             &partner,
             0,
-            &mut types,
-            &mut out,
-            &mut depths,
+            super::Resolved {
+                types: &mut types,
+                levels: &mut out,
+                depths: &mut depths,
+            },
             &mut work,
         )
         .unwrap();
@@ -377,9 +385,11 @@ mod tests {
                 classes.len(),
                 &partner,
                 0,
-                &mut types,
-                &mut out,
-                &mut depths,
+                super::Resolved {
+                    types: &mut types,
+                    levels: &mut out,
+                    depths: &mut depths,
+                },
                 &mut work,
             )
             .unwrap();

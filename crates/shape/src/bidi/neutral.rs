@@ -148,33 +148,30 @@ impl Storage {
     }
 }
 
-/// BD16 and N0 over a paragraph whose weak types are resolved: `levels` are
-/// the explicit levels, `sequence_of` the isolating run sequence of each
-/// character and `absorbed` the characters W1 joined to a run before marks.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the paragraph and run data live in separate slices"
-)]
+/// The run and bracket data after weak-type resolution.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BracketRuns<'a> {
+    pub(super) levels: &'a [Level],
+    pub(super) sequence_of: &'a [u32],
+    pub(super) absorbed: &'a [bool],
+    pub(super) brackets: &'a [Option<Bracket>],
+}
+
+/// BD16 and N0 over a paragraph whose weak types are resolved.
 pub(super) fn resolve_brackets(
     storage: &mut Storage,
     types: &mut [BidiClass],
-    levels: &[Level],
-    sequence_of: &[u32],
-    absorbed: &[bool],
     paragraph: &Paragraph<'_>,
-    brackets: &[Option<Bracket>],
+    runs: BracketRuns<'_>,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    pair(
-        storage,
-        types,
+    pair(storage, types, paragraph, runs, work)?;
+    let BracketRuns {
         levels,
         sequence_of,
-        paragraph,
         absorbed,
-        brackets,
-        work,
-    )?;
+        ..
+    } = runs;
     for p in 0..storage.pairs.len() {
         let (open, close) = storage.pairs[p];
         let (open, close) = (open as usize, close as usize);
@@ -205,18 +202,16 @@ pub(super) fn resolve_brackets(
 /// BD16 as FriBidi pairs brackets: the pairs, in order of their opening
 /// brackets, into `storage.pairs`. Only brackets of class ON that W1 did not
 /// join to another run pair.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "pairing reads paragraph and run data separately"
-)]
 fn pair(
     storage: &mut Storage,
     types: &[BidiClass],
-    levels: &[Level],
-    sequence_of: &[u32],
     paragraph: &Paragraph<'_>,
-    absorbed: &[bool],
-    brackets: &[Option<Bracket>],
+    BracketRuns {
+        levels,
+        sequence_of,
+        absorbed,
+        brackets,
+    }: BracketRuns<'_>,
     work: &mut WorkBudget,
 ) -> Result<()> {
     let depths = paragraph.depths;

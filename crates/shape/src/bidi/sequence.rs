@@ -153,11 +153,13 @@ pub(super) fn resolve(
         neutral::resolve_brackets(
             &mut storage.brackets,
             types,
-            levels,
-            &storage.sequence_of,
-            &storage.absorbed,
             paragraph,
-            brackets,
+            neutral::BracketRuns {
+                levels,
+                sequence_of: &storage.sequence_of,
+                absorbed: &storage.absorbed,
+                brackets,
+            },
             work,
         )?;
     }
