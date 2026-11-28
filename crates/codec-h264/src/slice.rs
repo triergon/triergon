@@ -79,37 +79,39 @@ pub(crate) struct WeightEntry {
 type PredictionWeights = Box<[[WeightEntry; 32]; 2]>;
 
 #[derive(Clone, Debug)]
+// Preserve the measured 168-byte slice header and field order on 64-bit targets.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct SliceHeader {
-    pub(crate) nal: NalHeader,
-    pub(crate) idr: bool,
+    pub(crate) ref_mods: [Vec<ListModification>; 2],
+    pub(crate) mmcos: Vec<Mmco>,
+    pub(crate) delta_poc: [i32; 2],
+    pub(crate) num_ref_idx_active: [u32; 2],
+    pub(crate) weights: Option<PredictionWeights>,
+    /// Bit position of slice_data() in the RBSP.
+    pub(crate) data_bit_pos: usize,
     pub(crate) first_mb: u32,
-    pub(crate) slice_type: SliceType,
     pub(crate) frame_num: u32,
-    pub(crate) field_pic: bool,
-    pub(crate) bottom_field: bool,
     pub(crate) idr_pic_id: u32,
     pub(crate) poc_lsb: u32,
     pub(crate) delta_poc_bottom: i32,
-    pub(crate) delta_poc: [i32; 2],
     pub(crate) redundant_pic_cnt: u32,
-    pub(crate) direct_spatial_mv_pred: bool,
-    pub(crate) num_ref_idx_active: [u32; 2],
-    pub(crate) ref_mods: [Vec<ListModification>; 2],
     pub(crate) luma_log2_wd: u32,
     pub(crate) chroma_log2_wd: u32,
-    pub(crate) weights: Option<PredictionWeights>,
-    pub(crate) no_output_of_prior_pics: bool,
-    pub(crate) long_term_reference_flag: bool,
-    pub(crate) adaptive_ref_pic_marking: bool,
-    pub(crate) mmcos: Vec<Mmco>,
     pub(crate) cabac_init_idc: u32,
     pub(crate) slice_qp: i32,
     pub(crate) disable_deblocking_filter_idc: u32,
     pub(crate) slice_alpha_c0_offset: i32,
     pub(crate) slice_beta_offset: i32,
+    pub(crate) nal: NalHeader,
+    pub(crate) idr: bool,
+    pub(crate) field_pic: bool,
+    pub(crate) bottom_field: bool,
+    pub(crate) direct_spatial_mv_pred: bool,
+    pub(crate) no_output_of_prior_pics: bool,
+    pub(crate) long_term_reference_flag: bool,
+    pub(crate) adaptive_ref_pic_marking: bool,
     pub(crate) mbaff: bool,
-    /// Bit position of slice_data() in the RBSP.
-    pub(crate) data_bit_pos: usize,
+    pub(crate) slice_type: SliceType,
 }
 
 impl SliceHeader {
