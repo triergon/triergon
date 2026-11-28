@@ -224,9 +224,6 @@ pub(crate) struct SilkDecoder {
     stereo: StereoState,
     /// Whether the previous SILK frame coded only the mid channel.
     prev_mid_only: bool,
-    /// The right output channel replays the left resampler's input for one frame after
-    /// a stereo to mono switch, so its history stays continuous.
-    right_follows_mono: bool,
     policy: Policy,
     resamplers: [Resampler; 2],
     /// Scratch: reconstructed excitation of one SILK frame.
@@ -235,8 +232,6 @@ pub(crate) struct SilkDecoder {
     decoded: [[f32; MAX_FRAME]; 2],
     /// Scratch: the whole Opus frame at the internal rate, after stereo unmixing.
     internal: [[f32; MAX_PACKET]; 2],
-    /// Samples per channel in `internal`.
-    internal_len: usize,
 }
 
 impl SilkDecoder {
@@ -248,13 +243,11 @@ impl SilkDecoder {
             channels: [ChannelState::new(), ChannelState::new()],
             stereo: StereoState::default(),
             prev_mid_only: false,
-            right_follows_mono: false,
             policy: Policy::Specification,
             resamplers: [Resampler::new(), Resampler::new()],
             excitation: [0.0; MAX_FRAME],
             decoded: [[0.0; MAX_FRAME]; 2],
             internal: [[0.0; MAX_PACKET]; 2],
-            internal_len: 0,
         }
     }
 
@@ -272,7 +265,6 @@ impl SilkDecoder {
         }
         self.stereo = StereoState::default();
         self.prev_mid_only = false;
-        self.right_follows_mono = false;
         for resampler in &mut self.resamplers {
             resampler.reset();
         }
@@ -293,9 +285,8 @@ impl SilkDecoder {
     ) -> usize {
         debug_assert!(matches!(out.len(), 1 | 2));
         debug_assert!(out.iter().all(|plane| plane.len() == config.duration_48k()));
-        self.configure(config.bandwidth, config.coded_channels);
+        let right_follows_mono = self.configure(config.bandwidth, config.coded_channels);
         let len = self.decode_frames(config, layer, pulses, out.len());
-        self.internal_len = len;
 
         let [left, right] = &self.internal;
         let [r0, r1] = &mut self.resamplers;
@@ -305,13 +296,12 @@ impl SilkDecoder {
         if let Some(out_right) = rest.first_mut() {
             if config.coded_channels == 2 {
                 r1.process(&right[..len], out_right);
-            } else if self.right_follows_mono {
+            } else if right_follows_mono {
                 r1.process(&left[..len], out_right);
             } else {
                 out_right[..produced].copy_from_slice(&out_left[..produced]);
             }
         }
-        self.right_follows_mono = false;
         produced
     }
 
@@ -339,14 +329,15 @@ impl SilkDecoder {
     /// Apply the state changes a new internal rate or channel count implies. A new rate
     /// restarts the resamplers but, as in FFmpeg, keeps the channel state (RFC 6716's
     /// reference decoder resets it); the caller flushes the resamplers first.
-    fn configure(&mut self, bandwidth: Bandwidth, coded_channels: usize) {
-        if self.bandwidth != Some(bandwidth) {
+    /// Returns whether the right resampler follows the mono input for one frame.
+    fn configure(&mut self, bandwidth: Bandwidth, coded_channels: usize) -> bool {
+        let same_rate = self.bandwidth == Some(bandwidth);
+        let right_follows_mono = same_rate && coded_channels == 1 && self.coded_channels == 2;
+        if !same_rate {
             for resampler in &mut self.resamplers {
                 resampler.set_bandwidth(bandwidth);
             }
             self.bandwidth = Some(bandwidth);
-        } else if coded_channels == 1 && self.coded_channels == 2 {
-            self.right_follows_mono = true;
         }
         if coded_channels == 2 && self.coded_channels == 1 {
             // A new side channel starts from silence, with the left resampler's history.
@@ -355,6 +346,7 @@ impl SilkDecoder {
             self.resamplers[1] = self.resamplers[0].clone();
         }
         self.coded_channels = coded_channels;
+        right_follows_mono
     }
 
     /// Synthesize the regular SILK frames into `self.internal`; returns the samples per
