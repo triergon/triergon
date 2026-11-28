@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{
-    ContainerReader, Event, PacketInfo, RandomAccess, TrackId, TrackInfo,
+    Event, PacketInfo, RandomAccess, TrackId, TrackInfo,
 };
 use triergon_core::source::Provide;
 use triergon_core::{
