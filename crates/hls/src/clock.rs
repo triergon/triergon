@@ -54,6 +54,7 @@ pub struct HlsAudioClockNs {
 /// With no PES anchor, the first frame is segment-local zero. Each later PES
 /// timestamp keeps its own value. An absent DTS takes the selected AAC
 /// receiver's presentation time. The input frames retain their original facts.
+/// Returns `Error::Policy` above the configured frame count.
 pub fn resolve_hls_aac_clocks(
     pool: &Budget,
     frames: &[HlsAacFrame],
@@ -63,12 +64,8 @@ pub fn resolve_hls_aac_clocks(
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    // Policy errors for the frame and unit counts raise gated HLS counts by 0.133%.
     if frames.len() > maximum_frames {
-        return Err(Error::Limit {
-            requested: frames.len(),
-            maximum: maximum_frames,
-        });
+        return Err(Error::Policy("HLS AAC frame count"));
     }
     let mut clocks = BudgetVec::new(pool);
     let tick = TimeBase::HZ_90000;
@@ -262,6 +259,10 @@ mod tests {
     fn exact_44100_clock_marks_leading_holes_explicit_anchors_and_discontinuities() {
         let pool = Budget::new(8192).unwrap();
         let frames = [None, Some(3), None, Some(8), None].map(|pts| frame(&pool, pts));
+        assert!(matches!(
+            resolve_hls_aac_clocks(&pool, &frames, 4, &AtomicBool::new(false)),
+            Err(Error::Policy("HLS AAC frame count"))
+        ));
         let result = resolve_hls_aac_clocks(&pool, &frames, 5, &AtomicBool::new(false)).unwrap();
         let expected = [
             (2, HlsAacPtsOrigin::BeforeFirstPes),

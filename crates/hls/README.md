@@ -21,6 +21,9 @@ The AVC and AAC access-unit readers use `triergon_mpegts::AssemblyStep`.
 Supply another PES after `NeedPayload`, take the unit on `Output`, and poll
 until `Finished` after signalling the end of input.
 
+`resolve_hls_aac_clocks` reports `Error::Policy` when a segment exceeds its
+configured AAC frame count.
+
 ```rust
 use std::sync::atomic::AtomicBool;
 use triergon_core::source::ByteSource;
