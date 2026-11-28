@@ -326,17 +326,15 @@ impl Input {
             return Ok(Flow::Ready(count));
         }
         let buffered = self.cursor.buffered().len() as u64;
-        if buffered == 0 && len > self.maximum as u64 && self.capabilities().random_access {
-            // A long skip on a seekable source jumps instead of reading.
-            let target = self.cursor.position() + len;
-            if self
-                .capabilities()
-                .length
-                .is_none_or(|length| target <= length)
-            {
-                self.cursor.request_range(target)?;
-                return Ok(Flow::Ready(len));
-            }
+        let capabilities = self.capabilities();
+        if buffered == 0
+            && len > self.maximum as u64
+            && capabilities.random_access
+            && let Some(target) = self.cursor.position().checked_add(len)
+            && capabilities.length.is_none_or(|length| target <= length)
+        {
+            self.cursor.request_range(target)?;
+            return Ok(Flow::Ready(len));
         }
         let step =
             self.cursor

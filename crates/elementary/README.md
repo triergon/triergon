@@ -75,8 +75,9 @@ the Info frame states; the reserved emphasis value is accepted.
 
 Seeking reports a receipt and, through `Reader::last_seek`, whether the landing is
 exact. FLAC bisects by frame header timestamps within the SEEKTABLE interval (or the
-whole file) and reads forward to the frame holding the target. MPEG audio estimates
-from the Xing table of contents or the bit rate (`SeekBasis::Toc`, `SeekBasis::Bitrate`)
+whole file) and reads forward to the frame holding the target. FLAC seek points
+outside the source or its offset range are ignored when choosing the interval. MPEG
+audio estimates from the Xing table of contents or the bit rate (`SeekBasis::Toc`, `SeekBasis::Bitrate`)
 and counts from the start when the jump passes the last frame. After a bit-rate jump,
 if the next confirmed frame estimates past the target, the reader counts from the
 start to land on a complete packet. It keeps the estimated seek basis if the jump

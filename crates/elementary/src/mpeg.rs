@@ -6,7 +6,7 @@
 //! packet of the frame after them, and bytes after the last frame form a last,
 //! incomplete packet, as FFmpeg's demuxer delivers them.
 //!
-//! # Gapless trim (`compat::mpeg`)
+//! # Gapless trim
 //!
 //! A LAME extension written by LAME or by FFmpeg (encoder string starting `LAME`,
 //! `Lavf` or `Lavc`) trims the stream as FFmpeg 9.0.2 does: the first packet drops
@@ -254,7 +254,9 @@ impl Syntax for MpegAudio {
         {
             let total = frames * spf;
             let percent = (target.min(total) * 100 / total).min(99) as usize;
-            let offset = info.offset + u64::from(toc[percent]) * u64::from(bytes) / 256;
+            let offset = info
+                .offset
+                .saturating_add(u64::from(toc[percent]) * u64::from(bytes) / 256);
             return Plan::Estimate {
                 offset,
                 basis: SeekBasis::Toc,
@@ -263,7 +265,9 @@ impl Syntax for MpegAudio {
         }
         match self.frame_bytes(context) {
             Some(frame_bytes) => Plan::Estimate {
-                offset: context.audio_start + ((target / spf) as f64 * frame_bytes) as u64,
+                offset: context
+                    .audio_start
+                    .saturating_add(((target / spf) as f64 * frame_bytes) as u64),
                 basis: SeekBasis::Bitrate,
                 start: context.audio_start,
             },
@@ -303,7 +307,7 @@ impl Syntax for MpegAudio {
                 .frame_bytes(context)
                 .map_or(0, |bytes| (into as f64 / bytes).round() as u64),
         };
-        frame * spf
+        frame.saturating_mul(spf)
     }
 
     fn reset(&mut self) {

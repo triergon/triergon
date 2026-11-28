@@ -403,33 +403,35 @@ impl Syntax for Flac {
             first.block_size
         });
         let points = self.seek_points();
-        let below = points.iter().rposition(|point| point.sample <= target);
-        let low = below.map_or((context.audio_start, 0), |i| {
-            (context.audio_start + points[i].offset, points[i].sample)
+        let offset = |point: &FlacSeekPoint| {
+            context
+                .audio_start
+                .checked_add(point.offset)
+                .filter(|&absolute| context.audio_end.is_none_or(|end| absolute < end))
+        };
+        let below = points.iter().enumerate().rev().find_map(|(index, point)| {
+            if point.sample <= target {
+                offset(point).map(|at| (index, (at, point.sample)))
+            } else {
+                None
+            }
         });
-        let above = below.map_or(points.first(), |i| points.get(i + 1));
-        let high = above
-            .map(|point| context.audio_start + point.offset)
-            .or(context.audio_end);
-        match high {
-            Some(high) => Plan::Bisect {
-                low,
-                high,
-                clock,
-                method: if below.is_some() {
-                    SeekMethod::Index
-                } else {
-                    SeekMethod::BoundedScan
-                },
+        let low = below.map_or((context.audio_start, 0), |(_, low)| low);
+        let next = below.map_or(0, |(index, _)| index + 1);
+        let high = points[next..].iter().find_map(offset).or(context.audio_end);
+        // Without an upper offset, read forward from the last usable seek point.
+        let Some(high) = high.or_else(|| below.map(|_| low.0)) else {
+            return Plan::Scan(context.audio_start);
+        };
+        Plan::Bisect {
+            low,
+            high,
+            clock,
+            method: if below.is_some() {
+                SeekMethod::Index
+            } else {
+                SeekMethod::BoundedScan
             },
-            // Without the source length, read forward from the seek point.
-            None if below.is_some() => Plan::Bisect {
-                low,
-                high: low.0,
-                method: SeekMethod::Index,
-                clock,
-            },
-            None => Plan::Scan(context.audio_start),
         }
     }
 
