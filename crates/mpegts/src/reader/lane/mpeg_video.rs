@@ -329,7 +329,7 @@ impl Reader {
                 self.slices += 1;
             }
             (Phase::Slices, SEQUENCE_END) if self.slices != 0 && length == 0 => {
-                self.phase = Phase::End
+                self.phase = Phase::End;
             }
             _ => return Err(PROFILE),
         }
