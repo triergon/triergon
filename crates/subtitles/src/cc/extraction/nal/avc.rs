@@ -277,45 +277,47 @@ struct Key {
 }
 
 /// H.264 output state between pictures.
+// Keep the 64-bit field offsets stable for the picture loop.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct AvcState {
-    order: AvcOrder,
-    /// The reorder depth, and the depth a bitstream restriction states, if
-    /// the SPS has one.
-    depth: u32,
+    pub(super) choice: Option<StartChoice>,
     stated: Option<u32>,
-    /// Pictures decoded, and whether the start of the stream is held.
-    pub(super) decoded: u32,
-    holds: bool,
-    /// A B picture has been decoded (no bitstream restriction).
-    b_seen: bool,
-    /// MaxDpbFrames of the SPS (Table A-1), and the start hold.
-    dpb_frames: u32,
     early: EarlyHold,
-    recent: Recent,
     /// The order count of the last picture decoded.
     previous: Option<i32>,
-    // A recovery enum carrying the target adds four instructions per short AVC transport stream.
-    recovered: bool,
     /// The `frame_num` a recovery point SEI names.
     target: Option<u32>,
-    /// The first intra picture decoded before recovery.
-    key: Option<Key>,
-    /// Pictures above the first intra picture were counted during the start
-    /// hold, their recovery not yet decided.
-    pub(super) deferred: bool,
-    pub(super) b_window: BWindow,
-    pub(super) choice: Option<StartChoice>,
     /// Pictures from this order count on are recovered: a recovery point
     /// above the first intra picture.
     recovered_from: Option<i32>,
     /// Pictures with a lower order count than this are dropped.
     floor: Option<i32>,
     late: LateOutput,
+    /// The first intra picture decoded before recovery.
+    key: Option<Key>,
     pub(super) first_field: Option<FirstField>,
+    recent: Recent,
+    order: AvcOrder,
+    /// The reorder depth, and the depth a bitstream restriction states, if
+    /// the SPS has one.
+    depth: u32,
+    /// Pictures decoded, and whether the start of the stream is held.
+    pub(super) decoded: u32,
+    /// MaxDpbFrames of the SPS (Table A-1), and the start hold.
+    dpb_frames: u32,
+    holds: bool,
+    /// A B picture has been decoded (no bitstream restriction).
+    b_seen: bool,
+    // A recovery enum carrying the target adds four instructions per short AVC transport stream.
+    recovered: bool,
+    /// Pictures above the first intra picture were counted during the start
+    /// hold, their recovery not yet decided.
+    pub(super) deferred: bool,
     /// Packets give the duration estimate no time: the start hold's depth
     /// rose from 0 to 1 and the hold has not ended.
     untimed_run: bool,
+    pub(super) b_window: BWindow,
 }
 
 impl AvcState {
