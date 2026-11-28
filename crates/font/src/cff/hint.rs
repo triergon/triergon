@@ -9,6 +9,7 @@
 
 use super::path::Fixed;
 use crate::fixed::{div_fix, mul_div, mul_fix};
+use crate::fixed_list::FixedList;
 use crate::read::Reader;
 use crate::work::charge;
 use triergon_core::{Error, Result, WorkBudget};
@@ -608,8 +609,7 @@ impl HintMap {
         let count = self.count;
         charge(work, count)?;
         let edges = &mut self.edges;
-        let mut retries = [(0_usize, 0 as Fixed); MAX_EDGES];
-        let mut retry_count = 0;
+        let mut retries = FixedList::<_, MAX_EDGES>::new((0_usize, 0 as Fixed));
         let mut i = 0;
         while i < count {
             // Pairs are inserted together, so a pair's top edge follows.
@@ -632,8 +632,7 @@ impl HintMap {
                     (false, false) => (0, true),
                 };
                 if retry && j + 1 < count && !edges[j + 1].is_locked() {
-                    retries[retry_count] = (j, move_up - moved);
-                    retry_count += 1;
+                    retries.push((j, move_up - moved));
                 }
                 edges[i].ds = ds_i.wrapping_add(moved);
                 if pair {
@@ -650,7 +649,7 @@ impl HintMap {
             }
             i = j + 1;
         }
-        for &(j, move_up) in retries[..retry_count].iter().rev() {
+        for &(j, move_up) in retries.as_slice().iter().rev() {
             if edges[j + 1].ds >= edges[j].ds.wrapping_add(move_up + MIN_COUNTER) {
                 edges[j].ds = edges[j].ds.wrapping_add(move_up);
                 if edges[j].is_pair() && j > 0 {
