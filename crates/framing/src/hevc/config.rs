@@ -281,7 +281,7 @@ enum Phase {
 }
 
 /// The record and its descriptor tables, held until they are published.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Record {
     arrays: DescriptorStorage<HvcArrayDescriptor>,
     nals: DescriptorStorage<HvcNalDescriptor>,
@@ -307,9 +307,8 @@ type DescriptorStorage<T> = InlineStorage<T, INLINE_DESCRIPTORS>;
 /// heap storage. Source bytes, including unknown NAL bodies, all arrays and any
 /// suffix, are retained without rewriting. Fixed-header validity is distinct from
 /// array/type/reserved-pattern issues and from decoder validity.
-// The phase's tag first, where the compiler had the niche before the state was
-// typed.
-#[repr(C)]
+// Keep the phase tag in the first byte on 64-bit targets.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct HvcConfigParser {
     phase: Phase,
     first_unsupported_array: Option<(u8, u8)>,

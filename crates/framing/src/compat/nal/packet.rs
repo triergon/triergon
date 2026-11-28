@@ -1166,8 +1166,8 @@ struct PacketState<'a> {
     filter_acceptance: bool,
     packet_source_refusal: Option<NalHeaderError>,
 }
-// `repr(C)` keeps the declared order, which puts `phase` at byte 82.
-#[repr(C)]
+// Keep `phase` at byte 82 in the 64-bit layout.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct PacketPlan {
     // A hint sizes a later spill without reserving while descriptors fit inline.
     segment_hint: Option<usize>,

@@ -335,7 +335,7 @@ enum Phase {
 }
 
 /// The record and its NAL descriptors, held until they are published.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Record {
     raw: Bytes,
     nals: AvcNalStorage,
@@ -356,8 +356,8 @@ enum Walked {
 /// Other fills walk the record again. A work unit reads at most six fixed bytes
 /// or one length and fixed NAL header. NAL bodies remain bounded spans.
 /// Source delivery chunks belong to the enclosing container/core input job.
-// Hot fields at the offsets the compiler gave them before the state was typed.
-#[repr(C)]
+// Keep the hot fields at their compiler-selected 64-bit offsets.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct AvcConfigParser {
     scan: Scan,
     // None once published or failed: the output takes it and a failure drops it,

@@ -70,8 +70,8 @@ impl Mode {
 /// CRC and payload whole, in an immutable pool allocation of its own.
 ///
 /// Input is requested and answered as for an [`InputCursor`].
-// Fields in the order the compiler chose for them, held by `repr(C)`.
-#[repr(C)]
+// Keep the compiler-selected 64-bit field order.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct AacAdtsStreamReader {
     capabilities: SourceCapabilities,
     input: ReaderInput,
