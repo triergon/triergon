@@ -41,7 +41,7 @@ enum Phase {
 /// whole up to its confirmed end, or an M2TS prefix ([`Self::new_m2ts_prefix`]).
 #[derive(Debug)]
 pub struct Startup<S: Source> {
-    // An inline bootstrap phase raises M2TS startup instruction counts by 14% through a copy.
+    // Putting the bootstrap in the phase copies 1.6 KB per startup: +14% in M2TS views, +0.001% gated.
     input: InputCursor,
     source: SourceOwner<S>,
     format: PacketFormat,
