@@ -12,10 +12,11 @@ fn worker_main() -> ExitCode {
             Some("video-hevc-fold" | "video-hevc-raw" | "video-hevc-bench" | "video-hevc-memory")
         )
     }) {
-        eprintln!(
-            "usage: codec-hevc-worker video-hevc-{{fold|raw|bench|memory}} FILE [OUT|ITERATIONS]"
+        return triergon_harness_runner::failed(
+            None,
+            2,
+            "usage: codec-hevc-worker video-hevc-{fold|raw|bench|memory} FILE [OUT|ITERATIONS]",
         );
-        return ExitCode::from(2);
     }
     codec_worker::main("codec-hevc-worker", codec_worker::Operations::All);
     ExitCode::SUCCESS
