@@ -214,47 +214,7 @@ impl BsCtx<'_> {
         let mvp = [m.mv[0][p * 16 + pb], m.mv[1][p * 16 + pb]];
         let mvq = [m.mv[0][q * 16 + qb], m.mv[1][q * 16 + qb]];
         let limy = if mq.field || self.field_pic { 2 } else { 4 };
-        let diff = |a: [i16; 2], b: [i16; 2]| -> bool {
-            (a[0] as i32 - b[0] as i32).abs() >= 4 || (a[1] as i32 - b[1] as i32).abs() >= limy
-        };
-        let np = (rp[0] >= 0) as u8 + (rp[1] >= 0) as u8;
-        let nq = (rq[0] >= 0) as u8 + (rq[1] >= 0) as u8;
-        if np != nq {
-            return 1;
-        }
-        if np == 1 {
-            let (r1, m1) = if rp[0] >= 0 {
-                (rp[0], mvp[0])
-            } else {
-                (rp[1], mvp[1])
-            };
-            let (r2, m2) = if rq[0] >= 0 {
-                (rq[0], mvq[0])
-            } else {
-                (rq[1], mvq[1])
-            };
-            if r1 != r2 {
-                return 1;
-            }
-            return diff(m1, m2) as u8;
-        }
-        if np == 0 {
-            return 0;
-        }
-        // Two motion vectors each.
-        if !((rp[0] == rq[0] && rp[1] == rq[1]) || (rp[0] == rq[1] && rp[1] == rq[0])) {
-            return 1;
-        }
-        if rp[0] != rp[1] {
-            if rp[0] == rq[0] {
-                (diff(mvp[0], mvq[0]) || diff(mvp[1], mvq[1])) as u8
-            } else {
-                (diff(mvp[0], mvq[1]) || diff(mvp[1], mvq[0])) as u8
-            }
-        } else {
-            ((diff(mvp[0], mvq[0]) || diff(mvp[1], mvq[1]))
-                && (diff(mvp[0], mvq[1]) || diff(mvp[1], mvq[0]))) as u8
-        }
+        motion_bs(rp, mvp, rq, mvq, limy)
     }
 }
 
