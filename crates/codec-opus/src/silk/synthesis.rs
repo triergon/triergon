@@ -26,11 +26,9 @@ pub(super) struct ChannelState {
     /// of them are kept whatever the current order, so that a switch to wideband
     /// continues from the true signal history (as FFmpeg does).
     lpc: [f32; MAX_ORDER],
-    prev_nlsf: Nlsf,
+    prev_nlsf: Option<Nlsf>,
     prev_log_gain: i32,
     pub(super) policy: Policy,
-    /// No previous frame to interpolate LSFs from.
-    after_reset: bool,
 }
 
 impl ChannelState {
@@ -38,10 +36,9 @@ impl ChannelState {
         ChannelState {
             out: [0.0; HISTORY + MAX_FRAME],
             lpc: [0.0; MAX_ORDER],
-            prev_nlsf: [0; MAX_ORDER],
+            prev_nlsf: None,
             prev_log_gain: RESET_LOG_GAIN,
             policy: Policy::default(),
-            after_reset: true,
         }
     }
 
@@ -77,14 +74,18 @@ impl ChannelState {
         );
 
         let nlsf = info.nlsf.decode(codebook);
-        let interpolate = subframes == 4 && info.interpolation_q2 < 4 && !self.after_reset;
+        let previous = self
+            .prev_nlsf
+            .as_ref()
+            .filter(|_| subframes == 4 && info.interpolation_q2 < 4);
+        let interpolate = previous.is_some();
         let filters = {
             let second = Predictor::new(
                 &lpc::from_nlsf(&nlsf[..order], codebook.ordering, self.policy),
                 order,
             );
-            let first = if interpolate {
-                let lsf = nlsf::interpolate(&self.prev_nlsf, &nlsf, info.interpolation_q2, order);
+            let first = if let Some(previous) = previous {
+                let lsf = nlsf::interpolate(previous, &nlsf, info.interpolation_q2, order);
                 Predictor::new(
                     &lpc::from_nlsf(&lsf[..order], codebook.ordering, self.policy),
                     order,
@@ -94,8 +95,7 @@ impl ChannelState {
             };
             [first, second]
         };
-        self.prev_nlsf = nlsf;
-        self.after_reset = false;
+        self.prev_nlsf = Some(nlsf);
         let ltp = info
             .pitch
             .map(|pitch| Ltp::new(&pitch, bandwidth, subframes));
