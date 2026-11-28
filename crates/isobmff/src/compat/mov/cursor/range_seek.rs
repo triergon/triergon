@@ -245,7 +245,10 @@ impl<'a> PacketCursor<'a> {
     }
 
     /// A seek of track `video` to decode time `timestamp`, in ticks of its demux
-    /// time base, from the recorded restart points. `None` when there are none,
+    /// time base, from the recorded restart points. The same edit offset and
+    /// composition shift apply as in
+    /// [`GlobalSeekJob`](crate::compat::mov::seek::GlobalSeekJob).
+    /// `None` when there are no points,
     /// recording has not finished, a track has none, or this cursor's limits pass
     /// `limits`. `Error::Unsupported` for `i64::MIN`, the demuxer's null value;
     /// `Error::Invalid` when `video` is not one of the tracks.
@@ -762,12 +765,16 @@ fn opus_recovery<'a>(
     OpusRecoverySeek::new(pool, best.slot.track, edit.opus_roll_scope()?, sample)
 }
 
-/// The decode time a track's search looks for: `target` less the track's seek offset.
+/// The decode time a track's search looks for after applying the edit offset and
+/// composition shift used by the full index search.
 /// A query below the signed index range still lands at its first key; every
 /// checkpoint has a defined decode time above the null value.
 fn search_target(points: &[Checkpoint<'_>], target: i64) -> Result<i64> {
     if target == i64::MIN {
         return Err(Error::Unsupported("seek timestamp is the null value"));
     }
-    Ok(target.saturating_sub(points[0].slot.seek_offset()))
+    let slot = &points[0].slot;
+    let timestamp =
+        i128::from(target) - i128::from(slot.seek_offset()) - i128::from(slot.composition_shift());
+    Ok(timestamp.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
 }

@@ -407,3 +407,68 @@ fn seek_lowers_the_target_by_the_composition_shift() {
         }
     }
 }
+
+#[test]
+fn fragmented_range_seek_uses_the_index_composition_shift() {
+    use triergon_isobmff::compat::mov::packets::{PacketCursor, PacketLimits};
+
+    let pool = Budget::new(4 * 1024 * 1024).unwrap();
+    let mut bytes = include_bytes!("fixtures/f-ctts-v1.mp4").to_vec();
+    // Keep only the first, sync run in each fragment. The second runs start on
+    // non-sync samples, outside the checkpoint admission rules.
+    for kind in [715..719, 919..923] {
+        assert_eq!(&bytes[kind.clone()], b"trun");
+        bytes[kind].copy_from_slice(b"free");
+    }
+    let movie = support::parse(&pool, &bytes);
+    let tracks = movie.demux();
+    let track = tracks[0].track_id;
+    let cancel = AtomicBool::new(false);
+    let mut cursor = PacketCursor::new_complete_source(
+        &pool,
+        &tracks,
+        &movie.media,
+        PacketLimits::default(),
+        DemuxProfile::NoParseNoFillin,
+    )
+    .unwrap();
+    cursor.enable_range_seek_checkpoints();
+    let mut ended = false;
+    for _ in 0..100 {
+        match cursor.poll(&mut WorkBudget::new(64), &cancel).unwrap() {
+            CursorStatus::Ready => {
+                cursor.take_occurrence().unwrap();
+            }
+            CursorStatus::Yield => {}
+            CursorStatus::End => {
+                ended = true;
+                break;
+            }
+        }
+    }
+    assert!(ended);
+    cursor.rewind_at_end().unwrap();
+
+    for (target, expected) in [(3999, 0), (4000, 1)] {
+        let mut range = cursor
+            .prepare_checked_range_seek(track, target, SeekLimits::default())
+            .unwrap()
+            .expect("the fragment track supplies checkpoints");
+        assert!((0..100).any(|_| {
+            range.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Ready
+        }));
+        let (_, landing) = range.finish().unwrap();
+        let full = global(&pool, &movie, track, target);
+        let selected = &full.landing().selected;
+        assert_eq!(selected.ordinal, expected);
+        assert_eq!(
+            (
+                landing.selected.ordinal,
+                landing.selected.timestamp,
+                landing.selected.position
+            ),
+            (selected.ordinal, selected.timestamp, selected.position),
+            "target {target}"
+        );
+    }
+}
