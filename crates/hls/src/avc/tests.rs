@@ -117,9 +117,9 @@ fn drain(reader: &mut AvcTsReader, out: &mut Vec<AvcTsAccessUnit>) {
             .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
         {
-            AvcTsStep::Yield => {}
-            AvcTsStep::Ready(unit) => out.push(unit),
-            AvcTsStep::End | AvcTsStep::NeedInput => return,
+            AssemblyStep::Yield => {}
+            AssemblyStep::Output(unit) => out.push(unit),
+            AssemblyStep::Finished | AssemblyStep::NeedPayload => return,
         }
     }
 }
@@ -295,8 +295,8 @@ fn repeated_in_band_sets_keep_complete_units_clocks_and_work() {
             let step = reader.step(&mut work, &AtomicBool::new(false)).unwrap();
             spent += work.spent();
             match step {
-                AvcTsStep::Yield => {}
-                AvcTsStep::Ready(output) => {
+                AssemblyStep::Yield => {}
+                AssemblyStep::Output(output) => {
                     let current = (
                         reader.sps.as_slice()[0].bytes.storage_address(),
                         reader.pps.as_slice()[0].bytes.storage_address(),
@@ -308,8 +308,8 @@ fn repeated_in_band_sets_keep_complete_units_clocks_and_work() {
                     }
                     units.push(output);
                 }
-                AvcTsStep::End => break,
-                AvcTsStep::NeedInput => panic!("the complete segment was provided"),
+                AssemblyStep::Finished => break,
+                AssemblyStep::NeedPayload => panic!("the complete segment was provided"),
             }
         }
         assert_eq!(units.len(), 3);
@@ -426,7 +426,7 @@ fn final_publication_leaves_room_to_record_the_unit() {
 
     let available = data.len() + Bytes::owner_overhead_bytes();
     let _pressure = pool.reserve(pool.available() - available).unwrap();
-    let AvcTsStep::Ready(unit) = reader
+    let AssemblyStep::Output(unit) = reader
         .step(&mut WorkBudget::new(4096), &AtomicBool::new(false))
         .unwrap()
     else {
@@ -455,11 +455,11 @@ fn a_one_unit_budget_publishes_by_transferring_the_buffer() {
         reader
             .step(&mut WorkBudget::new(1 + LOOKAHEAD as u64), &cancel)
             .unwrap(),
-        AvcTsStep::Yield
+        AssemblyStep::Yield
     ));
     let storage = reader.bytes.as_slice().as_ptr();
     let mut publication_work = WorkBudget::new(1);
-    let AvcTsStep::Ready(unit) = reader.step(&mut publication_work, &cancel).unwrap() else {
+    let AssemblyStep::Output(unit) = reader.step(&mut publication_work, &cancel).unwrap() else {
         panic!("expected the pending access unit");
     };
     assert_eq!(publication_work.spent(), 1);
@@ -584,7 +584,7 @@ fn pes_extent_hint_preserves_packed_and_split_units_under_pressure() {
         let mut prefix_work = WorkBudget::new((1 + headers.len() - 2 + 4) as u64);
         assert!(matches!(
             reader.step(&mut prefix_work, &cancel).unwrap(),
-            AvcTsStep::Yield
+            AssemblyStep::Yield
         ));
         let mut pressure = headroom.map(|free| pool.reserve(pool.available() - free).unwrap());
         if headroom == Some(0) {
@@ -596,7 +596,7 @@ fn pes_extent_hint_preserves_packed_and_split_units_under_pressure() {
             assert_eq!(retry_work.spent(), 0);
             drop(pressure.take());
         }
-        let AvcTsStep::Ready(unit) = reader.step(&mut WorkBudget::new(4096), &cancel).unwrap()
+        let AssemblyStep::Output(unit) = reader.step(&mut WorkBudget::new(4096), &cancel).unwrap()
         else {
             panic!("the first picture should be ready");
         };
@@ -683,10 +683,11 @@ fn publish_before_next(reader: &mut AvcTsReader, unit: &[u8]) -> AvcTsAccessUnit
         reader
             .step(&mut WorkBudget::new(1 + LOOKAHEAD as u64), &cancel)
             .unwrap(),
-        AvcTsStep::Yield
+        AssemblyStep::Yield
     ));
     let mut publication_work = WorkBudget::new(1);
-    let AvcTsStep::Ready(published) = reader.step(&mut publication_work, &cancel).unwrap() else {
+    let AssemblyStep::Output(published) = reader.step(&mut publication_work, &cancel).unwrap()
+    else {
         panic!("expected the pending access unit");
     };
     assert_eq!(publication_work.spent(), 1);
@@ -751,7 +752,7 @@ fn a_reused_buffer_leaves_room_to_record_the_final_unit() {
     // Publication adds only the shared-owner header to the buffer's charge.
     let available = Bytes::owner_overhead_bytes() + size_of::<AvcTsAccessUnit>();
     let _pressure = pool.reserve(pool.available() - available).unwrap();
-    let AvcTsStep::Ready(unit) = reader
+    let AssemblyStep::Output(unit) = reader
         .step(&mut WorkBudget::new(4096), &AtomicBool::new(false))
         .unwrap()
     else {

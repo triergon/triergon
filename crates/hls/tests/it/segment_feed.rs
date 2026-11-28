@@ -8,7 +8,7 @@ use triergon_core::{
 };
 use triergon_hls::{
     aac::{HlsAac, HlsAacFrame},
-    avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits, AvcTsReader, AvcTsStep},
+    avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits, AvcTsReader},
     clock::{HlsAacClock, HlsAacPtsOrigin, resolve_hls_aac_clocks},
     segment::{
         HlsFeedUnit, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader, HlsSegmentTracks,
@@ -88,10 +88,10 @@ fn drain_video(
             .step(&mut WorkBudget::new(work), &AtomicBool::new(false))
             .unwrap()
         {
-            AvcTsStep::NeedInput if !end => return,
-            AvcTsStep::End if end => return,
-            AvcTsStep::Yield => {}
-            AvcTsStep::Ready(unit) => video_row(out, &unit, raster),
+            AssemblyStep::NeedPayload if !end => return,
+            AssemblyStep::Finished if end => return,
+            AssemblyStep::Yield => {}
+            AssemblyStep::Output(unit) => video_row(out, &unit, raster),
             other => panic!("unexpected AVC poll result {other:?}"),
         }
     }

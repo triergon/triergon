@@ -2,7 +2,7 @@
 
 use crate::{
     aac::{HlsAac, HlsAacFrame, MAXIMUM_ADTS_BYTES},
-    avc::{AvcTsAccessUnit, AvcTsLimits, AvcTsReader, AvcTsStep},
+    avc::{AvcTsAccessUnit, AvcTsLimits, AvcTsReader},
     packet::UnitPacket,
     pes::PES_CLOCK_HZ,
     pmt::select_pid,
@@ -393,20 +393,20 @@ impl<S: Source> TsProgressiveReader<S> {
             Phase::Video | Phase::DrainVideo => {
                 let video = self.video.as_mut().ok_or(Error::Closed)?;
                 match video.step(work, cancel)? {
-                    AvcTsStep::Ready(unit) => {
+                    AssemblyStep::Output(unit) => {
                         if unit.clock.and_then(|clock| clock.pts90).is_none() {
                             return Err(Error::Unsupported("progressive AVC picture without PTS"));
                         }
                         self.saw_video = true;
                         return Ok(TsProgressiveStep::Unit(TsProgressiveUnit::Video(unit)));
                     }
-                    AvcTsStep::Yield => {}
-                    AvcTsStep::NeedInput if self.phase == Phase::Video => {
+                    AssemblyStep::Yield => {}
+                    AssemblyStep::NeedPayload if self.phase == Phase::Video => {
                         let lists = video.take_spent();
                         self.reuse_pes_lists(|tracks| tracks.video, lists);
                         self.phase = Phase::Read;
                     }
-                    AvcTsStep::End if self.phase == Phase::DrainVideo => self.end_video(),
+                    AssemblyStep::Finished if self.phase == Phase::DrainVideo => self.end_video(),
                     _ => return Err(Error::Invalid("unexpected progressive AVC state")),
                 }
             }

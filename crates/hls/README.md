@@ -17,6 +17,10 @@ Each reader takes a source and its input cursor. These examples use finite,
 in-memory bytes. With a source that may return `Pending`, wait for the source
 before advancing again after `NeedInput`.
 
+The AVC and AAC access-unit readers use `triergon_mpegts::AssemblyStep`.
+Supply another PES after `NeedPayload`, take the unit on `Output`, and poll
+until `Finished` after signalling the end of input.
+
 ```rust
 use std::sync::atomic::AtomicBool;
 use triergon_core::source::ByteSource;

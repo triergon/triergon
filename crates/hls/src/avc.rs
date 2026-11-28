@@ -9,6 +9,7 @@ use triergon_framing::{
     avc::{self, AUD, SEI},
     nal::{Codec, NalHeader},
 };
+use triergon_mpegts::AssemblyStep;
 use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::compat::pes::{
     CompactDemuxPacket, DemuxPacket, DemuxPayloadKind, DemuxTimeView, PayloadCursor,
@@ -137,19 +138,6 @@ impl AvcTsAccessUnit {
         }
         output.freeze().map_err(|error| error.error)
     }
-}
-
-/// One step of an [`AvcTsReader`].
-#[derive(Debug)]
-pub enum AvcTsStep {
-    /// Push the next PES, or `finish` after the last one.
-    NeedInput,
-    /// The work budget ran out: step again with more work.
-    Yield,
-    /// A complete access unit.
-    Ready(AvcTsAccessUnit),
-    /// After `finish`, every access unit has been returned.
-    End,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -462,7 +450,11 @@ impl AvcTsReader {
     /// Assembles the pushed bytes within `work`. Fails with `Truncated` when the input
     /// ends inside a unit, and with `Limit` past a limit. A failure other than
     /// allocation or backpressure is final: later steps return it again.
-    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<AvcTsStep> {
+    pub fn step(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<AvcTsAccessUnit>> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -487,14 +479,18 @@ impl AvcTsReader {
 
     // The two-block span walk raises gated HLS counts by 0.071% and progressive counts by 0.112%.
     // Separating span admission from PES polling adds up to 0.071% on HLS and 0.112% on progressive input.
-    fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<AvcTsStep> {
+    fn advance(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<AvcTsAccessUnit>> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if let Some(next) = self.next_nal {
                 if !work.try_charge(1) {
-                    return Ok(AvcTsStep::Yield);
+                    return Ok(AssemblyStep::Yield);
                 }
                 if let Some(nal) = self.nal {
                     self.end_nal(nal)?;
@@ -512,7 +508,7 @@ impl AvcTsReader {
                             },
                             ..next
                         })?;
-                        return Ok(AvcTsStep::Ready(result));
+                        return Ok(AssemblyStep::Output(result));
                     }
                     self.begin(next)?;
                 } else {
@@ -546,7 +542,7 @@ impl AvcTsReader {
                     let available = &span.as_ref()[*offset..];
                     let count = available.len().min(work.remaining().min(4096) as usize);
                     if count == 0 {
-                        return Ok(AvcTsStep::Yield);
+                        return Ok(AssemblyStep::Yield);
                     }
                     let first = available[0];
                     // Within a NAL, isolated zeros followed by data cannot
@@ -605,7 +601,7 @@ impl AvcTsReader {
                         .map(|pending| pending.spans.into_spans());
                 } else {
                     if !work.try_charge(1) {
-                        return Ok(AvcTsStep::Yield);
+                        return Ok(AssemblyStep::Yield);
                     }
                     let bytes = spans
                         .next_bytes()
@@ -621,23 +617,23 @@ impl AvcTsReader {
                 }
             }
             if !self.ended {
-                return Ok(AvcTsStep::NeedInput);
+                return Ok(AssemblyStep::NeedPayload);
             }
             if self.prefix.is_some() || (self.unit.is_none() && !self.bytes.is_empty()) {
                 return Err(Error::Truncated);
             }
             if self.unit.is_none() {
-                return Ok(AvcTsStep::End);
+                return Ok(AssemblyStep::Finished);
             }
             if !work.try_charge(1) {
-                return Ok(AvcTsStep::Yield);
+                return Ok(AssemblyStep::Yield);
             }
             let end = self.bytes.len();
             if let Some(nal) = self.nal {
                 self.end_nal(nal)?;
                 self.nal = None;
             }
-            return self.emit(end).map(AvcTsStep::Ready);
+            return self.emit(end).map(AssemblyStep::Output);
         }
     }
 

@@ -1,7 +1,7 @@
 use super::HlsSegmentLimits;
 use crate::{
     aac::{HlsAac, HlsAacFrame, MAXIMUM_ADTS_BYTES},
-    avc::{AvcRaster, AvcTsAccessUnit, AvcTsClock, AvcTsReader, AvcTsStep},
+    avc::{AvcRaster, AvcTsAccessUnit, AvcTsClock, AvcTsReader},
     dolby::HlsDolby,
     hevc::{HlsHevc, HlsHevcPicture},
 };
@@ -68,12 +68,7 @@ impl LaneAssembler for AvcTsReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<Self::Unit>> {
-        Ok(match self.step(work, cancel)? {
-            AvcTsStep::Ready(unit) => AssemblyStep::Output(unit),
-            AvcTsStep::NeedInput => AssemblyStep::NeedPayload,
-            AvcTsStep::Yield => AssemblyStep::Yield,
-            AvcTsStep::End => AssemblyStep::Finished,
-        })
+        self.step(work, cancel)
     }
 
     fn unit_bytes(unit: &Self::Unit) -> usize {

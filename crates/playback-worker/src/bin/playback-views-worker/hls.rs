@@ -10,7 +10,7 @@ use triergon_framing::aac::inspect_adts_header;
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 use triergon_harness_runner::{Outcome, measure_outcome};
 use triergon_hls::aac::{HlsAac, HlsAacFrame};
-use triergon_hls::avc::{AvcTsAccessUnit, AvcTsLimits, AvcTsReader, AvcTsStep};
+use triergon_hls::avc::{AvcTsAccessUnit, AvcTsLimits, AvcTsReader};
 use triergon_hls::clock::{HlsAacClock, HlsAacPtsOrigin, resolve_hls_aac_clocks};
 use triergon_hls::progressive::{
     TsProgressiveLimits, TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit,
@@ -669,10 +669,10 @@ fn drain_avc(
 ) -> Result<()> {
     loop {
         match reader.step(&mut WorkBudget::new(1 << 18), cancel)? {
-            AvcTsStep::Ready(unit) => units.try_push(unit).map_err(|error| error.error)?,
-            AvcTsStep::Yield => {}
-            AvcTsStep::NeedInput if !end => return Ok(()),
-            AvcTsStep::End if end => return Ok(()),
+            AssemblyStep::Output(unit) => units.try_push(unit).map_err(|error| error.error)?,
+            AssemblyStep::Yield => {}
+            AssemblyStep::NeedPayload if !end => return Ok(()),
+            AssemblyStep::Finished if end => return Ok(()),
             _ => return Err("unexpected standalone AVC completion".into()),
         }
     }
