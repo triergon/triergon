@@ -6,6 +6,7 @@
 
 use crate::runner::{Invocation, MAX_INPUT, Result, Totals, measure};
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::ByteSource;
 use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 use triergon_hls::{
     clock::HlsAudioClockNs,
@@ -15,14 +16,14 @@ use triergon_hls::{
         HlsVideoCodec,
     },
 };
-use triergon_playback::ByteSource;
 
 pub const PREFIX: &str = "hls-";
 const OPERATION: &str = "hls-segment-feed";
 
-// One reader lives on the stack per operation; boxing the larger variant would add a
-// measured heap allocation to every operation.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one stack reader per operation avoids a heap allocation"
+)]
 enum Reader {
     AvcAac(HlsSegmentReader<ByteSource>),
     Family(HlsMediaSegmentReader<ByteSource>),

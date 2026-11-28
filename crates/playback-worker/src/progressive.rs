@@ -1,5 +1,4 @@
 //! A bounded forward-only AVC/AAC TS188 session with two retained units per stream.
-#![forbid(unsafe_code)]
 
 use crate::runner::{Invocation, MAX_INPUT, Mode, Result, Totals, measure};
 use std::cell::Cell;
@@ -9,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::{Source, SourceReply};
 use triergon_core::{
     Budget, Bytes, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId, Time,
     WorkBudget,
@@ -17,7 +17,6 @@ use triergon_harness_protocol::digest::fold_bytes;
 use triergon_hls::progressive::{
     TsProgressiveLimits, TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit,
 };
-use triergon_playback::{Source, SourceReply};
 
 pub const PREFIX: &str = "progressive-";
 const OP: &str = "progressive-avc-aac-ts188";
@@ -326,7 +325,6 @@ struct Work {
     digest: u64,
 }
 
-// One function on purpose: the timed operation of the progressive workloads; a split is a hot-path change not yet measured.
 fn operation(
     path: &Path,
     has_dts: bool,

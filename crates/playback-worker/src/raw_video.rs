@@ -12,9 +12,9 @@
 use crate::packet_fold::{Packet, Work, drive};
 use crate::runner::Result;
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::ByteSource;
 use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId, Step, WorkBudget};
 use triergon_framing::nal::{Codec, RawAnnexBLimits};
-use triergon_playback::ByteSource;
 use triergon_raw_video::{
     RawFeedClock, RawVideoConfiguration, RawVideoProbe, RawVideoProbeLimits, RawVideoProbeStep,
 };

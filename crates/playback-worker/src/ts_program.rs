@@ -11,6 +11,7 @@
 use crate::packet_fold::{Packet, Work, drive};
 use crate::runner::Result;
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::ByteSource;
 use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 use triergon_mpegts::{
     PacketFormat, ParseLimits,
@@ -23,7 +24,7 @@ use triergon_playback::compat::pes::{
     startup::{Startup, StartupStep},
 };
 use triergon_playback::{
-    ByteSource, ClockChoice, Event, Format, Player, PlayerPolicy, Progress, Selection, SourceOwner,
+    ClockChoice, Event, Format, Player, PlayerPolicy, Progress, Selection, SourceOwner,
     probe::SelectedInput,
 };
 
@@ -102,6 +103,7 @@ fn player(
     let policy = SourceTimePolicy::Unanchored;
     let mut player = if format == PacketFormat::Ts188 {
         let engine = pes::open(input, PROGRAM, limits, policy, NAMESPACE, selections)?;
+        // The TS188 contract includes construction through the eager player.
         Player::new(engine, source, Selection::All, PlayerPolicy::default())?
     } else {
         let mut startup = Startup::new_m2ts_prefix(SelectedInput {
