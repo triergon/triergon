@@ -22,6 +22,8 @@ A refusal identifies the input event with a [`RefusalCause`] JSON object.
   the pipeline check every table worker carries.
 - [`records`] is the record vocabulary of the render workers: a [`records::Kind`]
   and its values, folded by `Totals` or printed by [`records::Dump`].
+- [`Totals::record_trace`] folds a numeric record and optionally writes the
+  same fields and hexadecimal payload to the operation's trace.
 - Workers that time a span inside each operation keep their own loop and use
   [`Timer`], [`Boundary`] and [`write_summary`] or [`BenchLine`]. [`command`]
   reports a worker's diagnostic and exit status.

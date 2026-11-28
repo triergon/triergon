@@ -4,8 +4,28 @@
 
 use std::io::{self, Write};
 use triergon_harness_protocol::digest::{fold, fold_framed, signed};
+use triergon_harness_protocol::write_hex;
 
 use crate::Totals;
+
+/// Write one numeric trace row with decimal fields and optional lowercase hex.
+///
+/// # Errors
+///
+/// Returns the first I/O error from the writer.
+#[cold]
+#[inline(never)]
+pub fn write_row(out: &mut impl Write, kind: u64, words: &[u64], payload: &[u8]) -> io::Result<()> {
+    write!(out, "{kind}")?;
+    for word in words {
+        write!(out, " {word}")?;
+    }
+    if !payload.is_empty() {
+        out.write_all(b" ")?;
+        write_hex(out, payload)?;
+    }
+    writeln!(out)
+}
 
 /// The digest value of an absent value, which the dump prints as `-`.
 pub const ABSENT: u64 = u64::MAX;

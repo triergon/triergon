@@ -1,11 +1,19 @@
 use triergon_mpegts::compat::pes::{
     DemuxObserver, MalformedInputCompletion, MalformedInputFact, MalformedInputKind,
-    MalformedSourceDisposition, PacketCompletion, PesFaultPolicy, RecoveredPes,
-    TransportFaultRecovery,
+    MalformedSourceDisposition, MalformedSourceEvent, PacketCompletion, PesFaultPolicy,
+    RecoveredPes, TransportFaultRecovery,
 };
 use triergon_mpegts::stream::FaultKind;
 
 use super::*;
+
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default)]
+struct Tally {
+    packets: u64,
+    discards: u64,
+}
 
 pub(super) fn run(
     pool: &Budget,
@@ -21,29 +29,27 @@ pub(super) fn run(
     };
     let mut cursor = InputCursor::new(pool, SOURCE, caps, 32 * 1024)?;
     let limits = ParseLimits::default();
-    let cancel = AtomicBool::new(false);
     if control {
-        return control_only(&mut cursor, bytes, program, limits, &cancel, out);
+        return control_only(&mut cursor, bytes, program, limits, &CANCEL, out);
     }
     let mut completion =
         MalformedInputCompletion::new(&cursor, PacketFormat::Ts188, limits, program)?;
     let mut clock = DemuxClock::new(program)?;
     let mut recovery = None;
-    let mut packets = 0;
-    let mut discards = 0;
+    let mut tally = Tally::default();
     loop {
-        match completion.poll_source(&mut cursor, &mut WorkBudget::new(WORK), &cancel)? {
+        match completion.poll_source(&mut cursor, &mut WorkBudget::new(WORK), &CANCEL)? {
             Step::NeedInput(request) => provide(&mut cursor, bytes, request)?,
             Step::Ready(mut step) => {
                 let context = step.context();
                 let grant = step.required_work()?;
                 match step
-                    .observe(recovery.as_mut(), &mut WorkBudget::new(grant), &cancel)?
+                    .observe(recovery.as_mut(), &mut WorkBudget::new(grant), &CANCEL)?
                     .ok_or("malformed completion yielded")?
                 {
                     MalformedSourceDisposition::Reported(fact) => {
                         check_discard(&fact, bytes)?;
-                        discards += 1;
+                        tally.discards += 1;
                         if let Some(trace) = &mut out.trace {
                             writeln!(
                                 trace,
@@ -55,177 +61,27 @@ pub(super) fn run(
                         }
                     }
                     MalformedSourceDisposition::AwaitDiagnostic => {}
-                    MalformedSourceDisposition::Forward => match step.event() {
-                        TraceEvent::ProgramMap {
-                            map, active: true, ..
-                        } => {
-                            if recovery.is_some() || step.clock_is_quarantined() {
-                                return Err(
-                                    "selected fault policy requires one active AVC map".into()
-                                );
-                            }
-                            let [stream] = map.streams.as_slice() else {
-                                return Err("selected fault policy requires one stream".into());
-                            };
-                            if stream.pid != pid {
-                                return Err("selected PID is absent".into());
-                            }
-                            let scope = DemuxScope {
-                                program,
-                                pid,
-                                stream_type: stream.stream_type,
-                                stream_id: 0xe0,
-                                entity: SOURCE,
-                                epochs: context.epochs,
-                            };
-                            let observer = DemuxObserver::new_registered(
-                                scope,
-                                RegisteredCarriage::Avc,
-                                pool.clone(),
-                                limits,
-                            )?;
-                            let policy = PesFaultPolicy {
-                                timing_headers: true,
-                                rejected_clock_fields: true,
-                                source_pcr_pid: Some(map.pcr_pid),
-                                terminal_transport: true,
-                            };
-                            let mut observer =
-                                TransportFaultRecovery::with_policy(observer, policy)
-                                    .map_err(|refused| Stop::Refused(refused.error))?;
-                            observer.bind_source_input(step.input())?;
-                            recovery = Some(observer);
-                        }
-                        // A carrier of the PID before the selected PMT has no
-                        // route: it reaches no observer, and the input's completion
-                        // must account for it.
-                        TraceEvent::Transport(packet) if packet.pid == pid => {
-                            if let Some(observer) = recovery.as_mut() {
-                                observer
-                                    .push(packet.clone(), context)
-                                    .map_err(|refused| Stop::Refused(refused.error))?;
-                            }
-                        }
-                        TraceEvent::Diagnostic(fault) => {
-                            if let Some(observer) = &mut recovery {
-                                if observer.awaiting_source_fault() {
-                                    observer.confirm_source_fault(fault, context)?;
-                                } else if fault.rejected.is_some()
-                                    && matches!(
-                                        fault.error,
-                                        Error::Invalid(
-                                            "PCR reserved bits/extension" | "OPCR without PCR"
-                                        )
-                                    )
-                                {
-                                    observer
-                                        .push_rejected_fault(fault.clone(), context)
-                                        .map_err(|refused| Stop::Refused(refused.error))?;
-                                } else if fault.kind == FaultKind::Transport
-                                    && matches!(
-                                        fault.error,
-                                        Error::Truncated | Error::Invalid("TS sync byte")
-                                    )
-                                {
-                                    step.hold_terminal_transport(observer)?;
-                                }
-                            }
-                        }
-                        TraceEvent::Timeline { .. } => {
-                            recovery
-                                .as_mut()
-                                .ok_or("timeline precedes selected PMT")?
-                                .confirm_source_timeline(step.event(), context)?;
-                        }
-                        _ => {}
-                    },
+                    MalformedSourceDisposition::Forward => {
+                        forward(&step, pool, program, pid, limits, &mut recovery)?;
+                    }
                 }
                 let finished = matches!(step.event(), TraceEvent::Finished);
                 drop(step);
+                if finished {
+                    confirm_finished(
+                        &mut completion,
+                        &mut cursor,
+                        recovery.as_mut(),
+                        context,
+                        bytes.len() as u64,
+                        &tally,
+                        out,
+                    )?;
+                }
                 if let Some(observer) = &mut recovery {
-                    if finished {
-                        if observer.awaiting_terminal_completion() {
-                            let witness = completion.source_finished(&cursor)?;
-                            if !observer.confirm_terminal_finished(
-                                &witness,
-                                context,
-                                &mut cursor,
-                                &mut WorkBudget::new(WORK),
-                                &cancel,
-                            )? {
-                                return Err("terminal confirmation yielded".into());
-                            }
-                            let tail = observer
-                                .terminal_confirmation()
-                                .ok_or("missing tail confirmation")?;
-                            let end = tail.physical_end();
-                            let fault = tail.source_fault();
-                            if end.source != SOURCE
-                                || end.offset != bytes.len() as u64
-                                || fault.location.source != SOURCE
-                                || fault.location.offset >= end.offset
-                                || fault.kind != FaultKind::Transport
-                                || tail.source_finished() != context
-                                || tail.diagnostic_context().source_event_ordinal
-                                    >= context.source_event_ordinal
-                                || !matches!(
-                                    fault.error,
-                                    Error::Truncated | Error::Invalid("TS sync byte")
-                                )
-                            {
-                                return Err(
-                                    "tail confirmation differs from the physical input".into()
-                                );
-                            }
-                            if let Some(trace) = &mut out.trace {
-                                writeln!(trace, "# tail end {}", tail.physical_end().offset)?;
-                            }
-                        }
-                        if packets == 0 && completion.discarded_carriers() != 0 {
-                            let confirmation = completion
-                                .confirm_no_packets(
-                                    Some(observer),
-                                    &mut cursor,
-                                    &mut WorkBudget::new(WORK),
-                                    &cancel,
-                                )?
-                                .ok_or("no-packets confirmation yielded")?;
-                            let end = confirmation.physical_end();
-                            if end.source != SOURCE
-                                || end.offset != bytes.len() as u64
-                                || confirmation.physical_carriers() != (bytes.len() / 188) as u64
-                                || confirmation.discarded_carriers() != discards
-                                || confirmation.source_finished() != context
-                            {
-                                return Err(
-                                    "no-packets confirmation differs from the checked input".into(),
-                                );
-                            }
-                            if let Some(trace) = &mut out.trace {
-                                writeln!(
-                                    trace,
-                                    "# no packets at {} after {} discarded carriers",
-                                    confirmation.physical_end().offset,
-                                    confirmation.discarded_carriers()
-                                )?;
-                            }
-                        }
-                        observer.end_of_source()?;
-                    }
-                    packets += drain(observer, &mut clock, &cancel, out, finished)?;
-                    if finished && packets == 0 && completion.discarded_carriers() == 0 {
+                    tally.packets += drain(observer, &mut clock, &CANCEL, out, finished)?;
+                    if finished && tally.packets == 0 && completion.discarded_carriers() == 0 {
                         return Err("empty observation has no completion proof".into());
-                    }
-                } else if finished {
-                    // Without a selected PMT the input publishes no packet only
-                    // when its completion proves that nothing was left unrouted.
-                    let confirmation = completion
-                        .confirm_no_packets(None, &mut cursor, &mut WorkBudget::new(WORK), &cancel)?
-                        .ok_or("no-packets confirmation yielded")?;
-                    if confirmation.physical_end().offset != bytes.len() as u64
-                        || confirmation.source_finished() != context
-                    {
-                        return Err("no-packets confirmation differs from the checked input".into());
                     }
                 }
                 if finished {
@@ -234,7 +90,7 @@ pub(super) fn run(
             }
             Step::End(_) => {
                 let end = completion
-                    .seal_physical_end(&mut cursor, &mut WorkBudget::new(WORK), &cancel)?
+                    .seal_physical_end(&mut cursor, &mut WorkBudget::new(WORK), &CANCEL)?
                     .ok_or("physical end yielded")?;
                 if let Some(observer) = &mut recovery
                     && observer.awaiting_terminal_completion()
@@ -242,7 +98,7 @@ pub(super) fn run(
                         &end,
                         &mut cursor,
                         &mut WorkBudget::new(WORK),
-                        &cancel,
+                        &CANCEL,
                     )?
                 {
                     return Err("terminal End yielded".into());
@@ -253,6 +109,168 @@ pub(super) fn run(
             Step::Backpressure(never) => match never {},
         }
     }
+}
+
+fn forward(
+    step: &MalformedSourceEvent<'_>,
+    pool: &Budget,
+    program: u16,
+    pid: u16,
+    limits: ParseLimits,
+    recovery: &mut Option<TransportFaultRecovery>,
+) -> Result<(), Stop> {
+    let context = step.context();
+    match step.event() {
+        TraceEvent::ProgramMap {
+            map, active: true, ..
+        } => {
+            if recovery.is_some() || step.clock_is_quarantined() {
+                return Err("selected fault policy requires one active AVC map".into());
+            }
+            let [stream] = map.streams.as_slice() else {
+                return Err("selected fault policy requires one stream".into());
+            };
+            if stream.pid != pid {
+                return Err("selected PID is absent".into());
+            }
+            let scope = DemuxScope {
+                program,
+                pid,
+                stream_type: stream.stream_type,
+                stream_id: 0xe0,
+                entity: SOURCE,
+                epochs: context.epochs,
+            };
+            let observer = DemuxObserver::new_registered(
+                scope,
+                RegisteredCarriage::Avc,
+                pool.clone(),
+                limits,
+            )?;
+            let policy = PesFaultPolicy {
+                timing_headers: true,
+                rejected_clock_fields: true,
+                source_pcr_pid: Some(map.pcr_pid),
+                terminal_transport: true,
+            };
+            let mut observer = TransportFaultRecovery::with_policy(observer, policy)
+                .map_err(|refused| Stop::Refused(refused.error))?;
+            observer.bind_source_input(step.input())?;
+            *recovery = Some(observer);
+        }
+        // A carrier of the PID before the selected PMT has no
+        // route: it reaches no observer, and the input's completion
+        // must account for it.
+        TraceEvent::Transport(packet) if packet.pid == pid => {
+            if let Some(observer) = recovery.as_mut() {
+                observer
+                    .push(packet.clone(), context)
+                    .map_err(|refused| Stop::Refused(refused.error))?;
+            }
+        }
+        TraceEvent::Diagnostic(fault) => {
+            if let Some(observer) = recovery {
+                if observer.awaiting_source_fault() {
+                    observer.confirm_source_fault(fault, context)?;
+                } else if fault.rejected.is_some()
+                    && [PesFaultKind::PcrEncoding, PesFaultKind::OpcrWithoutPcr]
+                        .into_iter()
+                        .any(|kind| fault.error == kind.source_error())
+                {
+                    observer
+                        .push_rejected_fault(fault.clone(), context)
+                        .map_err(|refused| Stop::Refused(refused.error))?;
+                } else if fault.breaks_packet_grid() {
+                    step.hold_terminal_transport(observer)?;
+                }
+            }
+        }
+        TraceEvent::Timeline { .. } => {
+            recovery
+                .as_mut()
+                .ok_or("timeline precedes selected PMT")?
+                .confirm_source_timeline(step.event(), context)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn confirm_finished(
+    completion: &mut MalformedInputCompletion,
+    cursor: &mut InputCursor,
+    observer: Option<&mut TransportFaultRecovery>,
+    context: SourceContext,
+    length: u64,
+    tally: &Tally,
+    out: &mut Output<'_, '_>,
+) -> Result<(), Stop> {
+    let Some(observer) = observer else {
+        // Without a selected PMT the input publishes no packet only
+        // when its completion proves that nothing was left unrouted.
+        let confirmation = completion
+            .confirm_no_packets(None, cursor, &mut WorkBudget::new(WORK), &CANCEL)?
+            .ok_or("no-packets confirmation yielded")?;
+        if confirmation.physical_end().offset != length || confirmation.source_finished() != context
+        {
+            return Err("no-packets confirmation differs from the checked input".into());
+        }
+        return Ok(());
+    };
+    if observer.awaiting_terminal_completion() {
+        let witness = completion.source_finished(cursor)?;
+        if !observer.confirm_terminal_finished(
+            &witness,
+            context,
+            cursor,
+            &mut WorkBudget::new(WORK),
+            &CANCEL,
+        )? {
+            return Err("terminal confirmation yielded".into());
+        }
+        let tail = observer
+            .terminal_confirmation()
+            .ok_or("missing tail confirmation")?;
+        let end = tail.physical_end();
+        let fault = tail.source_fault();
+        if end.source != SOURCE
+            || end.offset != length
+            || fault.location.source != SOURCE
+            || fault.location.offset >= end.offset
+            || !fault.breaks_packet_grid()
+            || tail.source_finished() != context
+            || tail.diagnostic_context().source_event_ordinal >= context.source_event_ordinal
+        {
+            return Err("tail confirmation differs from the physical input".into());
+        }
+        if let Some(trace) = &mut out.trace {
+            writeln!(trace, "# tail end {}", tail.physical_end().offset)?;
+        }
+    }
+    if tally.packets == 0 && completion.discarded_carriers() != 0 {
+        let confirmation = completion
+            .confirm_no_packets(Some(observer), cursor, &mut WorkBudget::new(WORK), &CANCEL)?
+            .ok_or("no-packets confirmation yielded")?;
+        let end = confirmation.physical_end();
+        if end.source != SOURCE
+            || end.offset != length
+            || confirmation.physical_carriers() != length / 188
+            || confirmation.discarded_carriers() != tally.discards
+            || confirmation.source_finished() != context
+        {
+            return Err("no-packets confirmation differs from the checked input".into());
+        }
+        if let Some(trace) = &mut out.trace {
+            writeln!(
+                trace,
+                "# no packets at {} after {} discarded carriers",
+                confirmation.physical_end().offset,
+                confirmation.discarded_carriers()
+            )?;
+        }
+    }
+    observer.end_of_source()?;
+    Ok(())
 }
 
 fn check_discard(fact: &MalformedInputFact, input: &Bytes) -> Result<(), Stop> {

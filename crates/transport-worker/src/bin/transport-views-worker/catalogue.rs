@@ -17,7 +17,7 @@ use triergon_mpegts::stream::{FaultKind, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{Continuity, ContinuityOutcome, PacketFormat, TransportPacket};
 use triergon_mpegts::{AssemblyStep, ParseLimits, SourceRange};
 
-use super::packets::{self, Carrier, GRANT, SOURCE, record};
+use super::packets::{self, Carrier, GRANT, SOURCE};
 use triergon_harness_runner::{Operation, Totals};
 
 #[derive(Clone, Copy)]
@@ -85,8 +85,7 @@ fn program_row(
     pcr: u16,
     version: Option<u8>,
 ) -> Result<(), String> {
-    record(
-        work,
+    work.record_trace(
         out,
         5,
         &[
@@ -106,7 +105,7 @@ fn block(
     kind: u64,
     bytes: &[u8],
 ) -> Result<(), String> {
-    record(work, out, 5, &[kind, bytes.len() as u64], bytes)
+    work.record_trace(out, 5, &[kind, bytes.len() as u64], bytes)
 }
 
 struct StreamRow<'a> {
@@ -126,8 +125,7 @@ impl StreamRow<'_> {
         work: &mut Totals,
         out: &mut Option<&mut dyn Write>,
     ) -> Result<(), String> {
-        record(
-            work,
+        work.record_trace(
             out,
             5,
             &[
@@ -238,7 +236,7 @@ fn projected(
     };
     if let Err(error) = result {
         eprintln!("catalogue projection: {error}");
-        return record(work, out, 8, &[], &[]);
+        return work.record_trace(out, 8, &[], &[]);
     }
     for evidence in view.evidence() {
         check_ranges(
@@ -340,7 +338,7 @@ fn projected(
             }
         }
     }
-    record(work, out, 7, &[], &[])
+    work.record_trace(out, 7, &[], &[])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -719,7 +717,7 @@ fn standalone(
             }
         }
     }
-    record(work, out, if clean { 7 } else { 8 }, &[], &[])
+    work.record_trace(out, if clean { 7 } else { 8 }, &[], &[])
 }
 
 fn source_stream(
@@ -862,11 +860,11 @@ fn descriptors(
                         }
                         _ => continue,
                     }
-                    record(work, out, 3, &words, &[])?;
+                    work.record_trace(out, 3, &words, &[])?;
                 }
             }
             Ok(())
         })
     })?;
-    record(work, out, if clean { 7 } else { 8 }, &[], &[])
+    work.record_trace(out, if clean { 7 } else { 8 }, &[], &[])
 }

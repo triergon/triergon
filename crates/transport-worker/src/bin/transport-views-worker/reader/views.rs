@@ -28,7 +28,7 @@ use triergon_mpegts::{
     AccessUnit, Packet, PacketFormat, Reader, ReaderEvent, ReaderLimits, SourceEpochs, Track,
 };
 
-use super::{CAPACITY, SOURCE, Stop, WINDOW, WORK, capabilities, explain, row};
+use super::{CAPACITY, SOURCE, Stop, WINDOW, WORK, capabilities, explain};
 use triergon_harness_runner::{Operation, Totals};
 
 mod wire;
@@ -442,7 +442,9 @@ fn codec(codec: CodecId) -> u64 {
 
 impl Output<'_, '_> {
     fn row(&mut self, kind: u64, words: &[u64], bytes: &[u8]) -> Result<(), Stop> {
-        Ok(row(self.work, &mut self.trace, kind, words, bytes)?)
+        Ok(self
+            .work
+            .record_trace(&mut self.trace, kind, words, bytes)?)
     }
 
     fn track(&mut self, track: &Track) -> Result<(), Stop> {

@@ -6,7 +6,6 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };
-use triergon_harness_protocol::write_hex;
 use triergon_mpegts::ParseLimits;
 use triergon_mpegts::mux::{MuxConfig, Muxer};
 use triergon_mpegts::pes::Pes;
@@ -320,22 +319,7 @@ struct Rows<'work, 'trace> {
 
 impl Rows<'_, '_> {
     fn record(&mut self, kind: u64, words: &[u64], data: &[u8]) -> Result<(), String> {
-        self.work.record(kind, words, data);
-        if let Some(trace) = self.trace.as_mut() {
-            let mut write_row = || -> std::io::Result<()> {
-                write!(trace, "{kind}")?;
-                for word in words {
-                    write!(trace, " {word}")?;
-                }
-                if !data.is_empty() {
-                    write!(trace, " ")?;
-                    write_hex(trace, data)?;
-                }
-                writeln!(trace)
-            };
-            write_row().map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        self.work.record_trace(&mut self.trace, kind, words, data)
     }
 
     fn packet(&mut self, pes: &Pes, starts: &mut BTreeMap<u64, bool>) -> Result<(), String> {

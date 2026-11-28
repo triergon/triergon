@@ -8,8 +8,8 @@ use triergon_core::{
 };
 use triergon_mpegts::compat::input::{InputBootstrap, InputContext, InputStep};
 use triergon_mpegts::compat::pes::{
-    ClockOrigin, DemuxClock, DemuxScope, DvbSubtitlesDescriptors, PrivateAudioCarriage,
-    PrivateAudioDescriptors, RegisteredCarriage, SourceContext,
+    ClockOrigin, DemuxClock, DemuxScope, DvbSubtitlesDescriptors, PesFaultKind,
+    PrivateAudioCarriage, PrivateAudioDescriptors, RegisteredCarriage, SourceContext,
 };
 use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence, ProgramMap, TableStep};
 use triergon_mpegts::reference_trace::recovery::{
@@ -18,7 +18,7 @@ use triergon_mpegts::reference_trace::recovery::{
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits};
 
-use super::reader::{Stop, explain, refusal_detail, row};
+use super::reader::{Stop, explain, refusal_detail};
 use triergon_harness_runner::{Operation, Outcome};
 
 const SOURCE: SourceId = SourceId(1);
@@ -99,7 +99,7 @@ pub(super) fn operation<'a>(
                     .and_then(|operation| operation.run(&pool, &bytes, &mut output)),
             };
             match operation {
-                Ok(()) => row(output.work, &mut output.trace, 7, &[], &[]),
+                Ok(()) => output.work.record_trace(&mut output.trace, 7, &[], &[]),
                 Err(Stop::Refused(error)) => {
                     if let Some(trace) = &mut output.trace {
                         writeln!(trace, "# {error}").map_err(explain)?;
@@ -107,7 +107,7 @@ pub(super) fn operation<'a>(
                     if report_refusal {
                         output.work.unsupported = Some(refusal_detail(&error));
                     }
-                    row(output.work, &mut output.trace, 8, &[], &[])
+                    output.work.record_trace(&mut output.trace, 8, &[], &[])
                 }
                 Err(Stop::Failed(failure)) => Err(failure),
             }
@@ -293,14 +293,15 @@ impl Recovery {
                         observer
                             .push_diagnostic_rejection(fault, context)
                             .map_err(|refused| Stop::Refused(refused.error))?;
-                    } else if matches!(
-                        fault.error,
-                        Error::Invalid(
-                            "TS transport error indicator"
-                                | "PES timestamp markers"
-                                | "forbidden PES time flags"
-                        ) | Error::Unsupported("scrambled TS payload")
-                    ) {
+                    } else if [
+                        PesFaultKind::TransportError,
+                        PesFaultKind::TimestampMarkers,
+                        PesFaultKind::ForbiddenTimeFlags,
+                        PesFaultKind::Scrambling,
+                    ]
+                    .into_iter()
+                    .any(|kind| fault.error == kind.source_error())
+                    {
                         observer
                             .confirm_source_fault(&fault, context)
                             ?;
@@ -640,8 +641,7 @@ fn lift(origin: ClockOrigin, raw: u64) -> i128 {
 
 impl Output<'_, '_> {
     fn header(&mut self, flags: u8, pts: Option<u64>, data: &[u8]) -> Result<(), Stop> {
-        Ok(row(
-            self.work,
+        Ok(self.work.record_trace(
             &mut self.trace,
             3,
             &[
@@ -665,8 +665,7 @@ impl Output<'_, '_> {
         let timestamp =
             |ticks: Option<i128>| ticks.map_or(Ok(i64::MIN), i64::try_from).map_err(explain);
         let bytes: Vec<u8> = payload.flatten().copied().collect();
-        Ok(row(
-            self.work,
+        Ok(self.work.record_trace(
             &mut self.trace,
             1,
             &[

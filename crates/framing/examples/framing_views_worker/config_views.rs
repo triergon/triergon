@@ -11,7 +11,6 @@ use triergon_framing::{
     vp9::{Vp9ConfigContext, Vp9ConfigLimits, Vp9ConfigParser},
 };
 
-use super::obu::record;
 use triergon_harness_runner::{Action, Operation};
 
 #[path = "config_views/eac3.rs"]
@@ -94,12 +93,11 @@ fn hvcc(input: &[u8], movie: bool) -> Action<'_> {
         let raw = if movie { hvcc_box(input)? } else { input };
         let fields = match inspect_config_prefix(raw) {
             Ok(fields) => fields,
-            Err(Error::Truncated) => return record(work, &mut trace, 8, &[], &[]),
+            Err(Error::Truncated) => return work.record_trace(&mut trace, 8, &[], &[]),
             Err(other) => return Err(error(other)),
         };
         if movie {
-            return record(
-                work,
+            return work.record_trace(
                 &mut trace,
                 3,
                 &[
@@ -136,7 +134,7 @@ fn hvcc(input: &[u8], movie: bool) -> Action<'_> {
         .into_iter()
         .enumerate()
         {
-            record(work, &mut trace, 3, &[index as u64, value], &[])?;
+            work.record_trace(&mut trace, 3, &[index as u64, value], &[])?;
         }
         Ok(())
     })
@@ -180,7 +178,7 @@ fn hvcc_box(mut scope: &[u8]) -> Result<&[u8], String> {
 fn vpcc(input: &[u8], reference: bool, flags: Option<u32>) -> Action<'_> {
     Box::new(move |work, mut trace| {
         let Some((header, body)) = input.split_first_chunk::<4>() else {
-            return record(work, &mut trace, 8, &[], &[]);
+            return work.record_trace(&mut trace, 8, &[], &[]);
         };
         let pool = Budget::new(input.len() + 4096).map_err(error)?;
         let context = Vp9ConfigContext {
@@ -204,7 +202,7 @@ fn vpcc(input: &[u8], reference: bool, flags: Option<u32>) -> Action<'_> {
             Ok(_) => return Err("VP9 configuration did not complete".into()),
             Err(value) => {
                 refusal(value)?;
-                return record(work, &mut trace, 8, &[], &[]);
+                return work.record_trace(&mut trace, 8, &[], &[]);
             }
         };
         let fields = config.fields();
@@ -217,7 +215,7 @@ fn vpcc(input: &[u8], reference: bool, flags: Option<u32>) -> Action<'_> {
             // The live projection asks whether a VP9 track can publish this
             // record. The wire oracle also keeps the diagnostic and the bytes.
             if fields.initialization_size() != 0 {
-                return record(work, &mut trace, 8, &[], &[]);
+                return work.record_trace(&mut trace, 8, &[], &[]);
             }
             // The MOV demuxer preserves reserved values 0 and 3 in range.
             // Unmapped values appear as AVCOL_*_UNSPECIFIED in codecpar.
@@ -228,8 +226,7 @@ fn vpcc(input: &[u8], reference: bool, flags: Option<u32>) -> Action<'_> {
             };
             let transfer = if transfer <= 18 { transfer } else { 2 };
             let matrix = if matrix <= 17 { matrix } else { 2 };
-            return record(
-                work,
+            return work.record_trace(
                 &mut trace,
                 3,
                 &[
@@ -256,10 +253,10 @@ fn vpcc(input: &[u8], reference: bool, flags: Option<u32>) -> Action<'_> {
         .into_iter()
         .enumerate()
         {
-            record(work, &mut trace, 3, &[index as u64, value], &[])?;
+            work.record_trace(&mut trace, 3, &[index as u64, value], &[])?;
         }
         let bytes = config.initialization_bytes().map_err(error)?;
-        record(work, &mut trace, 2, &[bytes.len() as u64], bytes.as_ref())
+        work.record_trace(&mut trace, 2, &[bytes.len() as u64], bytes.as_ref())
     })
 }
 
@@ -318,17 +315,16 @@ fn asc(input: &[u8], bits: usize, movie: bool, compare_padded: bool) -> Action<'
         };
         if movie {
             let Some(size) = declared.filter(|size| size.is_multiple_of(8)) else {
-                return record(work, &mut trace, 8, &[], &[]);
+                return work.record_trace(&mut trace, 8, &[], &[]);
             };
             let views = asc_scopes(&pool, input, size).map_err(error)?;
             let Some(config) = views.declared().parsed() else {
-                return record(work, &mut trace, 8, &[], &[]);
+                return work.record_trace(&mut trace, 8, &[], &[]);
             };
             let bytes = &views.source_bytes()[..views.declared_bits() / 8];
-            record(work, &mut trace, 2, &[bytes.len() as u64], bytes)?;
+            work.record_trace(&mut trace, 2, &[bytes.len() as u64], bytes)?;
             let facts = config.facts();
-            return record(
-                work,
+            return work.record_trace(
                 &mut trace,
                 3,
                 &[
@@ -353,8 +349,7 @@ fn asc(input: &[u8], bits: usize, movie: bool, compare_padded: bool) -> Action<'
         {
             return Err("ASC scope geometry disagrees with the source extent".into());
         }
-        record(
-            work,
+        work.record_trace(
             &mut trace,
             2,
             &[bits as u64, physical as u64, u64::from(bits == physical)],
@@ -392,7 +387,7 @@ fn asc(input: &[u8], bits: usize, movie: bool, compare_padded: bool) -> Action<'
             if let Some(config) = config
                 && let Some(channels) = decoder_channels(config)?
             {
-                record(work, &mut trace, 3, &[scope as u64, channels.into()], &[])?;
+                work.record_trace(&mut trace, 3, &[scope as u64, channels.into()], &[])?;
                 if let Some(out) = trace.as_mut() {
                     writeln!(
                         out,
@@ -404,7 +399,7 @@ fn asc(input: &[u8], bits: usize, movie: bool, compare_padded: bool) -> Action<'
                 }
                 continue;
             }
-            record(work, &mut trace, 8, &[scope as u64], &[])?;
+            work.record_trace(&mut trace, 8, &[scope as u64], &[])?;
         }
         Ok(())
     })
@@ -417,20 +412,19 @@ fn asc_frame(raw: Vec<u8>) -> Action<'static> {
             Ok(views) => views,
             Err(value) => {
                 refusal(value)?;
-                return record(work, &mut trace, 8, &[], &[]);
+                return work.record_trace(&mut trace, 8, &[], &[]);
             }
         };
         let Some(config) = views.physical().parsed() else {
-            return record(work, &mut trace, 8, &[], &[]);
+            return work.record_trace(&mut trace, 8, &[], &[]);
         };
         let Some(channels) = decoder_channels(config)? else {
-            return record(work, &mut trace, 8, &[], &[]);
+            return work.record_trace(&mut trace, 8, &[], &[]);
         };
         let facts = config.facts();
         let rate = facts.signalled_render_rate_hz();
         let samples = u32::from(facts.core_samples_per_frame()) * rate / facts.core_frequency.hz;
-        record(
-            work,
+        work.record_trace(
             &mut trace,
             3,
             &[rate.into(), channels.into(), samples.into()],

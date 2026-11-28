@@ -323,6 +323,27 @@ impl Totals {
         self.packets += 1;
         self.bytes += payload.len() as u64;
     }
+
+    /// Fold a record and, when tracing, emit its kind and decimal words
+    /// followed by any payload in lowercase hex.
+    ///
+    /// # Errors
+    ///
+    /// Returns the writer's diagnostic if writing the trace fails.
+    #[inline(always)]
+    pub fn record_trace(
+        &mut self,
+        trace: &mut Option<&mut dyn Write>,
+        kind: u64,
+        words: &[u64],
+        payload: &[u8],
+    ) -> std::result::Result<(), String> {
+        self.record(kind, words, payload);
+        if let Some(out) = trace {
+            records::write_row(out, kind, words, payload).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 /// What one operation produces when it may meet an unsupported feature while

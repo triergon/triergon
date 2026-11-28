@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
 use super::reader::Stop;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId,
-    Step, Time, WorkBudget,
+    SourceLocation, Step, Time, WorkBudget, container::CodecId,
 };
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 use triergon_harness_runner::{Operation, Outcome};
@@ -626,34 +627,30 @@ struct Observer {
 }
 
 impl Observer {
-    fn new(
+    fn open(
         form: ObserverForm,
         request: &Request,
         map: &ProgramMap,
         input: &InputCursor,
         context: Option<&InputContext>,
         epochs: SourceEpochs,
-    ) -> Result<Self, Error> {
+    ) -> Result<Option<Self>, Error> {
         let [stream] = map.streams.as_slice() else {
             return Err(Error::Invalid(
                 "demux observer requires one elementary stream",
             ));
         };
-        let registered = match stream.stream_type {
-            0x1b => Some(RegisteredCarriage::Avc),
-            0x24 => Some(RegisteredCarriage::Hevc),
-            0x0f => Some(RegisteredCarriage::AacAdts),
-            0x11 => Some(RegisteredCarriage::AacLatm),
+        let registered = match stream.codec() {
+            Some(CodecId::H264) => Some(RegisteredCarriage::Avc),
+            Some(CodecId::Hevc) => Some(RegisteredCarriage::Hevc),
+            Some(CodecId::Aac) => Some(RegisteredCarriage::AacAdts),
+            Some(CodecId::AacLatm) => Some(RegisteredCarriage::AacLatm),
             _ => None,
         };
         let scope = DemuxScope {
             program: request.program,
             pid: stream.pid,
-            stream_id: match registered {
-                Some(RegisteredCarriage::AacAdts | RegisteredCarriage::AacLatm) => 0xc0,
-                Some(_) => 0xe0,
-                None => 0xbd,
-            },
+            stream_id: registered.map_or(0xbd, RegisteredCarriage::stream_id),
             stream_type: stream.stream_type,
             entity: input.source(),
             epochs,
@@ -661,7 +658,10 @@ impl Observer {
         let budget = input.budget().clone();
         let limits = ParseLimits::default();
         let mut demux = match (form, registered) {
-            (ObserverForm::Unregistered, _) => DemuxObserver::new(scope, budget, limits),
+            (ObserverForm::Unregistered, _) => match DemuxObserver::new(scope, budget, limits) {
+                Err(Error::Unsupported(_)) if request.scope_refusal => return Ok(None),
+                result => result,
+            },
             (_, Some(carriage)) => DemuxObserver::new_registered(scope, carriage, budget, limits),
             (_, None) => {
                 let program = map.program_descriptors.as_ref();
@@ -699,14 +699,17 @@ impl Observer {
             demux.bind_input(context, input)?;
         }
         if form == ObserverForm::Compact {
-            demux.enable_compact_payloads()?;
+            match demux.enable_compact_payloads() {
+                Err(Error::Unsupported(_)) if request.scope_refusal => return Ok(None),
+                result => result?,
+            }
         }
-        Ok(Self {
+        Ok(Some(Self {
             demux,
             form,
             position_base: sequence_position(request, input.source(), 0),
             carriers: BTreeMap::new(),
-        })
+        }))
     }
 
     fn remember_carrier(
@@ -899,219 +902,274 @@ fn compact_packet(
     Ok(())
 }
 
+struct View<'a> {
+    request: &'a Request,
+    stream: TransportStream,
+    input: InputCursor,
+    entity: usize,
+    context: Option<InputContext>,
+    assembly: Option<Assembly>,
+    observer: Option<Observer>,
+    clock: DemuxClock,
+    ordinal: u64,
+    controls: controls::SourceControls,
+}
+
+impl<'a> View<'a> {
+    fn new(request: &'a Request) -> Result<Self, Stop> {
+        let budget = &request.budget;
+        let bytes = &request.entities[0].bytes;
+        let mut input = InputCursor::new(budget, SourceId(1), capabilities(bytes.len()), WINDOW)?;
+        let limits = ParseLimits::default();
+        let stream = if request.namespace == DescriptorNamespace::Unspecified {
+            TransportStream::new(budget.clone(), request.format, limits, request.program)
+        } else {
+            TransportStream::new_with_namespace(
+                budget.clone(),
+                request.format,
+                limits,
+                request.program,
+                request.namespace,
+            )
+        }?;
+        let context = match request.mode {
+            Mode::Observer(ObserverForm::InputBound | ObserverForm::Compact) => {
+                Some(input_context(&mut input, bytes, request.format)?)
+            }
+            _ => None,
+        };
+        Ok(Self {
+            request,
+            stream,
+            input,
+            entity: 0,
+            context,
+            assembly: None,
+            observer: None,
+            clock: DemuxClock::new(request.program)?,
+            ordinal: 0,
+            controls: controls::SourceControls::default(),
+        })
+    }
+
+    fn program_map(
+        &mut self,
+        map: &ProgramMap,
+        output: &mut Output<'_, '_>,
+    ) -> Result<ControlFlow<()>, Stop> {
+        let active = self
+            .stream
+            .active_program()
+            .ok_or("accepted PMT has no active program")?;
+        for track in active.streams() {
+            output.note(format_args!(
+                "program {} {} {} {} {}",
+                active.program_number(),
+                active.version(),
+                active.pcr_pid().unwrap_or(0x1fff),
+                track.pid(),
+                track.stream_type(),
+            ))?;
+        }
+
+        let epochs = self.stream.source_epochs();
+        match self.request.mode {
+            Mode::Source(_) => {}
+            Mode::Assembler(_) => {
+                let [track] = map.streams.as_slice() else {
+                    return Err("PES assembler comparison requires one elementary stream".into());
+                };
+                let video = matches!(
+                    track.codec(),
+                    Some(CodecId::Mpeg2Video | CodecId::H264 | CodecId::Hevc)
+                );
+                self.assembly = Some(Assembly::new(track.pid, video, &self.input, epochs)?);
+            }
+            Mode::Observer(form) => {
+                let observer = Observer::open(
+                    form,
+                    self.request,
+                    map,
+                    &self.input,
+                    self.context.as_ref(),
+                    epochs,
+                )?;
+                let Some(observer) = observer else {
+                    output.work.record_trace(&mut output.trace, 8, &[], &[])?;
+                    return Ok(ControlFlow::Break(()));
+                };
+                self.observer = Some(observer);
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn carrier(
+        &mut self,
+        packet: TransportPacket,
+        output: &mut Output<'_, '_>,
+    ) -> Result<(), Stop> {
+        let epochs = self.stream.source_epochs();
+        if let (Mode::Assembler(quantum), Some(assembly)) = (self.request.mode, &mut self.assembly)
+            && packet.pid == assembly.pid
+        {
+            assembly.push(packet, epochs, quantum, self.request, output)?;
+        } else if let Some(observer) = &mut self.observer
+            && packet.pid == observer.demux.scope().pid
+        {
+            let facts = SourceContext {
+                source_event_ordinal: self.ordinal,
+                epochs,
+                byte_run_epoch: None,
+            };
+            observer.remember_carrier(&packet, facts)?;
+            if observer.form == ObserverForm::Unregistered {
+                observer.demux.push(packet, facts)
+            } else {
+                observer.demux.push_with_input(packet, facts, &self.input)
+            }
+            .map_err(|refused| Stop::Refused(refused.error))?;
+            observer.drain(&self.input, &mut self.clock, self.request, output)?;
+        }
+        Ok(())
+    }
+
+    fn event(
+        &mut self,
+        event: TraceEvent,
+        output: &mut Output<'_, '_>,
+    ) -> Result<ControlFlow<()>, Stop> {
+        let source_view = matches!(self.request.mode, Mode::Source(_));
+        if source_view {
+            self.controls.check(self.request, &self.stream, &event)?;
+        }
+        match event {
+            TraceEvent::ProgramMap {
+                map, active: true, ..
+            } => {
+                if self.program_map(&map, output)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+            TraceEvent::Pes(pes) if source_view => source_packet(&pes, self.request, output)?,
+            TraceEvent::Transport(packet) => self.carrier(packet, output)?,
+            TraceEvent::Diagnostic(fault) => {
+                output.note(format_args!(
+                    "source-fault {:?} {:?} {} {} {}",
+                    fault.kind,
+                    fault.pid,
+                    fault.location.source.0,
+                    fault.location.offset,
+                    fault.error,
+                ))?;
+                if fault.pid.is_none()
+                    && let Some(assembly) = &mut self.assembly
+                {
+                    assembly.continuity.reset();
+                    assembly.pes.discard(self.stream.source_epochs());
+                }
+            }
+            TraceEvent::Timeline {
+                program,
+                clock_epoch,
+            } => {
+                output.note(format_args!("timeline {program} {clock_epoch}"))?;
+                if let Some(assembly) = &mut self.assembly {
+                    assembly.pes.discard(self.stream.source_epochs());
+                }
+            }
+            TraceEvent::Finished => {
+                self.finish(output)?;
+                return Ok(ControlFlow::Break(()));
+            }
+            _ => {}
+        }
+        self.ordinal += 1;
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn finish(&mut self, output: &mut Output<'_, '_>) -> Result<(), Stop> {
+        if let (Mode::Assembler(quantum), Some(assembly)) = (self.request.mode, &mut self.assembly)
+        {
+            assembly.pes.end_of_source();
+            assembly.drain(
+                self.request,
+                output,
+                self.stream.source_epochs(),
+                quantum,
+                None,
+            )?;
+        }
+        if let Some(observer) = &mut self.observer {
+            observer.demux.end_of_source()?;
+            observer.drain(&self.input, &mut self.clock, self.request, output)?;
+        }
+        Ok(())
+    }
+
+    fn end_entity(&mut self, location: SourceLocation) -> Result<(), Stop> {
+        let bytes = &self.request.entities[self.entity].bytes;
+        if matches!(self.request.mode, Mode::Source(_))
+            && (location.source != self.input.source() || location.offset != bytes.len() as u64)
+        {
+            return Err("source poll ended at a different entity boundary".into());
+        }
+        let end = self
+            .stream
+            .media_entity_end(&mut self.input, &mut WorkBudget::new(GRANT), &CANCEL)?
+            .ok_or("source entity end exhausted its work grant")?;
+        let Some(next) = self.request.entities.get(self.entity + 1) else {
+            self.stream.end_of_source()?;
+            return Ok(());
+        };
+        self.entity += 1;
+        self.input.continue_source(
+            SourceId(self.entity as u64 + 1),
+            capabilities(next.bytes.len()),
+        )?;
+        if next.discontinuity {
+            self.stream.discontinuity()?;
+            self.assembly = None;
+            self.observer = None;
+            if self.context.is_some() {
+                self.context = Some(input_context(
+                    &mut self.input,
+                    &next.bytes,
+                    self.request.format,
+                )?);
+            }
+        } else if let Some(observer) = &mut self.observer
+            && !observer.demux.continue_media_entity(
+                &end,
+                &mut self.input,
+                &mut WorkBudget::new(GRANT),
+                &CANCEL,
+            )?
+        {
+            return Err("observer entity end exhausted its work grant".into());
+        }
+        Ok(())
+    }
+}
+
 fn execute(request: &Request, output: &mut Output<'_, '_>) -> Result<(), Stop> {
-    let budget = &request.budget;
-    let mut entity_index = 0;
-    let mut bytes = &request.entities[0].bytes;
-    let mut input = InputCursor::new(budget, SourceId(1), capabilities(bytes.len()), WINDOW)?;
-    let limits = ParseLimits::default();
-    let mut stream = if request.namespace == DescriptorNamespace::Unspecified {
-        TransportStream::new(budget.clone(), request.format, limits, request.program)
-    } else {
-        TransportStream::new_with_namespace(
-            budget.clone(),
-            request.format,
-            limits,
-            request.program,
-            request.namespace,
-        )
-    }?;
+    let mut view = View::new(request)?;
     let form = match request.mode {
         Mode::Source(form) => form,
         Mode::Assembler(_) | Mode::Observer(_) => PollForm::Poll,
     };
-    let mut context = match request.mode {
-        Mode::Observer(ObserverForm::InputBound | ObserverForm::Compact) => {
-            Some(input_context(&mut input, bytes, request.format)?)
-        }
-        _ => None,
-    };
-    let mut assembly: Option<Assembly> = None;
-    let mut observer: Option<Observer> = None;
-    let mut clock = DemuxClock::new(request.program)?;
-    let mut ordinal = 0;
-    let mut controls = controls::SourceControls::default();
     loop {
-        match view_poll(form, &mut stream, &mut input, request, output)? {
+        match view_poll(form, &mut view.stream, &mut view.input, request, output)? {
             Step::Ready(Some(event)) => {
-                let epochs = stream.source_epochs();
-                if matches!(request.mode, Mode::Source(_)) {
-                    controls.check(request, &stream, &event)?;
+                if view.event(event, output)?.is_break() {
+                    return Ok(());
                 }
-                match event {
-                    TraceEvent::ProgramMap {
-                        map, active: true, ..
-                    } => {
-                        let active = stream
-                            .active_program()
-                            .ok_or("accepted PMT has no active program")?;
-                        for track in active.streams() {
-                            output.note(format_args!(
-                                "program {} {} {} {} {}",
-                                active.program_number(),
-                                active.version(),
-                                active.pcr_pid().unwrap_or(0x1fff),
-                                track.pid(),
-                                track.stream_type(),
-                            ))?;
-                        }
-                        if matches!(request.mode, Mode::Assembler(_)) {
-                            let [track] = map.streams.as_slice() else {
-                                return Err(
-                                    "PES assembler comparison requires one elementary stream"
-                                        .into(),
-                                );
-                            };
-                            assembly = Some(Assembly::new(
-                                track.pid,
-                                matches!(track.stream_type, 1 | 2 | 0x1b | 0x24),
-                                &input,
-                                epochs,
-                            )?);
-                        }
-                        if let Mode::Observer(form) = request.mode {
-                            let opened = Observer::new(
-                                form,
-                                request,
-                                &map,
-                                &input,
-                                context.as_ref(),
-                                epochs,
-                            );
-                            match opened {
-                                Err(Error::Unsupported(reason))
-                                    if request.scope_refusal
-                                        && matches!(
-                                            (form, reason),
-                                            (
-                                                ObserverForm::Unregistered,
-                                                "AVC PES requires PMT stream type 0x1b and PES stream ID 0xe0"
-                                            ) | (
-                                                ObserverForm::Compact,
-                                                "compact private PES payload"
-                                            )
-                                        ) =>
-                                {
-                                    return Ok(super::packets::record(
-                                        output.work,
-                                        &mut output.trace,
-                                        8,
-                                        &[],
-                                        &[],
-                                    )?);
-                                }
-                                result => observer = Some(result?),
-                            }
-                        }
-                    }
-                    TraceEvent::Pes(pes) if matches!(request.mode, Mode::Source(_)) => {
-                        source_packet(&pes, request, output)?;
-                    }
-                    TraceEvent::Transport(packet) => {
-                        if let (Mode::Assembler(quantum), Some(assembly)) =
-                            (request.mode, &mut assembly)
-                            && packet.pid == assembly.pid
-                        {
-                            assembly.push(packet, epochs, quantum, request, output)?;
-                        } else if let Some(observer) = &mut observer
-                            && packet.pid == observer.demux.scope().pid
-                        {
-                            let facts = SourceContext {
-                                source_event_ordinal: ordinal,
-                                epochs,
-                                byte_run_epoch: None,
-                            };
-                            observer.remember_carrier(&packet, facts)?;
-                            if observer.form == ObserverForm::Unregistered {
-                                observer.demux.push(packet, facts)
-                            } else {
-                                observer.demux.push_with_input(packet, facts, &input)
-                            }
-                            .map_err(|refused| Stop::Refused(refused.error))?;
-                            observer.drain(&input, &mut clock, request, output)?;
-                        }
-                    }
-                    TraceEvent::Diagnostic(fault) => {
-                        output.note(format_args!(
-                            "source-fault {:?} {:?} {} {} {}",
-                            fault.kind,
-                            fault.pid,
-                            fault.location.source.0,
-                            fault.location.offset,
-                            fault.error,
-                        ))?;
-                        if fault.pid.is_none()
-                            && let Some(assembly) = &mut assembly
-                        {
-                            assembly.continuity.reset();
-                            assembly.pes.discard(epochs);
-                        }
-                    }
-                    TraceEvent::Timeline {
-                        program,
-                        clock_epoch,
-                    } => {
-                        output.note(format_args!("timeline {program} {clock_epoch}"))?;
-                        if let Some(assembly) = &mut assembly {
-                            assembly.pes.discard(epochs);
-                        }
-                    }
-                    TraceEvent::Finished => {
-                        if let (Mode::Assembler(quantum), Some(assembly)) =
-                            (request.mode, &mut assembly)
-                        {
-                            assembly.pes.end_of_source();
-                            assembly.drain(request, output, epochs, quantum, None)?;
-                        }
-                        if let Some(observer) = &mut observer {
-                            observer.demux.end_of_source()?;
-                            observer.drain(&input, &mut clock, request, output)?;
-                        }
-                        return Ok(());
-                    }
-                    _ => {}
-                }
-                ordinal += 1;
             }
             Step::Ready(None) | Step::Yield => {}
-            Step::NeedInput(request) => supply(&mut input, bytes, request)?,
-            Step::End(location) => {
-                if matches!(request.mode, Mode::Source(_))
-                    && (location.source != input.source() || location.offset != bytes.len() as u64)
-                {
-                    return Err("source poll ended at a different entity boundary".into());
-                }
-                let end = stream
-                    .media_entity_end(&mut input, &mut WorkBudget::new(GRANT), &CANCEL)?
-                    .ok_or("source entity end exhausted its work grant")?;
-                entity_index += 1;
-                let Some(next) = request.entities.get(entity_index) else {
-                    stream.end_of_source()?;
-                    continue;
-                };
-                bytes = &next.bytes;
-                input.continue_source(
-                    SourceId(entity_index as u64 + 1),
-                    capabilities(bytes.len()),
-                )?;
-                if next.discontinuity {
-                    stream.discontinuity()?;
-                    assembly = None;
-                    observer = None;
-                    if context.is_some() {
-                        context = Some(input_context(&mut input, bytes, request.format)?);
-                    }
-                } else if let Some(observer) = &mut observer
-                    && !observer.demux.continue_media_entity(
-                        &end,
-                        &mut input,
-                        &mut WorkBudget::new(GRANT),
-                        &CANCEL,
-                    )?
-                {
-                    return Err("observer entity end exhausted its work grant".into());
-                }
+            Step::NeedInput(need) => {
+                supply(&mut view.input, &request.entities[view.entity].bytes, need)?;
             }
+            Step::End(location) => view.end_entity(location)?,
             Step::Backpressure(never) => match never {},
         }
     }

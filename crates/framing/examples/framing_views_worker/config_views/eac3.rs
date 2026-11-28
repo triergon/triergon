@@ -9,7 +9,7 @@ use triergon_framing::{
     },
 };
 
-use super::{CANCEL, error, record, refusal};
+use super::{CANCEL, error, refusal};
 use triergon_harness_runner::{Action, Totals};
 
 const SOURCE: SourceId = SourceId(1);
@@ -101,7 +101,7 @@ pub(super) fn inspect(input: &[u8], bits: usize, bytes: usize) -> Action<'_> {
             let offset = frame.facts().offset;
             let Some(bsi) = parse(&pool, frame, bits, bytes)? else {
                 refused = true;
-                record(work, &mut trace, 8, &[offset], &[])?;
+                work.record_trace(&mut trace, 8, &[offset], &[])?;
                 return Ok(false);
             };
             wire_rows(&bsi, work, &mut trace)?;
@@ -109,9 +109,9 @@ pub(super) fn inspect(input: &[u8], bits: usize, bytes: usize) -> Action<'_> {
             Ok(true)
         })?;
         if let Some(offset) = failure {
-            record(work, &mut trace, 8, &[offset], &[])?;
+            work.record_trace(&mut trace, 8, &[offset], &[])?;
         } else if !refused {
-            record(work, &mut trace, 7, &[count], &[])?;
+            work.record_trace(&mut trace, 7, &[count], &[])?;
         }
         Ok(())
     })
@@ -130,8 +130,7 @@ fn wire_rows(
     }
     let frame = bsi.frame().facts();
     let f = bsi.facts();
-    record(
-        work,
+    work.record_trace(
         trace,
         1,
         &[frame.offset, frame.header.frame_bytes as u64],
@@ -165,12 +164,12 @@ fn wire_rows(
         scalar(bsi.channel_map_matches_coded_count()),
     ];
     for (index, [present, first, last]) in rows.into_iter().enumerate() {
-        record(work, trace, 3, &[index as u64, present, first, last], &[])?;
+        work.record_trace(trace, 3, &[index as u64, present, first, last], &[])?;
     }
     if let Some(range) = f.additional_bsi {
         let span = bsi.bit_span(range).map_err(error)?;
         let bytes = span.covering_bytes().map_err(error)?;
-        record(work, trace, 2, &[bytes.len() as u64], bytes.as_ref())?;
+        work.record_trace(trace, 2, &[bytes.len() as u64], bytes.as_ref())?;
     }
     Ok(())
 }
@@ -207,7 +206,7 @@ pub(super) fn decoded(input: &[u8]) -> Action<'_> {
             };
             let Some(bsi) = parse(&pool, frame, BSI_BITS, FRAME_BYTES)? else {
                 packet = None;
-                record(work, &mut trace, 8, &[offset], &[])?;
+                work.record_trace(&mut trace, 8, &[offset], &[])?;
                 refused = true;
                 return Ok(false);
             };
@@ -229,11 +228,11 @@ pub(super) fn decoded(input: &[u8]) -> Action<'_> {
             count += 1;
         }
         if let Some(offset) = failure {
-            record(work, &mut trace, 8, &[offset], &[])
+            work.record_trace(&mut trace, 8, &[offset], &[])
         } else if refused {
             Ok(())
         } else {
-            record(work, &mut trace, 7, &[count], &[])
+            work.record_trace(&mut trace, 7, &[count], &[])
         }
     })
 }
@@ -324,8 +323,7 @@ impl Packet {
     }
 
     fn emit(self, work: &mut Totals, trace: &mut Option<&mut dyn Write>) -> Result<(), String> {
-        record(
-            work,
+        work.record_trace(
             trace,
             1,
             &[
@@ -341,7 +339,7 @@ impl Packet {
             &[],
         )?;
         if let Some(levels) = self.mix {
-            record(work, trace, 3, &levels, &[])?;
+            work.record_trace(trace, 3, &levels, &[])?;
         }
         Ok(())
     }

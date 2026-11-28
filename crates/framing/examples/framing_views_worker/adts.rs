@@ -6,7 +6,6 @@ use triergon_framing::{
     aac::{AacAdtsParser, AacSource, inspect_adts_header},
 };
 
-use super::obu::record;
 use triergon_harness_runner::Operation;
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -31,7 +30,7 @@ pub(super) fn operation<'a>(
             let source = Bytes::copy_from_slice(&pool, input).map_err(message)?;
             if input.is_empty() {
                 return match AacAdtsParser::new(&pool, location(0), source, 8191) {
-                    Err(Error::Truncated) => record(work, &mut trace, 8, &[0], &[]),
+                    Err(Error::Truncated) => work.record_trace(&mut trace, 8, &[0], &[]),
                     other => Err(format!("unexpected empty ADTS buffer outcome: {other:?}")),
                 };
             }
@@ -63,7 +62,7 @@ pub(super) fn operation<'a>(
                         u64::from(header.coded_channel_count().unwrap_or(0)),
                         7,
                     ];
-                    record(work, &mut trace, 3, &words, &header.raw_prefix())?;
+                    work.record_trace(&mut trace, 3, &words, &header.raw_prefix())?;
                 }
                 let remaining = input.len() - offset;
                 let length = inspected.map_or(remaining, |header| {
@@ -80,14 +79,13 @@ pub(super) fn operation<'a>(
                         );
                     }
                     Err(Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated) => {
-                        return record(work, &mut trace, 8, &[offset as u64], &[]);
+                        return work.record_trace(&mut trace, 8, &[offset as u64], &[]);
                     }
                     Err(error) => return Err(message(error)),
                 };
                 if wire {
                     let crc = frame.crc_word();
-                    record(
-                        work,
+                    work.record_trace(
                         &mut trace,
                         1,
                         &[
@@ -108,10 +106,9 @@ pub(super) fn operation<'a>(
                             object_type << 3 | frequency >> 1,
                             frequency << 7 | channel << 3,
                         ];
-                        record(work, &mut trace, 2, &[2], &asc)?;
+                        work.record_trace(&mut trace, 2, &[2], &asc)?;
                     }
-                    record(
-                        work,
+                    work.record_trace(
                         &mut trace,
                         1,
                         &[
@@ -129,7 +126,7 @@ pub(super) fn operation<'a>(
                 count += 1;
                 offset += frame.source_bytes().len();
             }
-            record(work, &mut trace, 7, &[count], &[])
+            work.record_trace(&mut trace, 7, &[count], &[])
         }),
     })
 }

@@ -53,18 +53,8 @@ struct Output<'a, 't> {
 
 impl Output<'_, '_> {
     fn record(&mut self, kind: u64, words: &[u64], payload: &[u8]) -> Result<(), String> {
-        self.work.record(kind, words, payload);
-        if let Some(trace) = self.trace.as_mut() {
-            write!(trace, "{kind}").map_err(message)?;
-            for word in words {
-                write!(trace, " {word}").map_err(message)?;
-            }
-            if !payload.is_empty() {
-                write!(trace, " {}", triergon_harness_protocol::hex(payload)).map_err(message)?;
-            }
-            writeln!(trace).map_err(message)?;
-        }
-        Ok(())
+        self.work
+            .record_trace(&mut self.trace, kind, words, payload)
     }
 
     fn detail(&mut self, detail: impl std::fmt::Debug) -> Result<(), String> {

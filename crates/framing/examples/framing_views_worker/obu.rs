@@ -174,9 +174,8 @@ impl Unit {
                     facts.external_length.unwrap_or(0),
                     obu.wire_bytes().len() as u64,
                 ];
-                record(work, trace, 3, &words, obu.wire_bytes().as_ref())?;
-                record(
-                    work,
+                work.record_trace(trace, 3, &words, obu.wire_bytes().as_ref())?;
+                work.record_trace(
                     trace,
                     1,
                     &[index, facts.offset, payload.len() as u64],
@@ -193,42 +192,20 @@ impl Unit {
                     u64::from(header.has_size_field()),
                     payload.len() as u64,
                 ];
-                record(work, trace, 1, &words, payload.as_ref())
+                work.record_trace(trace, 1, &words, payload.as_ref())
             }
         });
         match result {
-            Ok(count) => record(work, trace, 7, &[index, count], &[]),
+            Ok(count) => work.record_trace(trace, 7, &[index, count], &[]),
             Err(ReadError::Input(
                 Error::Invalid(_)
                 | Error::Unsupported(_)
                 | Error::Truncated
                 | Error::Limit { .. }
                 | Error::Policy(_),
-            )) => record(work, trace, 8, &[index], &[]),
+            )) => work.record_trace(trace, 8, &[index], &[]),
             Err(ReadError::Input(error)) => Err(message(error)),
             Err(ReadError::Worker(error)) => Err(error),
         }
     }
-}
-
-pub(super) fn record(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    words: &[u64],
-    bytes: &[u8],
-) -> Result<(), String> {
-    work.record(kind, words, bytes);
-    if let Some(trace) = trace.as_mut() {
-        write!(trace, "{kind}").map_err(|error| error.to_string())?;
-        for word in words {
-            write!(trace, " {word}").map_err(|error| error.to_string())?;
-        }
-        if !bytes.is_empty() {
-            write!(trace, " {}", triergon_harness_protocol::hex(bytes))
-                .map_err(|error| error.to_string())?;
-        }
-        writeln!(trace).map_err(|error| error.to_string())?;
-    }
-    Ok(())
 }

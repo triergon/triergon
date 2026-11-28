@@ -136,19 +136,14 @@ pub fn smoke<'a>(
     }
     Ok(Operation {
         name: "views-smoke",
-        run: Box::new(move |work, trace| {
+        run: Box::new(move |work, mut trace| {
             let (mut a, mut b) = (1_u32, 0_u32);
             for &byte in bytes {
                 a = (a + u32::from(byte)) % 65521;
                 b = (a + b) % 65521;
             }
             let checksum = u64::from(b << 16 | a);
-            work.record(3, &[bytes.len() as u64, checksum], &[]);
-            if let Some(trace) = trace {
-                writeln!(trace, "3 {} {checksum}", bytes.len())
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(())
+            work.record_trace(&mut trace, 3, &[bytes.len() as u64, checksum], &[])
         }),
     })
 }

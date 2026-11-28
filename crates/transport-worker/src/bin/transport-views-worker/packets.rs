@@ -110,30 +110,6 @@ pub(super) fn walk(
     }
 }
 
-pub(super) fn record(
-    work: &mut Totals,
-    out: &mut Option<&mut dyn Write>,
-    kind: u64,
-    words: &[u64],
-    payload: &[u8],
-) -> Result<(), String> {
-    work.record(kind, words, payload);
-    if let Some(out) = out {
-        write!(out, "{kind}").map_err(|e| e.to_string())?;
-        for word in words {
-            write!(out, " {word}").map_err(|e| e.to_string())?;
-        }
-        if !payload.is_empty() {
-            write!(out, " ").map_err(|e| e.to_string())?;
-            for byte in payload {
-                write!(out, "{byte:02x}").map_err(|e| e.to_string())?;
-            }
-        }
-        writeln!(out).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 fn boundary(
     work: &mut Totals,
     out: &mut Option<&mut dyn Write>,
@@ -143,7 +119,7 @@ fn boundary(
 ) -> Result<(), String> {
     let prefix = format.prefix_bytes();
     let ts = &carrier[prefix..];
-    record(work, out, 6, &[offset + prefix as u64, ts.len() as u64], ts)
+    work.record_trace(out, 6, &[offset + prefix as u64, ts.len() as u64], ts)
 }
 
 fn clock(words: &mut Vec<u64>, pcr: Option<Pcr>) -> Result<(), String> {
@@ -169,7 +145,7 @@ fn block(
     value: Option<&[u8]>,
 ) -> Result<(), String> {
     if let Some(value) = value {
-        record(work, out, 3, &[offset, field, value.len() as u64], value)?;
+        work.record_trace(out, 3, &[offset, field, value.len() as u64], value)?;
     }
     Ok(())
 }
@@ -217,7 +193,7 @@ fn fields(
             words.push(triergon_harness_protocol::digest::signed(i64::from(splice)));
         }
     }
-    record(work, out, 6, &words, &[])?;
+    work.record_trace(out, 6, &words, &[])?;
     block(work, out, offset, 0, packet.prefix.as_deref())?;
     if let Some(field) = field {
         block(work, out, offset, 1, field.private_data.as_deref())?;
@@ -262,7 +238,7 @@ fn compact_fields(
     if !saw_run {
         return Err("the compact control did not produce a null run".into());
     }
-    record(work, out, 7, &[], &[])
+    work.record_trace(out, 7, &[], &[])
 }
 
 #[derive(Clone, Copy)]
@@ -356,7 +332,7 @@ pub(super) fn operation<'a>(
                         let range = rejected
                             .source_range()
                             .ok_or("attached rejection lacks a source range")?;
-                        record(work, &mut out, 8, &[range.offset, range.bytes as u64], &[])
+                        work.record_trace(&mut out, 8, &[range.offset, range.bytes as u64], &[])
                     }
                     (View::Compact, _) => unreachable!("compact view has its own source driver"),
                 }
@@ -364,16 +340,10 @@ pub(super) fn operation<'a>(
             if clean || matches!(view, View::Boundaries) {
                 // The boundary contract compares complete carriers. The field
                 // contract additionally compares the strict EOF result.
-                record(work, &mut out, 7, &[], &[])
+                work.record_trace(&mut out, 7, &[], &[])
             } else {
                 let tail = data.len() % format.bytes();
-                record(
-                    work,
-                    &mut out,
-                    8,
-                    &[(data.len() - tail) as u64, tail as u64],
-                    &[],
-                )
+                work.record_trace(&mut out, 8, &[(data.len() - tail) as u64, tail as u64], &[])
             }
         }),
     })

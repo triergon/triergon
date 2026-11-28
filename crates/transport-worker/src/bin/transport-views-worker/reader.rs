@@ -237,7 +237,7 @@ impl ClockCase {
                 Step::Backpressure(pressure) => {
                     return Err(explain(triergon_core::Error::Backpressure(pressure)));
                 }
-                Step::End(_) => return row(work, &mut trace, 7, &[], &[]),
+                Step::End(_) => return work.record_trace(&mut trace, 7, &[], &[]),
             }
         }
     }
@@ -258,7 +258,7 @@ impl ClockCase {
                 .ticks90
                 .ok_or("reference control requires a resolved clock")?;
             let ticks = i64::try_from(ticks).map_err(explain)?;
-            return row(work, trace, 3, &[pid, field, ticks as u64], &[]);
+            return work.record_trace(trace, 3, &[pid, field, ticks as u64], &[]);
         }
         let status = match stamp.status {
             SourceTimeStatus::Absent => "absent",
@@ -293,28 +293,4 @@ impl ClockCase {
         }
         Ok(())
     }
-}
-
-pub(super) fn row(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    words: &[u64],
-    data: &[u8],
-) -> Result<(), String> {
-    work.record(kind, words, data);
-    if let Some(trace) = trace {
-        write!(trace, "{kind}").map_err(explain)?;
-        for word in words {
-            write!(trace, " {word}").map_err(explain)?;
-        }
-        if !data.is_empty() {
-            write!(trace, " ").map_err(explain)?;
-            for byte in data {
-                write!(trace, "{byte:02x}").map_err(explain)?;
-            }
-        }
-        writeln!(trace).map_err(explain)?;
-    }
-    Ok(())
 }
