@@ -234,6 +234,7 @@ struct ProbeDriver<S: Source> {
     window: usize,
     container_pending: bool,
     end: Option<u64>,
+    // Checking only the source slot raises gated AVC Annex B counts by 0.087%.
     failed: bool,
 }
 
