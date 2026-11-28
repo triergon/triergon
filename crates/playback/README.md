@@ -135,7 +135,9 @@ to 580 bytes for a transport grid starting within one packet width. If the
 source ends before the third sync byte, two at one spacing suffice. A tie
 between spacings is invalid. `SelectedInput` replays the prefix before
 reading more.
-`triergon_raw_video::PlaybackProbe` also detects AVC and HEVC Annex B.
+`probe::PlaybackProbe` also detects AVC and HEVC Annex B. It checks container
+signatures first, then scans the same retained prefix for raw video. Both
+handoffs replay the prefix and continue from the original source.
 
 ## Supported
 

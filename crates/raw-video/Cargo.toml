@@ -11,10 +11,5 @@ publish.workspace = true
 [dependencies]
 triergon-core = { path = "../core" }
 triergon-framing = { path = "../framing" }
-triergon-playback = { path = "../playback" }
-
-[dev-dependencies]
-triergon-mpegts = { path = "../mpegts" }
-
 [lints]
 workspace = true

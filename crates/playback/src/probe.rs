@@ -12,6 +12,11 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities,
     SourceId, Step, WorkBudget,
 };
+use triergon_framing::nal::{Codec, RawAnnexBLimits};
+use triergon_raw_video::{
+    InputSignature, ProbeReplay, RawVideoProbeLimits, RawVideoSource, SignatureProbe, SignatureStep,
+};
+
 /// An input whose container format is known, with its source.
 #[derive(Debug)]
 pub struct SelectedInput<S: Source> {
@@ -293,6 +298,115 @@ fn format(selection: Selection) -> Result<Option<Format>> {
         Selection::Container(Container::Ogg) | Selection::Need(_) | Selection::Unrecognised => {
             Ok(None)
         }
+    }
+}
+
+/// The kind of input a [`PlaybackProbe`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackInputKind {
+    /// A Matroska, MP4 or transport stream container.
+    Container(Format),
+    /// Raw Annex B video of this codec.
+    RawVideo(Codec),
+}
+
+/// One step of a [`PlaybackProbe`].
+#[derive(Debug)]
+pub enum PlaybackProbeStep {
+    /// The source is pending on this request: advance again once it can reply.
+    NeedInput(InputRequest),
+    /// The work budget ran out: advance again with more work.
+    Yield,
+    /// The input kind is known: call `finish`.
+    Detected(PlaybackInputKind),
+}
+
+/// The selected input. It replays the probed prefix, then reads on from the source.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the selected reader is held inline: boxing it adds an uncharged allocation"
+)]
+#[derive(Debug)]
+pub enum PlaybackInput<S: Source> {
+    /// A container input for the playback engine.
+    Container(SelectedInput<ProbeReplay<S>>),
+    /// A raw Annex B input.
+    RawVideo {
+        /// The codec its first parameter sets and slice belong to.
+        codec: Codec,
+        /// The raw source, from byte zero.
+        source: RawVideoSource<ProbeReplay<S>>,
+    },
+}
+
+/// Detects container or Annex B input within a retained prefix.
+#[derive(Debug)]
+pub struct PlaybackProbe<S: Source> {
+    driver: SignatureProbe<S>,
+}
+
+impl<S: Source> PlaybackProbe<S> {
+    /// A probe over `source`; `window` is the input window of a selected container
+    /// input. Fails with `Invalid` when a limit is zero or `limits.maximum_bytes` is
+    /// below `CONTAINER_SIGNATURE_BYTES`.
+    pub fn new(
+        pool: &Budget,
+        id: SourceId,
+        caps: SourceCapabilities,
+        window: usize,
+        source: S,
+        limits: RawVideoProbeLimits,
+    ) -> Result<Self> {
+        Ok(Self {
+            driver: SignatureProbe::new(pool, id, caps, window, source, limits, Some(&SELECTION))?,
+        })
+    }
+
+    /// Reads and scans the prefix within `work`: container signatures first, then raw
+    /// Annex B parameter sets. Fails as [`RawVideoProbe::advance`](triergon_raw_video::RawVideoProbe::advance) does.
+    pub fn advance(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<PlaybackProbeStep> {
+        Ok(match self.driver.advance(work, cancel)? {
+            SignatureStep::Yield => PlaybackProbeStep::Yield,
+            SignatureStep::NeedInput(request) => PlaybackProbeStep::NeedInput(request),
+            SignatureStep::Detected(input) => PlaybackProbeStep::Detected(playback_kind(input)?),
+        })
+    }
+
+    /// Hands over the source with the probed prefix replayed, as a container input or
+    /// as a raw source read with `raw_limits`. Fails with `Invalid` before detection
+    /// and with `Closed` after a failure or an earlier `finish`.
+    pub fn finish(&mut self, raw_limits: RawAnnexBLimits) -> Result<PlaybackInput<S>> {
+        let selection = self
+            .driver
+            .detected()
+            .ok_or(Error::Invalid("playback probe not ready"))?;
+        match playback_kind(selection)? {
+            PlaybackInputKind::Container(format) => {
+                let (input, source) = self.driver.finish_container()?;
+                Ok(PlaybackInput::Container(SelectedInput {
+                    input,
+                    source: SourceOwner::new(source),
+                    format,
+                }))
+            }
+            PlaybackInputKind::RawVideo(codec) => Ok(PlaybackInput::RawVideo {
+                codec,
+                source: self.driver.finish_raw(raw_limits)?,
+            }),
+        }
+    }
+}
+
+fn playback_kind(input: InputSignature) -> Result<PlaybackInputKind> {
+    match input {
+        InputSignature::RawVideo(codec) => Ok(PlaybackInputKind::RawVideo(codec)),
+        InputSignature::Container(container) => format(Selection::Container(container))?
+            .map(PlaybackInputKind::Container)
+            .ok_or(Error::Unsupported("playback container format")),
     }
 }
 

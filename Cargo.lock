@@ -442,9 +442,11 @@ name = "triergon-playback"
 version = "0.0.0"
 dependencies = [
  "triergon-core",
+ "triergon-framing",
  "triergon-isobmff",
  "triergon-matroska",
  "triergon-mpegts",
+ "triergon-raw-video",
 ]
 
 [[package]]
@@ -461,8 +463,6 @@ version = "0.0.0"
 dependencies = [
  "triergon-core",
  "triergon-framing",
- "triergon-mpegts",
- "triergon-playback",
 ]
 
 [[package]]

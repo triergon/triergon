@@ -5,6 +5,7 @@ mod lifecycle;
 use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals, measure};
 use std::io;
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::{ByteSource, Source, SourceOwner};
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, SourceCapabilities, SourceId, Step, WorkBudget,
     signature::TransportSync,
@@ -17,13 +18,13 @@ use triergon_harness_protocol::{
 use triergon_harness_runner::records::write_row;
 use triergon_mpegts::PacketFormat;
 use triergon_playback::{
-    ByteSource, Format, Source, SourceOwner,
-    probe::{Probe, ProbeProgress, SelectedInput},
+    Format,
+    probe::{
+        PlaybackInput, PlaybackInputKind, PlaybackProbe, PlaybackProbeStep, Probe, ProbeProgress,
+        SelectedInput,
+    },
 };
-use triergon_raw_video::{
-    PlaybackInput, PlaybackInputKind, PlaybackProbe, PlaybackProbeStep, RawVideoProbeLimits,
-    RawVideoSource,
-};
+use triergon_raw_video::{RawVideoProbeLimits, RawVideoSource};
 
 const ID: SourceId = SourceId(1);
 const WORK: u64 = 1 << 16;
