@@ -140,7 +140,7 @@ impl Bitmap {
     /// Adds `src` with its top-left corner at (`x`, `y`) of this bitmap,
     /// saturating at 255. The part outside this bitmap is ignored.
     pub fn add(&mut self, src: &Self, x: i32, y: i32) {
-        self.blend(src, x, y, |dst, src| {
+        self.blend::<false>(src, i64::from(x), i64::from(y), |dst, src| {
             for (d, &s) in dst.iter_mut().zip(src) {
                 *d = d.saturating_add(s);
             }
@@ -150,7 +150,7 @@ impl Bitmap {
     /// Multiplies by the inverse of `src` placed at (`x`, `y`):
     /// `d · (255 − s) + 255 >> 8`, the inverse vector clip.
     pub fn multiply_inverse(&mut self, src: &Self, x: i32, y: i32) {
-        self.blend(src, x, y, |dst, src| {
+        self.blend::<false>(src, i64::from(x), i64::from(y), |dst, src| {
             for (d, &s) in dst.iter_mut().zip(src) {
                 *d = ((u16::from(*d) * (255 - u16::from(s)) + 255) >> 8) as u8;
             }
@@ -160,17 +160,24 @@ impl Bitmap {
     /// Multiplies by `src` placed at (`x`, `y`): `d · s + 255 >> 8`, the vector
     /// clip.
     pub fn multiply(&mut self, src: &Self, x: i32, y: i32) {
-        self.blend(src, x, y, |dst, src| {
+        self.blend::<false>(src, i64::from(x), i64::from(y), |dst, src| {
             for (d, &s) in dst.iter_mut().zip(src) {
                 *d = ((u16::from(*d) * u16::from(s) + 255) >> 8) as u8;
             }
         });
     }
 
-    /// Applies `op` to the overlapping row spans of this bitmap and `src` at
-    /// (`x`, `y`).
-    fn blend(&mut self, src: &Self, x: i32, y: i32, op: impl Fn(&mut [u8], &[u8])) {
-        let Some((dst_x, src_x, width)) = overlap(x, src.width, self.width) else {
+    /// Applies `op` to the overlapping row spans, including padding for
+    /// border subtraction.
+    fn blend<const PADDED: bool>(
+        &mut self,
+        src: &Self,
+        x: i64,
+        y: i64,
+        op: impl Fn(&mut [u8], &[u8]),
+    ) {
+        let width = |bitmap: &Self| if PADDED { bitmap.stride } else { bitmap.width };
+        let Some((dst_x, src_x, width)) = overlap(x, width(src), width(self)) else {
             return;
         };
         let Some((dst_y, src_y, height)) = overlap(y, src.height, self.height) else {
@@ -190,25 +197,13 @@ impl Bitmap {
     /// positions, changes; rows overlap over their whole strides, as libass
     /// computes it.
     pub fn subtract_fill(&mut self, glyph: &Self) {
-        let (sl, st) = (i64::from(self.position.x), i64::from(self.position.y));
-        let (gl, gt) = (i64::from(glyph.position.x), i64::from(glyph.position.y));
-        let (l, t) = (sl.max(gl), st.max(gt));
-        let r = (sl + self.stride as i64).min(gl + glyph.stride as i64);
-        let b = (st + self.height as i64).min(gt + glyph.height as i64);
-        if r <= l || b <= t {
-            return;
-        }
-        let width = (r - l) as usize;
-        let (ox, oy) = ((l - sl) as usize, (t - st) as usize);
-        let (gx, gy) = ((l - gl) as usize, (t - gt) as usize);
-        let stride = self.stride;
-        for row in 0..(b - t) as usize {
-            let o = &mut self.data.as_mut_slice()[(oy + row) * stride + ox..][..width];
-            let g = &glyph.data()[(gy + row) * glyph.stride + gx..][..width];
-            for (o, &g) in o.iter_mut().zip(g) {
+        let x = i64::from(glyph.position.x) - i64::from(self.position.x);
+        let y = i64::from(glyph.position.y) - i64::from(self.position.y);
+        self.blend::<true>(glyph, x, y, |border, fill| {
+            for (o, &g) in border.iter_mut().zip(fill) {
                 *o = if *o > g { *o - g / 2 } else { 0 };
             }
-        }
+        });
     }
 
     /// Moves the bitmap by the 26.6 `offset`, as libass moves shadows: its
@@ -255,13 +250,13 @@ impl Bitmap {
 
 /// The overlap of a span of `len` at `offset` with `0..extent`, as
 /// (start in the extent, start in the span, length).
-fn overlap(offset: i32, len: usize, extent: usize) -> Option<(usize, usize, usize)> {
-    let start = i64::from(offset).max(0);
-    let end = (i64::from(offset) + len as i64).min(extent as i64);
+fn overlap(offset: i64, len: usize, extent: usize) -> Option<(usize, usize, usize)> {
+    let start = offset.max(0);
+    let end = (offset + len as i64).min(extent as i64);
     (end > start).then(|| {
         (
             start as usize,
-            (start - i64::from(offset)) as usize,
+            (start - offset) as usize,
             (end - start) as usize,
         )
     })
