@@ -8,11 +8,11 @@ use crate::{
     boxes::BoxView,
     compat::mov::{
         clocks::ClockField,
-        encoded_metadata::DependedOn,
         encoded_stream::{EncodedEntryKind, EncodedStream},
         view::PacketView,
     },
     movie::{EditEntry, EditList},
+    sample::DependedOn,
     table::{SampleCursor, SampleTable},
 };
 use std::sync::{Arc, atomic::AtomicBool};
@@ -322,10 +322,7 @@ impl EncodedEditPlan {
             duration: i64::from(duration),
             flags: u32::from(source.is_container_sync())
                 | if discard { 4 } else { 0 }
-                | if self.dependency_table
-                    && source
-                        .dependency
-                        .is_some_and(|raw| DependedOn::from_source(raw) == DependedOn::Unreferenced)
+                | if self.dependency_table && source.depended_on() == Some(DependedOn::Unreferenced)
                 {
                     16
                 } else {
@@ -937,8 +934,7 @@ impl<'a> EncodedEditJob<'a> {
                 }
                 if self.dependency_table
                     && !self.dependency_recovery
-                    && s.dependency
-                        .is_some_and(|raw| DependedOn::from_source(raw) == DependedOn::Reserved)
+                    && s.depended_on() == Some(DependedOn::Reserved)
                 {
                     return Err(Error::Unsupported(
                         "encoded dependency view reserved depended-on value",

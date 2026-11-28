@@ -14,6 +14,29 @@ pub enum Access {
     Unknown,
 }
 
+/// The `sample_is_depended_on` field of an `sdtp` byte (bits 3 and 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DependedOn {
+    /// 0: unknown.
+    Unspecified,
+    /// 1: other samples depend on this one.
+    Referenced,
+    /// 2: no other sample depends on this one.
+    Unreferenced,
+    /// 3: reserved.
+    Reserved,
+}
+impl DependedOn {
+    pub(crate) fn from_source(raw: u8) -> Self {
+        match raw & 0x0c {
+            0 => Self::Unspecified,
+            4 => Self::Referenced,
+            8 => Self::Unreferenced,
+            _ => Self::Reserved,
+        }
+    }
+}
+
 /// A composition offset as `ctts` or `trun` stores it: the box version and the 32-bit
 /// field. Version 0 reads the field as unsigned and version 1 as signed; the stored bits
 /// stay available either way.
@@ -95,6 +118,9 @@ pub struct SourceTimes {
     pub decode_delta: Time,
 }
 impl Sample {
+    pub(crate) fn depended_on(&self) -> Option<DependedOn> {
+        self.dependency.map(DependedOn::from_source)
+    }
     /// Whether [`access`](Self::access) is [`Access::ContainerSync`].
     pub fn is_container_sync(&self) -> bool {
         self.access == Access::ContainerSync

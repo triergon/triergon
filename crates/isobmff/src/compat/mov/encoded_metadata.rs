@@ -312,28 +312,3 @@ pub struct EncodedSource {
     /// The entry's `wave` box, when its configuration is read from one.
     pub wave: Option<BoxView>,
 }
-
-/// The `sample_is_depended_on` field of an `sdtp` byte (bits 3 and 2). FFmpeg's MOV
-/// demuxer marks a packet disposable when it is `Unreferenced`; the field says nothing
-/// about sync samples or decoder recovery.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DependedOn {
-    /// 0: unknown.
-    Unspecified,
-    /// 1: other samples depend on this one.
-    Referenced,
-    /// 2: no other sample depends on this one.
-    Unreferenced,
-    /// 3: reserved.
-    Reserved,
-}
-impl DependedOn {
-    pub(crate) fn from_source(raw: u8) -> Self {
-        match raw & 0x0c {
-            0 => Self::Unspecified,
-            4 => Self::Referenced,
-            8 => Self::Unreferenced,
-            _ => Self::Reserved,
-        }
-    }
-}
