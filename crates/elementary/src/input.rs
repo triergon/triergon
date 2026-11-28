@@ -22,13 +22,18 @@ pub(crate) enum Wait {
     End,
 }
 
-impl Wait {
-    pub(crate) fn from_step<T>(step: Step<T>) -> Option<Wait> {
+pub(crate) enum Flow<T> {
+    Ready(T),
+    Wait(Wait),
+}
+
+impl<T> From<Step<T>> for Flow<T> {
+    fn from(step: Step<T>) -> Self {
         match step {
-            Step::Ready(_) => None,
-            Step::NeedInput(request) => Some(Wait::Input(request)),
-            Step::Yield => Some(Wait::Yield),
-            Step::End(_) => Some(Wait::End),
+            Step::Ready(value) => Self::Ready(value),
+            Step::NeedInput(request) => Self::Wait(Wait::Input(request)),
+            Step::Yield => Self::Wait(Wait::Yield),
+            Step::End(_) => Self::Wait(Wait::End),
             Step::Backpressure(never) => match never {},
         }
     }
@@ -161,7 +166,7 @@ impl Input {
             let step = self
                 .cursor
                 .read_append(&mut self.carry, len - carried, work, cancel)?;
-            if let Some(wait) = Wait::from_step(step) {
+            if let Flow::Wait(wait) = step.into() {
                 self.ended |= matches!(wait, Wait::End);
                 return Ok(Some(wait));
             }
@@ -245,7 +250,7 @@ impl Input {
                 let step = self
                     .cursor
                     .read_append(&mut self.carry, len, work, cancel)?;
-                if Wait::from_step(step).is_some() {
+                if matches!(Flow::from(step), Flow::Wait(_)) {
                     return Ok(None);
                 }
             }
@@ -301,24 +306,24 @@ impl Input {
         len: u64,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<std::result::Result<u64, Wait>> {
+    ) -> Result<Flow<u64>> {
         let carried = (self.carry.len() - self.head) as u64;
         if carried > 0 {
             let count = work.take(len.min(carried));
             if count == 0 {
-                return Ok(Err(Wait::Yield));
+                return Ok(Flow::Wait(Wait::Yield));
             }
             self.head += count as usize;
             self.return_to_window();
-            return Ok(Ok(count));
+            return Ok(Flow::Ready(count));
         }
         if self.back > 0 {
             let count = work.take(len.min(self.back as u64));
             if count == 0 {
-                return Ok(Err(Wait::Yield));
+                return Ok(Flow::Wait(Wait::Yield));
             }
             self.back -= count as usize;
-            return Ok(Ok(count));
+            return Ok(Flow::Ready(count));
         }
         let buffered = self.cursor.buffered().len() as u64;
         if buffered == 0 && len > self.maximum as u64 && self.capabilities().random_access {
@@ -330,15 +335,15 @@ impl Input {
                 .is_none_or(|length| target <= length)
             {
                 self.cursor.request_range(target)?;
-                return Ok(Ok(len));
+                return Ok(Flow::Ready(len));
             }
         }
         let step =
             self.cursor
                 .read_discard(usize::try_from(len).unwrap_or(usize::MAX), work, cancel)?;
-        Ok(match step {
-            Step::Ready(count) => Ok(count as u64),
-            other => Err(Wait::from_step(other).unwrap_or(Wait::Yield)),
+        Ok(match step.into() {
+            Flow::Ready(count) => Flow::Ready(count as u64),
+            Flow::Wait(wait) => Flow::Wait(wait),
         })
     }
 

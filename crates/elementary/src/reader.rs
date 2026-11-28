@@ -6,7 +6,7 @@
 //! consuming them, so a step that runs out of input or work resumes where it stopped.
 //! Bytes between frames go where the format's [`Gap`] policy puts them, which is where
 //! FFmpeg's demuxer for that format puts them.
-use crate::input::{Input, Wait};
+use crate::input::{Flow, Input, Wait};
 use crate::stream::{Limits, Packet, ReaderEvent, SeekDetail, Track};
 use crate::syntax::{Gap, Length, Plan, Prelude, Probe, SeekBasis, Syntax};
 use crate::tags::{
@@ -216,11 +216,6 @@ fn find(hay: &[u8], byte: u8) -> Option<usize> {
         .iter()
         .position(|&b| b == byte)
         .map(|at| tail + at)
-}
-
-enum Flow<T> {
-    Ready(T),
-    Wait(Wait),
 }
 
 type Next = Flow<Option<Event<Packet, ReaderEvent>>>;
@@ -462,11 +457,13 @@ impl<F: Format> Reader<F> {
     ) -> Result<Next> {
         while left > 0 {
             match self.input.skip(left, work, cancel)? {
-                Ok(count) => left -= count,
+                Flow::Ready(count) => left -= count,
                 // A stream header that runs past the end leaves no stream to read.
-                Err(Wait::End) if matches!(then, Then::Prelude) => return Err(Error::Truncated),
-                Err(Wait::End) => return Ok(Flow::Wait(Wait::End)),
-                Err(wait) => {
+                Flow::Wait(Wait::End) if matches!(then, Then::Prelude) => {
+                    return Err(Error::Truncated);
+                }
+                Flow::Wait(Wait::End) => return Ok(Flow::Wait(Wait::End)),
+                Flow::Wait(wait) => {
                     self.phase = Phase::Discard { left, then };
                     return Ok(Flow::Wait(wait));
                 }
