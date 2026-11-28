@@ -56,7 +56,6 @@ impl Operation {
 
 /// Packets, payload bytes and the digest of one session: PTS, DTS, duration and
 /// size, then the payload as little-endian words, the last one zero-padded.
-
 impl Work<()> {
     fn matroska_packet(&mut self, timing: MatroskaPacketTiming, data: &[u8]) {
         self.packets += 1;
