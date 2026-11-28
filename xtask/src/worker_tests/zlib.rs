@@ -98,16 +98,26 @@ pub fn bad_header_checksum_dictionary_truncation_and_limits(cx: &mut Context<'_>
         let result = invoke(cx, &encoded, DEFAULT_LIMITS)?;
         cx.check(result.code != 0, || format!("{what}: inflated"))?;
     }
-    for limits in [
-        (100, 1024, 1 << 26),
-        (1 << 20, 1, 1 << 26),
-        (1 << 20, 1024, 1),
+    for (limits, detail) in [
+        (
+            (100, 1024, 1 << 26),
+            "inflated output bytes or expansion ratio",
+        ),
+        (
+            (1 << 20, 1, 1 << 26),
+            "inflated output bytes or expansion ratio",
+        ),
+        ((1 << 20, 1024, 1), "inflate work"),
     ] {
         let result = invoke(cx, &data, limits)?;
-        cx.check(result.code != 0, || format!("{limits:?}: inflated"))?;
-        let message = stderr(&result);
-        cx.check(message.contains("resource limit"), || {
-            format!("{limits:?}: {message}")
+        cx.same(result.code, 1, format!("{limits:?}: exit"))?;
+        cx.same(
+            stderr(&result),
+            format!("resource policy: {detail}\n"),
+            format!("{limits:?}: diagnostic"),
+        )?;
+        cx.check(result.stdout.is_empty(), || {
+            format!("{limits:?}: published output")
         })?;
     }
     Ok(())
