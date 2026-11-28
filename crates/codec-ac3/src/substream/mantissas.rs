@@ -47,6 +47,7 @@ impl Substream {
         noise: NoiseMode,
         groups: &GroupTables,
     ) -> Result<(), E> {
+        // A shared three-state AHT dispatch adds 0.795946% instructions on stereo AC-3.
         let mut g = Groups::new();
         let mut got_cpl = false;
         for ch in 0..self.nfchans {
