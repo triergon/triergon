@@ -478,7 +478,7 @@ impl ElementReader {
         }
         let size = header
             .size
-            .ok_or(Error::Invalid("unknown non-master size"))?;
+            .ok_or(Error::Invalid("unknown size for this element"))?;
         let (collect, maximum) = match header.id {
             EBML | INFO | TRACKS | CUES | SEEK_HEAD | CHAPTERS | TAGS => {
                 (true, self.limits.metadata_bytes)

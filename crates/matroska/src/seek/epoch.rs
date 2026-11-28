@@ -3,6 +3,7 @@
 //! Only a CodecState child of a structurally valid BlockGroup for the proper
 //! Track can establish the referenced initialization (RFC9559 §§5.1.3.5.6,16,22.1).
 use crate::configuration::{Configuration, StateChangeJob, StateCopyJob};
+use crate::ids::CLUSTER;
 use crate::packet::block_group::{BlockGroupSource, GroupJob, GroupLocation};
 use crate::step::{ParseStep, Required, check};
 use crate::{
@@ -396,7 +397,7 @@ impl EpochRestoreJob {
                         match step {
                             ParseStep::Event(ElementEvent::Start(header)) => {
                                 if self.target.whole_cluster
-                                    && header.id == 0x1f43b675
+                                    && header.id == CLUSTER
                                     && header.start == self.boundary_offset()
                                 {
                                     self.boundary = Some(self.configuration.clone());

@@ -152,7 +152,7 @@ impl LaceJob {
             };
             let end = self.payload_at.checked_add(size).ok_or(Error::Overflow)?;
             if end > self.range.end {
-                return Err(Error::Truncated);
+                return Err(Error::Invalid("lace exceeds block"));
             }
             let range = self.payload_at..end;
             self.ready = Some(range.clone());

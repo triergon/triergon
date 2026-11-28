@@ -206,7 +206,7 @@ impl CuesJob {
                                 .checked_add(self.fields[1].required("missing CueClusterPosition")?)
                                 .ok_or(Error::Overflow)?;
                             if self.segment_end.is_some_and(|end| cluster >= end) {
-                                return Err(Error::Invalid("cue outside Segment"));
+                                return Err(Error::Invalid("CueClusterPosition outside Segment"));
                             }
                             if self.fields[3] == Some(0) {
                                 return Err(Error::Invalid("zero CueBlockNumber"));

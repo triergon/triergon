@@ -2,6 +2,7 @@
 //! be valid before its random-access point can position a replay range.
 use super::Cue;
 use crate::configuration::Configuration;
+use crate::ids::CLUSTER;
 use crate::packet::batch::PacketBatchJob;
 use crate::step::{ParseStep, Required, check};
 use crate::{
@@ -213,11 +214,13 @@ impl CueValidationJob {
                 Phase::Envelope => {
                     match reader.step_seek_operation(&mut self.remaining, work, cancel)? {
                         ParseStep::Event(ElementEvent::Start(header)) => {
-                            if header.id != 0x1f43b675
+                            if header.id != CLUSTER
                                 || header.start != self.cue.cluster
                                 || self.header.is_some()
                             {
-                                return Err(Error::Invalid("cue timestamp absent from Cluster"));
+                                return Err(Error::Invalid(
+                                    "cue target is not the requested Cluster",
+                                ));
                             }
                             let end = header
                                 .size

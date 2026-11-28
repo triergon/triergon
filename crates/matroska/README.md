@@ -173,6 +173,8 @@ A seekable source that reports a position different from the requested byte
 offset returns `Error::Transport`.
 A child whose declared body crosses its complete parent's boundary is invalid.
 When the source ends before the parent is complete, the error is `Error::Truncated`.
+Unknown-size elements are accepted for Segment and Cluster. Lace descriptors
+that place a frame beyond its complete block are invalid.
 Empty Channels, SamplingFrequency and TrackTimestampScale elements take their
 schema defaults of 1, 8000 Hz and 1.0, respectively.
 After a source or parse error, `BlockingReader::restart_with` opens a fresh
