@@ -26,7 +26,7 @@ pub(super) enum Part {
 
 pub(super) struct Build {
     pub(super) unit: BuildUnit,
-    pub(super) buffer: Option<BudgetVec<u8>>,
+    buffer: BudgetVec<u8>,
     pub(super) bytes: Option<Bytes>,
     pub(super) nal: usize,
     pub(super) part: Part,
@@ -58,11 +58,9 @@ impl Build {
             }
             _ => PayloadSources::Inline(None),
         };
-        let buffer =
-            matches!(unit, BuildUnit::Packet(AccessUnit::Video(_))).then(|| BudgetVec::new(pool));
         Self {
             unit,
-            buffer,
+            buffer: BudgetVec::new(pool),
             bytes,
             nal: 0,
             part: Part::LeadingZeros,
@@ -77,11 +75,6 @@ impl Build {
             recovered_adts_bytes: false,
         }
     }
-    // Cold refusals here and in `finish_build` measured +0.80% on DTS-HD grouped reads.
-    #[expect(
-        clippy::expect_used,
-        reason = "a typed coalescing state +0.17 to +0.25%, cold refusals +0.80%"
-    )]
     pub(super) fn copy(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         if self.bytes.is_some() {
             return Ok(true);
@@ -91,7 +84,7 @@ impl Build {
         };
         let size =
             usize::try_from(unit.range.end - unit.range.start).map_err(|_| Error::Overflow)?;
-        let buffer = self.buffer.as_mut().expect("pending coalescing storage");
+        let buffer = &mut self.buffer;
         buffer.try_reserve_exact(size.saturating_sub(buffer.len()))?;
         const ZEROS: [u8; 256] = [0; 256];
         while let Some(nal) = unit.nals().get(self.nal) {
@@ -137,10 +130,11 @@ impl Build {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        match self.buffer.take().expect("coalescing storage").freeze() {
+        let empty = BudgetVec::new(buffer.budget());
+        match std::mem::replace(buffer, empty).freeze() {
             Ok(bytes) => self.bytes = Some(bytes),
             Err(error) => {
-                self.buffer = Some(error.value);
+                *buffer = error.value;
                 return Err(error.error);
             }
         }
