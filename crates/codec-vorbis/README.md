@@ -56,10 +56,10 @@ layout holds) at any sample rate.
   length 1, which reads one bit (errata 20150226), and a codebook without used entries,
   from which nothing decodes.
 - Following FFmpeg 9.0.2: reads past the end of a packet return zero bits, so floor and
-  residue decode run to their end instead of stopping at the end of the packet; inverse
-  coupling treats a zero magnitude as positive (the specification's "greater than zero"
-  flips signs when the magnitude is exactly zero, which FFmpeg's encoder produces);
-  floor 0 curves are evaluated in single precision.
+  residue decode run to their end. Floor 0 curves are evaluated in single precision.
+- Inverse coupling takes the positive branch only for a positive magnitude (Vorbis I
+  section 4.3.5). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` takes that
+  branch for either sign of zero as well.
 - Layout: the Vorbis I channel orders mapped to FFmpeg's native layouts (mono, stereo,
   3.0, quad, 5.0, 5.1, 6.1, 7.1). Beyond eight channels the planes stay in coded order
   under a layout without positions (`ChannelLayout::mask() == 0`), where FFmpeg reports an

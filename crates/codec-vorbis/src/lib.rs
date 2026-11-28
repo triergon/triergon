@@ -11,6 +11,7 @@
 )]
 
 mod codebook;
+pub mod compat;
 mod floor0;
 mod floor1;
 mod mapping;
@@ -28,6 +29,7 @@ use triergon_codec::{
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 use triergon_framing::vorbis::{VorbisHeaders, VorbisIdentification};
 
+use compat::ffmpeg::Policy;
 use floor0::Coefficients;
 use floor1::Points;
 use mapping::{Mapping, Mode, decouple};
@@ -101,6 +103,7 @@ pub struct Decoder {
     previous: Option<Block>,
     /// Charge of the output frame the last packet sized.
     output: Reservation,
+    policy: Policy,
 }
 
 /// Scale of the inverse MDCT that gives output at full scale 1.0.
@@ -192,7 +195,15 @@ impl Decoder {
             setup,
             previous: None,
             output: Reservation::empty(budget),
+            policy: Policy::Specification,
         })
+    }
+
+    /// Selects the inverse coupling convention for subsequent packets.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Output sample rate.
@@ -231,7 +242,11 @@ impl Decoder {
         for step in mapping.coupling.iter().rev() {
             let (magnitude, angle) =
                 spectra.pair_mut(usize::from(step.magnitude), usize::from(step.angle));
-            decouple(&mut magnitude[..coded], &mut angle[..coded]);
+            let (magnitude, angle) = (&mut magnitude[..coded], &mut angle[..coded]);
+            match self.policy {
+                Policy::Specification => decouple::<false>(magnitude, angle),
+                Policy::Reference => decouple::<true>(magnitude, angle),
+            }
         }
         apply_floors(setup, mapping, block, floors, spectra, coded);
         self.synthesize(block, out).inspect_err(|_| out.clear())

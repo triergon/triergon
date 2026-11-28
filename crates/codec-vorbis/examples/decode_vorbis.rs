@@ -3,10 +3,11 @@
 //! container (Ogg, Matroska) is read through the `triergon` facade; the decoder's whole
 //! output is written, without container trims.
 //!
-//! usage: decode_vorbis INPUT OUTPUT.f32
+//! usage: decode_vorbis INPUT OUTPUT.f32 [--specification]
 //!
 //! Decodes the first Vorbis track and, in a chained Ogg file, the first Vorbis track of
-//! each link after it the way FFmpeg does: a link whose headers repeat the current ones
+//! each link after it using the reference policy (select the specification decoder
+//! policy with `--specification`): a link whose headers repeat the current ones
 //! continues the same decoder, so its first packet laps the previous link's last block;
 //! a link with new headers starts a new decoder; a link that changes the channel count
 //! or sample rate ends decoding, as FFmpeg's Ogg demuxer refuses it. Prints one JSON
@@ -19,6 +20,7 @@ use std::process::ExitCode;
 use triergon::ogg::ReaderEvent;
 use triergon::{AnyOther, Budget, CodecId, ContainerReader, Event, MediaKind, PacketInfo, TrackId};
 use triergon_codec::{AudioFrame, ChannelLayout};
+use triergon_codec_vorbis::compat::ffmpeg::Policy;
 use triergon_codec_vorbis::{Decoder, Limits};
 use triergon_framing::vorbis::VorbisHeaders;
 
@@ -47,9 +49,15 @@ impl Summary {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let policy = if args.last().is_some_and(|arg| arg == "--specification") {
+        args.pop();
+        Policy::Specification
+    } else {
+        Policy::Reference
+    };
     let [_, input, output] = args.as_slice() else {
-        eprintln!("usage: decode_vorbis INPUT OUTPUT.f32");
+        eprintln!("usage: decode_vorbis INPUT OUTPUT.f32 [--specification]");
         return ExitCode::from(2);
     };
     let opened = std::fs::File::open(input)
@@ -103,7 +111,7 @@ fn main() -> ExitCode {
                 continue;
             };
             track = Some(new.id());
-            if !start_link(new.configuration(), &mut current, &mut summary) {
+            if !start_link(new.configuration(), &mut current, &mut summary, policy) {
                 break;
             }
         }
@@ -119,13 +127,12 @@ fn main() -> ExitCode {
         }
         summary.decoded += 1;
         summary.samples += frame.samples_per_channel;
-        interleaved.clear();
-        for i in 0..frame.samples_per_channel {
-            for plane in &frame.planes {
-                interleaved.extend_from_slice(&plane[i].to_le_bytes());
-            }
-        }
-        if let Err(error) = out.write_all(&interleaved) {
+        if let Err(error) = triergon_harness_protocol::pcm::write_f32le(
+            &frame.planes,
+            frame.samples_per_channel,
+            &mut interleaved,
+            &mut out,
+        ) {
             eprintln!("{output}: {error}");
             return ExitCode::FAILURE;
         }
@@ -159,7 +166,12 @@ fn main() -> ExitCode {
 /// Set `current` up for a link whose track carries `configuration` (the three headers,
 /// Xiph-laced): keep the decoder when the identification and setup headers repeat, else
 /// build a new one. `false` when the link changes the format, which ends decoding.
-fn start_link(configuration: &[u8], current: &mut Option<Current>, summary: &mut Summary) -> bool {
+fn start_link(
+    configuration: &[u8],
+    current: &mut Option<Current>,
+    summary: &mut Summary,
+    policy: Policy,
+) -> bool {
     let headers = match VorbisHeaders::from_laced(configuration) {
         Ok(headers) => headers,
         Err(error) => {
@@ -187,7 +199,7 @@ fn start_link(configuration: &[u8], current: &mut Option<Current>, summary: &mut
         }
     };
     let decoder = match Decoder::new_in(configuration, &budget) {
-        Ok(decoder) => decoder,
+        Ok(decoder) => decoder.with_policy(policy),
         Err(error) => {
             summary.fail(error);
             return true;
