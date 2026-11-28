@@ -7,6 +7,12 @@ use triergon_codec::divide_u32;
 #[derive(Clone, Debug)]
 pub(crate) struct RangeDecoder<'a> {
     data: &'a [u8],
+    state: RangeState,
+}
+
+/// The range coder registers and byte cursors.
+#[derive(Clone, Copy, Debug, Default)]
+struct RangeState {
     /// Next byte read from the front.
     offset: usize,
     /// Bytes read from the back for raw bits.
@@ -26,14 +32,7 @@ pub(crate) struct RangeDecoder<'a> {
 pub(crate) struct Position {
     /// Bytes of the frame still read (fewer after [`RangeDecoder::shrink`]).
     len: usize,
-    offset: usize,
-    end_offset: usize,
-    end_window: u32,
-    end_bits: u32,
-    total_bits: i32,
-    rng: u32,
-    val: u32,
-    rem: u32,
+    state: RangeState,
 }
 
 const SYM_BITS: u32 = 8;
@@ -54,17 +53,19 @@ impl<'a> RangeDecoder<'a> {
     pub(crate) fn new(data: &'a [u8]) -> Self {
         let mut decoder = RangeDecoder {
             data,
-            offset: 0,
-            end_offset: 0,
-            end_window: 0,
-            end_bits: 0,
-            total_bits: (32 + 1 - ((32 - CODE_EXTRA) / SYM_BITS) * SYM_BITS) as i32,
-            rng: 1 << CODE_EXTRA,
-            val: 0,
-            rem: 0,
+            state: RangeState {
+                offset: 0,
+                end_offset: 0,
+                end_window: 0,
+                end_bits: 0,
+                total_bits: (32 + 1 - ((32 - CODE_EXTRA) / SYM_BITS) * SYM_BITS) as i32,
+                rng: 1 << CODE_EXTRA,
+                val: 0,
+                rem: 0,
+            },
         };
-        decoder.rem = decoder.read_front();
-        decoder.val = decoder.rng - 1 - (decoder.rem >> (SYM_BITS - CODE_EXTRA));
+        decoder.state.rem = decoder.read_front();
+        decoder.state.val = decoder.state.rng - 1 - (decoder.state.rem >> (SYM_BITS - CODE_EXTRA));
         decoder.normalize();
         decoder
     }
@@ -73,14 +74,7 @@ impl<'a> RangeDecoder<'a> {
     pub(crate) fn position(&self) -> Position {
         Position {
             len: self.data.len(),
-            offset: self.offset,
-            end_offset: self.end_offset,
-            end_window: self.end_window,
-            end_bits: self.end_bits,
-            total_bits: self.total_bits,
-            rng: self.rng,
-            val: self.val,
-            rem: self.rem,
+            state: self.state,
         }
     }
 
@@ -88,14 +82,7 @@ impl<'a> RangeDecoder<'a> {
     pub(crate) fn resume(data: &'a [u8], position: Position) -> Self {
         RangeDecoder {
             data: &data[..position.len.min(data.len())],
-            offset: position.offset,
-            end_offset: position.end_offset,
-            end_window: position.end_window,
-            end_bits: position.end_bits,
-            total_bits: position.total_bits,
-            rng: position.rng,
-            val: position.val,
-            rem: position.rem,
+            state: position.state,
         }
     }
 
@@ -103,9 +90,9 @@ impl<'a> RangeDecoder<'a> {
     fn read_front(&mut self) -> u32 {
         // Past the end the decoder reads zeros. The front may read bytes that also hold
         // raw bits: the encoder shares the byte where the two meet.
-        match self.data.get(self.offset) {
+        match self.data.get(self.state.offset) {
             Some(&byte) => {
-                self.offset += 1;
+                self.state.offset += 1;
                 u32::from(byte)
             }
             None => 0,
@@ -114,9 +101,9 @@ impl<'a> RangeDecoder<'a> {
 
     #[inline(always)]
     fn read_back(&mut self) -> u32 {
-        if self.end_offset < self.data.len() {
-            self.end_offset += 1;
-            u32::from(self.data[self.data.len() - self.end_offset])
+        if self.state.end_offset < self.data.len() {
+            self.state.end_offset += 1;
+            u32::from(self.data[self.data.len() - self.state.end_offset])
         } else {
             0
         }
@@ -124,13 +111,13 @@ impl<'a> RangeDecoder<'a> {
 
     #[inline(always)]
     fn normalize(&mut self) {
-        while self.rng <= CODE_BOT {
-            self.total_bits += SYM_BITS as i32;
-            self.rng <<= SYM_BITS;
-            let previous = self.rem;
-            self.rem = self.read_front();
-            let sym = ((previous << SYM_BITS) | self.rem) >> (SYM_BITS - CODE_EXTRA);
-            self.val = ((self.val << SYM_BITS) + (SYM_MAX & !sym)) & (CODE_TOP - 1);
+        while self.state.rng <= CODE_BOT {
+            self.state.total_bits += SYM_BITS as i32;
+            self.state.rng <<= SYM_BITS;
+            let previous = self.state.rem;
+            self.state.rem = self.read_front();
+            let sym = ((previous << SYM_BITS) | self.state.rem) >> (SYM_BITS - CODE_EXTRA);
+            self.state.val = ((self.state.val << SYM_BITS) + (SYM_MAX & !sym)) & (CODE_TOP - 1);
         }
     }
 
@@ -138,8 +125,8 @@ impl<'a> RangeDecoder<'a> {
     /// (RFC 6716 section 4.1.2). Must be followed by [`Self::update`].
     #[inline(always)]
     pub(crate) fn decode(&mut self, ft: u32) -> (u32, u32) {
-        let ext = divide_u32(self.rng, ft);
-        let fs = divide_u32(self.val, ext) + 1;
+        let ext = divide_u32(self.state.rng, ft);
+        let fs = divide_u32(self.state.val, ext) + 1;
         (ft - fs.min(ft), ext)
     }
 
@@ -147,8 +134,8 @@ impl<'a> RangeDecoder<'a> {
     #[inline(always)]
     pub(crate) fn decode_bin(&mut self, bits: u32) -> (u32, u32) {
         let ft = 1 << bits;
-        let ext = self.rng >> bits;
-        let fs = divide_u32(self.val, ext) + 1;
+        let ext = self.state.rng >> bits;
+        let fs = divide_u32(self.state.val, ext) + 1;
         (ft - fs.min(ft), ext)
     }
 
@@ -157,11 +144,11 @@ impl<'a> RangeDecoder<'a> {
     #[inline(always)]
     pub(crate) fn update(&mut self, fl: u32, fh: u32, ft: u32, ext: u32) {
         let s = ext * (ft - fh);
-        self.val -= s;
-        self.rng = if fl > 0 {
+        self.state.val -= s;
+        self.state.rng = if fl > 0 {
             ext * (fh - fl)
         } else {
-            self.rng - s
+            self.state.rng - s
         };
         self.normalize();
     }
@@ -169,14 +156,14 @@ impl<'a> RangeDecoder<'a> {
     /// `ec_dec_bit_logp`: one bit whose probability of being 1 is `1 / 2^logp`.
     #[inline(always)]
     pub(crate) fn bit_logp(&mut self, logp: u32) -> bool {
-        let r = self.rng;
-        let d = self.val;
+        let r = self.state.rng;
+        let d = self.state.val;
         let s = r >> logp;
         let bit = d < s;
         if !bit {
-            self.val = d - s;
+            self.state.val = d - s;
         }
-        self.rng = if bit { s } else { r - s };
+        self.state.rng = if bit { s } else { r - s };
         self.normalize();
         bit
     }
@@ -185,8 +172,8 @@ impl<'a> RangeDecoder<'a> {
     /// `2^ftb - cdf[k + 1]`, decreasing to 0 (RFC 6716 section 4.1.3.3).
     #[inline(always)]
     pub(crate) fn icdf(&mut self, icdf: &[u8], ftb: u32) -> usize {
-        let mut s = self.rng;
-        let d = self.val;
+        let mut s = self.state.rng;
+        let d = self.state.val;
         let r = s >> ftb;
         let mut k = 0;
         let mut t;
@@ -198,8 +185,8 @@ impl<'a> RangeDecoder<'a> {
             }
             k += 1;
         }
-        self.val = d - s;
-        self.rng = t - s;
+        self.state.val = d - s;
+        self.state.rng = t - s;
         self.normalize();
         k
     }
@@ -228,8 +215,8 @@ impl<'a> RangeDecoder<'a> {
     /// first (RFC 6716 section 4.1.4).
     pub(crate) fn bits(&mut self, count: u32) -> u32 {
         debug_assert!(count <= 25);
-        let mut window = self.end_window;
-        let mut available = self.end_bits;
+        let mut window = self.state.end_window;
+        let mut available = self.state.end_bits;
         if available < count {
             loop {
                 window |= self.read_back() << available;
@@ -240,25 +227,25 @@ impl<'a> RangeDecoder<'a> {
             }
         }
         let value = window & ((1u32 << count) - 1);
-        self.end_window = window >> count;
-        self.end_bits = available - count;
-        self.total_bits += count as i32;
+        self.state.end_window = window >> count;
+        self.state.end_bits = available - count;
+        self.state.total_bits += count as i32;
         value
     }
 
     /// `ec_tell`: whole bits used so far, rounded up (RFC 6716 section 4.1.6.1).
     #[inline(always)]
     pub(crate) fn tell(&self) -> i32 {
-        self.total_bits - ilog(self.rng) as i32
+        self.state.total_bits - ilog(self.state.rng) as i32
     }
 
     /// `ec_tell_frac`: bits used so far in 1/8 bit units, rounded up (section 4.1.6.2).
     /// After [`Self::exhaust`] on an empty frame this is slightly negative, as the
     /// reference's unsigned value is once its callers convert it.
     pub(crate) fn tell_frac(&self) -> i32 {
-        let whole = self.total_bits << 3;
-        let mut l = ilog(self.rng);
-        let mut r = self.rng >> (l - 16);
+        let whole = self.state.total_bits << 3;
+        let mut l = ilog(self.state.rng);
+        let mut r = self.state.rng >> (l - 16);
         for _ in 0..3 {
             r = (r * r) >> 15;
             let b = r >> 16;
@@ -272,7 +259,7 @@ impl<'a> RangeDecoder<'a> {
     /// frame (a CELT silence flag ends the frame this way).
     pub(crate) fn exhaust(&mut self) {
         let total = (self.data.len() * 8) as i32;
-        self.total_bits += total - self.tell();
+        self.state.total_bits += total - self.tell();
     }
 
     /// Total frame bytes.
@@ -282,7 +269,7 @@ impl<'a> RangeDecoder<'a> {
 
     /// The final range value, which the reference test vectors record per packet.
     pub(crate) fn range(&self) -> u32 {
-        self.rng
+        self.state.rng
     }
 
     /// Shrink the frame so that the last `bytes` bytes are no longer read (used when a
