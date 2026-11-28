@@ -200,6 +200,7 @@ impl<R: Read> BlockingReader<R> {
                 Step::Ready(Event::Packet(_)) => {
                     return Err(Error::Invalid("packet before stream initialization"));
                 }
+                Step::End(_) if !result.tracks().is_empty() => return Ok(result),
                 Step::End(_) => return Err(Error::Truncated),
                 _ => (),
             }

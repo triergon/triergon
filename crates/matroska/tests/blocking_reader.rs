@@ -63,6 +63,19 @@ fn negative_relative_time_and_unknown_decode_time_are_preserved() {
 }
 
 #[test]
+fn metadata_only_segment_opens_and_yields_no_packets() {
+    let source = fixture(Vec::new(), false);
+    let cancel = AtomicBool::new(false);
+    let mut sequential = BlockingReader::open(Cursor::new(&source), Limits::default()).unwrap();
+    let mut seekable =
+        BlockingReader::open_seekable(Cursor::new(&source), Limits::default()).unwrap();
+    assert_eq!(sequential.tracks().len(), 1);
+    assert_eq!(seekable.tracks().len(), 1);
+    assert!(sequential.next_packet(&cancel).unwrap().is_none());
+    assert!(seekable.next_packet(&cancel).unwrap().is_none());
+}
+
+#[test]
 fn retained_packet_view_survives_reads_and_reader_drop_without_header_bytes() {
     let bytes = fixture(
         cluster(0, [block(0, true), block(1, false)].concat()),
