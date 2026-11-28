@@ -47,25 +47,8 @@ mod flag {
 /// order, which is not sorted throughout (so that a few code points are
 /// never found).
 pub(in super::super) fn adjustment(code: u32) -> u16 {
-    let (mut low, mut high) = (0, ADJUSTMENTS.len() - 1);
-    while high >= low {
-        let mid = (low + high) / 2;
-        let (entry, flags) = ADJUSTMENTS[mid];
-        if entry < code {
-            low = mid + 1;
-        } else if entry > code {
-            // FreeType's unsigned index would wrap here; only code points
-            // below the first entry, which the database never asks for,
-            // reach it.
-            let Some(lower) = mid.checked_sub(1) else {
-                return 0;
-            };
-            high = lower;
-        } else {
-            return flags;
-        }
-    }
-    0
+    crate::read::bsearch(ADJUSTMENTS.len(), |index| ADJUSTMENTS[index].0.cmp(&code))
+        .map_or(0, |index| ADJUSTMENTS[index].1)
 }
 
 /// Prepares the vertical hinting: tildes stretched and aligned, horizontal
