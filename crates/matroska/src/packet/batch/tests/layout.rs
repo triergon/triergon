@@ -159,17 +159,7 @@ fn group_retry_keeps_owned_source_and_needs_work_before_parse() {
     let raw = element(0xa1, &[0x81, 0, 0, 0, b'V']);
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
     let before = pool.used();
-    let mut job = PacketBatchJob::new(
-        source,
-        false,
-        None,
-        0,
-        NonZeroU64::new(1_000_000).unwrap(),
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, false, 0, config, &pool);
     assert_eq!(
         pool.used(),
         before,
@@ -240,17 +230,7 @@ fn exclusive_metadata_transitions_keep_owner_graph_and_configuration_atomic() {
     ]
     .concat();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        false,
-        None,
-        0,
-        NonZeroU64::new(1_000_000).unwrap(),
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, false, 0, config, &pool);
     let mut changed = None;
     let mut result = None;
     for _ in 0..20_000 {

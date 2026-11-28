@@ -2,6 +2,7 @@
 //! headers, transport and cancellation, and scan limits inside a buffered header.
 use crate::ebml_kit::element;
 use crate::element::*;
+use crate::test_kit::window;
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, WorkBudget};
 
 fn fixture(width: usize) -> Vec<u8> {
@@ -48,8 +49,7 @@ fn provide_prefix(reader: &mut ElementReader, pool: &Budget, source: &[u8], chun
         let end = source.len().min(at + chunk.min(request.maximum));
         assert!(end > at);
         let bytes = Bytes::copy_from_slice(pool, &source[at..end]).unwrap();
-        let window =
-            InputWindow::new(request.source, request.token, request.offset, bytes).unwrap();
+        let window = window(request, bytes);
         reader.provide(&window).unwrap();
     }
 }
@@ -390,12 +390,7 @@ fn failure_position(scan: u64) -> Option<u64> {
             Ok(ParseStep::NeedInput(request)) => {
                 let bytes =
                     Bytes::copy_from_slice(&pool, &data[request.offset as usize..]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
             }
             Err(Error::Policy("operation read bytes")) => return Some(reader.position()),
             Err(other) => panic!("unexpected {other:?}"),

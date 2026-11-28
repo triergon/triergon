@@ -262,11 +262,8 @@ fn a_frame_only_refusal_keeps_the_following_packet_on_a_sequential_source() {
         group(&element(0xa4, b"new-state")),
         simple(1, 2, 0x80, b"C"),
     ]);
-    let mut reader = BlockingReader::open(
-        crate::BlockingSource::stream(Cursor::new(raw)),
-        Limits::default(),
-    )
-    .unwrap();
+    let mut reader =
+        BlockingReader::open(BlockingSource::stream(Cursor::new(raw)), Limits::default()).unwrap();
     let cancel = AtomicBool::new(false);
     assert!(matches!(
         reader.next_packet(&cancel),

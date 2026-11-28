@@ -4,7 +4,7 @@ use crate::configuration::{Configuration, ConfigurationJob};
 use crate::ebml_kit::{element, mkv, track};
 use crate::{BlockingReader, step::ParseStep};
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, BudgetVec, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Bytes, InputRequest, InputWindow, WorkBudget};
 
 /// The configuration of one TrackEntry with `extra` fields, read by the blocking
 /// reader, so packet-job tests do not depend on the Tracks job they may test.
@@ -33,4 +33,9 @@ pub(crate) fn seed_configuration_tracks(pool: &Budget, entries: &[u8]) -> Config
         ParseStep::Event(value) => value,
         _ => panic!("seal"),
     }
+}
+
+/// Supply the request at its original source offset and generation.
+pub(crate) fn window(request: InputRequest, bytes: Bytes) -> InputWindow {
+    InputWindow::new(request.source, request.token, request.offset, bytes).unwrap()
 }

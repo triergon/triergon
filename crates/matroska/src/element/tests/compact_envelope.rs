@@ -2,6 +2,7 @@
 //! single-use ready leaf, cancellation, transport, discard and freeze pressure.
 use crate::element::control::{CompactElementEvent, CompactEnvelopeProgress, EnvelopeProgress};
 use crate::element::*;
+use crate::test_kit::window;
 
 // Envelope-only document: a three-byte EBML leaf, unknown Segment and Cluster,
 // Timestamp0, one five-byte SimpleBlock and one ignored three-byte Void.
@@ -225,13 +226,7 @@ fn trace(
                     raw.extend_from_slice(b"suffix");
                     let root = Bytes::try_from_vec(&pool, raw).unwrap();
                     let view = root.slice(3..3 + count).unwrap();
-                    reader
-                        .input
-                        .provide_owned(
-                            InputWindow::new(request.source, request.token, request.offset, view)
-                                .unwrap(),
-                        )
-                        .unwrap();
+                    reader.input.provide_owned(window(request, view)).unwrap();
                 } else {
                     inline(&mut reader, &wire[offset..offset + count]);
                 }

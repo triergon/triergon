@@ -4,6 +4,7 @@ use crate::ebml_kit::{element, mkv};
 use crate::reader::*;
 use crate::reader_kit::source_reader;
 use crate::storage::PayloadOwnership;
+use crate::test_kit::window;
 use triergon_core::Bytes;
 
 fn reader(pool: &Budget, length: u64) -> Reader {
@@ -25,7 +26,7 @@ fn a_failed_block_read_requires_seek_or_reset() {
     let tracks = element(0x1654ae6b, &track(1, 1, &[]));
     let cluster = cluster(0, simple(1, 0, 0x84, &[1, 1, 2, 3]));
     let mut reader = BlockingReader::open(
-        crate::BlockingSource::stream(std::io::Cursor::new(mkv(&[tracks, cluster].concat()))),
+        BlockingSource::stream(std::io::Cursor::new(mkv(&[tracks, cluster].concat()))),
         Limits::default(),
     )
     .unwrap();
@@ -299,8 +300,7 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
                     let owner = Bytes::copy_from_slice(&pool, &hidden).unwrap();
                     let bytes = owner.slice(16..16 + end - at).unwrap();
                     aliases.push(owner);
-                    r.provide(&InputWindow::new(req.source, req.token, req.offset, bytes).unwrap())
-                        .unwrap();
+                    r.provide(&window(req, bytes)).unwrap();
                 }
             }
             Ok(Step::Ready(Event::Packet(packet))) => packets.push(packet),

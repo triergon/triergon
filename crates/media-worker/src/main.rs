@@ -434,7 +434,7 @@ fn run(
     Ok((packets, bytes, std::hint::black_box(digest)))
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, allow(dead_code, reason = "the test harness supplies main"))]
 fn worker_main() -> ExitCode {
     command(None, 1, entry)
 }

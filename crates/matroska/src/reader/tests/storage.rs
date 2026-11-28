@@ -4,6 +4,7 @@
 use crate::ebml_kit::catalogue_file;
 use crate::reader::*;
 use crate::storage::usage::Pressure;
+use crate::test_kit::window;
 use std::io::Cursor;
 use triergon_core::{Bytes, Reservation};
 fn supply(reader: &mut Reader, request: InputRequest, raw: &[u8], hidden_parent: bool) {
@@ -20,9 +21,7 @@ fn supply(reader: &mut Reader, request: InputRequest, raw: &[u8], hidden_parent:
     } else {
         Bytes::copy_from_slice(reader.budget(), &raw[at..at + 1]).unwrap()
     };
-    reader
-        .provide(&InputWindow::new(request.source, request.token, request.offset, bytes).unwrap())
-        .unwrap();
+    reader.provide(&window(request, bytes)).unwrap();
 }
 fn exact_floor(reader: &Reader, adapter: usize) {
     let available = reader.budget().available();

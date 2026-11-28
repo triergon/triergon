@@ -1,8 +1,9 @@
 use super::*;
 use crate::ebml_kit::{crc32, element, mkv, track, uint};
 use crate::test_kit::seed_configuration;
+use crate::test_kit::window;
 use std::io::Cursor;
-use triergon_core::{Bytes, InputWindow, SourceCapabilities, SourceId};
+use triergon_core::{Bytes, SourceCapabilities, SourceId};
 
 fn prefix_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
     let raw = mkv(tail);
@@ -48,9 +49,7 @@ fn prefix_supply(
     let end = (at + request.maximum.min(64)).min(raw.len());
     assert!(end > at);
     let bytes = Bytes::copy_from_slice(pool, &raw[at..end]).unwrap();
-    reader
-        .provide(&InputWindow::new(request.source, request.token, request.offset, bytes).unwrap())
-        .unwrap();
+    reader.provide(&window(request, bytes)).unwrap();
 }
 
 fn epoch_target(pool: &Budget) -> (ElementReader, EpochTarget, Vec<u8>, u64) {

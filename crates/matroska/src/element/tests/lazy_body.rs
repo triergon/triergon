@@ -1,6 +1,7 @@
 //! Empty and fragmented bodies with a lazily allocated builder: one publication
 //! unit, exact capacity, freeze pressure, cancellation and transport.
 use crate::element::*;
+use crate::test_kit::window;
 
 const EMPTY: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3, 0x80];
 
@@ -222,8 +223,7 @@ fn complete_body_has_the_same_exact_storage_and_work_as_fragmented_input() {
         let request = reader.request();
         if owned {
             let input = Bytes::copy_from_slice(&pool, WIRE).unwrap();
-            let window =
-                InputWindow::new(request.source, request.token, request.offset, input).unwrap();
+            let window = window(request, input);
             reader.provide(&window).unwrap();
         } else {
             reader

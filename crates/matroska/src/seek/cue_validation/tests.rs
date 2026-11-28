@@ -1,6 +1,7 @@
 use super::*;
 use crate::ebml_kit::{abc_laces, element, mkv, track, uint, zlib_encoding};
 use crate::seek::plan::{LandingPlan, RecoveryAudio, SeekPlanJob};
+use crate::test_kit::window;
 use crate::test_kit::{seed_configuration, seed_configuration_tracks};
 use triergon_core::{Bytes, InputWindow, SourceCapabilities, SourceId};
 
@@ -30,12 +31,7 @@ fn cluster_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoi
                     reader.finish(request.source, request.token).unwrap();
                 } else {
                     let bytes = Bytes::copy_from_slice(pool, &raw[at..at + 1]).unwrap();
-                    reader
-                        .provide(
-                            &InputWindow::new(request.source, request.token, request.offset, bytes)
-                                .unwrap(),
-                        )
-                        .unwrap();
+                    reader.provide(&window(request, bytes)).unwrap();
                 }
             }
             ParseStep::Yield => (),
@@ -98,12 +94,7 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
                 let at = request.offset as usize;
                 assert!(at < raw.len());
                 let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
             }
             ParseStep::Event(value) => {
                 result = Some(value);
@@ -134,12 +125,7 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
             ParseStep::NeedInput(request) => {
                 let at = request.offset as usize;
                 let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
             }
             ParseStep::Yield => (),
             ParseStep::Event(ElementEvent::Leaf { header, data }) => {
@@ -203,17 +189,7 @@ fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_l
                         reader.finish(request.source, request.token).unwrap();
                     } else {
                         let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                        reader
-                            .provide(
-                                &InputWindow::new(
-                                    request.source,
-                                    request.token,
-                                    request.offset,
-                                    bytes,
-                                )
-                                .unwrap(),
-                            )
-                            .unwrap();
+                        reader.provide(&window(request, bytes)).unwrap();
                     }
                 }
                 Err(Error::Invalid(message)) => {
@@ -324,12 +300,7 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
                 let at = request.offset as usize;
                 assert!(at < raw.len());
                 let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
             }
             ParseStep::Event(value) => {
                 landing = Some(value);
@@ -352,12 +323,7 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
             ParseStep::NeedInput(request) => {
                 let at = request.offset as usize;
                 let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
             }
             ParseStep::Event(ElementEvent::Leaf { header, data }) if header.id == 0xa3 => {
                 first_block = Some(data);

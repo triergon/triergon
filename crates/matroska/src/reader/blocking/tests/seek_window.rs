@@ -3,6 +3,7 @@
 use crate::BlockingSource;
 use crate::reader::blocking::*;
 use crate::seek_window_kit::{facts, fixture, policy_cases, source};
+use crate::test_kit::window;
 use std::sync::Arc;
 use triergon_core::{Bytes, InputWindow};
 
@@ -202,12 +203,7 @@ fn scan_projection_public_work_trace_and_held_alias_survive_seek() {
                         } else {
                             let end = raw.len().min(at + chunk.min(core.maximum));
                             let bytes = Bytes::copy_from_slice(&pool, &raw[at..end]).unwrap();
-                            reader
-                                .provide(
-                                    &InputWindow::new(core.source, core.token, core.offset, bytes)
-                                        .unwrap(),
-                                )
-                                .unwrap();
+                            reader.provide(&window(core, bytes)).unwrap();
                         }
                         format!("N:{request:?}")
                     }

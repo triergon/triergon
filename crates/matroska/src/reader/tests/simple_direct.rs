@@ -3,6 +3,7 @@ use crate::ebml_kit::{element as e, mkv};
 use crate::reader::*;
 use crate::reader_kit::source_reader;
 use crate::storage::usage::Storage;
+use crate::test_kit::window;
 use triergon_core::Bytes;
 
 fn entry(n: u8, kind: u8, extra: Vec<u8>) -> Vec<u8> {
@@ -110,8 +111,7 @@ fn supply(r: &mut Reader, req: InputRequest, raw: &[u8], chunk: usize, aliases: 
     let owner = Bytes::copy_from_slice(r.budget(), &parent).unwrap();
     let bytes = owner.slice(16..16 + end - at).unwrap();
     aliases.push(owner);
-    r.provide(&InputWindow::new(req.source, req.token, req.offset, bytes).unwrap())
-        .unwrap();
+    r.provide(&window(req, bytes)).unwrap();
 }
 fn run(raw: &[u8], quantum: u64, chunk: usize, shared: bool) -> (Vec<Vec<u8>>, Option<String>) {
     let pool = Budget::new(2 * 1024 * 1024).unwrap();

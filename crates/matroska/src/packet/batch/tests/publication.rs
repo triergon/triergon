@@ -10,17 +10,7 @@ fn only_publication_finishes_without_work_and_retains_configuration_after_job_dr
     let generation = config.generation();
     let revision = config.revision();
     let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        NonZeroU64::new(1_000_000).unwrap(),
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, true, 0, config, &pool);
     let blocker = pool.reserve(pool.available()).unwrap();
     let mut work = WorkBudget::new(7);
     let packet = match job.step(&mut work, &AtomicBool::new(false)).unwrap() {
@@ -63,17 +53,7 @@ fn final_laced_group_keeps_configuration_state_and_raw_source_after_earlier_pack
     ]
     .concat();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        false,
-        None,
-        0,
-        NonZeroU64::new(1_000_000).unwrap(),
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, false, 0, config, &pool);
     let (mut packets, mut changed) = (Vec::new(), None);
     let mut done = false;
     for _ in 0..20_000 {
@@ -158,17 +138,7 @@ fn constructor_keeps_foreign_pool_rejection_and_pending_publication_cancel_owner
     let config = seed_configuration(&pool, &[]);
     let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
     let before = pool.used();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        NonZeroU64::new(1_000_000).unwrap(),
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, true, 0, config, &pool);
     for _ in 0..6 {
         assert!(matches!(
             job.step(&mut WorkBudget::new(1), &AtomicBool::new(false))

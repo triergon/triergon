@@ -1,6 +1,7 @@
 use super::*;
 use crate::ebml_kit::element;
-use triergon_core::{InputWindow, SourceCapabilities};
+use crate::test_kit::window;
+use triergon_core::SourceCapabilities;
 
 #[test]
 fn a_failed_range_requires_a_new_job() {
@@ -18,9 +19,7 @@ fn a_failed_range_requires_a_new_job() {
     let mut job = RangeLeafJob::begin(&mut input, 0, crate::metadata::INFO, None, 16).unwrap();
     let request = input.request();
     let bytes = Bytes::copy_from_slice(&pool, &[0xec, 0x80]).unwrap();
-    input
-        .provide(&InputWindow::new(request.source, request.token, request.offset, bytes).unwrap())
-        .unwrap();
+    input.provide(&window(request, bytes)).unwrap();
     let cancel = AtomicBool::new(false);
     let mut work = WorkBudget::new(16);
     assert_eq!(
@@ -63,12 +62,7 @@ fn source_range_job_uses_the_existing_core_cursor_and_preserves_generation() {
                     "a finite complete leaf must not require source EOF"
                 );
                 let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                input
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                input.provide(&window(request, bytes)).unwrap();
             }
             ParseStep::Event(value) => {
                 result = Some(value);
@@ -128,12 +122,7 @@ fn range_job_rejects_stale_generation_and_a_transport_failure_even_at_its_pendin
                 let at = request.offset as usize;
                 assert!(at < raw.len());
                 let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                input
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                input.provide(&window(request, bytes)).unwrap();
                 if at + 1 == raw.len() {
                     last_supplied = true;
                     blockers.push(pool.reserve(pool.available()).unwrap());

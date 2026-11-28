@@ -5,6 +5,7 @@ use super::{ElementEvent, ElementReader};
 use crate::ebml_kit::{avc_file_with_attachment, element as e, mkv, uint as u};
 use crate::step::ParseStep;
 use crate::storage::{SharedBytes, usage::Pressure};
+use crate::test_kit::window;
 use crate::{Error, Limits};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, WorkBudget};
@@ -41,9 +42,7 @@ fn one_byte_windows_and_one_unit_work_preserve_incremental_envelopes() {
                     reader.finish(request.source, request.token).unwrap();
                 } else {
                     let data = Bytes::copy_from_slice(&pool, &bytes[cursor..cursor + 1]).unwrap();
-                    let window =
-                        InputWindow::new(request.source, request.token, request.offset, data)
-                            .unwrap();
+                    let window = window(request, data);
                     reader.provide(&window).unwrap();
                     cursor += 1;
                 }
@@ -366,12 +365,7 @@ fn collected_leaf(hidden_parent: bool, quantum: u64) -> (Budget, usize, SharedBy
                     assert!(at < end);
                     Bytes::copy_from_slice(&pool, &raw[at..end]).unwrap()
                 };
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
             }
             ParseStep::Event(ElementEvent::Leaf { header, data }) if header.id == 0x1549a966 => {
                 assert_eq!(header.data, start as u64);
@@ -452,12 +446,7 @@ fn complete_leaf_waits_for_work_accounts_its_owner_and_observes_cancel() {
                 if at == start {
                     owner = Some(SharedBytes::from_core(bytes.clone()));
                 }
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
                 if at == start {
                     break;
                 }
