@@ -430,7 +430,7 @@ enum IndexPhase {
 /// Indexes an opened movie into a [`PreparedMp4`], within work budgets.
 pub struct Mp4IndexJob<'a> {
     movie: &'a Movie,
-    plan: Option<PreparedMp4>,
+    plan: PreparedMp4,
     source: Option<PhysicalSampleCursor<'a>>,
     demux: Option<PacketCursor<'a>>,
     range_duration: Option<RangeDuration>,
@@ -831,7 +831,7 @@ impl<'a> Mp4IndexJob<'a> {
         };
         Ok(Self {
             movie,
-            plan: Some(PreparedMp4 {
+            plan: PreparedMp4 {
                 read_scope: movie.read_scope(),
                 demux_recovery: movie.recovery(),
                 unavailable_first: None,
@@ -855,7 +855,7 @@ impl<'a> Mp4IndexJob<'a> {
                 raw_roots: BudgetVec::new(b),
                 movie_base: movie.header().time_base()?,
                 pool: b.clone(),
-            }),
+            },
             source,
             demux,
             range_duration,
@@ -938,7 +938,7 @@ impl<'a> Mp4IndexJob<'a> {
                     },
                 )?;
             }
-            let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+            let p = &mut self.plan;
             let mut retained = BudgetVec::new(b);
             retained.try_reserve_exact(plans.len())?;
             for plan in plans {
@@ -958,7 +958,7 @@ impl<'a> Mp4IndexJob<'a> {
     }
 
     fn index_tracks(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if let Some(t) = self.movie.tracks().get(self.track) {
             if self.description == 0 {
                 if !w.try_charge(1) {
@@ -1047,7 +1047,7 @@ impl<'a> Mp4IndexJob<'a> {
     }
 
     fn copy_roots(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if let Some(raw) = self.movie.raw_roots().get(self.root) {
             if !w.try_charge(1) {
                 return Ok(false);
@@ -1061,7 +1061,7 @@ impl<'a> Mp4IndexJob<'a> {
     }
 
     fn copy_media(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if let Some(range) = self.movie.media().get(self.extent) {
             if !w.try_charge(1) {
                 return Ok(false);
@@ -1094,7 +1094,7 @@ impl<'a> Mp4IndexJob<'a> {
     /// Merges the next source sample into the physical rows.
     #[inline(always)]
     fn merge_source_rows(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         let source = self
             .source
             .as_mut()
@@ -1201,7 +1201,7 @@ impl<'a> Mp4IndexJob<'a> {
 
     #[inline(always)]
     fn check_range(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if let Some(duration) = &mut self.range_duration {
             let cursor = self
                 .demux
@@ -1301,7 +1301,7 @@ impl<'a> Mp4IndexJob<'a> {
 
     /// Reads the leading trim of the next track's first fragment AAC packets.
     fn read_fragment_trim(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if p.view == PlanView::Demux && self.track < p.tracks.len() {
             if self.fragment_aac_trim.is_none() {
                 if !w.try_charge(1) {
@@ -1338,7 +1338,7 @@ impl<'a> Mp4IndexJob<'a> {
     }
 
     fn project_front_tracks(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if !(p.demux_front && self.track < p.tracks.len()) {
             self.phase = IndexPhase::Ready;
             return Ok(true);
@@ -1356,23 +1356,27 @@ impl<'a> Mp4IndexJob<'a> {
         Ok(false)
     }
     /// The plan. Fails with `Invalid` before it is complete.
-    pub fn finish(mut self) -> Result<PreparedMp4> {
+    pub fn finish(self) -> Result<PreparedMp4> {
         if self.phase != IndexPhase::Ready {
             return Err(Error::Invalid("playback plan not ready"));
         }
-        self.plan.take().ok_or(Error::Invalid("plan consumed"))
+        Ok(self.plan)
     }
 
-    pub(crate) fn finish_demux_range(mut self) -> Result<(PreparedMp4, PacketCursor<'a>, i64)> {
-        let duration = self
-            .range_duration
-            .take()
-            .ok_or(Error::Invalid("missing range duration"))?;
-        let cursor = self
-            .demux
-            .take()
-            .ok_or(Error::Invalid("demux range cursor missing"))?;
-        Ok((self.finish()?, cursor, duration.micros))
+    pub(crate) fn finish_demux_range(self) -> Result<(PreparedMp4, PacketCursor<'a>, i64)> {
+        let Self {
+            plan,
+            demux,
+            range_duration,
+            phase,
+            ..
+        } = self;
+        let duration = range_duration.ok_or(Error::Invalid("missing range duration"))?;
+        let cursor = demux.ok_or(Error::Invalid("demux range cursor missing"))?;
+        if phase != IndexPhase::Ready {
+            return Err(Error::Invalid("playback plan not ready"));
+        }
+        Ok((plan, cursor, duration.micros))
     }
 }
 /// Maps a movie time through one track's edit list, within work budgets.
