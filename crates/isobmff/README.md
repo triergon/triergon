@@ -304,9 +304,9 @@ media header time and the creation tag the metadata view reports.
   `CompositionOffset` keeps version, raw bits and the signed reading separate;
   an absent offset differs from an explicit zero.
 - **Table policies.** A sample's times come from the `stts` and `ctts` runs that
-  cover it, and ISO/IEC 14496-12 puts no rule on what the runs total: by default
-  the runs of a nonempty table may count more samples than it has, the rest is not
-  read, and `SampleTable::timing_run_surplus` reports it. Runs that leave a sample
+  cover it. The default bounded-prefix policy matches the MOV reference's reading
+  of a nonempty table with surplus timing runs. The reader stops at the last sample,
+  and `SampleTable::timing_run_surplus` reports the surplus. Runs that leave a sample
   uncovered are refused. `TimingRunPolicy::Strict` refuses surplus runs too, for a
   caller that checks a file's consistency. By default an out-of-range `stss` entry
   is refused; `SyncSamplePolicy::BoundedPrefix` counts such entries in
@@ -332,13 +332,14 @@ media header time and the creation tag the metadata view reports.
   available and missing preroll, and validate every media range before publishing
   a plan. A sync sample is a container fact, not proof of decoder recovery. `sidx`
   and `tfra` entries are hints, not verified against the media. The
-  FFmpeg-compatible `SeekJob` lands on the last key entry at or before the target
-  in index order, also where repeated edits put earlier times after later ones. As
-  the demuxer does, it first lowers the target of an unedited track by the track's
-  composition shift, the largest amount by which a composition time the demuxer took
-  into account precedes its decode time. Its index times are the demuxer's signed
-  64-bit field: a decode time from 2^63 on (a version-1 `tfdt` is unsigned) reads
-  there as a negative time and is compared as one.
+  FFmpeg-compatible `SeekJob` and checkpointed `RangeSeekJob` land on the last key
+  entry at or before the target in index order, including when repeated edits put
+  earlier times after later ones. For an unedited track they lower the target by
+  the composition shift, the largest amount by which a considered composition
+  time precedes its decode time. The index times use signed 64-bit values, so a
+  decode time from 2^63 on (an unsigned version-1 `tfdt`) compares as negative.
+- **Completion.** Call a builder's `finish` or a cursor's `take` after the
+  matching poll announces that its result is available.
 - **Refusals.** Unknown box versions, unknown flags, `stz2` widths other than 4, 8
   and 16, non-unit edits and inputs the FFmpeg-compatible views do not reproduce
   return `Error::Unsupported`. Structural damage returns `Invalid` or `Truncated`.
@@ -356,9 +357,10 @@ Specification basis:
 - ISO/IEC 14496-14:2020 §6.7 (sample entries and elementary stream descriptors).
 - ISO/IEC 14496-12:2008/Amd1:2009 §§8.6.1.3.1–.3 (signed `ctts`);
   14496-12:2008/FDAmd2 §8.8.7.1 (moof-relative base).
-- MPEG m76694 Table 9 and FDAM3 draft text for `stz2`, signed `trun` and
-  `roll`/`prol`. These are draft sources: the code treats them as
-  experimental and refuses fields they leave open.
+- ISO/IEC 14496-12:2015 §§8.7.3.3, 8.8.8, 8.9.2–8.9.4 and 10.1
+  (`stz2`, signed version-1 `trun` offsets, fragment-local group indexes
+  and `roll`/`prol`). The opt-in version-2 `sgpd` layout reads both the
+  default entry length and the default description index.
 - ETSI TS 102 366 Annex F (AC-3/E-AC-3 in ISO media).
 
 Fixture hashes and provenance are in `tests/fixtures/PROVENANCE.json`;

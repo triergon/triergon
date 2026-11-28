@@ -173,8 +173,7 @@ impl Run {
     fn parse(raw: BoxView, limits: Limits) -> Result<Self> {
         let b = raw.payload();
         let (version, flags) = fields::full(b)?;
-        // Experimental signed v1 field types from ISO FDAM3 replacement8.8.8.2
-        // and MPEG m76694 table9 Original. No arbitrary nonzero-version rule.
+        // ISO/IEC 14496-12:2015 §8.8.8.2 uses signed composition offsets in version 1.
         if version > 1 || flags & !0x000f05 != 0 {
             return Err(Error::Unsupported("trun version/flags"));
         }

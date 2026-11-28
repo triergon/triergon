@@ -5,9 +5,9 @@
 //! or one fragment. A distance is what the file states, not a codec delay or proof of
 //! decoder recovery.
 //!
-//! Specification: Apple QuickTime File Format (signed 16-bit distance); MPEG m76694;
-//! ISO/IEC 14496-12 FDAM3 draft (fragment-local description indexes); MPEG 2026 draft
-//! (version 2 default indexes).
+//! Specification: ISO/IEC 14496-12:2015 §§8.9.2–8.9.4 and 10.1 cover group
+//! mapping, fragment-local description indexes and the signed recovery distance.
+//! The opt-in version-2 layout reads a default length before the default index.
 use crate::{BuildStatus, boxes::BoxView, fields};
 use std::{
     ops::Range,
@@ -39,8 +39,8 @@ pub enum RecoverySyntax {
     /// Versions 0 and 1, which state no default index; version 2 fails with
     /// `Error::Unsupported`.
     Versions0And1,
-    /// Versions 0 to 2, reading version 2's default description index as the MPEG
-    /// 2026 draft text lays it out. The draft is treated as experimental.
+    /// Versions 0 to 2, reading the default entry length before the default
+    /// description index in version 2.
     Mpeg2026Draft,
 }
 /// Bounds on recovery groups; exceeding one fails with `Error::Limit`.

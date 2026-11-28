@@ -1,4 +1,4 @@
-//! QuickTime version 0 PCM as FFmpeg's MOV demuxer delivers it: the stream entry
+//! QuickTime PCM from supported version 0, 1 and 2 sound entries: the stream entry
 //! (`PcmStream`), the packets of up to 1024 samples of one chunk (`PcmCursor`,
 //! `PcmPacket`) and their bytes (`PcmReader`). Each packet keeps the source
 //! descriptions, sample ordinals, byte ranges and one-tick decode clocks it covers.

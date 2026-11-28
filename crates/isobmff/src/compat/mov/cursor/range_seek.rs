@@ -488,7 +488,8 @@ enum Roll<'a> {
     },
 }
 
-/// A backward seek over the restart points a [`PacketCursor`] recorded. It lands the
+/// A backward seek that reproduces [`super::super::index::GlobalSeekJob`] over the
+/// restart points a [`PacketCursor`] recorded. It lands the
 /// reference track on its last key packet at or before the target, then each other
 /// track on its last key packet at or before the landing's decode time in that
 /// track's time base, replaying each from its nearest restart point rather than its

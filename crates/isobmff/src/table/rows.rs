@@ -4,8 +4,8 @@
 //! and `stz2` field widths other than 4, 8 and 16, are unsupported; the unused low nibble
 //! of an odd-length 4-bit table is kept and not checked.
 //!
-//! Specification: Adobe F4V 10.1 §§2.7.6, 2.8; ISO/IEC 14496-12:2008/Amd1:2009
-//! §§8.6.1.3.1–.3 (signed `ctts`); MPEG m76694 Table 9 and SDL M2902 (draft `stz2`).
+//! Specification: Adobe F4V 10.1 §§2.7.6, 2.8 and ISO/IEC 14496-12:2015
+//! §§8.6.1.3 and 8.7.3.3 (signed `ctts` and compact sample sizes).
 use crate::{Limits, boxes::BoxView, fields, policy};
 use triergon_core::{BudgetVec, Error, Result};
 

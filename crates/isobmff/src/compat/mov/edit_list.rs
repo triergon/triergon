@@ -481,10 +481,8 @@ impl<'a> EditCursor<'a> {
                         if self.generated == 0 {
                             continue;
                         }
-                        // Observed expanded terminal gap appends a demux-only
-                        // endpoint using the retained source identity. The raw
-                        // empty edit is still an exact source gap. Other empty
-                        // edit/recovery combinations remain unreviewed.
+                        // An expanded terminal gap appends a packet using the
+                        // retained source identity and leaves the source gap exact.
                         let previous = self
                             .pending
                             .as_ref()

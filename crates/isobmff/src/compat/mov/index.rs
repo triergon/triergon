@@ -755,9 +755,8 @@ impl<'a> SeekJob<'a> {
                     if !work.try_charge(1) {
                         return Ok(BuildStatus::Yield);
                     }
-                    // Repeated edits put earlier times after later ones; the last
-                    // key at or before the target in index order is the landing the
-                    // edit list defines (ISO/IEC 14496-12 §8.6.6).
+                    // Repeated edits can put earlier times after later ones. The
+                    // compatibility landing uses the last qualifying key in index order.
                     if self.best.is_none()
                         && self
                             .first

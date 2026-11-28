@@ -80,9 +80,9 @@ pub struct RunRecoveryBuilder {
     inner: SampleTableBuilder,
 }
 impl RunRecoveryBuilder {
-    /// Starts run recovery of `raw`, charging storage to `budget`. Fails with
-    /// `Error::Invalid` when `raw` is not an `stbl` box or its bytes are not charged to
-    /// `budget`.
+    /// Starts run recovery of `raw`, charging storage to `budget`.
+    /// Returns `Error::Invalid` for a box other than `stbl` and
+    /// `Error::ForeignPool` for bytes charged to a different budget.
     pub fn new(raw: BoxView, budget: Budget, limits: Limits) -> Result<Self> {
         let mut inner = SampleTableBuilder::with_timing_policy(
             raw,
