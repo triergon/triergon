@@ -71,11 +71,7 @@ fn scope(case: Case) -> DemuxScope {
 fn context() -> SourceContext {
     // The ordinary traces contain PAT/PMT facts before transport event8.
     // This ordinal is neither packet index2 nor a core generation/range token.
-    SourceContext {
-        source_event_ordinal: 8,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(8, EPOCHS)
 }
 fn observer(case: Case, budget: &Budget) -> DemuxObserver {
     DemuxObserver::new_registered(

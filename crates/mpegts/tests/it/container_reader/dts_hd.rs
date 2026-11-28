@@ -1,15 +1,8 @@
 //! Source provenance and the single-substream PES grouping rule of TS 102 114 F.4.3.
 use super::{
     AccessUnit, AudioEofPolicy, CodecId, Drive, Error, Event, PID, PacketFormat, PacketInfo,
-    ReaderEvent, ReaderLimits, Time, TrackInfo, Transport, audio_eof_namespace,
+    ReaderEvent, ReaderLimits, Time, TrackInfo, Transport, audio_eof_limits,
 };
-
-fn limits() -> ReaderLimits {
-    ReaderLimits {
-        descriptor_namespace: audio_eof_namespace(),
-        ..ReaderLimits::default()
-    }
-}
 
 fn descriptor(mask: u8) -> Vec<u8> {
     let mut bytes = vec![0x7f, 2 + 6 * mask.count_ones() as u8, 0x0e, 0];
@@ -92,7 +85,15 @@ fn grouped_units_keep_original_headers_ranges_and_one_use_clocks() {
             &m2ts
         };
         for (chunk, grant) in [(1, 1), (7, 1), (4096, 8192)] {
-            let mut drive = Drive::new(input, ReaderLimits { format, ..limits() }, chunk, grant);
+            let mut drive = Drive::new(
+                input,
+                ReaderLimits {
+                    format,
+                    ..audio_eof_limits()
+                },
+                chunk,
+                grant,
+            );
             let mut ordinal = 0;
             let mut offset = 0;
             while let Some(event) = drive.next().unwrap() {
@@ -183,7 +184,7 @@ fn multiple_extensions_without_core_are_one_complete_unit_per_pes() {
                 aligned_pes(&mut ts, payload, Some(90_000), None);
             }
             for (chunk, grant) in [(7, 1), (4096, 8192)] {
-                let mut drive = Drive::new(&ts.bytes, limits(), chunk, grant);
+                let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), chunk, grant);
                 let mut ordinal = 0;
                 let mut offset = 0;
                 while let Some(event) = drive.next().unwrap() {
@@ -222,7 +223,7 @@ fn primary_timing_is_not_borrowed_from_another_extension() {
     let mut ts = Transport::new();
     ts.tables(&[(6, PID, &descriptor(3))], 0);
     aligned_pes(&mut ts, &payload, None, None);
-    let mut drive = Drive::new(&ts.bytes, limits(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 7, 1);
     let mut count = 0;
     while let Some(event) = drive.next().unwrap() {
         if let Event::Packet(packet) = event {
@@ -273,7 +274,7 @@ fn refuses_invalid_multi_substream_groups_before_publishing_any_unit() {
         ts.tables(&[(6, PID, &descriptor(3))], 0);
         aligned_pes(&mut ts, &payload, Some(90_000), None);
         for (chunk, grant) in [(7, 1), (4096, 8192)] {
-            let mut drive = Drive::new(&ts.bytes, limits(), chunk, grant);
+            let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), chunk, grant);
             loop {
                 match drive.next() {
                     Ok(Some(Event::Other(_))) => (),
@@ -299,7 +300,7 @@ fn incomplete_multi_extension_pes_reports_the_original_fragment() {
         &ts.bytes,
         ReaderLimits {
             audio_eof_policy: AudioEofPolicy::ReportIncomplete,
-            ..limits()
+            ..audio_eof_limits()
         },
         7,
         1,
@@ -335,7 +336,7 @@ fn multi_extension_carriage_requires_alignment_and_the_finite_pes_bound() {
             &ts.bytes,
             ReaderLimits {
                 maximum_dts_hd_pes_bytes: payload.len() - 1,
-                ..limits()
+                ..audio_eof_limits()
             },
             7,
             1,
@@ -366,7 +367,7 @@ fn a_group_of_core_and_extension_units_remains_invalid_in_one_pes() {
     let mut ts = Transport::new();
     ts.tables(&[(6, PID, &descriptor)], 0);
     aligned_pes(&mut ts, &payload, Some(90_000), None);
-    let mut drive = Drive::new(&ts.bytes, limits(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 7, 1);
     loop {
         match drive.next() {
             Ok(Some(Event::Other(_))) => (),

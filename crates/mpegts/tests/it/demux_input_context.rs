@@ -4,9 +4,7 @@ use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceId, WorkBudget,
 };
 use triergon_mpegts::compat::input::{InputBootstrap, InputContext, InputStep, PositionBasis};
-use triergon_mpegts::compat::pes::{DemuxObserver, DemuxScope, SourceContext};
-use triergon_mpegts::pes::stream_id;
-use triergon_mpegts::psi::stream_type;
+use triergon_mpegts::compat::pes::{DemuxObserver, SourceContext};
 use triergon_mpegts::transport::parse_transport;
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
 
@@ -50,14 +48,7 @@ fn complete(i: &InputCursor, w: &InputWindow, format: PacketFormat) -> InputCont
 }
 fn observer(b: &Budget) -> DemuxObserver {
     DemuxObserver::new(
-        DemuxScope {
-            program: 1,
-            pid: 256,
-            stream_type: stream_type::H264,
-            stream_id: stream_id::VIDEO_FIRST,
-            entity: SourceId(1),
-            epochs: SourceEpochs::default(),
-        },
+        super::support::avc_scope(SourceEpochs::default()),
         b.clone(),
         ParseLimits::default(),
     )

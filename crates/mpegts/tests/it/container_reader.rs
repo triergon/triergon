@@ -744,6 +744,13 @@ fn audio_eof_transport(ac3: bool) -> (Transport, ReaderLimits) {
     (ts, limits)
 }
 
+fn audio_eof_limits() -> ReaderLimits {
+    ReaderLimits {
+        descriptor_namespace: audio_eof_namespace(),
+        ..ReaderLimits::default()
+    }
+}
+
 fn audio_eof_namespace() -> triergon_mpegts::psi::DescriptorNamespace {
     use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
     DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)

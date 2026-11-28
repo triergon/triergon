@@ -1,7 +1,7 @@
 use super::{
     AccessUnit, Budget, CodecId, Drive, Error, Event, MediaKind, OFF, PID, PROGRAM, Packet,
     PacketInfo, ReaderEvent, ReaderLimits, Step, TraceEvent, TrackInfo, Transport, WorkBudget,
-    audio_eof_namespace, timestamp,
+    audio_eof_limits, timestamp,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::Bytes;
@@ -11,13 +11,6 @@ use triergon_mpegts::reader::{DvbSubtitleTailPolicy, DvbSubtitleUnit};
 const COMPLETE: &[u8] = include_bytes!("../../data/dvb/dvb-default-clut2.pes-data");
 const TRUNCATED: &[u8] = include_bytes!("../../data/dvb/dvb-truncated-segment.pes-data");
 const SERVICES: &[u8] = &[0x59, 8, b'e', b'n', b'g', 0x10, 0, 1, 0, 2];
-
-fn limits() -> ReaderLimits {
-    ReaderLimits {
-        descriptor_namespace: audio_eof_namespace(),
-        ..ReaderLimits::default()
-    }
-}
 
 fn transport() -> Transport {
     let mut ts = Transport::new();
@@ -84,7 +77,7 @@ fn advance_to_pes(drive: &mut Drive<'_>) {
 #[test]
 fn complete_dvb_segments_retain_service_and_source_clocks_after_close() {
     let raw = include_bytes!("../../data/dvb/dvb-default-clut2.ts");
-    let mut drive = Drive::new(raw, limits(), 4096, 1);
+    let mut drive = Drive::new(raw, audio_eof_limits(), 4096, 1);
     let mut packets = Vec::new();
     while let Some(event) = drive.next().unwrap() {
         if let Event::Packet(packet) = event {
@@ -139,7 +132,7 @@ fn truncated_dvb_prefix_is_explicit_and_the_next_pes_has_its_own_clock() {
     subtitle_pes(&mut ts, TRUNCATED, Some(90_000), 0xbd, true);
     subtitle_pes(&mut ts, COMPLETE, Some(180_000), 0xbd, true);
 
-    let mut strict = Drive::new(&ts.bytes, limits(), 1, 1);
+    let mut strict = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
     loop {
         match strict.next() {
             Err(error) => {
@@ -157,7 +150,7 @@ fn truncated_dvb_prefix_is_explicit_and_the_next_pes_has_its_own_clock() {
         &ts.bytes,
         ReaderLimits {
             dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
-            ..limits()
+            ..audio_eof_limits()
         },
         1,
         1,
@@ -240,7 +233,7 @@ fn assert_refused(raw: &[u8], expected: Error) {
         raw,
         ReaderLimits {
             dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
-            ..limits()
+            ..audio_eof_limits()
         },
         1,
         1,
@@ -268,7 +261,7 @@ fn scattered_segments_retry_freeze_and_keep_exact_opaque_bytes() {
     let mut ts = transport();
     subtitle_pes(&mut ts, &payload, Some(90_000), 0xbd, true);
 
-    let mut drive = Drive::new(&ts.bytes, limits(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
     advance_to_pes(&mut drive);
     let pressure = drive
         .pool
@@ -319,7 +312,7 @@ fn scattered_segments_retry_freeze_and_keep_exact_opaque_bytes() {
 fn cancellation_after_a_dvb_source_event_releases_pending_storage() {
     let mut ts = transport();
     subtitle_pes(&mut ts, COMPLETE, Some(1), 0xbd, true);
-    let mut drive = Drive::new(&ts.bytes, limits(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
     advance_to_pes(&mut drive);
     assert!(matches!(
         drive.reader.step(&mut WorkBudget::new(3), &OFF),

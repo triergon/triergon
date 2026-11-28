@@ -4,9 +4,7 @@ use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceId, SourceLocation,
     Step, WorkBudget,
 };
-use triergon_mpegts::compat::pes::{DemuxClock, DemuxScope, RegisteredCarriage, SourceContext};
-use triergon_mpegts::pes::stream_id;
-use triergon_mpegts::psi::stream_type;
+use triergon_mpegts::compat::pes::{DemuxClock, RegisteredCarriage, SourceContext};
 use triergon_mpegts::reference_trace::recovery::{
     DemuxObservation, RecoveredPacket, RecoveryObserver, RejectedPolicy,
 };
@@ -24,14 +22,7 @@ fn context(ordinal: u64) -> SourceContext {
 }
 fn observer(budget: &Budget) -> RecoveryObserver {
     RecoveryObserver::new(
-        DemuxScope {
-            program: 1,
-            pid: 256,
-            stream_type: stream_type::H264,
-            stream_id: stream_id::VIDEO_FIRST,
-            entity: SourceId(1),
-            epochs: EPOCHS,
-        },
+        super::support::avc_scope(EPOCHS),
         RegisteredCarriage::Avc,
         RejectedPolicy::OpcrWithoutPcr,
         budget.clone(),

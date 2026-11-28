@@ -1,7 +1,7 @@
 use super::{
     AccessUnit, Drive, Event, PID, PacketInfo, ReaderEvent, ReaderLimits, Time, Transport,
 };
-use super::{AudioEofPolicy, CodecId, Error, TraceEvent, TrackInfo, audio_eof_namespace};
+use super::{AudioEofPolicy, CodecId, Error, TraceEvent, TrackInfo, audio_eof_limits};
 use triergon_framing::ac3::Ac3FrameDetails;
 
 const EAC3_TAG: &[u8] = &[0x7a, 1, 0];
@@ -36,13 +36,6 @@ fn dependent(substream_id: u8) -> Vec<u8> {
     frame
 }
 
-fn limits() -> ReaderLimits {
-    ReaderLimits {
-        descriptor_namespace: audio_eof_namespace(),
-        ..ReaderLimits::default()
-    }
-}
-
 fn transport(descriptors: &[u8]) -> Transport {
     let mut ts = Transport::new();
     ts.tables(&[(0x06, PID, descriptors)], 0);
@@ -51,7 +44,7 @@ fn transport(descriptors: &[u8]) -> Transport {
 
 #[test]
 fn coded_dvb_transport_accepts_the_corroborating_elementary_registration() {
-    let mut drive = Drive::new(CODED_TS, limits(), 188, 1024);
+    let mut drive = Drive::new(CODED_TS, audio_eof_limits(), 188, 1024);
     let mut count = 0;
     while let Some(event) = drive.next().unwrap() {
         if let Event::Packet(packet) = event
@@ -79,7 +72,7 @@ fn queued_eac3_pes_survives_lane_pressure_and_short_elementary_windows() {
     ts.pes(PID, 0xbd, &frame, Some(90_000), Some(80_000));
     let limits = ReaderLimits {
         elementary_input_window: 7,
-        ..limits()
+        ..audio_eof_limits()
     };
     let mut drive = Drive::new(&ts.bytes, limits, 188, 1);
     let original = loop {
@@ -131,7 +124,7 @@ fn coded_primary_and_dependents_share_one_span_and_keep_their_pes_anchors() {
         Some(180_000),
         None,
     );
-    let mut drive = Drive::new(&ts.bytes, limits(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
     let mut packets = Vec::new();
     while let Some(event) = drive.next().unwrap() {
         if let Event::Packet(packet) = event {
@@ -203,11 +196,11 @@ fn eac3_requires_unambiguous_dvb_descriptor_evidence() {
     let frame = coded_primary();
     for (stream_type, descriptor, config) in [
         (0x06, EAC3_TAG, ReaderLimits::default()),
-        (0x87, EAC3_TAG, limits()),
-        (0x06, &[0x6a, 1, 0, 0x7a, 1, 0][..], limits()),
-        (0x06, &[0x7a, 2, 4, 0][..], limits()),
-        (0x06, b"\x05\x04AC-3\x7a\x01\x00", limits()),
-        (0x06, b"\x05\x04EAC3", limits()),
+        (0x87, EAC3_TAG, audio_eof_limits()),
+        (0x06, &[0x6a, 1, 0, 0x7a, 1, 0][..], audio_eof_limits()),
+        (0x06, &[0x7a, 2, 4, 0][..], audio_eof_limits()),
+        (0x06, b"\x05\x04AC-3\x7a\x01\x00", audio_eof_limits()),
+        (0x06, b"\x05\x04EAC3", audio_eof_limits()),
     ] {
         let mut ts = Transport::new();
         ts.tables(&[(stream_type, PID, descriptor)], 0);
@@ -260,7 +253,7 @@ fn malformed_dependents_and_syncframe_limit_prevent_publication() {
     expect_error(
         &dep,
         0xbd,
-        limits(),
+        audio_eof_limits(),
         Error::Invalid("DVB E-AC-3 dependent without primary"),
     );
     for tail in [
@@ -272,7 +265,7 @@ fn malformed_dependents_and_syncframe_limit_prevent_publication() {
         expect_error(
             &[&first[..], &tail].concat(),
             0xbd,
-            limits(),
+            audio_eof_limits(),
             Error::Invalid("DVB E-AC-3 dependent substream sequence"),
         );
     }
@@ -281,7 +274,7 @@ fn malformed_dependents_and_syncframe_limit_prevent_publication() {
         0xbd,
         ReaderLimits {
             maximum_audio_frame_bytes: first.len() - 1,
-            ..limits()
+            ..audio_eof_limits()
         },
         Error::Limit {
             requested: first.len(),
@@ -291,7 +284,7 @@ fn malformed_dependents_and_syncframe_limit_prevent_publication() {
     expect_error(
         &first,
         0xc0,
-        limits(),
+        audio_eof_limits(),
         Error::Invalid("DVB E-AC-3 PES stream ID"),
     );
 }
@@ -310,7 +303,7 @@ fn group_may_exceed_the_default_syncframe_limit() {
         frame.resize(bytes, 0);
         group.extend(frame);
     }
-    assert!(group.len() > limits().maximum_audio_frame_bytes);
+    assert!(group.len() > audio_eof_limits().maximum_audio_frame_bytes);
 
     for incomplete in [false, true] {
         let mut payload = group.clone();
@@ -327,7 +320,7 @@ fn group_may_exceed_the_default_syncframe_limit() {
                 } else {
                     AudioEofPolicy::RejectIncomplete
                 },
-                ..limits()
+                ..audio_eof_limits()
             },
             47,
             7,
@@ -373,7 +366,7 @@ fn eight_dependents_count_as_one_access_unit() {
         &ts.bytes,
         ReaderLimits {
             maximum_access_units: 1,
-            ..limits()
+            ..audio_eof_limits()
         },
         47,
         1,
@@ -406,7 +399,7 @@ fn truncated_next_syncframe_leaves_the_group_unfinished() {
     let dep = dependent(0);
     for tail in [&dep[..dep.len() - 1], &first[..first.len() - 1]] {
         let payload = [&first[..], tail].concat();
-        expect_error(&payload, 0xbd, limits(), Error::Truncated);
+        expect_error(&payload, 0xbd, audio_eof_limits(), Error::Truncated);
 
         let mut ts = transport(EAC3_TAG);
         ts.pes(PID, 0xbd, &payload, Some(90_000), None);
@@ -414,7 +407,7 @@ fn truncated_next_syncframe_leaves_the_group_unfinished() {
             &ts.bytes,
             ReaderLimits {
                 audio_eof_policy: AudioEofPolicy::ReportIncomplete,
-                ..limits()
+                ..audio_eof_limits()
             },
             13,
             1,
@@ -444,7 +437,7 @@ fn discontinuity_interrupts_pending_group_and_starts_fresh() {
     ts.pes(PID, 0xbd, &group, Some(90_000), None);
     ts.pcr(180_000, true);
     ts.pes(PID, 0xbd, &first, Some(180_000), None);
-    let mut drive = Drive::new(&ts.bytes, limits(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
     let mut interrupted = 0;
     let mut complete = 0;
     while let Some(event) = drive.next().unwrap() {

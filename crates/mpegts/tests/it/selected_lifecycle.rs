@@ -24,11 +24,7 @@ struct FeedCapture {
 }
 
 fn context(n: usize, e: SourceEpochs) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: n as u64,
-        epochs: e,
-        byte_run_epoch: None,
-    }
+    super::support::context(n as u64, e)
 }
 fn collect_entity(case: Case, b: &Budget, entity: SourceId) -> Events {
     let format = if fixtures::width(case) == 192 {

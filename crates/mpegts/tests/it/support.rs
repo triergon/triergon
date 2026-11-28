@@ -26,3 +26,17 @@ pub fn context(
         byte_run_epoch: None,
     }
 }
+
+/// Scope used by the AVC fixture's ordinary and fault-aware observers.
+pub fn avc_scope(
+    epochs: triergon_mpegts::SourceEpochs,
+) -> triergon_mpegts::compat::pes::DemuxScope {
+    triergon_mpegts::compat::pes::DemuxScope {
+        program: 1,
+        pid: 256,
+        stream_type: triergon_mpegts::psi::stream_type::H264,
+        stream_id: triergon_mpegts::pes::stream_id::VIDEO_FIRST,
+        entity: triergon_core::SourceId(1),
+        epochs,
+    }
+}
