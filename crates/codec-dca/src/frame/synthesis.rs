@@ -254,34 +254,18 @@ fn synthesize_slots<const TAPS: usize, const BANDS: usize, const HALF: usize>(
     plane_of: &[usize],
     blocks: usize,
 ) {
-    let tb = &mut scratch[..blocks * BANDS];
+    let time_major = scratch[..blocks * BANDS].as_chunks_mut::<BANDS>().0;
     for (ch, (&plane, state)) in plane_of.iter().zip(state).enumerate() {
         for b in 0..BANDS {
             let row = &source.row(ch, b)[HIST..HIST + blocks];
-            for (t, &value) in row.iter().enumerate() {
-                tb[t * BANDS + b] = value;
+            for (block, &value) in time_major.iter_mut().zip(row) {
+                block[b] = value;
             }
         }
-        run_bank::<TAPS>(qmf, state, tb, &mut planes[plane], blocks);
-    }
-}
-
-/// Run `qmf` over `blocks` time-major blocks of `tb` into `plane`.
-#[inline(always)]
-fn run_bank<const TAPS: usize>(
-    qmf: &Qmf<TAPS>,
-    st: &mut QmfState<TAPS>,
-    tb: &[f32],
-    plane: &mut [f32],
-    blocks: usize,
-) {
-    let bands = TAPS / 16;
-    for t in 0..blocks {
-        qmf.synth(
-            st,
-            &tb[t * bands..t * bands + bands],
-            &mut plane[t * bands..t * bands + bands],
-        );
+        let output = planes[plane][..blocks * BANDS].as_chunks_mut::<BANDS>().0;
+        for (input, output) in time_major.iter().zip(output) {
+            qmf.synth::<BANDS, HALF>(state, input, output);
+        }
     }
 }
 

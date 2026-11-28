@@ -27,13 +27,13 @@ const QMF_GAIN: f64 = 0.25 * 128.0 * std::f64::consts::SQRT_2;
 const QMF64_GAIN: f64 = 0.25 * 256.0 * std::f64::consts::SQRT_2;
 
 static QMF_NONPERFECT: LazyLock<Qmf<512>> =
-    LazyLock::new(|| Qmf::new(&tables::QMF_NONPERFECT, QMF_GAIN * OUT_SCALE));
+    LazyLock::new(|| Qmf::new::<32>(&tables::QMF_NONPERFECT, QMF_GAIN * OUT_SCALE));
 static QMF_PERFECT: LazyLock<Qmf<512>> =
-    LazyLock::new(|| Qmf::new(Policy::Specification.prototype(), QMF_GAIN * OUT_SCALE));
+    LazyLock::new(|| Qmf::new::<32>(Policy::Specification.prototype(), QMF_GAIN * OUT_SCALE));
 static QMF_REFERENCE: LazyLock<Qmf<512>> =
-    LazyLock::new(|| Qmf::new(Policy::Reference.prototype(), QMF_GAIN * OUT_SCALE));
+    LazyLock::new(|| Qmf::new::<32>(Policy::Reference.prototype(), QMF_GAIN * OUT_SCALE));
 static QMF_X96: LazyLock<Qmf<1024>> =
-    LazyLock::new(|| Qmf::new(&tables::X96_FIR, QMF64_GAIN * OUT_SCALE));
+    LazyLock::new(|| Qmf::new::<64>(&tables::X96_FIR, QMF64_GAIN * OUT_SCALE));
 static LFE_FIR: LfeFir = LfeFir::new(OUT_SCALE);
 
 fn perfect_bank(policy: Policy) -> &'static Qmf<512> {

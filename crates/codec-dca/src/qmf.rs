@@ -49,15 +49,15 @@ impl<const TAPS: usize> QmfState<TAPS> {
 }
 
 impl<const TAPS: usize> Qmf<TAPS> {
-    pub(crate) fn new(proto: &[f64; TAPS], scale: f64) -> Self {
-        let n = TAPS / 16;
+    pub(crate) fn new<const N: usize>(proto: &[f64; TAPS], scale: f64) -> Self {
+        const { assert!(TAPS == 16 * N) };
         let mut coef = [0.0; TAPS];
         let mut k = 0;
-        for i0 in (0..n / 2).step_by(GROUP) {
+        for i0 in (0..N / 2).step_by(GROUP) {
             for m in 0..16 {
                 for i in i0..i0 + GROUP {
-                    coef[k] = (proto[n * m + i] * scale) as f32;
-                    coef[k + GROUP] = (proto[n * m + n - 1 - i] * scale) as f32;
+                    coef[k] = (proto[N * m + i] * scale) as f32;
+                    coef[k + GROUP] = (proto[N * m + N - 1 - i] * scale) as f32;
                     k += 1;
                 }
                 k += GROUP;
@@ -65,31 +65,20 @@ impl<const TAPS: usize> Qmf<TAPS> {
         }
         Self {
             coef,
-            dct: Dct4::new(n),
+            dct: Dct4::new::<N>(),
         }
     }
 
     /// Synthesize one block: `input` holds `n` subband samples, `out` receives `n` PCM
     /// samples.
     #[inline]
-    pub(crate) fn synth(&self, st: &mut QmfState<TAPS>, input: &[f32], out: &mut [f32]) {
-        match TAPS / 16 {
-            32 => self.synth_n::<32, 16>(st, input, out),
-            _ => self.synth_n::<64, 32>(st, input, out),
-        }
-    }
-
-    #[inline]
-    fn synth_n<const N: usize, const HALF: usize>(
+    pub(crate) fn synth<const N: usize, const HALF: usize>(
         &self,
         st: &mut QmfState<TAPS>,
-        input: &[f32],
-        out: &mut [f32],
+        input: &[f32; N],
+        out: &mut [f32; N],
     ) {
-        // Converting to fixed array blocks in the frame loop adds 1.193488% instructions on DTS 6.1.
-        let Some(out) = out.first_chunk_mut::<N>() else {
-            return;
-        };
+        const { assert!(TAPS == 16 * N && N == 2 * HALF) };
         // The new slot (time s) replaces the oldest one; slot (pos + m) & 15 holds s - m.
         st.pos = (st.pos + 15) & 15;
         let base = st.pos * N;
@@ -113,10 +102,9 @@ impl<const TAPS: usize> Qmf<TAPS> {
         let (ring, _) = st.ring.as_chunks::<HALF>();
         let taps: [&[f32; HALF]; 16] =
             std::array::from_fn(|m| &ring[2 * ((st.pos + m) & 15) + (m & 1)]);
-        let coef = &self.coef[..16 * N];
         // Each group's accumulators are held over all 16 taps: on targets where f32
         // arithmetic stays scalar, they then live in registers.
-        for (j, c) in coef.chunks_exact(32 * GROUP).enumerate() {
+        for (j, c) in self.coef.chunks_exact(32 * GROUP).enumerate() {
             let i0 = j * GROUP;
             let mut lo = [0f32; GROUP];
             let mut hi = [0f32; GROUP];
