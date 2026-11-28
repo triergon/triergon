@@ -925,7 +925,7 @@ fn forward_reader_checks_following_root_boxes() {
 }
 
 #[test]
-fn forward_reader_distinguishes_source_cuts_from_unknown_fragment_tracks() {
+fn forward_reader_distinguishes_source_cuts_from_invalid_fragment_metadata() {
     let base = include_bytes!("fixtures/f-explicit.mp4");
     let pool = Budget::new(1 << 20).unwrap();
     assert_eq!(
@@ -937,6 +937,14 @@ fn forward_reader_distinguishes_source_cuts_from_unknown_fragment_tracks() {
     assert_eq!(
         read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap_err(),
         Error::Invalid("fragment unknown source track")
+    );
+
+    file[843..847].copy_from_slice(&base[843..847]);
+    // The first child now extends past the end of the second moof.
+    file[807..811].copy_from_slice(&148u32.to_be_bytes());
+    assert_eq!(
+        read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap_err(),
+        Error::Invalid("child box exceeds parent")
     );
 }
 
