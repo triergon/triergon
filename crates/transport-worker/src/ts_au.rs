@@ -8,9 +8,7 @@ use crate::ts_input::{self, FIRST_SOURCE, Request};
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use triergon_core::container::{
-    Event, PacketInfo, RandomAccess, TrackId, TrackInfo,
-};
+use triergon_core::container::{Event, PacketInfo, RandomAccess, TrackId, TrackInfo};
 use triergon_core::source::Provide;
 use triergon_core::{
     Budget, BudgetVec, Error, InputCursor, InputWindow, Rounding, SourceCapabilities, SourceId,
