@@ -107,7 +107,7 @@ impl DecodeClock {
             .transpose()?;
         let duration_ns = match exact.duration {
             Some(duration) => Some(duration.rounded_duration_ns()?),
-            None => fallback_duration(timing.scale_ns),
+            None => fallback_duration(timing.scale_ns.get()),
         };
         self.started = true;
         let dts_ns = pts_ns.and_then(|pts| self.push_pts(pts));

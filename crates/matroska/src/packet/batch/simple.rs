@@ -3,6 +3,7 @@
 //! Non-plain cases promote their already validated facts to the full batch.
 use super::*;
 use std::mem::size_of;
+use std::num::NonZeroU64;
 
 #[derive(Debug)]
 enum SimplePhase {
@@ -35,7 +36,7 @@ pub(crate) struct SimplePacketJob {
     configuration: Option<Configuration>,
     phase: SimplePhase,
     cluster_ticks: u64,
-    scale: u64,
+    scale: NonZeroU64,
     number: u64,
     offset: i16,
     flags: u8,
@@ -48,12 +49,12 @@ impl SimplePacketJob {
     pub(crate) fn new(
         source: SharedBytes,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: Configuration,
         limits: Limits,
         pool: &Budget,
     ) -> Result<Self> {
-        validate_batch_input(&source, &configuration, limits, scale, pool)?;
+        validate_batch_input(&source, &configuration, limits, pool)?;
         Ok(Self::prepared(
             source,
             cluster_ticks,
@@ -66,18 +67,18 @@ impl SimplePacketJob {
     pub(crate) fn new_borrowed(
         source: SharedBytes,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: &Configuration,
         limits: Limits,
         pool: &Budget,
     ) -> Result<Self> {
-        validate_batch_input(&source, configuration, limits, scale, pool)?;
+        validate_batch_input(&source, configuration, limits, pool)?;
         Ok(Self::prepared(source, cluster_ticks, scale, None))
     }
     fn prepared(
         source: SharedBytes,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: Option<Configuration>,
     ) -> Self {
         Self {

@@ -187,7 +187,7 @@ fn raw_tracks_job_preserves_mixed_encoding_order_and_all_hdr_source_floats() {
         true,
         None,
         0,
-        1_000_000,
+        std::num::NonZeroU64::new(1_000_000).unwrap(),
         config,
         Limits::default(),
         &pool,

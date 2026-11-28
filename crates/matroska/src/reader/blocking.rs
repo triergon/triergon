@@ -143,7 +143,7 @@ pub fn seek_initial_trim<R: Read>(
         .get(track)
         .ok_or(Error::Unsupported("seek requires video track"))?;
     let time = i128::from(landing.actual_ns) + i128::from(video.codec_delay_ns);
-    let scale = reader.timestamp_scale_ns();
+    let scale = reader.reader.stream.scale;
     let mut delay = 0;
     for audio in tracks
         .iter()

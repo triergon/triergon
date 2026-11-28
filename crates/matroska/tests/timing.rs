@@ -41,7 +41,7 @@ fn integral_exact_time_keeps_signed_extremes_unknowns_and_rounding_errors() {
 fn non_laced_packet_clock_keeps_wide_delay_fallback_zero_and_overflow() {
     let wide = BlockTiming {
         timestamp_ticks: 3,
-        scale_ns: u64::MAX,
+        scale_ns: std::num::NonZeroU64::MAX,
         codec_delay_ns: u64::MAX,
         default_duration_ns: None,
         duration_ticks: Some(1),
@@ -59,7 +59,7 @@ fn non_laced_packet_clock_keeps_wide_delay_fallback_zero_and_overflow() {
     );
     let zero = BlockTiming {
         timestamp_ticks: 0,
-        scale_ns: 1,
+        scale_ns: std::num::NonZeroU64::MIN,
         codec_delay_ns: 0,
         default_duration_ns: None,
         duration_ticks: Some(0),
@@ -90,7 +90,7 @@ fn non_laced_packet_clock_keeps_wide_delay_fallback_zero_and_overflow() {
 fn block() -> BlockTiming {
     BlockTiming {
         timestamp_ticks: 21,
-        scale_ns: 1_000_000,
+        scale_ns: std::num::NonZeroU64::new(1_000_000).unwrap(),
         codec_delay_ns: 21_333_333,
         default_duration_ns: Some(21_333_333),
         duration_ticks: None,
@@ -202,7 +202,7 @@ fn lace_tick_boundaries_match_wide_floor_division() {
             for frame in [0, 1, frames - 1] {
                 let timing = BlockTiming {
                     timestamp_ticks: 0,
-                    scale_ns: 1,
+                    scale_ns: std::num::NonZeroU64::MIN,
                     codec_delay_ns: 0,
                     default_duration_ns: None,
                     duration_ticks: Some(ticks),

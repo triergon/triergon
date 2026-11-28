@@ -27,9 +27,16 @@ fn block_start_seek_accepts_positive_sub_hz_audio_rate() {
         BlockingReader::open(Cursor::new(raw).into(), crate::Limits::default()).unwrap();
     let mut audio = reader.tracks()[1].clone();
     let recovery = RecoveryAudio::BlockStart;
-    assert_eq!(recovery.delay_ns(&audio, 1_000_000).unwrap(), 0);
     assert_eq!(
-        RecoveryAudio::Overlap.delay_ns(&audio, 1_000_000).unwrap(),
+        recovery
+            .delay_ns(&audio, NonZeroU64::new(1_000_000).unwrap())
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        RecoveryAudio::Overlap
+            .delay_ns(&audio, NonZeroU64::new(1_000_000).unwrap())
+            .unwrap(),
         1_000_000
     );
 
@@ -42,7 +49,7 @@ fn block_start_seek_accepts_positive_sub_hz_audio_rate() {
     for raw_rate in [0.0, -0.5, f64::NAN, f64::INFINITY] {
         audio.sample_rate = raw_rate;
         assert!(matches!(
-            recovery.delay_ns(&audio, 1_000_000),
+            recovery.delay_ns(&audio, NonZeroU64::new(1_000_000).unwrap()),
             Err(Error::Invalid("seek codec-delay sample rate"))
         ));
     }
@@ -81,8 +88,16 @@ fn seek_plan_uses_all_track_preroll_negative_floor_and_keeps_extreme_unselected_
         codec_state: 0,
     };
     let cues = [cue(0, 1, 100), cue(u64::MAX, 1, 200), cue(u64::MAX, 2, 300)];
-    let mut plan =
-        SeekPlanJob::new(config.unwrap(), 0, 0, true, 3, 100, RecoveryAudio::Overlap).unwrap();
+    let mut plan = SeekPlanJob::new(
+        config.unwrap(),
+        0,
+        0,
+        true,
+        NonZeroU64::new(3).unwrap(),
+        100,
+        RecoveryAudio::Overlap,
+    )
+    .unwrap();
     let mut result = None;
     for _ in 0..1000 {
         match plan

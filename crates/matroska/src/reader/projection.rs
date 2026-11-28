@@ -1,6 +1,7 @@
 //! Compile-time projection of the same typed demux/state jobs. The plain packet
 //! API (`next_packet`) has no configuration snapshot in its return contract.
 use super::*;
+use std::num::NonZeroU64;
 
 #[derive(Debug)]
 pub(super) enum FrameEvent {
@@ -41,7 +42,7 @@ pub(super) trait PacketProjection {
     fn simple(
         source: SharedBytes,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: &Configuration,
         limits: Limits,
         pool: &Budget,
@@ -63,7 +64,7 @@ impl PacketProjection for TypedProjection {
     fn simple(
         source: SharedBytes,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: &Configuration,
         limits: Limits,
         pool: &Budget,
@@ -104,7 +105,7 @@ impl PacketProjection for LegacyProjection {
     fn simple(
         source: SharedBytes,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: &Configuration,
         limits: Limits,
         pool: &Budget,

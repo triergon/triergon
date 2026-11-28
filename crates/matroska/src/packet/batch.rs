@@ -15,6 +15,7 @@ use crate::{
     timing::BlockTiming,
     track::Track,
 };
+use std::num::NonZeroU64;
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{Budget, BudgetVec, Bytes, Time, WorkBudget};
 
@@ -67,7 +68,7 @@ pub(crate) fn scan_track_is_plain(track: &Track) -> bool {
 pub(crate) struct FrameParameters {
     pub cluster_ticks: u64,
     pub offset: i16,
-    pub scale: u64,
+    pub scale: NonZeroU64,
     pub duration_ticks: Option<u64>,
     pub frame: u16,
     pub frames: u16,
@@ -136,17 +137,12 @@ fn validate_batch_input(
     source: &SharedBytes,
     configuration: &Configuration,
     limits: Limits,
-    scale: u64,
     pool: &Budget,
 ) -> Result<()> {
     if !source.belongs_to(pool) || !configuration.belongs_to(pool) {
         return Err(Error::ForeignPool);
     }
-    crate::step::check_byte_limit(source.len(), limits.block_bytes)?;
-    if scale == 0 {
-        return Err(Error::Invalid("zero TimestampScale"));
-    }
-    Ok(())
+    crate::step::check_byte_limit(source.len(), limits.block_bytes)
 }
 fn validate_track_lacing(flags: u8, track: &Track) -> Result<()> {
     if (flags >> 1) & 3 != 0 && !track.lacing {
@@ -198,7 +194,7 @@ fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> R
         // their sample counts when applying the trim.
         let start = timing.source_base_ns()?;
         let multiplier = if timing.duration_ticks.is_some() {
-            timing.scale_ns
+            timing.scale_ns.get()
         } else {
             u64::from(timing.frames)
         };
@@ -380,7 +376,7 @@ pub(crate) struct PacketBatchJob {
     reference: bool,
     discard: i64,
     cluster_ticks: u64,
-    scale: u64,
+    scale: NonZeroU64,
     number: u64,
     payload: Range<usize>,
     offset: i16,
@@ -406,12 +402,12 @@ impl PacketBatchJob {
         simple: bool,
         location: Option<GroupLocation>,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: Configuration,
         limits: Limits,
         pool: &Budget,
     ) -> Result<Self> {
-        validate_batch_input(&source, &configuration, limits, scale, pool)?;
+        validate_batch_input(&source, &configuration, limits, pool)?;
         let side = if simple {
             SideJob::Idle
         } else {

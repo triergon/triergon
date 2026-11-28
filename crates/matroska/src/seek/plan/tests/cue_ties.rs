@@ -305,7 +305,7 @@ fn cue_ties_select_the_observed_earliest_cluster_from_real_wire_positions() {
                         0,
                         target,
                         playback,
-                        1_000_000,
+                        NonZeroU64::new(1_000_000).unwrap(),
                         points.iter().map(|point| point.cue.cluster).min().unwrap(),
                         RecoveryAudio::Overlap,
                     )

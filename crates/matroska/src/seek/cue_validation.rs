@@ -12,6 +12,7 @@ use crate::{
         TIMESTAMP, replay::ReplayLocation,
     },
 };
+use std::num::NonZeroU64;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Rounding, Time, TimeBase, WorkBudget};
 
@@ -45,7 +46,7 @@ pub(crate) struct CueValidationJob {
     cue: Cue,
     configuration: Configuration,
     track: usize,
-    scale: u64,
+    scale: NonZeroU64,
     anchor: ClusterCheckpoint,
     limits: Limits,
     pool: Budget,
@@ -67,7 +68,7 @@ pub(crate) struct CueValidationJob {
 pub(crate) struct CueTarget {
     pub cue: Cue,
     pub track: usize,
-    pub scale: u64,
+    pub scale: NonZeroU64,
     pub anchor: ClusterCheckpoint,
     pub whole_cluster: bool,
 }
@@ -98,9 +99,6 @@ impl CueValidationJob {
         }
         if configuration.tracks()[track].number != cue.track {
             return Err(Error::Invalid("cue/configuration track mismatch"));
-        }
-        if scale == 0 {
-            return Err(Error::Invalid("zero TimestampScale"));
         }
         Ok(Self {
             cue,
@@ -201,7 +199,7 @@ impl CueValidationJob {
                     }
                     self.wanted = Time::from_ticks(
                         i128::from(self.cue.ticks),
-                        TimeBase::new(self.scale, 1_000_000_000)?,
+                        TimeBase::new(self.scale.get(), 1_000_000_000)?,
                     )?
                     .checked_sub(Time::new(
                         i128::from(self.configuration.tracks()[self.track].codec_delay_ns),

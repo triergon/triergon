@@ -288,7 +288,7 @@ impl MatroskaHevcDolbyPacket<'_> {
         let MatroskaHevcDolbyPayload::Dolby { family, raw } = self.payload else {
             return Ok(None);
         };
-        Ok(dolby_duration_ns(family, raw, timing.scale_ns))
+        Ok(dolby_duration_ns(family, raw, timing.scale_ns.get()))
     }
 }
 

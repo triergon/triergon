@@ -30,6 +30,7 @@ use crate::{
 };
 use head::{EbmlJob, SeekHeadJob};
 use std::convert::Infallible;
+use std::num::NonZeroU64;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Backpressure, Budget, BudgetVec, InputRequest, InputToken, InputWindow, SourceCapabilities,
@@ -71,7 +72,7 @@ use projection::{FrameEvent, FrameProjection, PacketProjection, TypedProjection}
 
 use crate::metadata::{CLUSTER, CUES, INFO, SEEK_HEAD, SEGMENT, TRACKS, is_segment_metadata};
 
-const DEFAULT_TIMESTAMP_SCALE: u64 = 1_000_000;
+const DEFAULT_TIMESTAMP_SCALE: NonZeroU64 = NonZeroU64::new(1_000_000).unwrap();
 const HEADER_READ_AHEAD: usize = 4096;
 
 fn document(id: u64) -> bool {
@@ -291,7 +292,7 @@ struct Stream {
     cues: Option<BudgetVec<crate::seek::Cue>>,
     pool: Budget,
     limits: Limits,
-    scale: u64,
+    scale: NonZeroU64,
     segment_data: u64,
     revision: u64,
     metadata_used: usize,
@@ -524,7 +525,7 @@ impl Reader {
     }
     /// TimestampScale: nanoseconds per Segment tick; 1000000 until Info sets it.
     pub fn timestamp_scale_ns(&self) -> u64 {
-        self.stream.scale
+        self.stream.scale.get()
     }
     /// The segment-metadata documents read so far, in reading order.
     pub fn catalogue(&self) -> &[SharedDocument] {
@@ -1648,10 +1649,11 @@ impl Stream {
                 match job.step(&mut self.catalogue, work, cancel)? {
                     ParseStep::Event(commit) => {
                         let h = *header;
-                        let scale = commit.timestamp_scale.unwrap_or(DEFAULT_TIMESTAMP_SCALE);
-                        if h.id == INFO && scale == 0 {
-                            return Err(Error::Invalid("zero TimestampScale"));
-                        }
+                        let scale = match commit.timestamp_scale {
+                            Some(scale) if h.id == INFO => NonZeroU64::new(scale)
+                                .ok_or(Error::Invalid("zero TimestampScale"))?,
+                            _ => DEFAULT_TIMESTAMP_SCALE,
+                        };
                         self.commit_metadata(h, commit.structural_bytes)?;
                         if h.id == INFO {
                             self.scale = scale;

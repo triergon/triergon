@@ -4,6 +4,7 @@
 //! packet clock FFmpeg reports is a separate policy,
 //! [`compat::clock`](crate::compat::clock).
 use crate::{Error, Result};
+use std::num::NonZeroU64;
 
 /// Exact rational nanoseconds. Denominators are bounded by a block's frame count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +87,7 @@ pub struct BlockTiming {
     /// signed relative timestamp.
     pub timestamp_ticks: i128,
     /// TimestampScale: nanoseconds per Segment tick, nonzero.
-    pub scale_ns: u64,
+    pub scale_ns: NonZeroU64,
     /// The track's CodecDelay in nanoseconds; 0 when absent.
     pub codec_delay_ns: u64,
     /// The track's DefaultDuration in nanoseconds; `None` when absent.
@@ -112,7 +113,7 @@ pub struct PacketTiming {
 
 impl BlockTiming {
     pub(crate) fn validate(self) -> Result<()> {
-        if self.scale_ns == 0 || self.frames == 0 || self.frame >= self.frames {
+        if self.frames == 0 || self.frame >= self.frames {
             return Err(Error::Invalid("block timing parameters"));
         }
         Ok(())
@@ -123,7 +124,7 @@ impl BlockTiming {
     pub(crate) fn source_base_ns(self) -> Result<i128> {
         self.validate()?;
         self.timestamp_ticks
-            .checked_mul(i128::from(self.scale_ns))
+            .checked_mul(i128::from(self.scale_ns.get()))
             .and_then(|n| n.checked_sub(i128::from(self.codec_delay_ns)))
             .ok_or(Error::Overflow)
     }
@@ -147,8 +148,8 @@ impl BlockTiming {
     /// BlockDuration is absent. The Block timestamp is the first frame's and the
     /// later frames follow one another (§10.3.5), so a later frame has a time only
     /// when a nonzero frame duration places it: a zero BlockDuration places none,
-    /// DefaultDuration still does. Fails with [`Error::Invalid`] for zero
-    /// `scale_ns` or `frame` not below `frames`, and with [`Error::Overflow`] when a
+    /// DefaultDuration still does. Fails with [`Error::Invalid`] for `frame` outside
+    /// `0..frames`, and with [`Error::Overflow`] when a
     /// value does not fit.
     pub fn source(self) -> Result<PacketTiming> {
         let base = self.source_base_ns()?;
@@ -165,7 +166,7 @@ impl BlockTiming {
         };
         let duration = ExactTime::new(
             i128::from(ticks)
-                .checked_mul(i128::from(self.scale_ns))
+                .checked_mul(i128::from(self.scale_ns.get()))
                 .ok_or(Error::Overflow)?,
             self.frames,
         )?;

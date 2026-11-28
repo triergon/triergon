@@ -54,7 +54,7 @@ impl MatroskaTrackFeed {
             let rate = aac::indexed_frequency(params.frequency_index)
                 .ok_or(Error::Invalid("AAC clock frequency"))?;
             timing.duration_ns =
-                syncframe_duration_ns(1024, rate, packet.source.packet.timing.scale_ns);
+                syncframe_duration_ns(1024, rate, packet.source.packet.timing.scale_ns.get());
         }
         Ok(timing)
     }

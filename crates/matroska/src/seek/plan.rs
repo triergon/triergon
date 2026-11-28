@@ -6,6 +6,7 @@ use crate::configuration::Configuration;
 use crate::step::{ParseStep, check};
 use crate::track::Track;
 use crate::{Error, Result};
+use std::num::NonZeroU64;
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{CodecId, TrackInfo};
 use triergon_core::{Rounding, Time, TimeBase, WorkBudget};
@@ -44,7 +45,7 @@ pub(crate) enum RecoveryAudio {
 }
 
 impl RecoveryAudio {
-    pub(crate) fn delay_ns(self, track: &Track, scale_ns: u64) -> Result<u64> {
+    pub(crate) fn delay_ns(self, track: &Track, scale_ns: NonZeroU64) -> Result<u64> {
         if self == Self::Overlap || track.codec_delay_ns == 0 {
             return Ok(track.codec_delay_ns);
         }
@@ -69,12 +70,12 @@ impl RecoveryAudio {
         let samples = Time::new(i128::from(track.codec_delay_ns), 1_000_000_000)?
             .to_ticks(TimeBase::new(1, padding_rate)?, Rounding::NearestAway)?;
         let ticks = Time::new(samples, u128::from(rate))?.to_ticks(
-            TimeBase::new(scale_ns, 1_000_000_000)?,
+            TimeBase::new(scale_ns.get(), 1_000_000_000)?,
             Rounding::NearestAway,
         )?;
         u64::try_from(ticks)
             .ok()
-            .and_then(|ticks| ticks.checked_mul(scale_ns))
+            .and_then(|ticks| ticks.checked_mul(scale_ns.get()))
             .ok_or(Error::Overflow)
     }
 }
@@ -94,7 +95,7 @@ pub(crate) struct SeekPlanJob {
     requested: i64,
     preroll: bool,
     recovery_audio: RecoveryAudio,
-    scale: u64,
+    scale: NonZeroU64,
     first_cluster: u64,
     phase: Phase,
     at: usize,
@@ -122,7 +123,7 @@ impl SeekPlanJob {
         track: usize,
         requested: i64,
         preroll: bool,
-        scale: u64,
+        scale: NonZeroU64,
         first_cluster: u64,
         recovery_audio: RecoveryAudio,
     ) -> Result<Self> {
@@ -132,9 +133,6 @@ impl SeekPlanJob {
             .is_none_or(|t| t.kind != Track::VIDEO)
         {
             return Err(Error::Unsupported("seek requires video track"));
-        }
-        if scale == 0 {
-            return Err(Error::Invalid("zero TimestampScale"));
         }
         Ok(Self {
             configuration,
@@ -214,7 +212,7 @@ impl SeekPlanJob {
                         i128::from(self.configuration.tracks()[self.track].codec_delay_ns),
                         1_000_000_000,
                     )?;
-                    let base = TimeBase::new(self.scale, 1_000_000_000)?;
+                    let base = TimeBase::new(self.scale.get(), 1_000_000_000)?;
                     self.target_ticks = Time::new(i128::from(self.target), 1_000_000_000)?
                         .checked_add(delay)?
                         .to_ticks(base, Rounding::Floor)?;

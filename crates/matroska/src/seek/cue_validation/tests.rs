@@ -75,7 +75,7 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
         CueTarget {
             cue,
             track: 0,
-            scale: 1_000_000,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
             anchor,
             whole_cluster: false,
         },
@@ -180,7 +180,7 @@ fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_l
             CueTarget {
                 cue,
                 track: 0,
-                scale: 1_000_000,
+                scale: NonZeroU64::new(1_000_000).unwrap(),
                 anchor,
                 whole_cluster: true,
             },
@@ -265,7 +265,7 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
         0,
         2_000_000,
         true,
-        1_000_000,
+        NonZeroU64::new(1_000_000).unwrap(),
         anchor.offset(),
         RecoveryAudio::Overlap,
     )
@@ -300,7 +300,7 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
         CueTarget {
             cue,
             track: 0,
-            scale: 1_000_000,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
             anchor,
             whole_cluster,
         },
@@ -420,7 +420,7 @@ fn landing(
         CueTarget {
             cue,
             track: 0,
-            scale: 1_000_000,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
             anchor,
             whole_cluster: false,
         },

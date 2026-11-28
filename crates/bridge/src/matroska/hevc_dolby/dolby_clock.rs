@@ -58,7 +58,7 @@ impl MatroskaHevcDolbyFeed {
         check_limit(raw.len(), self.limits.dolby_packet.maximum_packet_bytes)?;
         let mut timing = DemuxPacketTiming::demux(packet)?;
         if timing.duration_ns.is_none() {
-            let scale = packet.packet.timing.scale_ns;
+            let scale = packet.packet.timing.scale_ns.get();
             timing.duration_ns = match dolby_final_syncframe(codec.family(), raw) {
                 Some(frame) => {
                     syncframe_duration_ns(frame.coded_samples(), frame.sample_rate_hz, scale)

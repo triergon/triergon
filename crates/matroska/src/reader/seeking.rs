@@ -4,6 +4,7 @@ use crate::packet::batch::{
 };
 use crate::seek::plan::{LandingPlan, ScanPlan, SeekPlan};
 use crate::step::check;
+use std::num::NonZeroU64;
 use triergon_core::Bytes;
 
 /// A seek from its request to its receipt.
@@ -138,7 +139,7 @@ pub(super) struct ScanContext<'a> {
     pub source: SourceId,
     pub generation: u64,
     pub cluster_ticks: Option<u64>,
-    pub scale: u64,
+    pub scale: NonZeroU64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SimplePhase {
@@ -156,7 +157,7 @@ pub(super) struct ScanSimple {
     source: SourceId,
     revision: Option<u64>,
     cluster_ticks: Option<u64>,
-    scale: u64,
+    scale: NonZeroU64,
     prefix: Option<BlockPrefix>,
     track: usize,
     fields: Option<ScanPacketFields>,
@@ -560,10 +561,10 @@ impl Operation {
         let block_start_ticks = if self.audio == RecoveryAudio::BlockStart {
             let video_delay_ns = stream.tracks()[self.request.track].codec_delay_ns;
             let ticks = (i128::from(completion.actual_ns) + i128::from(video_delay_ns))
-                / i128::from(stream.scale);
+                / i128::from(stream.scale.get());
             let start =
                 crate::compat::clock::block_start_ticks(ticks, video_delay_ns, stream.scale)?;
-            let cutoff = start - i128::from(delay_ns / stream.scale);
+            let cutoff = start - i128::from(delay_ns / stream.scale.get());
             Some(i64::try_from(cutoff).map_err(|_| Error::Overflow)?)
         } else {
             None

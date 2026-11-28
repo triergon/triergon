@@ -45,7 +45,7 @@ fn block_addition_work_does_not_depend_on_track_entry_length() {
             false,
             None,
             0,
-            1_000_000,
+            NonZeroU64::new(1_000_000).unwrap(),
             configuration,
             Limits::default(),
             &pool,
@@ -80,7 +80,7 @@ fn block_addition_work_does_not_depend_on_track_entry_length() {
 fn recovery_uses_the_exact_end_of_a_fractional_audio_lace() {
     let timing = BlockTiming {
         timestamp_ticks: 0,
-        scale_ns: 1,
+        scale_ns: NonZeroU64::MIN,
         codec_delay_ns: 0,
         default_duration_ns: None,
         duration_ticks: Some(40_000_001),
@@ -113,7 +113,7 @@ fn packet_batch_rejects_a_bad_last_crc_without_publishing_any_lace() {
         true,
         None,
         0,
-        1_000_000,
+        NonZeroU64::new(1_000_000).unwrap(),
         config,
         Limits::default(),
         &pool,
@@ -150,8 +150,17 @@ fn packet_batch_preserves_exact_laced_capacity_and_old_configuration_lifetime() 
         ..Limits::default()
     };
     let source = SharedBytes::copy_from_slice(&pool, &abc_laces(false)).unwrap();
-    let mut job =
-        PacketBatchJob::new(source, true, None, 2, 1_000_000, config, limits, &pool).unwrap();
+    let mut job = PacketBatchJob::new(
+        source,
+        true,
+        None,
+        2,
+        NonZeroU64::new(1_000_000).unwrap(),
+        config,
+        limits,
+        &pool,
+    )
+    .unwrap();
     let mut packets = Vec::new();
     for _ in 0..10_000 {
         let mut work = WorkBudget::new(1);
@@ -192,7 +201,7 @@ fn nonlaced_stored_packet_keeps_borrowed_block_owner_and_its_capacity() {
         true,
         None,
         0,
-        1_000_000,
+        NonZeroU64::new(1_000_000).unwrap(),
         config,
         Limits::default(),
         &pool,
@@ -231,7 +240,7 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
         true,
         None,
         0,
-        1_000_000,
+        NonZeroU64::new(1_000_000).unwrap(),
         config,
         Limits::default(),
         &pool,
@@ -279,7 +288,7 @@ fn packet_batch_retries_pending_allocation_without_losing_either_lace() {
         true,
         None,
         0,
-        1_000_000,
+        NonZeroU64::new(1_000_000).unwrap(),
         config,
         Limits::default(),
         &pool,
@@ -348,7 +357,7 @@ fn block_group_waits_for_trailing_timing_and_accepts_empty_codec_state_before_pu
             false,
             None,
             10,
-            1_000_000,
+            NonZeroU64::new(1_000_000).unwrap(),
             configuration.clone(),
             Limits::default(),
             &pool,
@@ -453,7 +462,7 @@ fn unlaced_batch_needs_no_heap_pointer_arena() {
         true,
         None,
         0,
-        1_000_000,
+        NonZeroU64::new(1_000_000).unwrap(),
         config,
         Limits::default(),
         &pool,
