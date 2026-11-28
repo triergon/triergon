@@ -44,10 +44,16 @@ pub(crate) struct Bisection {
     lo: u64,
     /// No page at or after this offset is early enough.
     hi: u64,
-    /// The offset being probed, and the bytes read since.
-    probe: Option<(u64, u64)>,
+    probe: Option<ProbeWindow>,
     probe_limit: u64,
     pub scanned: u64,
+}
+
+/// The offset being probed and the bytes read since.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProbeWindow {
+    start: u64,
+    read: u64,
 }
 
 /// What a probe concluded.
@@ -90,7 +96,10 @@ impl Bisection {
             return None;
         }
         let probe = floor + (self.hi - floor) / 2;
-        self.probe = Some((probe, 0));
+        self.probe = Some(ProbeWindow {
+            start: probe,
+            read: 0,
+        });
         Some(probe)
     }
 
@@ -99,22 +108,18 @@ impl Bisection {
     }
 
     /// Whether a probe is being read.
-    pub(crate) fn probing(&self) -> bool {
-        self.probe.is_some()
+    pub(crate) fn probe(&self) -> Option<ProbeWindow> {
+        self.probe
     }
 
     /// A page read while probing; `known` says whether its serial belongs to the link.
-    pub(crate) fn page(&mut self, page: &Page, known: bool) -> Probe {
-        let Some((start, read)) = self.probe.as_mut() else {
-            return Probe::Settled;
-        };
+    pub(crate) fn page(&mut self, mut probe: ProbeWindow, page: &Page, known: bool) -> Probe {
         let bytes = page.skipped + page.bytes.len() as u64;
-        *read += bytes;
+        probe.read += bytes;
         self.scanned += bytes;
-        let start = *start;
         let header = &page.header;
         if page.offset >= self.hi || (header.begin_of_stream() && !known) {
-            return self.exhausted();
+            return self.exhausted(probe);
         }
         if header.serial == self.serial
             && page.offset >= self.data
@@ -123,22 +128,22 @@ impl Bisection {
             if self.timeline.ticks(granule) <= self.goal {
                 self.lo = page.offset;
             } else {
-                self.hi = start;
+                self.hi = probe.start;
             }
             self.probe = None;
             return Probe::Settled;
         }
-        if self.probe.is_some_and(|(_, read)| read > self.probe_limit) {
-            return self.exhausted();
+        if probe.read > self.probe_limit {
+            return self.exhausted(probe);
         }
+        self.probe = Some(probe);
         Probe::Continue
     }
 
     /// The probe found no page of the serial before the end, the next link or its limit.
-    pub(crate) fn exhausted(&mut self) -> Probe {
-        if let Some((start, _)) = self.probe.take() {
-            self.hi = start;
-        }
+    pub(crate) fn exhausted(&mut self, probe: ProbeWindow) -> Probe {
+        self.hi = probe.start;
+        self.probe = None;
         Probe::Settled
     }
 }

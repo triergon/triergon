@@ -297,7 +297,7 @@ impl Reader {
                 Phase::Ended(location) => return Ok(Step::End(*location)),
                 Phase::Pages => self.pages.next(&mut self.input, work, cancel)?,
                 Phase::Bisect(bisection) => {
-                    if !bisection.probing() {
+                    let Some(probe) = bisection.probe() else {
                         if let Some(offset) = bisection.next_probe() {
                             self.input.request_range(offset)?;
                             self.pages.clear();
@@ -313,7 +313,7 @@ impl Reader {
                             self.resume(offset)?;
                         }
                         continue;
-                    }
+                    };
                     match self.pages.next(&mut self.input, work, cancel) {
                         Ok(Step::Ready(page)) => {
                             let serial = page.header.serial;
@@ -321,13 +321,13 @@ impl Reader {
                                 || self.tracks.iter().any(|track| {
                                     track.link as usize == self.link && track.serial == serial
                                 });
-                            if bisection.page(&page, known) == Probe::Settled {
+                            if bisection.page(probe, &page, known) == Probe::Settled {
                                 self.pages.clear();
                             }
                             continue;
                         }
                         Ok(Step::End(_)) | Err(CAPTURE_SCAN_LIMIT) => {
-                            bisection.exhausted();
+                            bisection.exhausted(probe);
                             continue;
                         }
                         step => step?,
