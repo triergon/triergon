@@ -5,6 +5,14 @@ use crate::colour::parse::ColourJob;
 use crate::configuration::{Configuration, ConfigurationJob};
 use crate::content_encoding::{Encodings, parse::EncodingsJob};
 use crate::ebml::{ChildCursor, ChildStep, once};
+use crate::ids::{
+    AUDIO, BLOCK_ADDITION_MAPPING, CHANNELS, CODEC_DELAY, CODEC_ID, CODEC_PRIVATE,
+    CONTENT_ENCODINGS, DEFAULT_DURATION, FLAG_COMMENTARY, FLAG_DEFAULT, FLAG_ENABLED, FLAG_FORCED,
+    FLAG_HEARING_IMPAIRED, FLAG_LACING, FLAG_ORIGINAL, FLAG_TEXT_DESCRIPTIONS,
+    FLAG_VISUAL_IMPAIRED, LANGUAGE, LANGUAGE_BCP_47, MAX_BLOCK_ADDITION_ID, PIXEL_HEIGHT,
+    PIXEL_WIDTH, SAMPLING_FREQUENCY, SEEK_PRE_ROLL, TRACK_ENTRY, TRACK_NAME, TRACK_NUMBER,
+    TRACK_TIMESTAMP_SCALE, TRACK_TYPE, TRACK_UID,
+};
 use crate::step::check;
 use crate::zlib::restore::{RestoreJob, RestorePlan};
 use crate::{
@@ -298,40 +306,46 @@ impl TrackJob {
                             let t = &mut self.out;
                             let bytes = &self.source[child.payload.clone()];
                             match child.id {
-                                0xd7 if once(&mut self.seen, 0) => t.number = ebml::uint(bytes)?,
-                                0x73c5 if once(&mut self.seen, 1) => t.uid = ebml::uint(bytes)?,
-                                0x83 if once(&mut self.seen, 2) => t.kind = ebml::uint(bytes)?,
-                                0x63a2 if once(&mut self.seen, 3) => {
+                                TRACK_NUMBER if once(&mut self.seen, 0) => {
+                                    t.number = ebml::uint(bytes)?;
+                                }
+                                TRACK_UID if once(&mut self.seen, 1) => t.uid = ebml::uint(bytes)?,
+                                TRACK_TYPE if once(&mut self.seen, 2) => {
+                                    t.kind = ebml::uint(bytes)?;
+                                }
+                                CODEC_PRIVATE if once(&mut self.seen, 3) => {
                                     t.codec_private = self.source.slice(child.payload)?;
                                     t.codec_private_present = true;
                                 }
-                                0x55ee | 0x41e4 => self.has_extensions = true,
-                                0x86 | 0x536e | 0x22b59c | 0x22b59d => {
-                                    if matches!(child.id, 0x86 | 0x536e)
+                                MAX_BLOCK_ADDITION_ID | BLOCK_ADDITION_MAPPING => {
+                                    self.has_extensions = true;
+                                }
+                                CODEC_ID | TRACK_NAME | LANGUAGE | LANGUAGE_BCP_47 => {
+                                    if matches!(child.id, CODEC_ID | TRACK_NAME)
                                         && !once(
                                             &mut self.seen,
-                                            if child.id == 0x86 { 4 } else { 5 },
+                                            if child.id == CODEC_ID { 4 } else { 5 },
                                         )
                                     {
                                         continue;
                                     }
-                                    if matches!(child.id, 0x22b59c | 0x22b59d) {
+                                    if matches!(child.id, LANGUAGE | LANGUAGE_BCP_47) {
                                         // A repeated Language or LanguageBCP47 is passed over
                                         // (RFC 8794 §12).
-                                        let mask = if child.id == 0x22b59c { 1 } else { 2 };
+                                        let mask = if child.id == LANGUAGE { 1 } else { 2 };
                                         if self.languages_seen & mask != 0 {
                                             continue;
                                         }
                                         self.languages_seen |= mask;
-                                        if child.id == 0x22b59c && bytes.is_empty() {
+                                        if child.id == LANGUAGE && bytes.is_empty() {
                                             t.language = SharedText::constant("eng");
                                             continue;
                                         }
                                     }
-                                    if matches!(child.id, 0x86 | 0x22b59c)
+                                    if matches!(child.id, CODEC_ID | LANGUAGE)
                                         && let Some(value) = static_metadata_text(bytes)
                                     {
-                                        if child.id == 0x86 {
+                                        if child.id == CODEC_ID {
                                             t.codec = SharedText::constant(value);
                                             self.codec_nonempty = true;
                                         } else {
@@ -340,9 +354,9 @@ impl TrackJob {
                                         continue;
                                     }
                                     let field = match child.id {
-                                        0x86 => TextField::Codec,
-                                        0x536e => TextField::Name,
-                                        0x22b59c => TextField::Language,
+                                        CODEC_ID => TextField::Codec,
+                                        TRACK_NAME => TextField::Name,
+                                        LANGUAGE => TextField::Language,
                                         _ => TextField::LanguageBcp47,
                                     };
                                     self.side = TrackSide::Text {
@@ -355,12 +369,15 @@ impl TrackJob {
                                     };
                                     continue 'entry;
                                 }
-                                0xb9 | 0x9c | 0x88 | 0x55aa..=0x55af => {
+                                FLAG_ENABLED
+                                | FLAG_LACING
+                                | FLAG_DEFAULT
+                                | FLAG_FORCED..=FLAG_COMMENTARY => {
                                     let index = match child.id {
-                                        0xb9 => 0,
-                                        0x9c => 1,
-                                        0x88 => 2,
-                                        _ => 3 + (child.id - 0x55aa) as u32,
+                                        FLAG_ENABLED => 0,
+                                        FLAG_LACING => 1,
+                                        FLAG_DEFAULT => 2,
+                                        _ => 3 + (child.id - FLAG_FORCED) as u32,
                                     };
                                     let bit = 1 << index;
                                     if self.flags_seen & bit != 0 {
@@ -368,8 +385,10 @@ impl TrackJob {
                                     }
                                     self.flags_seen |= bit;
                                     let value = if bytes.is_empty()
-                                        && matches!(child.id, 0xb9 | 0x9c | 0x88)
-                                    {
+                                        && matches!(
+                                            child.id,
+                                            FLAG_ENABLED | FLAG_LACING | FLAG_DEFAULT
+                                        ) {
                                         1
                                     } else {
                                         ebml::uint(bytes)?
@@ -379,27 +398,27 @@ impl TrackJob {
                                     }
                                     let value = value != 0;
                                     match child.id {
-                                        0xb9 => t.enabled = value,
-                                        0x9c => t.lacing = value,
-                                        0x88 => t.default = value,
-                                        0x55aa => t.forced = value,
-                                        0x55ab => t.hearing_impaired = Some(value),
-                                        0x55ac => t.visual_impaired = Some(value),
-                                        0x55ad => t.text_descriptions = Some(value),
-                                        0x55ae => t.original = Some(value),
+                                        FLAG_ENABLED => t.enabled = value,
+                                        FLAG_LACING => t.lacing = value,
+                                        FLAG_DEFAULT => t.default = value,
+                                        FLAG_FORCED => t.forced = value,
+                                        FLAG_HEARING_IMPAIRED => t.hearing_impaired = Some(value),
+                                        FLAG_VISUAL_IMPAIRED => t.visual_impaired = Some(value),
+                                        FLAG_TEXT_DESCRIPTIONS => t.text_descriptions = Some(value),
+                                        FLAG_ORIGINAL => t.original = Some(value),
                                         _ => t.commentary = Some(value),
                                     }
                                 }
-                                0x23e383 if once(&mut self.seen, 6) => {
+                                DEFAULT_DURATION if once(&mut self.seen, 6) => {
                                     t.default_duration_ns = Some(ebml::uint(bytes)?);
                                 }
-                                0x56aa if once(&mut self.seen, 7) => {
+                                CODEC_DELAY if once(&mut self.seen, 7) => {
                                     t.codec_delay_ns = ebml::uint(bytes)?;
                                 }
-                                0x56bb if once(&mut self.seen, 8) => {
+                                SEEK_PRE_ROLL if once(&mut self.seen, 8) => {
                                     t.seek_preroll_ns = ebml::uint(bytes)?;
                                 }
-                                0x23314f
+                                TRACK_TIMESTAMP_SCALE
                                     if once(&mut self.seen, 9)
                                         && !ebml::float(bytes, 1.0, "TrackTimestampScale")
                                             .is_ok_and(|scale| {
@@ -408,7 +427,7 @@ impl TrackJob {
                                 {
                                     return Err(Error::Unsupported("TrackTimestampScale"));
                                 }
-                                0x6d80 => {
+                                CONTENT_ENCODINGS => {
                                     if self.encoded {
                                         continue;
                                     }
@@ -421,7 +440,7 @@ impl TrackJob {
                                     )?);
                                     continue 'entry;
                                 }
-                                VIDEO | 0xe1
+                                VIDEO | AUDIO
                                     if once(
                                         &mut self.seen,
                                         if child.id == VIDEO { 10 } else { 11 },
@@ -450,10 +469,10 @@ impl TrackJob {
                                 let bytes = &self.source[child.payload.clone()];
                                 if video {
                                     match child.id {
-                                        0xb0 if once(&mut self.seen, 12) => {
+                                        PIXEL_WIDTH if once(&mut self.seen, 12) => {
                                             t.width = ebml::uint(bytes)?;
                                         }
-                                        0xba if once(&mut self.seen, 13) => {
+                                        PIXEL_HEIGHT if once(&mut self.seen, 13) => {
                                             t.height = ebml::uint(bytes)?;
                                         }
                                         // A repeated Colour is ignored (RFC 8794 §12).
@@ -468,14 +487,14 @@ impl TrackJob {
                                     }
                                 } else {
                                     match child.id {
-                                        0x9f if once(&mut self.seen, 14) => {
+                                        CHANNELS if once(&mut self.seen, 14) => {
                                             t.channels = if bytes.is_empty() {
                                                 1
                                             } else {
                                                 ebml::uint(bytes)?
                                             };
                                         }
-                                        0xb5 if once(&mut self.seen, 15) => {
+                                        SAMPLING_FREQUENCY if once(&mut self.seen, 15) => {
                                             t.sample_rate = ebml::float(
                                                 bytes,
                                                 8000.,
@@ -766,7 +785,7 @@ impl TracksJob {
                     Phase::Count => match self.counter.step(&self.source, work, cancel) {
                         Ok(ChildStep::Yield) => return Ok(ParseStep::Yield),
                         Ok(ChildStep::Child(child)) => {
-                            if child.id == 0xae {
+                            if child.id == TRACK_ENTRY {
                                 self.count = self.count.checked_add(1).ok_or(Error::Overflow)?;
                             }
                         }
@@ -823,7 +842,7 @@ impl TracksJob {
                             continue 'tracks;
                         }
                         ChildStep::Child(child) => {
-                            if child.id == 0xae {
+                            if child.id == TRACK_ENTRY {
                                 if self.tracks.len() >= self.limits.tracks {
                                     return Err(Error::Policy("track count"));
                                 }

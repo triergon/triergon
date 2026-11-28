@@ -1,6 +1,10 @@
 //! Bounded EBML document and SeekHead syntax. No blocking parser calls.
 use crate::compat::block_additions::BlockAdditionContainer;
 use crate::ebml::{self, ChildCursor, ChildStep, once};
+use crate::ids::{
+    DOC_TYPE, DOC_TYPE_READ_VERSION, EBML_MAX_ID_LENGTH, EBML_MAX_SIZE_LENGTH, EBML_READ_VERSION,
+    SEEK, SEEK_ID, SEEK_POSITION,
+};
 use crate::step::{ParseStep, Required, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
@@ -60,23 +64,23 @@ impl EbmlJob {
                 ChildStep::Child(child) => {
                     let bytes = &self.source[child.payload];
                     match child.id {
-                        0x4282 if once(seen, 0) => {
+                        DOC_TYPE if once(seen, 0) => {
                             self.doctype = match bytes {
                                 b"matroska" => Some(BlockAdditionContainer::Matroska),
                                 b"webm" => Some(BlockAdditionContainer::WebM),
                                 _ => None,
                             };
                         }
-                        0x4285 if once(seen, 1) && ebml::uint(bytes)? > 4 => {
+                        DOC_TYPE_READ_VERSION if once(seen, 1) && ebml::uint(bytes)? > 4 => {
                             return Err(Error::Unsupported("DocTypeReadVersion"));
                         }
-                        0x42f7 if once(seen, 2) && ebml::uint(bytes)? > 1 => {
+                        EBML_READ_VERSION if once(seen, 2) && ebml::uint(bytes)? > 1 => {
                             return Err(Error::Unsupported("EBMLReadVersion"));
                         }
-                        0x42f2 if once(seen, 3) && ebml::uint(bytes)? > 4 => {
+                        EBML_MAX_ID_LENGTH if once(seen, 3) && ebml::uint(bytes)? > 4 => {
                             return Err(Error::Unsupported("EBML ID width"));
                         }
-                        0x42f3 if once(seen, 4) && ebml::uint(bytes)? > 8 => {
+                        EBML_MAX_SIZE_LENGTH if once(seen, 4) && ebml::uint(bytes)? > 8 => {
                             return Err(Error::Unsupported("EBML size width"));
                         }
                         _ => (),
@@ -138,7 +142,7 @@ impl SeekHeadJob {
                         return Ok(ParseStep::Event(output));
                     }
                     ChildStep::Child(child) => {
-                        if child.id == 0x4dbb {
+                        if child.id == SEEK {
                             self.phase = Phase::Entry {
                                 cursor: ChildCursor::new(child.payload),
                                 identifier: None,
@@ -155,10 +159,10 @@ impl SeekHeadJob {
                     ChildStep::Yield => return Ok(ParseStep::Yield),
                     ChildStep::Child(child) => match child.id {
                         // A repeated SeekID or SeekPosition is passed over (RFC 8794 §12).
-                        0x53ab if identifier.is_none() => {
+                        SEEK_ID if identifier.is_none() => {
                             *identifier = Some(ebml::uint(&self.source[child.payload])?);
                         }
-                        0x53ac if position.is_none() => {
+                        SEEK_POSITION if position.is_none() => {
                             *position = Some(ebml::uint(&self.source[child.payload])?);
                         }
                         _ => (),

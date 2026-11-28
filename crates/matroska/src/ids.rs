@@ -43,3 +43,57 @@ pub const TAG_EDITION_UID: u64 = 0x63c9;
 pub const TAG_CHAPTER_UID: u64 = 0x63c4;
 /// EBML element ID of TagAttachmentUID.
 pub const TAG_ATTACHMENT_UID: u64 = 0x63c6;
+
+pub(crate) const DOC_TYPE: u64 = 0x4282;
+pub(crate) const DOC_TYPE_READ_VERSION: u64 = 0x4285;
+pub(crate) const EBML_READ_VERSION: u64 = 0x42f7;
+pub(crate) const EBML_MAX_ID_LENGTH: u64 = 0x42f2;
+pub(crate) const EBML_MAX_SIZE_LENGTH: u64 = 0x42f3;
+pub(crate) const SEEK: u64 = 0x4dbb;
+pub(crate) const SEEK_ID: u64 = 0x53ab;
+pub(crate) const SEEK_POSITION: u64 = 0x53ac;
+
+pub(crate) const CUE_POINT: u64 = 0xbb;
+pub(crate) const CUE_TIME: u64 = 0xb3;
+pub(crate) const CUE_TRACK_POSITIONS: u64 = 0xb7;
+pub(crate) const CUE_TRACK: u64 = 0xf7;
+pub(crate) const CUE_CLUSTER_POSITION: u64 = 0xf1;
+pub(crate) const CUE_RELATIVE_POSITION: u64 = 0xf0;
+pub(crate) const CUE_BLOCK_NUMBER: u64 = 0x5378;
+pub(crate) const CUE_CODEC_STATE: u64 = 0xea;
+
+pub(crate) const MAX_BLOCK_ADDITION_ID: u64 = 0x55ee;
+pub(crate) const BLOCK_ADDITION_MAPPING: u64 = 0x41e4;
+pub(crate) const BLOCK_ADD_ID_VALUE: u64 = 0x41f0;
+pub(crate) const BLOCK_ADD_ID_NAME: u64 = 0x41a4;
+pub(crate) const BLOCK_ADD_ID_TYPE: u64 = 0x41e7;
+pub(crate) const BLOCK_ADD_ID_EXTRA_DATA: u64 = 0x41ed;
+
+pub(crate) const TRACK_NUMBER: u64 = 0xd7;
+pub(crate) const TRACK_UID: u64 = 0x73c5;
+pub(crate) const TRACK_TYPE: u64 = 0x83;
+pub(crate) const CODEC_PRIVATE: u64 = 0x63a2;
+pub(crate) const CODEC_ID: u64 = 0x86;
+pub(crate) const TRACK_NAME: u64 = 0x536e;
+pub(crate) const LANGUAGE: u64 = 0x22b59c;
+pub(crate) const LANGUAGE_BCP_47: u64 = 0x22b59d;
+pub(crate) const FLAG_ENABLED: u64 = 0xb9;
+pub(crate) const FLAG_LACING: u64 = 0x9c;
+pub(crate) const FLAG_DEFAULT: u64 = 0x88;
+pub(crate) const FLAG_FORCED: u64 = 0x55aa;
+pub(crate) const FLAG_HEARING_IMPAIRED: u64 = 0x55ab;
+pub(crate) const FLAG_VISUAL_IMPAIRED: u64 = 0x55ac;
+pub(crate) const FLAG_TEXT_DESCRIPTIONS: u64 = 0x55ad;
+pub(crate) const FLAG_ORIGINAL: u64 = 0x55ae;
+pub(crate) const FLAG_COMMENTARY: u64 = 0x55af;
+pub(crate) const DEFAULT_DURATION: u64 = 0x23e383;
+pub(crate) const CODEC_DELAY: u64 = 0x56aa;
+pub(crate) const SEEK_PRE_ROLL: u64 = 0x56bb;
+pub(crate) const TRACK_TIMESTAMP_SCALE: u64 = 0x23314f;
+pub(crate) const CONTENT_ENCODINGS: u64 = 0x6d80;
+pub(crate) const AUDIO: u64 = 0xe1;
+pub(crate) const PIXEL_WIDTH: u64 = 0xb0;
+pub(crate) const PIXEL_HEIGHT: u64 = 0xba;
+pub(crate) const CHANNELS: u64 = 0x9f;
+pub(crate) const SAMPLING_FREQUENCY: u64 = 0xb5;
+pub(crate) const TRACK_ENTRY: u64 = 0xae;

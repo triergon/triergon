@@ -1,6 +1,10 @@
 //! Resumable CuePoint parsing in source order.
 use super::Cue;
 use crate::ebml::{self, ChildCursor, ChildStep};
+use crate::ids::{
+    CUE_BLOCK_NUMBER, CUE_CLUSTER_POSITION, CUE_CODEC_STATE, CUE_POINT, CUE_RELATIVE_POSITION,
+    CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS,
+};
 use crate::step::{ParseStep, Required, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
@@ -137,7 +141,7 @@ impl CuesJob {
                         }));
                     }
                     ChildStep::Child(child) => {
-                        if child.id == 0xbb {
+                        if child.id == CUE_POINT {
                             self.positions.reset();
                             self.ticks = None;
                             self.phase = Phase::Point(ChildCursor::new(child.payload));
@@ -155,10 +159,10 @@ impl CuesJob {
                     }
                     ChildStep::Child(child) => match child.id {
                         // A repeated child is passed over (RFC 8794 §12).
-                        0xb3 if self.ticks.is_none() => {
+                        CUE_TIME if self.ticks.is_none() => {
                             self.ticks = Some(ebml::uint(&self.source[child.payload])?);
                         }
-                        0xb7 => {
+                        CUE_TRACK_POSITIONS => {
                             if self
                                 .output
                                 .len()
@@ -182,11 +186,11 @@ impl CuesJob {
                         ChildStep::Yield => return Ok(ParseStep::Yield),
                         ChildStep::Child(child) => {
                             let index = match child.id {
-                                0xf7 => 0,
-                                0xf1 => 1,
-                                0xf0 => 2,
-                                0x5378 => 3,
-                                0xea => 4,
+                                CUE_TRACK => 0,
+                                CUE_CLUSTER_POSITION => 1,
+                                CUE_RELATIVE_POSITION => 2,
+                                CUE_BLOCK_NUMBER => 3,
+                                CUE_CODEC_STATE => 4,
                                 _ => continue,
                             };
                             if self.fields[index].is_none() {

@@ -1,6 +1,10 @@
 //! Source-preserving TrackEntry extension parsing, RFC9559 §5.1.4.1.16–17.
 //! Registered codec meanings are deliberately separate from these wire facts.
 use crate::ebml::{self, ChildCursor, ChildStep};
+use crate::ids::{
+    BLOCK_ADD_ID_EXTRA_DATA, BLOCK_ADD_ID_NAME, BLOCK_ADD_ID_TYPE, BLOCK_ADD_ID_VALUE,
+    BLOCK_ADDITION_MAPPING, MAX_BLOCK_ADDITION_ID,
+};
 use crate::packet::block_group::{Presence, Span};
 use crate::step::{ParseStep, Required, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec, text::TextJob};
@@ -314,13 +318,13 @@ impl TrackExtensionsJob {
                         };
                         match child.id {
                             // A repeated child is passed over (RFC 8794 §12).
-                            0x55ee => {
+                            MAX_BLOCK_ADDITION_ID => {
                                 if self.maximum.is_none() {
                                     self.maximum =
                                         Some((span, ebml::uint(&self.raw[span.payload()])?));
                                 }
                             }
-                            0x41e4 => {
+                            BLOCK_ADDITION_MAPPING => {
                                 if self.mappings.len() >= self.limit {
                                     return Err(Error::Policy("track mapping descriptors"));
                                 }
@@ -358,19 +362,19 @@ impl TrackExtensionsJob {
                         };
                         let record = self.record.as_mut().required("missing mapping record")?;
                         match child.id {
-                            0x41f0 => {
+                            BLOCK_ADD_ID_VALUE => {
                                 if record.value.is_none() {
                                     record.value =
                                         Some((span, ebml::uint(&self.raw[span.payload()])?));
                                 }
                             }
-                            0x41e7 => {
+                            BLOCK_ADD_ID_TYPE => {
                                 if record.kind.is_none() {
                                     record.kind =
                                         Some((span, ebml::uint(&self.raw[span.payload()])?));
                                 }
                             }
-                            0x41a4 => {
+                            BLOCK_ADD_ID_NAME => {
                                 if record.name.is_none() {
                                     record.name = Some(span);
                                     self.text =
@@ -378,7 +382,7 @@ impl TrackExtensionsJob {
                                     self.phase = Phase::Name;
                                 }
                             }
-                            0x41ed => {
+                            BLOCK_ADD_ID_EXTRA_DATA => {
                                 record.extra.get_or_insert(span);
                             }
                             _ => {
