@@ -50,12 +50,6 @@ expose their allocation accounting through `Configuration::budget()`.
 
 `examples/matroska_packets.rs FILE` prints the tracks and packets of a file.
 
-## Features
-
-| Feature | Default | Effect |
-|---|---|---|
-| `reference-trace` | off | `reference_trace`: the initial trim after a seek, the decoding of one whole zlib stream (`reference_trace::zlib::decompress`) and `Colour::trace_fields`, the colour values FFmpeg reports |
-
 Push / poll reader (no I/O; the caller supplies bytes):
 
 ```rust
@@ -107,6 +101,12 @@ floors the target to nanoseconds and calls `seek_previous` for
 `SeekPolicy::PreviousRandomAccess` or `seek_for_playback` for
 `SeekPolicy::PlaybackPreroll`.
 
+## Features
+
+| Feature | Default | Effect |
+|---|---|---|
+| `reference-trace` | off | Initial trim after a seek, decoding one complete zlib stream (`reference_trace::zlib::decompress`), and the reference colour projection (`Colour::trace_fields`) |
+
 ## Supported
 
 | Area | Coverage |
@@ -132,8 +132,8 @@ and seeking on a non-video track.
 
 | Field | Default | Bounds |
 |---|---:|---|
-| `live_storage_bytes` | 128 MiB | all live reader-owned storage, including packets the caller still holds |
-| `metadata_bytes` | 1 MiB | one structural metadata element; also each decoded CodecPrivate |
+| `live_storage_bytes` | 128 MiB | storage in a pool created by a blocking opener, including allocations retained by the caller; a supplied or owned-input pool provides its own limit |
+| `metadata_bytes` | 1 MiB | cumulative structural metadata since open or reset, excluding attachment payloads; also each TrackEntry and decoded CodecPrivate |
 | `block_bytes` | 16 MiB | one block, and all decoded frames of one lace together |
 | `tracks` | 64 | tracks per Segment |
 | `metadata_storage_bytes` | 16 MiB | all segment-metadata documents incl. validation workspace |

@@ -51,8 +51,8 @@ pub use triergon_core::{Error, Result};
 /// Explicit per-reader limits. Input and packets are streamed, never buffered as a file.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Cumulative live library-owned capacity, including caller-retained aliases.
-    /// Explicit `*_in` constructors can share a caller-provided core pool instead.
+    /// Maximum live capacity in a pool created by a blocking opener, including
+    /// caller-retained aliases. An explicit pool or owned input supplies its own limit.
     pub live_storage_bytes: usize,
     /// Bytes of all structural metadata held since the reader started or was reset:
     /// the EBML header and level-one metadata elements, attachment payloads excepted.
