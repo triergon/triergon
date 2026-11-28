@@ -21,11 +21,11 @@ Blocking `std::io` adapter:
 
 ```rust
 use std::{fs::File, sync::atomic::AtomicBool};
-use triergon_matroska::{BlockingReader, Limits, Track};
+use triergon_matroska::{BlockingReader, BlockingSource, Limits, Track};
 
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/seek/cues-front.mkv");
 let cancel = AtomicBool::new(false);
-let mut reader = BlockingReader::open_seekable(File::open(path)?, Limits::default())?;
+let mut reader = BlockingReader::open(File::open(path)?.into(), Limits::default())?;
 for track in reader.tracks() { /* number, kind, codec, codec_private, colour, languages … */ }
 let video = reader.tracks().iter().position(|t| t.kind == Track::VIDEO).ok_or("no video track")?;
 let receipt = reader.seek_for_playback(video, 1_000_000_000, &cancel)?; // MatroskaSeekReceipt
@@ -36,12 +36,13 @@ while let Some(p) = reader.next_typed_packet(&cancel)? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Use `BlockingReader::open` for forward-only input and
-`BlockingReader::open_seekable` for random access. The corresponding `_in`
-methods accept the caller's pool. Use `BlockingSource::owned(input)` with
-`BlockingReader::open_source` to read and seek within an `OwnedInputBytes`
-using its existing pool. If you pass a pool through `open_source_in`, it must
-match the input's pool. A `BlockingSource` also selects the payload ownership policy.
+Pass `BlockingSource::stream(source)` for forward-only input, or convert a
+seekable source with `source.into()` to enable random access. Use
+`BlockingSource::owned(input)` to read and seek within an `OwnedInputBytes`.
+`BlockingReader::open` uses the input's pool when it owns the bytes and creates
+a pool otherwise. `BlockingReader::open_in` uses the caller's pool, which must
+match the input's pool for owned bytes. The source also selects the payload
+ownership policy.
 `compat::block_additions::owned_source` selects the WebM compatibility policy
 for immutable input.
 `next_packet` returns the plain `Packet` and refuses packets that carry block

@@ -25,7 +25,7 @@ fn a_failed_block_read_requires_seek_or_reset() {
     let tracks = element(0x1654ae6b, &track(1, 1, &[]));
     let cluster = cluster(0, simple(1, 0, 0x84, &[1, 1, 2, 3]));
     let mut reader = BlockingReader::open(
-        std::io::Cursor::new(mkv(&[tracks, cluster].concat())),
+        crate::BlockingSource::stream(std::io::Cursor::new(mkv(&[tracks, cluster].concat()))),
         Limits::default(),
     )
     .unwrap();

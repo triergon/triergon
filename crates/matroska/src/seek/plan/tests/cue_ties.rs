@@ -248,8 +248,8 @@ fn observed_landing(case: &Case, target: i64, playback: bool) -> Landing {
 fn configuration_from_fixture(case: &Case, pool: &Budget) -> Configuration {
     // Only source tracks are used from the existing blocking parser. Its Cues
     // vector and std unstable tie permutation never enter this expectation.
-    let reader = crate::BlockingReader::open_seekable_in(
-        Cursor::new(case.bytes),
+    let reader = crate::BlockingReader::open_in(
+        Cursor::new(case.bytes).into(),
         crate::Limits::default(),
         pool,
     )
@@ -358,8 +358,8 @@ fn cue_ties_replay_the_complete_native_observed_suffix_fresh_and_after_eof() {
     for case in CASES {
         for target in TARGETS {
             for after_eof in [false, true] {
-                let mut reader = crate::BlockingReader::open_seekable(
-                    Cursor::new(case.bytes),
+                let mut reader = crate::BlockingReader::open(
+                    Cursor::new(case.bytes).into(),
                     crate::Limits::default(),
                 )
                 .unwrap();

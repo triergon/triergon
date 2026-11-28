@@ -151,37 +151,21 @@ pub fn seek_initial_trim<R: Read>(
 }
 
 impl<R: Read> BlockingReader<R> {
-    /// Open a sequential source in a new pool bounded by [Limits::live_storage_bytes].
-    /// Fails on I/O errors or refused metadata.
-    pub fn open(source: R, limits: Limits) -> Result<Self> {
-        let pool = Budget::new(limits.live_storage_bytes)?;
-        Self::open_in(source, limits, &pool)
-    }
-
-    /// Open a sequential source and charge its storage to the caller's pool.
-    pub fn open_in(source: R, limits: Limits, pool: &Budget) -> Result<Self> {
-        Self::open_source_in(BlockingSource::stream(source), limits, pool)
-    }
-
     /// Open a source with explicit access and payload ownership options.
     /// Owned input supplies its pool. Other sources use a new pool bounded by
     /// [Limits::live_storage_bytes].
-    pub fn open_source(source: BlockingSource<R>, limits: Limits) -> Result<Self> {
+    pub fn open(source: BlockingSource<R>, limits: Limits) -> Result<Self> {
         if let Some(open) = source.owned {
             return open(source.source, limits, None, source.payload);
         }
         let pool = Budget::new(limits.live_storage_bytes)?;
-        Self::open_source_in(source, limits, &pool)
+        Self::open_in(source, limits, &pool)
     }
 
     /// Open a source with explicit options, charging the caller's pool. Returns
     /// [Error::ForeignPool] if owned input is charged to a different pool.
     #[inline(always)]
-    pub fn open_source_in(
-        source: BlockingSource<R>,
-        limits: Limits,
-        pool: &Budget,
-    ) -> Result<Self> {
+    pub fn open_in(source: BlockingSource<R>, limits: Limits, pool: &Budget) -> Result<Self> {
         if let Some(open) = source.owned {
             return open(source.source, limits, Some(pool), source.payload);
         }
@@ -352,12 +336,12 @@ impl<R: Read> BlockingReader<R> {
 
     /// Start again from a fresh source at its beginning, preserving the limits
     /// and pool. Caller-retained packets keep their charges. Opening can fail
-    /// as [`Self::open_source_in`] does.
+    /// as [`Self::open_in`] does.
     pub fn restart_with(self, source: BlockingSource<R>) -> Result<Self> {
         let limits = self.reader.stream.limits;
         let pool = self.budget().clone();
         drop(self);
-        Self::open_source_in(source, limits, &pool)
+        Self::open_in(source, limits, &pool)
     }
     /// The pool all reader storage is charged to.
     pub fn budget(&self) -> &Budget {
@@ -605,17 +589,6 @@ impl<R: Read> BlockingReader<R> {
     }
 }
 impl<R: Read + Seek> BlockingReader<R> {
-    /// Open a seekable source in a new pool bounded by [Limits::live_storage_bytes].
-    /// The reader can follow SeekHead links and seek to packets.
-    pub fn open_seekable(source: R, limits: Limits) -> Result<Self> {
-        Self::open_source(source.into(), limits)
-    }
-
-    /// Open a seekable source and charge its storage to the caller's pool.
-    pub fn open_seekable_in(source: R, limits: Limits, pool: &Budget) -> Result<Self> {
-        Self::open_source_in(source.into(), limits, pool)
-    }
-
     const SEEK: Reposition<R> =
         |reader, offset| Seek::seek(reader, std::io::SeekFrom::Start(offset));
 }
@@ -656,7 +629,7 @@ impl BlockingReader<Cursor<OwnedInputBytes>> {
 }
 
 /// Configure immutable input to admit WebM VP9's implicit ITU-T T.35 addition.
-/// Pass the source to [BlockingReader::open_source] to use the input's pool.
+/// Pass the source to [BlockingReader::open] to use the input's pool.
 pub fn owned_source(source: OwnedInputBytes) -> BlockingSource<Cursor<OwnedInputBytes>> {
     BlockingSource {
         owned: Some(|source, limits, pool, payload| {
