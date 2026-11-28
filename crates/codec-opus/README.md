@@ -43,7 +43,8 @@ The `AudioDecoder` report marks packets that contain a frame without coded data.
 
 - Packets (RFC 6716 section 3): frame packing codes 0 to 3, constant and variable
   bitrate, padding, and the self-delimiting framing of all but the last stream of a
-  multistream packet. Packets breaking rules R1 to R7 are refused.
+  multistream packet. Packets breaking rules R1 to R7 or declaring padding beyond
+  the supplied bytes are refused.
 - CELT (section 4.3): coarse, fine and final energy; bit allocation with dynamic boosts,
   trim, band skipping, intensity and dual stereo; PVQ with spreading, splitting and
   time-frequency changes; transient short blocks; folding, including the hybrid folding

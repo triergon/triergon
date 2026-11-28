@@ -214,155 +214,125 @@ impl PacketLayout {
     pub(crate) fn parse(data: &[u8], self_delimited: bool) -> Result<Self, PacketError> {
         let (&toc_byte, mut rest) = data.split_first().ok_or(PacketError::Empty)?;
         let toc = Toc::parse(toc_byte);
-        let mut sizes = [0u16; MAX_FRAMES];
-        let count;
-        // Code 1 and CBR code 3: all frames share one length.
-        let mut cbr = false;
-        let mut last_size = rest.len();
-        let mut padding = 0usize;
-        match toc_byte & 3 {
-            0 => count = 1,
-            1 => {
-                count = 2;
-                cbr = true;
-                if !self_delimited {
-                    if rest.len() % 2 != 0 {
-                        return Err(PacketError::OddPayload);
-                    }
-                    last_size = rest.len() / 2;
-                    sizes[0] = last_size as u16;
-                }
+        let code = toc_byte & 3;
+        let framing = match code {
+            0 => Framing::new(1, Rate::Constant),
+            1 => Framing::new(2, Rate::Constant),
+            2 => Framing::new(2, Rate::Variable),
+            _ => Framing::parse(&mut rest, toc.duration)?,
+        };
+        let Framing {
+            count,
+            rate,
+            padding,
+        } = framing;
+        let mut sizes = [0; MAX_FRAMES];
+        let sizes_used = &mut sizes[..count];
+        let mut available = rest
+            .len()
+            .checked_sub(padding)
+            .ok_or(PacketError::Truncated)?;
+        if rate == Rate::Variable {
+            for size in &mut sizes_used[..count - 1] {
+                let before = rest.len();
+                let length = read_size(&mut rest)?;
+                available = available
+                    .checked_sub(before - rest.len() + length)
+                    .ok_or(PacketError::Truncated)?;
+                *size = length as u16;
             }
-            2 => {
-                count = 2;
-                let first_size = read_size(&mut rest)?;
-                if first_size > rest.len() {
-                    return Err(PacketError::Truncated);
-                }
-                sizes[0] = first_size as u16;
-                last_size = rest.len() - first_size;
-            }
-            _ => {
-                (count, cbr, last_size, padding) =
-                    read_multiframe_header(&mut rest, &mut sizes, toc.duration, self_delimited)?;
-            }
-        }
-        // Frame data follows the headers; the padding ends the packet.
-        let start = data.len() - rest.len();
-        if self_delimited {
-            let before = rest.len();
-            let size = read_size(&mut rest)?;
-            let bytes = before - rest.len();
-            let available = rest
-                .len()
-                .checked_sub(padding)
-                .ok_or(PacketError::Truncated)?;
-            if size > available {
-                return Err(PacketError::Truncated);
-            }
-            if cbr {
-                if size * count > available {
-                    return Err(PacketError::Truncated);
-                }
-                sizes[..count].fill(size as u16);
-            } else {
-                // The length bytes come out of the last frame's share.
-                if bytes + size > last_size {
-                    return Err(PacketError::Truncated);
-                }
-                sizes[count - 1] = size as u16;
-            }
-        } else {
-            if last_size > MAX_FRAME_BYTES {
-                return Err(PacketError::FrameTooLong);
-            }
-            sizes[count - 1] = last_size as u16;
         }
 
-        let payload = if self_delimited {
-            data.len() - rest.len()
+        let (last_size, trailing) = if self_delimited {
+            let before = rest.len();
+            let length = read_size(&mut rest)?;
+            let frames = if rate == Rate::Constant { count } else { 1 };
+            let trailing = available
+                .checked_sub(before - rest.len() + frames * length)
+                .ok_or(PacketError::Truncated)?;
+            (length, trailing)
+        } else if rate == Rate::Constant {
+            let length = available / count;
+            if length * count != available {
+                return Err(if code == 1 {
+                    PacketError::OddPayload
+                } else {
+                    PacketError::UnevenFrames
+                });
+            }
+            (length, 0)
         } else {
-            start
+            (available, 0)
         };
-        let len = if self_delimited {
-            payload
-                + sizes[..count]
-                    .iter()
-                    .map(|&n| usize::from(n))
-                    .sum::<usize>()
-                + padding
+        if last_size > MAX_FRAME_BYTES {
+            return Err(PacketError::FrameTooLong);
+        }
+        if rate == Rate::Constant {
+            sizes_used.fill(last_size as u16);
         } else {
-            data.len()
-        };
+            sizes_used[count - 1] = last_size as u16;
+        }
         Ok(Self {
             toc,
             sizes,
             count: count as u8,
-            len,
-            payload,
+            len: data.len() - trailing,
+            payload: data.len() - rest.len(),
         })
     }
 }
 
-/// Code 3 framing (section 3.2.5): frame count, rate mode, last size and padding.
-#[inline(always)]
-fn read_multiframe_header(
-    rest: &mut &[u8],
-    sizes: &mut [u16; MAX_FRAMES],
-    duration: FrameDuration,
-    self_delimited: bool,
-) -> Result<(usize, bool, usize, usize), PacketError> {
-    let (&frames, tail) = rest.split_first().ok_or(PacketError::FrameCount)?;
-    *rest = tail;
-    let count = usize::from(frames & 0x3f);
-    if count == 0 || count * duration.samples() > 5760 {
-        return Err(PacketError::FrameCount);
-    }
-    let mut padding = 0;
-    if frames & 0x40 != 0 {
-        loop {
-            let (&p, tail) = rest.split_first().ok_or(PacketError::Truncated)?;
-            *rest = tail;
-            padding += if p == 255 { 254 } else { usize::from(p) };
-            if p != 255 {
-                break;
-            }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rate {
+    Constant,
+    Variable,
+}
+
+struct Framing {
+    count: usize,
+    rate: Rate,
+    padding: usize,
+}
+
+impl Framing {
+    const fn new(count: usize, rate: Rate) -> Self {
+        Self {
+            count,
+            rate,
+            padding: 0,
         }
     }
-    let payload = rest
-        .len()
-        .checked_sub(padding)
-        .ok_or(PacketError::Truncated)?;
-    let cbr = frames & 0x80 == 0;
-    let last_size = if cbr {
-        if self_delimited {
-            payload
+
+    /// Code 3 carries an explicit frame count, rate mode and optional padding.
+    #[inline(always)]
+    fn parse(rest: &mut &[u8], duration: FrameDuration) -> Result<Self, PacketError> {
+        let (&frames, tail) = rest.split_first().ok_or(PacketError::FrameCount)?;
+        *rest = tail;
+        let count = usize::from(frames & 0x3f);
+        if count == 0 || count * duration.samples() > 5760 {
+            return Err(PacketError::FrameCount);
+        }
+        let rate = if frames & 0x80 == 0 {
+            Rate::Constant
         } else {
-            let last_size = payload / count;
-            if last_size * count != payload {
-                return Err(PacketError::UnevenFrames);
+            Rate::Variable
+        };
+        let mut result = Self::new(count, rate);
+        if frames & 0x40 != 0 {
+            loop {
+                let (&byte, tail) = rest.split_first().ok_or(PacketError::Truncated)?;
+                *rest = tail;
+                result.padding += usize::from(byte.min(254));
+                if result.padding > tail.len() {
+                    return Err(PacketError::Truncated);
+                }
+                if byte != 255 {
+                    break;
+                }
             }
-            sizes[..count - 1].fill(last_size as u16);
-            last_size
         }
-    } else {
-        let mut available = payload;
-        let mut sum = 0;
-        for size in &mut sizes[..count - 1] {
-            let before = rest.len();
-            let length = read_size(rest)?;
-            available = available
-                .checked_sub(before - rest.len())
-                .ok_or(PacketError::Truncated)?;
-            if length > available {
-                return Err(PacketError::Truncated);
-            }
-            *size = length as u16;
-            sum += length;
-        }
-        available.checked_sub(sum).ok_or(PacketError::Truncated)?
-    };
-    Ok((count, cbr, last_size, padding))
+        Ok(result)
+    }
 }
 
 /// A frame length: one byte below 252, else two (RFC 6716 section 3.2.1).
@@ -504,6 +474,17 @@ mod tests {
             ),
             (&[&[7u8][..], &[8u8][..]][..], 7)
         );
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn padding_length_cannot_overflow() {
+        let mut data = vec![255; usize::MAX / 254 + 4];
+        data[..2].copy_from_slice(&[0xfb, 0x41]);
+        assert!(matches!(
+            PacketLayout::parse(&data, false),
+            Err(PacketError::Truncated)
+        ));
     }
 
     #[test]
