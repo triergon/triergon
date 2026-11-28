@@ -7,9 +7,18 @@ use std::sync::LazyLock;
 use triergon_bitstream::CachedBitReader;
 
 use super::bands::Bands;
-use super::huffman_tables::*;
-use super::requantize::{MAX_MAGNITUDE, pow_4_3};
+use super::huffman_tables::{
+    CodeTable, TABLE_1, TABLE_2, TABLE_3, TABLE_5, TABLE_6, TABLE_7, TABLE_8, TABLE_9, TABLE_10,
+    TABLE_11, TABLE_12, TABLE_13, TABLE_15, TABLE_16, TABLE_24, TABLE_A, TABLE_B,
+};
 use super::side_info::GranuleChannel;
+
+/// The largest quantized magnitude: table value 15 plus 13 linbits.
+const MAX_MAGNITUDE: usize = 15 + (1 << 13) - 1;
+
+/// `|is|^(4/3)` for every magnitude a stream can code.
+static POW_4_3: LazyLock<Box<[f32; MAX_MAGNITUDE + 1]>> =
+    LazyLock::new(|| Box::new(core::array::from_fn(|i| (i as f64).powf(4.0 / 3.0) as f32)));
 
 /// Codeword bits a lookup resolves in its first step.
 const ROOT_BITS: u8 = 8;
@@ -212,7 +221,7 @@ fn read_lines(
     out: &mut [f32; 576],
 ) -> usize {
     let books = &*CODEBOOKS;
-    let pow = pow_4_3();
+    let pow = &**POW_4_3;
     let mut line = 0;
     for (region_end, &select) in g.region_ends(bands).into_iter().zip(&g.table_select) {
         let region = &mut out[line..region_end.max(line)];

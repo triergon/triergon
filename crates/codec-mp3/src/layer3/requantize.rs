@@ -1,31 +1,14 @@
 //! Requantization of the Huffman-decoded spectrum (ISO/IEC 11172-3 2.4.3.4.7.1):
 //! `xr = sign(is) |is|^(4/3) 2^(gain / 4)` with the gain of each scalefactor band.
 
-use std::sync::LazyLock;
-
-use super::bands::Bands;
+use super::bands::{Bands, MIXED_LONG_LINES};
 use super::scalefactors::Scalefactors;
 use super::side_info::{BlockType, GranuleChannel};
-
-/// The largest quantized magnitude: table value 15 plus 13 linbits.
-pub(crate) const MAX_MAGNITUDE: usize = 15 + (1 << 13) - 1;
-
-/// `|is|^(4/3)` for every magnitude a stream can code.
-static POW_4_3: LazyLock<Box<[f32; MAX_MAGNITUDE + 1]>> =
-    LazyLock::new(|| Box::new(core::array::from_fn(|i| (i as f64).powf(4.0 / 3.0) as f32)));
-
-/// `|is|^(4/3)` for every magnitude a stream can code.
-pub(crate) fn pow_4_3() -> &'static [f32; MAX_MAGNITUDE + 1] {
-    &POW_4_3
-}
 
 /// Pre-emphasis added to long band `b` when `preflag` is set (Table B.6).
 const PRETAB: [u8; 22] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0,
 ];
-
-/// The lines a mixed block keeps long: its two lowest subbands.
-const MIXED_LONG_LINES: usize = 36;
 
 /// `2^(quarters / 4)`, for the exponents a stream can code (within the normal range).
 pub(crate) fn pow2_quarters(quarters: i32) -> f32 {
@@ -58,9 +41,7 @@ pub(crate) fn requantize(
             for b in (0..22).take_while(|&b| usize::from(bands.long[b + 1]) <= MIXED_LONG_LINES) {
                 scale(bands.long_band(b), base - shift * i32::from(sf.long[b]));
             }
-            (0..13)
-                .find(|&b| 3 * usize::from(bands.short[b]) >= MIXED_LONG_LINES)
-                .unwrap_or(13)
+            bands.first_mixed_short_band()
         }
         _ => {
             for b in (0..22).take_while(|&b| usize::from(bands.long[b]) < lines) {
@@ -74,14 +55,10 @@ pub(crate) fn requantize(
         }
     };
     for b in (short_from..13).take_while(|&b| 3 * usize::from(bands.short[b]) < lines) {
-        let band = bands.short_band(b);
-        let start = 3 * band.start;
-        let width = band.len();
         for w in 0..3 {
             let quarters =
                 base - 8 * i32::from(g.subblock_gain[w]) - shift * i32::from(sf.short[b][w]);
-            let first = start + w * width;
-            scale(first..first + width, quarters);
+            scale(bands.short_window(b, w), quarters);
         }
     }
 }

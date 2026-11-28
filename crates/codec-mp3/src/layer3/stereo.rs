@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegChannelMode, MpegVersion};
 
-use super::bands::Bands;
+use super::bands::{Bands, MIXED_LONG_LINES};
 use super::requantize::pow2_quarters;
 use super::scalefactors::Scalefactors;
 use super::side_info::{BlockType, GranuleChannel};
@@ -166,17 +166,13 @@ impl Stereo<'_> {
     /// nonzero band. A mixed block's long part is intensity coded only when the whole
     /// short part of the right channel is zero.
     fn short(&mut self, sf: &Scalefactors, bands: &Bands, mixed: bool) {
-        let long_lines = if mixed { 36 } else { 0 };
-        let first_short = (0..13)
-            .find(|&b| 3 * usize::from(bands.short[b]) >= long_lines)
-            .unwrap_or(13);
+        let first_short = if mixed {
+            bands.first_mixed_short_band()
+        } else {
+            0
+        };
         let mut short_part_zero = true;
         for w in 0..3 {
-            let window_lines = |b: usize| {
-                let band = bands.short_band(b);
-                let start = 3 * band.start + w * band.len();
-                start..start + band.len()
-            };
             let first = (first_short..13)
                 .rev()
                 .find(|&b| {
@@ -184,19 +180,19 @@ impl Stereo<'_> {
                     let allowed = self
                         .limits
                         .is_none_or(|limits| sf.short[index][w] != limits.short[index][w]);
-                    allowed && last_nonzero(self.right, window_lines(b)) > 0
+                    allowed && last_nonzero(self.right, bands.short_window(b, w)) > 0
                 })
                 .map_or(first_short, |b| {
                     short_part_zero = false;
                     b + 1
                 });
             for b in first_short..first {
-                self.plain(window_lines(b));
+                self.plain(bands.short_window(b, w));
             }
             for b in first..13 {
                 let index = b.min(11);
                 self.band(
-                    window_lines(b),
+                    bands.short_window(b, w),
                     sf.short[index][w],
                     self.limits.map_or(u8::MAX, |limits| limits.short[index][w]),
                 );
@@ -204,9 +200,9 @@ impl Stereo<'_> {
         }
         if mixed {
             if short_part_zero {
-                self.long(sf, bands, 0..long_lines);
+                self.long(sf, bands, 0..MIXED_LONG_LINES);
             } else {
-                self.plain(0..long_lines);
+                self.plain(0..MIXED_LONG_LINES);
             }
         }
     }
