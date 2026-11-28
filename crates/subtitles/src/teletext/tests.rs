@@ -1,6 +1,9 @@
 //! Page assembly and presentation (EN 300 706).
 
-#[allow(unreachable_pub)]
+#[allow(
+    unreachable_pub,
+    reason = "The fixture is shared with integration tests."
+)]
 #[path = "../../tests/teletext_common/mod.rs"]
 mod teletext_common;
 

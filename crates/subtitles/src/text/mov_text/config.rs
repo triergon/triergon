@@ -48,6 +48,7 @@ enum Phase {
 
 #[derive(Debug)]
 pub(super) struct Configuration {
+    // Carrying the font name and extradata in typed phases adds up to 0.327% instructions.
     pub raw: Option<Bytes>,
     pub style: Style,
     pub fonts: BudgetVec<Font>,
@@ -106,7 +107,6 @@ impl Configuration {
         self.fonts.as_slice().partition_point(|font| font.id < id)
     }
     /// The name of font table entry `index` up to its first NUL.
-    // Carrying the font name and extradata in typed phases costs up to 0.327% more instructions.
     pub(super) fn font_name(&self, index: usize) -> Result<&[u8]> {
         let font = self
             .fonts
@@ -204,7 +204,6 @@ impl Configuration {
                         self.phase = Phase::Header;
                         continue;
                     }
-                    // Carrying extradata in the typed font phase costs up to 0.327% more instructions.
                     let raw = self
                         .raw
                         .as_ref()
@@ -320,7 +319,6 @@ impl Configuration {
         .map_err(|_| Error::Overflow)?;
         h.append(b"Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,")?;
         if let Some(range) = self.default_font.as_ref().filter(|_| !defaults) {
-            // Carrying the name and extradata in typed phases costs up to 0.327% more instructions.
             let raw = self
                 .raw
                 .as_ref()
@@ -330,8 +328,20 @@ impl Configuration {
         } else {
             h.append(b"Arial")?;
         }
-        write!(h,",{},&H{:x},&H{:x},&H{:x},&H{:x},{},{},{},0,100,100,0,0,1,1,0,{},10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",style.size,color,color,background,background,
-               -i32::from(style.face&1!=0),-i32::from(style.face&2!=0),-i32::from(style.face&4!=0),align).map_err(|_|Error::Overflow)?;
+        write!(
+            h,
+            ",{},&H{:x},&H{:x},&H{:x},&H{:x},{},{},{},0,100,100,0,0,1,1,0,{},10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+            style.size,
+            color,
+            color,
+            background,
+            background,
+            -i32::from(style.face & 1 != 0),
+            -i32::from(style.face & 2 != 0),
+            -i32::from(style.face & 4 != 0),
+            align,
+        )
+        .map_err(|_| Error::Overflow)?;
         Ok(h)
     }
 }

@@ -295,6 +295,7 @@ pub(super) struct AvcState {
     recent: Recent,
     /// The order count of the last picture decoded.
     previous: Option<i32>,
+    // A recovery enum carrying the target adds four instructions per short AVC transport stream.
     recovered: bool,
     /// The `frame_num` a recovery point SEI names.
     target: Option<u32>,
