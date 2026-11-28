@@ -2,7 +2,9 @@
 //! output assembly.
 
 use crate::cce::CouplingPoint;
-use crate::compat::ffmpeg::{extensions::Policy as ExtensionPolicy, layout::Policy};
+use crate::compat::ffmpeg::{
+    Policy, extensions::Policy as ExtensionPolicy, layout::Policy as RawLayout,
+};
 use crate::error::{DecodeError, Feature, Result};
 use crate::filterbank::Filterbank;
 use crate::ics::{
@@ -82,8 +84,8 @@ const PNS_INITIAL_STATE: u32 = 0x1f2e3d4c;
 
 #[derive(Clone, Copy)]
 pub(crate) enum FixedLayout {
-    Adts,
-    Raw(Policy),
+    Adts(Policy),
+    Raw(RawLayout),
 }
 
 /// Signal history of the prediction tool selected by this channel's profile.
@@ -291,6 +293,7 @@ pub(crate) struct Core {
     pub skip_samples: usize,
     pub extension_policy: ExtensionPolicy,
     pub priming_policy: crate::compat::ffmpeg::priming::Policy,
+    pub(crate) policy: Policy,
     /// Frames output since the last (re)configuration.
     pub frames_out: u64,
 }
@@ -337,7 +340,8 @@ impl Core {
             output_charge: Reservation::empty(budget),
             skip_samples: 0,
             extension_policy: ExtensionPolicy::default(),
-            priming_policy: crate::compat::ffmpeg::priming::Policy::default(),
+            priming_policy: crate::compat::ffmpeg::priming::Policy::Container,
+            policy: Policy::Specification,
             frames_out: 0,
         }
     }
@@ -686,6 +690,7 @@ impl Core {
                         && id == ElementId::Sce
                         && o < 2
                         && !RAW
+                        && self.policy == Policy::Reference
                     {
                         // FFmpeg maps SCEs of a channel_configuration 2 stream to FL then FR
                         // (probed); the CPE slot's channel o carries them.
@@ -701,11 +706,12 @@ impl Core {
                         && id == ElementId::Cpe
                         && o == 0
                         && !RAW
+                        && self.policy == Policy::Reference
                     {
                         // FFmpeg switches a channel_configuration 1 stream to stereo when a
                         // CPE appears (probed).
                         self.switch_layout(
-                            fixed_config_slots(2, FixedLayout::Adts),
+                            fixed_config_slots(2, FixedLayout::Adts(self.policy)),
                             self.unordered,
                             out,
                             blocks,
@@ -1143,7 +1149,7 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
         planes: [None; 2],
     };
     let surround_pair = || match layout {
-        FixedLayout::Raw(Policy::ConventionalSurround) => cpe(BackLeft, BackRight),
+        FixedLayout::Raw(RawLayout::ConventionalSurround) => cpe(BackLeft, BackRight),
         _ => cpe(SideLeft, SideRight),
     };
     let mut v = match cfg {
@@ -1166,13 +1172,19 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
             surround_pair(),
             lfe,
         ],
-        7 if matches!(layout, FixedLayout::Raw(Policy::Specification)) => vec![
-            sce(FrontCenter),
-            cpe(FrontLeftOfCenter, FrontRightOfCenter),
-            cpe(FrontLeft, FrontRight),
-            cpe(SideLeft, SideRight),
-            lfe,
-        ],
+        7 if matches!(
+            layout,
+            FixedLayout::Raw(RawLayout::Specification) | FixedLayout::Adts(Policy::Specification)
+        ) =>
+        {
+            vec![
+                sce(FrontCenter),
+                cpe(FrontLeftOfCenter, FrontRightOfCenter),
+                cpe(FrontLeft, FrontRight),
+                cpe(SideLeft, SideRight),
+                lfe,
+            ]
+        }
         11 => vec![
             sce(FrontCenter),
             cpe(FrontLeft, FrontRight),

@@ -104,16 +104,20 @@ unit follows IEEE 754 (AArch64); ARMv7 NEON flushes subnormals to zero.
 - Refused: SSR (`Feature::SsrGainControl`) and reserved sampling-frequency indices 13–15.
   ER, LD, ELD, USAC and 960-sample frames cannot be carried in ADTS; LATM/LOAS is not
   accepted.
-- `ChannelLayout::speakers()` names each plane's position, in the
-  [channel order](../codec/README.md#channel-order) of triergon-codec: plane `i` is
-  FFmpeg output channel `i`. For ADTS, configurations 5, 6 and 7 map to 5.0(side),
-  5.1(side) and 7.1. PCE layouts that FFmpeg reports as unnamed keep PCE element order.
+- `ChannelLayout::speakers()` names each plane's position in triergon-codec
+  [channel order](../codec/README.md#channel-order). ADTS configurations 5, 6
+  and 7 use Table 1.19, including the front-left-of-center and
+  front-right-of-center channels in configuration 7. Ambiguous PCE layouts keep
+  PCE element order.
 - Dynamic range control data is parsed and not applied, as FFmpeg does by default.
-- FFmpeg-compatible behaviour: the PNS noise generator (LCG, seed `0x1f2e3d4c`); two SCEs
-  in configuration 2 map to FL then FR; a CPE in configuration 1 switches to stereo;
-  the libfaac fill-element signature skips the first 1024 samples by default.
-  Select `compat::ffmpeg::priming::Policy::Container` with `Decoder::with_priming_policy`
-  to leave that discard to an explicit container edit.
+- ADTS leaves leading sample discard to the caller by default. Use
+  `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` for the conventional
+  7.1 back layout, two SCEs mapped to FL then FR in configuration 2, stereo
+  recovery for a CPE in configuration 1, recognised encoder priming signatures,
+  and reference extension recovery. An explicit container edit can take
+  precedence via `Decoder::with_priming_policy`.
+- Perceptual noise substitution uses a deterministic linear congruential
+  generator with seed `0x1f2e3d4c`.
 
 ## Known differences from FFmpeg
 

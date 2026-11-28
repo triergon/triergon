@@ -37,6 +37,8 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioDecoder, DownmixLevels};
 
+use compat::ffmpeg::Policy;
+
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -89,6 +91,22 @@ impl Decoder {
         Decoder {
             core: decoder::Core::new(budget),
         }
+    }
+
+    /// Selects layout, priming and extension policies before decoding an ADTS stream.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        use compat::ffmpeg::{extensions, priming};
+        self.core.policy = policy;
+        let (priming, extensions) = match policy {
+            Policy::Specification => (priming::Policy::Container, extensions::Policy::Conceal),
+            Policy::Reference => (
+                priming::Policy::EncoderSignature,
+                extensions::Policy::Reference,
+            ),
+        };
+        self.with_priming_policy(priming)
+            .with_extension_policy(extensions)
     }
 
     /// Configure how this ADTS decoder handles an encoder delay signature.
@@ -201,11 +219,25 @@ impl RawLcDecoder {
     ///
     /// Returns an error if the configuration is invalid or storage is refused.
     pub fn new_in(config: RawLcConfig, budget: &Budget) -> Result<Self, DecodeError> {
-        Self::with_layout_in(
-            config,
-            compat::ffmpeg::layout::Policy::Specification,
-            budget,
-        )
+        Self::with_policy_in(config, Policy::Specification, budget)
+    }
+
+    /// Creates a decoder with the selected AAC channel mapping, charging `budget`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration is invalid or storage is refused.
+    pub fn with_policy_in(
+        config: RawLcConfig,
+        policy: Policy,
+        budget: &Budget,
+    ) -> Result<Self, DecodeError> {
+        use compat::ffmpeg::layout;
+        let mapping = match policy {
+            Policy::Specification => layout::Policy::Specification,
+            Policy::Reference => layout::Policy::ConventionalSurround,
+        };
+        Self::with_layout_in(config, mapping, budget)
     }
 
     /// Creates a decoder with an explicit speaker mapping.
@@ -326,7 +358,7 @@ fn decode_adts(
         ics::ObjectType::from_code(h.profile + 1)?,
         h.sf_index,
         h.channel_config,
-        decoder::FixedLayout::Adts,
+        decoder::FixedLayout::Adts(core.policy),
     )?;
     let mut header_bytes = 7;
     if !h.protection_absent {

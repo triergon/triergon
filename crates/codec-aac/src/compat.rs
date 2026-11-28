@@ -2,6 +2,17 @@
 
 /// Output conventions of the FFmpeg 9.0.2 AAC decoder.
 pub mod ffmpeg {
+    /// Access-unit, layout and recovery conventions for AAC.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum Policy {
+        /// Uses the standard channel mappings and leaves priming to the container.
+        #[default]
+        Specification,
+        /// Selects the reference mappings, priming signatures and extension recovery.
+        Reference,
+    }
+
     /// Handling of in-band delay signatures when a container provides priming.
     pub mod priming {
         /// Source of leading PCM discard for ADTS.

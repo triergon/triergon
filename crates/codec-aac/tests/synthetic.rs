@@ -109,6 +109,8 @@ fn block(cpe: bool) -> Vec<u8> {
 
 #[test]
 fn an_explicit_container_edit_supersedes_the_adts_delay_signature() {
+    use triergon_codec_aac::compat::ffmpeg::{Policy, priming};
+
     let mut bits = Bw::new();
     bits.put(6, 3); // ID_FIL
     bits.put(15, 4);
@@ -123,11 +125,18 @@ fn an_explicit_container_edit_supersedes_the_adts_delay_signature() {
     let packet = adts(1, 3, 1, &[bits.bytes()], false);
 
     let mut pcm = AudioFrame::default();
-    Decoder::new().decode(&packet, &mut pcm).unwrap();
+    Decoder::new()
+        .with_policy(Policy::Reference)
+        .decode(&packet, &mut pcm)
+        .unwrap();
     assert_eq!(pcm.samples_per_channel, 0);
 
+    Decoder::new().decode(&packet, &mut pcm).unwrap();
+    assert_eq!(pcm.samples_per_channel, 1024);
+
     let mut decoder = Decoder::new()
-        .with_priming_policy(triergon_codec_aac::compat::ffmpeg::priming::Policy::Container);
+        .with_policy(Policy::Reference)
+        .with_priming_policy(priming::Policy::Container);
     decoder.decode(&packet, &mut pcm).unwrap();
     assert_eq!((pcm.sample_rate, pcm.samples_per_channel), (48_000, 1024));
     decoder.reset();
@@ -508,6 +517,7 @@ fn typed_errors() {
 #[test]
 fn fixed_channel_configurations_map_like_ffmpeg() {
     use Speaker::*;
+    use triergon_codec_aac::compat::ffmpeg::Policy;
     let cases: &[(u32, &[bool], &[Speaker])] = &[
         (3, &[false, true], &[FrontLeft, FrontRight, FrontCenter]),
         (
@@ -556,7 +566,7 @@ fn fixed_channel_configurations_map_like_ffmpeg() {
             silent_ics(&mut w);
         }
         w.put(7, 3);
-        let mut d = Decoder::new();
+        let mut d = Decoder::new().with_policy(Policy::Reference);
         let mut f = AudioFrame::default();
         d.decode(&adts(1, 4, cfg, &[w.bytes()], false), &mut f)
             .unwrap();
@@ -681,7 +691,7 @@ fn noise_block(pce: bool, cpe: bool, sbr: bool) -> Vec<u8> {
 /// Decode `units`; the access unit at `refused` is decoded with the pool exhausted and must
 /// be refused. Returns every other access unit's output, in order.
 fn decode_refusing(units: &[Vec<u8>], refused: Option<usize>) -> Vec<Vec<Vec<f32>>> {
-    decode_refusing_with(units, refused, 0)
+    decode_refusing_with(units, refused, 0, Default::default())
 }
 
 /// [`decode_refusing`], with `spare` bytes of the pool left free for the refused one.
@@ -689,9 +699,10 @@ fn decode_refusing_with(
     units: &[Vec<u8>],
     refused: Option<usize>,
     spare: usize,
+    policy: triergon_codec_aac::compat::ffmpeg::Policy,
 ) -> Vec<Vec<Vec<f32>>> {
     let budget = Budget::new(8 << 20).unwrap();
-    let mut d = Decoder::new_in(&budget);
+    let mut d = Decoder::new_in(&budget).with_policy(policy);
     let mut f = AudioFrame::default();
     let mut outputs = Vec::new();
     for (i, au) in units.iter().enumerate() {
@@ -724,7 +735,10 @@ fn a_refusal_with_spare_is_as_if_the_access_unit_never_arrived(
     without.remove(refused);
     let expected = decode_refusing(&without, None);
     assert!(expected.iter().flatten().flatten().any(|&s| s != 0.0));
-    assert_eq!(decode_refusing_with(units, Some(refused), spare), expected);
+    assert_eq!(
+        decode_refusing_with(units, Some(refused), spare, Default::default()),
+        expected
+    );
 }
 
 #[test]
@@ -773,10 +787,41 @@ fn a_refusal_after_a_decoded_block_leaves_a_consistent_decoder() {
 
 #[test]
 fn a_refused_cpe_in_a_mono_stream_leaves_the_decoder_as_it_was() {
+    use triergon_codec_aac::compat::ffmpeg::Policy;
+
     let mono = adts(1, 4, 1, &[noise_block(false, false, false)], false);
     let cpe = adts(1, 4, 1, &[noise_block(false, true, false)], false);
     let units = [&mono, &mono, &cpe, &mono, &mono].map(Vec::clone);
-    a_refusal_is_as_if_the_access_unit_never_arrived(&units, 2);
+    let expected = decode_refusing_with(&[&mono; 4].map(Vec::clone), None, 0, Policy::Reference);
+    assert!(
+        expected
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|&sample| sample != 0.0)
+    );
+    assert_eq!(
+        decode_refusing_with(&units, Some(2), 0, Policy::Reference),
+        expected
+    );
+}
+
+#[test]
+fn stereo_element_in_mono_adts_requires_compatibility_policy() {
+    use triergon_codec_aac::compat::ffmpeg::Policy;
+
+    let cpe = adts(1, 4, 1, &[noise_block(false, true, false)], false);
+    let mut out = AudioFrame::default();
+    assert_eq!(
+        Decoder::new().decode(&cpe, &mut out),
+        Err(DecodeError::Invalid("element not in channel configuration"))
+    );
+    Decoder::new()
+        .with_policy(Policy::Reference)
+        .decode(&cpe, &mut out)
+        .unwrap();
+    assert_eq!(out.layout.channels(), 2);
+    assert_eq!(out.samples_per_channel, 1024);
 }
 
 #[test]

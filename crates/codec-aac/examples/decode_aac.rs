@@ -1,16 +1,16 @@
 //! Decode an ADTS AAC elementary stream to interleaved f32le (planes in FFmpeg native
 //! order). Prints one JSON line to stderr: rate, channels, layout, frames.
 //!
-//! usage: decode IN.aac OUT.f32 [--priming encoder-signature|container] [--extensions conceal|reference]
+//! usage: decode IN.aac OUT.f32 [--policy specification|reference] [--priming encoder-signature|container] [--extensions conceal|reference]
 use std::io::Write;
-use triergon_codec_aac::compat::ffmpeg::{extensions::Policy as ExtensionPolicy, priming::Policy};
+use triergon_codec_aac::compat::ffmpeg::{Policy, extensions, priming};
 use triergon_codec_aac::{AudioFrame, Decoder, adts};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: decode IN.aac OUT.f32 [--priming encoder-signature|container] [--extensions conceal|reference]"
+            "usage: decode IN.aac OUT.f32 [--policy specification|reference] [--priming encoder-signature|container] [--extensions conceal|reference]"
         );
         std::process::exit(2)
     };
@@ -20,14 +20,17 @@ fn main() {
     let (options, []) = options.as_chunks::<2>() else {
         usage();
     };
-    let mut priming = Policy::default();
-    let mut extensions = ExtensionPolicy::default();
+    let mut policy = None;
+    let mut priming = None;
+    let mut extensions = None;
     for [flag, value] in options {
         match (flag.as_str(), value.as_str()) {
-            ("--priming", "encoder-signature") => priming = Policy::EncoderSignature,
-            ("--priming", "container") => priming = Policy::Container,
-            ("--extensions", "conceal") => extensions = ExtensionPolicy::Conceal,
-            ("--extensions", "reference") => extensions = ExtensionPolicy::Reference,
+            ("--policy", "specification") => policy = Some(Policy::Specification),
+            ("--policy", "reference") => policy = Some(Policy::Reference),
+            ("--priming", "encoder-signature") => priming = Some(priming::Policy::EncoderSignature),
+            ("--priming", "container") => priming = Some(priming::Policy::Container),
+            ("--extensions", "conceal") => extensions = Some(extensions::Policy::Conceal),
+            ("--extensions", "reference") => extensions = Some(extensions::Policy::Reference),
             _ => usage(),
         }
     }
@@ -43,9 +46,15 @@ fn main() {
         let footer = if data[pos + 5] & 0x10 != 0 { 10 } else { 0 };
         pos += 10 + sz + footer;
     }
-    let mut dec = Decoder::new()
-        .with_priming_policy(priming)
-        .with_extension_policy(extensions);
+    let mut dec = Decoder::new().with_policy(policy.unwrap_or(Policy::Reference));
+    if let Some(priming) = priming {
+        dec = dec.with_priming_policy(priming);
+    }
+    if let Some(extensions) =
+        extensions.or_else(|| policy.is_none().then_some(extensions::Policy::Conceal))
+    {
+        dec = dec.with_extension_policy(extensions);
+    }
     let mut frame = AudioFrame::default();
     let (mut frames, mut errors, mut samples) = (0u64, 0u64, 0u64);
     let mut last: Option<(u32, String, usize)> = None;
