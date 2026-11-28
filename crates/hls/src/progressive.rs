@@ -930,13 +930,13 @@ mod tests {
         assert_eq!(first.maximum, 3948);
         assert_eq!(seen.get(), first.maximum);
 
+        let data = |source, token, offset, bytes| {
+            SourceReply::Data(InputWindow::new(source, token, offset, bytes).unwrap())
+        };
         let beyond_hard = Bytes::copy_from_slice(&pool, &[0x47; 5000]).unwrap();
         for token in [stale.token.clone(), first.token.clone()] {
-            let reply = SourceReply::Data(
-                InputWindow::new(first.source, token, 0, beyond_hard.clone()).unwrap(),
-            );
             assert_eq!(
-                current.provide(&reply),
+                current.provide(&data(first.source, token, 0, beyond_hard.clone())),
                 Err(Error::Limit {
                     requested: 5000,
                     maximum: 4096
@@ -944,71 +944,55 @@ mod tests {
             );
             assert_eq!(current.request.as_ref().unwrap().token, first.token);
         }
+
         let bytes = Bytes::copy_from_slice(&pool, &[0x47; 4096]).unwrap();
-        let stale = SourceReply::Data(
-            InputWindow::new(stale.source, stale.token, 0, bytes.clone()).unwrap(),
-        );
         assert!(matches!(
-            current.provide(&stale),
+            current.provide(&data(stale.source, stale.token, 0, bytes.clone())),
             Err(Error::StaleGeneration { .. })
         ));
         assert_eq!(current.request.as_ref().unwrap().token, first.token);
         let foreign = Budget::new(16 * 1024).unwrap();
-        let foreign = SourceReply::Data(
-            InputWindow::new(
+        for (source, offset, payload, expected) in [
+            (
                 first.source,
-                first.token.clone(),
                 first.offset,
                 Bytes::copy_from_slice(&foreign, &[0x47; 4096]).unwrap(),
-            )
-            .unwrap(),
-        );
-        assert_eq!(current.provide(&foreign), Err(Error::ForeignPool));
-        assert_eq!(current.request.as_ref().unwrap().token, first.token);
-        let wrong_source = SourceReply::Data(
-            InputWindow::new(
+                Error::ForeignPool,
+            ),
+            (
                 SourceId(73),
-                first.token.clone(),
                 first.offset,
                 bytes.clone(),
-            )
-            .unwrap(),
-        );
-        assert_eq!(current.provide(&wrong_source), Err(Error::SourceMismatch));
-        let wrong_offset = SourceReply::Data(
-            InputWindow::new(
+                Error::SourceMismatch,
+            ),
+            (
                 first.source,
-                first.token.clone(),
                 first.offset + 1,
                 bytes.clone(),
-            )
-            .unwrap(),
-        );
-        assert_eq!(
-            current.provide(&wrong_offset),
-            Err(Error::Invalid("input window is not currently requested"))
-        );
-        assert_eq!(current.request.as_ref().unwrap().token, first.token);
-        let oversized = SourceReply::Data(
-            InputWindow::new(first.source, first.token.clone(), first.offset, bytes).unwrap(),
-        );
-        assert_eq!(
-            current.provide(&oversized),
-            Err(Error::Limit {
-                requested: 4096,
-                maximum: 3948
-            })
-        );
-        assert_eq!(current.request.as_ref().unwrap().token, first.token);
-
-        let short = SourceReply::Data(
-            InputWindow::new(
+                Error::Invalid("input window is not currently requested"),
+            ),
+            (
                 first.source,
-                first.token.clone(),
                 first.offset,
-                Bytes::copy_from_slice(&pool, &[0x47]).unwrap(),
-            )
-            .unwrap(),
+                bytes,
+                Error::Limit {
+                    requested: 4096,
+                    maximum: 3948,
+                },
+            ),
+        ] {
+            assert_eq!(
+                current.provide(&data(source, first.token.clone(), offset, payload)),
+                Err(expected)
+            );
+            assert_eq!(current.request.as_ref().unwrap().token, first.token);
+        }
+
+        let short = data(
+            first.source,
+            first.token.clone(),
+            first.offset,
+            Bytes::copy_from_slice(&pool, &[0x47]).unwrap(),
         );
         assert_eq!(current.provide(&short), Ok(true));
         let next = request(&mut current, &cancel);
