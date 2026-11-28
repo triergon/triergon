@@ -324,13 +324,31 @@ impl BorderStroke {
     }
 }
 
-/// The state of one run of glyphs composited together: the sub-pixel origin
-/// its first drawn glyph sets, and whether a glyph has drawn.
+/// The sub-pixel origin of a composited run, set by its first drawn glyph.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Run {
-    offset: RunOffset,
-    // An optional origin set when adding the first bitmap cost up to 0.086% more instructions.
-    drawn: bool,
+    origin: Origin,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Origin {
+    Provisional(RunOffset),
+    Fixed(RunOffset),
+}
+
+impl Origin {
+    fn offset(self) -> RunOffset {
+        match self {
+            Self::Provisional(offset) | Self::Fixed(offset) => offset,
+        }
+    }
+}
+
+impl Default for Origin {
+    fn default() -> Self {
+        Self::Provisional(RunOffset::default())
+    }
 }
 
 /// Where a glyph's border bitmap comes from once the glyph is placed.
@@ -400,13 +418,15 @@ impl Run {
             effects,
             transform,
         } = request;
-        let starts = !self.drawn;
-        let continued = (!starts).then_some(self.offset);
+        let continued = match self.origin {
+            Origin::Provisional(_) => None,
+            Origin::Fixed(offset) => Some(offset),
+        };
         let quantized = BitmapTransform::quantize(transform.matrix(), shape.cbox(), continued)?;
-        if starts {
-            self.offset = quantized.remainder;
-        }
-        let offset = self.offset;
+        let offset = continued.unwrap_or_else(|| {
+            self.origin = Origin::Provisional(quantized.remainder);
+            quantized.remainder
+        });
         let mut out = GlyphPlacement {
             fill: quantized.placed,
             border: PlacedBorder::None,
@@ -458,7 +478,7 @@ impl Run {
         if fill.is_none() && border.is_none() {
             return None;
         }
-        self.drawn = true;
+        self.origin = Origin::Fixed(self.origin.offset());
         Some(GlyphBitmaps { fill, border })
     }
 }
