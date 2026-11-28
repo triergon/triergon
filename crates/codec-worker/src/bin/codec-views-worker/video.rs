@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
+use triergon::framing::avc;
 use triergon::framing::nal::{self, RawAccessUnit, RawAnnexBLimits, RawAnnexBReader};
 use triergon::{Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
 use triergon_codec_h264 as h264;
@@ -323,10 +324,11 @@ fn drain(
 }
 
 fn avc_slice(nal: &nal::NalUnit<nal::AnnexBPrefix>) -> bool {
+    const PARTITION_A: u8 = 2;
     matches!(
         nal.facts().header,
         nal::NalHeader::Avc {
-            nal_unit_type: 1 | 2 | 5,
+            nal_unit_type: avc::SLICE | PARTITION_A | avc::IDR,
             ..
         }
     )
