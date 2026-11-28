@@ -179,9 +179,6 @@ pub fn digest(value: &Value) -> String {
     sha256::hex(json::canonical(value).as_bytes())
 }
 
-/// The file digest under the name the views trees use.
-pub use crate::files::sha256 as file_sha;
-
 fn strs(items: impl IntoIterator<Item = String>) -> Value {
     Value::strings(items)
 }

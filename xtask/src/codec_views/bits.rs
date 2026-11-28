@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::fixtures::{Row, Rows};
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::sha256;
@@ -14,7 +15,7 @@ pub(super) const IDS: &[&str] = &["bit-readers", "rbsp-unescape", "dsp-windows",
 pub(super) struct Cases {
     root: std::path::PathBuf,
     directory: String,
-    rows: Vec<Value>,
+    rows: Rows,
 }
 
 impl Cases {
@@ -25,63 +26,38 @@ impl Cases {
         Ok(Self {
             root,
             directory,
-            rows: Vec::new(),
+            rows: Rows::default(),
         })
     }
 
     pub(super) fn add(&mut self, id: &str, profile: &str, data: &[u8], args: &[&str]) -> R<()> {
         let file = format!("{id}.case");
-        let path = self.root.join(&file);
-        if fs::read(&path).is_ok_and(|current| current == data) {
-            // Leave the timestamps of existing inputs alone.
-        } else {
-            fs::write(path, data).map_err(|error| error.to_string())?;
-        }
-        self.rows.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(sha256::hex(data))),
-            ("rights", Value::str("authored-synthetic")),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
+        let sha = crate::files::write_if_changed(&self.root.join(&file), data)?;
+        self.rows.push(
+            Row {
+                id,
+                profile,
+                file: &file,
+                sha256: &sha,
+                rights: "authored-synthetic",
+                required: None,
+            },
+            args.iter().copied(),
+        );
         Ok(())
     }
 
     pub(super) fn manifest(self, write: bool) -> R<()> {
         let path = self.root.with_file_name("corpus.json");
-        let next = Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(self.directory)),
-            ("cases", Value::Array(self.rows)),
-        ]);
         if write {
-            json::write(&path, &next)?;
-        } else {
-            let current = json::read(&path)?;
-            if current.get("directory") != next.get("directory") {
-                return Err(format!("{}: corpus directory changed", path.display()));
-            }
-            let entries = |value: &Value| {
-                let Some(Value::Array(cases)) = value.get("cases") else {
-                    return Vec::new();
-                };
-                cases
-                    .iter()
-                    .map(|case| {
-                        Value::object(
-                            ["id", "file", "profile", "sha256", "rights", "arguments"]
-                                .into_iter()
-                                .filter_map(|field| {
-                                    case.get(field).cloned().map(|value| (field, value))
-                                }),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            };
-            if entries(&current) != entries(&next) {
-                return Err(format!("{}: generated cases changed", path.display()));
-            }
+            return self.rows.draft(&path, &self.directory);
+        }
+        let current = json::read(&path)?;
+        if current.get("directory").and_then(Value::as_str) != Some(self.directory.as_str()) {
+            return Err(format!("{}: corpus directory changed", path.display()));
+        }
+        if !self.rows.verify(&current)? {
+            return Err(format!("{}: generated cases changed", path.display()));
         }
         Ok(())
     }
@@ -344,7 +320,7 @@ pub(crate) fn fetch_opus(root: &Path, net: &dyn crate::fetch::Transport) -> R<Ve
         let pin = crate::harness::validation::hash(row, "sha256")?;
         let destination = directory.join(&name);
         if destination.exists() {
-            if crate::harness::linux::file_sha(&destination)? != pin {
+            if crate::files::sha256(&destination)? != pin {
                 return Err(format!("{} differs from its pin", destination.display()));
             }
         } else {

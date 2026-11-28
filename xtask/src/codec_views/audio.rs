@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::fixtures::BitWriter;
 use crate::json::{self, Value};
 
 use super::blocks::{Cases, string};
@@ -217,32 +218,10 @@ fn dolby_header(fscod: u8, frmsizecod: u8, acmod: u8, bsid: u8, lfe: bool) -> Ve
     frame
 }
 
-#[derive(Default)]
-struct Bits {
-    bytes: Vec<u8>,
-    used: usize,
-}
-
-impl Bits {
-    fn push(&mut self, value: u32, width: usize) {
-        for shift in (0..width).rev() {
-            if self.used.is_multiple_of(8) {
-                self.bytes.push(0);
-            }
-            self.bytes[self.used / 8] |= ((value >> shift) as u8 & 1) << (7 - self.used % 8);
-            self.used += 1;
-        }
-    }
-
-    fn flag(&mut self, set: bool) {
-        self.push(u32::from(set), 1);
-    }
-
-    fn flat_exponents(&mut self, absolute: u32, groups: usize) {
-        self.push(absolute, 4);
-        for _ in 0..groups {
-            self.push(62, 7);
-        }
+fn flat_exponents(bits: &mut BitWriter, absolute: u32, groups: usize) {
+    bits.put(absolute, 4);
+    for _ in 0..groups {
+        bits.put(62, 7);
     }
 }
 
@@ -263,19 +242,13 @@ fn close_dolby_crcs(mut frame: Vec<u8>) -> Vec<u8> {
     }
     frame[2..4].copy_from_slice(&backwards(backwards(needed)).to_be_bytes());
     let last = frame.len() - 2;
-    let mut residue = 0;
-    for &byte in &frame[2..last] {
-        residue ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            residue = (residue << 1) ^ (0x8005 * (residue >> 15));
-        }
-    }
+    let residue = crate::fixtures::crc16(&frame[2..last], 0, 0x8005);
     frame[last..].copy_from_slice(&residue.to_be_bytes());
     frame
 }
 
 fn zero_width_frame(control: u8, observe: usize, coupled: bool, lfe: bool) -> Vec<u8> {
-    let mut bits = Bits::default();
+    let mut bits = BitWriter::default();
     for (value, width) in [
         (0x0b77, 16),
         (0, 16),
@@ -288,96 +261,96 @@ fn zero_width_frame(control: u8, observe: usize, coupled: bool, lfe: bool) -> Ve
         (31, 5),
         (0, 8),
     ] {
-        bits.push(value, width);
+        bits.put(value, width);
     }
     for block in 0..6 {
         let selected = |tag: u32| block == observe && control & (1_u8 << tag) != 0;
-        bits.push(u32::from(selected(0)) * 2, 2);
-        bits.push(u32::from(selected(1)), 2);
+        bits.put(u32::from(selected(0)) * 2, 2);
+        bits.put(u32::from(selected(1)), 2);
         bits.flag(selected(2));
         if selected(2) {
-            bits.push(17, 8);
+            bits.put(17, 8);
         }
         bits.flag(block == 0); // coupling strategy
         if block == 0 {
             bits.flag(coupled);
             if coupled {
-                bits.push(3, 2);
+                bits.put(3, 2);
                 bits.flag(control & 32 != 0);
-                bits.push(0x11, 8); // first bin 49, end bin 85, 3 subbands
-                bits.push(1, 2); // join the last two subbands
+                bits.put(0x11, 8); // first bin 49, end bin 85, 3 subbands
+                bits.put(1, 2); // join the last two subbands
             }
         }
         if coupled {
             for _channel in 0..2 {
                 bits.flag(block == 0);
                 if block == 0 {
-                    bits.push(0x0770, 18);
+                    bits.put(0x0770, 18);
                 }
             }
             if block == 0 && control & 32 != 0 {
-                bits.push(2, 2);
+                bits.put(2, 2);
             }
         }
         bits.flag(block == 0 || selected(3));
         if block == 0 || selected(3) {
-            bits.push(u32::from(selected(3)), if coupled { 3 } else { 4 });
+            bits.put(u32::from(selected(3)), if coupled { 3 } else { 4 });
         }
         if coupled {
-            bits.push(u32::from(block == 0), 2);
+            bits.put(u32::from(block == 0), 2);
         }
-        bits.push(if block == 0 { 5 } else { 0 }, 4);
+        bits.put(if block == 0 { 5 } else { 0 }, 4);
         if lfe {
             bits.flag(block == 0);
         }
         if block == 0 {
             if coupled {
-                bits.flat_exponents(12, 12);
+                flat_exponents(&mut bits, 12, 12);
             } else {
-                bits.push(0, 12); // two 73-bin channels
+                bits.put(0, 12); // two 73-bin channels
             }
             for _channel in 0..2 {
-                bits.flat_exponents(15, if coupled { 16 } else { 24 });
-                bits.push(0, 2);
+                flat_exponents(&mut bits, 15, if coupled { 16 } else { 24 });
+                bits.put(0, 2);
             }
             if lfe {
-                bits.flat_exponents(15, 2);
+                flat_exponents(&mut bits, 15, 2);
             }
         }
         bits.flag(block == 0);
         if block == 0 {
-            bits.push(0, 11);
+            bits.put(0, 11);
         }
         bits.flag(block == 0);
         if block == 0 {
-            bits.push(0, 6);
+            bits.put(0, 6);
             for _channel in 0..2 + usize::from(coupled) + usize::from(lfe) {
-                bits.push(0, 7);
+                bits.put(0, 7);
             }
         }
         if coupled {
             bits.flag(block == 0);
             if block == 0 {
-                bits.push(0, 6);
+                bits.put(0, 6);
             }
         }
         bits.flag(selected(4));
         if selected(4) {
             if coupled {
-                bits.push(2, 2);
+                bits.put(2, 2);
             }
-            bits.push(6, 4); // new segment on left, none on right
-            bits.push(0, 3); // one segment
-            bits.push(0x00c, 12); // first band length one, +6 dB
+            bits.put(6, 4); // new segment on left, none on right
+            bits.put(0, 3); // one segment
+            bits.put(0x00c, 12); // first band length one, +6 dB
         }
         bits.flag(selected(6));
         if selected(6) {
-            bits.push(2, 9);
-            bits.push(0x015a, 16);
+            bits.put(2, 9);
+            bits.put(0x015a, 16);
         }
     }
-    bits.bytes.resize(512, 0);
-    close_dolby_crcs(bits.bytes)
+    bits.data.resize(512, 0);
+    close_dolby_crcs(bits.data)
 }
 
 pub(super) fn audblk_fixtures(root: &Path, write: bool) -> Result<(), String> {

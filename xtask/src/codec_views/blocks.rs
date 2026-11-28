@@ -3,13 +3,14 @@
 use std::fs;
 use std::path::Path;
 
+use crate::fixtures::{Row, Rows};
 use crate::json::{self, Value};
 use crate::{pyrandom::PyRandom, sha256};
 
 pub(super) struct Cases<'a> {
     root: &'a Path,
     id: &'a str,
-    rows: Vec<Value>,
+    rows: Rows,
 }
 
 impl<'a> Cases<'a> {
@@ -17,7 +18,7 @@ impl<'a> Cases<'a> {
         Self {
             root,
             id,
-            rows: Vec::new(),
+            rows: Rows::default(),
         }
     }
 
@@ -30,14 +31,17 @@ impl<'a> Cases<'a> {
         rights: &str,
         args: &[&str],
     ) {
-        self.rows.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(path)),
-            ("sha256", Value::str(pin)),
-            ("rights", Value::str(rights)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
+        self.rows.push(
+            Row {
+                id,
+                profile,
+                file: path,
+                sha256: pin,
+                rights,
+                required: None,
+            },
+            args.iter().copied(),
+        );
     }
 
     pub(super) fn authored(
@@ -52,15 +56,16 @@ impl<'a> Cases<'a> {
         };
         let file = format!("harness/features/{}/{directory}/{name}", self.id);
         let path = self.root.join(&file);
-        if fs::read(&path).as_deref().ok() != Some(data) {
-            if !write {
-                return Err(format!("{file}: fixture differs from its recipe"));
-            }
+        let hash = if write {
             let directory = path.parent().ok_or("fixture needs a parent")?;
             fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-            fs::write(path, data).map_err(|error| error.to_string())?;
-        }
-        Ok((file, sha256::hex(data)))
+            crate::files::write_if_changed(&path, data)?
+        } else if fs::read(&path).as_deref().ok() == Some(data) {
+            sha256::hex(data)
+        } else {
+            return Err(format!("{file}: fixture differs from its recipe"));
+        };
+        Ok((file, hash))
     }
 
     pub(super) fn finish(self, write: bool) -> Result<(), String> {
@@ -68,28 +73,9 @@ impl<'a> Cases<'a> {
             .root
             .join(format!("harness/features/{}/corpus.json", self.id));
         if write {
-            return json::write(
-                &path,
-                &Value::object([
-                    ("schema", Value::int(1)),
-                    ("directory", Value::str(".")),
-                    ("cases", Value::Array(self.rows)),
-                ]),
-            );
+            return self.rows.draft(&path, ".");
         }
-
-        let actual = json::read(&path)?;
-        let rows = actual
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("missing cases")?;
-        if rows.len() != self.rows.len()
-            || rows.iter().zip(&self.rows).any(|(actual, expected)| {
-                ["id", "profile", "file", "sha256", "rights", "arguments"]
-                    .into_iter()
-                    .any(|key| actual.get(key) != expected.get(key))
-            })
-        {
+        if !self.rows.verify(&json::read(&path)?)? {
             return Err(format!(
                 "{}: fixture cases differ from their recipe",
                 self.id

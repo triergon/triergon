@@ -1,7 +1,7 @@
 //! Shared rows and fixture encoding for authored comparison corpora.
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 
 use crate::json::{self, Value};
 
@@ -147,3 +147,30 @@ pub fn crc16(bytes: &[u8], mut crc: u16, polynomial: u16) -> u16 {
 }
 
 pub mod bmff;
+
+/// One digest per input selected from the required comparisons.
+pub fn required_pins(
+    root: &Path,
+    select: impl Fn(&Path) -> Option<&Path>,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let mut pins = BTreeMap::new();
+    for input in crate::harness::features::required_inputs(root)? {
+        let (Ok(path), Some(pin)) = (input.path.strip_prefix(root), input.sha256) else {
+            continue;
+        };
+        let Some(path) = select(path) else { continue };
+        if !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(format!("{} escapes its corpus", input.path.display()));
+        }
+        if pins
+            .insert(path.to_path_buf(), pin.clone())
+            .is_some_and(|previous| previous != pin)
+        {
+            return Err(format!("{}: conflicting corpus pins", input.path.display()));
+        }
+    }
+    Ok(pins)
+}

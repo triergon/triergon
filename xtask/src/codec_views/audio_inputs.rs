@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Component, Path};
 use std::process::Command;
 
-use crate::harness::{features, linux, validation};
+use crate::fixtures::required_pins;
+use crate::harness::validation;
 use crate::json::{self, Value};
 use crate::{fetch, process, sha256};
 
@@ -95,13 +96,7 @@ fn mpeg_audio(root: &Path, stage: &Path) -> Result<(), String> {
 }
 
 fn ogg(root: &Path, stage: &Path) -> Result<(), String> {
-    let pins: BTreeMap<_, _> = features::required_inputs(root)?
-        .into_iter()
-        .filter_map(|input| {
-            let file = input.path.strip_prefix(root.join(OGG)).ok()?;
-            Some((file.to_path_buf(), input.sha256?))
-        })
-        .collect();
+    let pins = required_pins(root, |path| path.strip_prefix(OGG).ok())?;
     let manifest = json::read(&root.join("harness/codecs/reader-manifest.json"))?;
     let mut count = 0;
     for row in manifest
@@ -128,7 +123,7 @@ fn ogg(root: &Path, stage: &Path) -> Result<(), String> {
             return Err("invalid Ogg fixture name".into());
         }
         let source = root.join(source);
-        if linux::file_sha(&source)? != validation::hash(row, "sha256")? {
+        if crate::files::sha256(&source)? != validation::hash(row, "sha256")? {
             return Err(format!("{} differs from its pin", source.display()));
         }
         let output = stage.join(file);
@@ -155,13 +150,7 @@ fn ogg(root: &Path, stage: &Path) -> Result<(), String> {
 }
 
 fn flac(root: &Path, stage: &Path) -> Result<(), String> {
-    let files: BTreeMap<_, _> = features::required_inputs(root)?
-        .into_iter()
-        .filter_map(|input| {
-            let name = input.path.strip_prefix(root.join(FLAC)).ok()?;
-            Some((name.to_path_buf(), input.sha256?))
-        })
-        .collect();
+    let files = required_pins(root, |path| path.strip_prefix(FLAC).ok())?;
     let output = stage.join("flac");
     process::run(
         Command::new(crate::python::interpreter())

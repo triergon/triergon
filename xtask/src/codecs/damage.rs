@@ -85,14 +85,7 @@ fn opus_preskip(bytes: &mut [u8], preskip: u16) -> Result<(), String> {
     }
     page[payload + 10..payload + 12].copy_from_slice(&preskip.to_le_bytes());
     page[22..26].fill(0);
-    let mut crc = 0_u32;
-    for &byte in &*page {
-        crc ^= u32::from(byte) << 24;
-        for _ in 0..8 {
-            let top = crc >> 31;
-            crc = (crc << 1) ^ (top * 0x04c1_1db7);
-        }
-    }
+    let crc = crate::fixtures::crc32_mpeg_from(page, 0);
     page[22..26].copy_from_slice(&crc.to_le_bytes());
     Ok(())
 }
