@@ -103,7 +103,10 @@ pub(crate) struct Refs<'a> {
 impl<'a> Refs<'a> {
     #[inline(always)]
     pub(crate) fn samples(&self, i: usize) -> &'a FrameBuf {
-        self.dpb[i].buf.as_deref().unwrap_or(self.no_samples)
+        self.dpb[i]
+            .buf
+            .as_deref()
+            .map_or(self.no_samples, |frame| &**frame)
     }
 }
 
@@ -257,8 +260,8 @@ impl<'a> SliceDecoder<'a> {
     /// Geometry of macroblock `addr` in the current picture (uses mbs[addr].field for MBAFF).
     pub(crate) fn geom_of(&self, addr: usize) -> MbGeom {
         let p = &*self.pic;
-        let sy = p.buf.width;
-        let sc = p.buf.cwidth;
+        let sy = p.buf.planes[0].stride;
+        let sc = p.buf.planes[1].stride;
         if p.mbaff {
             let (mbx, py) = p.w.split(addr / 2);
             let bot = addr & 1;

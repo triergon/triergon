@@ -10,6 +10,7 @@ use triergon_harness_protocol::test_report::skipped;
 
 use triergon_codec_hevc::{DecodeError, Decoder, Row};
 use triergon_framing::{compat::nal::AccessUnitSplitter, nal::Codec};
+use triergon_pixel::Plane;
 
 const QUICK: &[&str] = &[
     "AMP_B_Samsung_6.bit",
@@ -144,14 +145,34 @@ fn plane_raw_matches_rows() {
         dec.send(au, None).unwrap();
         while let Some(p) = dec.receive() {
             for pl in &p.planes {
-                let (all, stride, off) = pl.raw();
+                let all = pl.view();
                 for y in 0..pl.height {
-                    match (pl.row(y), &all) {
-                        (Row::U8(r), Row::U8(a)) => {
-                            assert_eq!(r, &a[off + y * stride..off + y * stride + pl.width]);
+                    match (pl.row(y), all) {
+                        (
+                            Row::U8(r),
+                            Plane::U8 {
+                                data,
+                                stride,
+                                offset,
+                            },
+                        ) => {
+                            assert_eq!(
+                                r,
+                                &data[offset + y * stride..offset + y * stride + pl.width]
+                            );
                         }
-                        (Row::U16(r), Row::U16(a)) => {
-                            assert_eq!(r, &a[off + y * stride..off + y * stride + pl.width]);
+                        (
+                            Row::U16(r),
+                            Plane::U16 {
+                                data,
+                                stride,
+                                offset,
+                            },
+                        ) => {
+                            assert_eq!(
+                                r,
+                                &data[offset + y * stride..offset + y * stride + pl.width]
+                            );
                         }
                         _ => panic!("sample type mismatch"),
                     }

@@ -10,7 +10,7 @@ use triergon_codec_hevc as hevc;
 use triergon_harness_protocol::{digest::signed, interleaved::InterleavedDigest, md5};
 use triergon_harness_runner::{BenchLine, Boundary, Invocation, Mode, Timer};
 use triergon_pixel::letterbox::{Canvas, Scaler};
-use triergon_pixel::{Colour, PictureView, Plane, SampleAspectRatio};
+use triergon_pixel::{PictureView, SampleAspectRatio};
 
 use triergon::framing::compat::nal::AccessUnitSplitter;
 use triergon_harness_protocol::digest::fold_bytes;
@@ -248,51 +248,7 @@ enum Picture {
 impl Picture {
     fn view(&self) -> PictureView<'_> {
         match self {
-            Self::Avc(picture) => PictureView {
-                width: picture.width,
-                height: picture.height,
-                bit_depth: picture.bit_depth as u8,
-                planes: std::array::from_fn(|i| {
-                    let (data, stride, offset) = picture.planes[i].raw();
-                    Plane::U8 {
-                        data,
-                        stride,
-                        offset,
-                    }
-                }),
-                pts: picture.pts,
-                sar: SampleAspectRatio::new(picture.sar.0, picture.sar.1),
-                colour: Colour {
-                    matrix: picture.colour.matrix,
-                    full_range: picture.colour.full_range,
-                },
-            },
-            Self::Hevc(picture) => PictureView {
-                width: picture.width as usize,
-                height: picture.height as usize,
-                bit_depth: picture.bit_depth as u8,
-                planes: std::array::from_fn(|i| {
-                    let (row, stride, offset) = picture.planes[i].raw();
-                    match row {
-                        hevc::Row::U8(data) => Plane::U8 {
-                            data,
-                            stride,
-                            offset,
-                        },
-                        hevc::Row::U16(data) => Plane::U16 {
-                            data,
-                            stride,
-                            offset,
-                        },
-                    }
-                }),
-                pts: picture.pts,
-                sar: SampleAspectRatio::new(picture.sar.0, picture.sar.1),
-                colour: Colour {
-                    matrix: picture.colour.matrix,
-                    full_range: picture.colour.full_range,
-                },
-            },
+            Self::Avc(picture) | Self::Hevc(picture) => picture.view(),
         }
     }
 }
@@ -448,7 +404,9 @@ fn decode(
     Ok(error)
 }
 
-fn sar((num, den): (u32, u32)) -> (u64, u64) {
+fn sar(sar: Option<SampleAspectRatio>) -> (u64, u64) {
+    let Some(sar) = sar else { return (0, 0) };
+    let (num, den) = (sar.width.get(), sar.height.get());
     if let Ok(base) = triergon::TimeBase::new(u64::from(num), u64::from(den)) {
         (base.numerator(), base.denominator())
     } else {
@@ -471,9 +429,7 @@ fn output_picture(
             let hashes = std::array::from_fn(|index| {
                 let plane = &p.planes[index];
                 scratch.clear();
-                for y in 0..plane.height {
-                    scratch.extend(plane.row(y));
-                }
+                plane.write_raw(scratch);
                 md5::digest(scratch)
             });
             (
@@ -486,7 +442,7 @@ fn output_picture(
                     u64::from(colour.transfer),
                     u64::from(colour.matrix),
                     u64::from(colour.full_range),
-                    u64::from(p.interlaced),
+                    u64::from(p.field_coded),
                 ],
                 hashes,
             )
@@ -500,12 +456,7 @@ fn output_picture(
                 md5::digest(scratch)
             });
             (
-                [
-                    u64::from(p.width),
-                    u64::from(p.height),
-                    u64::from(p.bit_depth),
-                    3,
-                ],
+                [p.width as u64, p.height as u64, u64::from(p.bit_depth), 3],
                 p.pts,
                 [
                     num,

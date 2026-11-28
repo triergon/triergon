@@ -743,28 +743,30 @@ fn advance(pic: &mut CurPic, all: bool) {
         let par = field.index();
         (
             View {
-                base: par * pic.buf.width,
-                stride: pic.buf.width * 2,
+                base: par * pic.buf.planes[0].stride,
+                stride: pic.buf.planes[0].stride * 2,
             },
             View {
-                base: par * pic.buf.cwidth,
-                stride: pic.buf.cwidth * 2,
+                base: par * pic.buf.planes[1].stride,
+                stride: pic.buf.planes[1].stride * 2,
             },
         )
     } else {
         (
             View {
                 base: 0,
-                stride: pic.buf.width,
+                stride: pic.buf.planes[0].stride,
             },
             View {
                 base: 0,
-                stride: pic.buf.cwidth,
+                stride: pic.buf.planes[1].stride,
             },
         )
     };
     let CurPic {
-        buf: FrameBuf { y, cb, cr, .. },
+        buf: FrameBuf {
+            planes: [y, cb, cr],
+        },
         dbk,
         ..
     } = pic;
@@ -781,7 +783,17 @@ fn advance(pic: &mut CurPic, all: bool) {
     while start < end {
         for addr in start * unit..(start + 1) * unit {
             if let Some(slice) = pic.mbs[addr].slice {
-                deblock_mb(&pic, &dbk.uni, addr, slice, &vy, &vc, y, cb, cr);
+                deblock_mb(
+                    &pic,
+                    &dbk.uni,
+                    addr,
+                    slice,
+                    &vy,
+                    &vc,
+                    &mut y.data,
+                    &mut cb.data,
+                    &mut cr.data,
+                );
             }
         }
         start += 1;

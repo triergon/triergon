@@ -39,7 +39,6 @@ use dpb::{Current, NewMarking, PicNums, PocState, Stored as _};
 use mbinfo::{MbInfo, MbWidth, SliceDbk};
 use nal::{parse_header, unescape};
 use output::output_picture;
-pub use output::{ColourDescription, Picture, Plane};
 use picture::{
     Coding, DecodedFields, Field, FrameBuf, FrameStore, MacroblockFlags, Motion, OutputInfo,
     RefPic, Structure,
@@ -53,13 +52,15 @@ use std::sync::Arc;
 use tables::{ZIGZAG4, ZIGZAG8, norm_adjust4, norm_adjust8};
 use triergon_bitstream::BitReader;
 pub use triergon_codec::{Budget, DecodeError, Error};
-use triergon_codec::{BudgetVec, Colour, PictureView, SampleAspectRatio, VideoDecoder};
+use triergon_codec::{BudgetVec, PictureView, VideoDecoder};
 use triergon_framing::avc;
 use triergon_framing::nal::AnnexBUnits;
 use triergon_framing::picture_output::levels::max_dpb_mbs;
 use triergon_framing::picture_output::{
     AvcPicture, DecodedPictures, Leave, Marking, NewPicture, PictureId, View,
 };
+pub use triergon_pixel::{ColourDescription, Picture, PlaneRef as Plane, Row};
+use triergon_pixel::{FramePool, SharedFrame};
 
 /// Error of the allocation-free slice data path. A macroblock-level `Result` stays two words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,9 +257,7 @@ pub struct Decoder {
     no_samples: FrameBuf,
     /// Prediction scratch of one macroblock (a second field predicting from its first).
     mb_samples: inter::MbSamples,
-    /// Sample buffers given up by frame stores while an output picture still shared them;
-    /// reused once the caller has dropped that picture (avoids reallocating frames).
-    spare_bufs: Vec<Arc<FrameBuf>>,
+    pool: Arc<FramePool>,
     /// Motion arrays of non-reference pictures (never co-located), kept for reuse.
     spare_motion: Vec<Motion>,
 }
@@ -291,9 +290,10 @@ fn keep_decoded(
     reference: bool,
     compact: bool,
     spare_motion: &mut Vec<Motion>,
+    pool: &Arc<FramePool>,
 ) -> PictureScratch {
     let slot = usize::from(structure == Structure::Bottom);
-    fs.buf = Some(Arc::new(pic.buf));
+    fs.buf = Some(SharedFrame::new(pic.buf, pool));
     let spare = if reference && !(compact && fs.motion[slot].compact_from(&pic.motion).is_ok()) {
         std::mem::replace(&mut fs.motion[slot], pic.motion)
     } else {
@@ -310,29 +310,17 @@ fn keep_decoded(
     }
 }
 
-/// A sample buffer of the given size: a spare one no output picture shares any more, or a new one.
-fn recycle_buf(
-    spare: &mut Vec<Arc<FrameBuf>>,
-    w: usize,
-    h: usize,
+/// Take a reusable 8-bit frame or allocate tightly packed planes.
+fn take_frame(
+    pool: &FramePool,
+    width: usize,
+    height: usize,
     budget: &Budget,
 ) -> Result<FrameBuf, Error> {
-    if let Some(i) = spare
-        .iter()
-        .position(|b| Arc::strong_count(b) == 1 && b.width == w && b.height == h)
-        && let Ok(b) = Arc::try_unwrap(spare.swap_remove(i))
-    {
-        return Ok(b);
+    match pool.take(width, height) {
+        Some(frame) => Ok(frame),
+        None => FrameBuf::packed(budget, width, height, [0, 128, 128]),
     }
-    FrameBuf::new(w, h, budget)
-}
-
-/// Keep `b` (still shared by an output picture) as a future spare.
-fn keep_spare(spare: &mut Vec<Arc<FrameBuf>>, b: Arc<FrameBuf>) {
-    if spare.len() >= MAX_SPARE {
-        spare.remove(0);
-    }
-    spare.push(b);
 }
 
 /// The frame store `target` decodes into: its own, or the stored first field's.
@@ -413,7 +401,7 @@ impl Decoder {
             budget: budget.clone(),
             no_samples: FrameBuf::empty(budget),
             mb_samples: inter::MbSamples::new(),
-            spare_bufs: Vec::new(),
+            pool: Arc::default(),
             spare_motion: Vec::new(),
         }
     }
@@ -716,29 +704,24 @@ impl Decoder {
         motion.alloc(w * h)?;
         let fs = target_store(&mut self.dpb, target)
             .ok_or(DecodeError::Invalid("first field not stored"))?;
-        let mut buf = match fs.buf.take().map(Arc::try_unwrap) {
+        let mut buf = match fs.buf.take().map(SharedFrame::reclaim) {
             Some(Ok(b)) => b,
-            // Still held by an output picture: the second field needs the first field's samples.
-            Some(Err(a)) if second_field.is_some() => match a.try_clone() {
-                Ok(b) => b,
-                Err(error) => {
-                    fs.buf = Some(a);
-                    return Err(error.into());
-                }
-            },
-            Some(Err(a)) => {
-                match recycle_buf(&mut self.spare_bufs, a.width, a.height, &self.budget) {
-                    Ok(b) => {
-                        keep_spare(&mut self.spare_bufs, a);
-                        b
-                    }
+            Some(Err(shared)) => {
+                let next = if second_field.is_some() {
+                    // The second field needs the first field's samples.
+                    shared.try_clone()
+                } else {
+                    take_frame(&self.pool, w * 16, fh * 16, &self.budget)
+                };
+                match next {
+                    Ok(frame) => frame,
                     Err(error) => {
-                        fs.buf = Some(a);
+                        fs.buf = Some(shared);
                         return Err(error.into());
                     }
                 }
             }
-            None => recycle_buf(&mut self.spare_bufs, w * 16, fh * 16, &self.budget)?,
+            None => take_frame(&self.pool, w * 16, fh * 16, &self.budget)?,
         };
         if let Some(field) = second_field {
             fs.poc[field.index()] = poc[field.index()];
@@ -765,11 +748,13 @@ impl Decoder {
                     transfer: vui.transfer_characteristics,
                     matrix: vui.matrix_coefficients,
                     full_range: vui.video_full_range,
+                    video_signal_type_present: vui.video_signal_type_present,
+                    colour_description_present: vui.colour_description_present,
                 },
             };
             if sps.chroma_format_idc == 0 {
-                buf.cb.fill(128);
-                buf.cr.fill(128);
+                buf.planes[1].data.fill(128);
+                buf.planes[2].data.fill(128);
             }
         }
         Ok(CurPic {
@@ -817,16 +802,12 @@ impl Decoder {
                 return Err(DecodeError::Policy("decoded picture buffer overflow"));
             }
         };
-        if fs
-            .buf
-            .as_ref()
-            .is_none_or(|b| b.width != w || b.height != h)
-        {
+        if fs.buf.as_ref().is_none_or(|b| !b.same_geometry(w, h)) {
             // The old storage is released before the new buffer is charged.
             fs.buf = None;
             fs.motion = [Motion::empty(&self.budget), Motion::empty(&self.budget)];
-            match recycle_buf(&mut self.spare_bufs, w, h, &self.budget) {
-                Ok(buf) => fs.buf = Some(Arc::new(buf)),
+            match take_frame(&self.pool, w, h, &self.budget) {
+                Ok(buffer) => fs.buf = Some(SharedFrame::new(buffer, &self.pool)),
                 Err(error) => {
                     self.free.push(fs);
                     return Err(error.into());
@@ -1070,6 +1051,7 @@ impl Decoder {
             is_ref,
             compact,
             &mut self.spare_motion,
+            &self.pool,
         ));
         let sps = &a.sps;
         let sh = &a.sh;
@@ -1294,31 +1276,7 @@ impl VideoDecoder for Decoder {
     }
     fn receive(&mut self) -> Option<PictureView<'_>> {
         self.held = self.out.pop_front();
-        let picture = self.held.as_ref()?;
-        fn plane(p: &Plane) -> triergon_codec::Plane<'_> {
-            let (data, stride, offset) = p.raw();
-            triergon_codec::Plane::U8 {
-                data,
-                stride,
-                offset,
-            }
-        }
-        Some(PictureView {
-            width: picture.width,
-            height: picture.height,
-            bit_depth: picture.bit_depth as u8,
-            planes: [
-                plane(&picture.planes[0]),
-                plane(&picture.planes[1]),
-                plane(&picture.planes[2]),
-            ],
-            pts: picture.pts,
-            sar: SampleAspectRatio::new(picture.sar.0, picture.sar.1),
-            colour: Colour {
-                matrix: picture.colour.matrix,
-                full_range: picture.colour.full_range,
-            },
-        })
+        Some(self.held.as_ref()?.view())
     }
     fn flush(&mut self) {
         self.held = None;

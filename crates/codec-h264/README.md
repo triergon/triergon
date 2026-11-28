@@ -36,12 +36,18 @@ takes one NAL unit without start code, with a timestamp for any picture it start
 the buffer, including slices of the same picture. Pictures completed before the refusal
 can still be drained. Feed `send_nal` one unit at a time to continue after a refusal.
 `reset` drops the DPB and keeps parameter sets.
-`examples/decode_h264.rs IN.264 OUT.yuv` writes raw yuv420p and one JSON line per picture.
+`receive` returns a shared [owned picture](../pixel/README.md). Its visible rows use
+`Row::U8`, and `view()` borrows the planes without copying. A missing sample aspect
+ratio is `None`. The decoder reuses tightly packed sample storage when the last holder
+drops it.
+
+The `decode_h264` example writes raw yuv420p and one JSON line per picture.
 
 ## Features
 
 | Feature | Default | Effect |
 |---|---|---|
+| `reference-trace` | off | Picture order counts and the `decode_h264` comparison example |
 | `inspect` | off | `inspect::StreamFeatures`: the coding features a stream's parameter sets and slice headers use, without decoding it |
 
 ## Supported

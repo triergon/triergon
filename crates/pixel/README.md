@@ -1,11 +1,11 @@
 # triergon-pixel
 
 Picture types and the fixed pixel conversions shared by the capture, playback and
-subtitle sides: borrowed views of decoded pictures, a macroblock-aligned YUV 4:2:0
+subtitle sides: owned and borrowed decoded pictures, a macroblock-aligned YUV 4:2:0
 picture, RGBA → YUV 4:2:0 with ITU-R BT.601 coefficients, a letterbox that converts a
 decoded 4:2:0 picture into an RGBA canvas (1920×1080 by default) exactly as FFmpeg's
 scale/pad chain does, and the Y'CbCr → RGB of subtitle palette entries. It is the pixel
-layer below the codec crates and depends only on `std`. It does no other scaling and no
+layer below the codec crates and uses the core crate for sample-storage budgets. It does no other scaling and no
 colour management.
 
 The conversions are reproductions: the letterbox, the RGBA → YUV filters and the palette
@@ -69,6 +69,7 @@ assert_eq!((placed.width, placed.height, placed.x, placed.y), (1920, 1080, 0, 0)
 | Area | Coverage |
 |---|---|
 | Sample aspect ratios | `SampleAspectRatio::from_avc_hevc_idc` resolves the fixed AVC and HEVC VUI codes. Extended SAR supplies its two values to `SampleAspectRatio::new`. |
+| Owned pictures | `Picture` shares the cropped planes of a charged `Frame`. `view()` borrows those planes. The last holder returns sample storage to the decoder's `FramePool` if it is still alive. |
 | Picture views | `PictureView`: cropped `width`/`height`, `bit_depth`, three `Plane`s (`U8` or `U16` samples with `stride` and `offset`), caller `pts`, `sar` (`Option<SampleAspectRatio>`), `Colour` (H.273 `matrix` code and `full_range`) |
 | Coded picture | `CodedPicture` at the macroblock-aligned size of a `MacroblockGeometry`; padding replicates the nearest visible edge sample (`pad_edges`) |
 | RGBA → YUV | BT.601 matrix, limited range (Y 16–235, Cb/Cr 16–240), alpha ignored; top-down or bottom-up rows (`Orientation`), read without a separate flip pass; width-dependent conversion or filtering at every width |
@@ -77,6 +78,14 @@ assert_eq!((placed.width, placed.height, placed.x, placed.y), (1920, 1080, 0, 0)
 | Letterbox matrices | H.273 codes 1 (BT.709), 4 (FCC), 7 (SMPTE 240M) and 9 (BT.2020 NCL) select their coefficients; every other code uses BT.601. The same-size 8-bit path also maps code 10 to BT.2020 |
 
 ## Behaviour and limits
+
+**Decoded storage.** `Frame::packed` uses tightly packed rows and
+`Frame::try_new` pads the stride of each `FramePlane` to 32 samples.
+`SharedFrame` retains either byte or word storage through `FrameRef`.
+`Picture::from_frame` validates the crop, and each `PlaneRef` keeps its
+frame alive independently. Decoders sharing a pool use the same coded
+geometry and row layout for each kind of sample. The optional `reference-trace`
+feature exposes picture order counts for comparison.
 
 **Macroblock geometry.** `MacroblockGeometry::new` accepts non-zero even sizes that fit the 12-bit MPEG-1
 size fields (at most 4094) and refuses others with `Error::Geometry`. The coded size

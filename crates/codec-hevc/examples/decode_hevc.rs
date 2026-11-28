@@ -49,6 +49,9 @@ fn emit(
             Some(v) => v.to_string(),
             None => "null".to_string(),
         };
+        let (sar_width, sar_height) = p
+            .sar
+            .map_or((0, 1), |sar| (sar.width.get(), sar.height.get()));
         eprintln!(
             "{{\"frame\":{},\"width\":{},\"height\":{},\"bitdepth\":{},\"pts\":{},\"poc\":{},\"sar\":[{},{}],\"colour\":[{},{},{},{}]}}",
             idx,
@@ -56,9 +59,9 @@ fn emit(
             p.height,
             p.bit_depth,
             pts,
-            p.poc,
-            p.sar.0,
-            p.sar.1,
+            p.picture_order_count(),
+            sar_width,
+            sar_height,
             p.colour.primaries,
             p.colour.transfer,
             p.colour.matrix,

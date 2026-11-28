@@ -1372,17 +1372,20 @@ fn simd_tests(root: &Path) -> Task {
 }
 
 /// Crates whose comparison-only projections sit behind the `reference-trace` feature.
-const REFERENCE_TRACE_CRATES: [&str; 12] = [
+const REFERENCE_TRACE_CRATES: [&str; 15] = [
     "triergon-bridge",
     "triergon-capture",
     "triergon-codec",
     "triergon-codec-aac",
     "triergon-codec-ac3",
+    "triergon-codec-h264",
+    "triergon-codec-hevc",
     "triergon-font",
     "triergon-framing",
     "triergon-isobmff",
     "triergon-matroska",
     "triergon-mpegts",
+    "triergon-pixel",
     "triergon-playback",
     "triergon-subtitles",
 ];

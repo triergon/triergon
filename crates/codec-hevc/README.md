@@ -34,15 +34,18 @@ fn decode_stream(stream: &[u8]) -> Result<(), DecodeError> {
 `send_nal` takes one NAL unit without start code, with a timestamp for any picture it
 starts. `reset` drops the DPB and any partial picture.
 `Decoder::with_limits(Limits { live_storage_bytes })` sets the storage budget;
-`Decoder::new_in` charges a caller's `Budget` instead. `Plane::raw()` gives zero-copy
-access to the backing plane and `write_raw` appends u8 or little-endian u16 samples.
-`examples/decode_hevc.rs IN.hevc OUT.yuv|-|null` writes planar YUV and one JSON line per
-picture.
+`Decoder::new_in` charges a caller's `Budget` instead. `receive` returns a shared
+[owned picture](../pixel/README.md). `Picture::view()` borrows its cropped planes without
+copying, and `write_raw` on a plane appends visible bytes or little-endian words.
+A missing sample aspect ratio is `None`.
+
+The `decode_hevc` example writes planar YUV and one JSON line per picture.
 
 ## Features
 
 | Feature | Default | Effect |
 |---|---|---|
+| `reference-trace` | off | Picture order counts and the `decode_hevc` comparison example |
 | `simd` | off | `std::simd` kernels for motion compensation, deblocking and SAO. Requires a nightly toolchain (`portable_simd`); `cargo xtask check-simd` uses the pinned one. |
 
 Without `simd` the crate builds on stable and uses the scalar code, which produces

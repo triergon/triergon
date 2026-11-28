@@ -925,8 +925,8 @@ impl Plan<'_> {
         let mut build = owned(&["sh", "-c"]);
         build.push(format!(
             "mkdir -p {bin} && \
-             cargo build --release --locked {cargo_target} -p triergon-codec-h264 --example decode_h264 && \
-             cargo build --release --locked {cargo_target} -p triergon-codec-hevc --example decode_hevc && \
+             cargo build --release --locked {cargo_target} -p triergon-codec-h264 --features reference-trace --example decode_h264 && \
+             cargo build --release --locked {cargo_target} -p triergon-codec-hevc --features reference-trace --example decode_hevc && \
              cp {release}/examples/decode_h264 {bin}/codec-h264-decode && \
              cp {release}/examples/decode_hevc {bin}/codec-hevc-decode"
         ));
@@ -958,7 +958,7 @@ impl Plan<'_> {
                 "decode_hevc",
                 "codec-hevc-decode",
                 "triergon-codec-hevc",
-                Some("simd"),
+                Some("simd,reference-trace"),
                 true,
             ),
         ));
@@ -1014,7 +1014,7 @@ impl Plan<'_> {
                 format!("nal-workloads-{codec}-bin"),
                 Stage::Timing,
                 Placement::Free,
-                self.codec_example(&bin, example, name, package, None, false),
+                self.codec_example(&bin, example, name, package, Some("reference-trace"), false),
             ));
         }
         steps.push(self.codec_grade(

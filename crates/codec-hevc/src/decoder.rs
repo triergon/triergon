@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use crate::ctu::{RefEntry, RefLists, Scratch, SliceDecoder};
 use crate::nal::{self, NalHeader};
-use crate::output::{OutInfo, Picture};
-use crate::picture::{AnyFrame, ColMotion, ColMv, Frame, FramePool, Pixel, SharedFrame};
+use crate::output::OutInfo;
+use crate::picture::{AnyFrame, ColMotion, ColMv, Frame, FramePool, FrameRef, Pixel};
 use crate::ps::{self, Layout, Pps, Shared, Sps};
 use crate::slice::{self, SliceHeader, SliceType};
 use crate::state::{PicState, SaoKind, SliceInfo};
-use crate::{DecodeError, Result};
+use crate::{DecodeError, Picture, Result};
 use crate::{deblock, sao};
 use triergon_codec::{Budget, BudgetVec, Charged, PictureView, VideoDecoder};
 use triergon_framing::picture_output::{
@@ -70,7 +70,7 @@ impl VideoDecoder for Decoder {
 /// A picture of the decoded picture buffer, which keeps its order count and marking.
 #[derive(Debug)]
 struct DpbPic {
-    frame: Arc<SharedFrame>,
+    frame: FrameRef,
     col: Arc<ColMotion>,
     pts: Option<i64>,
     info: Arc<OutInfo>,
@@ -698,7 +698,7 @@ impl Context {
             AnyFrame::U8(Frame::try_new(&self.budget, w, h, 128u8)?)
         };
         let picture = DpbPic {
-            frame: SharedFrame::new(frame, &self.pool),
+            frame: frame.share(&self.pool),
             col: Arc::new(ColMotion::try_new(&self.budget, w, h)?),
             pts: None,
             info,
@@ -773,7 +773,7 @@ impl Context {
         // C.3.4 and C.5.2.3: marking, storage and additional bumping, in the room
         // `start_picture` reserved.
         let picture = DpbPic {
-            frame: SharedFrame::new(cur.frame, &self.pool),
+            frame: cur.frame.share(&self.pool),
             col,
             pts: cur.pts,
             info: cur.info,
@@ -920,12 +920,7 @@ fn limits(sps: &Sps) -> HevcLimits {
 fn output(out: &mut VecDeque<Picture>) -> impl FnMut(Leave<'_, DpbPic>) + '_ {
     |leave| {
         if let Leave::Output { poc, picture } = leave {
-            out.push_back(Picture::new(
-                poc,
-                &picture.frame,
-                picture.pts,
-                &picture.info,
-            ));
+            out.extend(picture.info.picture(poc, &picture.frame, picture.pts));
         }
     }
 }

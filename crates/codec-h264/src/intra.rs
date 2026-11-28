@@ -187,7 +187,13 @@ impl SliceDecoder<'_> {
                     let e = self.edge4(x, y, blk);
                     let g = self.geom;
                     let off = g.off_y + y as usize * g.stride_y + x as usize;
-                    pred4x4(mode as u8, &e, &mut self.pic.buf.y, off, g.stride_y);
+                    pred4x4(
+                        mode as u8,
+                        &e,
+                        &mut self.pic.buf.planes[0].data,
+                        off,
+                        g.stride_y,
+                    );
                     if self.mb.blk & (1 << r) != 0 {
                         self.add_luma4x4(r, qp, false, None);
                     }
@@ -205,7 +211,13 @@ impl SliceDecoder<'_> {
                     let e = self.edge8(x, y, b8);
                     let g = self.geom;
                     let off = g.off_y + y as usize * g.stride_y + x as usize;
-                    pred8x8(mode as u8, &e, &mut self.pic.buf.y, off, g.stride_y);
+                    pred8x8(
+                        mode as u8,
+                        &e,
+                        &mut self.pic.buf.planes[0].data,
+                        off,
+                        g.stride_y,
+                    );
                     if self.mb.b8 & (1 << b8) != 0 {
                         self.add_luma8x8(b8, qp, false);
                     }
@@ -218,18 +230,18 @@ impl SliceDecoder<'_> {
                 let ot = self.nb_luma(0, -1);
                 let has_top = ot.is_some();
                 if let Some(o) = ot {
-                    top.copy_from_slice(&self.pic.buf.y[o..o + 16]);
+                    top.copy_from_slice(&self.pic.buf.planes[0].data[o..o + 16]);
                 }
                 let mut has_left = true;
                 for yy in 0..16 {
                     match self.nb_luma(-1, yy) {
-                        Some(o) => left[yy as usize] = self.pic.buf.y[o],
+                        Some(o) => left[yy as usize] = self.pic.buf.planes[0].data[o],
                         None => has_left = false,
                     }
                 }
                 let otl = self.nb_luma(-1, -1);
                 if let Some(o) = otl {
-                    tl = self.pic.buf.y[o];
+                    tl = self.pic.buf.planes[0].data[o];
                 }
                 let mode = self.mb.i16_mode;
                 let ok = match mode {
@@ -251,7 +263,7 @@ impl SliceDecoder<'_> {
                     tl,
                     has_top,
                     has_left,
-                    &mut self.pic.buf.y,
+                    &mut self.pic.buf.planes[0].data,
                     g.off_y,
                     g.stride_y,
                 );
@@ -267,15 +279,15 @@ impl SliceDecoder<'_> {
             let ot = self.nb_chroma(0, -1);
             let has_top = ot.is_some();
             if let Some(o) = ot {
-                top[0].copy_from_slice(&self.pic.buf.cb[o..o + 8]);
-                top[1].copy_from_slice(&self.pic.buf.cr[o..o + 8]);
+                top[0].copy_from_slice(&self.pic.buf.planes[1].data[o..o + 8]);
+                top[1].copy_from_slice(&self.pic.buf.planes[2].data[o..o + 8]);
             }
             let mut has_left_half = [true; 2];
             for yy in 0..8 {
                 match self.nb_chroma(-1, yy) {
                     Some(o) => {
-                        left[0][yy as usize] = self.pic.buf.cb[o];
-                        left[1][yy as usize] = self.pic.buf.cr[o];
+                        left[0][yy as usize] = self.pic.buf.planes[1].data[o];
+                        left[1][yy as usize] = self.pic.buf.planes[2].data[o];
                     }
                     None => has_left_half[yy as usize / 4] = false,
                 }
@@ -283,7 +295,10 @@ impl SliceDecoder<'_> {
             let has_left = has_left_half[0] && has_left_half[1];
             let otl = self.nb_chroma(-1, -1);
             if let Some(o) = otl {
-                tl = [self.pic.buf.cb[o], self.pic.buf.cr[o]];
+                tl = [
+                    self.pic.buf.planes[1].data[o],
+                    self.pic.buf.planes[2].data[o],
+                ];
             }
             let mode = self.mb.chroma_mode;
             let ok = match mode {
@@ -305,7 +320,7 @@ impl SliceDecoder<'_> {
                 tl[0],
                 has_top,
                 has_left_half,
-                &mut self.pic.buf.cb,
+                &mut self.pic.buf.planes[1].data,
                 g.off_c,
                 g.stride_c,
             );
@@ -316,7 +331,7 @@ impl SliceDecoder<'_> {
                 tl[1],
                 has_top,
                 has_left_half,
-                &mut self.pic.buf.cr,
+                &mut self.pic.buf.planes[2].data,
                 g.off_c,
                 g.stride_c,
             );
@@ -328,7 +343,7 @@ impl SliceDecoder<'_> {
 
     /// Neighbour samples for Intra_4x4 block with luma4x4BlkIdx `blk` at (x, y).
     fn edge4(&self, x: i32, y: i32, blk: usize) -> Edge<4, 8> {
-        let buf = &self.pic.buf.y;
+        let buf = &self.pic.buf.planes[0].data;
         let mut e = Edge {
             top: [0; 8],
             left: [0; 4],
@@ -373,7 +388,7 @@ impl SliceDecoder<'_> {
     }
 
     fn edge8(&self, x: i32, y: i32, b8: usize) -> Edge<8, 16> {
-        let buf = &self.pic.buf.y;
+        let buf = &self.pic.buf.planes[0].data;
         let mut e = Edge {
             top: [0; 16],
             left: [0; 8],
@@ -430,9 +445,9 @@ impl SliceDecoder<'_> {
         let g = self.geom;
         let off = g.off_y + (r / 4) * 4 * g.stride_y + (r % 4) * 4;
         if any_ac {
-            idct4_add(&d, &mut self.pic.buf.y, off, g.stride_y);
+            idct4_add(&d, &mut self.pic.buf.planes[0].data, off, g.stride_y);
         } else {
-            dc_add(d[0], 4, &mut self.pic.buf.y, off, g.stride_y);
+            dc_add(d[0], 4, &mut self.pic.buf.planes[0].data, off, g.stride_y);
         }
     }
 
@@ -446,9 +461,9 @@ impl SliceDecoder<'_> {
         let g = self.geom;
         let off = g.off_y + (b8 >> 1) * 8 * g.stride_y + (b8 & 1) * 8;
         if any_ac {
-            idct8_add(&d, &mut self.pic.buf.y, off, g.stride_y);
+            idct8_add(&d, &mut self.pic.buf.planes[0].data, off, g.stride_y);
         } else {
-            dc_add(d[0], 8, &mut self.pic.buf.y, off, g.stride_y);
+            dc_add(d[0], 8, &mut self.pic.buf.planes[0].data, off, g.stride_y);
         }
     }
 
@@ -499,9 +514,9 @@ impl SliceDecoder<'_> {
                 let g = self.geom;
                 let off = g.off_c + (k >> 1) * 4 * g.stride_c + (k & 1) * 4;
                 let plane = if comp == 0 {
-                    &mut self.pic.buf.cb
+                    &mut self.pic.buf.planes[1].data
                 } else {
-                    &mut self.pic.buf.cr
+                    &mut self.pic.buf.planes[2].data
                 };
                 if any_ac {
                     idct4_add(&d, plane, off, g.stride_c);

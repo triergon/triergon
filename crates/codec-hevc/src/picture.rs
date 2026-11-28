@@ -1,8 +1,10 @@
 //! Sample planes, frames and per-picture side information.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 
 use triergon_codec::{Budget, BudgetVec, Error};
+
+pub(crate) use triergon_pixel::{Frame, FramePlane as Plane, FramePool, FrameRef, SharedFrame};
 
 /// Sample storage type: u8 for 8-bit streams, u16 for 9..10-bit streams.
 pub(crate) trait Pixel:
@@ -11,8 +13,7 @@ pub(crate) trait Pixel:
     fn to_i32(self) -> i32;
     fn from_i32(v: i32) -> Self;
     const IS_U8: bool;
-    fn view(f: &AnyFrame) -> Option<&Frame<Self>>;
-    fn slot(pool: &FramePool) -> &Mutex<Option<Frame<Self>>>;
+    fn view(f: &FrameRef) -> Option<&Frame<Self>>;
 }
 
 impl Pixel for u8 {
@@ -25,14 +26,11 @@ impl Pixel for u8 {
         v as u8
     }
     const IS_U8: bool = true;
-    fn view(f: &AnyFrame) -> Option<&Frame<Self>> {
+    fn view(f: &FrameRef) -> Option<&Frame<Self>> {
         match f {
-            AnyFrame::U8(f) => Some(f),
-            AnyFrame::U16(_) => None,
+            FrameRef::U8(f) => Some(f),
+            FrameRef::U16(_) => None,
         }
-    }
-    fn slot(pool: &FramePool) -> &Mutex<Option<Frame<Self>>> {
-        &pool.u8
     }
 }
 
@@ -46,159 +44,26 @@ impl Pixel for u16 {
         v as u16
     }
     const IS_U8: bool = false;
-    fn view(f: &AnyFrame) -> Option<&Frame<Self>> {
+    fn view(f: &FrameRef) -> Option<&Frame<Self>> {
         match f {
-            AnyFrame::U16(f) => Some(f),
-            AnyFrame::U8(_) => None,
+            FrameRef::U16(f) => Some(f),
+            FrameRef::U8(_) => None,
         }
     }
-    fn slot(pool: &FramePool) -> &Mutex<Option<Frame<Self>>> {
-        &pool.u16
-    }
 }
 
-#[derive(Debug)]
-pub(crate) struct Plane<P> {
-    pub(crate) data: BudgetVec<P>,
-    pub(crate) stride: usize,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-}
-
-impl<P: Pixel> Plane<P> {
-    pub(crate) fn try_new(
-        budget: &Budget,
-        width: usize,
-        height: usize,
-        fill: P,
-    ) -> Result<Self, Error> {
-        let stride = (width + 31) & !31;
-        let len = stride.checked_mul(height).ok_or(Error::Overflow)?;
-        Ok(Plane {
-            data: BudgetVec::try_filled(budget, fill, len)?,
-            stride,
-            width,
-            height,
-        })
-    }
-}
-
-/// Three sample planes. They carry their charge, so a frame stays charged wherever it
-/// is kept: DPB, frame pool or a caller's picture.
-#[derive(Debug)]
-pub(crate) struct Frame<P> {
-    pub(crate) planes: [Plane<P>; 3],
-}
-
-impl<P: Pixel> Frame<P> {
-    /// A 4:2:0 frame.
-    pub(crate) fn try_new(
-        budget: &Budget,
-        width: usize,
-        height: usize,
-        fill: P,
-    ) -> Result<Self, Error> {
-        let chroma = (width / 2, height / 2);
-        Self::with_planes(budget, [(width, height), chroma, chroma], fill)
-    }
-    /// A frame of planes of the given (width, height).
-    pub(crate) fn with_planes(
-        budget: &Budget,
-        sizes: [(usize, usize); 3],
-        fill: P,
-    ) -> Result<Self, Error> {
-        let [(w0, h0), (w1, h1), (w2, h2)] = sizes;
-        Ok(Frame {
-            planes: [
-                Plane::try_new(budget, w0, h0, fill)?,
-                Plane::try_new(budget, w1, h1, fill)?,
-                Plane::try_new(budget, w2, h2, fill)?,
-            ],
-        })
-    }
-    pub(crate) fn same_geometry(&self, w: usize, h: usize) -> bool {
-        self.planes[0].width == w && self.planes[0].height == h
-    }
-}
-
-/// A decoded frame of either sample type.
+/// A picture being written by the decoder.
 #[derive(Debug)]
 pub(crate) enum AnyFrame {
     U8(Frame<u8>),
     U16(Frame<u16>),
 }
 
-/// A decoder's spare frames, one per sample type, as in a buffer pool: a frame returns
-/// here when its last holder (the DPB or a caller's picture) drops it.
-#[derive(Debug, Default)]
-pub(crate) struct FramePool {
-    u8: Mutex<Option<Frame<u8>>>,
-    u16: Mutex<Option<Frame<u16>>>,
-}
-
-impl FramePool {
-    /// The spare frame of this sample type if it has this luma size; a spare of another
-    /// size is released.
-    pub(crate) fn take<P: Pixel>(&self, width: usize, height: usize) -> Option<Frame<P>> {
-        P::slot(self)
-            .lock()
-            .ok()?
-            .take()
-            .filter(|f| f.same_geometry(width, height))
-    }
-
-    fn put(&self, frame: &mut AnyFrame) {
-        fn keep<P>(slot: &Mutex<Option<Frame<P>>>, frame: &mut Frame<P>) {
-            if let Ok(mut spare) = slot.lock()
-                && spare.is_none()
-            {
-                *spare = Some(Frame {
-                    planes: frame.planes.each_mut().map(|plane| {
-                        let empty = BudgetVec::new(plane.data.budget());
-                        Plane {
-                            data: std::mem::replace(&mut plane.data, empty),
-                            ..*plane
-                        }
-                    }),
-                });
-            }
-        }
-        match frame {
-            AnyFrame::U8(f) => keep(&self.u8, f),
-            AnyFrame::U16(f) => keep(&self.u16, f),
-        }
-    }
-}
-
-/// A frame shared by the DPB and the output pictures that show it.
-#[derive(Debug)]
-pub(crate) struct SharedFrame {
-    frame: AnyFrame,
-    pool: Weak<FramePool>,
-}
-
-impl SharedFrame {
-    pub(crate) fn new(frame: AnyFrame, pool: &Arc<FramePool>) -> Arc<Self> {
-        Arc::new(SharedFrame {
-            frame,
-            pool: Arc::downgrade(pool),
-        })
-    }
-}
-
-impl core::ops::Deref for SharedFrame {
-    type Target = AnyFrame;
-
-    #[inline]
-    fn deref(&self) -> &AnyFrame {
-        &self.frame
-    }
-}
-
-impl Drop for SharedFrame {
-    fn drop(&mut self) {
-        if let Some(pool) = self.pool.upgrade() {
-            pool.put(&mut self.frame);
+impl AnyFrame {
+    pub(crate) fn share(self, pool: &Arc<FramePool>) -> FrameRef {
+        match self {
+            Self::U8(frame) => FrameRef::U8(SharedFrame::new(frame, pool)),
+            Self::U16(frame) => FrameRef::U16(SharedFrame::new(frame, pool)),
         }
     }
 }

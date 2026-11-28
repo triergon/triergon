@@ -275,6 +275,7 @@ dependencies = [
  "triergon-codec",
  "triergon-framing",
  "triergon-harness-protocol",
+ "triergon-pixel",
 ]
 
 [[package]]
@@ -285,6 +286,7 @@ dependencies = [
  "triergon-codec",
  "triergon-framing",
  "triergon-harness-protocol",
+ "triergon-pixel",
 ]
 
 [[package]]
@@ -431,6 +433,9 @@ dependencies = [
 [[package]]
 name = "triergon-pixel"
 version = "0.0.0"
+dependencies = [
+ "triergon-core",
+]
 
 [[package]]
 name = "triergon-playback"

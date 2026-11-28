@@ -1205,13 +1205,15 @@ impl SliceDecoder<'_> {
         let buf = &mut self.pic.buf;
         for y in 0..16 {
             let o = g.off_y + y * g.stride_y;
-            buf.y[o..o + 16].copy_from_slice(&samples[y * 16..y * 16 + 16]);
+            buf.planes[0].data[o..o + 16].copy_from_slice(&samples[y * 16..y * 16 + 16]);
         }
         if self.s.chroma {
             for y in 0..8 {
                 let o = g.off_c + y * g.stride_c;
-                buf.cb[o..o + 8].copy_from_slice(&samples[256 + y * 8..256 + y * 8 + 8]);
-                buf.cr[o..o + 8].copy_from_slice(&samples[320 + y * 8..320 + y * 8 + 8]);
+                buf.planes[1].data[o..o + 8]
+                    .copy_from_slice(&samples[256 + y * 8..256 + y * 8 + 8]);
+                buf.planes[2].data[o..o + 8]
+                    .copy_from_slice(&samples[320 + y * 8..320 + y * 8 + 8]);
             }
         }
         // mb_qp_delta is not present: QPY unchanged; I_PCM uses qP = 0 for deblocking.

@@ -54,9 +54,8 @@ fn out_of_set(name: &str) -> bool {
 fn frame_bytes(p: &Picture) -> Vec<u8> {
     let mut v = Vec::with_capacity(p.width * p.height * 3 / 2);
     for pl in &p.planes {
-        for r in 0..pl.height {
-            v.extend_from_slice(pl.row(r));
-        }
+        assert!(matches!(pl.row(0), triergon_codec_h264::Row::U8(_)));
+        pl.write_raw(&mut v);
     }
     v
 }

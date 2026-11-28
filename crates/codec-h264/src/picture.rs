@@ -34,56 +34,7 @@ pub(crate) fn array_mut<T, const N: usize>(s: &mut [T], at: usize) -> &mut [T; N
     (&mut s[at..at + N]).try_into().unwrap()
 }
 
-/// Planar 4:2:0 8-bit frame buffer (luma dimensions are multiples of 16). The planes carry
-/// their charge, so output pictures sharing the buffer keep it charged.
-#[derive(Debug)]
-pub(crate) struct FrameBuf {
-    pub(crate) y: BudgetVec<u8>,
-    pub(crate) cb: BudgetVec<u8>,
-    pub(crate) cr: BudgetVec<u8>,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-    pub(crate) cwidth: usize,
-    pub(crate) cheight: usize,
-}
-
-impl FrameBuf {
-    /// A buffer without samples.
-    pub(crate) fn empty(budget: &Budget) -> FrameBuf {
-        FrameBuf {
-            y: BudgetVec::new(budget),
-            cb: BudgetVec::new(budget),
-            cr: BudgetVec::new(budget),
-            width: 0,
-            height: 0,
-            cwidth: 0,
-            cheight: 0,
-        }
-    }
-
-    /// Monochrome streams keep the 128-filled chroma planes.
-    pub(crate) fn new(width: usize, height: usize, budget: &Budget) -> Result<FrameBuf, Error> {
-        let (cw, ch) = (width / 2, height / 2);
-        Ok(FrameBuf {
-            y: BudgetVec::try_filled(budget, 0, width * height)?,
-            cb: BudgetVec::try_filled(budget, 128, cw * ch)?,
-            cr: BudgetVec::try_filled(budget, 128, cw * ch)?,
-            width,
-            height,
-            cwidth: cw,
-            cheight: ch,
-        })
-    }
-
-    pub(crate) fn try_clone(&self) -> Result<FrameBuf, Error> {
-        Ok(FrameBuf {
-            y: self.y.try_clone()?,
-            cb: self.cb.try_clone()?,
-            cr: self.cr.try_clone()?,
-            ..*self
-        })
-    }
-}
+pub(crate) type FrameBuf = triergon_pixel::Frame<u8>;
 
 /// Motion data of one coded picture (frame, or one field). Indexed MB-major:
 /// mv: `mb * 16 + raster4x4` (`mb * 4 + 8x8 index` when `corners`), ref_idx/ref_id:
@@ -330,7 +281,7 @@ pub(crate) struct FrameStore {
     pub(crate) number: usize,
     /// Shared with output pictures; the decoder writes only into an unshared buffer. None
     /// before first use and while the store's picture is being decoded.
-    pub(crate) buf: Option<std::sync::Arc<FrameBuf>>,
+    pub(crate) buf: Option<std::sync::Arc<triergon_pixel::SharedFrame<u8>>>,
     /// Frame motion in `motion[0]`, or top / bottom field motion in `motion[0]` / `motion[1]`.
     pub(crate) motion: [Motion; 2],
     pub(crate) uid: u32,

@@ -17,6 +17,8 @@ fn inval(what: &'static str) -> DecodeError {
 pub(crate) struct Vui {
     pub(crate) sar: (u32, u32),
     pub(crate) video_full_range: bool,
+    pub(crate) video_signal_type_present: bool,
+    pub(crate) colour_description_present: bool,
     pub(crate) colour_primaries: u8,
     pub(crate) transfer_characteristics: u8,
     pub(crate) matrix_coefficients: u8,
@@ -274,10 +276,12 @@ fn parse_vui(r: &mut BitReader<'_>) -> R<Vui> {
     if r.bit() {
         r.bit(); // overscan_appropriate_flag
     }
-    if r.bit() {
+    v.video_signal_type_present = r.bit();
+    if v.video_signal_type_present {
         r.read(3); // video_format
         v.video_full_range = r.bit();
-        if r.bit() {
+        v.colour_description_present = r.bit();
+        if v.colour_description_present {
             v.colour_primaries = r.read(8) as u8;
             v.transfer_characteristics = r.read(8) as u8;
             v.matrix_coefficients = r.read(8) as u8;
