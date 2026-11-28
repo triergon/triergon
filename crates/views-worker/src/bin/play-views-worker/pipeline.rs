@@ -335,12 +335,12 @@ pub(super) fn play_with_subtitles(
         extract_fonts: true,
         ..ScriptOptions::default()
     };
-    let mut script = Script::parse(pool, &read_file(pool, subtitles)?, &options)?;
+    let script = Script::parse(pool, &read_file(pool, subtitles)?, &options)?;
     let settings = Settings::new(Size::new(WIDTH as u32, HEIGHT as u32));
     let mut renderer = Renderer::new(pool, &settings, &Fonts::default())?;
     for &now_ms in times_ms {
         let time = Timestamp::from_milliseconds(now_ms);
-        observer.subtitle(now_ms, renderer.render(&mut script, time)?)?;
+        observer.subtitle(now_ms, renderer.render(&script, time)?)?;
     }
     Ok(())
 }

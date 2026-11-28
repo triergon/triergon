@@ -16,9 +16,10 @@ pub use style::{
     Rgba, Style, VAlign,
 };
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Bytes, Charged, Error, Result, WorkBudget};
 
 use crate::number::header_int;
 use crate::scan::{next_token, starts_with_ignore_case, trim_start, until_nul};
@@ -70,6 +71,8 @@ pub struct Options<'a> {
 #[derive(Debug)]
 pub struct Script {
     id: u64,
+    alive: Arc<Charged<AtomicBool>>,
+    next_event: u64,
     budget: Budget,
     limits: Limits,
     extract_fonts: bool,
@@ -91,6 +94,12 @@ pub struct Script {
     earliest_end: i64,
 }
 
+impl Drop for Script {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
 impl Script {
     /// An empty script for a stream (`ass_new_track`): libass's default style
     /// and nothing else. Feed it with [`Script::process_codec_private`] and
@@ -107,6 +116,12 @@ impl Script {
             .map_err(|e| e.error)?;
         Ok(Self {
             id: SCRIPTS.fetch_add(1, Ordering::Relaxed),
+            alive: Arc::new(Charged::try_new(
+                budget,
+                size_of::<Charged<AtomicBool>>() + 2 * size_of::<usize>(),
+                || AtomicBool::new(true),
+            )?),
+            next_event: 0,
             budget: budget.clone(),
             limits: options.limits,
             extract_fonts: options.extract_fonts,
@@ -292,9 +307,12 @@ impl Script {
         self.events.as_slice()
     }
 
-    /// The events, for the renderer's records.
-    pub(crate) fn events_mut(&mut self) -> &mut [Event] {
-        self.events.as_mut_slice()
+    pub(crate) fn lifetime(&self) -> &Arc<Charged<AtomicBool>> {
+        &self.alive
+    }
+
+    pub(crate) fn event_revision(&self) -> (u64, usize) {
+        (self.next_event, self.events.len())
     }
 
     /// The index into [`Script::styles`] of the style named `Default` last,
@@ -560,12 +578,17 @@ impl Script {
         Ok(())
     }
 
-    fn push_event(&mut self, event: Event) -> Result<()> {
+    fn push_event(&mut self, mut event: Event) -> Result<()> {
         if self.events.len() >= self.limits.events {
             return Err(Error::Policy("ass events"));
         }
-        self.earliest_end = self.earliest_end.min(event.end());
-        self.events.try_push(event).map_err(|e| e.error)
+        let next = self.next_event.checked_add(1).ok_or(Error::Overflow)?;
+        event.ordinal = self.next_event;
+        let earliest_end = self.earliest_end.min(event.end());
+        self.events.try_push(event).map_err(|e| e.error)?;
+        self.earliest_end = earliest_end;
+        self.next_event = next;
+        Ok(())
     }
 
     /// Whether `read_order` was seen: by the bitmap while it is active, else

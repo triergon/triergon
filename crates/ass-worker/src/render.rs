@@ -261,7 +261,7 @@ impl Case<'_> {
             ..Options::default()
         };
         let start = Instant::now();
-        let mut frames = |script: &mut Script, frames: Frames_| -> Result<()> {
+        let mut frames = |script: &Script, frames: Frames_| -> Result<()> {
             for now in frames.times() {
                 let frame = renderer.render(script, Timestamp::from_milliseconds(now))?;
                 out.frame(now, frame.change, frame.images)?;
@@ -273,8 +273,8 @@ impl Case<'_> {
             self.run_stream(&mut script, &mut frames)?;
             Some(script)
         } else {
-            let mut script = parse(budget, data, &options)?;
-            if let Some(script) = &mut script {
+            let script = parse(budget, data, &options)?;
+            if let Some(script) = &script {
                 for f in &self.fixture.frames {
                     frames(script, *f)?;
                 }
@@ -294,7 +294,7 @@ impl Case<'_> {
     fn run_stream(
         &self,
         script: &mut Script,
-        frames: &mut impl FnMut(&mut Script, Frames_) -> Result<()>,
+        frames: &mut impl FnMut(&Script, Frames_) -> Result<()>,
     ) -> Result<()> {
         for command in &self.fixture.commands {
             match command {

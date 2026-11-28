@@ -142,11 +142,11 @@ pub(super) fn play(
     let len = usize::try_from(file.metadata()?.len())?;
     let mut bytes = BudgetVec::try_filled(&pool, 0, len)?;
     file.read_exact(&mut bytes)?;
-    let mut script = Script::parse(&pool, &bytes, &options)?;
+    let script = Script::parse(&pool, &bytes, &options)?;
     drop(bytes);
     let settings = Settings::new(Size::new(WIDTH, HEIGHT));
     let mut renderer = Renderer::new(&pool, &settings, &Fonts::default())?;
-    let frame = renderer.render(&mut script, Timestamp::from_milliseconds(time))?;
+    let frame = renderer.render(&script, Timestamp::from_milliseconds(time))?;
     let images = frame
         .images
         .iter()

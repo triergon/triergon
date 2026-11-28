@@ -281,10 +281,10 @@ impl Case {
             ..Options::default()
         };
         if !self.stream {
-            let mut script =
+            let script =
                 Script::parse(budget, &self.data, &options).map_err(|e| format!("{e:?}"))?;
             for &now in &self.times {
-                frame(&mut renderer, &mut script, now, out);
+                frame(&mut renderer, &script, now, out);
             }
             return Ok(());
         }
@@ -314,7 +314,7 @@ impl Case {
                 }
                 Command::Frames(frames) => {
                     for now in frames.times().take(200) {
-                        frame(&mut renderer, &mut script, now, out);
+                        frame(&mut renderer, &script, now, out);
                     }
                     Ok(())
                 }
@@ -329,7 +329,7 @@ impl Case {
 }
 
 /// Renders one frame and records it.
-fn frame(renderer: &mut Renderer, script: &mut Script, now: i64, out: &mut String) {
+fn frame(renderer: &mut Renderer, script: &Script, now: i64, out: &mut String) {
     let outcome = match renderer.render(script, Timestamp::from_milliseconds(now)) {
         Ok(frame) => {
             let change = match frame.change {

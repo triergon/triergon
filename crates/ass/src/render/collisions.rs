@@ -4,35 +4,91 @@
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Charged, Result, WorkBudget};
 
 use super::images::Image;
-use crate::{Event, EventState, VAlign, charge};
+use crate::{Event, EventState, Script, VAlign, charge};
 
-/// Where an event was placed by collision handling, kept with the event
-/// across frames. A record made by another renderer counts as none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Placed {
-    renderer: u32,
-    rect: Rect,
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Placement {
+    ordinal: u64,
+    pub(super) rect: Rect,
 }
 
-impl Placed {
-    /// The record for `renderer`, reset when another renderer made it.
-    fn for_renderer(&mut self, renderer: u32) -> &mut Self {
-        if self.renderer != renderer {
-            *self = Self {
-                renderer,
-                ..Self::default()
-            };
-        }
-        self
-    }
+#[derive(Debug)]
+pub(super) struct History {
+    script: Arc<Charged<AtomicBool>>,
+    revision: (u64, usize),
+    placements: BudgetVec<Placement>,
+}
 
-    fn clear(&mut self) {
-        self.rect = Rect::default();
+/// Align saved placements with the retained events after an append or prune.
+fn update(history: &mut History, script: &Script) -> Result<()> {
+    let placements = &mut history.placements;
+    let previous_len = placements.len();
+    let events = script.events();
+    if events.len() > previous_len {
+        placements.try_resize(events.len(), Placement::default())?;
     }
+    let mut previous = 0;
+    for (index, event) in events.iter().enumerate() {
+        while previous < previous_len && placements[previous].ordinal < event.ordinal {
+            previous += 1;
+        }
+        // Retained events can only move earlier, so no unread slot is overwritten.
+        let rect = if previous < previous_len && placements[previous].ordinal == event.ordinal {
+            previous += 1;
+            placements[previous - 1].rect
+        } else {
+            Rect::default()
+        };
+        placements[index] = Placement {
+            ordinal: event.ordinal,
+            rect,
+        };
+    }
+    placements.truncate(events.len());
+    history.revision = script.event_revision();
+    Ok(())
+}
+
+pub(super) fn history<'h>(
+    histories: &'h mut BudgetVec<History>,
+    script: &Script,
+    budget: &Budget,
+) -> Result<&'h mut [Placement]> {
+    let lifetime = script.lifetime();
+    let index = if let Some(index) = histories
+        .iter()
+        .position(|h| Arc::ptr_eq(&h.script, lifetime))
+    {
+        index
+    } else {
+        let mut live = 0;
+        for index in 0..histories.len() {
+            if histories[index].script.load(Ordering::Relaxed) {
+                histories.swap(live, index);
+                live += 1;
+            }
+        }
+        histories.truncate(live);
+        histories
+            .try_push(History {
+                script: Arc::clone(lifetime),
+                revision: (0, 0),
+                placements: BudgetVec::new(budget),
+            })
+            .map_err(|e| e.error)?;
+        live
+    };
+    let history = &mut histories[index];
+    if history.revision != script.event_revision() {
+        update(history, script)?;
+    }
+    Ok(history.placements.as_mut_slice())
 }
 
 /// One rendered event's box and images.
@@ -271,10 +327,9 @@ fn fit(s: Rect, fixed: &mut Fixed, up: bool, work: &mut WorkBudget) -> Result<i3
 /// record changes, so a refused reservation leaves the records as they were.
 pub(super) fn fix(
     events: &mut [EventBox],
-    placed: &mut [Placed],
+    placed: &mut [Rect],
     images: &mut [Image],
     used: &mut Fixed,
-    renderer: u32,
     frame_height: i32,
     work: &mut WorkBudget,
 ) -> Result<()> {
@@ -286,20 +341,19 @@ pub(super) fn fix(
         if !event.takes_part() {
             continue;
         }
-        let record = record.for_renderer(renderer);
-        if record.rect.height() <= 0 {
+        if record.height() <= 0 {
             continue;
         }
-        let s = record.rect;
-        if record.rect.height() != event.rect.height() {
-            record.clear();
+        let s = *record;
+        if record.height() != event.rect.height() {
+            *record = Rect::default();
         }
         if used.as_slice().iter().any(|u| s.overlaps(u)) {
-            record.clear();
+            *record = Rect::default();
         }
-        if record.rect.height() > 0 {
-            used.push(record.rect)?;
-            let by = record.rect.y0.wrapping_sub(event.rect.y0);
+        if record.height() > 0 {
+            used.push(*record)?;
+            let by = record.y0.wrapping_sub(event.rect.y0);
             shift(event, images, by, frame_height);
         }
     }
@@ -308,18 +362,14 @@ pub(super) fn fix(
         if !event.takes_part() {
             continue;
         }
-        let record = record.for_renderer(renderer);
-        if record.rect.height() != 0 {
+        if record.height() != 0 {
             continue;
         }
         let by = fit(event.rect, used, event.moves_up, work)?;
         if by != 0 {
             shift(event, images, by, frame_height);
         }
-        *record = Placed {
-            renderer,
-            rect: event.rect,
-        };
+        *record = event.rect;
     }
     Ok(())
 }

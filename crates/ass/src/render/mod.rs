@@ -22,16 +22,13 @@ mod shaping;
 mod text;
 mod wrap;
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, Time, TimeBase, WorkBudget};
 use triergon_raster::compat::libass::{Clip as ClipRect, ClipFrame, FrameScale};
 use triergon_raster::{Matrix, Rect};
 
 use crate::{Context, EventState, Script, charge};
 use bitmaps::{Combined, Painter};
-use collisions::EventBox;
-pub(crate) use collisions::Placed;
+use collisions::{EventBox, History};
 pub use fonts::Fonts;
 use fonts::Library;
 pub use geometry::{CacheLimits, FrameMargins, Settings, Size};
@@ -75,9 +72,6 @@ pub(super) fn fit<T>(store: &mut BudgetVec<T>) -> Result<()> {
     Ok(())
 }
 
-/// Identities of renderers, which collision records are tied to.
-static RENDERERS: AtomicU32 = AtomicU32::new(1);
-
 /// A position on the script's timeline in signed whole milliseconds.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,14 +102,14 @@ impl TryFrom<Time> for Timestamp {
 /// use triergon_core::{Budget, Bytes};
 ///
 /// let budget = Budget::new(256 << 20)?;
-/// let font = Bytes::copy_from_slice(&budget, &std::fs::read("Arimo-Regular.ttf")?)?;
+/// let font = Bytes::try_from_vec(&budget, std::fs::read("Arimo-Regular.ttf")?).map_err(|e| e.error)?;
 /// let fonts = Fonts { attached: vec![font], ..Fonts::default() };
 /// let mut settings = Settings::new(Size::new(1920, 1080));
 /// settings.storage = Some(Size::new(1280, 720));
 /// let mut renderer = Renderer::new(&budget, &settings, &fonts)?;
-/// let mut script = Script::parse(&budget, &std::fs::read("subtitles.ass")?, &Options::default())?;
+/// let script = Script::parse(&budget, &std::fs::read("subtitles.ass")?, &Options::default())?;
 /// let time = Timestamp::from_milliseconds(1500);
-/// for image in renderer.render(&mut script, time)?.images {
+/// for image in renderer.render(&script, time)?.images {
 ///     let _ = (image.kind, image.x, image.y, image.colour, image.rows());
 /// }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -123,15 +117,14 @@ impl TryFrom<Time> for Timestamp {
 #[derive(Debug)]
 pub struct Renderer {
     canvas: Canvas,
-    id: u32,
     pipeline: Pipeline,
     /// The images of the last frame rendered, which [`Frame`] shows.
     last_frame: BudgetVec<Image>,
     /// The frame being assembled, then the one before it.
     next_frame: BudgetVec<Image>,
     boxes: BudgetVec<EventBox>,
-    // Renderer-owned placement indexing cost up to 0.199% more instructions.
-    placed: BudgetVec<Placed>,
+    placed: BudgetVec<collisions::Rect>,
+    histories: BudgetVec<History>,
     used: collisions::Fixed,
     /// The work the last call to [`Renderer::render`] spent.
     #[cfg(feature = "work-probe")]
@@ -168,7 +161,6 @@ impl Renderer {
     pub fn new(budget: &Budget, settings: &Settings, fonts: &Fonts) -> Result<Self> {
         Ok(Self {
             canvas: Canvas::new(settings)?,
-            id: RENDERERS.fetch_add(1, Ordering::Relaxed),
             pipeline: Pipeline {
                 budget: budget.clone(),
                 library: Library::new(budget, fonts)?,
@@ -186,6 +178,7 @@ impl Renderer {
             next_frame: BudgetVec::new(budget),
             boxes: BudgetVec::new(budget),
             placed: BudgetVec::new(budget),
+            histories: BudgetVec::new(budget),
             used: collisions::Fixed::new(budget),
             #[cfg(feature = "work-probe")]
             work_spent: 0,
@@ -196,8 +189,7 @@ impl Renderer {
     /// libass lists them (event by event in layer and read order, each
     /// event's background, shadows, borders and fills; fully transparent
     /// images left out), and how they differ from the previous frame's.
-    /// Collision handling remembers each event's place in `script` for later
-    /// frames.
+    /// Each renderer keeps its own collision placements for later frames.
     ///
     /// A script without events gives no images and [`Change::Content`], as
     /// libass gives when it renders nothing; the next frame is then compared
@@ -209,7 +201,7 @@ impl Renderer {
     /// `Unsupported` when a selected font requires unsupported character
     /// mapping, AAT layout, or default glyph hinting. The previous frame is
     /// kept for comparison after an error.
-    pub fn render(&mut self, script: &mut Script, now: Timestamp) -> Result<Frame<'_>> {
+    pub fn render(&mut self, script: &Script, now: Timestamp) -> Result<Frame<'_>> {
         if script.events().is_empty() {
             #[cfg(feature = "work-probe")]
             {
@@ -245,12 +237,7 @@ impl Renderer {
 
     /// Renders every shown event, handles collisions and makes the result
     /// the last frame; how it differs from the one before.
-    fn render_frame(
-        &mut self,
-        script: &mut Script,
-        now: i64,
-        work: &mut WorkBudget,
-    ) -> Result<Change> {
+    fn render_frame(&mut self, script: &Script, now: i64, work: &mut WorkBudget) -> Result<Change> {
         let settings = &self.canvas.settings;
         let pipeline = &mut self.pipeline;
         pipeline
@@ -284,16 +271,13 @@ impl Renderer {
         boxes
             .as_mut_slice()
             .sort_unstable_by_key(|b| (b.layer, b.read_order, b.event));
-        // Collision records are worked on in scratch and kept with the
-        // events only once the whole frame has been made: a refused frame
-        // leaves them as they were.
+        // Publish collision placements only after the frame is complete.
+        let saved = collisions::history(&mut self.histories, script, &pipeline.budget)?;
         let placed = &mut self.placed;
         placed.clear();
         placed.try_reserve_exact(boxes.len())?;
         for b in boxes.as_slice() {
-            placed
-                .try_push(script.events()[b.event].placed)
-                .map_err(|e| e.error)?;
+            placed.try_push(saved[b.event].rect).map_err(|e| e.error)?;
         }
         let mut records = placed.as_mut_slice();
         for layer in boxes.as_mut_slice().chunk_by_mut(|a, b| a.layer == b.layer) {
@@ -304,7 +288,6 @@ impl Renderer {
                 group,
                 pipeline.event_images.as_mut_slice(),
                 &mut self.used,
-                self.id,
                 self.canvas.height,
                 work,
             )?;
@@ -317,7 +300,7 @@ impl Renderer {
             }
         }
         for (b, record) in boxes.as_slice().iter().zip(self.placed.as_slice()) {
-            script.events_mut()[b.event].placed = *record;
+            saved[b.event].rect = *record;
         }
         images::drop_transparent(next);
         let change = Change::between(&self.last_frame, next);

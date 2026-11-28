@@ -59,11 +59,8 @@ fn renderer(budget: &Budget) -> Renderer {
 fn an_event_draws_its_shadows_then_borders_then_fills() {
     let budget = Budget::new(64 << 20).unwrap();
     let mut renderer = renderer(&budget);
-    let mut script = script(&budget, "Dialogue: 0,0:00:00.00,0:00:02.00,Default,ABC\n");
-    let images = renderer
-        .render(&mut script, milliseconds(1000))
-        .unwrap()
-        .images;
+    let script = script(&budget, "Dialogue: 0,0:00:00.00,0:00:02.00,Default,ABC\n");
+    let images = renderer.render(&script, milliseconds(1000)).unwrap().images;
     let kinds: Vec<ImageKind> = images.iter().map(|i| i.kind).collect();
     assert_eq!(
         kinds,
@@ -80,7 +77,7 @@ fn an_event_draws_its_shadows_then_borders_then_fills() {
     // Nothing is shown after the event ends.
     assert!(
         renderer
-            .render(&mut script, milliseconds(2000))
+            .render(&script, milliseconds(2000))
             .unwrap()
             .images
             .is_empty()
@@ -98,12 +95,9 @@ fn margins_come_from_the_last_reset_style() {
          [Events]\nFormat: Layer, Start, End, Style, Text\n\
          Dialogue: 0,0:00:00.00,0:00:02.00,Default,A\n\
          Dialogue: 1,0:00:00.00,0:00:02.00,Default,A{\\rRaised}\n";
-    let mut script = Script::parse(&budget, text.as_bytes(), &Options::default()).unwrap();
+    let script = Script::parse(&budget, text.as_bytes(), &Options::default()).unwrap();
     let mut renderer = renderer(&budget);
-    let images = renderer
-        .render(&mut script, milliseconds(1000))
-        .unwrap()
-        .images;
+    let images = renderer.render(&script, milliseconds(1000)).unwrap().images;
     let fills: Vec<i32> = images
         .iter()
         .filter(|i| i.kind == ImageKind::Fill)
@@ -117,13 +111,14 @@ fn margins_come_from_the_last_reset_style() {
 #[test]
 fn colliding_events_stack_and_keep_their_place() {
     let budget = Budget::new(64 << 20).unwrap();
+    let mut other = renderer(&budget);
     let mut renderer = renderer(&budget);
-    let mut script = script(
+    let script = script(
         &budget,
-        "Dialogue: 0,0:00:00.00,0:00:04.00,Default,AB\n\
+        "Dialogue: 0,0:00:00.00,0:00:03.00,Default,AB\n\
          Dialogue: 0,0:00:01.00,0:00:04.00,Default,CA\n",
     );
-    let fill_tops = |renderer: &mut Renderer, script: &mut Script, now| -> Vec<i32> {
+    let fill_tops = |renderer: &mut Renderer, script: &Script, now| -> Vec<i32> {
         let images = renderer.render(script, milliseconds(now)).unwrap().images;
         images
             .iter()
@@ -131,47 +126,42 @@ fn colliding_events_stack_and_keep_their_place() {
             .map(|i| i.y)
             .collect()
     };
-    let alone = fill_tops(&mut renderer, &mut script, 500);
-    let stacked = fill_tops(&mut renderer, &mut script, 1500);
+    let alone = fill_tops(&mut renderer, &script, 500);
+    let stacked = fill_tops(&mut renderer, &script, 1500);
     assert_eq!(stacked.len(), 2);
     // The first keeps its place; the second moves up above it.
     assert_eq!(stacked[0], alone[0]);
     assert!(stacked[1] < stacked[0]);
-    assert_eq!(fill_tops(&mut renderer, &mut script, 2500), stacked);
+    assert_eq!(fill_tops(&mut renderer, &script, 2500), stacked);
+    let unstacked = fill_tops(&mut other, &script, 3500);
+    assert_eq!(unstacked.len(), 1);
+    assert!(unstacked[0] > stacked[1]);
+    assert_eq!(fill_tops(&mut renderer, &script, 3500), [stacked[1]]);
 }
 
 #[test]
 fn clips_and_karaoke_split_images() {
     let budget = Budget::new(64 << 20).unwrap();
     let mut renderer = renderer(&budget);
-    let mut events = script(
+    let events = script(
         &budget,
         "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\bord0\\shad0\\kf100}ABC\n",
     );
     // Halfway through the syllable the fill is split in two colours.
-    let images = renderer
-        .render(&mut events, milliseconds(500))
-        .unwrap()
-        .images;
+    let images = renderer.render(&events, milliseconds(500)).unwrap().images;
     let colours: Vec<u32> = images.iter().map(|i| i.colour.0).collect();
     assert_eq!(colours, [0xffff_ff00, 0xff00_0000]);
-    let mut events = script(
+    let events = script(
         &budget,
         "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\bord0\\shad0\\iclip(0,0,320,360)}ABC\n",
     );
-    let images = renderer
-        .render(&mut events, milliseconds(500))
-        .unwrap()
-        .images;
+    let images = renderer.render(&events, milliseconds(500)).unwrap().images;
     assert!(images.iter().all(|i| i.x >= 640), "{images:?}");
-    let mut events = script(
+    let events = script(
         &budget,
         "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\bord0\\shad0\\clip(m 0 0 l 1 0 1 1 0 1)}ABC\n",
     );
-    let images = renderer
-        .render(&mut events, milliseconds(500))
-        .unwrap()
-        .images;
+    let images = renderer.render(&events, milliseconds(500)).unwrap().images;
     // The clip misses the text: its image is kept, empty.
     assert!(images.iter().all(|i| i.width() == 0 && i.height() == 0));
     // A clip drawing without a contour empties every image as well; an
@@ -186,16 +176,13 @@ fn clips_and_karaoke_split_images() {
         ("clip", NEAR, true),
         ("clip", FAR, false),
     ] {
-        let mut events = script(
+        let events = script(
             &budget,
             &format!(
                 "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{{\\bord0\\shad0\\{clip}({drawing})}}ABC\n"
             ),
         );
-        let images = renderer
-            .render(&mut events, milliseconds(500))
-            .unwrap()
-            .images;
+        let images = renderer.render(&events, milliseconds(500)).unwrap().images;
         assert!(!images.is_empty());
         assert!(
             images.iter().all(|i| (i.width() == 0) == empty),
@@ -213,21 +200,21 @@ fn frames_report_what_changed_since_the_last() {
         "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\move(100,100,300,100)}ABC\n\
          Dialogue: 0,0:00:00.00,0:00:04.00,Default,CAB\n",
     );
-    let change = |renderer: &mut Renderer, script: &mut Script, now| {
+    let change = |renderer: &mut Renderer, script: &Script, now| {
         renderer.render(script, milliseconds(now)).unwrap().change
     };
-    assert_eq!(change(&mut renderer, &mut script, 0), Change::Content);
-    assert_eq!(change(&mut renderer, &mut script, 0), Change::None);
+    assert_eq!(change(&mut renderer, &script, 0), Change::Content);
+    assert_eq!(change(&mut renderer, &script, 0), Change::None);
     // 50 script pixels a frame: 100 frame pixels, the same bitmaps.
-    assert_eq!(change(&mut renderer, &mut script, 500), Change::Positions);
-    assert_eq!(change(&mut renderer, &mut script, 2500), Change::Content);
-    assert_eq!(change(&mut renderer, &mut script, 3000), Change::None);
+    assert_eq!(change(&mut renderer, &script, 500), Change::Positions);
+    assert_eq!(change(&mut renderer, &script, 2500), Change::Content);
+    assert_eq!(change(&mut renderer, &script, 3000), Change::None);
     // Without events nothing is rendered; the next frame is compared with
     // the last one that was.
     script.prune_events(5000);
-    assert_eq!(change(&mut renderer, &mut script, 5000), Change::Content);
-    let mut again = steady_line(&budget);
-    assert_eq!(change(&mut renderer, &mut again, 1000), Change::None);
+    assert_eq!(change(&mut renderer, &script, 5000), Change::Content);
+    let again = steady_line(&budget);
+    assert_eq!(change(&mut renderer, &again, 1000), Change::None);
 }
 
 /// The caches keep what the last frame shows however small their limits, so
@@ -244,16 +231,11 @@ fn caches_without_room_keep_what_the_last_frame_shows() {
     settings.storage = Some(Size::new(640, 360));
     settings.cache = cache_limits(0, 0);
     let mut renderer = Renderer::new(&budget, &settings, &fonts).unwrap();
-    let mut script = script(
+    let script = script(
         &budget,
         "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\blur2}ABC\n",
     );
-    let mut change = |now| {
-        renderer
-            .render(&mut script, milliseconds(now))
-            .unwrap()
-            .change
-    };
+    let mut change = |now| renderer.render(&script, milliseconds(now)).unwrap().change;
     assert_eq!(change(0), Change::Content);
     assert_eq!(change(500), Change::None);
     assert_eq!(change(1000), Change::None);
@@ -273,12 +255,12 @@ fn images_outlive_the_renderer_and_move_between_threads() {
     settings.storage = Some(Size::new(640, 360));
     settings.cache = cache_limits(0, 0);
     let mut renderer = Renderer::new(&budget, &settings, &fonts).unwrap();
-    let mut script = script(
+    let script = script(
         &budget,
         "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\t(\\frz90)\\bord2}ABC\n",
     );
     let images = renderer
-        .render(&mut script, milliseconds(0))
+        .render(&script, milliseconds(0))
         .unwrap()
         .images
         .to_vec();
@@ -296,7 +278,7 @@ fn images_outlive_the_renderer_and_move_between_threads() {
     // Later frames draw anew, and with no room the caches cut whatever is
     // let go, the other thread's clones too.
     for now in [500, 1000, 1500] {
-        renderer.render(&mut script, milliseconds(now)).unwrap();
+        renderer.render(&script, milliseconds(now)).unwrap();
     }
     drop(renderer);
     assert_eq!(rows(&images), shown);
@@ -327,15 +309,13 @@ fn caches_hold_at_most_their_limits_beyond_the_frame() {
         settings.cache = limits;
         let mut renderer = Renderer::new(&budget, &settings, &fonts).unwrap();
         // Every frame turns the line further: new bitmaps and composites.
-        let mut script = script(
+        let script = script(
             &budget,
             "Dialogue: 0,0:00:00.00,0:00:09.00,Default,{\\t(0,8000,\\frz360)\\blur1}ABC CAB\n",
         );
         (0..80)
             .map(|frame| {
-                renderer
-                    .render(&mut script, milliseconds(frame * 100))
-                    .unwrap();
+                renderer.render(&script, milliseconds(frame * 100)).unwrap();
                 budget.used()
             })
             .collect::<Vec<_>>()
@@ -360,7 +340,7 @@ fn a_renderer_alternating_between_scripts_draws_each_as_alone() {
     let budget = Budget::new(64 << 20).unwrap();
     let first = "Dialogue: 0,0:00:00.00,0:00:04.00,Default,{\\blur1}ABC\n";
     let second = "Dialogue: 0,0:00:00.00,0:00:04.00,Default,{\\be2\\an7\\pos(20,20)}CAB\n";
-    let frame = |renderer: &mut Renderer, script: &mut Script, now| {
+    let frame = |renderer: &mut Renderer, script: &Script, now| {
         let frame = renderer.render(script, milliseconds(now)).unwrap();
         let images: Vec<_> = frame
             .images
@@ -385,8 +365,8 @@ fn a_renderer_alternating_between_scripts_draws_each_as_alone() {
     }
     let alone = |text| {
         let mut renderer = renderer(&budget);
-        let mut script = script(&budget, text);
-        [0, 500, 1000].map(|now| frame(&mut renderer, &mut script, now).1)
+        let script = script(&budget, text);
+        [0, 500, 1000].map(|now| frame(&mut renderer, &script, now).1)
     };
     let (a_alone, b_alone) = (alone(first), alone(second));
     for (i, images) in together.iter().enumerate() {
@@ -418,10 +398,10 @@ fn zero_limits_still_find_what_the_last_frame_shows() {
             ..Fonts::default()
         };
         let mut renderer = Renderer::new(&budget, &settings, &fonts).unwrap();
-        let mut script = script(&budget, &events);
+        let script = script(&budget, &events);
         frames
             .iter()
-            .all(|&now| renderer.render(&mut script, milliseconds(now)).is_ok())
+            .all(|&now| renderer.render(&script, milliseconds(now)).is_ok())
     };
     let (mut refused, mut made) = (0, Settings::DEFAULT_WORK);
     while made - refused > 1 {
@@ -448,10 +428,10 @@ fn an_event_without_a_font_is_not_drawn() {
         &Fonts::default(),
     )
     .unwrap();
-    let mut script = script(&budget, "Dialogue: 0,0:00:00.00,0:00:02.00,Default,ABC\n");
+    let script = script(&budget, "Dialogue: 0,0:00:00.00,0:00:02.00,Default,ABC\n");
     assert!(
         renderer
-            .render(&mut script, milliseconds(0))
+            .render(&script, milliseconds(0))
             .unwrap()
             .images
             .is_empty()
@@ -469,14 +449,14 @@ fn an_event_without_a_font_is_not_drawn() {
 #[test]
 fn an_exhausted_budget_is_an_error() {
     let budget = Budget::new(64 << 20).unwrap();
-    let mut script = script(
+    let script = script(
         &budget,
         "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\blur20}ABC\n",
     );
     let small = Budget::new(256 << 10).unwrap();
     let mut renderer = renderer(&small);
     assert!(matches!(
-        renderer.render(&mut script, milliseconds(0)),
+        renderer.render(&script, milliseconds(0)),
         Err(Error::Limit { .. } | Error::Backpressure { .. })
     ));
 }
@@ -511,8 +491,8 @@ fn renders_within(budget: &Budget, events: &str, work: u64) -> bool {
         ..Fonts::default()
     };
     let mut renderer = Renderer::new(budget, &settings, &fonts).unwrap();
-    let mut script = script(budget, events);
-    match renderer.render(&mut script, milliseconds(1000)) {
+    let script = script(budget, events);
+    match renderer.render(&script, milliseconds(1000)) {
         Ok(frame) => {
             assert!(!frame.images.is_empty());
             true
@@ -582,20 +562,16 @@ fn a_refused_frame_leaves_collision_records_unchanged() {
             ..Fonts::default()
         };
         let mut renderer = Renderer::new(&budget, &settings, &fonts).unwrap();
-        let mut script = script(&budget, events);
+        let script = script(&budget, events);
         let mut frames = Vec::new();
         for &now in times {
-            frames.push(
-                renderer
-                    .render(&mut script, milliseconds(now))
-                    .map(|frame| {
-                        frame
-                            .images
-                            .iter()
-                            .map(|i| (i.kind, i.x, i.y))
-                            .collect::<Vec<_>>()
-                    }),
-            );
+            frames.push(renderer.render(&script, milliseconds(now)).map(|frame| {
+                frame
+                    .images
+                    .iter()
+                    .map(|i| (i.kind, i.x, i.y))
+                    .collect::<Vec<_>>()
+            }));
         }
         frames
     };
@@ -622,7 +598,7 @@ fn a_refused_frame_leaves_collision_records_unchanged() {
 /// The kind, place and size of each image a frame at `now` shows.
 fn shown(
     renderer: &mut Renderer,
-    script: &mut Script,
+    script: &Script,
     now: i64,
 ) -> Vec<(ImageKind, i32, i32, usize, usize)> {
     let frame = renderer.render(script, milliseconds(now)).unwrap();
@@ -654,7 +630,7 @@ fn a_face_keeps_the_charmap_a_lookup_left_it_on() {
         ..Fonts::default()
     };
     let mut renderer = Renderer::new(&budget, &Settings::new(Size::new(640, 360)), &fonts).unwrap();
-    let mut script = script(
+    let script = script(
         &budget,
         "Dialogue: 0,0:00:00.00,0:00:01.00,Default,A\n\
          Dialogue: 0,0:00:01.00,0:00:02.00,Default,\u{91}\n\
@@ -662,15 +638,15 @@ fn a_face_keeps_the_charmap_a_lookup_left_it_on() {
          Dialogue: 0,0:00:03.00,0:00:04.00,Default,C\n\
          Dialogue: 0,0:00:04.00,0:00:05.00,Default,A\n",
     );
-    let square = shown(&mut renderer, &mut script, 0);
+    let square = shown(&mut renderer, &script, 0);
     // No Windows mapping: the face is tried through each charmap and keeps
     // the Macintosh one, through which A is the composite.
-    assert!(!shown(&mut renderer, &mut script, 1000).is_empty());
-    let composite = shown(&mut renderer, &mut script, 2000);
+    assert!(!shown(&mut renderer, &script, 1000).is_empty());
+    let composite = shown(&mut renderer, &script, 2000);
     assert_ne!(composite, square);
     // C maps through neither: the Windows charmap is selected again.
-    assert_eq!(shown(&mut renderer, &mut script, 3000), composite);
-    assert_eq!(shown(&mut renderer, &mut script, 4000), square);
+    assert_eq!(shown(&mut renderer, &script, 3000), composite);
+    assert_eq!(shown(&mut renderer, &script, 4000), square);
 }
 
 #[test]
@@ -684,8 +660,8 @@ fn a_style_font_size_of_zero_draws_glyphs_unscaled() {
                 [V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Test Sans,0\n\
                 [Events]\nFormat: Layer, Start, End, Style, Text\n\
                 Dialogue: 0,0:00:00.00,0:00:01.00,Default,A\n";
-    let mut script = Script::parse(&budget, text.as_bytes(), &Options::default()).unwrap();
-    let images = shown(&mut renderer, &mut script, 0);
+    let script = Script::parse(&budget, text.as_bytes(), &Options::default()).unwrap();
+    let images = shown(&mut renderer, &script, 0);
     let fill = images.iter().find(|i| i.0 == ImageKind::Fill).unwrap();
     assert_eq!(fill.4, 4, "{images:?}");
 }
@@ -784,9 +760,9 @@ fn mutated_events_render_or_fail_without_panicking() {
             }
         }
         let text = String::from_utf8_lossy(&text).into_owned();
-        let mut script = script(&budget, &text);
+        let script = script(&budget, &text);
         for now in [0, 700, 1999] {
-            let _ = renderer.render(&mut script, milliseconds(now));
+            let _ = renderer.render(&script, milliseconds(now));
         }
     }
 }

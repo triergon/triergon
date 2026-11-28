@@ -26,8 +26,7 @@ pub struct Event {
     /// 0 means the style's margin.
     pub margins: Margins,
     strings: Strings<3>,
-    /// Where collision handling placed the event, for later frames.
-    pub(crate) placed: crate::render::Placed,
+    pub(crate) ordinal: u64,
 }
 
 impl Event {
@@ -120,7 +119,7 @@ impl Script {
                         &self.budget,
                         [Some(&values[..end_of_text]), name, effect],
                     )?,
-                    placed: crate::render::Placed::default(),
+                    ordinal: 0,
                 }));
             }
             let Some(token) = next_token(&mut values, false) else {
