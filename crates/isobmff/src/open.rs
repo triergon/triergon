@@ -867,6 +867,7 @@ pub struct MovieOpen {
     mode: OpenMode,
     timing_policy: TimingRunPolicy,
     // The embedded opener preserves these offsets; the pin adds 0.028% on subtitle startup.
+    #[cfg(target_pointer_width = "64")]
     reserved: [u8; 1],
     brand: Option<[u8; 4]>,
     ready: bool,
@@ -920,6 +921,7 @@ impl MovieOpen {
             reader,
             mode,
             timing_policy: TimingRunPolicy::default(),
+            #[cfg(target_pointer_width = "64")]
             reserved: [0],
             limits,
             pool: pool.clone(),
