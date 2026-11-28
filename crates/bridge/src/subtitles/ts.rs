@@ -236,11 +236,10 @@ impl PesData {
         }
         while let Some(span) = spans.get(self.span) {
             let remaining = &span.as_ref()[self.offset..];
-            let take = work.take(remaining.len() as u64) as usize;
+            let take = super::copy_prefix(&mut self.data, remaining, work)?;
             if take == 0 && !remaining.is_empty() {
                 return Ok(None);
             }
-            self.data.try_extend_from_slice(&remaining[..take])?;
             if take == remaining.len() {
                 self.span += 1;
                 self.offset = 0;
@@ -248,6 +247,7 @@ impl PesData {
                 self.offset += take;
             }
         }
+        // The span total must match the PES length used to reserve storage.
         if self.data.len() != self.pes.payload_len {
             return Err(Error::Invalid("TS PES span length"));
         }

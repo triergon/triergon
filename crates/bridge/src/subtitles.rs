@@ -8,3 +8,14 @@ pub mod matroska;
 pub mod mp4_dvd;
 pub mod text;
 pub mod ts;
+
+use triergon_core::{BudgetVec, Result, WorkBudget};
+
+#[inline(always)]
+fn copy_prefix(output: &mut BudgetVec<u8>, bytes: &[u8], work: &mut WorkBudget) -> Result<usize> {
+    let count = work.take(bytes.len() as u64) as usize;
+    if count != 0 {
+        output.try_extend_from_slice(&bytes[..count])?;
+    }
+    Ok(count)
+}

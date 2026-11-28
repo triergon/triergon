@@ -170,15 +170,50 @@ pub struct TextRejection {
     /// Why it was refused.
     pub error: Error,
 }
+#[derive(Clone, Copy, Debug)]
+struct Mapping {
+    format: text::Format,
+    encoding: text::Encoding,
+}
+
+impl Mapping {
+    fn matroska(codec: &str) -> Result<Self> {
+        let (format, encoding) = match codec {
+            "S_TEXT/UTF8" => (text::Format::Utf8Packet, text::Encoding::Utf8),
+            "S_TEXT/WEBVTT" => (text::Format::MatroskaWebVtt, text::Encoding::Utf8),
+            "S_TEXT/ASS" | "S_TEXT/SSA" => (text::Format::OpaqueAss, text::Encoding::Opaque),
+            _ => return Err(Error::Unsupported("source text codec mapping")),
+        };
+        Ok(Self { format, encoding })
+    }
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the direct input already owns charged storage"
+)]
+enum Admission {
+    Direct(Input),
+    Matroska(Mapping),
+}
+
+#[derive(Debug)]
+struct TrackText {
+    configuration: triergon_matroska::Configuration,
+    codec: Bytes,
+    private: Bytes,
+}
+
 #[derive(Debug)]
 struct CopyStage {
-    fields: [BudgetVec<u8>; 4],
-    ready: [Option<Bytes>; 4],
-    field: usize,
+    mapping: Mapping,
+    buffer: BudgetVec<u8>,
+    payload: Option<Bytes>,
     addition: Option<usize>,
     scan: usize,
     scanned: bool,
 }
+
 /// Extracts the cues of one text track's packets in order, one pending packet at a
 /// time. A packet the bridge or its extractor refuses is returned as
 /// [`TextStep::Refused`], and later packets are read as if it had not been sent.
@@ -192,6 +227,7 @@ pub struct TextBridge {
     limits: text::Limits,
     pending: Option<TextSource>,
     copy: Option<CopyStage>,
+    configuration: Option<TrackText>,
     sequence: u64,
     finishing: bool,
 }
@@ -216,6 +252,7 @@ impl TextBridge {
             limits,
             pending: None,
             copy: None,
+            configuration: None,
             sequence: 0,
             finishing: false,
         }
@@ -226,6 +263,7 @@ impl TextBridge {
         self.generation = generation;
         self.pending = None;
         self.copy = None;
+        self.configuration = None;
         self.sequence = 0;
         self.finishing = false;
     }
@@ -236,7 +274,7 @@ impl TextBridge {
             self.extractor.finish_input();
         }
     }
-    fn direct_input(&self, source: &TextSource) -> Result<Option<Input>> {
+    fn admit(&self, source: &TextSource) -> Result<Admission> {
         if source.source != self.source {
             return Err(Error::SourceMismatch);
         }
@@ -244,7 +282,7 @@ impl TextBridge {
             return Err(Error::ForeignPool);
         }
         match &source.record {
-            Record::Document(input) => Ok(Some(input.clone())),
+            Record::Document(input) => Ok(Admission::Direct(input.clone())),
             Record::Matroska(p) => {
                 let track = p
                     .configuration
@@ -254,12 +292,7 @@ impl TextBridge {
                 if track.number != self.track {
                     return Err(Error::Invalid("selected text track"));
                 }
-                if !matches!(
-                    track.codec.as_ref(),
-                    "S_TEXT/UTF8" | "S_TEXT/WEBVTT" | "S_TEXT/ASS" | "S_TEXT/SSA"
-                ) {
-                    return Err(Error::Unsupported("source text codec mapping"));
-                }
+                let mapping = Mapping::matroska(track.codec.as_ref())?;
                 if p.configuration.generation() != self.generation {
                     return Err(Error::StaleGeneration {
                         expected: self.generation,
@@ -285,7 +318,7 @@ impl TextBridge {
                         });
                     }
                 }
-                Ok(None)
+                Ok(Admission::Matroska(mapping))
             }
             Record::Mp4(p) => {
                 if u64::from(p.configuration.track.track_id) != self.track
@@ -295,7 +328,7 @@ impl TextBridge {
                 }
                 let base = p.configuration.track.base.require()?;
                 let sample = &p.source.sample;
-                Ok(Some(Input {
+                Ok(Admission::Direct(Input {
                     format: text::Format::Tx3g,
                     encoding: text::Encoding::Tx3gInBand,
                     payload: p.source.payload.clone(),
@@ -336,177 +369,147 @@ impl TextBridge {
                 error: Error::Invalid("text packet pending or finished"),
             });
         }
-        let input = match self.direct_input(&source) {
-            Ok(x) => x,
-            Err(error) => return Err(TextRejection { source, error }),
-        };
-        if let Some(input) = input {
-            if let Err(rejected) = self.extractor.provide(input) {
-                return Err(TextRejection {
-                    source,
-                    error: rejected.error,
+        match self.admit(&source) {
+            Ok(Admission::Direct(input)) => {
+                if let Err(rejected) = self.extractor.provide(input) {
+                    return Err(TextRejection {
+                        source,
+                        error: rejected.error,
+                    });
+                }
+            }
+            Ok(Admission::Matroska(mapping)) => {
+                self.copy = Some(CopyStage {
+                    mapping,
+                    buffer: BudgetVec::new(&self.pool),
+                    payload: None,
+                    addition: None,
+                    scan: 0,
+                    scanned: false,
                 });
             }
-        } else {
-            self.copy = Some(CopyStage {
-                fields: std::array::from_fn(|_| BudgetVec::new(&self.pool)),
-                ready: std::array::from_fn(|_| None),
-                field: 0,
-                addition: None,
-                scan: 0,
-                scanned: false,
-            });
+            Err(error) => return Err(TextRejection { source, error }),
         }
         self.pending = Some(source);
         Ok(())
     }
-    // A copy phase owning the Matroska record raises Matroska text reads by 3–5.5%.
-    fn copy_step(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
+    #[inline(never)]
+    fn copy_step(&mut self, work: &mut WorkBudget) -> Result<()> {
         let source = self
             .pending
             .as_ref()
             .ok_or(Error::Invalid("text copy source"))?;
-        let Record::Matroska(p) = &source.record else {
+        let Record::Matroska(packet) = &source.record else {
             return Err(Error::Invalid("text copy kind"));
         };
         let stage = self
             .copy
             .as_mut()
             .ok_or(Error::Invalid("text copy stage"))?;
-        let track = &p.configuration.tracks()[p.packet.track];
         if !stage.scanned {
-            if !w.try_charge(1) {
-                return Ok(false);
+            if !work.try_charge(1) {
+                return Ok(());
             }
-            if let Some(group) = p.group.as_ref()
-                && let Some(a) = group.additions().nth(stage.scan)
+            if let Some(group) = packet.group.as_ref()
+                && let Some(addition) = group.additions().nth(stage.scan)
             {
-                if a.id() == 1 {
-                    if stage.addition.is_some() {
-                        return Err(Error::Invalid("duplicate source text BlockAdditional1"));
-                    }
-                    stage.addition = Some(stage.scan);
+                if addition.id() == 1 && stage.addition.replace(stage.scan).is_some() {
+                    return Err(Error::Invalid("duplicate source text BlockAdditional1"));
                 }
                 stage.scan += 1;
-                return Ok(false);
+                return Ok(());
             }
             stage.scanned = true;
-            return Ok(false);
+            return Ok(());
         }
-        if stage.field < 4 {
-            if c.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
+        if stage.payload.is_none() {
+            let data = &packet.packet.data;
+            stage.payload = match data.shared_bytes()? {
+                Some(bytes) => Some(bytes),
+                None => collect_bytes(&mut stage.buffer, data.as_ref(), &self.pool, work)?,
+            };
+            return Ok(());
+        }
+        let revision = packet.configuration.revision();
+        if self.configuration.as_ref().is_none_or(|cached| {
+            cached.configuration.revision() != revision
+                || !std::ptr::eq(cached.configuration.tracks(), packet.configuration.tracks())
+        }) {
+            self.configuration = None;
+            if !work.try_charge(1) {
+                return Ok(());
             }
-            let bytes: &[u8] = match stage.field {
-                0 => p.packet.data.as_ref(),
-                1 => track.codec.as_bytes(),
-                2 => {
-                    p.configuration
-                        .initialization(p.packet.track)
-                        .ok_or(Error::Invalid("text init"))?
-                        .data
-                }
-                _ => match (stage.addition, p.group.as_ref()) {
-                    (Some(i), Some(g)) => g
-                        .additions()
-                        .nth(i)
-                        .ok_or(Error::Invalid("text addition"))?
-                        .data(),
-                    _ => &[],
-                },
+            let track = packet.packet.track;
+            let codec = Bytes::copy_from_slice(
+                &self.pool,
+                packet.configuration.tracks()[track].codec.as_bytes(),
+            )?;
+            let private = match packet.configuration.initialization_bytes(track) {
+                Some(bytes) => bytes,
+                None => Bytes::copy_from_slice(&self.pool, &[])?,
             };
-            let maximum = match stage.field {
-                0 => self.limits.max_input_bytes,
-                1 => self.limits.max_label_bytes,
-                2 => self.limits.max_config_bytes,
-                _ => self.limits.max_addition_bytes,
-            };
-            if bytes.len() > maximum {
+            self.configuration = Some(TrackText {
+                configuration: packet.configuration.clone(),
+                codec,
+                private,
+            });
+        }
+        let addition = if let Some(index) = stage.addition {
+            let data = packet
+                .group
+                .as_ref()
+                .and_then(|group| group.additions().nth(index))
+                .ok_or(Error::Invalid("text addition"))?
+                .data();
+            if data.len() > self.limits.max_addition_bytes {
                 return Err(Error::Limit {
-                    requested: bytes.len(),
-                    maximum,
+                    requested: data.len(),
+                    maximum: self.limits.max_addition_bytes,
                 });
             }
-            let buffer = &mut stage.fields[stage.field];
-            if buffer.capacity() == 0 && !bytes.is_empty() {
-                if !w.try_charge(1) {
-                    return Ok(false);
-                }
-                buffer.try_reserve_exact(bytes.len())?;
-                return Ok(false);
-            }
-            while buffer.len() < bytes.len() {
-                if c.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
-                }
-                if !w.try_charge(1) {
-                    return Ok(false);
-                }
-                buffer.try_push(bytes[buffer.len()]).map_err(|e| e.error)?;
-            }
-            if !w.try_charge(1) {
-                return Ok(false);
-            }
-            let done = std::mem::replace(buffer, BudgetVec::new(&self.pool));
-            let frozen = match done.freeze() {
-                Ok(b) => b,
-                Err(f) => {
-                    *buffer = f.value;
-                    return Err(f.error);
-                }
+            let Some(bytes) = collect_bytes(&mut stage.buffer, data, &self.pool, work)? else {
+                return Ok(());
             };
-            stage.ready[stage.field] = Some(frozen);
-            stage.field += 1;
-            return Ok(false);
-        }
-        if !w.try_charge(1) {
-            return Ok(false);
-        }
-        let timing = p.packet.timing.source()?;
-        self.sequence = self.sequence.checked_add(1).ok_or(Error::Overflow)?;
+            Some(text::Addition { id: 1, bytes })
+        } else {
+            if !work.try_charge(1) {
+                return Ok(());
+            }
+            None
+        };
+        let configuration = self
+            .configuration
+            .as_ref()
+            .ok_or(Error::Invalid("text init"))?;
+        let timing = packet.packet.timing.source()?;
+        let sequence = self.sequence.checked_add(1).ok_or(Error::Overflow)?;
         let input = Input {
-            format: match track.codec.as_ref() {
-                "S_TEXT/UTF8" => text::Format::Utf8Packet,
-                "S_TEXT/WEBVTT" => text::Format::MatroskaWebVtt,
-                _ => text::Format::OpaqueAss,
-            },
-            encoding: if matches!(track.codec.as_ref(), "S_TEXT/ASS" | "S_TEXT/SSA") {
-                text::Encoding::Opaque
-            } else {
-                text::Encoding::Utf8
-            },
-            payload: stage.ready[0]
-                .take()
-                .ok_or(Error::Invalid("text payload"))?,
-            codec_id: stage.ready[1].take(),
-            codec_private: stage.ready[2].take(),
+            format: stage.mapping.format,
+            encoding: stage.mapping.encoding,
+            payload: stage.payload.take().ok_or(Error::Invalid("text payload"))?,
+            codec_id: Some(configuration.codec.clone()),
+            codec_private: Some(configuration.private.clone()),
             charset_label: None,
-            addition: if stage.addition.is_some() {
-                Some(text::Addition {
-                    id: 1,
-                    bytes: stage.ready[3]
-                        .take()
-                        .ok_or(Error::Invalid("text addition"))?,
-                })
-            } else {
-                None
-            },
+            addition,
             timing: Timing::exact(
                 timing.pts.map(exact_ns).transpose()?,
                 timing.duration.map(exact_ns).transpose()?,
             ),
             source_id: self.source,
-            generation: p.configuration.generation(),
-            sequence: self.sequence,
-            configuration_epoch: p.configuration.revision(),
+            generation: packet.configuration.generation(),
+            sequence,
+            configuration_epoch: revision,
             container_position: None,
         };
-        self.extractor.provide(input).map_err(|e| e.error)?;
+        self.extractor
+            .provide(input)
+            .map_err(|failure| failure.error)?;
+        self.sequence = sequence;
         self.copy = None;
         if self.finishing {
             self.extractor.finish_input();
         }
-        Ok(true)
+        Ok(())
     }
     /// Extracts within `w`. A packet whose bytes break the format or exceed a limit
     /// is [`TextStep::Refused`]; running out of memory or being cancelled keeps it
@@ -520,7 +523,7 @@ impl TextBridge {
             return Ok(TextStep::Yield);
         }
         if self.copy.is_some() {
-            if let Err(error) = self.copy_step(w, c) {
+            if let Err(error) = self.copy_step(w) {
                 return self.refuse(error);
             }
             return Ok(TextStep::Yield);
@@ -557,14 +560,26 @@ impl TextBridge {
     #[cold]
     #[inline(never)]
     fn refuse(&mut self, error: Error) -> Result<TextStep> {
-        let fault = matches!(
+        let invariant = matches!(
             error,
-            Error::Invalid(_)
-                | Error::Truncated
-                | Error::Overflow
-                | Error::Limit { .. }
-                | Error::Policy(_)
+            Error::Invalid(
+                "text copy source"
+                    | "text copy kind"
+                    | "text copy stage"
+                    | "text init"
+                    | "text addition"
+                    | "text payload"
+            )
         );
+        let fault = !invariant
+            && matches!(
+                error,
+                Error::Invalid(_)
+                    | Error::Truncated
+                    | Error::Overflow
+                    | Error::Limit { .. }
+                    | Error::Policy(_)
+            );
         let Some(source) = self.pending.take_if(|_| fault) else {
             return Err(error);
         };
@@ -574,5 +589,34 @@ impl TextBridge {
             self.extractor.finish_input();
         }
         Ok(TextStep::Refused(TextRejection { source, error }))
+    }
+}
+
+/// Gathers unshared packet storage in spans bounded by the caller's work.
+fn collect_bytes(
+    buffer: &mut BudgetVec<u8>,
+    bytes: &[u8],
+    pool: &Budget,
+    work: &mut WorkBudget,
+) -> Result<Option<Bytes>> {
+    if buffer.capacity() == 0 && !bytes.is_empty() {
+        if !work.try_charge(1) {
+            return Ok(None);
+        }
+        buffer.try_reserve_exact(bytes.len())?;
+    }
+    if buffer.len() < bytes.len() {
+        let offset = buffer.len();
+        super::copy_prefix(buffer, &bytes[offset..], work)?;
+    }
+    if buffer.len() < bytes.len() || !work.try_charge(1) {
+        return Ok(None);
+    }
+    match std::mem::replace(buffer, BudgetVec::new(pool)).freeze() {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(rejected) => {
+            *buffer = rejected.value;
+            Err(rejected.error)
+        }
     }
 }
