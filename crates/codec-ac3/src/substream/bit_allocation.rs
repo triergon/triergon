@@ -7,6 +7,27 @@ use crate::tables::FASTGAIN;
 use crate::trace::{BlockTrace, Trace};
 use triergon_bitstream::BitReader;
 
+/// Delta bit allocation mode (A/52 5.4.3.48).
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum DeltaMode {
+    Reuse,
+    New,
+    None,
+    Reserved,
+}
+
+impl DeltaMode {
+    fn read(br: &mut BitReader<'_>) -> Self {
+        match br.read(2) {
+            0 => Self::Reuse,
+            1 => Self::New,
+            2 => Self::None,
+            _ => Self::Reserved,
+        }
+    }
+}
+
 impl Substream {
     /// Bit allocation parametric information, SNR offsets, fast gains and coupling leak.
     /// Returns the lowest bit-allocation stage that must be re-run for every channel.
@@ -182,12 +203,12 @@ impl Substream {
             return Ok(false);
         }
         self.features.delta_ba = true;
-        let mut mode = [0u8; NCH];
+        let mut mode = [DeltaMode::Reuse; NCH];
         if cplinu {
-            mode[CPL] = br.read(2) as u8;
+            mode[CPL] = DeltaMode::read(br);
         }
         for ch in 0..nfch {
-            mode[ch] = br.read(2) as u8;
+            mode[ch] = DeltaMode::read(br);
         }
         let order: [usize; 6] = [CPL, 0, 1, 2, 3, 4];
         for &ch in &order {
@@ -198,8 +219,8 @@ impl Substream {
                 continue;
             }
             match mode[ch] {
-                0 => {}
-                1 => {
+                DeltaMode::Reuse => {}
+                DeltaMode::New => {
                     let d = &mut self.dba[ch];
                     d.active = true;
                     d.nseg = br.read(3) as usize;
@@ -209,8 +230,8 @@ impl Substream {
                         d.ba[seg] = br.read(3) as u8;
                     }
                 }
-                2 => self.dba[ch].active = false,
-                _ => return Err(bad("reserved deltbae")),
+                DeltaMode::None => self.dba[ch].active = false,
+                DeltaMode::Reserved => return Err(bad("reserved deltbae")),
             }
         }
         Ok(true)
