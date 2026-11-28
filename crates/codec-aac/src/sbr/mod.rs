@@ -377,13 +377,17 @@ impl Channels {
 }
 
 #[derive(Debug)]
+struct Running {
+    header: Header,
+    tables: FreqTables,
+    /// A new frequency grid still needs to reset the high-band state.
+    tables_changed: bool,
+}
+
+#[derive(Debug)]
 pub(crate) struct Sbr {
     fs: u32,
-    hdr: Header,
-    have_header: bool,
-    /// frequency tables changed in this frame (4.6.18.3.1 reset)
-    reset: bool,
-    ft: FreqTables,
+    running: Option<Running>,
     coupling: bool,
     channels: Channels,
     /// data of the current frame was parsed successfully
@@ -402,10 +406,7 @@ impl Sbr {
     pub(crate) fn new(core_rate: u32, pair: bool, budget: &Budget) -> Result<Sbr> {
         Ok(Sbr {
             fs: core_rate * 2,
-            hdr: Header::default(),
-            have_header: false,
-            reset: false,
-            ft: FreqTables::default(),
+            running: None,
             coupling: false,
             channels: if pair {
                 Channels::Pair([Chan::new(budget)?, Chan::new(budget)?])
@@ -440,10 +441,7 @@ impl Sbr {
     pub(crate) fn renew(&mut self) {
         let Sbr {
             fs: _,
-            hdr,
-            have_header,
-            reset,
-            ft,
+            running,
             coupling,
             channels,
             data_ok,
@@ -453,10 +451,7 @@ impl Sbr {
             #[cfg(feature = "reference-trace")]
                 ps_input: _,
         } = self; // the core rate, and so fs, is the same for every element of a layout
-        *hdr = Header::default();
-        *have_header = false;
-        *reset = false;
-        *ft = FreqTables::default();
+        *running = None;
         *coupling = false;
         for c in channels.analysed_mut() {
             c.renew();
@@ -486,7 +481,7 @@ impl Sbr {
         if br.bit() {
             return self.parse_with_header(br, end);
         }
-        if !self.have_header {
+        if self.running.is_none() {
             if br.position() > end {
                 return Err(DecodeError::Invalid("SBR data overrun"));
             }
@@ -500,34 +495,41 @@ impl Sbr {
     #[inline(never)]
     fn parse_with_header(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
         let hdr = Self::read_header(br);
-        let needs_reset = !self.have_header || hdr.changes_bands(self.hdr);
+        let previous = self.running.as_ref().map(|running| running.header);
+        let needs_reset = previous.is_none_or(|header| hdr.changes_bands(header));
         let mut saved_bands = None;
         let mut saved_limiter = None;
         if needs_reset {
-            let bands = freq::compute(&hdr, self.fs)?;
-            saved_bands = Some(core::mem::replace(&mut self.ft, bands));
-        } else if hdr.limiter_bands != self.hdr.limiter_bands {
-            let limiter = freq::limiter_table(
-                hdr.limiter_bands,
-                &self.ft.low,
-                self.ft.kx,
-                &self.ft.patch_num,
-            )?;
-            saved_limiter = Some(core::mem::replace(&mut self.ft.lim, limiter));
-            self.ft.n_lim = self.ft.lim.len() - 1;
+            let tables = freq::compute(&hdr, self.fs)?;
+            saved_bands = self.running.replace(Running {
+                header: hdr,
+                tables,
+                tables_changed: true,
+            });
+        } else if let Some(running) = &mut self.running {
+            if hdr.limiter_bands != running.header.limiter_bands {
+                let tables = &mut running.tables;
+                let limiter = freq::limiter_table(
+                    hdr.limiter_bands,
+                    &tables.low,
+                    tables.kx,
+                    &tables.patch_num,
+                )?;
+                saved_limiter = Some(core::mem::replace(&mut tables.lim, limiter));
+                tables.n_lim = tables.lim.len() - 1;
+            }
+            running.header = hdr;
         }
-        let previous = core::mem::replace(&mut self.hdr, hdr);
         let result = self.parse_body(br, end);
-        if result.is_ok() {
-            self.have_header = true;
-            self.reset |= needs_reset;
-        } else {
-            self.hdr = previous;
-            if let Some(bands) = saved_bands {
-                self.ft = bands;
-            } else if let Some(limiter) = saved_limiter {
-                self.ft.n_lim = limiter.len() - 1;
-                self.ft.lim = limiter;
+        if result.is_err() {
+            if needs_reset {
+                self.running = saved_bands;
+            } else if let (Some(running), Some(header)) = (&mut self.running, previous) {
+                running.header = header;
+                if let Some(limiter) = saved_limiter {
+                    running.tables.n_lim = limiter.len() - 1;
+                    running.tables.lim = limiter;
+                }
             }
         }
         result
@@ -539,14 +541,21 @@ impl Sbr {
             Channels::Pair(pair) => pair.each_ref().map(Chan::grid),
         };
         let coupling = self.coupling;
+        let Some(running) = &self.running else {
+            return Err(DecodeError::Invalid("SBR data without a header"));
+        };
         let result = match &mut self.channels {
             Channels::Single { channel, .. } => {
                 self.coupling = false;
-                Self::parse_sce(br, channel, &self.ft, self.hdr.amp_res)
+                Self::parse_sce(br, channel, &running.tables, running.header.amp_res)
             }
-            Channels::Pair(pair) => {
-                Self::parse_cpe(br, pair, &self.ft, self.hdr.amp_res, &mut self.coupling)
-            }
+            Channels::Pair(pair) => Self::parse_cpe(
+                br,
+                pair,
+                &running.tables,
+                running.header.amp_res,
+                &mut self.coupling,
+            ),
         };
         let result = result.and_then(|()| self.parse_extended(br, end));
         let result = result.and_then(|ps| {
@@ -707,8 +716,8 @@ impl Sbr {
     /// Apply SBR (and PS) to one element. `l`/`r` hold 1024 core samples on input and
     /// receive 2048 output samples.
     pub(crate) fn process(&mut self, l: &mut [f32], r: &mut [f32], ps: bool, qmf: &mut Modulation) {
-        let ready = self.have_header && self.data_ok;
-        let reset = self.reset && ready;
+        let running = self.running.as_mut().filter(|_| self.data_ok);
+        let ready = running.is_some();
         let conceal_missing = !ready && self.ps.policy == Policy::Conceal;
         let (channels, mut stereo_output) = match &mut self.channels {
             Channels::Single {
@@ -719,9 +728,9 @@ impl Sbr {
             Channels::Pair(pair) => (pair.as_mut_slice(), None),
         };
         let nch = channels.len();
-        if ready {
+        if let Some(running) = &running {
             for c in 0..nch {
-                dequant(channels, c, &self.ft, self.coupling, nch);
+                dequant(channels, c, &running.tables, self.coupling, nch);
             }
         }
         for (c, ch) in channels.iter_mut().enumerate() {
@@ -731,15 +740,15 @@ impl Sbr {
                 ch.kx_prev = 32;
                 ch.m_prev = 0;
             }
-            let (kx, m) = if ready {
-                (self.ft.kx, self.ft.m)
+            let (kx, m) = if let Some(running) = &running {
+                (running.tables.kx, running.tables.m)
             } else {
                 (32, 0)
             };
             analyse_core(ch, buf, kx, qmf);
-            if ready {
-                hf_generate(ch, &self.ft);
-                hf_adjust(ch, &self.ft, &self.hdr, reset);
+            if let Some(running) = &running {
+                hf_generate(ch, &running.tables);
+                hf_adjust(ch, &running.tables, &running.header, running.tables_changed);
             }
             prepare_synthesis(ch, &mut self.x, (kx, m), ready);
             if let Some((right, stereo)) = stereo_output.take() {
@@ -788,8 +797,8 @@ impl Sbr {
                 ch.synthesis.run(qmf, x, 1.0 / 32768.0, out);
             }
         }
-        if ready {
-            self.reset = false;
+        if let Some(running) = running {
+            running.tables_changed = false;
         }
         self.data_ok = false;
     }
@@ -1530,9 +1539,13 @@ mod tests {
             noise_bands: 1,
             ..Header::default()
         };
-        sbr.ft = freq::compute(&previous, 48_000).unwrap();
-        sbr.hdr = previous;
-        sbr.have_header = true;
+        let tables = freq::compute(&previous, 48_000).unwrap();
+        let expected_bands = (tables.kx, tables.m);
+        sbr.running = Some(Running {
+            header: previous,
+            tables,
+            tables_changed: false,
+        });
         let grid = Grid {
             num_env: 1,
             t_env: [0, 19, 0, 0, 0, 0],
@@ -1540,7 +1553,6 @@ mod tests {
             ..Grid::default()
         };
         sbr.channels.analysed_mut()[0].set_grid(grid);
-        let expected_bands = (sbr.ft.kx, sbr.ft.m);
         let no_header = [0; 8]; // FIXFIX, one envelope, absolute deltas
         let new_header = [0x8b, 0x81, 0x04, 0, 0, 0, 0, 0]; // new start frequency
         for (data, bits) in [
@@ -1556,11 +1568,11 @@ mod tests {
             ));
             assert_eq!(sbr.channels.analysed_mut()[0].grid(), grid);
             assert_eq!(sbr.channels.analysed_mut()[0].l_a_prev, -1);
-            assert_eq!(sbr.hdr, previous);
-            assert_eq!((sbr.ft.kx, sbr.ft.m), expected_bands);
-            assert!(sbr.have_header);
+            let running = sbr.running.as_ref().unwrap();
+            assert_eq!(running.header, previous);
+            assert_eq!((running.tables.kx, running.tables.m), expected_bands);
             assert!(!sbr.data_ok);
-            assert!(!sbr.reset);
+            assert!(!running.tables_changed);
         }
     }
 
@@ -1578,10 +1590,12 @@ mod tests {
                 noise_bands: 1,
                 ..Header::default()
             };
-            s.ft = freq::compute(&header, 48_000).unwrap();
-            s.hdr = header;
-            (s.have_header, s.reset, s.coupling, s.data_ok, s.ps_seen) =
-                (true, true, true, true, true);
+            s.running = Some(Running {
+                header,
+                tables: freq::compute(&header, 48_000).unwrap(),
+                tables_changed: true,
+            });
+            (s.coupling, s.data_ok, s.ps_seen) = (true, true, true);
             for c in s.channels.analysed_mut() {
                 (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, 1, 9, 3);
                 c.g_hist[1][3] = 1.0;
