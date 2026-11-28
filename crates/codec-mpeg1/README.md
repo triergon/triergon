@@ -44,7 +44,7 @@ charges a caller's `Budget`.
 |---|---|
 | Pictures | I and P; no B or D pictures |
 | Sequence header | Before every I picture. Configured geometry, square pixels (pel_aspect_ratio 1), the configured picture rate, bit_rate = `max_rate` in 400 bit/s units, vbv_buffer_size from `vbv_bits` in 16 kbit units (1–1023), default intra and non-intra matrices, constrained_parameters_flag 0 |
-| GOP | GOP header before every I picture; non-drop-frame time code from the picture index and configured rate. An I picture every `gop` pictures; a P picture whose prediction is worse than intra coding across the picture becomes an I picture and restarts the GOP (scene change). Without B pictures every GOP decodes independently; `closed_gop` is set on the first GOP only, as FFmpeg does |
+| GOP | GOP header before every I picture; non-drop-frame time code from the picture index and configured rate. An I picture every `gop` pictures; a P picture whose prediction is worse than intra coding across the picture becomes an I picture and restarts the GOP (scene change). Without B pictures every GOP decodes independently; `closed_gop` marks the stream entry GOP |
 | Slices | One slice per picture; DC and vector predictors run across row ends, and per-row quantiser changes travel in macroblock_quant fields |
 | Motion | Forward half-sample vectors, search window ±64 luma samples, f_code up to 4; skipped macroblocks; a P macroblock is intra coded when that is cheaper. A picture whose luma repeats the previous source picture's is predicted at the zero vector without a search |
 | Quantiser | quantizer_scale 2–31 |

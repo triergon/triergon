@@ -34,7 +34,7 @@ fn encoder(vbv_bits: u32) -> Encoder {
 fn the_quantiser_models_the_texture_bits_left_after_the_headers() {
     let mut rc = seeded(1);
     let plan = rc.begin(PictureType::Intra, 1.0, 200, false);
-    assert_eq!(plan.target, 1000.0);
+    assert_eq!(plan.texture_target + 200.0, 1000.0);
     assert_eq!(plan.q_exact, 4.0); // 3200 / (1000 - 200), not 3200 / 1000.
 }
 
@@ -51,7 +51,7 @@ fn row_pacing_excludes_the_headers() {
 fn headers_filling_the_target_select_the_coarsest_quantiser() {
     let mut rc = seeded(1);
     let plan = rc.begin(PictureType::Intra, 1.0, 1000, false);
-    assert_eq!(plan.target, 1000.0);
+    assert_eq!(rc.picture_target(PictureType::Intra, false), 1000.0);
     assert_eq!(plan.q, 31);
     assert_eq!(rc.row_q(0.0, 0.5, 0.5), 31);
 }
@@ -62,7 +62,7 @@ fn more_header_bits_leave_less_texture_allowance() {
     let mut with_header = seeded(1);
     let a = no_header.begin(PictureType::Intra, 1.0, 0, false);
     let b = with_header.begin(PictureType::Intra, 1.0, 200, false);
-    assert_eq!(a.target, b.target);
+    assert_eq!(a.texture_target, b.texture_target + 200.0);
     assert!(b.q_exact > a.q_exact);
 }
 
@@ -71,7 +71,7 @@ fn without_headers_the_texture_target_is_the_picture_target() {
     let mut rc = seeded(1);
     let plan = rc.begin(PictureType::Intra, 1.0, 0, false);
     assert_eq!(plan.q_exact, 3.2);
-    assert_eq!(plan.target, 1000.0);
+    assert_eq!(plan.texture_target, 1000.0);
     assert_eq!(plan.hard_limit, 30_000.0);
 }
 
@@ -83,7 +83,7 @@ fn headers_never_create_reservoir_or_average_rate_credit() {
     let after = rc.begin(PictureType::Intra, 1.0, 200, false);
     assert_eq!(rc.bank, 0.0);
     assert_eq!(rc.fullness, 30_000.0);
-    assert_eq!(before.target, after.target);
+    assert_eq!(before.texture_target, after.texture_target);
     assert_eq!(before.hard_limit, after.hard_limit);
 }
 
@@ -97,7 +97,7 @@ fn a_predicted_picture_plans_with_its_own_headers() {
     b.end(1000.0, Some(900.0), 4.0);
     let without = a.begin(PictureType::Predicted, 1.0, 0, false);
     let with = b.begin(PictureType::Predicted, 1.0, 200, false);
-    assert_eq!(without.target, with.target);
+    assert_eq!(without.texture_target, with.texture_target + 200.0);
     assert!(with.q_exact > without.q_exact);
 }
 
@@ -107,7 +107,7 @@ fn headers_larger_than_the_target_do_not_enlarge_the_buffer() {
     rc.seed_intra(0.0, 800.0, 4, 1.0);
     let plan = rc.begin(PictureType::Intra, 1.0, 700, false);
     assert_eq!(plan.hard_limit, 600.0);
-    assert_eq!(plan.target, 576.0);
+    assert_eq!(rc.picture_target(PictureType::Intra, false), 576.0);
     assert_eq!(plan.q, 31);
 }
 
@@ -260,7 +260,7 @@ fn seeded_with_side_bits() -> RateControl {
 fn the_intra_quantiser_models_only_the_coefficient_bits() {
     let mut rc = seeded_with_side_bits();
     let plan = rc.begin(PictureType::Intra, 1.0, 0, false);
-    assert_eq!(plan.target, 1000.0);
+    assert_eq!(plan.texture_target, 1000.0);
     // 6400 / (1000 - 600): the side bits are paid at any quantiser.
     assert_eq!(plan.q_exact, 16.0);
 }
@@ -271,8 +271,11 @@ fn the_i_target_pays_its_side_bits_before_the_tm5_split() {
     let mut with = RateControl::new(30_000, 42_000, 30_000, 30, 30.0);
     without.seed_intra(0.0, 1600.0, 4, 1.0);
     with.seed_intra(600.0, 1600.0, 4, 1.0);
-    let share = without.begin(PictureType::Intra, 1.0, 0, false).target / 30_000.0;
-    let target = with.begin(PictureType::Intra, 1.0, 0, false).target;
+    let share = without
+        .begin(PictureType::Intra, 1.0, 0, false)
+        .texture_target
+        / 30_000.0;
+    let target = with.begin(PictureType::Intra, 1.0, 0, false).texture_target;
     // The GOP's 30,000 bits less the 600 side bits are shared as before.
     assert!(
         (target - (600.0 + share * 29_400.0)).abs() < 1e-9,
@@ -286,7 +289,10 @@ fn the_first_i_target_expects_p_pictures_predicted_from_the_picture_before() {
     rc.seed_intra(0.0, 1600.0, 4, 1.0);
     let plan = rc.begin(PictureType::Intra, 1.0, 0, false);
     // TM5's I share with 29 P pictures at its initial 42 : 160 complexity.
-    assert_eq!(plan.target, 30_000.0 / (1.0 + 29.0 * 42.0 / (160.0 * KP)));
+    assert_eq!(
+        plan.texture_target,
+        30_000.0 / (1.0 + 29.0 * 42.0 / (160.0 * KP))
+    );
 }
 
 #[test]
@@ -304,7 +310,13 @@ fn row_pacing_spreads_side_bits_by_rows_and_coefficients_by_activity() {
     let plan = rc.begin(PictureType::Intra, 1.0, 0, false);
     // Half the rows with a quarter of the activity: 300 + 400 / 4 planned.
     assert_eq!(rc.row_q(400.0, 0.5, 0.25), plan.q);
-    assert_eq!(rc.row(400, 0, 0.0, 0.5, 0.25), (plan.q, false));
+    assert_eq!(
+        rc.row(400, 0, 0.0, 0.5, 0.25),
+        RowPlan {
+            q: plan.q,
+            past_guard: false
+        }
+    );
 }
 
 #[test]
@@ -425,12 +437,16 @@ fn a_repeated_picture_is_planned_as_the_i_picture_of_the_rest_of_the_gop() {
     let mut moving = after_a_large_intra_picture();
     let mut repeated = after_a_large_intra_picture();
     assert_eq!(
-        moving.begin(PictureType::Predicted, 1.0, 0, false).target,
+        moving
+            .begin(PictureType::Predicted, 1.0, 0, false)
+            .texture_target,
         10_000.0 / 29.0
     );
     let rest = 28.0 * repeated.x_p / (repeated.x_i * KP);
     assert_eq!(
-        repeated.begin(PictureType::Predicted, 1.0, 0, true).target,
+        repeated
+            .begin(PictureType::Predicted, 1.0, 0, true)
+            .texture_target,
         10_000.0 / (1.0 + rest)
     );
 }

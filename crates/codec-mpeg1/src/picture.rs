@@ -19,7 +19,7 @@ impl Encoder {
         debug_assert_eq!(input.geometry(), self.cfg.geometry);
         // Scheduled I pictures every `gop`; a P picture whose prediction is
         // worse than intra coding across the picture becomes an I picture and
-        // restarts the GOP (the reference's default scene-change rule).
+        // restarts the GOP so the new scene starts from an intra picture.
         let scheduled = self.index == 0 || self.index - self.gop_start >= u64::from(self.cfg.gop);
         let repetition = if scheduled {
             Repetition::None
@@ -84,7 +84,7 @@ impl Encoder {
         let rows = g.macroblock_height() as f64;
         for mb_y in 0..g.macroblock_height() {
             let floor = (g.macroblock_height() - mb_y) as f64 * min_row_bits;
-            let (q, past_guard) = self.rc.row(
+            let crate::rate::RowPlan { q, past_guard } = self.rc.row(
                 self.writer.bit_len(),
                 header_bits,
                 floor,
