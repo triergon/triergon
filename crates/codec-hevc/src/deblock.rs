@@ -357,12 +357,8 @@ fn filter_luma<P: Pixel, const VERT: bool>(
     bd: u32,
     max: i32,
 ) {
-    let qpl = (bq.qp as i32 + bp.qp as i32 + 1) >> 1;
-    let qb = (qpl + off.0).clamp(0, 51);
-    let beta = (BETA_TABLE[qb as usize] as i32) << (bd - 8);
-    let qt = (qpl + 2 * (bs - 1) + off.1).clamp(0, 53);
-    let tc = (TC_TABLE[qt as usize] as i32) << (bd - 8);
-    if tc == 0 || beta == 0 {
+    let (beta, tc) = luma_params(bs, bp, bq, off, bd);
+    if tc == 0 {
         return;
     }
     let (np, nq) = (bp.flags & F_NOFILTER != 0, bq.flags & F_NOFILTER != 0);
@@ -386,10 +382,7 @@ fn filter_chroma<P: Pixel>(
     bd: u32,
     max: i32,
 ) {
-    let qpi = ((bq.qp as i32 + bp.qp as i32 + 1) >> 1) + c_qp_off;
-    let qpc = qpc_from_qpi(qpi);
-    let qt = (qpc + 2 + tc_off).clamp(0, 53);
-    let tc = (TC_TABLE[qt as usize] as i32) << (bd - 8);
+    let tc = chroma_tc(bp, bq, tc_off, c_qp_off, bd);
     if tc == 0 {
         return;
     }

@@ -53,6 +53,7 @@ pub(crate) struct PicState {
     pub(crate) bs_h: BudgetVec<u8>,
     pub(crate) bs_v_stride: usize,
     pub(crate) bs_h_stride: usize,
+    // u32::MAX marks an undecoded CTB. Option<u32> doubles each entry from four to eight bytes.
     pub(crate) ctb_slice_addr: BudgetVec<u32>,
     pub(crate) ctb_slice_idx: BudgetVec<u16>,
     pub(crate) sao: BudgetVec<SaoParams>,
