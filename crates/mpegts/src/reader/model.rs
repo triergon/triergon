@@ -128,8 +128,8 @@ impl SourceEvent {
             _ => unreachable!("track owns a program map"),
         }
     }
-    // A checked PES view measured +0.70%, a validated PES source beside the event +0.040% (one
-    // match moves to admission; the typed form shares the PES apart from `TraceEvent::Pes`).
+
+    // A checked PES view measured +0.70%. The +0.040% validated handle still tests the shared event's kind.
     #[expect(
         clippy::expect_used,
         reason = "pieces and payload sources are built only from PES events"
