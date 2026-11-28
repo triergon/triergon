@@ -522,24 +522,18 @@ pub(crate) fn sliding_window(
 ) {
     let max = max_refs.max(1) as usize;
     loop {
-        let refs: Vec<usize> = (0..dpb.len())
-            .filter(|&i| Some(i) != first && dpb[i].is_ref())
-            .collect();
-        let n_short = refs
-            .iter()
-            .filter(|&&i| dpb[i].has(Marking::ShortTerm))
-            .count();
-        let n_long = refs.len() - n_short;
-        if n_short + n_long < max || n_short == 0 {
-            break;
-        }
         // Smallest FrameNumWrap among short-term.
-        let Some(victim) = refs
+        let mut count = 0;
+        let victim = dpb
             .iter()
-            .copied()
-            .filter(|&i| dpb[i].has(Marking::ShortTerm))
-            .min_by_key(|&i| nums.frame_num_wrap(dpb[i].store()))
-        else {
+            .enumerate()
+            .filter(|(i, entry)| Some(*i) != first && entry.is_ref())
+            .filter_map(|(i, entry)| {
+                count += 1;
+                entry.has(Marking::ShortTerm).then_some((i, entry))
+            })
+            .min_by_key(|(_, entry)| nums.frame_num_wrap(entry.store()));
+        let Some((victim, _)) = victim.filter(|_| count >= max) else {
             break;
         };
         unmark(&mut dpb[victim], Marking::ShortTerm);
