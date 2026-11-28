@@ -59,6 +59,32 @@ impl Default for Limits {
     }
 }
 
+/// Conditions encountered while decoding an ADTS access unit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecodeInfo(u8);
+
+impl DecodeInfo {
+    /// An SBR payload could not be applied.
+    pub const EXTENSION_SKIPPED: Self = Self(1 << 0);
+    /// A channel using SBR had no SBR payload in a raw data block.
+    pub const EXTENSION_MISSING: Self = Self(1 << 1);
+    /// An invalid Parametric Stereo payload led to mono synthesis.
+    pub const STEREO_FALLBACK: Self = Self(1 << 2);
+    /// A configured channel element was absent and its output filled with silence.
+    pub const DATA_MISSING: Self = Self(1 << 3);
+    /// A signalled ADTS or SBR checksum was left unchecked.
+    pub const CHECKSUM_UNVERIFIED: Self = Self(1 << 4);
+
+    /// Whether every supplied condition occurred in the access unit.
+    pub const fn contains(self, conditions: Self) -> bool {
+        self.0 & conditions.0 == conditions.0
+    }
+
+    pub(crate) fn insert(&mut self, condition: Self) {
+        self.0 |= condition.0;
+    }
+}
+
 /// ADTS AAC decoder.
 #[derive(Debug)]
 pub struct Decoder {
@@ -141,6 +167,12 @@ impl Decoder {
     /// cannot cover. The decoder stays usable for the next frame.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
         decode_with::<AdtsBlock>(&mut self.core, out, |core, out| decode_adts(core, au, out))
+    }
+
+    /// Conditions from the last successful ADTS access unit. A refusal or reset
+    /// clears the report. It combines the conditions across all raw data blocks.
+    pub fn decode_info(&self) -> DecodeInfo {
+        self.core.decode_info
     }
 
     /// Reset overlap, prediction, PNS and SBR/PS signal history after a discontinuity.
@@ -341,6 +373,7 @@ fn decode_with<F: Framing>(
     let coupling_elements = core.cce.len();
     let result = decode(core, out);
     if result.is_err() {
+        core.decode_info = DecodeInfo::default();
         core.random = random;
         core.skip_samples = skip_samples;
         if F::RAW {
@@ -356,6 +389,7 @@ fn decode_adts(
     au: &[u8],
     out: &mut AudioFrame,
 ) -> Result<(), DecodeError> {
+    core.decode_info = DecodeInfo::default();
     let h = AdtsHeader::parse(au)?;
     if au.len() < h.frame_length {
         return Err(DecodeError::Truncated);
@@ -368,6 +402,7 @@ fn decode_adts(
     )?;
     let mut header_bytes = 7;
     if !h.protection_absent {
+        core.decode_info.insert(DecodeInfo::CHECKSUM_UNVERIFIED);
         // raw_data_block_position[1..N] (16 bits each) and crc_check (16 bits).
         header_bytes += 2 * (usize::from(h.raw_data_blocks) - 1) + 2;
     }

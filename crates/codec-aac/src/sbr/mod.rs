@@ -18,6 +18,7 @@ pub(crate) mod tables;
 
 pub(crate) use qmf::Modulation;
 
+use crate::DecodeInfo;
 use crate::compat::ffmpeg::extensions::Policy;
 use crate::error::{DecodeError, Result};
 use crate::fft::Cpx;
@@ -382,6 +383,15 @@ struct Running {
     tables_changed: bool,
 }
 
+/// Whether the current block supplied a usable SBR payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Payload {
+    Absent,
+    Skipped,
+    Accepted,
+}
+
 #[derive(Debug)]
 pub(crate) struct Sbr {
     fs: u32,
@@ -389,7 +399,7 @@ pub(crate) struct Sbr {
     coupling: bool,
     channels: Channels,
     /// data of the current frame was parsed successfully
-    data_ok: bool,
+    payload: Payload,
     pub(crate) ps: ps::Ps,
     ps_seen: bool,
     // scratch
@@ -415,7 +425,7 @@ impl Sbr {
                     stereo: ps::Stereo::new(budget)?,
                 }
             },
-            data_ok: false,
+            payload: Payload::Absent,
             ps: ps::Ps::new(),
             ps_seen: false,
             x: BudgetVec::try_filled(budget, [Cpx::default(); 64], 38)?,
@@ -442,7 +452,7 @@ impl Sbr {
             running,
             coupling,
             channels,
-            data_ok,
+            payload,
             ps,
             ps_seen,
             x,
@@ -454,7 +464,7 @@ impl Sbr {
         for c in channels.analysed_mut() {
             c.renew();
         }
-        *data_ok = false;
+        *payload = Payload::Absent;
         ps.renew();
         *ps_seen = false;
         if let Channels::Single { right, stereo, .. } = channels {
@@ -472,7 +482,7 @@ impl Sbr {
         bits: usize,
     ) -> Result<bool> {
         let end = br.position() + bits;
-        self.data_ok = false;
+        self.payload = Payload::Skipped;
         if crc {
             br.skip(10); // bs_sbr_crc_bits
         }
@@ -565,7 +575,7 @@ impl Sbr {
             }
         });
         if result.is_ok() {
-            self.data_ok = true;
+            self.payload = Payload::Accepted;
             for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
                 channel.l_a_prev = if grid.4 == Some(grid.0 as u8) { 0 } else { -1 };
             }
@@ -707,10 +717,25 @@ impl Sbr {
         Ok(ps)
     }
 
+    pub(crate) fn accepted_payload(&self) -> bool {
+        self.payload == Payload::Accepted
+    }
+
     /// Apply SBR (and PS) to one element. `l`/`r` hold 1024 core samples on input and
     /// receive 2048 output samples.
-    pub(crate) fn process(&mut self, l: &mut [f32], r: &mut [f32], ps: bool, qmf: &mut Modulation) {
-        let running = self.running.as_mut().filter(|_| self.data_ok);
+    pub(crate) fn process(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        ps: bool,
+        qmf: &mut Modulation,
+    ) -> DecodeInfo {
+        let mut info = DecodeInfo::default();
+        if self.payload == Payload::Absent {
+            info.insert(DecodeInfo::EXTENSION_MISSING);
+        }
+        let accepted = self.accepted_payload();
+        let running = self.running.as_mut().filter(|_| accepted);
         let ready = running.is_some();
         let conceal_missing = !ready && self.ps.policy == Policy::Conceal;
         let (channels, mut stereo_output) = match &mut self.channels {
@@ -762,6 +787,9 @@ impl Sbr {
                 }
                 // Parametric Stereo: the mono QMF matrix becomes the left and right matrices (ps.rs)
                 if self.ps_seen {
+                    if self.ps.is_concealing() {
+                        info.insert(DecodeInfo::STEREO_FALLBACK);
+                    }
                     self.ps.apply(stereo, &mut self.x);
                     if !ready {
                         // without its SBR element the frame's PS output above kx is zero,
@@ -794,7 +822,8 @@ impl Sbr {
         if let Some(running) = running {
             running.tables_changed = false;
         }
-        self.data_ok = false;
+        self.payload = Payload::Absent;
+        info
     }
 }
 
@@ -1583,7 +1612,7 @@ mod tests {
             let running = sbr.running.as_ref().unwrap();
             assert_eq!(running.header, previous);
             assert_eq!((running.tables.kx, running.tables.m), expected_bands);
-            assert!(!sbr.data_ok);
+            assert!(!sbr.accepted_payload());
             assert!(!running.tables_changed);
         }
     }
@@ -1607,7 +1636,7 @@ mod tests {
                 tables: freq::compute(&header, 48_000).unwrap(),
                 tables_changed: true,
             });
-            (s.coupling, s.data_ok, s.ps_seen) = (true, true, true);
+            (s.coupling, s.payload, s.ps_seen) = (true, Payload::Accepted, true);
             for c in s.channels.analysed_mut() {
                 (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, 1, 9, 3);
                 c.g_hist[1][3] = 1.0;

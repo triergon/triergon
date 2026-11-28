@@ -994,6 +994,10 @@ impl Ps {
         true
     }
 
+    pub(crate) fn is_concealing(&self) -> bool {
+        self.running == Running::Off
+    }
+
     /// Run the PS on one frame: `x` (38 slots) becomes the left channel, `stereo.right`
     /// the right.
     #[inline(never)] // kept out of the SBR loops, which run without PS too

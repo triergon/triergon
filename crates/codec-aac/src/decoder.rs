@@ -13,7 +13,7 @@ use crate::ics::{
 };
 use crate::pce::{Pce, parse_pce};
 use crate::tables::SAMPLE_RATES;
-use crate::{ltp, pred, sbr};
+use crate::{DecodeInfo, ltp, pred, sbr};
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Speaker};
 
@@ -318,6 +318,7 @@ pub(crate) struct Core {
     pub extension_policy: ExtensionPolicy,
     pub priming_policy: crate::compat::ffmpeg::priming::Policy,
     pub(crate) policy: Policy,
+    pub(crate) decode_info: DecodeInfo,
     /// Frames output since the last (re)configuration.
     pub frames_out: u64,
 }
@@ -366,11 +367,13 @@ impl Core {
             extension_policy: ExtensionPolicy::default(),
             priming_policy: crate::compat::ffmpeg::priming::Policy::Container,
             policy: Policy::Specification,
+            decode_info: DecodeInfo::default(),
             frames_out: 0,
         }
     }
 
     pub(crate) fn reset_history(&mut self) {
+        self.decode_info = DecodeInfo::default();
         self.random = PNS_INITIAL_STATE;
         for e in &mut self.elements {
             for c in &mut e.ch {
@@ -931,7 +934,7 @@ impl Core {
         if !self.sbr_active() {
             // implicit SBR signalling: FFmpeg switches the output to twice the core rate
             if SAMPLE_RATES[sf_index] > 48000 {
-                // FFmpeg refuses SBR above 48 kHz core rate; ignore the payload
+                self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
                 return Ok(false);
             }
             // Every element runs SBR from now on; its state and the longer output are
@@ -970,11 +973,18 @@ impl Core {
                 self.extension_policy,
             )?),
         };
+        if crc {
+            self.decode_info.insert(DecodeInfo::CHECKSUM_UNVERIFIED);
+        }
         let start = br.position();
         match sbr.parse(br, crc, bits) {
-            Ok(_) => {}
+            Ok(_) if sbr.accepted_payload() => {}
+            Ok(_) => self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED),
             // The fill element bounds the damaged extension, so the core still decodes.
-            Err(DecodeError::Invalid(_)) => br.seek(start + bits),
+            Err(DecodeError::Invalid(_)) => {
+                self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
+                br.seek(start + bits);
+            }
             Err(error) => return Err(error),
         }
         if to_stereo {
@@ -1043,6 +1053,7 @@ impl Core {
         for entry in &mut self.elements {
             let e: &mut ElementState = entry;
             if e.decoded == DecodedChannels::None {
+                self.decode_info.insert(DecodeInfo::DATA_MISSING);
                 for out in &mut e.out {
                     out.fill(0.0);
                 }
@@ -1052,7 +1063,8 @@ impl Core {
             if let (true, Some(s)) = (sbr_active, e.sbr.as_mut()) {
                 let ps = ps_active && e.kind == ElementId::Sce;
                 let (o0, o1) = e.out.split_at_mut(1);
-                s.process(&mut o0[0], &mut o1[0], ps, &mut self.qmf);
+                self.decode_info
+                    .insert(s.process(&mut o0[0], &mut o1[0], ps, &mut self.qmf));
             }
         }
     }

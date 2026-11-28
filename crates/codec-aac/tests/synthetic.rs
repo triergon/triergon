@@ -456,11 +456,14 @@ fn silent_mono_frame() {
 
 #[test]
 fn crc_protected_and_multiple_raw_data_blocks() {
+    use triergon_codec_aac::DecodeInfo;
+
     let mut d = Decoder::new();
     let mut f = AudioFrame::default();
     d.decode(&adts(1, 3, 2, &[block(true)], true), &mut f)
         .unwrap();
     assert_eq!(f.samples_per_channel, 1024);
+    assert!(d.decode_info().contains(DecodeInfo::CHECKSUM_UNVERIFIED));
     assert_eq!(
         f.layout.speakers(),
         &[Speaker::FrontLeft, Speaker::FrontRight]
@@ -474,7 +477,13 @@ fn crc_protected_and_multiple_raw_data_blocks() {
         .unwrap();
         assert_eq!(f.samples_per_channel, 3 * 1024);
         assert_eq!(f.planes.len(), 2);
+        assert_eq!(
+            d.decode_info().contains(DecodeInfo::CHECKSUM_UNVERIFIED),
+            crc
+        );
     }
+    assert!(d.decode(&[], &mut f).is_err());
+    assert_eq!(d.decode_info(), DecodeInfo::default());
 }
 
 #[test]
@@ -843,6 +852,8 @@ fn a_refused_ps_start_leaves_the_decoder_as_it_was() {
 
 #[test]
 fn an_sbr_payload_that_does_not_parse_leaves_the_frame_without_sbr_data() {
+    use triergon_codec_aac::DecodeInfo;
+
     // harness/codecs/aac/ps/open/ps-open-sbr-truncated.adts: one frame's SBR payload is
     // cut to its first 30 bits; the frame still decodes, as one without SBR data
     let stream = std::fs::read(concat!(
@@ -853,11 +864,16 @@ fn an_sbr_payload_that_does_not_parse_leaves_the_frame_without_sbr_data() {
     let mut decoder = Decoder::new();
     let mut frame = AudioFrame::default();
     let (mut at, mut samples) = (0, 0);
+    let mut skipped_extension = false;
     while let Some((offset, header)) = triergon_codec_aac::adts::find_frame(&stream, at) {
         let end = offset + header.frame_length;
         decoder.decode(&stream[offset..end], &mut frame).unwrap();
+        skipped_extension |= decoder
+            .decode_info()
+            .contains(DecodeInfo::EXTENSION_SKIPPED);
         samples += frame.samples_per_channel;
         at = end;
     }
     assert_eq!(samples, 4 * 2048);
+    assert!(skipped_extension);
 }
