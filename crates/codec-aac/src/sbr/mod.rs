@@ -284,66 +284,28 @@ impl Chan {
         self.index_sine = 0;
     }
 
-    /// Return to the state of `new` in place. Every field is named, so a new one cannot
-    /// be missed.
+    /// Resets the channel while keeping its allocations.
     fn renew(&mut self) {
         self.reset_signal();
-        let Chan {
-            num_env,
-            t_env,
-            freq_res,
-            num_noise,
-            t_q,
-            l_a,
-            amp_res,
-            df_env,
-            df_noise,
-            invf,
-            invf_prev: _,
-            bw_prev: _,
-            env_q: _,
-            env_prev_res,
-            noise_q: _,
-            add_harmonic_flag,
-            add_harmonic,
-            s_index_prev: _,
-            e_orig,
-            q_orig,
-            prev_t_env_last: _,
-            l_a_prev: _,
-            analysis: _,
-            synthesis: _,
-            xl: _,
-            y_prev: _,
-            g_hist,
-            q_hist,
-            index_noise: _,
-            index_sine: _,
-            kx_prev: _,
-            m_prev: _,
-            xh,
-            y,
-            alpha: _,
-        } = self; // the fields set to `_` are reset_signal's, and scratch
-        *num_env = 0;
-        *t_env = [0; 6];
-        *freq_res = [false; 6];
-        *num_noise = 0;
-        *t_q = [0; 3];
-        *l_a = -1;
-        *amp_res = false;
-        *df_env = [false; 5];
-        *df_noise = [false; 2];
-        *invf = [0; 5];
-        *env_prev_res = false;
-        *add_harmonic_flag = false;
-        *add_harmonic = [false; 49];
-        *e_orig = [[0.0; 49]; 5];
-        *q_orig = [[0.0; 5]; 2];
-        *g_hist = [[0.0; 64]; 4];
-        *q_hist = [[0.0; 64]; 4];
-        xh.fill([Cpx::default(); 40]);
-        y.fill([Cpx::default(); 64]);
+        self.num_env = 0;
+        self.t_env = [0; 6];
+        self.freq_res = [false; 6];
+        self.num_noise = 0;
+        self.t_q = [0; 3];
+        self.l_a = -1;
+        self.amp_res = false;
+        self.df_env = [false; 5];
+        self.df_noise = [false; 2];
+        self.invf = [0; 5];
+        self.env_prev_res = false;
+        self.add_harmonic_flag = false;
+        self.add_harmonic = [false; 49];
+        self.e_orig = [[0.0; 49]; 5];
+        self.q_orig = [[0.0; 5]; 2];
+        self.g_hist = [[0.0; 64]; 4];
+        self.q_hist = [[0.0; 64]; 4];
+        self.xh.fill([Cpx::default(); 40]);
+        self.y.fill([Cpx::default(); 64]);
     }
 }
 
@@ -447,30 +409,18 @@ impl Sbr {
 
     /// Return to the state of `new` in place, header and frequency tables included.
     pub(crate) fn renew(&mut self) {
-        let Sbr {
-            fs: _,
-            running,
-            coupling,
-            channels,
-            payload,
-            ps,
-            policy: _,
-            x,
-            #[cfg(feature = "reference-trace")]
-                ps_input: _,
-        } = self; // the core rate, and so fs, is the same for every element of a layout
-        *running = None;
-        *coupling = false;
-        for c in channels.analysed_mut() {
-            c.renew();
+        self.running = None;
+        self.coupling = false;
+        self.payload = Payload::Absent;
+        self.ps.renew();
+        for channel in self.channels.analysed_mut() {
+            channel.renew();
         }
-        *payload = Payload::Absent;
-        ps.renew();
-        if let Channels::Single { right, stereo, .. } = channels {
+        if let Channels::Single { right, stereo, .. } = &mut self.channels {
             right.reset();
             stereo.renew();
         }
-        x.fill([Cpx::default(); 64]);
+        self.x.fill([Cpx::default(); 64]);
     }
 
     /// Reads one bounded SBR payload and reports an extension skipped before its first header.

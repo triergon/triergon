@@ -517,18 +517,7 @@ impl Ps {
 
     /// Return to the state of `new`.
     pub(crate) fn renew(&mut self) {
-        self.reset();
-        self.header = Header::default();
-        self.running = Running::Never;
-        self.last_iid = None;
-        self.kept_iid = [[0; MAX_PAR]; 4];
-        self.kept_icc = [[0; MAX_PAR]; 4];
-        self.kept_env = 0;
-        self.last_ipd = [[0; 17]; 2];
-        self.phase_on = false;
-        self.phase = [[[0; MAX_PAR]; 2]; MAX_ENV];
-        self.phase_bands = [10; MAX_ENV];
-        self.frame = Frame::new();
+        *self = Self::new();
     }
 
     /// Read one PS extension of `bits_left` bits and leave `br` after it; returns the bits

@@ -239,29 +239,18 @@ impl ElementState {
     /// Return to the state of `new` in place: a layout switch reuses the element of an
     /// identity both layouts have without charging it again.
     fn renew(&mut self) {
-        let ElementState {
-            tag,
-            ch,
-            sbr,
-            out,
-            decoded,
-            cd,
-            bs_tag,
-            ..
-        } = self;
-        for c in ch {
-            c.reset();
+        for channel in &mut self.ch {
+            channel.reset();
         }
-        if let Some(s) = sbr {
-            s.renew();
+        if let Some(sbr) = &mut self.sbr {
+            sbr.renew();
         }
-        *out = [[0.0; 2048]; 2];
-        *decoded = DecodedChannels::None;
-        for cd in cd {
-            let cd: &mut ChannelData = cd;
-            *cd = ChannelData::new();
+        self.out = [[0.0; 2048]; 2];
+        self.decoded = DecodedChannels::None;
+        for cd in &mut self.cd {
+            ***cd = ChannelData::new();
         }
-        *bs_tag = *tag;
+        self.bs_tag = self.tag;
     }
 }
 
