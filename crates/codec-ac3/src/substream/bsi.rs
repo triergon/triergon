@@ -1,13 +1,12 @@
 //! Bit stream information (5.3.2, Annex E 2.3.1) and the E-AC-3 audio frame element
 //! (Annex E 2.3.2).
 
-use super::{CPL, DownmixCodes, E, ExpStrategy, LFE, NCH, Substream, bad};
+use super::{CPL, DownmixCodes, E, ExpStrategy, FrameConfig, LFE, NCH, Substream, bad};
 use crate::error::{DecodeError, Feature};
 use crate::header::AudioCodingMode;
 use crate::header::StreamType;
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
 use crate::trace::Trace;
-use core::num::NonZeroU32;
 use triergon_bitstream::BitReader;
 
 impl Substream {
@@ -242,15 +241,17 @@ impl Substream {
         num_blocks: usize,
         bsid: u8,
     ) {
-        // Packing the four fields in one key added at most 0.007% instructions.
-        let key = NonZeroU32::new(
-            1 << 31 | (mode as u32) | (lfeon as u32) << 3 | (fscod as u32) << 4 | rate_shift << 6,
-        );
-        if key != self.config_key {
+        let configuration = FrameConfig {
+            mode,
+            lfeon,
+            rate_code: fscod,
+            rate_shift: rate_shift as u8,
+        };
+        if self.configuration != Some(configuration) {
             for d in &mut self.delay {
                 d.fill(0.0);
             }
-            self.config_key = key;
+            self.configuration = Some(configuration);
         }
         self.audio_coding_mode = mode;
         self.lfeon = lfeon;

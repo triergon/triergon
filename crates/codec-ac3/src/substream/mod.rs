@@ -19,7 +19,6 @@ use crate::imdct::Imdct;
 use crate::noise::Rng;
 use crate::quant::GroupTables;
 use crate::trace::{FrameTrace, Trace};
-use core::num::NonZeroU32;
 use triergon_bitstream::BitReader;
 
 pub(crate) const CPL: usize = 5;
@@ -103,6 +102,18 @@ pub struct FrameFeatures {
     pub overrun: bool,
 }
 
+/// Fields whose change invalidates the overlap lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C, align(4))]
+struct FrameConfig {
+    mode: AudioCodingMode,
+    lfeon: bool,
+    rate_code: u8,
+    rate_shift: u8,
+}
+
+const _: () = assert!(size_of::<Option<FrameConfig>>() == 4);
+
 #[derive(Debug)]
 pub(crate) struct Substream {
     // ---- frame configuration ----
@@ -122,7 +133,7 @@ pub(crate) struct Substream {
     pub dialnorm: u8,
     pub chanmap: Option<u16>,
     pub downmix: DownmixCodes,
-    config_key: Option<NonZeroU32>,
+    configuration: Option<FrameConfig>,
 
     // ---- E-AC-3 audfrm ----
     ahte: bool,
@@ -254,7 +265,7 @@ impl Substream {
             dialnorm: 0,
             chanmap: None,
             downmix: DownmixCodes::default(),
-            config_key: None,
+            configuration: None,
             ahte: false,
             snroffststr: 0,
             blkswe: false,
@@ -334,7 +345,7 @@ impl Substream {
         for d in &mut self.delay {
             d.fill(0.0);
         }
-        self.config_key = None;
+        self.configuration = None;
         self.ba_rerun = [BaRerun::Psd; NCH];
     }
 
