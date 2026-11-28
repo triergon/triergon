@@ -173,6 +173,11 @@ A seekable source that reports a position different from the requested byte
 offset returns `Error::Transport`.
 Empty Channels, SamplingFrequency and TrackTimestampScale elements take their
 schema defaults of 1, 8000 Hz and 1.0, respectively.
+After a source or parse error, `BlockingReader::restart_with` opens a fresh
+source under the same limits and in the same pool. Packets already returned
+remain valid. When `next_packet` encounters a BlockGroup whose side data needs
+the typed packet API, it returns `Error::Unsupported` and advances past that
+packet. The next call can continue reading.
 
 **Timing.** `packet.timing.source()` gives exact rational nanoseconds with
 CodecDelay subtracted (RFC 9559 §11.2); fractional lace durations and negative PTS are

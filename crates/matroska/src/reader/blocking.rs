@@ -349,6 +349,16 @@ impl<R: Read> BlockingReader<R> {
         drop(reader);
         input.into_inner()
     }
+
+    /// Start again from a fresh source at its beginning, preserving the limits
+    /// and pool. Caller-retained packets keep their charges. Opening can fail
+    /// as [`Self::open_source_in`] does.
+    pub fn restart_with(self, source: BlockingSource<R>) -> Result<Self> {
+        let limits = self.reader.stream.limits;
+        let pool = self.budget().clone();
+        drop(self);
+        Self::open_source_in(source, limits, &pool)
+    }
     /// The pool all reader storage is charged to.
     pub fn budget(&self) -> &Budget {
         self.reader.budget()
@@ -436,7 +446,8 @@ impl<R: Read> BlockingReader<R> {
     }
     /// The next packet's frame alone, as [`next_typed_packet`](Self::next_typed_packet)
     /// reads it. Fails with [`Error::Unsupported`] for a packet whose BlockGroup
-    /// carries block additions or CodecState.
+    /// carries block additions or CodecState. The refused packet is consumed and
+    /// the reader can continue with the following packet.
     pub fn next_packet(&mut self, cancel: &AtomicBool) -> Result<Option<crate::packet::Packet>> {
         if self.reader.pending_track_seek().is_some() {
             return Err(Error::Invalid("pending seek must be completed"));
@@ -449,8 +460,6 @@ impl<R: Read> BlockingReader<R> {
                     if packet.group.as_ref().is_some_and(|group| {
                         group.additions().len() != 0 || group.codec_state().is_some()
                     }) {
-                        // Omitting the failure latch adds up to 0.40171% demux instructions.
-                        self.reader.latch_failure();
                         return Err(Error::Unsupported(
                             "Block additions/CodecState require next_typed_packet",
                         ));

@@ -157,6 +157,7 @@ fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
     let (mut old, old_io) = open(raw.clone(), short, fail_at);
     let (mut new, new_io) = open(raw, short, fail_at);
     let cancel = AtomicBool::new(false);
+    let mut refused_frame = false;
     for _ in 0..1024 {
         let a = next_view(&mut old, true, &cancel);
         let b = next_view(&mut new, false, &cancel);
@@ -169,6 +170,10 @@ fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
             }
             (Err(a), Err(b)) => {
                 assert_eq!(format!("{a:?}"), format!("{b:?}"));
+                refused_frame = matches!(
+                    a,
+                    Error::Unsupported("Block additions/CodecState require next_typed_packet")
+                );
                 break;
             }
             other => panic!("projection differs {other:?}"),
@@ -179,7 +184,7 @@ fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
         old.reader.stream.state_coverage_end,
         new.reader.stream.state_coverage_end
     );
-    assert_eq!(old.reader.failed(), new.reader.failed());
+    assert_eq!(new.reader.failed(), old.reader.failed() && !refused_frame);
     assert_eq!(old.reader.position(), new.reader.position());
 }
 #[test]
@@ -240,7 +245,7 @@ fn legacy_projection_refusal_keeps_following_seek_io_receipt_and_source_state() 
         old.reader.stream.state_coverage_end,
         new.reader.stream.state_coverage_end
     );
-    assert!(new.reader.failed());
+    assert!(!new.reader.failed());
     let a = old.seek_previous(0, 0, &cancel).unwrap();
     let b = new.seek_previous(0, 0, &cancel).unwrap();
     assert_eq!(format!("{a:?}"), format!("{b:?}"));
@@ -248,6 +253,26 @@ fn legacy_projection_refusal_keeps_following_seek_io_receipt_and_source_state() 
     assert_eq!(
         old.reader.stream.configuration.as_ref().unwrap().revision(),
         new.reader.stream.configuration.as_ref().unwrap().revision()
+    );
+}
+
+#[test]
+fn a_frame_only_refusal_keeps_the_following_packet_on_a_sequential_source() {
+    let raw = fixture(&[
+        group(&element(0xa4, b"new-state")),
+        simple(1, 2, 0x80, b"C"),
+    ]);
+    let mut reader = BlockingReader::open(Cursor::new(raw), Limits::default()).unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(matches!(
+        reader.next_packet(&cancel),
+        Err(Error::Unsupported(_))
+    ));
+    let next = reader.next_typed_packet(&cancel).unwrap().unwrap();
+    assert_eq!(next.packet.data.as_ref(), b"C");
+    assert_eq!(
+        next.configuration.initialization(0).unwrap().data,
+        b"new-state"
     );
 }
 #[test]

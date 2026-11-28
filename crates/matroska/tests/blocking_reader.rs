@@ -383,6 +383,29 @@ fn seek_after_eof_lands_on_previous_keyframe_and_restarts_packet_reads() {
 }
 
 #[test]
+fn a_sequential_reader_can_restart_in_its_pool_after_a_bad_block() {
+    let malformed = simple(1, 1, 0x84, &[1, 1, 2, 3]);
+    let source = fixture(cluster(0, [block(0, true), malformed].concat()), false);
+    let mut reader = BlockingReader::open(Cursor::new(source), Limits::default()).unwrap();
+    let pool = reader.budget().clone();
+    let cancel = AtomicBool::new(false);
+    let retained = reader.next_typed_packet(&cancel).unwrap().unwrap();
+    assert!(matches!(
+        reader.next_typed_packet(&cancel),
+        Err(Error::Invalid("fixed lace remainder"))
+    ));
+
+    let source = fixture(cluster(1, block(0, true)), false);
+    let mut restarted = reader
+        .restart_with(BlockingSource::stream(Cursor::new(source)))
+        .unwrap();
+    assert!(restarted.budget().same_pool(&pool));
+    let packet = restarted.next_typed_packet(&cancel).unwrap().unwrap();
+    assert_eq!(packet.packet.pts_ns, Some(1_000_000));
+    assert_eq!(retained.packet.data.as_ref(), &[1, 2, 3]);
+}
+
+#[test]
 fn blocking_seek_queues_configuration_before_the_landing_packet() {
     use triergon_core::Time;
     use triergon_core::container::{SeekPolicy, SeekRequest, TrackId};
