@@ -350,9 +350,7 @@ impl AxisHints {
 #[derive(Debug)]
 pub(super) struct GlyphHints {
     pub(super) x_scale: i64,
-    pub(super) x_delta: i64,
     pub(super) y_scale: i64,
-    pub(super) y_delta: i64,
     pub(super) points: BudgetVec<Point>,
     /// The first point of each contour.
     pub(super) contours: BudgetVec<usize>,
@@ -368,9 +366,7 @@ impl GlyphHints {
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
             x_scale: 0,
-            x_delta: 0,
             y_scale: 0,
-            y_delta: 0,
             points: BudgetVec::new(budget),
             contours: BudgetVec::new(budget),
             y_minima: BudgetVec::new(budget),
@@ -436,8 +432,8 @@ impl GlyphHints {
                     PointKind::Quadratic => point::CONIC,
                     PointKind::Cubic => point::CUBIC,
                 };
-                let ox = wrap(mul_fix(x, self.x_scale) + self.x_delta);
-                let oy = wrap(mul_fix(y, self.y_scale) + self.y_delta);
+                let ox = wrap(mul_fix(x, self.x_scale));
+                let oy = wrap(mul_fix(y, self.y_scale));
                 let point = Point {
                     flags,
                     in_dir: direction::NONE,
