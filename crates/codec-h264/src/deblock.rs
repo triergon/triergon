@@ -5,7 +5,7 @@ use crate::mbinfo::{MbInfo, MbWidth, SliceDbk};
 use crate::picture::{FrameBuf, Motion, Structure, array, array_mut, copied};
 use crate::slicedec::CurPic;
 use crate::tables::{ALPHA, BETA, TC0};
-use core::num::NonZeroU16;
+use core::num::{NonZeroI32, NonZeroU16};
 use triergon_codec::{Budget, BudgetVec, Error};
 
 /// What the filter reads of the picture, borrowed beside its sample planes and the
@@ -65,46 +65,50 @@ struct BsCtx<'a> {
     mbs: &'a [MbInfo],
     motion: &'a Motion,
     /// Per-MB uniform motion summaries of the MBs deblocked so far.
-    uni: &'a [Uni],
+    uni: &'a [Option<Uni>],
     field_pic: bool,
     mbaff: bool,
 }
 
-/// Motion of an inter MB whose 16 blocks share one reference picture and motion vector per
-/// list (`rid[0] == i32::MIN`: not uniform, intra or not yet known).
+/// Uniform reference pictures and vectors across the 16 blocks of one inter macroblock.
 #[derive(Debug, Clone, Copy)]
 struct Uni {
-    // Option<Uni> would add four bytes to each macroblock motion summary.
-    rid: [i32; 2],
+    /// The first reference identifier with its sign bit flipped, leaving zero for no summary.
+    first: NonZeroI32,
+    second: i32,
     mv: [[i16; 2]; 2],
 }
 
-const NOT_UNI: Uni = Uni {
-    rid: [i32::MIN; 2],
-    mv: [[0; 2]; 2],
-};
+impl Uni {
+    #[inline(always)]
+    fn ids(self) -> [i32; 2] {
+        [self.first.get() ^ i32::MIN, self.second]
+    }
+}
 
 #[inline]
-fn uniform_motion(m: &Motion, q: usize) -> Uni {
-    let mut u = Uni {
-        rid: [-1; 2],
-        mv: [[0; 2]; 2],
-    };
+fn uniform_motion(m: &Motion, q: usize) -> Option<Uni> {
+    let mut rid = [-1; 2];
+    let mut motion = [[0; 2]; 2];
     for l in 0..2 {
         let r: &[i32; 4] = array(&m.ref_id[l], q * 4);
         if r[1] != r[0] || r[2] != r[0] || r[3] != r[0] {
-            return NOT_UNI;
+            return None;
         }
-        u.rid[l] = r[0];
+        rid[l] = r[0];
         if r[0] >= 0 {
             let mv: &[[i16; 2]; 16] = array(&m.mv[l], q * 16);
             if mv.iter().any(|v| *v != mv[0]) {
-                return NOT_UNI;
+                return None;
             }
-            u.mv[l] = mv[0];
+            motion[l] = mv[0];
         }
     }
-    u
+    Some(Uni {
+        first: NonZeroI32::new(rid[0] ^ i32::MIN)?,
+        second: rid[1],
+        mv: motion,
+    })
 }
 
 impl BsCtx<'_> {
@@ -132,10 +136,9 @@ impl BsCtx<'_> {
         let m = self.motion;
         let limy = if mq.field || self.field_pic { 2 } else { 4 };
         let (np, nq) = (u32::from(mp.nzmask.0), u32::from(mq.nzmask.0));
-        let (up, uq) = (self.uni[p], self.uni[q]);
-        if up.rid[0] != i32::MIN && uq.rid[0] != i32::MIN {
+        if let (Some(up), Some(uq)) = (self.uni[p], self.uni[q]) {
             // Both MBs have uniform motion: one motion comparison serves the whole edge.
-            let b = motion_bs(up.rid, up.mv, uq.rid, uq.mv, limy);
+            let b = motion_bs(up.ids(), up.mv, uq.ids(), uq.mv, limy);
             let mut out = [b; 4];
             for k in 0..4 {
                 if (np >> (pb[k] & 15)) & 1 != 0 || (nq >> (qb[k] & 15)) & 1 != 0 {
@@ -673,7 +676,7 @@ pub(crate) struct Progress {
     /// Next row to filter.
     next: usize,
     /// Uniform motion summaries of the macroblocks filtered so far.
-    uni: BudgetVec<Uni>,
+    uni: BudgetVec<Option<Uni>>,
 }
 
 impl Progress {
@@ -692,7 +695,7 @@ impl Progress {
         self.left.clear();
         self.left.try_resize(rows, unit as u32)?;
         self.uni.clear();
-        self.uni.try_resize(w * h, NOT_UNI)?;
+        self.uni.try_resize(w * h, None)?;
         self.unit = unit;
         self.next = 0;
         Ok(())
@@ -870,7 +873,7 @@ fn internal_bs(ctx: &BsCtx<'_>, q: usize, t8: bool) -> ([[u8; 4]; 4], [[u8; 4]; 
 // Factoring the vertical load and store ranges through an array helper added 2.7 KiB here on AArch64.
 fn deblock_mb(
     pic: &PicView<'_>,
-    uni: &[Uni],
+    uni: &[Option<Uni>],
     addr: usize,
     slice: NonZeroU16,
     vy: &View,
@@ -910,7 +913,7 @@ fn deblock_mb(
     let qpc_q = [q.qpc[0] as i32, q.qpc[1] as i32];
     let t8 = q.t8x8;
     // Uniform motion and no coefficients: all internal edges have bS = 0.
-    let int_zero = !q_intra && q.nzmask.is_empty() && uni[addr].rid[0] != i32::MIN;
+    let int_zero = !q_intra && q.nzmask.is_empty() && uni[addr].is_some();
     let (ibs_v, ibs_h) = if q_intra || int_zero {
         ([[3u8; 4]; 4], [[3u8; 4]; 4])
     } else {
