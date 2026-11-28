@@ -7,10 +7,8 @@ downmix audio with `triergon_session::mix::Downmix`, performing the same operati
 FFmpeg reference decode worker in `harness/`. `codec-worker` serves every operation below;
 `codec-aac-worker` serves the AAC decode operations alone (`audio-aac`,
 `audio-aac-access-units` and `audio-aac-access-units-compat`), and with the `hevc-simd`
-feature `codec-hevc-worker` the HEVC ones. Two further binaries are the candidates of
-the prefix-operation features: `codec-views-worker` (feature `views`) of the codec,
-bitstream, framing and render views such as `dsp-imdct` and `picture-properties`, and
-`play-views-worker` (feature `play`) of the facade features such as `facade-probe`.
+feature `codec-hevc-worker` the HEVC ones. The [views worker package](../views-worker/README.md) builds
+the comparison binaries.
 
 ## Command line
 

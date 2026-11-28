@@ -28,16 +28,12 @@ name = "codec-worker"
 version = "0.0.0"
 dependencies = [
  "triergon",
- "triergon-bitstream",
  "triergon-codec",
  "triergon-codec-aac",
  "triergon-codec-ac3",
  "triergon-codec-dca",
  "triergon-codec-h264",
  "triergon-codec-hevc",
- "triergon-codec-mpeg1",
- "triergon-codec-opus",
- "triergon-core",
  "triergon-harness-protocol",
  "triergon-harness-runner",
  "triergon-isobmff",
@@ -508,6 +504,29 @@ dependencies = [
 [[package]]
 name = "triergon-worker-entry"
 version = "0.0.0"
+
+[[package]]
+name = "views-worker"
+version = "0.0.0"
+dependencies = [
+ "codec-worker",
+ "triergon",
+ "triergon-bitstream",
+ "triergon-codec",
+ "triergon-codec-aac",
+ "triergon-codec-ac3",
+ "triergon-codec-dca",
+ "triergon-codec-h264",
+ "triergon-codec-hevc",
+ "triergon-codec-mpeg1",
+ "triergon-codec-opus",
+ "triergon-core",
+ "triergon-harness-protocol",
+ "triergon-harness-runner",
+ "triergon-pixel",
+ "triergon-session",
+ "triergon-worker-entry",
+]
 
 [[package]]
 name = "xtask"

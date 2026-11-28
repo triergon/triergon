@@ -388,7 +388,7 @@ const ADDITIONAL_CANDIDATES: [Candidate; 23] = [
     },
     Candidate {
         name: "play-views-worker",
-        package: "codec-worker",
+        package: "views-worker",
         example: None,
         features: &["play"],
         nightly: false,
@@ -419,7 +419,7 @@ const ADDITIONAL_CANDIDATES: [Candidate; 23] = [
     },
     Candidate {
         name: "codec-views-worker",
-        package: "codec-worker",
+        package: "views-worker",
         example: None,
         features: &["views"],
         nightly: false,

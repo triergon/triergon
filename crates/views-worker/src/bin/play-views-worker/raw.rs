@@ -214,9 +214,7 @@ impl Observer for Output<'_, '_> {
             )?;
             for row in image.rows() {
                 out.write_all(b" ")?;
-                for byte in row {
-                    write!(out, "{byte:02x}")?;
-                }
+                triergon_harness_protocol::write_hex(out, row)?;
             }
             writeln!(out)?;
         }
