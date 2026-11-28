@@ -298,6 +298,9 @@ pub(super) fn args(
         "--form".into(),
         form.into(),
     ];
+    if matches!(lane, "ac3" | "eac3" | "dts" | "mp3" | "opus") {
+        args.extend(["--audio-policy".into(), "reference".into()]);
+    }
     if video(lane) || lane == "dts" {
         let (packets, base) = metadata(a, path, lane, "packets")?;
         let mut text = String::new();

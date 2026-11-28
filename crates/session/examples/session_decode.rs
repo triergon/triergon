@@ -11,9 +11,9 @@ use triergon_core::blocking::{Blocking, seekable_capabilities};
 use triergon_core::{BudgetVec, Rounding};
 use triergon_session::mix::Downmix;
 use triergon_session::{
-    AudioCodec, AudioSession, Canvas, Discard, FeedError, OnRefusal, PcmBlock, PcmForm, Planar,
-    Planes, QueueLimits, SessionState, StreamSelection, VideoCodec, VideoSession, audio_codec,
-    audio_configuration, audio_decoder,
+    AudioCodec, AudioDecoder, AudioSession, Canvas, Discard, DynAudioDecoder, FeedError, OnRefusal,
+    PcmBlock, PcmForm, Planar, Planes, QueueLimits, SessionState, StreamSelection, VideoCodec,
+    VideoSession, audio_codec, audio_configuration, audio_decoder,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -24,6 +24,7 @@ struct Options<'a> {
     indexes: Vec<usize>,
     packets: Option<&'a str>,
     refusal: OnRefusal,
+    reference_audio: bool,
 }
 
 impl<'a> Options<'a> {
@@ -34,6 +35,7 @@ impl<'a> Options<'a> {
             indexes: Vec::new(),
             packets: None,
             refusal: OnRefusal::Fail,
+            reference_audio: false,
         };
         let mut pairs = args.chunks_exact(2);
         for pair in &mut pairs {
@@ -42,6 +44,7 @@ impl<'a> Options<'a> {
                 ("--form", form @ ("planar" | "device")) => options.form = form,
                 ("--packets", path) => options.packets = Some(path),
                 ("--on-refusal", "skip") => options.refusal = OnRefusal::Skip,
+                ("--audio-policy", "reference") => options.reference_audio = true,
                 ("--reset-at", indexes) => {
                     options.indexes = indexes
                         .split(',')
@@ -61,7 +64,7 @@ impl<'a> Options<'a> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let [_, input, output, args @ ..] = args.as_slice() else {
-        return Err("usage: session_decode INPUT OUTPUT --lane CODEC [--form planar|device] [--packets FILE] [--on-refusal skip] [--reset-at N,...]".into());
+        return Err("usage: session_decode INPUT OUTPUT --lane CODEC [--form planar|device] [--audio-policy reference] [--packets FILE] [--on-refusal skip] [--reset-at N,...]".into());
     };
     let options = Options::parse(args)?;
     let mut output: Box<dyn Write> = if output == "-" {
@@ -89,6 +92,27 @@ fn report(pts: Option<i64>, rate: u32, count: usize) {
     eprintln!("{{\"pts_ns\":{pts},\"sample_rate\":{rate},\"nb_samples\":{count}}}");
 }
 
+fn reference_audio_decoder(
+    codec: AudioCodec,
+    configuration: &[u8],
+) -> Result<Box<DynAudioDecoder>> {
+    Ok(match codec {
+        AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::new()
+            .with_policy(triergon_codec_ac3::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        AudioCodec::Dts => triergon_codec_dca::Decoder::new()
+            .with_policy(triergon_codec_dca::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        AudioCodec::MpegAudio => triergon_codec_mp3::Decoder::new()
+            .with_policy(triergon_codec_mp3::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        AudioCodec::Opus => triergon_codec_opus::Decoder::new(configuration)?
+            .with_policy(triergon_codec_opus::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        _ => audio_decoder(codec, configuration)?,
+    })
+}
+
 trait OutputForm: PcmForm {
     fn emit(samples: &Self::Samples, sink: &mut dyn Write) -> std::io::Result<usize>;
     fn layout(samples: &Self::Samples) -> (usize, String);
@@ -96,6 +120,7 @@ trait OutputForm: PcmForm {
         session: &mut AudioSession<Self>,
         codec: AudioCodec,
         configuration: &[u8],
+        reference: bool,
     ) -> Result<()>
     where
         Self: Sized;
@@ -117,8 +142,14 @@ impl OutputForm for Planar {
         session: &mut AudioSession<Self>,
         codec: AudioCodec,
         configuration: &[u8],
+        reference: bool,
     ) -> Result<()> {
-        session.load(Some(audio_decoder(codec, configuration)?));
+        let decoder = if reference {
+            reference_audio_decoder(codec, configuration)?
+        } else {
+            audio_decoder(codec, configuration)?
+        };
+        session.load(Some(decoder));
         Ok(())
     }
 }
@@ -141,7 +172,12 @@ impl OutputForm for Downmix {
         session: &mut AudioSession<Self>,
         codec: AudioCodec,
         configuration: &[u8],
+        reference: bool,
     ) -> Result<()> {
+        if reference {
+            session.load(Some(reference_audio_decoder(codec, configuration)?));
+            return Ok(());
+        }
         StreamSelection {
             video: VideoCodec::H264,
             audio: Some(codec),
@@ -206,7 +242,12 @@ impl<F: OutputForm> AudioRun<'_, F> {
             while self.output.pull(&mut self.session, self.sink)? {}
             self.refusals += self.session.refusals();
             self.session.flush();
-            F::load(&mut self.session, self.codec, &self.configuration)?;
+            F::load(
+                &mut self.session,
+                self.codec,
+                &self.configuration,
+                self.options.reference_audio,
+            )?;
         }
         loop {
             match self.session.feed_discarding(bytes, pts, discard) {
@@ -251,7 +292,7 @@ fn audio<F: OutputForm>(
     let mut configuration = BudgetVec::new(&pool);
     if let Some(packets) = options.packets {
         let codec = AudioCodec::Dts;
-        F::load(&mut session, codec, &configuration)?;
+        F::load(&mut session, codec, &configuration, options.reference_audio)?;
         let mut run = AudioRun {
             session,
             codec,
@@ -303,7 +344,7 @@ fn audio<F: OutputForm>(
     let id = track.id();
     let codec = audio_codec(track.codec()).ok_or("unsupported audio codec")?;
     audio_configuration(codec, track.configuration(), &mut configuration)?;
-    F::load(&mut session, codec, &configuration)?;
+    F::load(&mut session, codec, &configuration, options.reference_audio)?;
     let mut run = AudioRun {
         session,
         codec,

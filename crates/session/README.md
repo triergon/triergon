@@ -113,6 +113,10 @@ start trim carrying into the next packet when it is longer than one.
 times down to nanoseconds. `examples/decode_audio.rs` decodes the first audio track
 of any file `triergon::open_seekable` opens.
 
+`examples/session_decode.rs` writes planar PCM or stereo device samples from a
+bounded session. Its `--audio-policy reference` option selects the compatibility
+decoder for AC-3, E-AC-3, DTS, MPEG audio and Opus.
+
 The `mix` module holds the stereo downmix and the s16 conversion.
 
 ## Behaviour and limits
