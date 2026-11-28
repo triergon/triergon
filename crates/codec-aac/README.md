@@ -86,13 +86,24 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
   SBR. A malformed SBR payload in a bounded fill element is skipped without replacing
   the last accepted SBR header or time grid. The core audio remains available.
   A Parametric Stereo mode change needs new frequency-differential parameters
-  (ISO/IEC 14496-26:2024 7.18.1.2.1). On a malformed time-differential mode change
-  the decoder uses the last coded envelope and zeroes missing indices. A malformed
+  (ISO/IEC 14496-26:2024 7.18.1.2.1). To recover a time-differential mode change
+  outside that constraint, the decoder reuses matching indices from the last
+  coded envelope and fills the missing indices with zero. A malformed
   Parametric Stereo payload also disables the phase extension until valid data enables
   it again. A frame with missing SBR uses only its core bands and resets the carried
   envelope border. `Decoder::with_extension_policy` accepts
   `compat::ffmpeg::extensions::Policy::Reference` to retain the reference's differential
   history, phase enable state and carried envelope border.
+- Both extension policies ramp from a zero mixing matrix when Parametric Stereo
+  starts or resumes after a reset. They preserve stored imaginary mixing terms
+  outside the active phase bands and preserve same-index history for a band layout
+  read while Parametric Stereo is off. A repeated frame can repeat the decorrelator
+  restart after a change of band layout. Missing SBR clears the high-band stereo
+  output, including the contribution from earlier frames. A coarse IID mode that
+  repeats fine IID indices outside its range causes mono fallback.
+- SBR accepts six frequency patches. This extends the five-patch specification
+  limit for streams that use a sixth patch. Signalled SBR checksums are read
+  without verification.
 - On error `out` is empty and the decoder stays usable. Errors are typed:
   `Unsupported(Feature)`, `Invalid(&str)` naming the syntax element,
   `Policy(&str)`, `Truncated`, `Budget(Error)`.
