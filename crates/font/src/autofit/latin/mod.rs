@@ -497,13 +497,7 @@ impl Metrics {
     }
 }
 
-/// The extremum one glyph gives a blue zone: the highest point (for a top
-/// or sub-top zone) or lowest of its contours of two or more points, and
-/// whether the segment around it is round. Every point also widens
-/// `ascender` and `descender`. `None` for a glyph that gives none: a
-/// degenerate one for a long zone, a round extremum for a neutral one, and
-/// an extremum on `i32::MIN` or `i32::MAX`, which FreeType takes for none
-/// found.
+/// The extremum one glyph gives a blue zone and whether it is round.
 fn extremum(
     points: &[OutlinePoint],
     ends: &[u32],
@@ -513,198 +507,211 @@ fn extremum(
     descender: &mut i64,
 ) -> Option<(i64, bool)> {
     let upward = properties & (property::TOP | property::SUB_TOP) != 0;
-    let x = |i: i64| i64::from(points[i as usize].point.x);
-    let y = |i: i64| i64::from(points[i as usize].point.y);
-    let on = |i: i64| points[i as usize].kind == PointKind::On;
-    let (mut best_point, mut best_first, mut best_last) = (-1_i64, -1_i64, -1_i64);
-    let mut best_y = 0;
-    let mut last = -1_i64;
+    let mut best: Option<(i64, usize, usize, usize)> = None;
+    let mut first = 0;
     for &end in ends {
-        let first = last + 1;
-        last = i64::from(end) - 1;
-        // Single points are never drawn; in some fonts they are mark
-        // anchors far outside the glyph.
-        if last <= first {
-            continue;
-        }
-        for p in first..=last {
-            let better = if upward { y(p) > best_y } else { y(p) < best_y };
-            if best_point < 0 || better {
-                best_point = p;
-                best_y = y(p);
-                if upward {
-                    *ascender = (*ascender).max(best_y);
+        let end = end as usize;
+        // Single points are never drawn. Some fonts use them as mark anchors.
+        if end.saturating_sub(first) >= 2 {
+            for (index, point) in (first..end).zip(&points[first..end]) {
+                let y = i64::from(point.point.y);
+                if best.is_none_or(|(best_y, ..)| if upward { y > best_y } else { y < best_y }) {
+                    best = Some((y, index, first, end - 1));
+                    if upward {
+                        *ascender = (*ascender).max(y);
+                    } else {
+                        *descender = (*descender).min(y);
+                    }
+                } else if upward {
+                    *descender = (*descender).min(y);
                 } else {
-                    *descender = (*descender).min(best_y);
+                    *ascender = (*ascender).max(y);
                 }
-            } else if upward {
-                *descender = (*descender).min(y(p));
-            } else {
-                *ascender = (*ascender).max(y(p));
             }
         }
-        if best_point > best_last {
-            best_first = first;
-            best_last = last;
-        }
+        first = end;
     }
-    if best_point < 0 {
-        // Every contour is a single point: a flat extremum at zero.
+    let Some((mut y, best, first, last)) = best else {
+        // Every contour is a single point, giving a flat extremum at zero.
         return Some((0, false));
-    }
-    let (contour_first, contour_last) = (best_first, best_last);
-    let previous = |p: i64| {
-        if p > contour_first {
-            p - 1
-        } else {
-            contour_last
-        }
     };
-    let following = |p: i64| {
-        if p < contour_last {
-            p + 1
-        } else {
-            contour_first
-        }
+    let contour = BlueContour {
+        points,
+        first,
+        last,
     };
-    // Accept a small distance or a small angle (20 is about 2.9 degrees).
-    let leaves = |from: i64, to: i64| {
-        let distance = abs(y(to) - y(from));
-        distance > 5 && abs(x(to) - x(from)) <= wrap(20 * distance)
-    };
-    let best_x = x(best_point);
-    let (mut segment_first, mut segment_last) = (best_point, best_point);
-    let (mut on_first, mut on_last) = if on(best_point) {
-        (best_point, best_point)
-    } else {
-        (-1, -1)
-    };
-    // The points before and after the extremum at about its height.
-    let mut prev = best_point;
-    loop {
-        prev = previous(prev);
-        let distance = abs(y(prev) - best_y);
-        if distance > 5 && abs(x(prev) - best_x) <= wrap(20 * distance) {
-            break;
-        }
-        segment_first = prev;
-        if on(prev) {
-            on_first = prev;
-            if on_last < 0 {
-                on_last = prev;
-            }
-        }
-        if prev == best_point {
-            break;
-        }
-    }
-    let mut next = best_point;
-    loop {
-        next = following(next);
-        let distance = abs(y(next) - best_y);
-        if distance > 5 && abs(x(next) - best_x) <= wrap(20 * distance) {
-            break;
-        }
-        segment_last = next;
-        if on(next) {
-            on_last = next;
-            if on_first < 0 {
-                on_first = next;
-            }
-        }
-        if next == best_point {
-            break;
-        }
-    }
+    let mut segment = BlueSegment::at(&contour, best);
+    contour.extend(&mut segment, best, false);
+    contour.extend(&mut segment, best, true);
     if properties & property::LONG != 0 {
-        // The segment must be long enough; else look along the contour for
-        // one that is, in the same direction and not too far below.
-        let length_threshold = units_per_em / 25;
-        let length = abs(x(segment_last) - x(segment_first));
-        if length < length_threshold
-            && segment_last - segment_first + 2 <= contour_last - contour_first
-        {
-            let height_threshold = units_per_em / 4;
-            let mut prev = best_point;
-            loop {
-                prev = previous(prev);
-                if x(prev) != best_x || prev == best_point {
-                    break;
-                }
-            }
-            if prev == best_point {
-                return None;
-            }
-            let left_to_right = x(prev) < x(best_point);
-            let (mut first, mut last) = (segment_last, segment_last);
-            let (mut p_first, mut p_last) = (0, 0);
-            let mut hit = false;
-            loop {
-                if !hit {
-                    first = last;
-                    (p_first, p_last) = if on(first) { (first, first) } else { (-1, -1) };
-                    hit = true;
-                }
-                last = following(last);
-                if abs(best_y - y(first)) > height_threshold || leaves(first, last) {
-                    hit = false;
-                } else {
-                    let distance = abs(y(last) - y(first));
-                    if on(last) {
-                        p_last = last;
-                        if p_first < 0 {
-                            p_first = last;
-                        }
-                    }
-                    if (x(first) < x(last)) == left_to_right
-                        && abs(x(last) - x(first)) >= length_threshold
-                    {
-                        // Extend the segment to its end. FreeType tests the
-                        // x of `next` and the earlier distance here.
-                        loop {
-                            last = following(last);
-                            let d = abs(y(last) - y(first));
-                            if d > 5 && abs(x(next) - x(first)) <= wrap(20 * distance) {
-                                last = previous(last);
-                                break;
-                            }
-                            p_last = last;
-                            if on(last) && p_first < 0 {
-                                p_first = last;
-                            }
-                            if last == segment_first {
-                                break;
-                            }
-                        }
-                        best_y = y(first);
-                        segment_first = first;
-                        segment_last = last;
-                        on_first = p_first;
-                        on_last = p_last;
-                        break;
-                    }
-                }
-                if last == segment_first {
-                    break;
-                }
-            }
-        }
+        (segment, y) = contour.long_segment(segment, best, units_per_em)?;
     }
-    // Flat if the on points span more than the flat threshold, else round
-    // if the segment starts or ends off the curve.
-    let flat_threshold = units_per_em / 14;
-    let round = if on_first >= 0 && on_last >= 0 && abs(x(on_last) - x(on_first)) > flat_threshold {
-        false
-    } else {
-        !on(segment_first) || !on(segment_last)
-    };
-    if (round && properties & property::NEUTRAL != 0)
-        || best_y == wrap32::MIN
-        || best_y == wrap32::MAX
-    {
+    let flat = segment
+        .on_first
+        .zip(segment.on_last)
+        .is_some_and(|(first, last)| abs(contour.x(last) - contour.x(first)) > units_per_em / 14);
+    let round = !flat && !(contour.on(segment.first) && contour.on(segment.last));
+    if (round && properties & property::NEUTRAL != 0) || y == wrap32::MIN || y == wrap32::MAX {
         return None;
     }
-    Some((best_y, round))
+    Some((y, round))
+}
+
+struct BlueContour<'a> {
+    points: &'a [OutlinePoint],
+    first: usize,
+    last: usize,
+}
+
+#[derive(Clone, Copy)]
+struct BlueSegment {
+    first: usize,
+    last: usize,
+    on_first: Option<usize>,
+    on_last: Option<usize>,
+}
+
+impl BlueSegment {
+    fn at(contour: &BlueContour<'_>, point: usize) -> Self {
+        let on = contour.on(point).then_some(point);
+        Self {
+            first: point,
+            last: point,
+            on_first: on,
+            on_last: on,
+        }
+    }
+
+    fn record_on(&mut self, point: usize, forward: bool) {
+        if forward {
+            self.on_first.get_or_insert(point);
+            self.on_last = Some(point);
+        } else {
+            self.on_last.get_or_insert(point);
+            self.on_first = Some(point);
+        }
+    }
+}
+
+impl BlueContour<'_> {
+    fn x(&self, index: usize) -> i64 {
+        i64::from(self.points[index].point.x)
+    }
+
+    fn y(&self, index: usize) -> i64 {
+        i64::from(self.points[index].point.y)
+    }
+
+    fn on(&self, index: usize) -> bool {
+        self.points[index].kind == PointKind::On
+    }
+
+    fn next(&self, point: usize, forward: bool) -> usize {
+        if forward {
+            if point < self.last {
+                point + 1
+            } else {
+                self.first
+            }
+        } else if point > self.first {
+            point - 1
+        } else {
+            self.last
+        }
+    }
+
+    /// Accepts a small distance or an angle within about 2.9 degrees.
+    fn leaves(&self, from: usize, to: usize) -> bool {
+        let distance = abs(self.y(to) - self.y(from));
+        distance > 5 && abs(self.x(to) - self.x(from)) <= wrap(20 * distance)
+    }
+
+    fn extend(&self, segment: &mut BlueSegment, from: usize, forward: bool) {
+        let mut point = from;
+        loop {
+            point = self.next(point, forward);
+            if self.leaves(from, point) {
+                break;
+            }
+            if forward {
+                segment.last = point;
+            } else {
+                segment.first = point;
+            }
+            if self.on(point) {
+                segment.record_on(point, forward);
+            }
+            if point == from {
+                break;
+            }
+        }
+    }
+
+    /// Seeks a longer segment heading in the same direction near the extremum.
+    fn long_segment(
+        &self,
+        segment: BlueSegment,
+        best: usize,
+        units_per_em: i64,
+    ) -> Option<(BlueSegment, i64)> {
+        let best_y = self.y(best);
+        let length = units_per_em / 25;
+        if abs(self.x(segment.last) - self.x(segment.first)) >= length
+            || segment.last as i64 - segment.first as i64 + 2 > (self.last - self.first) as i64
+        {
+            return Some((segment, best_y));
+        }
+        let mut preceding = self.next(best, false);
+        while preceding != best && self.x(preceding) == self.x(best) {
+            preceding = self.next(preceding, false);
+        }
+        if preceding == best {
+            return None;
+        }
+        let left_to_right = self.x(preceding) < self.x(best);
+        let mut cursor = segment.last;
+        let mut trial = None;
+        loop {
+            let candidate = trial.get_or_insert_with(|| BlueSegment::at(self, cursor));
+            let first = candidate.first;
+            cursor = self.next(cursor, true);
+            if abs(best_y - self.y(first)) > units_per_em / 4 || self.leaves(first, cursor) {
+                trial = None;
+            } else {
+                if self.on(cursor) {
+                    candidate.record_on(cursor, true);
+                }
+                if (self.x(first) < self.x(cursor)) == left_to_right
+                    && abs(self.x(cursor) - self.x(first)) >= length
+                {
+                    let distance = abs(self.y(cursor) - self.y(first));
+                    // The x position of the original segment end and the
+                    // earlier distance set the limit for the extension.
+                    loop {
+                        cursor = self.next(cursor, true);
+                        if abs(self.y(cursor) - self.y(first)) > 5
+                            && abs(self.x(segment.last) - self.x(first)) <= wrap(20 * distance)
+                        {
+                            cursor = self.next(cursor, false);
+                            break;
+                        }
+                        candidate.on_last = Some(cursor);
+                        if self.on(cursor) {
+                            candidate.on_first.get_or_insert(cursor);
+                        }
+                        if cursor == segment.first {
+                            break;
+                        }
+                    }
+                    candidate.last = cursor;
+                    return Some((*candidate, self.y(first)));
+                }
+            }
+            if cursor == segment.first {
+                return Some((segment, best_y));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
