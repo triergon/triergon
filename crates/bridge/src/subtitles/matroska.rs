@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, Result, SourceLocation, TimeBase, WorkBudget};
 use triergon_matroska::{Event as MkvEvent, TypedPacket as Packet};
 use triergon_playback::{Delivery, Event, Output, TrackKey};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{Decoder, Options, Status};
 use triergon_subtitles::{compat, dvb, pgs::Clock};
 
@@ -72,7 +73,12 @@ impl MatroskaDvbPacket {
             decoder.resume(work, cancel)
         } else {
             decoder.abandon();
-            decoder.decode(&self.packet.payload, pts, work, cancel)
+            decoder.decode(
+                &self.packet.payload,
+                PacketClock::from_microseconds(pts),
+                work,
+                cancel,
+            )
         };
         let subtitle = match status {
             Ok(Status::Ready(subtitle)) => subtitle,

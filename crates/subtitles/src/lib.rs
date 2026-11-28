@@ -22,9 +22,12 @@ pub mod compat;
 pub mod reference_trace;
 
 mod canvas;
+mod clock;
 mod data_field;
 mod decimal;
 mod teletext;
+
+pub use clock::PacketClock;
 
 // The common script prefix is part of the receivers' serialized ASS headers.
 macro_rules! ass_header {

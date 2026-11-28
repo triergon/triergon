@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, Rounding, TimeBase, WorkBudget};
 use triergon_mpegts::psi::{CodecIdentification, ElementaryStream, descriptor_tag};
 use triergon_playback::Output;
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{
     Decoder, Options, PesPacket, PesParser, PesProgress, Rect, Status, Subtitle,
 };
@@ -302,7 +303,12 @@ impl DvbTsBridge {
         let status = if self.decoder.has_kept_packet() {
             self.decoder.resume(work, cancel)
         } else {
-            self.decoder.decode(codec.codec(), pts, work, cancel)
+            self.decoder.decode(
+                codec.codec(),
+                PacketClock::from_microseconds(pts),
+                work,
+                cancel,
+            )
         };
         match status {
             Ok(Status::Ready(subtitle)) => {

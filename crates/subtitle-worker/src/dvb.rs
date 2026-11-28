@@ -21,6 +21,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use triergon::CodecId;
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{AutomaticPalette, Decoder, Options, Status};
 
 /// The candidate's pool: room for the decoder's regions and output.
@@ -95,7 +96,7 @@ impl Prepared for Dvb {
         for (index, (packet, &pts)) in self.track.packets.iter().zip(&self.pts).enumerate() {
             let mut status = decoder.decode(
                 &packet.data,
-                pts,
+                PacketClock::from_microseconds(pts),
                 &mut WorkBudget::new(crate::WORK_SLICE),
                 &cancel,
             );

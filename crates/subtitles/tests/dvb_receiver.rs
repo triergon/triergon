@@ -8,6 +8,7 @@
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error, WorkBudget};
 use triergon_harness_protocol::digest::{fold, fold_bytes};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{AutomaticPalette, Decoder, Options, Status};
 
 struct Case {
@@ -100,7 +101,12 @@ fn run(case: &Case, quantum: u64) -> ([u64; 3], u64) {
     let text = |digest: &mut u64| fold(digest, 0);
     text(&mut digest);
     for (index, (pts, packet)) in case.packets.iter().enumerate() {
-        let mut status = decoder.decode(packet, *pts, &mut WorkBudget::new(quantum), &cancel);
+        let mut status = decoder.decode(
+            packet,
+            PacketClock::from_microseconds(*pts),
+            &mut WorkBudget::new(quantum),
+            &cancel,
+        );
         while matches!(status, Ok(Status::Yield)) {
             yields += 1;
             status = decoder.resume(&mut WorkBudget::new(quantum), &cancel);
@@ -197,7 +203,14 @@ fn reduced_depth_pixels_have_colours() {
         let mut last = None;
         for (pts, packet) in &case.packets {
             let mut work = WorkBudget::new(u64::MAX);
-            let status = decoder.decode(packet, *pts, &mut work, &cancel).unwrap();
+            let status = decoder
+                .decode(
+                    packet,
+                    PacketClock::from_microseconds(*pts),
+                    &mut work,
+                    &cancel,
+                )
+                .unwrap();
             if let Some(subtitle) = status.subtitle() {
                 let rect = subtitle.rects().next().unwrap();
                 last = Some((rect.palette.to_vec(), *rect.colours, rect.pixels.to_vec()));
@@ -232,7 +245,12 @@ fn refuses_packets_without_a_segment() {
         b"\x20\x00\x0f\x80\x00\x01\x00\x00\xff",
     ] {
         assert!(matches!(
-            decoder.decode(packet, None, &mut work, &cancel),
+            decoder.decode(
+                packet,
+                PacketClock::from_microseconds(None),
+                &mut work,
+                &cancel
+            ),
             Err(Error::Invalid(_))
         ));
     }
@@ -249,7 +267,14 @@ fn charges_work_and_respects_the_pool() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut decoder = Decoder::new(&pool, &case.configuration, case.options);
     let mut work = WorkBudget::new(1 << 20);
-    let status = decoder.decode(packet, *pts, &mut work, &cancel).unwrap();
+    let status = decoder
+        .decode(
+            packet,
+            PacketClock::from_microseconds(*pts),
+            &mut work,
+            &cancel,
+        )
+        .unwrap();
     assert!(status.subtitle().is_some());
     let whole = work.spent();
     assert!(whole >= packet.len() as u64);
@@ -260,7 +285,12 @@ fn charges_work_and_respects_the_pool() {
     for call in 0..whole.div_ceil(64) - 1 {
         let mut small = WorkBudget::new(64);
         let status = if call == 0 {
-            decoder.decode(packet, *pts, &mut small, &cancel)
+            decoder.decode(
+                packet,
+                PacketClock::from_microseconds(*pts),
+                &mut small,
+                &cancel,
+            )
         } else {
             decoder.resume(&mut small, &cancel)
         };
@@ -270,7 +300,12 @@ fn charges_work_and_respects_the_pool() {
     }
     // A kept packet is resumed, not replaced.
     assert!(matches!(
-        decoder.decode(packet, *pts, &mut WorkBudget::new(64), &cancel),
+        decoder.decode(
+            packet,
+            PacketClock::from_microseconds(*pts),
+            &mut WorkBudget::new(64),
+            &cancel
+        ),
         Err(Error::Invalid(_))
     ));
     let mut last = WorkBudget::new(64);
@@ -284,18 +319,37 @@ fn charges_work_and_respects_the_pool() {
     let pool = Budget::new(256).unwrap();
     let mut decoder = Decoder::new(&pool, &case.configuration, case.options);
     let mut work = WorkBudget::new(u64::MAX);
-    assert!(decoder.decode(packet, *pts, &mut work, &cancel).is_err());
+    assert!(
+        decoder
+            .decode(
+                packet,
+                PacketClock::from_microseconds(*pts),
+                &mut work,
+                &cancel
+            )
+            .is_err()
+    );
     // A cancelled packet is kept, to be resumed or abandoned.
     let pool = Budget::new(1 << 20).unwrap();
     let mut decoder = Decoder::new(&pool, &case.configuration, case.options);
     assert!(matches!(
-        decoder.decode(packet, *pts, &mut work, &AtomicBool::new(true)),
+        decoder.decode(
+            packet,
+            PacketClock::from_microseconds(*pts),
+            &mut work,
+            &AtomicBool::new(true)
+        ),
         Err(Error::Cancelled)
     ));
     let status = decoder.resume(&mut work, &cancel).unwrap();
     assert!(status.subtitle().is_some());
     assert!(matches!(
-        decoder.decode(packet, *pts, &mut work, &AtomicBool::new(true)),
+        decoder.decode(
+            packet,
+            PacketClock::from_microseconds(*pts),
+            &mut work,
+            &AtomicBool::new(true)
+        ),
         Err(Error::Cancelled)
     ));
     decoder.abandon();
@@ -333,7 +387,12 @@ fn mutated_packets() {
                     }
                 }
                 let mut work = WorkBudget::new(1 << 32);
-                let status = decoder.decode(&bytes, *pts, &mut work, &cancel);
+                let status = decoder.decode(
+                    &bytes,
+                    PacketClock::from_microseconds(*pts),
+                    &mut work,
+                    &cancel,
+                );
                 assert!(
                     !matches!(status, Ok(Status::Yield | Status::NeedOutput(_))),
                     "{}: {status:?}",
@@ -415,7 +474,12 @@ fn work_scales_with_placements() {
         let mut decoder = Decoder::new(&pool, &[], Options::default());
         let mut work = WorkBudget::new(u64::MAX);
         let presented = decoder
-            .decode(&packet, None, &mut work, &AtomicBool::new(false))
+            .decode(
+                &packet,
+                PacketClock::from_microseconds(None),
+                &mut work,
+                &AtomicBool::new(false),
+            )
             .unwrap();
         assert_eq!(presented.subtitle().unwrap().rects().len(), 1);
         work.spent() as f64
@@ -447,7 +511,12 @@ fn decode_all(
             // One time for all, so that a packet's end does not depend on
             // which came before it.
             decoder
-                .decode(packet, Some(0), &mut work, &cancel)
+                .decode(
+                    packet,
+                    PacketClock::from_microseconds(Some(0)),
+                    &mut work,
+                    &cancel,
+                )
                 .map(|subtitle| {
                     subtitle.subtitle().map_or_else(Vec::new, |subtitle| {
                         subtitle
@@ -525,7 +594,12 @@ fn refusals_pay_for_the_check_and_say_whether_to_retry() {
     let mut decoder = Decoder::new(&pool, &[], Options::default());
     let mut work = WorkBudget::new(u64::MAX);
     assert!(matches!(
-        decoder.decode(&large, Some(0), &mut work, &cancel),
+        decoder.decode(
+            &large,
+            PacketClock::from_microseconds(Some(0)),
+            &mut work,
+            &cancel
+        ),
         Err(Error::Limit { .. })
     ));
     assert!(work.spent() >= large.len() as u64);
@@ -535,14 +609,24 @@ fn refusals_pay_for_the_check_and_say_whether_to_retry() {
     let taken = pool.reserve(pool.available() - (1 << 20)).unwrap();
     let mut work = WorkBudget::new(u64::MAX);
     assert!(matches!(
-        decoder.decode(&large, Some(0), &mut work, &cancel),
+        decoder.decode(
+            &large,
+            PacketClock::from_microseconds(Some(0)),
+            &mut work,
+            &cancel
+        ),
         Ok(Status::NeedOutput(Error::Backpressure { .. }))
     ));
     assert!(work.spent() >= large.len() as u64);
     assert!(!decoder.has_kept_packet());
     drop(taken);
     // Once the pool has room, it is decoded.
-    let status = decoder.decode(&large, Some(0), &mut WorkBudget::new(u64::MAX), &cancel);
+    let status = decoder.decode(
+        &large,
+        PacketClock::from_microseconds(Some(0)),
+        &mut WorkBudget::new(u64::MAX),
+        &cancel,
+    );
     assert!(matches!(status, Ok(Status::Ready(_))));
 }
 
@@ -567,9 +651,21 @@ fn a_packet_that_never_fits_beside_the_decoder_is_refused_with_limit() {
     let pool = Budget::new(3 << 20).unwrap();
     let mut decoder = Decoder::new(&pool, &[], Options::default());
     let mut work = WorkBudget::new(u64::MAX);
-    decoder.decode(&drawn, Some(0), &mut work, &cancel).unwrap();
+    decoder
+        .decode(
+            &drawn,
+            PacketClock::from_microseconds(Some(0)),
+            &mut work,
+            &cancel,
+        )
+        .unwrap();
     let error = decoder
-        .decode(&more, Some(1), &mut work, &cancel)
+        .decode(
+            &more,
+            PacketClock::from_microseconds(Some(1)),
+            &mut work,
+            &cancel,
+        )
         .unwrap_err();
     let Error::Limit { requested, maximum } = error else {
         panic!("{error:?}")
@@ -584,7 +680,14 @@ fn a_packet_that_never_fits_beside_the_decoder_is_refused_with_limit() {
         segments::region(2, 1280, 1024, &[(1, 0, 0)]),
         segments::end(),
     ]);
-    decoder.decode(&reset, Some(2), &mut work, &cancel).unwrap();
+    decoder
+        .decode(
+            &reset,
+            PacketClock::from_microseconds(Some(2)),
+            &mut work,
+            &cancel,
+        )
+        .unwrap();
 }
 
 /// With the end taken from the next page, times subtract as the reference's
@@ -620,7 +723,12 @@ fn end_from_next_at_the_ends_of_the_time_range() {
             .map(|(i, &pts)| {
                 let packet = if i == 0 { drawn.clone() } else { next(i as u8) };
                 decoder
-                    .decode(&packet, pts, &mut work, &cancel)
+                    .decode(
+                        &packet,
+                        PacketClock::from_microseconds(pts),
+                        &mut work,
+                        &cancel,
+                    )
                     .unwrap()
                     .subtitle()
                     .map(|s| (s.pts, s.end_display_ms))
@@ -689,14 +797,24 @@ fn a_stalled_packet_resumes_to_the_same_output() {
     let pool = Budget::new(1 << 22).unwrap();
     let mut decoder = Decoder::new(&pool, &[], Options::default());
     let whole = decoder
-        .decode(&drawn, Some(0), &mut WorkBudget::new(u64::MAX), &cancel)
+        .decode(
+            &drawn,
+            PacketClock::from_microseconds(Some(0)),
+            &mut WorkBudget::new(u64::MAX),
+            &cancel,
+        )
         .map(shown)
         .unwrap();
     let mut stalls = 0;
     for quantum in (1..20_000).step_by(97) {
         let pool = Budget::new(1 << 22).unwrap();
         let mut decoder = Decoder::new(&pool, &[], Options::default());
-        let status = decoder.decode(&drawn, Some(0), &mut WorkBudget::new(quantum), &cancel);
+        let status = decoder.decode(
+            &drawn,
+            PacketClock::from_microseconds(Some(0)),
+            &mut WorkBudget::new(quantum),
+            &cancel,
+        );
         if !matches!(status, Ok(Status::Yield)) {
             continue;
         }
@@ -760,7 +878,12 @@ fn admitted_packets_never_stall() {
                 let mut room = 0;
                 let status = loop {
                     let taken = take(&pool, pool.available() - room);
-                    let status = decoder.decode(bytes, *pts, &mut work, &cancel);
+                    let status = decoder.decode(
+                        bytes,
+                        PacketClock::from_microseconds(*pts),
+                        &mut work,
+                        &cancel,
+                    );
                     drop(taken);
                     match status {
                         Ok(Status::NeedOutput(Error::Backpressure(

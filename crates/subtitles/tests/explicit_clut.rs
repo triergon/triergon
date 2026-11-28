@@ -2,6 +2,7 @@
 use std::io::{Cursor, Read};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{Decoder, Options};
 
 /// One recorded frame: its packet and the reference decoder's output.
@@ -70,7 +71,12 @@ fn check(data: &[u8]) {
     for frame in &case.frames {
         let mut work = WorkBudget::new(u64::MAX);
         let subtitle = decoder
-            .decode(&frame.payload, Some(frame.pts * 1000), &mut work, &cancel)
+            .decode(
+                &frame.payload,
+                PacketClock::from_microseconds(Some(frame.pts * 1000)),
+                &mut work,
+                &cancel,
+            )
             .unwrap()
             .subtitle()
             .expect("presented display set");

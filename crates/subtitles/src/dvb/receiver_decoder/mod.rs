@@ -21,6 +21,7 @@ mod palette;
 mod pixels;
 mod segment;
 
+use crate::PacketClock;
 use crate::dvb::{Depth, Service, Size};
 use epoch::{Epoch, Region, RegionHoldings};
 use palette::{Census, DEFAULT};
@@ -392,7 +393,9 @@ impl Decoder {
         }
     }
 
-    /// Decode one codec packet with its presentation time in microseconds.
+    /// Decode one codec packet. The presentation timestamp is rounded to
+    /// microseconds with ties away from zero. A timestamp outside that
+    /// range returns `Error::Overflow` before admission.
     /// A packet of a segment header or less, or one that does not start with
     /// a segment, is refused (`Error::Invalid`) and changes nothing.
     ///
@@ -417,7 +420,18 @@ impl Decoder {
     /// charged at once from what is banked: a DVB segment's work is bounded
     /// by its region, unlike a DVD control sequence's, which the DVD receiver
     /// pays for in parts.
+    #[inline]
     pub fn decode(
+        &mut self,
+        packet: &[u8],
+        clock: PacketClock,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Status<'_>> {
+        self.decode_microseconds(packet, clock.pts_microseconds()?, work, cancel)
+    }
+
+    fn decode_microseconds(
         &mut self,
         packet: &[u8],
         pts: Option<i64>,
@@ -997,7 +1011,12 @@ mod tests {
             for (i, packet) in packets.iter().enumerate() {
                 let mut work = WorkBudget::new(u64::MAX);
                 decoder
-                    .decode(packet, Some(i as i64 * 1_000_000), &mut work, &cancel)
+                    .decode(
+                        packet,
+                        PacketClock::from_microseconds(Some(i as i64 * 1_000_000)),
+                        &mut work,
+                        &cancel,
+                    )
                     .unwrap();
                 let held = pool.used() - Budget::control_storage_bytes();
                 assert_eq!(decoder.retained(), held, "packet {i}, {options:?}");
@@ -1017,7 +1036,12 @@ mod tests {
             .map(|(i, packet)| {
                 let mut work = WorkBudget::new(u64::MAX);
                 let status = decoder
-                    .decode(packet, Some(i as i64 * 1_000_000), &mut work, &cancel)
+                    .decode(
+                        packet,
+                        PacketClock::from_microseconds(Some(i as i64 * 1_000_000)),
+                        &mut work,
+                        &cancel,
+                    )
                     .unwrap();
                 let rect = status.subtitle().unwrap().rects().next().unwrap();
                 rect.palette.to_vec()

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{Decoder, Options};
 
 struct SourcePacket {
@@ -43,7 +44,12 @@ fn run(index: usize) {
     for packet in case.packets {
         let mut work = WorkBudget::new(u64::MAX);
         let Some(subtitle) = decoder
-            .decode(packet.body, Some(packet.pts * 1000), &mut work, &cancel)
+            .decode(
+                packet.body,
+                PacketClock::from_microseconds(Some(packet.pts * 1000)),
+                &mut work,
+                &cancel,
+            )
             .unwrap()
             .subtitle()
         else {
