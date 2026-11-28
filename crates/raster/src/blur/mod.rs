@@ -109,16 +109,13 @@ impl Blur {
         if w == 0 || h == 0 {
             return Ok(());
         }
-        // The blurred size, in 64 bits on every target, so 32-bit ARM computes
-        // what 64-bit hosts do. libass computes the offset as a C `int`; one of
-        // 2³¹ or more overflows it, and the crate leaves such a bitmap
-        // unblurred, as the size check below does for every smaller offset that
-        // large. Only variances beyond about 4·10¹⁶ pixels² reach it.
+        // A reach of 2³¹ or more leaves the bitmap unblurred. The smallest
+        // diameter is 17, so no level above 26 fits.
         let end = |size: usize, m: &Method| -> Option<usize> {
-            let offset = u64::from(2 * m.radius as u32 + 9)
-                .checked_shl(m.level)
-                .filter(|o| *o < 1 << 31)?
-                - 5;
+            if m.level > 26 {
+                return None;
+            }
+            let offset = (u64::from(2 * m.radius as u32 + 9) << m.level) - 5;
             let end = ((size as u64 + offset) & !((1u64 << m.level) - 1)) - 4;
             usize::try_from(end).ok()
         };
