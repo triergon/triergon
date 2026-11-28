@@ -248,9 +248,7 @@ pub(crate) fn decode_subframe(
     for ch in 0..nch {
         let sel = hdr.bhuff[ch];
         let nvq = (hdr.nvqsub[ch] as usize).min(32);
-        for n in 0..32 {
-            side.abits[ch][n] = 0;
-        }
+        side.abits[ch] = [0; 32];
         for n in 0..nvq {
             let a = match sel {
                 0..=4 => br.huff(books::ABITS_BOOKS[sel as usize]) as u32,
@@ -366,7 +364,7 @@ pub(crate) fn decode_subframe(
         for k in 0..count {
             // Decimated LFE samples saturate to the 24-bit PCM range (observed FFmpeg
             // behaviour).
-            lfe[k] = (q[k] as f32 * s).clamp(-8_388_608.0, 8_388_607.0);
+            lfe[k] = sat24(q[k] as f32 * s);
         }
     }
     let steps: &[u32; 27] = if p.lossless {
@@ -491,11 +489,15 @@ pub(crate) fn joint_copy(
     t0: usize,
     nsamp: usize,
 ) {
-    let mut tmp = [0f32; 32];
-    let srow = buf.row(src, band);
-    for m in 0..nsamp {
-        tmp[m] = sat24(srow[HIST + t0 + m] * js);
+    let samples = HIST + t0..HIST + t0 + nsamp;
+    if src == dst {
+        for sample in &mut buf.row_mut(dst, band)[samples] {
+            *sample = sat24(*sample * js);
+        }
+        return;
     }
-    let row = buf.row_mut(dst, band);
-    row[HIST + t0..HIST + t0 + nsamp].copy_from_slice(&tmp[..nsamp]);
+    let (input, output) = buf.row_pair_mut(src, dst, band);
+    for (sample, &source) in output[samples.clone()].iter_mut().zip(&input[samples]) {
+        *sample = sat24(source * js);
+    }
 }
