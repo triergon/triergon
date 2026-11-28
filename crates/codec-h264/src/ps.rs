@@ -1,7 +1,9 @@
 //! Sequence and picture parameter sets (clauses 7.3.2.1, 7.3.2.2, 7.4.2.1, 7.4.2.2, Annex E VUI).
 
 use crate::DecodeError;
-use crate::tables::*;
+use crate::tables::{
+    DEFAULT_4X4_INTER, DEFAULT_4X4_INTRA, DEFAULT_8X8_INTER, DEFAULT_8X8_INTRA, SAR_TABLE,
+};
 use std::sync::Arc;
 use triergon_bitstream::BitReader;
 

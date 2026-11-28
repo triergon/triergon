@@ -1,5 +1,6 @@
 //! Per-macroblock state kept for the whole current picture (neighbour contexts, deblocking).
 
+use core::num::NonZeroU16;
 use triergon_codec::Divisor;
 
 /// A picture width in macroblocks, which splits macroblock addresses into column and row
@@ -70,10 +71,13 @@ pub(crate) const CBF_CR_DC: u32 = 1 << 26;
 /// Bits 0..15: luma 4x4 (raster); 16..19 Cb AC (raster 2x2); 20..23 Cr AC.
 pub(crate) const CBF_ALL: u32 = 0x07FF_FFFF;
 
+pub(crate) const BLOCK_CB_DC: u32 = 1 << 29;
+pub(crate) const BLOCK_LUMA_DC: u32 = 1 << 31;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MbInfo {
-    /// Slice number + 1 within the picture; 0 = not (yet) decoded.
-    pub(crate) slice: u16,
+    /// One-based slice number; `None` while this macroblock is undecoded.
+    pub(crate) slice: Option<NonZeroU16>,
     pub(crate) kind: Kind,
     pub(crate) field: bool,
     pub(crate) t8x8: bool,
@@ -98,7 +102,7 @@ pub(crate) struct MbInfo {
 impl Default for MbInfo {
     fn default() -> Self {
         MbInfo {
-            slice: 0,
+            slice: None,
             kind: Kind::None,
             field: false,
             t8x8: false,

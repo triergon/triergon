@@ -1,11 +1,16 @@
 //! Intra macroblock reconstruction (clause 8.3) and residual application (clause 8.5).
 
 use crate::SliceError;
-use crate::mbinfo::Kind;
+use crate::mbinfo::{BLOCK_CB_DC, BLOCK_LUMA_DC, Kind};
 use crate::picture::array_mut;
-use crate::recon::*;
+#[cfg(test)]
+use crate::recon::extreme_levels;
+use crate::recon::{
+    Edge, chroma_dc_dequant, dc_add, idct4_add, idct8_add, luma_dc_dequant, pred_chroma8, pred4x4,
+    pred8x8, pred16x16,
+};
 use crate::slicedec::SliceDecoder;
-use crate::tables::*;
+use crate::tables::{BLK_TO_RASTER, RASTER_TO_BLK};
 
 /// Scale a 4x4 block of levels (8.5.12.1); coefficient 0 is replaced by the caller for DC blocks.
 /// The arithmetic wraps, as in the transform kernels of `recon`.
@@ -448,7 +453,7 @@ impl SliceDecoder<'_> {
     }
 
     fn residual_i16(&mut self, qp: i32) {
-        let has_dc = self.mb.blk & (1 << 31) != 0;
+        let has_dc = self.mb.blk & BLOCK_LUMA_DC != 0;
         let mut dc = [0i32; 16];
         if has_dc {
             dc.copy_from_slice(&self.mb.dc[..16]);
@@ -469,7 +474,7 @@ impl SliceDecoder<'_> {
         for comp in 0..2 {
             let qpc = self.pic.mbs[self.cur].qpc[comp] as i32;
             let mut dc = [0i32; 4];
-            if self.mb.blk & (1 << (29 + comp)) != 0 {
+            if self.mb.blk & (BLOCK_CB_DC << comp) != 0 {
                 dc.copy_from_slice(&self.mb.dc[16 + comp * 4..20 + comp * 4]);
                 self.mb.dc[16 + comp * 4..20 + comp * 4].fill(0);
                 let ls00 = self.s.ls4[li + 1 + comp][(qpc % 6) as usize][0];

@@ -1,7 +1,12 @@
 //! CAVLC residual parsing (clause 9.2) with two-level lookup tables built from the
 //! spec tables in `tables_vlc` (Tables 9-5, 9-7, 9-8, 9-9, 9-10).
 
-use crate::tables_vlc::*;
+#[cfg(test)]
+use crate::tables_vlc::RUN_BEFORE;
+use crate::tables_vlc::{
+    COEFF_TOKEN_0, COEFF_TOKEN_1, COEFF_TOKEN_2, COEFF_TOKEN_3, COEFF_TOKEN_4, TOTAL_ZEROS_2X2,
+    TOTAL_ZEROS_4X4,
+};
 use std::sync::LazyLock;
 use triergon_bitstream::BitReader;
 

@@ -3,10 +3,12 @@
 
 use crate::SliceError;
 use crate::mbinfo::Kind;
-use crate::mc::*;
-use crate::picture::*;
+use crate::mc::{
+    NARROW_IN_SCRATCH, PlaneRef, chroma_mc, luma_mc, weight_bi, weight_bi_narrow, weight_uni,
+};
+use crate::picture::{Coding, FrameBuf, MBF_FIELD, MBF_INTRA, Motion, RefPic, Structure, ref_id};
 use crate::slicedec::{MbGeom, SliceCtx, SliceDecoder, Wp};
-use crate::tables::*;
+use crate::tables::{B_SUB_TYPES, SUB_PARTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum VertScale {

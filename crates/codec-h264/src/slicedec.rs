@@ -5,9 +5,10 @@ use crate::SliceError;
 use crate::cabac::Cabac;
 use crate::cavlc::{self, CavlcTables};
 use crate::mbdec::Cavlc;
-use crate::mbinfo::*;
-use crate::picture::*;
+use crate::mbinfo::{Kind, MbInfo, MbWidth, SliceDbk};
+use crate::picture::{FrameBuf, FrameStore, Motion, RefPic, Structure};
 use crate::slice::{SliceHeader, SliceType};
+use core::num::NonZeroU16;
 use triergon_bitstream::BitReader;
 use triergon_codec::BudgetVec;
 
@@ -25,7 +26,7 @@ pub(crate) type WeightTable = [[[(i32, i32); 3]; 32]; 2];
 /// Immutable per-slice decoding parameters.
 pub(crate) struct SliceCtx {
     pub(crate) sh: SliceHeader,
-    pub(crate) slice_num: u16,
+    pub(crate) slice_tag: NonZeroU16,
     pub(crate) cabac: bool,
     pub(crate) constrained_intra: bool,
     pub(crate) t8x8_mode: bool,
@@ -202,13 +203,8 @@ impl<'a> SliceDecoder<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn slice_tag(&self) -> u16 {
-        self.s.slice_num + 1
-    }
-
-    #[inline(always)]
     pub(crate) fn avail(&self, addr: usize) -> bool {
-        self.pic.mbs[addr].slice == self.slice_tag()
+        self.pic.mbs[addr].slice == Some(self.s.slice_tag)
     }
 
     pub(crate) fn pic_size(&self) -> usize {
@@ -539,12 +535,12 @@ impl<'a> SliceDecoder<'a> {
         if addr >= self.pic_size() {
             return Err(SliceError::Invalid("slice runs past picture end"));
         }
-        if self.pic.mbs[addr].slice != 0 {
+        if self.pic.mbs[addr].slice.is_some() {
             return Err(SliceError::Invalid("macroblock decoded twice"));
         }
         self.cur = addr;
         let mut info = MbInfo {
-            slice: self.slice_tag(),
+            slice: Some(self.s.slice_tag),
             ..MbInfo::default()
         };
         if self.pic.mbaff {
@@ -726,7 +722,7 @@ impl<'a> SliceDecoder<'a> {
             Kind::PSkip
         };
         self.pic.mbs[bot] = MbInfo {
-            slice: self.slice_tag(),
+            slice: Some(self.s.slice_tag),
             field: saved_top.field,
             ..MbInfo::default()
         };

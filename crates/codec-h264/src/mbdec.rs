@@ -4,10 +4,13 @@
 use crate::SliceError;
 use crate::cabac::{CBF_CAT_OFF, Cabac, off};
 use crate::cavlc;
-use crate::mbinfo::*;
+use crate::mbinfo::{BLOCK_CB_DC, BLOCK_LUMA_DC, CBF_ALL, CBF_CB_DC, CBF_CR_DC, CBF_LUMA_DC, Kind};
 use crate::slice::SliceType;
 use crate::slicedec::SliceDecoder;
-use crate::tables::*;
+use crate::tables::{
+    B_MB_TYPES, B_SUB_TYPES, BLK_TO_RASTER, CBP_400, CBP_420, FIELD4, FIELD8, FIELD8_I, IDENT4,
+    PRED_L0, QPC_TABLE, SUB_PARTS, ZIGZAG4, ZIGZAG8, ZIGZAG8_I,
+};
 use triergon_bitstream::BitReader;
 
 fn inval(s: &'static str) -> SliceError {
@@ -35,7 +38,8 @@ pub(crate) struct MbData {
     pub(crate) coef: [i32; 384],
     /// Luma DC (raster of 4x4 blocks), Cb DC 16..20, Cr DC 20..24.
     pub(crate) dc: [i32; 24],
-    /// Bits: luma 4x4 raster with coefficients (0..15), chroma AC 16..23.
+    /// Nonzero transform blocks: luma 4x4 raster (bits 0–15), chroma AC (16–23),
+    /// Cb/Cr DC (29–30) and luma DC (31).
     pub(crate) blk: u32,
     /// Luma 8x8 blocks with coefficients (transform 8x8).
     pub(crate) b8: u8,
@@ -931,7 +935,7 @@ impl SliceDecoder<'_> {
                 for k in 0..16 {
                     self.mb.dc[scan4[k] as usize] = levels[k];
                 }
-                self.mb.blk |= 1 << 31; // luma DC present marker
+                self.mb.blk |= BLOCK_LUMA_DC;
             }
         }
         for b8 in 0..4usize {
@@ -1001,7 +1005,7 @@ impl SliceDecoder<'_> {
                 };
                 if n > 0 {
                     self.mb.dc[16 + comp * 4..20 + comp * 4].copy_from_slice(&levels[..4]);
-                    self.mb.blk |= 1 << (29 + comp);
+                    self.mb.blk |= BLOCK_CB_DC << comp;
                 }
             }
             if cbp >> 4 == 2 {
@@ -1054,7 +1058,7 @@ impl SliceDecoder<'_> {
             )
             .ok_or(inval("Intra16x16DCLevel"))?;
             if n > 0 {
-                self.mb.blk |= 1 << 31; // luma DC present marker
+                self.mb.blk |= BLOCK_LUMA_DC;
             }
         }
         for b8 in 0..4usize {
@@ -1135,7 +1139,7 @@ impl SliceDecoder<'_> {
                 .ok_or(inval("ChromaDCLevel"))?;
                 if n > 0 {
                     self.mb.dc[16 + comp * 4..20 + comp * 4].copy_from_slice(&levels);
-                    self.mb.blk |= 1 << (29 + comp);
+                    self.mb.blk |= BLOCK_CB_DC << comp;
                 }
             }
             if cbp >> 4 == 2 {

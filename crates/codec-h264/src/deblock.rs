@@ -5,6 +5,7 @@ use crate::mbinfo::{MbInfo, MbWidth, SliceDbk};
 use crate::picture::{FrameBuf, Motion, Structure, array, array_mut, copied};
 use crate::slicedec::CurPic;
 use crate::tables::{ALPHA, BETA, TC0};
+use core::num::NonZeroU16;
 use triergon_codec::{Budget, BudgetVec, Error};
 
 /// What the filter reads of the picture, borrowed beside its sample planes and the
@@ -73,6 +74,7 @@ struct BsCtx<'a> {
 /// list (`rid[0] == i32::MIN`: not uniform, intra or not yet known).
 #[derive(Debug, Clone, Copy)]
 struct Uni {
+    // Option<Uni> would add four bytes to each macroblock motion summary.
     rid: [i32; 2],
     mv: [[i16; 2]; 2],
 }
@@ -775,10 +777,9 @@ fn advance(pic: &mut CurPic, all: bool) {
     let unit = dbk.unit;
     while start < end {
         for addr in start * unit..(start + 1) * unit {
-            if pic.mbs[addr].slice == 0 {
-                continue;
+            if let Some(slice) = pic.mbs[addr].slice {
+                deblock_mb(&pic, &dbk.uni, addr, slice, &vy, &vc, y, cb, cr);
             }
-            deblock_mb(&pic, &dbk.uni, addr, &vy, &vc, y, cb, cr);
         }
         start += 1;
     }
@@ -871,6 +872,7 @@ fn deblock_mb(
     pic: &PicView<'_>,
     uni: &[Uni],
     addr: usize,
+    slice: NonZeroU16,
     vy: &View,
     vc: &View,
     ys: &mut [u8],
@@ -878,7 +880,7 @@ fn deblock_mb(
     crs: &mut [u8],
 ) {
     let q = &pic.mbs[addr];
-    let sp = pic.slices[q.slice as usize - 1];
+    let sp = pic.slices[usize::from(slice.get()) - 1];
     if sp.disable_idc == 1 {
         return;
     }

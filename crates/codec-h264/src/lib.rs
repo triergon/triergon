@@ -47,6 +47,7 @@ use ps::{PocType, Pps, Sps, Vui};
 use slice::{Mmco, SliceHeader, SliceType};
 use slicedec::{ColInfo, CurPic, Refs, SliceCtx, SliceDecoder, Wp};
 use std::collections::VecDeque;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use tables::{ZIGZAG4, ZIGZAG8, norm_adjust4, norm_adjust8};
 use triergon_bitstream::BitReader;
@@ -948,6 +949,8 @@ impl Decoder {
         if slice_num >= 0xFFFE {
             return Err(DecodeError::Policy("too many slices"));
         }
+        let slice_tag =
+            NonZeroU16::new(slice_num + 1).ok_or(DecodeError::Policy("too many slices"))?;
         pic.slices
             .try_push(SliceDbk {
                 disable_idc: sh.disable_deblocking_filter_idc,
@@ -957,7 +960,7 @@ impl Decoder {
             .map_err(|e| e.error)?;
         let ctx = SliceCtx {
             sh,
-            slice_num,
+            slice_tag,
             cabac: pps.entropy_coding_mode,
             constrained_intra: pps.constrained_intra_pred,
             t8x8_mode: pps.transform_8x8_mode,
