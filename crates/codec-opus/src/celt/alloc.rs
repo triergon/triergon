@@ -49,11 +49,38 @@ pub(super) fn caps(lm: usize, channels: usize) -> [i32; BANDS] {
     })
 }
 
+/// The CELT scale plus one, so the smallest partition has index zero.
+#[derive(Clone, Copy)]
+pub(super) struct SplitDepth(u32);
+
+impl SplitDepth {
+    #[inline]
+    pub(super) fn from_scale(scale: usize) -> Self {
+        debug_assert!(scale <= 3);
+        Self(scale as u32 + 1)
+    }
+
+    #[inline]
+    pub(super) fn smaller(self) -> Self {
+        Self(self.0 - 1)
+    }
+
+    #[inline]
+    pub(super) fn scale(self) -> i32 {
+        self.0 as i32 - 1
+    }
+
+    #[inline]
+    fn band_index(self, band: usize) -> usize {
+        self.0 as usize * BANDS + band
+    }
+}
+
 /// The pulse cache of `band` for a (possibly split) block of size `lm`, which may be -1:
 /// entry 0 is the largest pulse index, entry `q` the bits for index `q`, minus one.
 #[inline]
-fn pulse_cache(band: usize, lm: i32) -> &'static [u8] {
-    let index = CACHE_INDEX[(lm + 1) as usize * BANDS + band];
+fn pulse_cache(band: usize, depth: SplitDepth) -> &'static [u8] {
+    let index = CACHE_INDEX[depth.band_index(band)];
     &CACHE_BITS[index.max(0) as usize..]
 }
 
@@ -76,8 +103,8 @@ static SPLIT_THRESHOLD: [i32; CACHE_INDEX.len()] = {
 
 /// Bit budget above which a band can split at scale `lm` (-1 to 3).
 #[inline]
-pub(super) fn split_threshold(band: usize, lm: i32) -> i32 {
-    SPLIT_THRESHOLD[(lm + 1) as usize * BANDS + band]
+pub(super) fn split_threshold(band: usize, depth: SplitDepth) -> i32 {
+    SPLIT_THRESHOLD[depth.band_index(band)]
 }
 
 // The last column represents a budget above every stored cost.
@@ -154,8 +181,8 @@ const fn closest_pulse(start: usize, budget: i32) -> u8 {
 
 /// The pulse index whose cost is closest to `bits` (`bits2pulses`).
 #[inline]
-pub(super) fn bits_to_pulses(band: usize, lm: i32, bits: i32) -> usize {
-    let row = usize::from(PULSE_LOOKUP.rows[(lm + 1) as usize * BANDS + band]);
+pub(super) fn bits_to_pulses(band: usize, depth: SplitDepth, bits: i32) -> usize {
+    let row = usize::from(PULSE_LOOKUP.rows[depth.band_index(band)]);
     let budget = bits.clamp(0, PULSE_BUDGETS as i32 - 1) as usize;
     usize::from(PULSE_LOOKUP.pulses[row][budget])
 }
@@ -164,11 +191,12 @@ pub(super) fn bits_to_pulses(band: usize, lm: i32, bits: i32) -> usize {
 #[test]
 fn pulse_lookup_matches_the_search_at_every_cost() {
     for lm in -1..=3 {
+        let depth = SplitDepth((lm + 1) as u32);
         for band in 0..BANDS {
-            let start = CACHE_INDEX[(lm + 1) as usize * BANDS + band].max(0) as usize;
+            let start = CACHE_INDEX[depth.band_index(band)].max(0) as usize;
             for budget in (-1..=PULSE_BUDGETS as i32).chain([512, 16_383]) {
                 assert_eq!(
-                    bits_to_pulses(band, lm, budget),
+                    bits_to_pulses(band, depth, budget),
                     usize::from(closest_pulse(start, budget)),
                     "band {band}, block size {lm}, budget {budget}"
                 );
@@ -179,11 +207,11 @@ fn pulse_lookup_matches_the_search_at_every_cost() {
 
 /// Bits used by pulse index `q` in `band` (`pulses2bits`).
 #[inline]
-pub(super) fn pulses_to_bits(band: usize, lm: i32, q: usize) -> i32 {
+pub(super) fn pulses_to_bits(band: usize, depth: SplitDepth, q: usize) -> i32 {
     if q == 0 {
         0
     } else {
-        i32::from(pulse_cache(band, lm)[q]) + 1
+        i32::from(pulse_cache(band, depth)[q]) + 1
     }
 }
 

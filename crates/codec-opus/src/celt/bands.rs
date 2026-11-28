@@ -3,7 +3,7 @@
 //! anti-collapse noise.
 
 use super::alloc::{
-    Allocation, BITRES, bits_to_pulses, pulse_count, pulses_to_bits, split_threshold,
+    Allocation, BITRES, SplitDepth, bits_to_pulses, pulse_count, pulses_to_bits, split_threshold,
 };
 use super::block_len;
 use super::pvq::{self, MAX_BAND, Spread};
@@ -282,7 +282,16 @@ pub(super) fn decode(
             Some(y) if dual_stereo => {
                 let lowband = fold_source(&mut lowband_scratch, norm_x, fold_from, n);
                 let out_x = Some(&mut norm_x[out.clone()]);
-                x_cm = state.band(xb, b / 2, blocks, lowband, lm as i32, out_x, 1.0, x_cm);
+                x_cm = state.band(
+                    xb,
+                    b / 2,
+                    blocks,
+                    lowband,
+                    SplitDepth::from_scale(lm),
+                    out_x,
+                    1.0,
+                    x_cm,
+                );
                 let lowband = fold_source(&mut lowband_scratch, norm_y, fold_from, n);
                 let out_y = Some(&mut norm_y[out]);
                 y_cm = state.band(
@@ -290,7 +299,7 @@ pub(super) fn decode(
                     b / 2,
                     blocks,
                     lowband,
-                    lm as i32,
+                    SplitDepth::from_scale(lm),
                     out_y,
                     1.0,
                     y_cm,
@@ -305,7 +314,7 @@ pub(super) fn decode(
                     b,
                     blocks,
                     lowband,
-                    lm as i32,
+                    SplitDepth::from_scale(lm),
                     &mut norm_x[out],
                     x_cm | y_cm,
                 );
@@ -314,7 +323,16 @@ pub(super) fn decode(
             None => {
                 let lowband = fold_source(&mut lowband_scratch, norm_x, fold_from, n);
                 let out_x = Some(&mut norm_x[out]);
-                x_cm = state.band(xb, b, blocks, lowband, lm as i32, out_x, 1.0, x_cm);
+                x_cm = state.band(
+                    xb,
+                    b,
+                    blocks,
+                    lowband,
+                    SplitDepth::from_scale(lm),
+                    out_x,
+                    1.0,
+                    x_cm,
+                );
                 y_cm = x_cm;
             }
         }
@@ -476,7 +494,7 @@ impl Bands<'_, '_> {
         b: i32,
         blocks: usize,
         mut lowband: Option<&mut [f32]>,
-        lm: i32,
+        depth: SplitDepth,
         lowband_out: Option<&mut [f32]>,
         gain: f32,
         mut fill: u32,
@@ -521,7 +539,7 @@ impl Bands<'_, '_> {
             deinterleave(lowband, n0, stride, long_blocks, &mut self.reorder);
         }
 
-        let mut cm = self.partition(x, b, blocks0, lowband.as_deref(), lm, gain, fill);
+        let mut cm = self.partition(x, b, blocks0, lowband.as_deref(), depth, gain, fill);
 
         // Undo the reordering and the time-frequency changes.
         if blocks0 > 1 {
@@ -564,7 +582,7 @@ impl Bands<'_, '_> {
         mut b: i32,
         blocks: usize,
         lowband: Option<&[f32]>,
-        lm: i32,
+        depth: SplitDepth,
         gain: f32,
         mut fill: u32,
     ) -> u32 {
@@ -572,24 +590,32 @@ impl Bands<'_, '_> {
         if n == 1 {
             return self.single(x, None, None);
         }
-        if n > 2 && b > split_threshold(self.band, lm) {
+        if n > 2 && b > split_threshold(self.band, depth) {
             let half = n >> 1;
-            let lm = lm - 1;
+            let depth = depth.smaller();
             if blocks == 1 {
                 fill = (fill & 1) | (fill << 1);
             }
             let split_blocks = (blocks + 1) >> 1;
-            let split = self.theta(half, b, split_blocks, blocks, lm, false, &mut fill);
+            let split = self.theta(
+                half,
+                b,
+                split_blocks,
+                blocks,
+                depth.scale(),
+                false,
+                &mut fill,
+            );
             b -= split.used;
             let mut delta = split.delta;
             // More bits for low-energy blocks of transients.
             if blocks > 1 && split.itheta & 0x3fff != 0 {
                 if split.itheta > 8192 {
                     // Pre-echo masking.
-                    delta -= delta >> (4 - lm);
+                    delta -= delta >> (4 - depth.scale());
                 } else {
                     // Forward masking of 1.5 dB per 10 ms.
-                    delta = (delta + ((half as i32) << BITRES >> (5 - lm))).min(0);
+                    delta = (delta + ((half as i32) << BITRES >> (5 - depth.scale()))).min(0);
                 }
             }
             let mut mbits = ((b - delta) / 2).min(b).max(0);
@@ -609,7 +635,7 @@ impl Bands<'_, '_> {
                     mbits,
                     split_blocks,
                     low_first,
-                    lm,
+                    depth,
                     gain * split.mid,
                     fill,
                 );
@@ -622,7 +648,7 @@ impl Bands<'_, '_> {
                     sbits,
                     split_blocks,
                     low_second,
-                    lm,
+                    depth,
                     gain * split.side,
                     fill >> split_blocks,
                 ) << shift;
@@ -632,7 +658,7 @@ impl Bands<'_, '_> {
                     sbits,
                     split_blocks,
                     low_second,
-                    lm,
+                    depth,
                     gain * split.side,
                     fill >> split_blocks,
                 ) << shift;
@@ -645,7 +671,7 @@ impl Bands<'_, '_> {
                     mbits,
                     split_blocks,
                     low_first,
-                    lm,
+                    depth,
                     gain * split.mid,
                     fill,
                 );
@@ -654,14 +680,14 @@ impl Bands<'_, '_> {
         }
 
         // A single codebook.
-        let mut q = bits_to_pulses(self.band, lm, b);
-        let mut cost = pulses_to_bits(self.band, lm, q);
+        let mut q = bits_to_pulses(self.band, depth, b);
+        let mut cost = pulses_to_bits(self.band, depth, q);
         self.remaining_bits -= cost;
         // Never exceed the budget.
         while self.remaining_bits < 0 && q > 0 {
             self.remaining_bits += cost;
             q -= 1;
-            cost = pulses_to_bits(self.band, lm, q);
+            cost = pulses_to_bits(self.band, depth, q);
             self.remaining_bits -= cost;
         }
         if q != 0 {
@@ -721,7 +747,7 @@ impl Bands<'_, '_> {
         mut b: i32,
         blocks: usize,
         lowband: Option<&mut [f32]>,
-        lm: i32,
+        depth: SplitDepth,
         lowband_out: &mut [f32],
         mut fill: u32,
     ) -> u32 {
@@ -730,7 +756,7 @@ impl Bands<'_, '_> {
             return self.single(x, Some(y), Some(lowband_out));
         }
         let orig_fill = fill;
-        let split = self.theta(n, b, blocks, blocks, lm, true, &mut fill);
+        let split = self.theta(n, b, blocks, blocks, depth.scale(), true, &mut fill);
         b -= split.used;
         let cm;
         if n == 2 {
@@ -758,7 +784,7 @@ impl Bands<'_, '_> {
                     mbits,
                     blocks,
                     lowband,
-                    lm,
+                    depth,
                     Some(lowband_out),
                     1.0,
                     orig_fill,
@@ -779,20 +805,56 @@ impl Bands<'_, '_> {
             let rebalance = self.remaining_bits;
             // The mid keeps unit gain: it is the folding source of later bands.
             if mbits >= sbits {
-                let mut c = self.band(x, mbits, blocks, lowband, lm, Some(lowband_out), 1.0, fill);
+                let mut c = self.band(
+                    x,
+                    mbits,
+                    blocks,
+                    lowband,
+                    depth,
+                    Some(lowband_out),
+                    1.0,
+                    fill,
+                );
                 let rebalance = mbits - (rebalance - self.remaining_bits);
                 if rebalance > 3 << BITRES && split.itheta != 0 {
                     sbits += rebalance - (3 << BITRES);
                 }
-                c |= self.band(y, sbits, blocks, None, lm, None, split.side, fill >> blocks);
+                c |= self.band(
+                    y,
+                    sbits,
+                    blocks,
+                    None,
+                    depth,
+                    None,
+                    split.side,
+                    fill >> blocks,
+                );
                 cm = c;
             } else {
-                let mut c = self.band(y, sbits, blocks, None, lm, None, split.side, fill >> blocks);
+                let mut c = self.band(
+                    y,
+                    sbits,
+                    blocks,
+                    None,
+                    depth,
+                    None,
+                    split.side,
+                    fill >> blocks,
+                );
                 let rebalance = sbits - (rebalance - self.remaining_bits);
                 if rebalance > 3 << BITRES && split.itheta != 16384 {
                     mbits += rebalance - (3 << BITRES);
                 }
-                c |= self.band(x, mbits, blocks, lowband, lm, Some(lowband_out), 1.0, fill);
+                c |= self.band(
+                    x,
+                    mbits,
+                    blocks,
+                    lowband,
+                    depth,
+                    Some(lowband_out),
+                    1.0,
+                    fill,
+                );
                 cm = c;
             }
             merge(x, y, split.mid);
