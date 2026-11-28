@@ -38,6 +38,16 @@ impl Groups {
     }
 }
 
+/// Gain-adaptive quantization mode (Annex E Table E3.3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Gaq {
+    Scalar,
+    Double,
+    Quadruple,
+    Grouped,
+}
+
 impl Substream {
     pub(super) fn unpack_mantissas(
         &mut self,
@@ -129,8 +139,16 @@ impl Substream {
         noise: NoiseMode,
     ) -> Result<(), E> {
         let (start, end) = (self.strtmant[ch], self.endmant[ch]);
-        let gaqmod = br.read(2) as u8;
-        let endbap = if gaqmod < 2 { 12 } else { 17 };
+        let gaq = match br.read(2) {
+            0 => Gaq::Scalar,
+            1 => Gaq::Double,
+            2 => Gaq::Quadruple,
+            _ => Gaq::Grouped,
+        };
+        let endbap = match gaq {
+            Gaq::Scalar | Gaq::Double => 12,
+            Gaq::Quadruple | Gaq::Grouped => 17,
+        };
         let hebap = &self.bap[ch];
         let mut active = 0usize;
         for bin in start..end {
@@ -139,24 +157,24 @@ impl Substream {
                 active += 1;
             }
         }
-        let nsections = match gaqmod {
-            1 | 2 => active,
-            3 => active.div_ceil(3),
-            _ => 0,
+        let nsections = match gaq {
+            Gaq::Double | Gaq::Quadruple => active,
+            Gaq::Grouped => active.div_ceil(3),
+            Gaq::Scalar => 0,
         };
-        if gaqmod != 0 {
+        if gaq != Gaq::Scalar {
             self.features.gaq = true;
         }
         // Gains in active-bin order; stored as log2 gain (0, 1, 2).
         let mut gains = [0u8; 256];
-        match gaqmod {
-            1 | 2 => {
-                let g = if gaqmod == 1 { 1 } else { 2 };
+        match gaq {
+            Gaq::Double | Gaq::Quadruple => {
+                let g = if gaq == Gaq::Double { 1 } else { 2 };
                 for v in gains.iter_mut().take(nsections) {
                     *v = if br.bit() { g } else { 0 };
                 }
             }
-            3 => {
+            Gaq::Grouped => {
                 for s in 0..nsections {
                     let grp = br.read(5) as usize;
                     let m = [grp / 9, (grp % 9) / 3, grp % 3];
@@ -167,7 +185,7 @@ impl Substream {
                     }
                 }
             }
-            _ => {}
+            Gaq::Scalar => {}
         }
         let idct = &AHT_IDCT;
         let mut active_idx = 0usize;
