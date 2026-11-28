@@ -10,7 +10,7 @@ use super::super::hints::{
 };
 use super::{Axis, BlueFlags, Metrics, constant};
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, wrap};
-use crate::work::charge;
+use crate::work::{charge, charge_pairs};
 use triergon_core::{Result, WorkBudget};
 
 /// Where a segment ends while it is being found; the walk keeps one for
@@ -333,7 +333,7 @@ pub(super) fn link_segments(
     let axis = &mut hints.axis[dim.index()];
     let major_dir = axis.major_dir;
     let mut segments = axis.segments.view_mut();
-    charge(work, segments.len() * segments.len())?;
+    charge_pairs(work, segments.len(), 1, 0)?;
     let max_width = widths.last().map_or(0, |w| w.org);
     let len_threshold = constant(units_per_em, 8).max(1);
     let len_score = constant(units_per_em, 6000);

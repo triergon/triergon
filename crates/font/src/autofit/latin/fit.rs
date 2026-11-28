@@ -14,7 +14,7 @@ use super::super::tables::{SCRIPTS, STYLES};
 use super::adjust;
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, pix_round, wrap};
-use crate::work::charge;
+use crate::work::charge_pairs;
 use triergon_core::{Result, WorkBudget};
 
 /// How much of a glyph to hint.
@@ -452,7 +452,7 @@ fn hint_edges(
 ) -> Result<()> {
     let axis_hints = &mut hints.axis[dim.index()];
     let count = axis_hints.edges.len();
-    charge(work, count * count + 1)?;
+    charge_pairs(work, count, 1, 1)?;
     let mut fit = Fitter {
         edges: axis_hints.edges.view_mut(),
         segments: axis_hints.segments.view(),

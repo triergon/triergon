@@ -7,7 +7,7 @@ use super::super::hints::{Dimension, EdgeId, GlyphHints, SegmentId};
 use super::super::latin::{self, add_to_edge, edge_properties, start_edge};
 use super::{Axis, BlueFlags, Metrics};
 use crate::fixed::wrap32::{abs, div_fix, mul_fix};
-use crate::work::charge;
+use crate::work::{charge, charge_pairs};
 use triergon_core::{Result, WorkBudget};
 
 /// Finds the features of `dim`: segments, their links and edges.
@@ -48,7 +48,7 @@ fn link_segments(
     let major_dir = axis.major_dir;
     let mut segments = axis.segments.view_mut();
     let count = segments.len();
-    charge(work, 2 * count * count + count)?;
+    charge_pairs(work, count, 2, count)?;
     let len_threshold = latin::constant(units_per_em, 8);
     let dist_threshold = div_fix(64 * 3, scale);
     for i in (0..count).map(SegmentId) {

@@ -221,7 +221,9 @@ keeps its capacity across glyphs.
 hinted load's instructions also count against; the font and control value
 programs run within a `work` of their own), nested composites and subroutine
 calls (`depth`, default 16) and the points of one outline (`points`, default
-2¹⁸). Exceeding one is `Error::Policy`. Format ceilings (48 or 513 operands, 96
+2¹⁸). Exceeding one is `Error::Policy`. Pairwise hinting passes charge their
+full work before scanning and return `Policy("font work")` if the count
+overflows. Format ceilings (48 or 513 operands, 96
 stems, 16 nested subroutine calls in CFF, 64 nested composites, 32 nested calls
 of TrueType functions) and malformed data are `Error::Invalid`, as are sizes
 beyond 65535 pixels per em. Unsupported files and features are
