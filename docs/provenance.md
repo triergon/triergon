@@ -34,7 +34,7 @@ Translated from FreeType 2.15.0:
 | Module | FreeType source |
 | --- | --- |
 | `cff/hint.rs`, `cff/path.rs` | the CFF hinter: `psaux/psblues.c`, `psaux/pshints.c` |
-| `cff/mod.rs`, `cff/charstring.rs` | `psaux/psfont.c`, `psaux/psft.c`, parts of `psaux/psintrp.c`; the variation handling of `cff/cffload.c` and `cff/cffobjs.c` |
+| `cff/mod.rs`, `cff/charstring.rs`, `type2.rs` | `psaux/psfont.c`, `psaux/psft.c`, parts of `psaux/psintrp.c`; the variation handling of `cff/cffload.c` and `cff/cffobjs.c` |
 | `cff/dict.rs`, `cff/number.rs` | `cff/cffparse.c`, `cff/cffload.c`, `cff/cfftoken.h` |
 | `cff/matrix.rs` | `FT_Matrix_Check` (`base/ftcalc.c`) |
 | `autofit/hints.rs` | `autofit/afhints.c` |
@@ -119,6 +119,13 @@ Translated from libass 0.17.5, stage by stage:
 
 ## Elsewhere
 
+- The AAC QMF modulation equations are verified against decoded output by the
+  [mute-payload probe](../harness/codecs/aac/tools/qmffit.py). The AAC lookup
+  tables follow ISO/IEC 14496-3 Annex 4.A. Reconstructed codewords in the first
+  codebook and the SBR balance tables are checked against decoder output.
+  The [Parametric Stereo probes](../harness/codecs/aac/ps/README.md) cover syntax,
+  codebooks, envelope memory, phase weights, and the decorrelator's lead delay,
+  taper, lattice state and transient attenuation.
 - `triergon-subtitles` carries Unicode and Microsoft mapping data, a GNU Big5 mapping and
   tables of the WHATWG Encoding Standard's indexes, with their notices in
   [crates/subtitles/LICENSE](../crates/subtitles/LICENSE). The strict Big5 and GBK

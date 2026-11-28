@@ -6,7 +6,7 @@ prints one JSON row per file. To compare one file, build the example and point t
 command at the decode profile's binaries.
 
 ```sh
-cargo build --release -p triergon-codec-hevc --example decode_hevc
+cargo build --release -p triergon-codec-hevc --features reference-trace --example decode_hevc
 FF=.research/reference-decode/install/bin
 cargo xtask codecs compare-hevc --decoder target/release/examples/decode_hevc \
   --ffmpeg "$FF/ffmpeg" --ffprobe "$FF/ffprobe" path/to/stream.bit
