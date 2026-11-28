@@ -21,6 +21,20 @@ pub(crate) struct Mv {
 
 impl Mv {
     pub(crate) const ZERO: Mv = Mv { x: 0, y: 0 };
+
+    fn full_sample(self) -> Self {
+        Self {
+            x: self.x & !1,
+            y: self.y & !1,
+        }
+    }
+
+    fn offset(self, dx: i32, dy: i32) -> Self {
+        Self {
+            x: self.x + dx,
+            y: self.y + dy,
+        }
+    }
 }
 
 /// MPEG-1 chroma vector: luma vector halved, truncating toward zero.
@@ -367,6 +381,28 @@ const COARSE_KEEP: usize = 4;
 const DIAGONALS: [(i32, i32); 4] = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
 const DIAMOND: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
+struct Best {
+    mv: Mv,
+    sad: u32,
+    cost: u32,
+}
+
+impl Best {
+    #[inline(always)]
+    fn consider(&mut self, mv: Mv, sad: u32, cost: u32) {
+        if cost < self.cost {
+            *self = Self { mv, sad, cost };
+        }
+    }
+}
+
+fn directed_diagonal([right, left, down, up]: [u32; 4]) -> (i32, i32) {
+    (
+        if right <= left { 1 } else { -1 },
+        if down <= up { 1 } else { -1 },
+    )
+}
+
 impl Search<'_> {
     #[inline]
     fn cost_bits(&self, mv: Mv) -> u32 {
@@ -401,11 +437,30 @@ impl Search<'_> {
         )
     }
 
-    // A Best record with split diamond and half-sample searches adds 0.474601% instructions on capture.
-    /// Returns (vector, SAD at that vector). `neighbour_sad` is the final
-    /// SAD of an already searched neighbouring macroblock (u32::MAX if none):
-    /// predictors that do about as well as the neighbour make the coarse
-    /// search unnecessary.
+    /// Update the best full-sample match and return a lower bound on the candidate's cost.
+    #[inline(always)]
+    fn consider_full(&self, cur: &[[u8; 16]; 16], best: &mut Best, mv: Mv) -> u32 {
+        let mv = mv.full_sample();
+        if mv == best.mv {
+            return best.cost;
+        }
+        if !self.bounds.contains(mv) {
+            return u32::MAX;
+        }
+        let bits = self.cost_bits(mv);
+        if bits >= best.cost {
+            return bits;
+        }
+        // Only a SAD below best.cost − bits can win.
+        let base =
+            (self.y as i32 + mv.y / 2) as usize * self.stride + (self.x as i32 + mv.x / 2) as usize;
+        let sad = sad16_within(cur, &self.reference[base..], self.stride, best.cost - bits);
+        best.consider(mv, sad, sad + bits);
+        sad + bits
+    }
+
+    /// Returns (vector, SAD) for the winning candidate. A similar SAD in an already
+    /// searched neighbouring macroblock can make the coarse search unnecessary.
     pub(crate) fn run(
         &self,
         predictors: &[Mv],
@@ -414,173 +469,93 @@ impl Search<'_> {
         mb_y: usize,
         neighbour_sad: u32,
     ) -> (Mv, u32) {
-        let mut best = Mv::ZERO;
-        let mut best_sad = self.full_sad(best);
-        let mut best_cost = best_sad;
-        if best_sad == 0 {
-            return (best, 0);
+        let sad = self.full_sad(Mv::ZERO);
+        if sad == 0 {
+            return (Mv::ZERO, 0);
         }
-        // Every remaining candidate compares against these same source rows.
+        let mut best = Best {
+            mv: Mv::ZERO,
+            sad,
+            cost: sad,
+        };
         let start = self.y * self.stride + self.x;
         let cur = std::array::from_fn(|row| *samples::<16>(self.cur, start + row * self.stride));
-        // Evaluates a full-sample candidate and returns its cost (exact when
-        // it beats the best, otherwise only a lower bound; u32::MAX when not
-        // evaluated).
-        let consider = |c: Mv, best: &mut Mv, best_sad: &mut u32, best_cost: &mut u32| -> u32 {
-            let c = Mv {
-                x: c.x & !1,
-                y: c.y & !1,
-            };
-            if c == *best {
-                return *best_cost;
-            }
-            if !self.bounds.contains(c) {
-                return u32::MAX;
-            }
-            // Only a SAD below best_cost − bits can win, so the sum may stop
-            // as soon as it reaches that bound: decisions are unchanged.
-            let bits = self.cost_bits(c);
-            if bits >= *best_cost {
-                return bits;
-            }
-            let base = (self.y as i32 + c.y / 2) as usize * self.stride
-                + (self.x as i32 + c.x / 2) as usize;
-            let sad = sad16_within(
-                &cur,
-                &self.reference[base..],
-                self.stride,
-                *best_cost - bits,
-            );
-            if sad + bits < *best_cost {
-                (*best, *best_sad, *best_cost) = (c, sad, sad + bits);
-            }
-            sad + bits
-        };
-        // Neighbouring predictors coincide often; evaluate each vector once.
-        for (k, &c) in predictors.iter().enumerate() {
-            let c = Mv {
-                x: c.x & !1,
-                y: c.y & !1,
-            };
-            if c != Mv::ZERO
-                && !predictors[..k].iter().any(|p| {
-                    Mv {
-                        x: p.x & !1,
-                        y: p.y & !1,
-                    } == c
-                })
-            {
-                consider(c, &mut best, &mut best_sad, &mut best_cost);
+
+        for (k, &predictor) in predictors.iter().enumerate() {
+            let mv = predictor.full_sample();
+            if mv != Mv::ZERO && !predictors[..k].iter().any(|p| p.full_sample() == mv) {
+                self.consider_full(&cur, &mut best, mv);
             }
         }
-        if best_sad > GOOD_ENOUGH {
-            // Predictors clearly worse than the neighbour's final match mean
-            // prediction failed here: search wide.
-            let wide = neighbour_sad == u32::MAX || best_sad > neighbour_sad + neighbour_sad / 4;
+        if best.sad > GOOD_ENOUGH {
+            let wide = neighbour_sad == u32::MAX || best.sad > neighbour_sad + neighbour_sad / 4;
             if wide {
-                for c in self.coarse(coarse, mb_x, mb_y) {
-                    consider(c, &mut best, &mut best_sad, &mut best_cost);
+                for mv in self.coarse(coarse, mb_x, mb_y) {
+                    self.consider_full(&cur, &mut best, mv);
                 }
             }
-            // Two-sample then one-sample diamonds. Where the one-sample
-            // diamond settles, diagonals are tried too (error surfaces of real
-            // content are not separable): all four after a wide search, else
-            // only the one between the better horizontal and vertical
-            // neighbour. A win restarts the diamond.
+            self.search_diamonds(&cur, &mut best, wide);
+        }
+        if best.sad != 0 {
+            self.refine_half(&cur, &mut best);
+        }
+        (best.mv, best.sad)
+    }
+
+    /// Two-sample then one-sample diamonds. A diagonal win restarts the smaller diamond.
+    #[inline(always)]
+    fn search_diamonds(&self, cur: &[[u8; 16]; 16], best: &mut Best, wide: bool) {
+        for _ in 0..8 {
+            let center = best.mv;
+            for (dx, dy) in DIAMOND {
+                self.consider_full(cur, best, center.offset(4 * dx, 4 * dy));
+            }
+            if best.mv == center {
+                break;
+            }
+        }
+        for _ in 0..4 {
+            let mut axis = [u32::MAX; 4];
             for _ in 0..8 {
-                let center = best;
-                for (dx, dy) in DIAMOND {
-                    consider(
-                        Mv {
-                            x: center.x + 4 * dx,
-                            y: center.y + 4 * dy,
-                        },
-                        &mut best,
-                        &mut best_sad,
-                        &mut best_cost,
-                    );
+                let center = best.mv;
+                for (k, (dx, dy)) in DIAMOND.into_iter().enumerate() {
+                    axis[k] = self.consider_full(cur, best, center.offset(2 * dx, 2 * dy));
                 }
-                if best == center {
+                if best.mv == center {
                     break;
                 }
             }
-            for _ in 0..4 {
-                let mut axis = [u32::MAX; 4];
-                for _ in 0..8 {
-                    let center = best;
-                    for (k, (dx, dy)) in DIAMOND.into_iter().enumerate() {
-                        axis[k] = consider(
-                            Mv {
-                                x: center.x + 2 * dx,
-                                y: center.y + 2 * dy,
-                            },
-                            &mut best,
-                            &mut best_sad,
-                            &mut best_cost,
-                        );
-                    }
-                    if best == center {
-                        break;
-                    }
-                }
-                let center = best;
-                let directed = [(
-                    if axis[0] <= axis[1] { 1 } else { -1 },
-                    if axis[2] <= axis[3] { 1 } else { -1 },
-                )];
-                let diagonals: &[(i32, i32)] = if wide { &DIAGONALS } else { &directed };
-                for &(dx, dy) in diagonals {
-                    consider(
-                        Mv {
-                            x: center.x + 2 * dx,
-                            y: center.y + 2 * dy,
-                        },
-                        &mut best,
-                        &mut best_sad,
-                        &mut best_cost,
-                    );
-                }
-                if best == center {
-                    break;
-                }
+            let center = best.mv;
+            let directed = [directed_diagonal(axis)];
+            let diagonals: &[(i32, i32)] = if wide { &DIAGONALS } else { &directed };
+            for &(dx, dy) in diagonals {
+                self.consider_full(cur, best, center.offset(2 * dx, 2 * dy));
+            }
+            if best.mv == center {
+                break;
             }
         }
-        if best_sad == 0 {
-            // Exact match. Any residual left, even tiny, is worth a
-            // half-sample check: sharp text edges often land between samples.
-            return (best, 0);
-        }
-        // Half-sample refinement: the four axis neighbours, then the one
-        // diagonal between the better horizontal and vertical neighbour.
-        let center = best;
+    }
+
+    /// Check the four half-sample neighbours, then the diagonal between the best two axes.
+    #[inline(always)]
+    fn refine_half(&self, cur: &[[u8; 16]; 16], best: &mut Best) {
+        let center = best.mv;
         let mut axis = [u32::MAX; 4];
         for (k, (dx, dy)) in DIAMOND.into_iter().enumerate() {
-            let c = Mv {
-                x: center.x + dx,
-                y: center.y + dy,
-            };
-            if self.bounds.contains(c) {
-                let sad = self.half_sad(&cur, c);
-                let cost = sad + self.cost_bits(c);
-                axis[k] = cost;
-                if cost < best_cost {
-                    (best, best_sad, best_cost) = (c, sad, cost);
-                }
+            let mv = center.offset(dx, dy);
+            if self.bounds.contains(mv) {
+                let sad = self.half_sad(cur, mv);
+                axis[k] = sad + self.cost_bits(mv);
+                best.consider(mv, sad, axis[k]);
             }
         }
-        let dx = if axis[0] <= axis[1] { 1 } else { -1 };
-        let dy = if axis[2] <= axis[3] { 1 } else { -1 };
-        let c = Mv {
-            x: center.x + dx,
-            y: center.y + dy,
-        };
-        if self.bounds.contains(c) {
-            let sad = self.half_sad(&cur, c);
-            if sad + self.cost_bits(c) < best_cost {
-                (best, best_sad) = (c, sad);
-            }
+        let (dx, dy) = directed_diagonal(axis);
+        let mv = center.offset(dx, dy);
+        if self.bounds.contains(mv) {
+            let sad = self.half_sad(cur, mv);
+            best.consider(mv, sad, sad + self.cost_bits(mv));
         }
-        (best, best_sad)
     }
 
     /// The best `COARSE_KEEP` vectors of an exhaustive decimated search.
