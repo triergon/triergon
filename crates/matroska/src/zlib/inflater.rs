@@ -1,6 +1,6 @@
 //! Resumable DEFLATE over one bounded immutable compressed packet. This source
 //! uses the sibling RFC-authored bit reader; no native/reference source is used.
-use super::{Bits, InflateLimits, adler32, header};
+use super::{Bits, InflateLimits, adler32, combine_adler, header};
 use crate::{Error, Result, step::ParseStep, storage::SharedBytes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, WorkBudget};
@@ -1020,12 +1020,7 @@ impl State {
                     let count = Self::batch_count(output.len() - at, 4096, work);
                     Self::charge_batch(count, work)?;
                     let chunk = adler32(&output.as_slice()[at..at + count], cancel)?;
-                    let old_a = self.a;
-                    self.a = (self.a + (chunk & 0xffff) + 65520) % 65521;
-                    self.b = ((u64::from(self.b)
-                        + u64::from(chunk >> 16)
-                        + count as u64 * ((u64::from(old_a) + 65520) % 65521))
-                        % 65521) as u32;
+                    (self.a, self.b) = combine_adler(self.a, self.b, chunk, count);
                     self.phase = Phase::Checksum { at: at + count };
                 }
                 Phase::Freeze => {

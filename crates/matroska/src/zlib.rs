@@ -94,6 +94,16 @@ impl Bits<'_> {
     }
 }
 
+/// Append the checksum of `count` bytes to the running Adler-32 accumulators.
+#[inline(always)]
+fn combine_adler(a: u32, b: u32, chunk: u32, count: usize) -> (u32, u32) {
+    let next_a = (a + (chunk & 0xffff) + 65520) % 65521;
+    let next_b =
+        ((u64::from(b) + u64::from(chunk >> 16) + count as u64 * ((u64::from(a) + 65520) % 65521))
+            % 65521) as u32;
+    (next_a, next_b)
+}
+
 fn adler32(bytes: &[u8], cancel: &AtomicBool) -> Result<u32> {
     let (mut a, mut b) = (1_u32, 0_u32);
     // Combine four groups before updating the sixteen independent lanes. This

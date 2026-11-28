@@ -1,7 +1,7 @@
 //! Content restoration of one charged frame: header stripping, the single stored
 //! zlib block and the inflater, through zlib's header and Adler-32 checks.
 //! Persistent transform state, no I/O adapter.
-use super::{InflateLimits, Inflater, adler32, header};
+use super::{InflateLimits, Inflater, adler32, combine_adler, header};
 use crate::step::Required;
 use crate::{
     Error, Limits, Result,
@@ -315,12 +315,7 @@ impl StoredJob {
                         return Ok(ParseStep::Yield);
                     }
                     let chunk = adler32(&self.source[self.at..self.at + count], cancel)?;
-                    let old_a = self.a;
-                    self.a = (self.a + (chunk & 0xffff) + 65520) % 65521;
-                    self.b = ((u64::from(self.b)
-                        + u64::from(chunk >> 16)
-                        + count as u64 * ((u64::from(old_a) + 65520) % 65521))
-                        % 65521) as u32;
+                    (self.a, self.b) = combine_adler(self.a, self.b, chunk, count);
                     self.at += count;
                 }
                 StoredPhase::Copy => {
