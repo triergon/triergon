@@ -4,7 +4,7 @@
 use crate::bits::BitCursor;
 use crate::tables::{DEFAULT_SCALING_INTER, DEFAULT_SCALING_INTRA, DIAG_SCAN_4X4, DIAG_SCAN_8X8};
 use crate::{DecodeError, Result};
-use triergon_codec::{Budget, BudgetVec};
+use triergon_codec::{Budget, BudgetVec, SampleAspectRatio};
 
 /// A parameter set as the decoder keeps it: charged for its size, and shared with the
 /// pictures and layout that use it.
@@ -349,27 +349,6 @@ impl Default for Vui {
     }
 }
 
-/// Table E.1 sample aspect ratio indicators.
-const SAR_TABLE: [(u32, u32); 17] = [
-    (0, 1),
-    (1, 1),
-    (12, 11),
-    (10, 11),
-    (16, 11),
-    (40, 33),
-    (24, 11),
-    (20, 11),
-    (32, 11),
-    (80, 33),
-    (18, 11),
-    (15, 11),
-    (64, 33),
-    (160, 99),
-    (4, 3),
-    (3, 2),
-    (2, 1),
-];
-
 fn parse_sub_layer_hrd(r: &mut BitCursor<'_>, cpb_cnt: u32, sub_pic: bool) -> Result<()> {
     for _ in 0..cpb_cnt {
         r.ue()?;
@@ -434,10 +413,8 @@ fn parse_vui(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<Vui> {
             let w = r.read(16)?;
             let h = r.read(16)?;
             v.sar = (w, h);
-        } else if (idc as usize) < SAR_TABLE.len() {
-            v.sar = SAR_TABLE[idc as usize];
-        } else {
-            v.sar = (0, 1);
+        } else if let Some(sar) = SampleAspectRatio::from_avc_hevc_idc(idc as u8) {
+            v.sar = (sar.width.get(), sar.height.get());
         }
     }
     if r.flag()? {

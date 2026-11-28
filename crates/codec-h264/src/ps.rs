@@ -1,11 +1,10 @@
 //! Sequence and picture parameter sets (clauses 7.3.2.1, 7.3.2.2, 7.4.2.1, 7.4.2.2, Annex E VUI).
 
 use crate::DecodeError;
-use crate::tables::{
-    DEFAULT_4X4_INTER, DEFAULT_4X4_INTRA, DEFAULT_8X8_INTER, DEFAULT_8X8_INTRA, SAR_TABLE,
-};
+use crate::tables::{DEFAULT_4X4_INTER, DEFAULT_4X4_INTRA, DEFAULT_8X8_INTER, DEFAULT_8X8_INTRA};
 use std::sync::Arc;
 use triergon_bitstream::BitReader;
+use triergon_codec::SampleAspectRatio;
 
 pub(crate) type R<T> = Result<T, DecodeError>;
 
@@ -268,8 +267,8 @@ fn parse_vui(r: &mut BitReader<'_>) -> R<Vui> {
             let w = r.read(16);
             let h = r.read(16);
             v.sar = (w, h);
-        } else if (idc as usize) < SAR_TABLE.len() {
-            v.sar = SAR_TABLE[idc as usize];
+        } else if let Some(sar) = SampleAspectRatio::from_avc_hevc_idc(idc as u8) {
+            v.sar = (sar.width.get(), sar.height.get());
         }
     }
     if r.bit() {

@@ -68,6 +68,7 @@ assert_eq!((placed.width, placed.height, placed.x, placed.y), (1920, 1080, 0, 0)
 
 | Area | Coverage |
 |---|---|
+| Sample aspect ratios | `SampleAspectRatio::from_avc_hevc_idc` resolves the fixed AVC and HEVC VUI codes. Extended SAR supplies its two values to `SampleAspectRatio::new`. |
 | Picture views | `PictureView`: cropped `width`/`height`, `bit_depth`, three `Plane`s (`U8` or `U16` samples with `stride` and `offset`), caller `pts`, `sar` (`Option<SampleAspectRatio>`), `Colour` (H.273 `matrix` code and `full_range`) |
 | Coded picture | `CodedPicture` at the macroblock-aligned size of a `MacroblockGeometry`; padding replicates the nearest visible edge sample (`pad_edges`) |
 | RGBA → YUV | BT.601 matrix, limited range (Y 16–235, Cb/Cr 16–240), alpha ignored; top-down or bottom-up rows (`Orientation`), read without a separate flip pass; width-dependent conversion or filtering at every width |

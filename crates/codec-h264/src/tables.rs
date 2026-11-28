@@ -285,27 +285,6 @@ pub(crate) const B_SUB_TYPES: [(u8, PartPrediction); 13] = [
 /// Number of partitions for sub shape.
 pub(crate) const SUB_PARTS: [usize; 4] = [1, 2, 2, 4];
 
-/// Table E-1: aspect_ratio_idc -> SAR.
-pub(crate) const SAR_TABLE: [(u32, u32); 17] = [
-    (0, 0),
-    (1, 1),
-    (12, 11),
-    (10, 11),
-    (16, 11),
-    (40, 33),
-    (24, 11),
-    (20, 11),
-    (32, 11),
-    (80, 33),
-    (18, 11),
-    (15, 11),
-    (64, 33),
-    (160, 99),
-    (4, 3),
-    (3, 2),
-    (2, 1),
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
