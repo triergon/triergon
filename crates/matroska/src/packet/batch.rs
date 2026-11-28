@@ -690,9 +690,7 @@ impl PacketBatchJob {
                         let laced = frames != 1;
                         let plain = scan_track_is_plain(track);
                         if !laced && plain {
-                            // Exactly RestorePlan::identity's immutable source view.
-                            // The same one-unit StartFrame admission and subsequent
-                            // loop cancellation/Store work gate remain in force.
+                            // A plain frame can retain its immutable source span.
                             self.ready = std::mem::take(&mut self.source).into_slice(range)?;
                             self.phase = Phase::Store;
                             continue;
@@ -825,8 +823,7 @@ impl PacketBatchJob {
             }
         }
     }
-    /// One caller-side extraction after step_ready's original publication work
-    /// and validation. No new owner, allocation or cancellation boundary.
+    /// Move the published packet and its configuration out of the batch.
     #[inline(always)]
     pub(crate) fn take_ready(&mut self) -> Result<TypedPacket> {
         if self.failed {

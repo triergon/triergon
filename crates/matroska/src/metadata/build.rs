@@ -528,9 +528,7 @@ impl DocumentJob {
                                 return Err(Error::Invalid("chapter process time"));
                             }
                         }
-                        // Every scalar is visited here once. Count UID namespaces
-                        // now, while retaining the original post-validation
-                        // workspace admission and complete duplicate checks.
+                        // Count the UID namespaces that need duplicate validation.
                         let uid_kind = match id {
                             0x46ae => 1,
                             0x73c4 => 2,
@@ -797,9 +795,7 @@ impl DocumentJob {
                             return Err(Error::Policy("metadata validation storage"));
                         }
                         self.uids.try_reserve_exact(self.uid_count)?;
-                        // The completed count proves which independent UID namespaces
-                        // are populated. Keep the original full-u64 arena and kind
-                        // order; absent kinds need no second walk of every node.
+                        // Start with the first populated UID namespace.
                         self.uid_kind = self.uid_kinds.trailing_zeros() as usize;
                         self.uid_at = 0;
                         *phase = Phase::UidFill;
