@@ -234,28 +234,46 @@ fn combined_probe_selects_a_transport_stream_that_ends_before_the_signature() {
     };
 
     let ts = include_bytes!("../../../playback/tests/fixtures/ts/ts188-basic.ts");
-    for (len, detected) in [
+    for (skip, len, detected) in [
         (
+            0,
             376,
             Ok(PlaybackInputKind::Container(Format::Ts(
                 PacketFormat::Ts188,
             ))),
         ),
         (
+            0,
             377,
             Ok(PlaybackInputKind::Container(Format::Ts(
                 PacketFormat::Ts188,
             ))),
         ),
         (
+            0,
             188,
             Err(C::Unsupported(
                 "raw video probe needs a leading Annex B start code",
             )),
         ),
+        (
+            128,
+            377,
+            Ok(PlaybackInputKind::Container(Format::Ts(
+                PacketFormat::Ts188,
+            ))),
+        ),
+        (
+            128,
+            564,
+            Ok(PlaybackInputKind::Container(Format::Ts(
+                PacketFormat::Ts188,
+            ))),
+        ),
     ] {
+        let capture = [&[0x21; 128][..skip], &ts[..len]].concat();
         let b = pool();
-        let (source, _, _) = observed(&b, &ts[..len], 7, true);
+        let (source, _, _) = observed(&b, &capture, 7, true);
         let caps = SourceCapabilities {
             length: None,
             random_access: false,

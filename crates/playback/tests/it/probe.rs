@@ -238,6 +238,22 @@ fn a_transport_stream_that_ends_before_the_signature_is_selected_by_the_sync_byt
 }
 
 #[test]
+fn displaced_transport_is_selected_and_replayed_from_a_pipe() {
+    let ts = include_bytes!("../fixtures/ts/ts188-basic.ts").as_slice();
+    let m2ts = include_bytes!("../fixtures/ts/m2ts192-opaque-prefix.m2ts").as_slice();
+    for (packets, data) in [(PacketFormat::Ts188, ts), (PacketFormat::M2ts192, m2ts)] {
+        for len in [376, data.len()] {
+            let capture = [&[0x21; 128][..], &data[..len]].concat();
+            for quantum in [1, 7, 4096] {
+                let (format, replay) = probe_to_end(&capture, quantum).unwrap();
+                assert_eq!(format, Format::Ts(packets));
+                assert_eq!(replay, capture);
+            }
+        }
+    }
+}
+
+#[test]
 fn finite_prefix_ambiguity_is_rejected_from_bytes_not_corpus_identity() {
     let raw = [0x47; 580];
     let b = pool();

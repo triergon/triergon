@@ -53,7 +53,9 @@ fn read_annex_b(
 ## Behaviour and limits
 
 `PlaybackProbe` shares the [container signatures](../playback/README.md) and
-replays the read prefix. The raw Annex B probe selects AVC or HEVC at the
+replays the read prefix. If the aligned container signatures fail, it can
+detect a displaced transport grid within 580 bytes or at the end of a shorter
+source, subject to its byte bound. The raw Annex B probe selects AVC or HEVC at the
 first slice after its parameter sets, charging one work unit per scanned byte.
 The packet carries its active SPS timing. An optional submission clock uses
 the caller's cadence. Borrow the NAL slices in order with

@@ -1,9 +1,14 @@
 //! The blocking openers: probe a `std::io` source, then hand it to its reader.
 use super::AnyReader;
-use crate::probe::{ELEMENTARY, LIMIT, POLICY, SourceFormat, container, elementary, probe_whole};
+use crate::probe::{
+    ELEMENTARY, LIMIT, POLICY, SourceFormat, container, displaced_transport, elementary, extended,
+    probe_whole,
+};
 use std::io::{ErrorKind, Read, Seek};
 use triergon_core::blocking::Blocking;
-use triergon_core::signature::{Selection, TransportSync::M2ts192, select};
+use triergon_core::signature::{
+    CAPTURE_SIGNATURE_BYTES, Selection, TransportSync::M2ts192, select,
+};
 use triergon_core::{Budget, Error, Reservation, Result, SourceCapabilities, SourceId};
 
 /// Probe up to 64 KiB of a seekable source, then feed its reader from the start. The
@@ -111,6 +116,8 @@ impl ProbeBuffer {
     fn new(pool: &Budget) -> Self {
         let bound = if ELEMENTARY {
             LIMIT
+        } else if cfg!(feature = "mpegts") {
+            CAPTURE_SIGNATURE_BYTES
         } else {
             M2ts192.prefix_len()
         };
@@ -146,7 +153,12 @@ impl ProbeBuffer {
     ) -> Result<Option<SourceFormat>> {
         loop {
             let bytes = &self.header[..self.used];
-            match select(bytes, &POLICY) {
+            let selection = if bytes.len() < 4 {
+                Selection::Need(4)
+            } else {
+                select(bytes, &POLICY)
+            };
+            match selection {
                 Selection::Container(kind) => return Ok(Some(container(kind))),
                 Selection::Need(end) => {
                     let count = read(source, &mut self.header[self.used..end])?;
@@ -156,8 +168,14 @@ impl ProbeBuffer {
                     self.used += count;
                 }
                 Selection::Unrecognised | Selection::Ambiguous => {
-                    if !ELEMENTARY || bytes.starts_with(b"fLaC") {
+                    if bytes.starts_with(b"fLaC") {
                         return Ok(elementary(bytes));
+                    }
+                    if !ELEMENTARY {
+                        if cfg!(feature = "mpegts") {
+                            return self.read_capture(source, length.is_none());
+                        }
+                        return Ok(None);
                     }
                     return self.read_elementary(source, length);
                 }
@@ -173,6 +191,30 @@ impl ProbeBuffer {
                 .extend_from_slice(&self.header[..self.used]);
         }
         Ok(self.prefix)
+    }
+
+    #[cold]
+    fn read_capture(
+        &mut self,
+        source: &mut impl Read,
+        replay: bool,
+    ) -> Result<Option<SourceFormat>> {
+        let mut bytes = [0; CAPTURE_SIGNATURE_BYTES];
+        let bound = if replay { self.maximum } else { bytes.len() };
+        if bound <= self.used {
+            return Ok(None);
+        }
+        bytes[..self.used].copy_from_slice(&self.header[..self.used]);
+        let used = self.used + fill(source, &mut bytes[self.used..bound])?;
+        if used == bound && bound < bytes.len() {
+            return Ok(None);
+        }
+        let kind = displaced_transport(&bytes[..used]);
+        if replay && kind.is_some() {
+            self.prefix.allocate(used)?;
+            self.prefix.bytes.extend_from_slice(&bytes[..used]);
+        }
+        Ok(kind)
     }
 
     /// Search the full bounded prefix once. Buffer the first block on the stack
@@ -200,8 +242,20 @@ impl ProbeBuffer {
                 });
             }
             if self.prefix.bytes.is_empty() {
-                self.prefix
-                    .allocate(if used < want { used } else { self.maximum })?;
+                if used < want {
+                    let bytes = &block[..used];
+                    let kind = extended(bytes);
+                    if kind.is_some() {
+                        if length.is_none() {
+                            self.prefix.allocate(used)?;
+                            self.prefix.bytes.extend_from_slice(bytes);
+                        } else {
+                            self.prefix.charge.resize_to(used)?;
+                        }
+                    }
+                    return Ok(kind);
+                }
+                self.prefix.allocate(self.maximum)?;
             }
             self.prefix.bytes.extend_from_slice(&block[..used]);
             if used < want {
@@ -218,7 +272,7 @@ impl ProbeBuffer {
             }
             used = 0;
         }
-        Ok(elementary(&self.prefix.bytes))
+        Ok(extended(&self.prefix.bytes))
     }
 }
 

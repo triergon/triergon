@@ -210,6 +210,50 @@ pub fn select_whole(source: &[u8], policy: &Policy) -> Selection {
     }
 }
 
+/// Bytes sufficient to check three syncs at every initial packet displacement.
+pub const CAPTURE_SIGNATURE_BYTES: usize = TransportSync::M2ts192.prefix_len() + 192 - 1;
+
+/// Look for a displaced transport grid after the aligned signatures fail. The first
+/// packet may start within one packet width of the source start. Two sync bytes
+/// suffice when the bytes end before the third. For a final answer, pass a whole
+/// source or at least [`CAPTURE_SIGNATURE_BYTES`] prefix bytes. A shorter prefix can
+/// still rule out a grid once every possible second sync byte is in range.
+/// Applies `tie` if both spacings fit.
+#[cold]
+pub fn select_displaced_transport(source: &[u8], tie: TransportTie) -> Selection {
+    let source = &source[..source.len().min(CAPTURE_SIGNATURE_BYTES)];
+    let fits = |sync: TransportSync| {
+        let [first, second, _] = sync.offsets();
+        let end = (second - first).min(source.len().saturating_sub(second));
+        if end <= 1 {
+            return false;
+        }
+        let (starts, _) = source[first + 1..first + end].as_chunks::<8>();
+        let (next, _) = source[second + 1..second + end].as_chunks::<8>();
+        let fits_at = |offset| sync.fits_whole(&source[offset..]);
+        for (index, (a, b)) in starts.iter().zip(next).enumerate() {
+            let markers = u64::from_ne_bytes([0x47; 8]);
+            let mismatch = (u64::from_ne_bytes(*a) ^ markers) | (u64::from_ne_bytes(*b) ^ markers);
+            // A zero octet means both packet positions carry sync at this displacement.
+            let zeroes =
+                mismatch.wrapping_sub(0x0101_0101_0101_0101) & !mismatch & 0x8080_8080_8080_8080;
+            let start = 1 + index * 8;
+            if zeroes != 0 && (start..start + 8).any(fits_at) {
+                return true;
+            }
+        }
+        (1 + starts.len() * 8..end).any(fits_at)
+    };
+    let ts188 = fits(TransportSync::Ts188);
+    let m2ts192 = (!ts188 || tie == TransportTie::Refuse) && fits(TransportSync::M2ts192);
+    match (ts188, m2ts192) {
+        (true, true) => Selection::Ambiguous,
+        (true, false) => Selection::Container(Container::Transport(TransportSync::Ts188)),
+        (false, true) => Selection::Container(Container::Transport(TransportSync::M2ts192)),
+        (false, false) => Selection::Unrecognised,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +374,30 @@ mod tests {
             );
         }
         assert_eq!(select_whole(b"OggS", &FIRST), Selection::Unrecognised);
+    }
+
+    #[test]
+    fn displaced_transport_requires_a_grid_within_the_first_packet_width() {
+        let mut source = [0; CAPTURE_SIGNATURE_BYTES + 1];
+        for sync in [TransportSync::Ts188, TransportSync::M2ts192] {
+            let [first, second, third] = sync.offsets();
+            let start = second - first - 1;
+            source.fill(0);
+            for at in [first, second, third] {
+                source[start + at] = 0x47;
+            }
+            let format = Selection::Container(Container::Transport(sync));
+            assert_eq!(select_whole(&source, &REFUSING), Selection::Unrecognised);
+            let detect = |bytes: &[u8]| select_displaced_transport(bytes, TransportTie::Refuse);
+            assert_eq!(detect(&source[..start + second]), Selection::Unrecognised);
+            assert_eq!(detect(&source[..start + third]), format);
+            assert_eq!(detect(&source), format);
+            source[start + third] = 0;
+            assert_eq!(detect(&source), Selection::Unrecognised);
+            source.rotate_right(1);
+            source[start + third + 1] = 0x47;
+            assert_eq!(detect(&source), Selection::Unrecognised);
+        }
     }
 
     #[test]

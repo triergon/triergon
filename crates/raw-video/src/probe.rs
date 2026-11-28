@@ -2,6 +2,7 @@
 
 use super::RawVideoSource;
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::signature::{CAPTURE_SIGNATURE_BYTES, Selection, select_displaced_transport};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Result,
@@ -11,7 +12,10 @@ use triergon_framing::nal::{Codec, NalHeader, RawAnnexBLimits, RawAnnexBReader};
 use triergon_framing::{avc, hevc};
 use triergon_playback::{
     Format,
-    probe::{CONTAINER_SIGNATURE_BYTES, SelectedInput, detect_container, detect_container_whole},
+    probe::{
+        CONTAINER_SIGNATURE_BYTES, MINIMUM_TRANSPORT_SIGNATURE_BYTES, SELECTION, SelectedInput,
+        detect_container, detect_container_whole,
+    },
 };
 
 const MAXIMUM_PROBE_WINDOW: usize = 4096;
@@ -317,12 +321,21 @@ impl<S: Source> ProbeDriver<S> {
                 }
             }
             if self.container_pending {
-                if let Some(format) = detect_container(self.prefix.as_slice())? {
+                if self.prefix.len() >= 4
+                    && let Some(format) = detect_container(self.prefix.as_slice())?
+                {
                     self.detected = Some(PlaybackInputKind::Container(format));
                     continue;
                 }
-                self.container_pending =
-                    self.prefix.len() < CONTAINER_SIGNATURE_BYTES && self.end.is_none();
+                self.container_pending = self.prefix.len()
+                    < CAPTURE_SIGNATURE_BYTES.min(self.limits.maximum_bytes)
+                    && self.end.is_none()
+                    // At 389 bytes every possible second sync is already in range.
+                    && (self.prefix.len() != CONTAINER_SIGNATURE_BYTES
+                        || select_displaced_transport(
+                            self.prefix.as_slice(),
+                            SELECTION.transport_tie,
+                        ) != Selection::Unrecognised);
             }
             if !self.container_pending && self.scanned < self.prefix.len() {
                 // One work unit per scanned byte, as many as the budget allows.
@@ -353,7 +366,8 @@ impl<S: Source> ProbeDriver<S> {
                 let next = match self.prefix.len() {
                     0..=3 => 4,
                     4..=7 => 8,
-                    _ => CONTAINER_SIGNATURE_BYTES,
+                    8..CONTAINER_SIGNATURE_BYTES => CONTAINER_SIGNATURE_BYTES,
+                    _ => CAPTURE_SIGNATURE_BYTES,
                 };
                 request.maximum = request.maximum.min(next - self.prefix.len());
             }
@@ -377,8 +391,10 @@ impl<S: Source> ProbeDriver<S> {
                 }
                 self.end = Some(self.input.position());
                 self.container_pending = false;
-                self.detected = detect_container_whole(self.prefix.as_slice())?
-                    .map(PlaybackInputKind::Container);
+                if self.prefix.len() >= MINIMUM_TRANSPORT_SIGNATURE_BYTES {
+                    self.detected = detect_container_whole(self.prefix.as_slice())?
+                        .map(PlaybackInputKind::Container);
+                }
             }
         }
     }

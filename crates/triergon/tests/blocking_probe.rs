@@ -203,6 +203,26 @@ fn a_transport_stream_that_ends_before_its_third_sync_is_selected_by_two() {
 }
 
 #[test]
+#[cfg(feature = "mpegts")]
+fn displaced_transport_opens_and_replays_with_either_adapter() {
+    let mut capture = [0x21; 580];
+    for at in [128, 316, 504] {
+        capture[at] = 0x47;
+    }
+    assert_eq!(probe(&capture), Probed::Format(SourceFormat::Ts));
+    check_openers(&capture[..377], Some(SourceFormat::Ts), 377, None);
+    assert_eq!(probe_whole(&capture[..316]), None);
+    for len in [580, 377] {
+        let pool = Budget::new(1 << 20).unwrap();
+        let mut seq = Fragmented::new(&capture[..len], 7, None);
+        let mut replay = open(&mut seq, &pool).unwrap().into_inner();
+        let mut bytes = Vec::new();
+        replay.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, capture[..len]);
+    }
+}
+
+#[test]
 fn short_eof_and_transport_errors_remain_distinct() {
     let pool = Budget::new(1 << 20).unwrap();
     for bytes in [&b""[..], b"\x1a\x45\xdf", b"OggS", b"ID3"] {

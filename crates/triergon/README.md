@@ -104,8 +104,9 @@ After the first 4 KiB of an elementary stream, the seekable adapter uses the rep
 file length to size its next read. It follows the bytes available through EOF or the
 probe limit if the file length changes, then rewinds the source. Before reading a pipe, the
 sequential adapter reserves room for the largest replay the pool can admit, up to 64 KiB
-with elementary readers or 389 bytes without them. A caller holding that room
-can release it and retry the same pipe. Fixed signatures allocate only the bytes
+with elementary readers, 580 bytes with MPEG-TS and no elementary readers, or 389 bytes
+otherwise. A caller holding that room can release it and retry the same pipe.
+Fixed signatures allocate only the bytes
 consumed. Longer elementary probes use one buffer. The sequential adapter
 releases its retained capacity after replaying the last byte.
 
@@ -175,6 +176,11 @@ The meaning of each type is documented in
   stream that ends before its third sync byte is selected by the first two (one packet
   and all or part of a second). The openers and `AnyReader::open` with a prefix of the
   source's known length decide the same way at the end of the input.
+  With the `mpegts` feature, the facade also checks the first 580 bytes for a
+  displaced transport grid after the aligned and elementary signatures. The
+  first packet must begin within one packet width. The grid needs three sync
+  bytes, or two if the source ends before the third. The openers hand the
+  reader the entire source, including any bytes before that packet.
 - **Opening.** MPEG-TS opens through `AnyReader::MpegTs` with its `mpegts`
   feature. Its default program selection requires a single PAT media program;
   use `mpegts::ReaderLimits` for an explicit selection. An unrecognised source (`source

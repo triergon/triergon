@@ -3,7 +3,7 @@
 use crate::{Format, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::signature::{
-    self, Container, Selection,
+    self, CAPTURE_SIGNATURE_BYTES, Container, Selection,
     TransportSync::{M2ts192, Ts188},
     TransportTie,
 };
@@ -144,7 +144,15 @@ impl<S: Source> Probe<S> {
             self.pending_reply = None;
             return Ok(ProbeProgress::Yield);
         }
-        if let Some(f) = detect_container(&self.prefix[..self.used])? {
+        // Only these boundaries can decide a new signature. A large ISO BMFF
+        // box may become conclusive at any read that supplies its full header.
+        if (matches!(
+            self.used,
+            4 | 8 | CONTAINER_SIGNATURE_BYTES | CAPTURE_SIGNATURE_BYTES
+        ) || ((16..CONTAINER_SIGNATURE_BYTES).contains(&self.used)
+            && self.prefix.starts_with(b"\0\0\0\x01")))
+            && let Some(f) = detect_container(&self.prefix[..self.used])?
+        {
             self.chosen = Some(f);
             return Ok(ProbeProgress::Selected(f));
         }
@@ -173,7 +181,11 @@ impl<S: Source> Probe<S> {
                 Ok(ProbeProgress::NeedInput(r))
             }
             Step::Yield => Ok(ProbeProgress::Yield),
-            Step::End(_) => match detect_container_whole(&self.prefix[..self.used])? {
+            Step::End(_) => match if self.used < MINIMUM_TRANSPORT_SIGNATURE_BYTES {
+                None
+            } else {
+                detect_container_whole(&self.prefix[..self.used])?
+            } {
                 Some(f) => {
                     self.chosen = Some(f);
                     Ok(ProbeProgress::Selected(f))
@@ -211,11 +223,14 @@ impl<S: Source> Probe<S> {
     }
 }
 // The cache also retains windows read beyond the decisive signature.
-const MAXIMUM_CACHED_PREFIX_BYTES: usize = 580;
+const MAXIMUM_CACHED_PREFIX_BYTES: usize = CAPTURE_SIGNATURE_BYTES;
 const MAXIMUM_REPLAY_REPLIES: usize = MAXIMUM_CACHED_PREFIX_BYTES + 1;
 
-/// Prefix bytes [`detect_container`] needs for a conclusive answer.
+/// Prefix bytes needed to decide the aligned container signatures.
 pub const CONTAINER_SIGNATURE_BYTES: usize = M2ts192.prefix_len();
+
+/// Shortest whole source that can hold the first two transport sync bytes.
+pub const MINIMUM_TRANSPORT_SIGNATURE_BYTES: usize = 189;
 
 /// What playback selects where the signatures leave a choice. An MP4 or QuickTime
 /// file opens with `ftyp`, `styp`, `moov`, `free`, `wide` or `mdat`; a `moof`,
@@ -231,22 +246,36 @@ pub const SELECTION: signature::Policy = signature::Policy {
 };
 
 /// The container format a prefix starts with under [`SELECTION`]; `None` when it
-/// matches none or is too short to say. Fails with `Invalid` for a prefix that fits
-/// both transport packet sizes.
+/// matches none or is too short to say. If none match after 580 bytes, check for
+/// a displaced transport grid. Fails with `Invalid` if both transport spacings fit.
 // Out of line: a probe calls it for its first few windows only, and inlined into
 // the raw video probe's loop it cost that loop 0.07 to 0.10% of its instructions.
 #[inline(never)]
 pub fn detect_container(prefix: &[u8]) -> Result<Option<Format>> {
-    format(signature::select(prefix, &SELECTION))
+    let selection = signature::select(prefix, &SELECTION);
+    if selection == Selection::Unrecognised && prefix.len() >= CAPTURE_SIGNATURE_BYTES {
+        return format(signature::select_displaced_transport(
+            prefix,
+            SELECTION.transport_tie,
+        ));
+    }
+    format(selection)
 }
 
 /// [`detect_container`] for a whole source, which no more bytes follow: a cut-short
 /// signature is none, and a transport packet size is chosen from the sync bytes the
 /// source holds, two at least (one packet and all or part of a second). Fails with
-/// `Invalid` for a source both packet sizes fit.
+/// `Invalid` for a source both packet sizes fit. A displaced grid is checked
+/// after the aligned signatures fail.
 #[inline(never)]
 pub fn detect_container_whole(source: &[u8]) -> Result<Option<Format>> {
-    format(signature::select_whole(source, &SELECTION))
+    match signature::select_whole(source, &SELECTION) {
+        Selection::Unrecognised => format(signature::select_displaced_transport(
+            source,
+            SELECTION.transport_tie,
+        )),
+        selection => format(selection),
+    }
 }
 
 #[inline(always)]

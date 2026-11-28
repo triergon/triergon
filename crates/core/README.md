@@ -70,6 +70,11 @@ assert_eq!(base.rescale(183_003, TimeBase::MILLISECONDS, Rounding::Floor)?, 2033
 
 ## Behaviour and limits
 
+**Source signatures.** `signature::select_displaced_transport` is an opt-in
+fallback for captures with a displaced first packet. It checks at most 580
+prefix bytes, looking within the first packet width for three sync bytes at
+one spacing, or two when the source ends before the third.
+
 **Time.** `Time` is an exact, always-reduced rational number of seconds. Unknown
 time is `Option<Time>`; no value is a sentinel. `checked_add`/`checked_sub`
 reduce before range checks, so a wide intermediate alone never rejects a valid
