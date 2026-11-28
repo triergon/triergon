@@ -210,7 +210,11 @@ pub(crate) fn any_rule<'a>(
         |at: usize| check == FirstGlyph::Unchecked || coverage(data.offset16(at), first).is_some();
     let (set, kind) = match data.u16(0) {
         1 => match coverage(data.offset16(2), first) {
-            Some(index) => (rule_set(data, 4, index as usize), Kind::Glyphs),
+            Some(index) => (
+                data.indexed_offset16(4, index as usize)
+                    .unwrap_or(Data::EMPTY),
+                Kind::Glyphs,
+            ),
             None => return Ok(false),
         },
         2 if covered(2) => {
@@ -221,7 +225,10 @@ pub(crate) fn any_rule<'a>(
             };
             let sets_at = if chained { 10 } else { 6 };
             let index = usize::from(class(defs[1], first));
-            (rule_set(data, sets_at, index), Kind::Classes(defs))
+            (
+                data.indexed_offset16(sets_at, index).unwrap_or(Data::EMPTY),
+                Kind::Classes(defs),
+            )
         }
         3 => {
             // The input count and the first input coverage.
@@ -244,15 +251,6 @@ pub(crate) fn any_rule<'a>(
         }
     }
     Ok(false)
-}
-
-/// Rule set `index` of the counted array of offsets at `at`; empty beyond it.
-fn rule_set(data: Data<'_>, at: usize, index: usize) -> Data<'_> {
-    if index < data.count(at, at + 2, 2) {
-        data.offset16(at + 2 + 2 * index)
-    } else {
-        Data::EMPTY
-    }
 }
 
 /// Applies a contextual (`chained` false) or chaining contextual subtable:

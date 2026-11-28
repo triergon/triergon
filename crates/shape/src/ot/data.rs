@@ -57,6 +57,11 @@ impl Data<'_> {
         self.at(usize::from(self.u16(at)))
     }
 
+    /// Structure `index` in the counted array of 16-bit offsets at `at`.
+    pub(crate) fn indexed_offset16(self, at: usize, index: usize) -> Option<Self> {
+        (index < self.count(at, at + 2, 2)).then(|| self.offset16(at + 2 + 2 * index))
+    }
+
     /// The structure a 32-bit offset at `at` points to.
     pub(crate) fn offset32(self, at: usize) -> Self {
         self.at(self.u32(at) as usize)

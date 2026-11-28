@@ -30,11 +30,6 @@ fn covered(ctx: &Apply<'_, '_>, data: Data<'_>) -> Option<usize> {
     coverage(data.offset16(2), ctx.buffer.cur().glyph).map(|i| i as usize)
 }
 
-/// The `index`th of the counted array of 16-bit offsets at `at`.
-fn nth_offset(data: Data<'_>, at: usize, index: usize) -> Option<Data<'_>> {
-    (index < data.count(at, at + 2, 2)).then(|| data.offset16(at + 2 + 2 * index))
-}
-
 fn single(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
     let Some(index) = covered(ctx, data) else {
         return Ok(false);
@@ -56,7 +51,7 @@ fn multiple(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
         return Ok(false);
     }
     // As in HarfBuzz, a missing sequence is an empty one, which deletes the glyph.
-    let sequence = nth_offset(data, 4, index).unwrap_or(Data::EMPTY);
+    let sequence = data.indexed_offset16(4, index).unwrap_or(Data::EMPTY);
     let count = sequence.count(0, 2, 2);
     match count {
         0 => ctx.buffer.delete_glyph()?,
@@ -82,7 +77,7 @@ fn alternate(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
     let Some(index) = covered(ctx, data) else {
         return Ok(false);
     };
-    let Some(set) = nth_offset(data, 4, index).filter(|_| data.u16(0) == 1) else {
+    let Some(set) = data.indexed_offset16(4, index).filter(|_| data.u16(0) == 1) else {
         return Ok(false);
     };
     let count = set.count(0, 2, 2);
@@ -105,7 +100,7 @@ fn ligature<'a>(ctx: &mut Apply<'a, '_>, data: Data<'a>) -> Result<bool> {
     let Some(index) = covered(ctx, data) else {
         return Ok(false);
     };
-    let Some(set) = nth_offset(data, 4, index).filter(|_| data.u16(0) == 1) else {
+    let Some(set) = data.indexed_offset16(4, index).filter(|_| data.u16(0) == 1) else {
         return Ok(false);
     };
     for l in 0..set.count(0, 2, 2) {

@@ -59,12 +59,9 @@ fn applies(
             let Some(index) = covered() else {
                 return Ok(false);
             };
-            let index = index as usize;
-            let set = if index < data.count(4, 6, 2) {
-                data.offset16(6 + 2 * index)
-            } else {
-                Data::EMPTY
-            };
+            let set = data
+                .indexed_offset16(4, index as usize)
+                .unwrap_or(Data::EMPTY);
             for l in 0..set.count(0, 2, 2) {
                 work::charge(work, 1)?;
                 let ligature = set.offset16(2 + 2 * l);
