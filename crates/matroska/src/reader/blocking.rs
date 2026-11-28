@@ -2,13 +2,36 @@ use super::*;
 use crate::reader::input_feeder::{FeedStep, InputFeeder};
 use crate::storage::PayloadOwnership;
 use std::io::{Cursor, Read, Seek};
-use triergon_core::{InputCursor, OwnedInputBytes};
+use triergon_core::OwnedInputBytes;
+use triergon_core::container::{
+    SeekReceipt as ContainerSeekReceipt, SeekRequest as ContainerSeekRequest,
+};
 
 type Reposition<R> = fn(&mut R, u64) -> std::io::Result<u64>;
-type Position<R> =
-    fn(&mut InputFeeder<R>, &mut InputCursor, &InputRequest, &AtomicBool) -> Result<()>;
-/// How a seekable source repositions and resynchronizes its cursor.
-type Seeking<R> = (Reposition<R>, Position<R>);
+
+#[derive(Debug)]
+struct Seeking<R> {
+    reposition: Reposition<R>,
+    events: Option<Box<SeekEvents>>,
+}
+
+#[derive(Debug)]
+struct SeekEvents {
+    slots: BudgetVec<Option<crate::ReaderEvent>>,
+    head: usize,
+    _charge: triergon_core::Reservation,
+}
+
+impl SeekEvents {
+    fn reserve_next(&mut self) -> Result<()> {
+        if self.slots.len() == self.slots.capacity() && self.head != 0 {
+            self.slots.as_mut_slice().rotate_left(self.head);
+            self.slots.truncate(self.slots.len() - self.head);
+            self.head = 0;
+        }
+        self.slots.try_reserve(1)
+    }
+}
 
 type OpenOwned<R> = fn(R, Limits, Option<&Budget>, PayloadOwnership) -> Result<BlockingReader<R>>;
 
@@ -20,7 +43,7 @@ type OpenOwned<R> = fn(R, Limits, Option<&Budget>, PayloadOwnership) -> Result<B
 pub struct BlockingSource<R: Read> {
     source: R,
     // A combined access enum adds up to 3.934% media instructions.
-    seek: Option<Seeking<R>>,
+    seek: Option<Reposition<R>>,
     owned: Option<OpenOwned<R>>,
     payload: PayloadOwnership,
 }
@@ -90,7 +113,7 @@ pub fn at_block_start<R: Read>(
     requested_ns: i64,
     cancel: &AtomicBool,
 ) -> Result<SeekReceipt> {
-    reader.seek(
+    reader.seek_request(
         SeekRequest {
             track,
             requested_ns,
@@ -178,19 +201,22 @@ impl<R: Read> BlockingReader<R> {
         self.reader.payload_ownership()
     }
     fn reposition(&self) -> Option<Reposition<R>> {
-        self.seek.map(|(reposition, _)| reposition)
+        self.seek.as_ref().map(|seek| seek.reposition)
     }
     fn construct(
         mut reader: Reader,
         input: InputFeeder<R>,
-        seek: Option<Seeking<R>>,
+        reposition: Option<Reposition<R>>,
         policy: PayloadOwnership,
     ) -> Result<Self> {
         reader.stream.envelope.set_payload_ownership(policy);
         Self::initialize(Self {
             reader,
             input,
-            seek,
+            seek: reposition.map(|reposition| Seeking {
+                reposition,
+                events: None,
+            }),
         })
     }
     fn initialize(mut result: Self) -> Result<Self> {
@@ -300,13 +326,13 @@ impl<R: Read> BlockingReader<R> {
         }
     }
     fn synchronize(&mut self, cancel: &AtomicBool) -> Result<()> {
-        if let Some((_, position)) = self.seek {
+        if let Some(reposition) = self.reposition() {
             let request = self.reader.request();
-            if let Err(error) = position(
-                &mut self.input,
+            if let Err(error) = self.input.synchronize_position(
                 self.reader.stream.envelope.range_input(),
                 &request,
                 cancel,
+                reposition,
             ) {
                 self.reader.latch_failure();
                 return Err(error);
@@ -350,6 +376,47 @@ impl<R: Read> BlockingReader<R> {
             .iter()
             .map(|document| (document.kind(), document.raw()))
     }
+    /// The next event, including configuration, structure and documents read during
+    /// a seek. Returns `None` at the end of the Segment. If a seek is pending,
+    /// delivers any queued events before asking the caller to finish the seek.
+    pub fn next_event(&mut self, cancel: &AtomicBool) -> Result<Option<Event>> {
+        if let Some(seek) = &mut self.seek
+            && let Some(events) = &mut seek.events
+            && let Some(event) = events.slots.get_mut(events.head).and_then(Option::take)
+        {
+            events.head += 1;
+            if events.head == events.slots.len() {
+                seek.events = None;
+            }
+            return Ok(Some(match event {
+                crate::ReaderEvent::Configuration(configuration) => {
+                    Event::Configuration(configuration)
+                }
+                crate::ReaderEvent::Document(document) => Event::Document(document),
+                crate::ReaderEvent::Envelope(element) => Event::Envelope(element),
+            }));
+        }
+        if self.reader.pending_track_seek().is_some() {
+            return Err(Error::Invalid("pending seek must be completed"));
+        }
+        loop {
+            match self.poll(cancel)? {
+                Step::Ready(event) => return Ok(Some(event)),
+                Step::End(_) => return Ok(None),
+                _ => (),
+            }
+        }
+    }
+
+    fn skip_seek_events(&mut self) {
+        if let Some(Seeking {
+            events: events @ Some(_),
+            ..
+        }) = &mut self.seek
+        {
+            *events = None;
+        }
+    }
     /// The next packet with its configuration and BlockGroup side data; `None` at the
     /// end of the Segment. Fails with [`Error::Invalid`] while a failed seek is
     /// pending, with retryable [`Error::Backpressure`] when the pool is full of
@@ -358,6 +425,7 @@ impl<R: Read> BlockingReader<R> {
         if self.reader.pending_track_seek().is_some() {
             return Err(Error::Invalid("pending seek must be completed"));
         }
+        self.skip_seek_events();
         loop {
             match self.poll(cancel)? {
                 Step::Ready(Event::Packet(packet)) => return Ok(Some(packet)),
@@ -373,6 +441,7 @@ impl<R: Read> BlockingReader<R> {
         if self.reader.pending_track_seek().is_some() {
             return Err(Error::Invalid("pending seek must be completed"));
         }
+        self.skip_seek_events();
         loop {
             match self.poll_projected::<LegacyProjection>(cancel, false)? {
                 Step::Ready(LegacyEvent::Packet(packet)) => return Ok(Some(packet)),
@@ -410,7 +479,7 @@ impl<R: Read> BlockingReader<R> {
         requested_ns: i64,
         cancel: &AtomicBool,
     ) -> Result<SeekReceipt> {
-        self.seek(
+        self.seek_request(
             SeekRequest {
                 track,
                 requested_ns,
@@ -429,7 +498,7 @@ impl<R: Read> BlockingReader<R> {
         requested_ns: i64,
         cancel: &AtomicBool,
     ) -> Result<SeekReceipt> {
-        self.seek(
+        self.seek_request(
             SeekRequest {
                 track,
                 requested_ns,
@@ -439,12 +508,31 @@ impl<R: Read> BlockingReader<R> {
             cancel,
         )
     }
-    fn seek(
+    /// Seek by TrackNumber, rounding the target down to nanoseconds. Format events
+    /// remain available through [`Self::next_event`]. An end before the receipt is
+    /// [`Error::Truncated`]. A pool refusal can be retried with the same request.
+    pub fn seek(
+        &mut self,
+        request: ContainerSeekRequest,
+        cancel: &AtomicBool,
+    ) -> Result<ContainerSeekReceipt> {
+        self.seek_request(
+            SeekRequest::from_neutral(self.tracks(), request)?,
+            RecoveryAudio::Overlap,
+            cancel,
+        )?
+        .neutral()
+    }
+
+    fn seek_request(
         &mut self,
         request: SeekRequest,
         audio: RecoveryAudio,
         cancel: &AtomicBool,
     ) -> Result<SeekReceipt> {
+        if self.seek.is_none() {
+            return Err(Error::Unsupported("seeking a sequential source"));
+        }
         if self.reader.failed()
             || self
                 .reader
@@ -454,8 +542,24 @@ impl<R: Read> BlockingReader<R> {
         {
             self.reader.begin_seek(request, audio)?;
         }
+        let mut events = self.take_seek_events()?;
+        let result = self.complete_seek(&mut events, cancel);
+        if events.head < events.slots.len()
+            && let Some(seek) = &mut self.seek
+        {
+            seek.events = Some(events);
+        }
+        result
+    }
+
+    fn complete_seek(
+        &mut self,
+        events: &mut SeekEvents,
+        cancel: &AtomicBool,
+    ) -> Result<SeekReceipt> {
         loop {
-            match self.poll_projected::<TypedProjection>(cancel, true)? {
+            events.reserve_next()?;
+            let event = match self.poll_projected::<TypedProjection>(cancel, true)? {
                 Step::Ready(Event::Seek(receipt)) => {
                     self.synchronize(cancel)?;
                     return Ok(receipt);
@@ -463,12 +567,32 @@ impl<R: Read> BlockingReader<R> {
                 Step::Ready(Event::Packet(_)) => {
                     return Err(Error::Invalid("packet before seek receipt"));
                 }
-                Step::End(_) => {
-                    return Err(Error::Invalid("seek completed without receipt"));
+                Step::Ready(Event::Configuration(configuration)) => {
+                    crate::ReaderEvent::Configuration(configuration)
                 }
-                _ => (),
-            }
+                Step::Ready(Event::Document(document)) => crate::ReaderEvent::Document(document),
+                Step::Ready(Event::Envelope(element)) => crate::ReaderEvent::Envelope(element),
+                Step::End(_) => return Err(Error::Truncated),
+                _ => continue,
+            };
+            events
+                .slots
+                .try_push(Some(event))
+                .map_err(|refused| refused.error)?;
         }
+    }
+
+    fn take_seek_events(&mut self) -> Result<Box<SeekEvents>> {
+        let seek = self.seek.as_mut().required("seeking a sequential source")?;
+        if let Some(events) = seek.events.take() {
+            return Ok(events);
+        }
+        let pool = self.reader.budget();
+        Ok(Box::new(SeekEvents {
+            slots: BudgetVec::new(pool),
+            head: 0,
+            _charge: pool.reserve(size_of::<SeekEvents>())?,
+        }))
     }
 }
 impl<R: Read + Seek> BlockingReader<R> {
@@ -483,10 +607,8 @@ impl<R: Read + Seek> BlockingReader<R> {
         Self::open_source_in(source.into(), limits, pool)
     }
 
-    const SEEK: Seeking<R> = (
-        |reader, offset| Seek::seek(reader, std::io::SeekFrom::Start(offset)),
-        |feed, cursor, request, cancel| feed.synchronize_seekable_position(cursor, request, cancel),
-    );
+    const SEEK: Reposition<R> =
+        |reader, offset| Seek::seek(reader, std::io::SeekFrom::Start(offset));
 }
 
 fn capabilities(random_access: bool) -> SourceCapabilities {

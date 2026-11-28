@@ -20,11 +20,11 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::container::{
     CodecId, ColourDescription, ColourRange, ContainerReader, ContentLight, Event as Neutral,
     MasteringDisplay, MediaKind, Origin, PacketInfo, RandomAccess, ReaderStep, SeekMethod,
-    SeekPolicy, SeekReceipt, SeekRequest, Sourced, TrackId, TrackInfo, Trim,
+    SeekReceipt, SeekRequest, Sourced, TrackId, TrackInfo, Trim,
 };
 use triergon_core::{
-    Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities, SourceFailure,
-    SourceId, Step, Time, TimeBase, WorkBudget,
+    InputRequest, InputToken, InputWindow, Result, SourceCapabilities, SourceFailure, SourceId,
+    Step, Time, TimeBase, WorkBudget,
 };
 
 const NANOSECONDS: TimeBase = TimeBase::NANOSECONDS;
@@ -305,17 +305,11 @@ impl ContainerReader for Reader {
         })
     }
     fn request_seek(&mut self, request: SeekRequest) -> Result<InputRequest> {
-        let track = self
-            .tracks()
-            .iter()
-            .position(|track| track.number == request.track.0)
-            .ok_or(Error::Invalid("seek track is not in the Segment"))?;
-        let requested_ns = request
-            .target
-            .to_nanoseconds(triergon_core::Rounding::Floor)?;
-        match request.policy {
-            SeekPolicy::PreviousRandomAccess => self.seek_previous(track, requested_ns),
-            SeekPolicy::PlaybackPreroll => self.seek_for_playback(track, requested_ns),
+        let request = crate::seek::SeekRequest::from_neutral(self.tracks(), request)?;
+        if request.playback_preroll {
+            self.seek_for_playback(request.track, request.requested_ns)
+        } else {
+            self.seek_previous(request.track, request.requested_ns)
         }
     }
     fn track_count(&self) -> usize {

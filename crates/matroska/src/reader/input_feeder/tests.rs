@@ -4,11 +4,18 @@ use crate::{
     element::{ElementReader, control::EnvelopeProgress, refill::HeaderRefillRequest},
     step::ParseStep,
 };
-use std::{io::Cursor, sync::atomic::Ordering};
+use std::{
+    io::{Cursor, Seek, SeekFrom},
+    sync::atomic::Ordering,
+};
 use triergon_core::{Budget, Reservation, SourceCapabilities, SourceId};
 
 mod inline_input;
 mod owned_windows;
+
+fn reposition<R: Seek>(source: &mut R, offset: u64) -> io::Result<u64> {
+    source.seek(SeekFrom::Start(offset))
+}
 
 #[test]
 fn blocking_feeder_retries_freeze_without_reading_again_and_observes_known_eof() {
@@ -134,12 +141,12 @@ fn blocking_reposition_observes_cancellation_during_seek() {
     let request = input.request_range(6).unwrap();
     let mut feeder = InputFeeder::new(CancelOnSeek(&cancel), 4).unwrap();
     assert!(matches!(
-        feeder.synchronize_seekable_position(&mut input, &request, &cancel),
+        feeder.synchronize_position(&mut input, &request, &cancel, reposition),
         Err(Error::Cancelled)
     ));
     cancel.store(false, Ordering::Relaxed);
     feeder
-        .synchronize_seekable_position(&mut input, &request, &cancel)
+        .synchronize_position(&mut input, &request, &cancel, reposition)
         .unwrap();
     assert!(!cancel.load(Ordering::Relaxed));
 }
@@ -174,7 +181,7 @@ fn a_seek_to_the_wrong_position_is_a_transport_error() {
         let mut feeder = InputFeeder::new(WrongPosition, 4).unwrap();
         let error = if synchronize {
             feeder
-                .synchronize_seekable_position(&mut input, &request, &cancel)
+                .synchronize_position(&mut input, &request, &cancel, reposition)
                 .unwrap_err()
         } else {
             feeder

@@ -47,6 +47,10 @@ for immutable input.
 `next_packet` returns the plain `Packet` and refuses packets that carry block
 additions or CodecState; use `next_typed_packet` for those. Typed configurations
 expose their allocation accounting through `Configuration::budget()`.
+`BlockingReader::seek` accepts a core `SeekRequest` and returns a core seek
+receipt. Use `next_event` for configuration, document and structure events
+encountered during the seek. The queue is charged to the reader's pool, and
+packet-only reads pass those events by.
 
 `examples/matroska_packets.rs FILE` prints the tracks and packets of a file.
 

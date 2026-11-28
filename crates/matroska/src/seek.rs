@@ -46,3 +46,21 @@ pub(crate) struct SeekRequest {
     /// [`Reader::seek_previous`](crate::Reader::seek_previous).
     pub playback_preroll: bool,
 }
+
+impl SeekRequest {
+    pub(crate) fn from_neutral(
+        tracks: &[crate::Track],
+        request: triergon_core::container::SeekRequest,
+    ) -> crate::Result<Self> {
+        use triergon_core::{Rounding, container::SeekPolicy};
+        let track = tracks
+            .iter()
+            .position(|track| track.number == request.track.0)
+            .ok_or(crate::Error::Invalid("seek track is not in the Segment"))?;
+        Ok(Self {
+            track,
+            requested_ns: request.target.to_nanoseconds(Rounding::Floor)?,
+            playback_preroll: request.policy == SeekPolicy::PlaybackPreroll,
+        })
+    }
+}

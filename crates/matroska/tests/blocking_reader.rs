@@ -383,6 +383,46 @@ fn seek_after_eof_lands_on_previous_keyframe_and_restarts_packet_reads() {
 }
 
 #[test]
+fn blocking_seek_queues_configuration_before_the_landing_packet() {
+    use triergon_core::Time;
+    use triergon_core::container::{SeekPolicy, SeekRequest, TrackId};
+
+    let bytes = include_bytes!("fixtures/cue-reference-next/group-state-prefix-later-rap.mkv");
+    let mut reader = BlockingReader::open_seekable(Cursor::new(bytes), Limits::default()).unwrap();
+    let cancel = AtomicBool::new(false);
+    while reader.next_typed_packet(&cancel).unwrap().is_some() {}
+    let request = SeekRequest {
+        track: TrackId(1),
+        target: Time::new(2_000_000_001, 2_000_000_000).unwrap(),
+        policy: SeekPolicy::PreviousRandomAccess,
+    };
+    let pool = reader.budget().clone();
+    let held = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        reader.seek(request, &cancel),
+        Err(Error::Backpressure(_))
+    ));
+    drop(held);
+    let receipt = reader.seek(request, &cancel).unwrap();
+    let target = Time::new(1, 1).unwrap();
+    assert_eq!(receipt.requested, target);
+    assert_eq!(receipt.landing, target);
+    let mut generation = None;
+    while let Some(event) = reader.next_event(&cancel).unwrap() {
+        match event {
+            Event::Configuration(configuration) => generation = Some(configuration.generation()),
+            Event::Packet(packet) => {
+                assert_eq!(packet.packet.pts_ns, Some(1_000_000_000));
+                assert_eq!(Some(packet.configuration.generation()), generation);
+                return;
+            }
+            _ => (),
+        }
+    }
+    panic!("expected a packet after the seek configuration");
+}
+
+#[test]
 fn cancel_and_failed_seek_cannot_leave_stale_pending_packets() {
     let bytes = fixture(cluster(0, block(0, true)), false);
     let mut d = BlockingReader::open_seekable(Cursor::new(bytes), Limits::default()).unwrap();

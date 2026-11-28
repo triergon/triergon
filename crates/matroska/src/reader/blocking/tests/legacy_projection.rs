@@ -343,12 +343,13 @@ fn quantum<D: PacketProjection>(
     if let Step::NeedInput(request) = step {
         let header = reader.reader.needs_header_input();
         let refill = reader.reader.header_refill_for_request(&request)?;
+        let reposition = reader.reposition();
         let result = if let Some(plan) = refill {
             reader.input.feed_typed_header_refill(
                 reader.reader.stream.envelope.range_input(),
                 &plan,
                 &AtomicBool::new(false),
-                reader.seek.map(|(reposition, _)| reposition),
+                reposition,
             )
         } else {
             reader.input.feed_typed_request(
@@ -356,7 +357,7 @@ fn quantum<D: PacketProjection>(
                 &request,
                 header,
                 &AtomicBool::new(false),
-                reader.seek.map(|(reposition, _)| reposition),
+                reposition,
             )
         }?;
         reader

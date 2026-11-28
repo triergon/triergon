@@ -3,7 +3,7 @@
 use crate::step::{Required, check};
 use crate::{Error, Result};
 use std::{
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read},
     sync::atomic::AtomicBool,
 };
 use triergon_core::{
@@ -459,26 +459,13 @@ impl<R: Read> InputFeeder<R> {
         )?;
         Ok(FeedStep::Provided)
     }
-}
-impl<R: Read> crate::storage::usage::Storage for InputFeeder<R> {
-    fn storage_slots(&self) -> Result<usize> {
-        Ok(usize::from(self.owned.is_some()))
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        Ok(if index == 0 {
-            self.owned_source()
-                .map(|source| crate::storage::usage::Owner::Bytes(source.clone()))
-        } else {
-            None
-        })
-    }
-}
-impl<R: Read + Seek> InputFeeder<R> {
-    pub(crate) fn synchronize_seekable_position(
+
+    pub(crate) fn synchronize_position(
         &mut self,
         input: &mut InputCursor,
         request: &InputRequest,
         cancel: &AtomicBool,
+        reposition: fn(&mut R, u64) -> io::Result<u64>,
     ) -> Result<()> {
         let current = input.request();
         if request.source != current.source
@@ -494,7 +481,7 @@ impl<R: Read + Seek> InputFeeder<R> {
             _ => return Err(Error::Invalid("unexpected replay source state")),
         }
         if self.position != request.offset {
-            match self.reader.seek(SeekFrom::Start(request.offset)) {
+            match reposition(&mut self.reader, request.offset) {
                 Ok(position) if position == request.offset => {
                     self.position = position;
                     check(cancel)?;
@@ -518,6 +505,19 @@ impl<R: Read + Seek> InputFeeder<R> {
             }
         }
         Ok(())
+    }
+}
+impl<R: Read> crate::storage::usage::Storage for InputFeeder<R> {
+    fn storage_slots(&self) -> Result<usize> {
+        Ok(usize::from(self.owned.is_some()))
+    }
+    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
+        Ok(if index == 0 {
+            self.owned_source()
+                .map(|source| crate::storage::usage::Owner::Bytes(source.clone()))
+        } else {
+            None
+        })
     }
 }
 fn read_retry<R: Read>(reader: &mut R, buffer: &mut [u8]) -> io::Result<usize> {
