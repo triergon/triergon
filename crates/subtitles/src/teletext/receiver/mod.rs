@@ -20,6 +20,7 @@ pub use selection::PageSelection;
 
 use super::data_unit::{DATA_UNIT_BYTES, DataUnitKind, TELETEXT_UNIT_LENGTH, TeletextUnit};
 use super::page::{Assembler, Reception};
+use crate::PacketClock;
 use crate::data_field::DataField;
 use memory::{Checkpoint, Completed, PageMemory};
 use out::Out;
@@ -180,9 +181,21 @@ impl Decoder {
     }
 
     /// Decodes one PES payload (an empty one drains) with its presentation
-    /// time in microseconds. `Error::Backpressure` when `work` has less than
+    /// timestamp rounded to microseconds, with ties away from zero.
+    /// `Error::Overflow` if that time exceeds the representable range.
+    /// `Error::Backpressure` when `work` has less than
     /// [`MAX_PACKET_WORK`](Self::MAX_PACKET_WORK) left; nothing changes then.
+    #[inline]
     pub fn decode(
+        &mut self,
+        payload: &[u8],
+        clock: PacketClock,
+        work: &mut WorkBudget,
+    ) -> Result<Decoded<'_>> {
+        self.decode_microseconds(payload, clock.pts_microseconds()?, work)
+    }
+
+    fn decode_microseconds(
         &mut self,
         payload: &[u8],
         pts: Option<i64>,

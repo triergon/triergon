@@ -23,6 +23,7 @@ use triergon_mpegts::pes::Pes;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::transport::TransportPacket;
 use triergon_playback::{Event, Output, TsEvent};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::teletext::{Decoded, Decoder, Options, Refusal};
 
 /// Drain calls after the last packet, as the reference makes at most.
@@ -190,13 +191,17 @@ impl TeletextTsBridge {
             if work.remaining() < Decoder::MAX_PACKET_WORK && work.spent() > 0 {
                 return Ok(TeletextStep::Yield);
             }
-            let decoded = self.decoder.decode(raw, *pts, work)?;
+            let decoded = self
+                .decoder
+                .decode(raw, PacketClock::from_microseconds(*pts), work)?;
             self.pending = None;
             decoded
         } else if !self.eof {
             return Ok(TeletextStep::NeedPacket);
         } else if self.drains < MAX_DRAIN {
-            let decoded = self.decoder.decode(&[], None, work)?;
+            let decoded = self
+                .decoder
+                .decode(&[], PacketClock::from_microseconds(None), work)?;
             self.drains = match decoded {
                 Decoded::Nothing => MAX_DRAIN,
                 _ => self.drains + 1,

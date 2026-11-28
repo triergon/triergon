@@ -5,6 +5,7 @@ mod teletext_common;
 
 use teletext_common::{Flags, NORMAL, SUBTITLE, enhancement, header, payload, row, triplet};
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::teletext::{
     Decoded, Decoder, Format, Options, PageSelection, Refusal,
 };
@@ -24,7 +25,10 @@ fn decode(options: Options, packets: &[Vec<u8>]) -> Vec<Call> {
             (p.as_slice(), Some(1_000_000 * (index as i64 + 1)))
         });
         let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK);
-        match decoder.decode(data, pts, &mut work).expect("decode") {
+        match decoder
+            .decode(data, PacketClock::from_microseconds(pts), &mut work)
+            .expect("decode")
+        {
             Decoded::Ready(s) => out.push((index, s.pts, Ok(s.ass.map(str::to_owned)))),
             Decoded::Refused(refusal) => out.push((index, None, Err(refusal))),
             Decoded::Nothing if index >= packets.len() => break,

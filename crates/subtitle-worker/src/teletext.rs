@@ -19,6 +19,7 @@ use crate::{Args, At, Prepared};
 use std::path::Path;
 use triergon::CodecId;
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::teletext::{
     Decoded, Decoder, Format, Options, PageSelection, Refusal,
 };
@@ -116,7 +117,10 @@ impl Prepared for Teletext {
                 None => (&[][..], None),
             };
             let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK);
-            let subtitle = match decoder.decode(data, pts, &mut work).at(index)? {
+            let subtitle = match decoder
+                .decode(data, PacketClock::from_microseconds(pts), &mut work)
+                .at(index)?
+            {
                 Decoded::Ready(subtitle) => subtitle,
                 Decoded::Refused(refusal) => {
                     sink.refused(index, error_code(refusal))?;
