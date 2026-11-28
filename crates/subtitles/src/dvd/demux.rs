@@ -3,6 +3,7 @@
 use super::c_text::scan_int;
 use super::program_stream::{PADDING_STREAM, PRIVATE_STREAM_1, PRIVATE_STREAM_2, Pes, Unit, Units};
 use super::vobsub::{Line, Lines};
+use std::num::NonZeroUsize;
 use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
 
@@ -70,11 +71,11 @@ impl VobSubIndex {
     /// Read an index. A malformed `id:` or `timestamp:` line fails
     /// the whole index, as it fails the reference's demuxer. A missing delay
     /// field contributes zero. Each field has the signed 32-bit range.
-    pub fn parse(budget: &Budget, text: &[u8]) -> Result<Self> {
+    pub fn parse(pool: &Budget, text: &[u8]) -> Result<Self> {
         let mut index = Self {
-            configuration: BudgetVec::new(budget),
-            streams: BudgetVec::new(budget),
-            entries: BudgetVec::new(budget),
+            configuration: BudgetVec::new(pool),
+            streams: BudgetVec::new(pool),
+            entries: BudgetVec::new(pool),
         };
         let mut track = None;
         let mut seen_track = false;
@@ -236,20 +237,26 @@ pub struct ParsedUnit<'a> {
 #[derive(Debug)]
 pub struct SubpictureParser {
     unit: BudgetVec<u8>,
-    expected: usize,
-    /// Whether a packet arrived since the last unit, and its time stamp.
-    started: bool,
-    pts: Option<u64>,
+    state: UnitState,
+}
+
+#[derive(Debug)]
+enum UnitState {
+    Idle,
+    /// An overfull unit was discarded. The first packet's timestamp stays.
+    AwaitingSize(Option<u64>),
+    Collecting {
+        expected: NonZeroUsize,
+        pts: Option<u64>,
+    },
 }
 
 impl SubpictureParser {
-    /// A parser with no unit in progress, charging its buffer to `budget`.
-    pub fn new(budget: &Budget) -> Self {
+    /// A parser with no unit in progress, charging its buffer to `pool`.
+    pub fn new(pool: &Budget) -> Self {
         Self {
-            unit: BudgetVec::new(budget),
-            expected: 0,
-            started: false,
-            pts: None,
+            unit: BudgetVec::new(pool),
+            state: UnitState::Idle,
         }
     }
 
@@ -262,17 +269,19 @@ impl SubpictureParser {
         if data.is_empty() {
             return Ok(None);
         }
-        if !self.started {
-            self.started = true;
-            self.pts = pts;
-        }
-        let first_pts = self.pts;
-        if self.expected == 0 {
-            self.expected = match *data {
+        let (expected, first_pts) = match self.state {
+            UnitState::Idle => (None, pts),
+            UnitState::AwaitingSize(pts) => (None, pts),
+            UnitState::Collecting { expected, pts } => (Some(expected), pts),
+        };
+        let expected = if let Some(expected) = expected {
+            expected
+        } else {
+            let size = match *data {
                 [0, 0, a, b, c, d, ..] => u32::from_be_bytes([a, b, c, d]) as usize,
                 [a, b, ..] if [a, b] != [0, 0] => usize::from(u16::from_be_bytes([a, b])),
                 _ => {
-                    self.started = false;
+                    self.state = UnitState::Idle;
                     return Ok(Some(ParsedUnit {
                         pts: first_pts,
                         data,
@@ -280,18 +289,26 @@ impl SubpictureParser {
                 }
             };
             self.unit.clear();
-        }
-        if self.unit.len() + data.len() > self.expected {
-            self.expected = 0;
+            let Some(expected) = NonZeroUsize::new(size) else {
+                self.state = UnitState::AwaitingSize(first_pts);
+                return Ok(None);
+            };
+            self.state = UnitState::Collecting {
+                expected,
+                pts: first_pts,
+            };
+            expected
+        };
+        if self.unit.len() + data.len() > expected.get() {
+            self.state = UnitState::AwaitingSize(first_pts);
             self.unit.clear();
             return Ok(None);
         }
         self.unit.try_extend_from_slice(data)?;
-        if self.unit.len() < self.expected {
+        if self.unit.len() < expected.get() {
             return Ok(None);
         }
-        self.expected = 0;
-        self.started = false;
+        self.state = UnitState::Idle;
         Ok(Some(ParsedUnit {
             pts: first_pts,
             data: self.unit.as_slice(),
