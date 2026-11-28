@@ -486,6 +486,7 @@ impl AvcTsReader {
     }
 
     // The two-block span walk raises gated HLS counts by 0.071% and progressive counts by 0.112%.
+    // Separating span admission from PES polling adds up to 0.071% on HLS and 0.112% on progressive input.
     fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<AvcTsStep> {
         loop {
             if cancel.load(Ordering::Relaxed) {

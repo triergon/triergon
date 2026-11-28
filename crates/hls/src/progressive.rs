@@ -462,6 +462,7 @@ impl<S: Source> TsProgressiveReader<S> {
     }
 
     /// Makes the reader of a configured track, once per track.
+    // Inlining the PMT and carriage handlers raises gated HLS counts by 0.13–0.21%.
     #[cold]
     fn configure(&mut self, config: AdmittedCarriage) -> Result<()> {
         // The feed delivers the PMT before its track configuration.
@@ -553,6 +554,7 @@ impl<S: Source> TsProgressiveReader<S> {
     }
 
     /// Tables, clock and fault events, which arrive rarely beside the payload.
+    // Inlining the PMT and carriage handlers raises gated HLS counts by 0.13–0.21%.
     #[cold]
     fn on_transport(&mut self, event: TraceEvent) -> Result<()> {
         match event {
