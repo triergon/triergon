@@ -1,4 +1,5 @@
 //! A blocking adapter over [`std::io`] sources.
+use crate::compat::clock::Policy;
 use crate::queue::Queue;
 use crate::{Limits, Packet, Reader, ReaderEvent, Track};
 use std::io::{Read, Seek};
@@ -28,17 +29,17 @@ impl<R: Read + Seek> BlockingReader<R> {
 
     /// [`BlockingReader::open_seekable`] charging a caller's pool.
     pub fn open_seekable_in(source: R, limits: Limits, pool: &Budget) -> Result<Self> {
-        Self::open_seekable_with(source, limits, pool, false)
+        Self::open_seekable_with(source, limits, pool, None)
     }
 
     pub(crate) fn open_seekable_with(
         mut source: R,
         limits: Limits,
         pool: &Budget,
-        reference_clock: bool,
+        clock: Option<Policy>,
     ) -> Result<Self> {
         let capabilities = seekable_capabilities(&mut source)?;
-        let reader = Self::make_reader(pool, capabilities, limits, reference_clock)?;
+        let reader = Reader::with_clock(pool, SOURCE, capabilities, limits, WINDOW, clock)?;
         Self::start(Blocking::seekable(reader, source, pool), pool, limits)
     }
 }
@@ -52,34 +53,21 @@ impl<R: Read> BlockingReader<R> {
 
     /// [`BlockingReader::open`] charging a caller's pool.
     pub fn open_in(source: R, limits: Limits, pool: &Budget) -> Result<Self> {
-        Self::open_with(source, limits, pool, false)
+        Self::open_with(source, limits, pool, None)
     }
 
     pub(crate) fn open_with(
         source: R,
         limits: Limits,
         pool: &Budget,
-        reference_clock: bool,
+        clock: Option<Policy>,
     ) -> Result<Self> {
         let capabilities = SourceCapabilities {
             length: None,
             random_access: false,
         };
-        let reader = Self::make_reader(pool, capabilities, limits, reference_clock)?;
+        let reader = Reader::with_clock(pool, SOURCE, capabilities, limits, WINDOW, clock)?;
         Self::start(Blocking::sequential(reader, source, pool), pool, limits)
-    }
-
-    fn make_reader(
-        pool: &Budget,
-        capabilities: SourceCapabilities,
-        limits: Limits,
-        reference_clock: bool,
-    ) -> Result<Reader> {
-        if reference_clock {
-            crate::compat::clock::reader(pool, SOURCE, capabilities, limits, WINDOW)
-        } else {
-            Reader::new(pool, SOURCE, capabilities, limits, WINDOW)
-        }
     }
 
     /// Read through the first packet after the first link's headers, or through the

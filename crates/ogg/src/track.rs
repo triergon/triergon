@@ -1,5 +1,5 @@
 //! Tracks and packets, and their neutral views.
-use crate::compat::clock::ReferenceTiming;
+use crate::compat::clock::{ReferenceLink, ReferenceTiming};
 use crate::mapping::{Configuration, Headers, Mapping, Timeline};
 use triergon_core::container::{
     CodecId, MediaKind, PacketInfo, RandomAccess, TrackId, TrackInfo, Trim,
@@ -16,20 +16,18 @@ pub struct Track {
     pub(crate) config: Configuration,
     pub(crate) headers: HeaderState,
     pub(crate) end: Option<i64>,
-    /// Where the reference clock ended this track, for the next link.
-    pub(crate) reference_end: Option<i64>,
-    pub(crate) time_base: TimeBase,
-    pub(crate) id: TrackId,
-    tag: [u8; 8],
-    /// Ticks from this link's time zero to the physical stream's.
-    pub(crate) offset: i64,
-    pub(crate) reference_shift: i64,
     pub(crate) serial: u32,
     pub(crate) link: u32,
     /// Position among the tracks of its link.
     pub(crate) position: u32,
     pub(crate) mapping: Mapping,
     tag_len: u8,
+    pub(crate) time_base: TimeBase,
+    pub(crate) id: TrackId,
+    tag: [u8; 8],
+    /// Ticks from this link's time zero to the physical stream's.
+    pub(crate) offset: i64,
+    pub(crate) reference: Option<ReferenceLink>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,8 +86,7 @@ impl Track {
                 error,
             },
             end: None,
-            reference_end: None,
-            reference_shift: 0,
+            reference: None,
         }
     }
 

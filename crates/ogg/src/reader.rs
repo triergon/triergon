@@ -1,5 +1,5 @@
 //! The resumable Ogg reader.
-use crate::compat::clock::ReferenceClock;
+use crate::compat::clock::{Policy, ReferenceClock, ReferenceLink};
 use crate::mapping::{Configuration, HeaderStep, Headers, Mapping, Previous};
 use crate::packets::{Assembler, Completed, Continuity};
 use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader};
@@ -96,7 +96,7 @@ pub enum ReaderEvent {
 struct Stream {
     track: Option<usize>,
     clock: Clock,
-    reference: ReferenceClock,
+    reference: Option<ReferenceClock>,
     assembler: Assembler,
     previous: Previous,
     serial: u32,
@@ -110,7 +110,7 @@ impl Stream {
             assembler: Assembler::new(pool, limits.packet_bytes),
             previous: Previous::Start,
             clock: Clock::at(None),
-            reference: ReferenceClock::default(),
+            reference: None,
         }
     }
 
@@ -213,7 +213,7 @@ pub struct Reader {
     phase: Phase,
     landing: Option<Landing>,
     end_scanned: bool,
-    reference_clock: bool,
+    reference_clock: Option<Policy>,
     failed: Option<Error>,
 }
 
@@ -225,6 +225,17 @@ impl Reader {
         capabilities: SourceCapabilities,
         limits: Limits,
         window: usize,
+    ) -> Result<Reader> {
+        Self::with_clock(pool, source, capabilities, limits, window, None)
+    }
+
+    pub(crate) fn with_clock(
+        pool: &Budget,
+        source: SourceId,
+        capabilities: SourceCapabilities,
+        limits: Limits,
+        window: usize,
+        reference_clock: Option<Policy>,
     ) -> Result<Reader> {
         let input = InputCursor::new(pool, source, capabilities, window)?;
         Ok(Reader {
@@ -245,14 +256,9 @@ impl Reader {
             phase: Phase::Pages,
             landing: None,
             end_scanned: false,
-            reference_clock: false,
+            reference_clock,
             failed: None,
         })
-    }
-
-    pub(crate) fn with_reference_clock(mut self) -> Self {
-        self.reference_clock = true;
-        self
     }
 
     /// Every track seen so far, in the order their logical streams began.
@@ -503,8 +509,8 @@ impl Reader {
         for stream in self.streams.iter() {
             let Some(index) = stream.track else { continue };
             let track = &mut self.tracks[index];
-            if self.reference_clock {
-                track.reference_end = stream.reference.end();
+            if let (Some(link), Some(clock)) = (&mut track.reference, &stream.reference) {
+                link.end = clock.end();
             }
             let ticks = stream
                 .clock
@@ -581,7 +587,7 @@ impl Reader {
         let durations = self.tracks[track].timeline().durations(
             &payload,
             &mut s.previous,
-            self.reference_clock,
+            s.reference.is_some(),
         );
         self.link_media = true;
         self.media.push(Media {
@@ -609,7 +615,7 @@ impl Reader {
             None => self.new_track(serial, link, mapping, tag, first)?,
         };
         let track = &self.tracks[index];
-        let reference = if self.reference_clock {
+        let reference = track.reference.as_ref().map(|_| {
             let chain_end = link
                 .checked_sub(1)
                 .and_then(|previous| {
@@ -617,11 +623,9 @@ impl Reader {
                         .iter()
                         .find(|t| t.link == previous && t.position == track.position)
                 })
-                .and_then(|previous| previous.reference_end);
+                .and_then(|previous| previous.reference.as_ref()?.end);
             ReferenceClock::new(chain_end)
-        } else {
-            ReferenceClock::default()
-        };
+        });
         let headers = if track.header_error().is_some() {
             Headers::Done
         } else {
@@ -661,7 +665,7 @@ impl Reader {
             .iter()
             .filter(|track| track.link == link)
             .count();
-        let track = Track::new(
+        let mut track = Track::new(
             serial,
             link,
             u32::try_from(position).map_err(|_| Error::Overflow)?,
@@ -670,6 +674,7 @@ impl Reader {
             config,
             error,
         );
+        track.reference = self.reference_clock.map(|_| ReferenceLink::default());
         self.tracks.try_push(track).map_err(|e| e.error)?;
         Ok(self.tracks.len() - 1)
     }
@@ -731,13 +736,13 @@ impl Reader {
             };
             if self.media.is_empty() {
                 s.clock.pass(clock);
-                if self.reference_clock {
-                    s.reference.header_page(granule);
+                if let Some(clock) = &mut s.reference {
+                    clock.header_page(granule);
                 }
             } else {
                 s.clock.page(&timeline, clock, &mut self.media);
-                if self.reference_clock {
-                    s.reference.page(
+                if let Some(clock) = &mut s.reference {
+                    clock.page(
                         &timeline,
                         granule,
                         header.granule == 0,
@@ -784,9 +789,9 @@ impl Reader {
             }
         }
         self.media.clear();
-        if let Some(index) = self.streams[stream].track {
-            if self.reference_clock {
-                self.tracks[index].reference_shift = self.streams[stream].reference.shift();
+        if let Some(index) = s.track {
+            if let (Some(link), Some(clock)) = (&mut self.tracks[index].reference, &s.reference) {
+                link.shift = clock.shift();
             }
             // A landing followed into this link searches it after its first media page.
             if delivered
@@ -900,9 +905,10 @@ impl Reader {
                     Headers::Invalid
                 });
                 stream.previous = Previous::Unknown;
-                if self.reference_clock {
-                    stream.reference = ReferenceClock::resumed(track.reference_shift);
-                }
+                stream.reference = track
+                    .reference
+                    .as_ref()
+                    .map(|link| ReferenceClock::resumed(link.shift));
                 self.streams.try_push(stream).map_err(|e| e.error)?;
             }
             self.link_media = true;
