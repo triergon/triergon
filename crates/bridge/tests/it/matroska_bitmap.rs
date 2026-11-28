@@ -123,8 +123,7 @@ fn vobsub_track_without_codec_private_decodes_with_the_receiver_defaults() {
             settings,
             ..DvdBridgeConfig::default()
         },
-    )
-    .unwrap();
+    );
     let input = outputs
         .iter()
         .find_map(|o| track.packet(o, 0).unwrap())
@@ -317,8 +316,7 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
             settings,
             ..DvdBridgeConfig::default()
         },
-    )
-    .unwrap();
+    );
     dvd.provide(dvd_input)
         .unwrap_or_else(|e| panic!("{:?}", e.error));
     let dvd_output = dvd_next(&mut dvd, 1).unwrap();

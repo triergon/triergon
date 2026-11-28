@@ -568,8 +568,8 @@ pub struct DvdReceiver<M> {
 
 impl<M> DvdReceiver<M> {
     /// A receiver for packets of `scope`.
-    pub fn new(pool: &Budget, scope: BitmapScope, config: DvdBridgeConfig) -> Result<Self> {
-        Ok(Self {
+    pub fn new(pool: &Budget, scope: BitmapScope, config: DvdBridgeConfig) -> Self {
+        Self {
             pool: pool.clone(),
             scope,
             canvas: config.settings.canvas,
@@ -578,7 +578,7 @@ impl<M> DvdReceiver<M> {
             yielded: false,
             last_sequence: None,
             finished: false,
-        })
+        }
     }
 
     /// Takes the next packet. Refuses it, returning it, outside the scope, while a
@@ -638,7 +638,7 @@ impl<M> DvdReceiver<M> {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        *self = Self::new(&self.pool, scope, config)?;
+        *self = Self::new(&self.pool, scope, config);
         Ok(true)
     }
 

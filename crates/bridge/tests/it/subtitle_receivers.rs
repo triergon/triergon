@@ -499,7 +499,7 @@ fn dvd_receiver_presents_the_first_unit_of_a_packet_and_discards_the_tail() {
     let raw =
         include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
     let b = pool();
-    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default()).unwrap();
+    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default());
     assert!(matches!(
         receiver.step(&mut WorkBudget::new(0), &off()).unwrap(),
         DvdReceiverStep::NeedPacket
@@ -549,7 +549,7 @@ fn dvd_receiver_unit_limit_is_an_error_that_drops_the_packet() {
         },
         ..DvdBridgeConfig::default()
     };
-    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), config).unwrap();
+    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), config);
     receiver
         .provide(bitmap_input(&b, raw))
         .unwrap_or_else(|e| panic!("{:?}", e.error));
@@ -596,7 +596,7 @@ fn dvd_presentation_preserves_precise_pts_and_explicit_clear() {
         input.clock.dts = dts;
         let mut config = DvdBridgeConfig::default();
         config.settings.canvas = Some([720, 480]);
-        let mut receiver = DvdReceiver::new(&b, bitmap_scope(), config).unwrap();
+        let mut receiver = DvdReceiver::new(&b, bitmap_scope(), config);
         receiver
             .provide(input)
             .unwrap_or_else(|e| panic!("{:?}", e.error));
@@ -674,7 +674,7 @@ fn dvd_stop_only_packet_produces_no_packet_clock_picture() {
 
     let b = pool();
     let raw = [0, 10, 0, 4, 0, 0, 0, 4, 2, 0xff];
-    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default()).unwrap();
+    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default());
     receiver
         .provide(bitmap_input(&b, &raw))
         .unwrap_or_else(|e| panic!("{:?}", e.error));
@@ -697,7 +697,7 @@ fn dvd_receiver_carries_colours_across_packets_and_fences_reset() {
     let size = u16::try_from(inherited.len()).unwrap();
     inherited[..2].copy_from_slice(&size.to_be_bytes());
 
-    let mut receiver = DvdReceiver::new(&b, scope, DvdBridgeConfig::default()).unwrap();
+    let mut receiver = DvdReceiver::new(&b, scope, DvdBridgeConfig::default());
     receiver
         .provide(bitmap_input(&b, first))
         .unwrap_or_else(|error| panic!("{:?}", error.error));

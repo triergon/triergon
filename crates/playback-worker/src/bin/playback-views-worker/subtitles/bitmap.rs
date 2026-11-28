@@ -144,7 +144,7 @@ fn check_dvd_reset<M>(
     let old = input.scope;
     let mut new = old;
     new.generation = old.generation.checked_add(1).ok_or(Error::Overflow)?;
-    let mut receiver = DvdReceiver::new(pool, old, config.clone())?;
+    let mut receiver = DvdReceiver::new(pool, old, config.clone());
     receiver
         .provide(reset_input(input))
         .map_err(|failure| failure.error)?;
@@ -485,7 +485,7 @@ fn mp4_dvd(
                 break track;
             }
         };
-        let mut bridge = DvdReceiver::new(pool, track.scope(), track.config())?;
+        let mut bridge = DvdReceiver::new(pool, track.scope(), track.config());
         let mut current = Some(output);
         let mut sequence = 0;
         while let Some(output) = current {
@@ -596,7 +596,7 @@ fn matroska(
                         settings: track.vobsub_settings()?,
                         limits: DvdLimits::default(),
                     },
-                )?;
+                );
                 let mut sequence = 0;
                 while let Some(output) = next(player)? {
                     if let Some(input) = track.packet(&output, sequence)? {

@@ -348,7 +348,7 @@ fn mp4_dvd_reaches_the_dvd_receiver() {
         }
     };
     assert!(track.config().settings.palette.is_some());
-    let mut receiver = DvdReceiver::new(&b, track.scope(), track.config()).unwrap();
+    let mut receiver = DvdReceiver::new(&b, track.scope(), track.config());
     let mut pictures = Vec::new();
     for (sequence, output) in outputs.iter().enumerate() {
         let Some(input) = track.packet(output, sequence as u64).unwrap() else {
