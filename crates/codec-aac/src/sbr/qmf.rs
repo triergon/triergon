@@ -126,10 +126,10 @@ impl Modulation {
 }
 
 impl Analysis {
-    /// An analysis bank, or with `used` false an empty one that never runs.
-    pub(crate) fn new(budget: &Budget, used: bool) -> Result<Analysis, Error> {
+    /// An analysis bank for one coded channel.
+    pub(crate) fn new(budget: &Budget) -> Result<Analysis, Error> {
         Ok(Analysis {
-            x: BudgetVec::try_filled(budget, 0.0, if used { 640 } else { 0 })?,
+            x: BudgetVec::try_filled(budget, 0.0, 640)?,
             pos: 320,
             t: tables(),
         })
@@ -264,7 +264,7 @@ mod tests {
         let budget = Budget::new(1 << 20).unwrap();
         // analysis (32 bands) -> synthesis (64 bands, upper half zero) is a 2x interpolator
         // with a delay of 578 output samples; residual ripple / aliasing below -60 dB
-        let mut a = Analysis::new(&budget, true).unwrap();
+        let mut a = Analysis::new(&budget).unwrap();
         let mut sy = Synthesis::new(&budget).unwrap();
         let mut m = Modulation::new();
         let f = 0.1f64;
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn analysis_matches_definition() {
         let budget = Budget::new(1 << 20).unwrap();
-        let mut a = Analysis::new(&budget, true).unwrap();
+        let mut a = Analysis::new(&budget).unwrap();
         let mut m = Modulation::new();
         let mut s = 7u32;
         let mut rnd = || {

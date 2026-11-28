@@ -947,7 +947,7 @@ impl Core {
             )?),
         };
         let start = br.position();
-        match sbr.parse(br, crc, bits, is_cpe) {
+        match sbr.parse(br, crc, bits) {
             Ok(_) => {}
             // The fill element bounds the damaged extension, so the core still decodes.
             Err(DecodeError::Invalid(_)) => br.seek(start + bits),
@@ -1021,9 +1021,8 @@ impl Core {
             // Every element has its SBR state once SBR runs.
             if let (true, Some(s)) = (sbr_active, e.sbr.as_mut()) {
                 let ps = ps_active && e.kind == ElementId::Sce;
-                let nch = if e.kind == ElementId::Cpe { 2 } else { 1 };
                 let (o0, o1) = e.out.split_at_mut(1);
-                s.process(&mut o0[0], &mut o1[0], nch, ps, &mut self.qmf);
+                s.process(&mut o0[0], &mut o1[0], ps, &mut self.qmf);
             }
         }
     }

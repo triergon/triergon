@@ -205,10 +205,8 @@ pub(crate) struct Chan {
 }
 
 impl Chan {
-    /// A channel's state. Without `analysed` it holds only the synthesis bank: the right
-    /// output of a single channel element, which Parametric Stereo synthesises from the left.
-    fn new(budget: &Budget, analysed: bool) -> Result<Chan> {
-        let rows = |n: usize| if analysed { n } else { 0 };
+    /// The analysis, synthesis and high-band state of a coded channel.
+    fn new(budget: &Budget) -> Result<Chan> {
         Ok(Chan {
             num_env: 0,
             t_env: [0; 6],
@@ -233,18 +231,18 @@ impl Chan {
             prev_num_env: 0,
             prev_t_env_last: NUM_TIME_SLOTS,
             l_a_prev: -1,
-            analysis: qmf::Analysis::new(budget, analysed)?,
+            analysis: qmf::Analysis::new(budget)?,
             synthesis: qmf::Synthesis::new(budget)?,
-            xl: BudgetVec::try_filled(budget, [Cpx::default(); XL_LEN], rows(32))?,
-            y_prev: BudgetVec::try_filled(budget, [Cpx::default(); 64], rows(8))?,
+            xl: BudgetVec::try_filled(budget, [Cpx::default(); XL_LEN], 32)?,
+            y_prev: BudgetVec::try_filled(budget, [Cpx::default(); 64], 8)?,
             g_hist: [[0.0; 64]; 4],
             q_hist: [[0.0; 64]; 4],
             index_noise: 0,
             index_sine: 0,
             kx_prev: 32,
             m_prev: 0,
-            xh: BudgetVec::try_filled(budget, [Cpx::default(); 40], rows(64))?,
-            y: BudgetVec::try_filled(budget, [Cpx::default(); 64], rows(40))?,
+            xh: BudgetVec::try_filled(budget, [Cpx::default(); 40], 64)?,
+            y: BudgetVec::try_filled(budget, [Cpx::default(); 64], 40)?,
             alpha: [(Cpx::default(), Cpx::default()); 32],
         })
     }
@@ -354,6 +352,30 @@ impl Chan {
     }
 }
 
+/// The analysed channels and the output bank needed by a single channel element.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the enclosing SBR allocation charges both channels in place"
+)]
+enum Channels {
+    Single {
+        channel: Chan,
+        right: qmf::Synthesis,
+        stereo: ps::Stereo,
+    },
+    Pair([Chan; 2]),
+}
+
+impl Channels {
+    fn analysed_mut(&mut self) -> &mut [Chan] {
+        match self {
+            Self::Single { channel, .. } => std::slice::from_mut(channel),
+            Self::Pair(pair) => pair,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Sbr {
     fs: u32,
@@ -363,13 +385,11 @@ pub(crate) struct Sbr {
     reset: bool,
     ft: FreqTables,
     coupling: bool,
-    ch: [Chan; 2],
+    channels: Channels,
     /// data of the current frame was parsed successfully
     data_ok: bool,
     pub(crate) ps: ps::Ps,
     ps_seen: bool,
-    /// The Parametric Stereo output of a single channel element.
-    stereo: Option<ps::Stereo>,
     // scratch
     x: BudgetVec<[Cpx; 64]>,
     #[cfg(feature = "reference-trace")]
@@ -387,11 +407,18 @@ impl Sbr {
             reset: false,
             ft: FreqTables::default(),
             coupling: false,
-            ch: [Chan::new(budget, true)?, Chan::new(budget, pair)?],
+            channels: if pair {
+                Channels::Pair([Chan::new(budget)?, Chan::new(budget)?])
+            } else {
+                Channels::Single {
+                    channel: Chan::new(budget)?,
+                    right: qmf::Synthesis::new(budget)?,
+                    stereo: ps::Stereo::new(budget)?,
+                }
+            },
             data_ok: false,
             ps: ps::Ps::new(),
             ps_seen: false,
-            stereo: (!pair).then(|| ps::Stereo::new(budget)).transpose()?,
             x: BudgetVec::try_filled(budget, [Cpx::default(); 64], 38)?,
             #[cfg(feature = "reference-trace")]
             ps_input: Vec::new(),
@@ -399,11 +426,12 @@ impl Sbr {
     }
 
     pub(crate) fn reset(&mut self) {
-        for c in &mut self.ch {
+        for c in self.channels.analysed_mut() {
             c.reset_signal();
         }
         self.ps.reset();
-        if let Some(stereo) = &mut self.stereo {
+        if let Channels::Single { right, stereo, .. } = &mut self.channels {
+            right.reset();
             stereo.reset();
         }
     }
@@ -417,11 +445,10 @@ impl Sbr {
             reset,
             ft,
             coupling,
-            ch,
+            channels,
             data_ok,
             ps,
             ps_seen,
-            stereo,
             x,
             #[cfg(feature = "reference-trace")]
                 ps_input: _,
@@ -431,13 +458,14 @@ impl Sbr {
         *reset = false;
         *ft = FreqTables::default();
         *coupling = false;
-        for c in ch {
+        for c in channels.analysed_mut() {
             c.renew();
         }
         *data_ok = false;
         ps.renew();
         *ps_seen = false;
-        if let Some(stereo) = stereo {
+        if let Channels::Single { right, stereo, .. } = channels {
+            right.reset();
             stereo.renew();
         }
         x.fill([Cpx::default(); 64]);
@@ -449,7 +477,6 @@ impl Sbr {
         br: &mut CachedBitReader<'_>,
         crc: bool,
         bits: usize,
-        is_cpe: bool,
     ) -> Result<bool> {
         let end = br.position() + bits;
         self.data_ok = false;
@@ -457,7 +484,7 @@ impl Sbr {
             br.skip(10); // bs_sbr_crc_bits
         }
         if br.bit() {
-            return self.parse_with_header(br, end, is_cpe);
+            return self.parse_with_header(br, end);
         }
         if !self.have_header {
             if br.position() > end {
@@ -466,17 +493,12 @@ impl Sbr {
             br.seek(end);
             return Ok(false);
         }
-        self.parse_body(br, end, is_cpe)
+        self.parse_body(br, end)
     }
 
     // Keeps the frequency table update's stack frame out of headerless payloads.
     #[inline(never)]
-    fn parse_with_header(
-        &mut self,
-        br: &mut CachedBitReader<'_>,
-        end: usize,
-        is_cpe: bool,
-    ) -> Result<bool> {
+    fn parse_with_header(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
         let hdr = Self::read_header(br);
         let needs_reset = !self.have_header || hdr.changes_bands(self.hdr);
         let mut saved_bands = None;
@@ -495,7 +517,7 @@ impl Sbr {
             self.ft.n_lim = self.ft.lim.len() - 1;
         }
         let previous = core::mem::replace(&mut self.hdr, hdr);
-        let result = self.parse_body(br, end, is_cpe);
+        let result = self.parse_body(br, end);
         if result.is_ok() {
             self.have_header = true;
             self.reset |= needs_reset;
@@ -511,19 +533,22 @@ impl Sbr {
         result
     }
 
-    fn parse_body(
-        &mut self,
-        br: &mut CachedBitReader<'_>,
-        end: usize,
-        is_cpe: bool,
-    ) -> Result<bool> {
-        let previous = self.ch.each_ref().map(Chan::grid);
-        let coupling = self.coupling;
-        let result = if is_cpe {
-            self.parse_cpe(br, end)
-        } else {
-            self.parse_sce(br, end)
+    fn parse_body(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
+        let previous = match &self.channels {
+            Channels::Single { channel, .. } => [channel.grid(), Grid::default()],
+            Channels::Pair(pair) => pair.each_ref().map(Chan::grid),
         };
+        let coupling = self.coupling;
+        let result = match &mut self.channels {
+            Channels::Single { channel, .. } => {
+                self.coupling = false;
+                Self::parse_sce(br, channel, &self.ft, self.hdr.amp_res)
+            }
+            Channels::Pair(pair) => {
+                Self::parse_cpe(br, pair, &self.ft, self.hdr.amp_res, &mut self.coupling)
+            }
+        };
+        let result = result.and_then(|()| self.parse_extended(br, end));
         let result = result.and_then(|ps| {
             if br.position() > end {
                 Err(DecodeError::Invalid("SBR data overrun"))
@@ -533,7 +558,7 @@ impl Sbr {
         });
         if result.is_ok() {
             self.data_ok = true;
-            for (channel, grid) in self.ch[..1 + usize::from(is_cpe)].iter_mut().zip(previous) {
+            for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
                 channel.l_a_prev = if grid.transient == Some(grid.num_env as u8) {
                     0
                 } else {
@@ -542,7 +567,7 @@ impl Sbr {
             }
         } else {
             self.coupling = coupling;
-            for (channel, grid) in self.ch[..1 + usize::from(is_cpe)].iter_mut().zip(previous) {
+            for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
                 channel.set_grid(grid);
             }
         }
@@ -574,17 +599,19 @@ impl Sbr {
         h
     }
 
-    fn parse_sce(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
+    fn parse_sce(
+        br: &mut CachedBitReader<'_>,
+        c: &mut Chan,
+        ft: &FreqTables,
+        amp: bool,
+    ) -> Result<()> {
         if br.bit() {
             br.skip(4);
         }
-        self.coupling = false;
-        let ft = &self.ft;
-        let c = &mut self.ch[0];
         c.set_grid(parse_grid(br)?);
         parse_dtdf(br, c);
         parse_invf(br, c, ft.n_q);
-        parse_envelope(br, c, ft, self.hdr.amp_res, false)?;
+        parse_envelope(br, c, ft, amp, false)?;
         parse_noise(br, c, ft, false)?;
         c.add_harmonic_flag = br.bit();
         if c.add_harmonic_flag {
@@ -594,19 +621,21 @@ impl Sbr {
         } else {
             c.add_harmonic = [false; 49];
         }
-        self.parse_extended(br, end)
+        Ok(())
     }
 
-    fn parse_cpe(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
+    fn parse_cpe(
+        br: &mut CachedBitReader<'_>,
+        [c0, c1]: &mut [Chan; 2],
+        ft: &FreqTables,
+        amp: bool,
+        coupling: &mut bool,
+    ) -> Result<()> {
         if br.bit() {
             br.skip(8);
         }
-        self.coupling = br.bit();
-        let ft = &self.ft;
-        let amp = self.hdr.amp_res;
-        let (a, b) = self.ch.split_at_mut(1);
-        let (c0, c1) = (&mut a[0], &mut b[0]);
-        if self.coupling {
+        *coupling = br.bit();
+        if *coupling {
             let grid = parse_grid(br)?;
             c0.set_grid(grid);
             c1.set_grid(grid);
@@ -640,7 +669,7 @@ impl Sbr {
                 c.add_harmonic = [false; 49];
             }
         }
-        self.parse_extended(br, end)
+        Ok(())
     }
 
     fn parse_extended(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
@@ -677,25 +706,26 @@ impl Sbr {
 
     /// Apply SBR (and PS) to one element. `l`/`r` hold 1024 core samples on input and
     /// receive 2048 output samples.
-    pub(crate) fn process(
-        &mut self,
-        l: &mut [f32],
-        r: &mut [f32],
-        nch: usize,
-        ps: bool,
-        qmf: &mut Modulation,
-    ) {
+    pub(crate) fn process(&mut self, l: &mut [f32], r: &mut [f32], ps: bool, qmf: &mut Modulation) {
         let ready = self.have_header && self.data_ok;
         let reset = self.reset && ready;
         let conceal_missing = !ready && self.ps.policy == Policy::Conceal;
+        let (channels, mut stereo_output) = match &mut self.channels {
+            Channels::Single {
+                channel,
+                right,
+                stereo,
+            } => (std::slice::from_mut(channel), ps.then_some((right, stereo))),
+            Channels::Pair(pair) => (pair.as_mut_slice(), None),
+        };
+        let nch = channels.len();
         if ready {
             for c in 0..nch {
-                dequant(&mut self.ch[..], c, &self.ft, self.coupling, nch);
+                dequant(channels, c, &self.ft, self.coupling, nch);
             }
         }
-        for c in 0..nch {
+        for (c, ch) in channels.iter_mut().enumerate() {
             let buf: &mut [f32] = if c == 0 { &mut l[..] } else { &mut r[..] };
-            let ch = &mut self.ch[c];
             if conceal_missing {
                 ch.prev_t_env_last = NUM_TIME_SLOTS;
                 ch.kx_prev = 32;
@@ -712,7 +742,7 @@ impl Sbr {
                 hf_adjust(ch, &self.ft, &self.hdr, reset);
             }
             prepare_synthesis(ch, &mut self.x, (kx, m), ready);
-            if let (0, true, Some(stereo)) = (c, ps, &mut self.stereo) {
+            if let Some((right, stereo)) = stereo_output.take() {
                 // look-ahead slots (low band only) for the PS hybrid filters
                 for i in 32..38 {
                     let row = &mut self.x[i];
@@ -746,17 +776,16 @@ impl Sbr {
                     }
                 }
                 for (x, out) in self.x[..32].iter().zip(l.as_chunks_mut::<64>().0) {
-                    self.ch[0].synthesis.run(qmf, x, 1.0 / 32768.0, out);
+                    ch.synthesis.run(qmf, x, 1.0 / 32768.0, out);
                 }
                 for (x, out) in stereo.right[..32].iter().zip(r.as_chunks_mut::<64>().0) {
-                    self.ch[1].synthesis.run(qmf, x, 1.0 / 32768.0, out);
+                    right.run(qmf, x, 1.0 / 32768.0, out);
                 }
                 continue;
             }
-            let chn = &mut self.ch[c];
             let out: &mut [f32] = if c == 0 { &mut l[..] } else { &mut r[..] };
             for (x, out) in self.x[..32].iter().zip(out.as_chunks_mut::<64>().0) {
-                chn.synthesis.run(qmf, x, 1.0 / 32768.0, out);
+                ch.synthesis.run(qmf, x, 1.0 / 32768.0, out);
             }
         }
         if ready {
@@ -1510,7 +1539,7 @@ mod tests {
             transient: Some(1),
             ..Grid::default()
         };
-        sbr.ch[0].set_grid(grid);
+        sbr.channels.analysed_mut()[0].set_grid(grid);
         let expected_bands = (sbr.ft.kx, sbr.ft.m);
         let no_header = [0; 8]; // FIXFIX, one envelope, absolute deltas
         let new_header = [0x8b, 0x81, 0x04, 0, 0, 0, 0, 0]; // new start frequency
@@ -1522,11 +1551,11 @@ mod tests {
         ] {
             let mut reader = CachedBitReader::with_end(data, bits);
             assert!(matches!(
-                sbr.parse(&mut reader, false, bits, false),
+                sbr.parse(&mut reader, false, bits),
                 Err(DecodeError::Invalid(_))
             ));
-            assert_eq!(sbr.ch[0].grid(), grid);
-            assert_eq!(sbr.ch[0].l_a_prev, -1);
+            assert_eq!(sbr.channels.analysed_mut()[0].grid(), grid);
+            assert_eq!(sbr.channels.analysed_mut()[0].l_a_prev, -1);
             assert_eq!(sbr.hdr, previous);
             assert_eq!((sbr.ft.kx, sbr.ft.m), expected_bands);
             assert!(sbr.have_header);
@@ -1553,13 +1582,10 @@ mod tests {
             s.hdr = header;
             (s.have_header, s.reset, s.coupling, s.data_ok, s.ps_seen) =
                 (true, true, true, true, true);
-            for c in &mut s.ch {
+            for c in s.channels.analysed_mut() {
                 (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, 1, 9, 3);
                 c.g_hist[1][3] = 1.0;
-                // a single channel element's second channel only synthesises
-                if let Some(row) = c.xl.get_mut(0) {
-                    row[0].re = 2.0;
-                }
+                c.xl[0][0].re = 2.0;
             }
             s.x[2][5].re = 3.0;
             s.renew();
@@ -1582,7 +1608,7 @@ mod tests {
         assert_eq!(*bands.lim, [10, 12, 18]);
         assert_eq!(bands.kx + bands.m, 20);
 
-        let mut channel = Chan::new(&Budget::new(1 << 20).unwrap(), true).unwrap();
+        let mut channel = Chan::new(&Budget::new(1 << 20).unwrap()).unwrap();
         channel.num_env = 1;
         channel.num_noise = 1;
         channel.t_env[1] = NUM_TIME_SLOTS;
@@ -1607,18 +1633,18 @@ mod tests {
             for policy in [Policy::Conceal, Policy::Reference] {
                 let mut sbr = Sbr::new(24_000, false, &budget).unwrap();
                 sbr.ps.policy = policy;
-                let ch = &mut sbr.ch[0];
+                let ch = &mut sbr.channels.analysed_mut()[0];
                 let previous = (NUM_TIME_SLOTS + 3, kx, 12);
                 (ch.prev_t_env_last, ch.kx_prev, ch.m_prev) = previous;
                 ch.y_prev[0][kx].re = 1.0;
                 ch.xl[24][T_HFADJ].re = 1.0;
                 let (mut left, mut right) = ([0f32; 2048], [0f32; 2048]);
-                sbr.process(&mut left, &mut right, 1, false, &mut Modulation::new());
+                sbr.process(&mut left, &mut right, false, &mut Modulation::new());
                 assert_eq!(
                     left.iter().any(|&sample| sample != 0.0),
                     kx == 32 || policy == Policy::Conceal
                 );
-                let ch = &sbr.ch[0];
+                let ch = &sbr.channels.analysed_mut()[0];
                 let expected = match policy {
                     Policy::Conceal => (NUM_TIME_SLOTS, 32, 0),
                     Policy::Reference => previous,
