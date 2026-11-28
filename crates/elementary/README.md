@@ -69,6 +69,11 @@ A frame number counts frames of the first frame's block size (RFC 9639 section 9
 stream whose STREAMINFO declares a range of block sizes while its frames leave the
 blocking strategy bit clear was written before that bit existed, and numbers its frames
 by their first sample, as RFC 9639 Appendix B.1 describes; its frames are timed so.
+If damage obscures the end of a frame and the numbers skip, the reader
+drops the unverified bytes before a later frame. Its header and footer checks
+confirm the new start. When STREAMINFO gives a maximum frame size, two validated
+headers that number on within that size can also locate a damaged frame for
+the decoder to assess.
 
 MPEG audio follows FFmpeg 9.0.2 where the specification leaves room: a first Layer III
 frame with a Xing, Info or VBRI description is not delivered; a LAME tag written by

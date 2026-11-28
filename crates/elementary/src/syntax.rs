@@ -153,6 +153,14 @@ pub(crate) mod sealed {
         fn numbers_on(&self, _header: &Self::Header, _next: &Self::Header) -> bool {
             false
         }
+        /// Whether `next` leaves a hole in the stream's numbering.
+        fn follows_gap(&self, _header: &Self::Header, _next: &Self::Header) -> bool {
+            false
+        }
+        /// Declared maximum frame bytes, if the stream supplies it.
+        fn max_frame_size(&self) -> Option<usize> {
+            None
+        }
         /// Whether `frame`, a whole candidate frame, passes its own check.
         fn checks(&self, _frame: &[u8]) -> bool {
             true

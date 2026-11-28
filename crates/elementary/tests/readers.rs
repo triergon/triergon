@@ -286,6 +286,37 @@ fn a_damaged_flac_frame_ends_at_the_header_that_numbers_on() {
 }
 
 #[test]
+fn flac_resumes_after_a_damaged_footer_and_a_missing_successor_header() {
+    let frames: Vec<Vec<u8>> = (0..7).map(|i| flac_frame(i, 500)).collect();
+    let mut file = flac_head(7 * 4096, &[]);
+    let start = file.len();
+    for (i, frame) in frames.iter().enumerate() {
+        let mut frame = frame.clone();
+        if i == 2 {
+            // An unrelated header with a valid CRC-8 in the damaged payload.
+            let false_sync = flac_header(30, 12);
+            frame[200..200 + false_sync.len()].copy_from_slice(&false_sync);
+        }
+        if i == 3 {
+            frame[5] ^= 1; // Break the header CRC-8.
+        }
+        file.extend(frame);
+    }
+    let reading = invariant::<Flac>(&file);
+    let positions: Vec<_> = reading
+        .packets
+        .iter()
+        .map(|p| (p.offset, p.len, p.pts))
+        .collect();
+    let size = frames[0].len();
+    let expected: Vec<_> = [0, 1, 4, 5, 6]
+        .into_iter()
+        .map(|i| ((start + i * size) as u64, size, i as i64 * 4096))
+        .collect();
+    assert_eq!(positions, expected);
+}
+
+#[test]
 fn frames_of_a_stream_written_before_the_blocking_bit_are_timed_by_sample_number() {
     // STREAMINFO declares block sizes 256 to 4096 while every frame leaves the blocking
     // strategy bit clear: the coded numbers are sample numbers (RFC 9639 Appendix B.1).

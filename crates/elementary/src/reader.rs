@@ -67,7 +67,8 @@ struct Cut<H> {
     end: Option<usize>,
     /// Next candidate of a frame-end search.
     search: usize,
-    /// Next candidate of a resync after `end`.
+    /// A tentative recovery boundary during length search, or the next unscanned
+    /// byte during resync after a known end.
     gap: usize,
 }
 
@@ -150,6 +151,12 @@ struct Unit<H> {
     header: H,
     complete: bool,
     after: After,
+}
+
+/// A searched frame's end, or a later start when damage obscures that end.
+enum Boundary {
+    End(usize),
+    RecoverAt(usize),
 }
 
 /// One stretch of a sync search, as far as the step's work allows.
@@ -826,11 +833,7 @@ impl<F: Format> Reader<F> {
                 self.phase = Phase::Frame(cut);
                 Ok(Flow::Wait(wait))
             }
-            Flow::Ready(None) => {
-                // No frame where one should start: drop bytes up to the next sync.
-                self.phase = Phase::Sync { at: 0, scanned: 0 };
-                Ok(Flow::Ready(None))
-            }
+            Flow::Ready(None) => Ok(Flow::Ready(None)),
             Flow::Ready(Some(unit)) => self.emit(cut, unit, work, cancel),
         }
     }
@@ -868,6 +871,7 @@ impl<F: Format> Reader<F> {
                     Probe::Header(header) if self.continues(&header) => header,
                     _ => {
                         debug_assert_eq!(cut.frame, cut.lead);
+                        self.phase = Phase::Sync { at: 0, scanned: 0 };
                         return Ok(Flow::Ready(None));
                     }
                 }
@@ -881,7 +885,17 @@ impl<F: Format> Reader<F> {
                     Length::Search { minimum } => {
                         match self.search_end(cut, header, minimum, work, cancel)? {
                             Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                            Flow::Ready(end) => end,
+                            Flow::Ready(Boundary::End(end)) => end,
+                            Flow::Ready(Boundary::RecoverAt(next)) => {
+                                if let Some(seeking) = &mut self.seeking {
+                                    seeking.scanned += next as u64;
+                                }
+                                self.phase = Phase::Discard {
+                                    left: next as u64,
+                                    then: Then::Frame(0),
+                                };
+                                return Ok(Flow::Ready(None));
+                            }
                         }
                     }
                 },
@@ -1031,7 +1045,7 @@ impl<F: Format> Reader<F> {
         minimum: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Flow<usize>> {
+    ) -> Result<Flow<Boundary>> {
         let mut p = cut.search.max(cut.frame + minimum.max(1));
         loop {
             let at_end = match self.need(p + F::PROBE, work, cancel)? {
@@ -1055,7 +1069,26 @@ impl<F: Format> Reader<F> {
                     continue;
                 }
                 Scan::Passed(_) => {
-                    return Ok(Flow::Ready(self.tail_end(cut.frame, minimum)));
+                    let end = self.tail_end(cut.frame, minimum);
+                    let boundary = if cut.gap != 0
+                        && view.get(cut.gap..end).is_some_and(|frame| {
+                            matches!(self.format.probe(frame), Probe::Header(header)
+                                if matches!(self.format.length(&header), Length::Search { minimum }
+                                    if frame.len() >= minimum)
+                                    && self.format.checks(frame))
+                        }) {
+                        Boundary::RecoverAt(cut.gap)
+                    } else if self
+                        .format
+                        .max_frame_size()
+                        .is_some_and(|max| end - cut.frame > max)
+                        && !self.format.checks(&view[cut.frame..end])
+                    {
+                        Boundary::RecoverAt(end)
+                    } else {
+                        Boundary::End(end)
+                    };
+                    return Ok(Flow::Ready(boundary));
                 }
                 Scan::Spent => {
                     cut.search = p;
@@ -1063,12 +1096,18 @@ impl<F: Format> Reader<F> {
                 }
             };
             match self.format.probe(&view[candidate..]) {
-                Probe::Header(next)
-                    if self.continues(&next)
-                        && (self.format.numbers_on(&header, &next)
-                            || self.format.checks(&view[cut.frame..candidate])) =>
-                {
-                    return Ok(Flow::Ready(candidate));
+                Probe::Header(next) if self.continues(&next) => {
+                    if self.format.numbers_on(&header, &next)
+                        || self.format.checks(&view[cut.frame..candidate])
+                    {
+                        return Ok(Flow::Ready(Boundary::End(candidate)));
+                    }
+                    if self.format.follows_gap(&header, &next)
+                        && let Some(start) = self.confirm_recovery(&mut cut.gap, next, candidate)
+                    {
+                        return Ok(Flow::Ready(Boundary::RecoverAt(start)));
+                    }
+                    p = candidate + 1;
                 }
                 Probe::Short if !at_end => {
                     p = candidate;
@@ -1080,6 +1119,39 @@ impl<F: Format> Reader<F> {
                 _ => p = candidate + 1,
             }
         }
+    }
+
+    /// A valid header after a numbering gap is tentative until a frame check
+    /// confirms it. Two successive header checks and the declared byte bound can
+    /// also locate a damaged frame whose decoder will decide whether to use it.
+    #[cold]
+    fn confirm_recovery(
+        &self,
+        tentative: &mut usize,
+        next: F::Header,
+        candidate: usize,
+    ) -> Option<usize> {
+        let start = std::mem::replace(tentative, candidate);
+        if start == 0 {
+            return None;
+        }
+        let frame = &self.input.view()[start..candidate];
+        let Probe::Header(header) = self.format.probe(frame) else {
+            return None;
+        };
+        let Length::Search { minimum } = self.format.length(&header) else {
+            return None;
+        };
+        if frame.len() < minimum {
+            return None;
+        }
+        (self.format.checks(frame)
+            || self
+                .format
+                .max_frame_size()
+                .is_some_and(|max| frame.len() <= max)
+                && self.format.numbers_on(&header, &next))
+        .then_some(start)
     }
 
     /// The end of the last frame when the search reached the end of the source: before

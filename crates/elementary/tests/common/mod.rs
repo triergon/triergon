@@ -185,7 +185,7 @@ pub fn mp3_info(frames: u32, bytes: u32, delay: u16, padding: u16) -> Vec<u8> {
 
 /// A FLAC frame header with the blocking strategy bit clear: 256 << (`size_code` - 8)
 /// samples, 44.1 kHz, mono, 16 bits.
-fn flac_header(number: u32, size_code: u8) -> Vec<u8> {
+pub fn flac_header(number: u32, size_code: u8) -> Vec<u8> {
     let mut header = vec![0xff, 0xf8, (size_code << 4) | 9, 0x08];
     // UTF-8-like coded number.
     match number {

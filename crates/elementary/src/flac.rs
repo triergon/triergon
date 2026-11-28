@@ -176,6 +176,15 @@ impl Flac {
                 .map_or(header.block_size, |first| first.block_size),
         )
     }
+
+    fn successor_number(&self, header: &FlacFrameHeader) -> u64 {
+        header.number
+            + if self.numbers_samples(header) {
+                u64::from(header.block_size)
+            } else {
+                1
+            }
+    }
 }
 
 impl Syntax for Flac {
@@ -220,12 +229,16 @@ impl Syntax for Flac {
     }
 
     fn numbers_on(&self, header: &FlacFrameHeader, next: &FlacFrameHeader) -> bool {
-        let expected = if self.numbers_samples(header) {
-            header.number + u64::from(header.block_size)
-        } else {
-            header.number + 1
-        };
-        next.number == expected
+        next.number == self.successor_number(header)
+    }
+
+    fn follows_gap(&self, header: &FlacFrameHeader, next: &FlacFrameHeader) -> bool {
+        next.number > self.successor_number(header)
+    }
+
+    fn max_frame_size(&self) -> Option<usize> {
+        let size = self.stream_info?.max_frame_size as usize;
+        (size != 0).then_some(size)
     }
 
     /// The CRC-16 of the whole frame, its footer included, leaves zero.
