@@ -1,3 +1,5 @@
+//! Incremental PSI section assembly, including pointer fields, stuffing and CRCs.
+
 use crate::{
     AssemblyStep, ParseLimits, SourceRange, checked_pid, commit_range, limit, prepare_range,
 };
@@ -216,12 +218,9 @@ impl SectionAssembler {
     /// [`end_of_source`](Self::end_of_source).
     ///
     /// Fails with `Invalid` for a bad section length, pointer or stuffing, `Truncated` for a
-    /// section
-    /// cut off by the end of the source, `Limit` beyond the section size limit, and `Cancelled`
-    /// when
-    /// `cancel` is set. `Backpressure`, `Allocation` and `Cancelled` can be retried; any other
-    /// error
-    /// is returned by every later poll.
+    /// section cut off by the end of the source, `Limit` beyond the section size limit, and
+    /// `Cancelled` when `cancel` is set. `Backpressure`, `Allocation` and `Cancelled` can be
+    /// retried. Every later poll returns any other error again.
     pub fn poll(
         &mut self,
         work: &mut WorkBudget,

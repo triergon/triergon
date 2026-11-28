@@ -1,3 +1,5 @@
+//! Descriptor iteration and validation for program and elementary-stream loops.
+
 use super::descriptor_tag;
 use triergon_core::{Error, Result};
 

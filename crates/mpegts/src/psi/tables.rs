@@ -1,3 +1,5 @@
+//! Incremental PAT and PMT readers for complete PSI sections.
+
 use super::{Descriptors, Section, descriptor_tag, fields, stream_type};
 use crate::transport::pid;
 use crate::{ParseLimits, SourceRange, limit};
