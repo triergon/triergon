@@ -112,6 +112,11 @@ fn main() -> ExitCode {
                 first.get_or_insert((info.sample_rate, info.layout));
                 decoded += 1;
                 samples += frame.samples_per_channel;
+                let bytes = frame.samples_per_channel * frame.planes.len() * size_of::<f32>();
+                if bytes > interleaved.capacity() {
+                    interleaved.clear();
+                    interleaved.reserve(bytes);
+                }
                 if let Err(error) = triergon_harness_protocol::pcm::write_f32le(
                     &frame.planes,
                     frame.samples_per_channel,
