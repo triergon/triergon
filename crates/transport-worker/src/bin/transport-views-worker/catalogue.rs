@@ -238,6 +238,16 @@ fn projected(
         eprintln!("catalogue projection: {error}");
         return work.record_trace(out, 8, &[], &[]);
     }
+    check_evidence(data, &view, &observed, out.is_some())?;
+    write_programs(&view, case.program, work, out)
+}
+
+fn check_evidence(
+    data: &[u8],
+    view: &Catalogue,
+    observed: &[(SourceContext, SourceEvent)],
+    trace: bool,
+) -> Result<(), String> {
     for evidence in view.evidence() {
         check_ranges(
             data,
@@ -296,9 +306,9 @@ fn projected(
             evidence.source_status(),
             evidence.descriptor_stop_offset(),
             bytes,
-            &observed,
+            observed,
         )?;
-        if out.is_some() {
+        if trace {
             eprintln!(
                 "{}: {:?}",
                 admitted.policy.label(),
@@ -306,15 +316,24 @@ fn projected(
             );
         }
     }
+    Ok(())
+}
+
+fn write_programs(
+    view: &Catalogue,
+    selected_program: u16,
+    work: &mut Totals,
+    out: &mut Option<&mut dyn Write>,
+) -> Result<(), String> {
     // An admitted PMT can be empty or can update a PID earlier in stream order.
     let version = view.evidence().iter().rev().find_map(|evidence| {
         let bytes = evidence.bytes.as_slice().first()?.as_ref();
         let header = bytes.get(..6)?;
-        (header[0] == 2 && u16::from_be_bytes([header[3], header[4]]) == case.program)
+        (header[0] == 2 && u16::from_be_bytes([header[3], header[4]]) == selected_program)
             .then(|| (header[5] >> 1) & 31)
     });
     for program in view.programs() {
-        let selected = program.program == case.program;
+        let selected = program.program == selected_program;
         program_row(
             work,
             out,
