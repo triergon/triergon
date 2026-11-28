@@ -130,7 +130,7 @@ struct ReaderRun {
 }
 
 impl ReaderSession {
-    #[inline]
+    #[inline(always)]
     fn open(&self, source: SourceId, caps: SourceCapabilities) -> Result<ReaderRun> {
         let pool = &self.pool;
         let limits = self.limits;
