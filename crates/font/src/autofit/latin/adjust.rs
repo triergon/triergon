@@ -11,7 +11,7 @@
 //!
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, EdgeFlags, GlyphHints, PointFlags};
+use super::super::hints::{Dimension, EdgeFlags, GlyphHints, Point, PointFlags};
 use super::super::tables::ADJUSTMENTS;
 use super::{Blue, Metrics, analysis, blue};
 use crate::fixed::wrap32::{self, mul_fix, pix_round, wrap};
@@ -70,25 +70,22 @@ pub(super) fn prepare(
     if has(tilde) && !hints.contours.is_empty() {
         compute_vertical_extrema(hints, work)?;
         // Inner tildes first.
-        if has(flag::TILDE_TOP2) {
-            let contour = second_highest_contour(hints);
-            let offset = stretch_tilde(hints, contour, true) + align_tilde(hints, contour, true);
-            move_contours_up(hints, hints.y_minima[contour], wrap(offset));
-        }
-        if has(flag::TILDE_BOTTOM2) {
-            let contour = second_lowest_contour(hints);
-            let offset = stretch_tilde(hints, contour, false) - align_tilde(hints, contour, false);
-            move_contours_down(hints, hints.y_maxima[contour], wrap(offset));
-        }
-        if has(flag::TILDE_TOP) {
-            let contour = highest_contour(hints);
-            stretch_tilde(hints, contour, true);
-            align_tilde(hints, contour, true);
-        }
-        if has(flag::TILDE_BOTTOM) {
-            let contour = lowest_contour(hints);
-            stretch_tilde(hints, contour, false);
-            align_tilde(hints, contour, false);
+        for (side, inner, flag) in [
+            (Side::Top, true, flag::TILDE_TOP2),
+            (Side::Bottom, true, flag::TILDE_BOTTOM2),
+            (Side::Top, false, flag::TILDE_TOP),
+            (Side::Bottom, false, flag::TILDE_BOTTOM),
+        ] {
+            if has(flag) {
+                let contour = side.outermost(hints, inner);
+                let top = side == Side::Top;
+                let stretch = stretch_tilde(hints, contour, top);
+                let align = align_tilde(hints, contour, top);
+                if inner {
+                    let (limit, _) = side.extrema(hints, contour);
+                    move_contours(hints, side, limit, wrap(stretch + side.outward(align)));
+                }
+            }
         }
     }
     analysis::detect_features(hints, Dimension::Vertical, metrics, top_to_bottom, work)?;
@@ -169,14 +166,9 @@ fn compute_vertical_extrema(hints: &mut GlyphHints, work: &mut WorkBudget) -> Re
             continue;
         }
         let (mut min, mut max) = (wrap32::MAX, wrap32::MIN);
-        let mut p = first;
-        loop {
-            min = min.min(points[p].y);
-            max = max.max(points[p].y);
-            p = points[p].next;
-            if p == first {
-                break;
-            }
+        for point in &points[contour_range(points, first)] {
+            min = min.min(point.y);
+            max = max.max(point.y);
         }
         hints.y_minima[c] = min;
         hints.y_maxima[c] = max;
@@ -189,96 +181,87 @@ fn extrema(hints: &GlyphHints, c: usize) -> (i64, i64) {
     (hints.y_minima[c], hints.y_maxima[c])
 }
 
-/// The contour reaching highest, of two the shorter one.
-fn highest_contour(hints: &GlyphHints) -> usize {
-    let (mut best, mut best_min, mut best_max) = (0, wrap32::MAX, wrap32::MIN);
-    for c in 0..hints.contours.len() {
-        let (min, max) = extrema(hints, c);
-        if max > best_max || (max == best_max && min > best_min) {
-            (best, best_min, best_max) = (c, min, max);
-        }
-    }
-    best
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Top,
+    Bottom,
 }
 
-/// Of the contours reaching below the highest one's bottom, the one
-/// reaching highest; contour 0 for fewer than three contours.
-fn second_highest_contour(hints: &GlyphHints) -> usize {
-    if hints.contours.len() < 3 {
-        return 0;
-    }
-    let highest = highest_contour(hints);
-    let highest_min = hints.y_minima[highest];
-    let (mut best, mut best_max) = (0, wrap32::MIN);
-    for c in (0..hints.contours.len()).filter(|&c| c != highest) {
-        let (min, max) = extrema(hints, c);
-        if max > best_max && min < highest_min {
-            (best, best_max) = (c, max);
+impl Side {
+    fn outward(self, delta: i64) -> i64 {
+        match self {
+            Self::Top => delta,
+            Self::Bottom => -delta,
         }
     }
-    best
+
+    fn beyond(self, y: i64, limit: i64) -> bool {
+        match self {
+            Self::Top => y > limit,
+            Self::Bottom => y < limit,
+        }
+    }
+
+    /// The extrema towards and away from the base of the glyph.
+    fn extrema(self, hints: &GlyphHints, contour: usize) -> (i64, i64) {
+        let (min, max) = extrema(hints, contour);
+        match self {
+            Self::Top => (min, max),
+            Self::Bottom => (max, min),
+        }
+    }
+
+    /// The contour reaching farthest from the base, or the farthest of the
+    /// contours that extend inward past that one.
+    fn outermost(self, hints: &GlyphHints, second: bool) -> usize {
+        let count = hints.contours.len();
+        if second && count < 3 {
+            return 0;
+        }
+        let (mut best_inner, mut best_outer) = match self {
+            Self::Top => (wrap32::MAX, wrap32::MIN),
+            Self::Bottom => (wrap32::MIN, wrap32::MAX),
+        };
+        let exclude = second.then(|| {
+            let first = self.outermost(hints, false);
+            (first, self.extrema(hints, first).0)
+        });
+        let mut best = 0;
+        for c in 0..count {
+            let (inner, outer) = self.extrema(hints, c);
+            if let Some((first, limit)) = exclude {
+                if c == first || !self.beyond(limit, inner) {
+                    continue;
+                }
+            }
+            if self.beyond(outer, best_outer)
+                || (!second && outer == best_outer && self.beyond(inner, best_inner))
+            {
+                (best, best_inner, best_outer) = (c, inner, outer);
+            }
+        }
+        best
+    }
 }
 
-/// The contour reaching lowest, of two the shorter one.
-fn lowest_contour(hints: &GlyphHints) -> usize {
-    let (mut best, mut best_min, mut best_max) = (0, wrap32::MAX, wrap32::MIN);
-    for c in 0..hints.contours.len() {
-        let (min, max) = extrema(hints, c);
-        if min < best_min || (min == best_min && max < best_max) {
-            (best, best_min, best_max) = (c, min, max);
-        }
-    }
-    best
-}
-
-/// Of the contours reaching above the lowest one's top, the one reaching
-/// lowest; contour 0 for fewer than three contours.
-fn second_lowest_contour(hints: &GlyphHints) -> usize {
-    if hints.contours.len() < 3 {
-        return 0;
-    }
-    let lowest = lowest_contour(hints);
-    let lowest_max = hints.y_maxima[lowest];
-    let (mut best, mut best_min) = (0, wrap32::MAX);
-    for c in (0..hints.contours.len()).filter(|&c| c != lowest) {
-        let (min, max) = extrema(hints, c);
-        if min < best_min && max > lowest_max {
-            (best, best_min) = (c, min);
-        }
-    }
-    best
+fn contour_range(points: &[Point], first: usize) -> std::ops::RangeInclusive<usize> {
+    first..=points[first].prev
 }
 
 /// Moves every point of contour `c` up by `by`, wrapping in 32 bits.
 fn move_contour(hints: &mut GlyphHints, c: usize, by: i64) {
-    let first = hints.contours[c];
     let points = hints.points.as_mut_slice();
-    let mut p = first;
-    loop {
-        points[p].y = wrap(points[p].y + by);
-        p = points[p].next;
-        if p == first {
-            break;
-        }
+    let range = contour_range(points, hints.contours[c]);
+    for point in &mut points[range] {
+        point.y = wrap(point.y + by);
     }
 }
 
-/// Moves every contour above `limit` up by `delta`.
-fn move_contours_up(hints: &mut GlyphHints, limit: i64, delta: i64) {
+fn move_contours(hints: &mut GlyphHints, side: Side, limit: i64, delta: i64) {
     for c in 0..hints.contours.len() {
-        let (min, max) = extrema(hints, c);
-        if min < max && min > limit {
-            move_contour(hints, c, delta);
-        }
-    }
-}
-
-/// Moves every contour below `limit` down by `delta`.
-fn move_contours_down(hints: &mut GlyphHints, limit: i64, delta: i64) {
-    for c in 0..hints.contours.len() {
-        let (min, max) = extrema(hints, c);
-        if min < max && max < limit {
-            move_contour(hints, c, -delta);
+        let (inner, outer) = side.extrema(hints, c);
+        if side.beyond(outer, inner) && side.beyond(inner, limit) {
+            move_contour(hints, c, side.outward(delta));
         }
     }
 }
@@ -293,15 +276,11 @@ fn touch_contours(hints: &mut GlyphHints, tilde: usize, top: bool) {
         if min < max && (if top { min >= limit } else { max <= limit }) {
             let first = hints.contours[c];
             let points = hints.points.as_mut_slice();
-            let mut p = first;
-            loop {
-                p = points[p].next;
-                points[p].flags.insert(PointFlags::IGNORE);
-                if !points[p].flags.intersects(PointFlags::CONTROL) {
-                    points[p].flags.insert(PointFlags::TOUCH_Y);
-                }
-                if p == first {
-                    break;
+            let range = contour_range(points, first);
+            for point in &mut points[range] {
+                point.flags.insert(PointFlags::IGNORE);
+                if !point.flags.intersects(PointFlags::CONTROL) {
+                    point.flags.insert(PointFlags::TOUCH_Y);
                 }
             }
         }
@@ -327,9 +306,7 @@ fn stretch_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
     let points = hints.points.as_slice();
     let control = |p: usize| points[p].flags.intersects(PointFlags::CONTROL);
     let mut measurement: Option<i64> = None;
-    let mut p = first;
-    loop {
-        p = points[p].next;
+    for p in contour_range(points, first) {
         let (prev, next, y) = (points[p].prev, points[p].next, points[p].y);
         if !control(p)
             && points[prev].y == y
@@ -361,9 +338,6 @@ fn stretch_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
                 measurement = Some(found);
             }
         }
-        if p == first {
-            break;
-        }
     }
     touch_contours(hints, tilde, top);
     let target_height = wrap(measurement.unwrap_or(0) + 64);
@@ -373,16 +347,12 @@ fn stretch_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
     // Scale the diacritic about its far side.
     let base = if top { min_y } else { max_y };
     let points = hints.points.as_mut_slice();
-    let mut p = first;
-    loop {
-        p = points[p].next;
+    let range = contour_range(points, first);
+    for point in &mut points[range] {
         // `height` is not zero: the extrema differ in 32 bits. ARMv7 divides
         // `i32::MIN` by -1 to `i32::MIN`, as the wrap does.
-        let scaled = wrap(wrap(points[p].y - base) * target_height);
-        points[p].y = wrap(scaled / height + base);
-        if p == first {
-            break;
-        }
+        let scaled = wrap(wrap(point.y - base) * target_height);
+        point.y = wrap(scaled / height + base);
     }
     wrap(target_height - height)
 }
@@ -393,14 +363,9 @@ fn align_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
     let first = hints.contours[tilde];
     let points = hints.points.as_slice();
     let (mut min_y, mut max_y) = (points[first].y, points[first].y);
-    let mut p = first;
-    loop {
-        p = points[p].next;
-        min_y = min_y.min(points[p].y);
-        max_y = max_y.max(points[p].y);
-        if p == first {
-            break;
-        }
+    for point in &points[contour_range(points, first)] {
+        min_y = min_y.min(point.y);
+        max_y = max_y.max(point.y);
     }
     let height = wrap(max_y - min_y);
     let centring = if height < 64 * 3 {
@@ -432,14 +397,9 @@ fn overlaps_horizontally(hints: &GlyphHints, c: usize) -> bool {
         } else {
             (&mut other_min, &mut other_max)
         };
-        let mut p = first;
-        loop {
-            p = points[p].next;
-            *min = (*min).min(points[p].x);
-            *max = (*max).max(points[p].x);
-            if p == first {
-                break;
-            }
+        for point in &points[contour_range(points, first)] {
+            *min = (*min).min(point.x);
+            *max = (*max).max(point.x);
         }
     }
     (other_min <= own_max && own_max <= other_max)
@@ -460,137 +420,110 @@ pub(super) fn separate_vertically(
 ) -> Result<()> {
     let has = |f: u16| adjustment & f != 0;
     let contours = hints.contours.len();
-    let (up, up2, down, down2) = (
-        has(flag::UP),
-        has(flag::UP2),
-        has(flag::DOWN),
-        has(flag::DOWN2),
-    );
-    let (top_wanted, bottom_wanted) = (
-        (up && contours >= 2) || (up2 && contours >= 3),
-        (down && contours >= 2) || (down2 && contours >= 3),
-    );
-    if top_wanted || bottom_wanted {
-        // Again, on the hinted outline.
+    let sides = [
+        (
+            Side::Top,
+            flag::UP,
+            flag::UP2,
+            flag::TILDE_TOP,
+            flag::TILDE_TOP2,
+        ),
+        (
+            Side::Bottom,
+            flag::DOWN,
+            flag::DOWN2,
+            flag::TILDE_BOTTOM,
+            flag::TILDE_BOTTOM2,
+        ),
+    ];
+    let wanted = |outer, inner| has(outer) && contours >= 2 || has(inner) && contours >= 3;
+    if sides
+        .iter()
+        .any(|&(_, outer, inner, _, _)| wanted(outer, inner))
+    {
         compute_vertical_extrema(hints, work)?;
     }
-    if top_wanted {
-        let high = if up2 {
-            second_highest_contour(hints)
-        } else {
-            highest_contour(hints)
-        };
-        if !overlaps_horizontally(hints, high) {
-            return Ok(());
-        }
-        let (high_min, high_max) = extrema(hints, high);
-        let high_height = wrap(high_max - high_min);
-        if high_height > accent_height_limit {
-            return Ok(());
-        }
-        // The least gap, under a pixel, below the diacritic.
-        let mut min_distance = 64;
-        for c in (0..contours).filter(|&c| c != high) {
-            let (min, max) = extrema(hints, c);
-            let distance = wrap(high_min - max);
-            if distance < 64 && distance < min_distance && min < high_min {
-                min_distance = distance;
-            }
-        }
-        let adjustment_amount = wrap(64 - min_distance);
-        let (tilde, tilde2) = (has(flag::TILDE_TOP), has(flag::TILDE_TOP2));
-        let mut centring = 0;
-        if tilde || tilde2 {
-            let contour = if up || tilde2 {
-                high
-            } else {
-                highest_contour(hints)
-            };
-            let (tilde_min, tilde_max) = extrema(hints, contour);
-            let tilde_height = wrap(tilde_max - tilde_min);
-            let mut pos = wrap(high_min + adjustment_amount);
-            if up2 && tilde {
-                pos = wrap(pos + high_height);
-            }
-            if pos % 64 == 0 && tilde_height < 3 * 64 {
-                centring = wrap(pix_round(tilde_height) - tilde_height) / 2;
-            }
-        }
-        let calculated = if (up && tilde) || (up2 && tilde2) {
-            wrap(adjustment_amount + centring)
-        } else {
-            adjustment_amount
-        };
-        // A delta of 2/64 pixel allows for rounding.
-        if calculated != 0 && calculated >= -2 && (calculated <= 66 || adjustment_amount <= 66) {
-            let min_y_limit = wrap(high_min - high_height / 8);
-            move_contours_up(hints, min_y_limit, adjustment_amount);
-            if up2 && tilde {
-                move_contours_up(hints, wrap(min_y_limit + high_height), centring);
-            }
-        }
-    }
-    if bottom_wanted {
-        let low = if down2 {
-            second_lowest_contour(hints)
-        } else {
-            lowest_contour(hints)
-        };
-        if !overlaps_horizontally(hints, low) {
-            return Ok(());
-        }
-        let (low_min, low_max) = extrema(hints, low);
-        let low_height = wrap(low_max - low_min);
-        if low_height > accent_height_limit {
-            return Ok(());
-        }
-        let mut min_distance = 64;
-        for c in (0..contours).filter(|&c| c != low) {
-            let (min, max) = extrema(hints, c);
-            let distance = wrap(min - low_max);
-            if distance < 64 && distance < min_distance && max > low_max {
-                min_distance = distance;
-            }
-        }
-        let adjustment_amount = wrap(64 - min_distance);
-        let (tilde, tilde2) = (has(flag::TILDE_BOTTOM), has(flag::TILDE_BOTTOM2));
-        let mut centring = 0;
-        if tilde || tilde2 {
-            let contour = if down || tilde2 {
-                low
-            } else {
-                lowest_contour(hints)
-            };
-            let (tilde_min, tilde_max) = extrema(hints, contour);
-            let tilde_height = wrap(tilde_max - tilde_min);
-            let mut pos = wrap(low_max - adjustment_amount);
-            if down2 && tilde {
-                pos = wrap(pos - low_height);
-            }
-            if pos % 64 == 0 && tilde_height < 3 * 64 {
-                centring = wrap(pix_round(tilde_height) - tilde_height) / 2;
-            }
-        }
-        let calculated = if (down && tilde) || (down2 && tilde2) {
-            wrap(adjustment_amount + centring)
-        } else {
-            adjustment_amount
-        };
-        if calculated != 0 && calculated >= -2 && (calculated <= 66 || adjustment_amount <= 66) {
-            let max_y_limit = wrap(low_max + low_height / 8);
-            move_contours_down(hints, max_y_limit, adjustment_amount);
-            if down2 && tilde {
-                move_contours_down(hints, wrap(max_y_limit - low_height), centring);
-            }
+    for (side, outer, inner, tilde, tilde2) in sides {
+        if wanted(outer, inner)
+            && !separate_side(
+                hints,
+                side,
+                has(outer),
+                has(inner),
+                (has(tilde), has(tilde2)),
+                accent_height_limit,
+            )
+        {
+            break;
         }
     }
     Ok(())
 }
 
+fn separate_side(
+    hints: &mut GlyphHints,
+    side: Side,
+    outer: bool,
+    inner: bool,
+    (tilde, tilde2): (bool, bool),
+    accent_height_limit: i64,
+) -> bool {
+    let accent = side.outermost(hints, inner);
+    if !overlaps_horizontally(hints, accent) {
+        return false;
+    }
+    let (base, tip) = side.extrema(hints, accent);
+    let height = wrap(side.outward(tip - base));
+    if height > accent_height_limit {
+        return false;
+    }
+    // The least gap, under a pixel, between the accent and its base.
+    let mut gap = 64;
+    for c in (0..hints.contours.len()).filter(|&c| c != accent) {
+        let (near, far) = side.extrema(hints, c);
+        let distance = wrap(side.outward(base - far));
+        if distance < gap && side.beyond(base, near) {
+            gap = distance;
+        }
+    }
+    let offset = wrap(64 - gap);
+    let mut centring = 0;
+    if tilde || tilde2 {
+        let contour = if outer || tilde2 {
+            accent
+        } else {
+            side.outermost(hints, false)
+        };
+        let (tilde_min, tilde_max) = extrema(hints, contour);
+        let tilde_height = wrap(tilde_max - tilde_min);
+        let mut pos = wrap(base + side.outward(offset));
+        if inner && tilde {
+            pos = wrap(pos + side.outward(height));
+        }
+        if pos % 64 == 0 && tilde_height < 3 * 64 {
+            centring = wrap(pix_round(tilde_height) - tilde_height) / 2;
+        }
+    }
+    let calculated = if outer && tilde || inner && tilde2 {
+        wrap(offset + centring)
+    } else {
+        offset
+    };
+    // A delta of 2/64 pixel allows for rounding.
+    if calculated != 0 && calculated >= -2 && (calculated <= 66 || offset <= 66) {
+        let limit = wrap(base - side.outward(height / 8));
+        move_contours(hints, side, limit, offset);
+        if inner && tilde {
+            move_contours(hints, side, wrap(limit + side.outward(height)), centring);
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::super::hints::{GlyphHints, Point};
-    use super::{adjustment, compute_vertical_extrema, highest_contour, stretch_tilde};
+    use super::{Side, adjustment, compute_vertical_extrema, stretch_tilde};
     use triergon_core::{Budget, WorkBudget};
 
     /// Hints of closed contours with the given y coordinates, all on the
@@ -625,7 +558,7 @@ mod tests {
         assert_eq!(hints.y_maxima.as_slice(), [min, min]);
         // The flat contour ties with the initial `i32::MIN` maximum and is
         // not taken; the first contour stays the highest.
-        assert_eq!(highest_contour(&hints), 0);
+        assert_eq!(Side::Top.outermost(&hints, false), 0);
     }
 
     #[test]
