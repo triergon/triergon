@@ -302,14 +302,11 @@ impl<R: ContainerReader, S: Source> SourceReader<R, S> {
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ReaderStep<R>> {
         loop {
             if let Some(request) = &self.pending {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
-                }
                 let before = work.remaining();
+                let reply = self.source.poll(request, work, cancel)?;
                 if before == 0 {
                     return Ok(Step::Yield);
                 }
-                let reply = self.source.poll(request, work, cancel)?;
                 match reply.provide_to(&mut self.reader) {
                     Ok(false) => return Ok(Step::NeedInput(request.clone())),
                     Ok(true) => self.pending = None,
