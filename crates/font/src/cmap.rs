@@ -64,6 +64,16 @@ use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 /// The last Unicode scalar value; mapping iteration stops there.
 const MAX_CODE: u32 = 0x10_ffff;
 
+/// A subtable walk charges its remaining visits locally and settles once.
+struct Visits(Option<u64>);
+
+impl Visits {
+    fn spend(&mut self, count: usize) -> Option<()> {
+        self.0 = self.0?.checked_sub(count as u64);
+        self.0.map(|_| ())
+    }
+}
+
 /// A `cmap` subtable format that maps codes to glyphs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmapFormat {
@@ -117,7 +127,7 @@ impl CmapFormat {
     /// Whether the subtable passes validation, given the bytes from its
     /// start to the end of the `cmap` table, with the order of format 4's
     /// segments; `steps` counts the records read.
-    fn check(self, table: &[u8], steps: &mut usize) -> Option<SegmentOrder> {
+    fn check(self, table: &[u8], steps: &mut Visits) -> Option<SegmentOrder> {
         let short = |at| u16_at(table, at).map(usize::from);
         let long = |at| u32_at(table, at).and_then(|n| usize::try_from(n).ok());
         let limit = table.len();
@@ -184,11 +194,12 @@ impl CharmapKind {
 }
 
 /// Groups of formats 8, 12 and 13 at `at` ascend without overlapping.
-fn ascending_groups(table: &[u8], at: usize, groups: usize, steps: &mut usize) -> Option<()> {
+fn ascending_groups(table: &[u8], at: usize, groups: usize, steps: &mut Visits) -> Option<()> {
     // Counted here and added once, so the count stays in a register.
+    let cap = groups.min(usize::try_from(steps.0?).unwrap_or(usize::MAX));
     let mut read = 0;
     let mut last = None;
-    let ascending = (0..groups).all(|g| {
+    let ascending = (0..cap).all(|g| {
         read += 1;
         let Some((start, end)) = u32_at(table, at + 12 * g).zip(u32_at(table, at + 4 + 12 * g))
         else {
@@ -198,14 +209,14 @@ fn ascending_groups(table: &[u8], at: usize, groups: usize, steps: &mut usize) -
         last = Some(end);
         ascends
     });
-    *steps += read;
+    steps.spend(read + usize::from(ascending && cap < groups))?;
     ascending.then_some(())
 }
 
 /// Validates a format 2 subtable: the keys and the subheaders they reach fit
 /// the table, and each subheader's glyph array lies within the subtable after
 /// the subheaders.
-fn high_byte_valid(table: &[u8], steps: &mut usize) -> Option<()> {
+fn high_byte_valid(table: &[u8], steps: &mut Visits) -> Option<()> {
     let fits = |ok: bool| ok.then_some(());
     fits(table.len() >= 4)?;
     let length = usize::from(u16_at(table, 2)?);
@@ -215,7 +226,7 @@ fn high_byte_valid(table: &[u8], steps: &mut usize) -> Option<()> {
         .try_fold(0, |most, key| key.map(|key| most.max(key)))?;
     let glyph_ids = 518 + (subheaders + 1) * 8;
     fits(glyph_ids <= table.len())?;
-    *steps += 256 + subheaders;
+    steps.spend(256 + subheaders)?;
     for n in 0..=subheaders {
         let header = HighByteHeader::at(table, 518 + 8 * n);
         if header.count == 0 || header.offset == 0 {
@@ -230,7 +241,7 @@ fn high_byte_valid(table: &[u8], steps: &mut usize) -> Option<()> {
 /// Validates a format 14 subtable or, `extended`, a format 15 one with
 /// three-byte glyphs: the selector records ascend and their default and
 /// non-default tables fit and ascend below U+110000.
-fn variations_valid(table: &[u8], extended: bool, steps: &mut usize) -> Option<()> {
+fn variations_valid(table: &[u8], extended: bool, steps: &mut Visits) -> Option<()> {
     let fits = |ok: bool| ok.then_some(());
     let long = |at: usize| u32_at(table, at).and_then(|n| usize::try_from(n).ok());
     let record = if extended { 6 } else { 5 };
@@ -239,7 +250,7 @@ fn variations_valid(table: &[u8], extended: bool, steps: &mut usize) -> Option<(
     fits(length <= table.len() && length >= 10 && (length - 10) / 11 >= selectors)?;
     let mut last_selector = 1;
     for n in 0..selectors {
-        *steps += 1;
+        steps.spend(1)?;
         let at = 10 + 11 * n;
         let selector = u24_at(table, at)?;
         let (defaults, mappings) = (long(at + 3)?, long(at + 7)?);
@@ -250,7 +261,7 @@ fn variations_valid(table: &[u8], extended: bool, steps: &mut usize) -> Option<(
             fits(ranges <= table.len().checked_sub(defaults + 4)? / 4)?;
             let mut last = 0;
             for i in 0..ranges {
-                *steps += 1;
+                steps.spend(1)?;
                 let at = defaults + 4 + 4 * i;
                 let (base, count) = (u24_at(table, at)?, u32::from(*table.get(at + 3)?));
                 fits(base + count < 0x11_0000 && base >= last)?;
@@ -262,7 +273,7 @@ fn variations_valid(table: &[u8], extended: bool, steps: &mut usize) -> Option<(
             fits(count <= table.len().checked_sub(mappings + 4)? / record)?;
             let mut last = 0;
             for i in 0..count {
-                *steps += 1;
+                steps.spend(1)?;
                 let code = u24_at(table, mappings + 4 + record * i)?;
                 fits(code < 0x11_0000 && code >= last)?;
                 last = code + 1;
@@ -276,14 +287,14 @@ fn variations_valid(table: &[u8], extended: bool, steps: &mut usize) -> Option<(
 /// `cmap` table, no segment starts after it ends, and glyph-array offsets
 /// stay within the table, but for a final 0xFFFF segment. Returns the order
 /// of its segments.
-fn segment_delta_valid(table: &[u8], steps: &mut usize) -> Option<SegmentOrder> {
+fn segment_delta_valid(table: &[u8], steps: &mut Visits) -> Option<SegmentOrder> {
     let limit = table.len();
     let fits = |ok: bool| ok.then_some(());
     // The subtable is measured to the end of `cmap`, whatever its length says.
     fits(limit >= 16)?;
     let segments = usize::from(u16_at(table, 6)? / 2);
     fits(limit >= 16 + 8 * segments)?;
-    *steps += segments;
+    steps.spend(segments)?;
     let (starts, offsets) = (16 + 2 * segments, 16 + 6 * segments);
     let glyph_ids = offsets + 2 * segments;
     let (mut order, mut last_start, mut last_end) = (SegmentOrder::Sorted, 0, 0);
@@ -396,7 +407,7 @@ enum Kept {
 impl Kept {
     /// Validates the subtable `sub` (its bytes to the end of the `cmap`
     /// table); `steps` counts the records read.
-    fn of(sub: &[u8], steps: &mut usize) -> Self {
+    fn of(sub: &[u8], steps: &mut Visits) -> Self {
         match u16_at(sub, 0) {
             Some(n @ (14 | 15)) => variations_valid(sub, n == 15, steps)
                 .map_or(Self::None, |()| Self::Variations { extended: n == 15 }),
@@ -505,11 +516,12 @@ pub(crate) fn parse(
             *kept = result;
             continue;
         }
-        let mut steps = 0;
+        let mut visits = Visits(Some(work.remaining()));
         // An offset outside the table is validated as an empty subtable.
-        *kept = Kept::of(bytes.get(*offset..).unwrap_or_default(), &mut steps);
+        *kept = Kept::of(bytes.get(*offset..).unwrap_or_default(), &mut visits);
+        let remaining = visits.0.ok_or(Error::Policy("font work"))?;
+        work.take(work.remaining() - remaining);
         last = Some((*offset, *kept));
-        charge(work, steps)?;
     }
     let validated = &*validated;
     for &record in records.as_slice() {
