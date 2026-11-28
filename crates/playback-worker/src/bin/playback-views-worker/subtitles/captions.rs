@@ -115,7 +115,7 @@ fn video_codec(name: &[u8]) -> Option<CodecId> {
 
 fn coding(codec: CodecId, configuration: &[u8]) -> Result<cc::VideoCoding> {
     let codec = match codec {
-        CodecId::H264 => Codec::H264,
+        CodecId::H264 => Codec::Avc,
         CodecId::Hevc => Codec::Hevc,
         CodecId::Mpeg2Video => return Ok(cc::VideoCoding::Mpeg2Pes),
         _ => return Err("caption video codec unsupported".into()),

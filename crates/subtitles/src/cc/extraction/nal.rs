@@ -62,7 +62,7 @@ use crate::cc::video;
 use crate::cc::video::hevc::Reference;
 use crate::cc::video::nal::{
     Codec, Framing, SEI_RECOVERY_POINT, SEI_USER_DATA_REGISTERED, Timing, configuration_units,
-    nal_units, sei_messages,
+    is_sei, nal_type, nal_units, payload, sei_messages,
 };
 use avc::{AvcState, BWindow};
 use hevc::HevcState;
@@ -213,7 +213,7 @@ impl NalDecode {
             framing,
             time_base,
             tables: match codec {
-                Codec::H264 => Tables::Avc(video::avc::Tables::new(pool)),
+                Codec::Avc => Tables::Avc(video::avc::Tables::new(pool)),
                 Codec::Hevc => Tables::Hevc(video::hevc::Tables::new(pool)),
             },
             pictures: DecodedPictures::new(pool),
@@ -260,7 +260,7 @@ impl NalDecode {
             decode.settle(out);
             decode.pictures.flush(collect(&mut decode.leaving));
             match decode.codec {
-                Codec::H264 => decode.emit_avc(out),
+                Codec::Avc => decode.emit_avc(out),
                 Codec::Hevc => decode.emit(out),
             }
             decode.progress.pending = None;
@@ -329,11 +329,11 @@ impl NalDecode {
         };
         let mut recovery = None;
         for nal in nal_units(data, self.framing) {
-            let Some(kind) = self.codec.nal_type(nal) else {
+            let Some(kind) = nal_type(self.codec, nal) else {
                 continue;
             };
-            let payload = self.codec.payload(nal);
-            if self.codec.is_sei(kind) {
+            let payload = payload(self.codec, nal);
+            if is_sei(self.codec, kind) {
                 // The reference takes no captions from HEVC suffix SEI.
                 if !(self.codec == Codec::Hevc && kind == kinds::SUFFIX_SEI) {
                     recovery = recovery.or(self.read_sei(payload)?);
@@ -397,7 +397,7 @@ impl NalDecode {
         let is_set = matches!(
             (self.codec, kind),
             (
-                Codec::H264,
+                Codec::Avc,
                 triergon_framing::avc::SPS | triergon_framing::avc::PPS
             ) | (Codec::Hevc, kinds::SPS | kinds::PPS)
         );
@@ -435,8 +435,8 @@ impl NalDecode {
     pub(super) fn configure(&mut self, record: &[u8]) -> Result<()> {
         self.step(|decode| {
             for nal in configuration_units(decode.codec, record) {
-                if let Some(kind) = decode.codec.nal_type(nal) {
-                    let changed = decode.parameter_set(kind, decode.codec.payload(nal))?;
+                if let Some(kind) = nal_type(decode.codec, nal) {
+                    let changed = decode.parameter_set(kind, payload(decode.codec, nal))?;
                     decode.progress.hevc.changed_sps |= changed;
                 }
             }
@@ -554,7 +554,7 @@ impl NalDecode {
         let mut recovery = None;
         let mut result = Ok(());
         let captions = &mut self.captions;
-        let h264 = self.codec == Codec::H264;
+        let h264 = self.codec == Codec::Avc;
         let wanted = |kind| kind == SEI_USER_DATA_REGISTERED || h264 && kind == SEI_RECOVERY_POINT;
         sei_messages(
             payload,

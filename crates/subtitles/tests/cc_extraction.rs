@@ -253,7 +253,7 @@ fn h264_frames_leave_in_order_count_order_with_their_times() {
     // Case h264-a53-ts: the reference outputs I0 B2 B4 P6 B8 B10 P12,
     // each lasting the VUI's two ticks of 1001/60000 s.
     let units = avc_stream(&AvcSps::default(), &avc_gop(0), &[0]);
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let frames = extract(coding, ts_packets(&units));
     assert_eq!(tags(&frames), [[0], [2], [3], [1], [5], [6], [4]]);
     assert!(frames.windows(2).all(|w| w[0].0 < w[1].0));
@@ -340,7 +340,7 @@ fn sei_captions_are_the_processed_atsc_t35_constructs_in_presentation_order() {
             (annex_b(&nals), 90_000 + i64::from(lsb) / 2 * 3003)
         })
         .collect();
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let frames = extract(coding, ts_packets(&units));
     let expected: Vec<Vec<u8>> = [0, 2, 1, 5, 6, 4]
         .into_iter()
@@ -382,7 +382,7 @@ fn h264_ignores_no_output_of_prior_pics_flag() {
         ..AvcSlice::default()
     };
     units[7].0 = avc_au(Some(&sps), 7, &slice, 0);
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let frames = extract(coding, ts_packets(&units));
     assert_eq!(frames.len(), 14);
     assert_eq!(tags(&frames)[6], [4]);
@@ -401,7 +401,7 @@ fn h264_drops_a_picture_that_leaves_after_a_later_one() {
         (1, false, 6, 3),
     ];
     let units = avc_stream(&AvcSps::default(), &pictures, &[0]);
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let frames = extract(coding, ts_packets(&units));
     assert_eq!(tags(&frames), [[0], [2], [4], [1]]);
 }
@@ -445,7 +445,7 @@ fn h264_streams_starting_at_an_intra_picture_recover_when_it_leaves() {
         nals.push(avc_slice(&slice, 0));
         annex_b(&nals)
     };
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     units[0].0 = with_sets(0, false);
     let frames = extract(coding, ts_packets(&units));
     assert_eq!(tags(&frames), [[0], [4], [5], [7], [8], [6]]);
@@ -481,7 +481,7 @@ fn h264_memory_management_operation_5_starts_a_new_order() {
         ..AvcSlice::default()
     };
     units[4].0 = avc_au(None, 4, &slice, 0);
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let frames = extract(coding, ts_packets(&units));
     assert_eq!(
         tags(&frames),
@@ -491,7 +491,7 @@ fn h264_memory_management_operation_5_starts_a_new_order() {
 
 #[test]
 fn h264_frame_durations_come_from_the_vui_or_the_first_decode_steps() {
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let pictures: Vec<_> = (0..30).map(|n| (0, true, 0, n % 16)).collect();
     let stream = |sps: &AvcSps| {
         let mut units = avc_stream(sps, &pictures[..1], &[0]);
@@ -570,7 +570,7 @@ fn estimated(jump: bool, times: impl Fn(i64) -> (i64, Option<i64>)) -> Vec<Optio
             duration: None,
         }
     });
-    let frames = extract(VideoCoding::Nal(Codec::H264, Framing::StartCodes), packets);
+    let frames = extract(VideoCoding::Nal(Codec::Avc, Framing::StartCodes), packets);
     assert_eq!(frames.len(), 40);
     frames.iter().map(|f| f.1).collect()
 }
@@ -677,7 +677,7 @@ fn durations(
         dts: None,
         duration: None,
     });
-    let frames = extract(VideoCoding::Nal(Codec::H264, framing), packets);
+    let frames = extract(VideoCoding::Nal(Codec::Avc, framing), packets);
     frames.iter().map(|f| f.1).collect()
 }
 
@@ -728,7 +728,7 @@ fn h264_sequences_reordering_more_than_16_frames_are_not_taken() {
     // The reference takes a bitstream restriction's max_num_reorder_frames
     // up to 16, above max_dec_frame_buffering too, and outputs nothing for a
     // sequence stating 17.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     for (reorder, count) in [(16, 7), (17, 0)] {
         let sps = AvcSps {
             reorder: Some(reorder),
@@ -757,7 +757,7 @@ fn h264_reorder_depth_without_a_bitstream_restriction() {
     // Probe p57: without a bitstream restriction nothing leaves before the
     // seventh picture, and B2's displacement (2) becomes the depth: the
     // pyramid leaves in full.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let sps = AvcSps {
         reorder: None,
         max_ref_frames: 3,
@@ -775,7 +775,7 @@ fn h264_depth_grows_to_the_displacement_of_a_picture() {
     // Probe p57: without a bitstream restriction nothing leaves before the
     // seventh picture, so B2 (two pictures above it) is not late; the depth
     // becomes 2 and the second pyramid leaves in full.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let sps = AvcSps {
         reorder: None,
         max_ref_frames: 2,
@@ -814,7 +814,7 @@ fn h264_start_of_a_stream_holds_its_pictures() {
     // Probes p27 and p47: without a bitstream restriction nothing leaves
     // before the seventh picture; until picture 20 one picture waits; then
     // the depth (0 here) applies.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let kept = |at: u32, above: u32| {
         let frames = extract(coding, ts_packets(&avc_late_b(at, above, 40)));
         tags(&frames).iter().any(|tags| tags == &[at as u8])
@@ -831,7 +831,7 @@ fn h264_picture_far_below_the_last_decoded_leaves_at_once() {
     // Probes p22, p23 and p87; case h264-far-back-ts: a picture below the
     // last 16 pictures decoded is output after those waiting, not dropped;
     // one above the 16th is late.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     for (above, kept) in [(16, true), (15, false)] {
         let frames = extract(coding, ts_packets(&avc_late_b(30, above, 40)));
         let order = tags(&frames);
@@ -885,7 +885,7 @@ fn h264_stream_starting_at_an_intra_picture_with_memory_management_operation_5()
         nals.push(avc_slice(&slice, 0));
         annex_b(&nals)
     };
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     units[0].0 = first(false);
     assert_eq!(
         tags(&extract(coding, ts_packets(&units))),
@@ -946,7 +946,7 @@ fn h264_field_pairs_leave_as_one_frame() {
         assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), expected_pts);
         assert!(frames.iter().all(|f| f.1 == Some(1501)));
     };
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let separate: Vec<_> = fields
         .iter()
         .map(|(nals, pts)| (annex_b(nals), *pts))
@@ -1007,7 +1007,7 @@ fn h264_order_count_type_1() {
             (au, 90_000 + i64::from(poc) / 2 * 3003)
         })
         .collect();
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let frames = extract(coding, ts_packets(&units));
     assert_eq!(tags(&frames), [[0], [2], [3], [1], [4]]);
     assert!(frames.windows(2).all(|w| w[0].0 < w[1].0));
@@ -1035,11 +1035,11 @@ fn h264_length_prefixed_nal_units_give_the_same_frames() {
         .collect();
     assert_eq!(
         extract(
-            VideoCoding::Nal(Codec::H264, Framing::Lengths(4)),
+            VideoCoding::Nal(Codec::Avc, Framing::Lengths(4)),
             ts_packets(&prefixed)
         ),
         extract(
-            VideoCoding::Nal(Codec::H264, Framing::StartCodes),
+            VideoCoding::Nal(Codec::Avc, Framing::StartCodes),
             ts_packets(&units)
         )
     );
@@ -1079,7 +1079,7 @@ fn h264_parameter_sets_can_come_from_the_configuration_record_alone() {
     // and without them no picture is decoded. A stream read from its second
     // IDR picture, as after a seek, gives that stream's frames too.
     let sps = AvcSps::default();
-    let coding = VideoCoding::Nal(Codec::H264, Framing::Lengths(4));
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::Lengths(4));
     let gop = [avc_gop(0), avc_gop(0)].concat();
     let samples = |in_band: bool| -> Vec<(Vec<u8>, i64)> {
         gop.iter()
@@ -1547,7 +1547,7 @@ fn h264_intra_pictures_before_recovery_are_kept() {
     // Probe p89 I-k3-r2; case h264-start-intra-run-ts: with reorder 2 the two
     // pictures above the first intra picture are not recovered, but intra
     // ones are output.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let sps = AvcSps {
         reorder: Some(2),
         ..AvcSps::default()
@@ -1569,7 +1569,7 @@ fn h264_a_b_picture_among_the_first_21_drops_the_first_above_the_intra_picture()
     // Probes p89d, p89e; case h264-start-b-window-ts: without a restriction
     // a B picture at index 14 or 20 drops picture 1 and keeps the intra
     // picture, one at 21 does not.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let sps = AvcSps {
         reorder: None,
         ..AvcSps::default()
@@ -1588,7 +1588,7 @@ fn h264_a_b_picture_among_the_first_21_drops_the_first_above_the_intra_picture()
 fn h264_a_non_reference_intra_picture_with_frame_num_0_does_not_recover() {
     // Probe p91 fn-k5R-n; case h264-start-nonref-ts: the reference intra
     // picture at index 5 is the first; picture 6 is the first output.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let sps = AvcSps {
         reorder: None,
         ..AvcSps::default()
@@ -1610,7 +1610,7 @@ fn h264_a_recovery_point_above_the_intra_picture_recovers_from_it() {
     // Probe p90 pb-c1-r2; case h264-recovery-above-ts: the recovery point
     // names P50; B46 below it is the second picture above the intra picture
     // with reorder 2 and is dropped, B48 is kept.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let sps = AvcSps {
         reorder: Some(2),
         ..AvcSps::default()
@@ -1650,7 +1650,7 @@ fn avc_gap_then_step(sps: &AvcSps) -> Vec<(Vec<u8>, i64)> {
 #[test]
 fn h264_a_gap_blocks_the_depth_raise_only_when_gaps_are_not_allowed() {
     // Probe p88c; cases h264-gap-jump-ts and h264-gap-allowed-ts.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     for gaps_allowed in [false, true] {
         let sps = AvcSps {
             reorder: None,
@@ -1667,7 +1667,7 @@ fn h264_a_stated_depth_of_0_is_raised_by_a_b_picture_up_to_index_20() {
     // Probe p88 B-k20, B-k21; case h264-stated-b20-ts: a B picture one below
     // the P frame before it raises reorder 0 to 1 at index 20, not at 21; the
     // B picture one below a step of 4 at 41 is kept only then.
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let sps = AvcSps {
         reorder: Some(0),
         ..AvcSps::default()
@@ -1729,7 +1729,7 @@ fn a_refused_push_or_finish_leaves_the_extractor_as_it_was() {
     // durations estimated from the decode times, a start without an IDR
     // picture with a B picture among the first 21, and HEVC pictures not
     // decoded and discarded after an end of sequence.
-    let h264 = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let h264 = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let hevc = VideoCoding::Nal(Codec::Hevc, Framing::StartCodes);
     let mut pictures = avc_gop(0);
     pictures.extend(

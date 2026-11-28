@@ -12,8 +12,10 @@ use triergon_bitstream::{BitError, BitSource};
 use triergon_core::{Budget, BudgetVec};
 use triergon_framing::{
     avc, hevc,
-    nal::{AnnexBUnits, Codec as Coding, skip_vui_to_timing, split_length_prefixed},
+    nal::{AnnexBUnits, skip_vui_to_timing, split_length_prefixed},
 };
+
+pub use triergon_framing::nal::Codec;
 
 /// How an access unit delimits its NAL units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +34,7 @@ impl Framing {
     #[must_use]
     pub fn of_configuration(codec: Codec, record: &[u8]) -> Self {
         let at = match codec {
-            Codec::H264 => 4,
+            Codec::Avc => 4,
             Codec::Hevc => 21,
         };
         record
@@ -41,43 +43,25 @@ impl Framing {
     }
 }
 
-/// The video coding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Codec {
-    /// H.264 (ITU-T H.264).
-    H264,
-    /// HEVC (ITU-T H.265).
-    Hevc,
+/// The `nal_unit_type` bits, also for incomplete or malformed headers.
+pub(crate) fn nal_type(codec: Codec, nal: &[u8]) -> Option<u8> {
+    let &first = nal.first()?;
+    Some(match codec {
+        Codec::Avc => first & 0x1f,
+        Codec::Hevc => (first >> 1) & 0x3f,
+    })
 }
 
-impl Codec {
-    /// A NAL unit's `nal_unit_type`.
-    #[must_use]
-    pub(crate) fn nal_type(self, nal: &[u8]) -> Option<u8> {
-        let &first = nal.first()?;
-        Some(match self {
-            Self::H264 => first & 0x1f,
-            Self::Hevc => (first >> 1) & 0x3f,
-        })
-    }
+/// The NAL unit after its fixed header.
+pub(crate) fn payload(codec: Codec, nal: &[u8]) -> &[u8] {
+    nal.get(codec.minimum_header_bytes()..).unwrap_or_default()
+}
 
-    /// The NAL unit after its header.
-    #[must_use]
-    pub(crate) fn payload(self, nal: &[u8]) -> &[u8] {
-        let header = match self {
-            Self::H264 => 1,
-            Self::Hevc => 2,
-        };
-        nal.get(header..).unwrap_or_default()
-    }
-
-    /// True for an SEI NAL unit (HEVC: prefix or suffix).
-    #[must_use]
-    pub(crate) fn is_sei(self, nal_type: u8) -> bool {
-        match self {
-            Self::H264 => nal_type == avc::SEI,
-            Self::Hevc => matches!(nal_type, hevc::PREFIX_SEI | hevc::SUFFIX_SEI),
-        }
+/// True for an SEI NAL unit (HEVC: prefix or suffix).
+pub(crate) fn is_sei(codec: Codec, nal_type: u8) -> bool {
+    match codec {
+        Codec::Avc => nal_type == avc::SEI,
+        Codec::Hevc => matches!(nal_type, hevc::PREFIX_SEI | hevc::SUFFIX_SEI),
     }
 }
 
@@ -91,7 +75,7 @@ pub(crate) struct Timing {
 /// The VUI's timing, `None` without it or with a zero field.
 pub(crate) fn vui_timing(
     bits: &mut impl BitSource,
-    codec: Coding,
+    codec: Codec,
 ) -> Result<Option<Timing>, BitError> {
     if !skip_vui_to_timing(bits, codec)? {
         return Ok(None);
@@ -161,7 +145,7 @@ pub(crate) fn configuration_units(codec: Codec, record: &[u8]) -> impl Iterator<
     // Where the next unit's 16-bit length is, the units left in the current
     // list and the lists after it.
     let (mut at, mut left, mut lists) = match codec {
-        Codec::H264 => (6, record.get(5).map_or(0, |b| usize::from(b & 0x1f)), 1),
+        Codec::Avc => (6, record.get(5).map_or(0, |b| usize::from(b & 0x1f)), 1),
         Codec::Hevc => (23, 0, record.get(22).map_or(0, |&b| usize::from(b))),
     };
     std::iter::from_fn(move || {
@@ -173,7 +157,7 @@ pub(crate) fn configuration_units(codec: Codec, record: &[u8]) -> impl Iterator<
             // An `avcC` record's PPS count is one byte; each `hvcC` array
             // starts with its NAL type byte and a 16-bit count.
             let count = match codec {
-                Codec::H264 => record.get(at).map(|&b| (1, usize::from(b))),
+                Codec::Avc => record.get(at).map(|&b| (1, usize::from(b))),
                 Codec::Hevc => record
                     .get(at + 1..at + 3)
                     .map(|n| (3, usize::from(u16::from_be_bytes([n[0], n[1]])))),
@@ -348,11 +332,11 @@ mod tests {
         );
         assert_eq!(seen, [(4, vec![0, 0, 1, 0xff]), (5, vec![0x42])]);
         assert_eq!(
-            Codec::Hevc.nal_type(&[0x4e, 0x01, 4]),
+            nal_type(Codec::Hevc, &[0x4e, 0x01, 4]),
             Some(hevc::PREFIX_SEI)
         );
-        assert_eq!(Codec::Hevc.payload(&[0x4e, 0x01, 4]), [4]);
-        assert_eq!(Codec::H264.nal_type(&[0x65, 0]), Some(avc::IDR));
+        assert_eq!(payload(Codec::Hevc, &[0x4e, 0x01, 4]), [4]);
+        assert_eq!(nal_type(Codec::Avc, &[0x65, 0]), Some(avc::IDR));
     }
 
     #[test]

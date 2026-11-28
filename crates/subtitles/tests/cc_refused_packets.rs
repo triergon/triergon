@@ -208,7 +208,7 @@ fn a_refused_access_unit_leaves_the_extractor_as_it_was() {
             work: 0,
         },
     ];
-    let coding = VideoCoding::Nal(Codec::H264, Framing::StartCodes);
+    let coding = VideoCoding::Nal(Codec::Avc, Framing::StartCodes);
     let expected = extract(coding, 1 << 20, &packets, &[]);
     assert_eq!(expected.len(), 40);
     assert!(expected.iter().all(|frame| frame.1 == Some(3003)));

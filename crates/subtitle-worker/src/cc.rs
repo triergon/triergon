@@ -166,8 +166,8 @@ fn coding(codec: Option<CodecId>, configuration: &[u8]) -> Result<VideoCoding> {
     Ok(match codec {
         Some(CodecId::Mpeg2Video) => VideoCoding::Mpeg2Pes,
         Some(CodecId::H264) => VideoCoding::Nal(
-            Codec::H264,
-            Framing::of_configuration(Codec::H264, configuration),
+            Codec::Avc,
+            Framing::of_configuration(Codec::Avc, configuration),
         ),
         Some(CodecId::Hevc) => VideoCoding::Nal(
             Codec::Hevc,

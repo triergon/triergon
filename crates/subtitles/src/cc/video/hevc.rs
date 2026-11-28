@@ -9,7 +9,7 @@ use super::nal::{LastPayload, Timing, vui_timing};
 use triergon_bitstream::{BitError, BitSource, Rbsp};
 use triergon_core::{Budget, BudgetVec, Result};
 use triergon_framing::{
-    nal::{Codec as Coding, skip_hevc_profile_tier_level},
+    nal::{Codec, skip_hevc_profile_tier_level},
     picture_output::HevcLimits,
 };
 
@@ -385,7 +385,7 @@ impl Tables {
         }
         bits.read(2)?; // sps_temporal_mvp_enabled_flag, strong_intra_smoothing_enabled_flag
         let timing = if bits.flag()? {
-            vui_timing(bits, Coding::Hevc).ok().flatten()
+            vui_timing(bits, Codec::Hevc).ok().flatten()
         } else {
             None
         };

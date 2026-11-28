@@ -133,7 +133,7 @@ fn video_extraction_takes_any_bytes() {
             Framing::Lengths(4),
             Framing::Lengths(1),
         ] {
-            for codec in [Codec::H264, Codec::Hevc] {
+            for codec in [Codec::Avc, Codec::Hevc] {
                 run(VideoCoding::Nal(codec, framing), &units);
             }
         }
@@ -149,7 +149,7 @@ fn an_h264_scaling_delta_out_of_range_rejects_the_parameter_set() {
     let pool = Budget::new(1 << 20).expect("pool");
     let mut extractor = CaptionExtractor::new(
         &pool,
-        VideoCoding::Nal(Codec::H264, Framing::StartCodes),
+        VideoCoding::Nal(Codec::Avc, Framing::StartCodes),
         (1, 90_000),
     );
     let packet = VideoPacket {
@@ -172,7 +172,7 @@ fn nal_lengths_past_the_access_unit_or_of_no_size_frame_nothing() {
     for size in [0, 4] {
         let mut extractor = CaptionExtractor::new(
             &pool,
-            VideoCoding::Nal(Codec::H264, Framing::Lengths(size)),
+            VideoCoding::Nal(Codec::Avc, Framing::Lengths(size)),
             (1, 90_000),
         );
         let packet = VideoPacket {

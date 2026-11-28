@@ -499,8 +499,8 @@ fn caption_fixture(b: &Budget) -> (Vec<CaptionUnit>, Vec<u8>, CaptionVideo, u64)
     let configuration = avc_configuration(video[0]);
     let clock = CaptionVideo {
         coding: cc::VideoCoding::Nal(
-            Codec::H264,
-            Framing::of_configuration(Codec::H264, &configuration),
+            Codec::Avc,
+            Framing::of_configuration(Codec::Avc, &configuration),
         ),
         time_base: video[0].configuration.track.base.require().unwrap(),
         max_packet_bytes: PACKET_LIMIT,

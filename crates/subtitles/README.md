@@ -68,7 +68,7 @@ until `Ready`, then `take_output`.
 | `dvb` | `SourceConfiguration`, `DvbPacket`: a service's configuration and its packets with their original clocks |
 | `pgs` | `SegmentIter`: segments of a packet or SUP stream; `Clock`: the timestamps supplied with a PGS packet |
 | `dvd` | `vobsub` (`.idx` text), `program_stream` (MPEG-2 program streams) |
-| `cc` | `video::nal::{Codec, Framing}`: how a video stream carries its NAL units, for `compat::cc::VideoCoding` |
+| `cc` | `video::nal::Framing` describes how a video stream carries its NAL units. The re-exported `triergon_framing::nal::Codec` identifies AVC or HEVC. |
 | `context` | `Builder`: track header, metadata and attachment bytes handed to a renderer |
 | `compat::dvb` | `Decoder`, `Status`, `Options`, `AutomaticPalette`; `PesParser` (PES data field to codec packets) |
 | `compat::pgs` | `Decoder`, `Status`, `DecodedPacket`, `Subtitle`, `Rect`, `Refusal`, `Limits`, `Options` |
