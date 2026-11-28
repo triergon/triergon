@@ -77,8 +77,7 @@ fn short_filtered_frames_against_reference() {
 #[test]
 #[ignore = "requires the pinned capture reference worker for this target"]
 fn capture_resolutions_against_reference() {
-    use triergon_capture::pixel::Orientation;
-    use triergon_capture::{Session, SessionConfig};
+    use triergon_capture::{Orientation, Session, SessionConfig};
 
     let reference = PathBuf::from(env::var_os("CAPTURE_REFERENCE").expect("set CAPTURE_REFERENCE"));
     let mut root = PathBuf::from(env::var_os("CAPTURE_PROBE_DIR").expect("set CAPTURE_PROBE_DIR"));

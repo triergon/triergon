@@ -11,7 +11,7 @@ caller.
 ## Usage
 
 ```rust
-use triergon_capture::{Session, SessionConfig, pixel::Orientation};
+use triergon_capture::{Orientation, Session, SessionConfig};
 
 let mut session = Session::open(&SessionConfig::with_rate_rule(320, 180, 500_000))?;
 let rgba = vec![0u8; 320 * 180 * 4];           // one frame from the caller
@@ -23,9 +23,8 @@ assert!(report.picture.key && out.len() == report.ts_bytes && out.len() % 188 ==
 ```
 
 `SessionConfig` holds `width`, `height`, `bit_rate`, `max_rate`, `vbv_bits`, `gop` and
-`mux` (a `mux::MuxConfig`). `SessionConfig::with_rate_rule(width, height, b)` sets
-`max_rate = b·7/5`, `vbv_bits = b/7`, `gop = 30` and the default multiplex. The
-component crates are re-exported as `pixel`, `mpeg1` and `mux`. `Session::geometry()`
+`mux` (a `MuxConfig`). `SessionConfig::with_rate_rule(width, height, b)` sets
+`max_rate = b·7/5`, `vbv_bits = b/7`, `gop = 30` and the default multiplex. `Session::geometry()`
 gives the visible and coded sizes. The optional `reference-trace` feature exposes the
 last converted input, reconstructed picture and accumulated VBV underflow bits through
 `converted()`, `reconstruction()` and `vbv_underflow_bits()`.
@@ -56,7 +55,7 @@ does on Linux AArch64.
   | `Pixel` | geometry not even, zero or above 4094; RGBA shorter than `width × height × 4` |
   | `Encoder` | rate or intra period outside the encodable range, or a refused storage charge |
   | `Mux` | a `MuxConfig` field the writer cannot represent (names, PIDs, program number, stream type) |
-  | `Sink` | the sink refused or partially wrote the frame (`Sink::send` returned `false`) |
+  | `Sink` | the sink refused or partially wrote the frame (`Sink::send` returned `Err(SinkError)`) |
   | `Closed` | an earlier `Sink` failure poisoned the session; open a new one |
 
 - The session's buffers and the encoder's budgeted storage are reused across frames.

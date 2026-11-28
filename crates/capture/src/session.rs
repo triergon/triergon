@@ -1,6 +1,6 @@
 //! One capture session: RGBA in, MPEG-1-in-TS bytes out.
 
-use crate::{CaptureError, Result};
+use crate::{CaptureError, Result, SinkError};
 use triergon_codec_mpeg1::{EncodedPicture, Encoder, EncoderConfig, FrameRate};
 use triergon_mpegts::mux::{MuxConfig, Muxer};
 #[cfg(feature = "reference-trace")]
@@ -9,16 +9,20 @@ use triergon_pixel::{CodedPicture, Converter, MacroblockGeometry, Orientation};
 
 /// Receives each frame's complete transport stream bytes.
 pub trait Sink {
-    /// Takes the bytes of one frame; `false` means they were refused or only partly
-    /// written, which fails the frame and closes the session.
-    fn send(&mut self, bytes: &[u8]) -> bool;
+    /// Takes all of one frame's bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] if the bytes were refused or only partly written.
+    /// The error closes the session.
+    fn send(&mut self, bytes: &[u8]) -> std::result::Result<(), SinkError>;
 }
 
 impl Sink for Vec<u8> {
     /// Appends the bytes; never refuses.
-    fn send(&mut self, bytes: &[u8]) -> bool {
+    fn send(&mut self, bytes: &[u8]) -> std::result::Result<(), SinkError> {
         self.extend_from_slice(bytes);
-        true
+        Ok(())
     }
 }
 
@@ -162,7 +166,7 @@ impl Session {
             picture.key,
             &mut self.ts,
         );
-        if !sink.send(&self.ts) {
+        if sink.send(&self.ts).is_err() {
             self.closed = true;
             return Err(CaptureError::Sink);
         }

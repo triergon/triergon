@@ -1,7 +1,8 @@
 //! Session-level behaviour of the capture pipeline (contract `session`).
 
-use triergon_capture::pixel::{self, Orientation};
-use triergon_capture::{CaptureError, Session, SessionConfig, Sink, mpeg1};
+use triergon_capture::{CaptureError, Orientation, Session, SessionConfig, Sink, SinkError};
+use triergon_codec_mpeg1::EncodeError;
+use triergon_pixel::Error;
 
 fn frame(w: usize, h: usize, seed: u32) -> Vec<u8> {
     (0..w * h * 4)
@@ -98,12 +99,12 @@ fn keepalive_reencodes_with_fresh_timing() {
 struct Failing(usize);
 
 impl Sink for Failing {
-    fn send(&mut self, _: &[u8]) -> bool {
+    fn send(&mut self, _: &[u8]) -> Result<(), SinkError> {
         if self.0 == 0 {
-            return false;
+            return Err(SinkError);
         }
         self.0 -= 1;
-        true
+        Ok(())
     }
 }
 
@@ -160,16 +161,16 @@ fn both_capture_geometries_and_rate_extremes_open() {
 fn invalid_requests_are_explicit_errors() {
     assert!(matches!(
         Session::open(&SessionConfig::with_rate_rule(63, 48, 1_000_000)),
-        Err(CaptureError::Pixel(pixel::Error::Geometry { .. }))
+        Err(CaptureError::Pixel(Error::Geometry { .. }))
     ));
     assert!(matches!(
         Session::open(&SessionConfig::with_rate_rule(64, 48, 0)),
-        Err(CaptureError::Encoder(mpeg1::EncodeError::BitRate(_)))
+        Err(CaptureError::Encoder(EncodeError::BitRate(_)))
     ));
     let mut s = Session::open(&SessionConfig::with_rate_rule(64, 48, 1_000_000)).unwrap();
     assert!(matches!(
         s.encode(&[0; 10], Orientation::TopDown, &mut Vec::new()),
-        Err(CaptureError::Pixel(pixel::Error::InputLength { .. }))
+        Err(CaptureError::Pixel(Error::InputLength { .. }))
     ));
 }
 
@@ -179,7 +180,7 @@ fn a_vbv_buffer_too_small_for_the_average_rate_is_refused_at_open() {
     c.vbv_bits = 1;
     assert_eq!(
         Session::open(&c).unwrap_err(),
-        CaptureError::Encoder(mpeg1::EncodeError::VbvBuffer(1))
+        CaptureError::Encoder(EncodeError::VbvBuffer(1))
     );
     c.vbv_bits = 83_334;
     assert!(Session::open(&c).is_ok());
@@ -191,7 +192,7 @@ fn the_rate_rule_saturates_a_rate_beyond_the_encoder() {
     assert_eq!(cfg.max_rate, u32::MAX);
     assert_eq!(
         Session::open(&cfg).unwrap_err(),
-        CaptureError::Encoder(mpeg1::EncodeError::BitRate(u32::MAX))
+        CaptureError::Encoder(EncodeError::BitRate(u32::MAX))
     );
 }
 
@@ -201,7 +202,7 @@ fn session_and_direct_encoder_share_gop_validation() {
     c.gop = 0;
     assert!(matches!(
         Session::open(&c),
-        Err(CaptureError::Encoder(mpeg1::EncodeError::Gop(0)))
+        Err(CaptureError::Encoder(EncodeError::Gop(0)))
     ));
 }
 

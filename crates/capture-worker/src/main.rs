@@ -19,8 +19,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use triergon_capture::pixel::{Orientation, PictureView, Plane};
-use triergon_capture::{Session, SessionConfig, Sink};
+use triergon_capture::{Orientation, PictureView, Plane, Session, SessionConfig, Sink, SinkError};
 use triergon_harness_runner::{BenchLine, Boundary, Timer, failed};
 
 struct HashSink {
@@ -35,16 +34,20 @@ impl HashSink {
             bytes: 0,
         }
     }
-}
 
-impl Sink for HashSink {
-    fn send(&mut self, bytes: &[u8]) -> bool {
+    fn update(&mut self, bytes: &[u8]) {
         for &b in bytes {
             self.hash ^= b as u64;
             self.hash = self.hash.wrapping_mul(0x0000_0100_0000_01B3);
         }
         self.bytes += bytes.len() as u64;
-        true
+    }
+}
+
+impl Sink for HashSink {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
+        self.update(bytes);
+        Ok(())
     }
 }
 
@@ -253,7 +256,7 @@ fn worker_main() -> ExitCode {
                 Err(e) => return fail(&e),
             };
             let mut hash = HashSink::new();
-            hash.send(&ts);
+            hash.update(&ts);
             if std::fs::write(&args[8], &ts).is_err() {
                 return fail("output");
             }
