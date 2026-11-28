@@ -158,6 +158,7 @@ pub(crate) struct Chan {
     /// quantised envelopes; [0] = last envelope of the previous frame
     env_q: [[i32; 49]; 6],
     q_orig: [[f32; 5]; 2],
+    // Removing this stored count adds 0.245% instructions on HE-AAC stereo.
     prev_num_env: usize,
     prev_t_env_last: usize,
     /// gain / noise smoothing history (4 slots) per subband

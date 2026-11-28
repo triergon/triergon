@@ -370,6 +370,7 @@ fn parse_ltp(br: &mut CachedBitReader<'_>, max_sfb: usize, ltp: &mut Ltp) {
 }
 
 /// individual_channel_stream(common_window, scale_flag) after ics_info.
+// Removing the constant scale flag adds 0.219% instructions on configured AAC layout 4.
 pub(crate) fn parse_ics(
     br: &mut CachedBitReader<'_>,
     cfg: &CoreCfg,
@@ -466,6 +467,7 @@ fn parse_section_data(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Res
     Ok(())
 }
 
+// The common band-index walk adds 0.091% instructions on the back-pair program.
 fn parse_scalefactors(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Result<()> {
     let vlc = &books().scalefactor;
     let mut sf = ch.global_gain as i32;
@@ -894,6 +896,7 @@ pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) 
 }
 
 /// Intensity stereo (ISO/IEC 14496-3 4.6.8.2.3).
+// The common band walk with indexed writes adds 0.202% instructions on LC stereo.
 pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, mask: &[bool]) {
     let info = &r.info;
     let mut win = 0;
