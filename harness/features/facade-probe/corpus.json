@@ -123901,11 +123901,6 @@
       "expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 97061
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
         "digest": 102889
       }
     },
@@ -123955,11 +123950,6 @@
         "4096"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 97061
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 0,
         "digest": 102889
@@ -124635,11 +124625,6 @@
       "expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 97061
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
         "digest": 102889
       }
     },
@@ -124689,11 +124674,6 @@
         "4096"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 97061
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 0,
         "digest": 102889
@@ -125786,11 +125766,6 @@
       "expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 97061
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
         "digest": 102889
       }
     },
@@ -125840,11 +125815,6 @@
         "4096"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 97061
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 0,
         "digest": 102889
@@ -127234,11 +127204,6 @@
       "expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 97061
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
         "digest": 102889
       }
     },
@@ -127288,11 +127253,6 @@
         "4096"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 97061
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 0,
         "digest": 102889

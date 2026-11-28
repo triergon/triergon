@@ -7,7 +7,7 @@
   "worker_operation": "facade-probe-",
   "contract": [
     "Probe the supplied prefix as bytes, and open it through the seekable and sequential adapters with the same read quantum as the reference AVIO callback. Use the FFmpeg 9.0.2 decode profile.",
-    "Bytes mode: a whole input is decided by triergon::probe_whole and by the format the reference's opener selects (av_probe_input_buffer2 over a non-seekable stream that ends with the input, at the default probe size); a shorter prefix by triergon::probe and the best-scoring format of av_probe_input_format3 over the zero-padded prefix whatever its score. Fold kind 3, the verdict (0 none, 1 FLAC, 2 MPEG audio, 3 ADTS, 4 AC-3 family, 5 Matroska, 6 ISO BMFF, 7 Ogg, 8 MPEG-TS), the carrier width, and 1 when the side asks for more bytes (the facade's Need, a reference score at most AVPROBE_SCORE_RETRY), else 0. FFmpeg names MPEG-TS without a packet spacing; for that verdict the reference worker folds the spacing the sync bytes of the first three packets inside the input follow, 0 if both or neither do.",
+    "Bytes mode: a whole input is decided by triergon::probe_whole and by the format the reference's opener selects (av_probe_input_buffer2 over a non-seekable stream that ends with the input, at the default probe size); a shorter prefix by triergon::probe and the best-scoring format of av_probe_input_format3 over the zero-padded prefix whatever its score. Fold kind 3, the verdict (0 none, 1 FLAC, 2 MPEG audio, 3 ADTS, 4 AC-3 family, 5 Matroska, 6 ISO BMFF, 7 Ogg, 8 MPEG-TS), the carrier width, and 1 when the side asks for more bytes (the facade's Need, a reference score at most AVPROBE_SCORE_RETRY), else 0. The reference names MPEG-TS without a packet spacing. Its worker derives the spacing from the aligned sync bytes or, when no aligned grid fits, a grid starting within one packet width. A shorter prefix is checked for a displaced grid once 580 bytes are available. A displaced grid needs three sync bytes, or two if the whole source ends before the third. TS188 wins a displaced tie.",
     "Adapters: both sides read the prefix as a whole stream through EOF. The facade decides with probe while bytes arrive and with probe_whole at the end; the reference opener probes at most 64 KiB, the facade's documented limit. Fold kind 3, the verdict, width 0 and replay presence; for an opened source read every byte back through EOF, check it against the prefix and fold its length. Report the bytes consumed before handoff as a trace diagnostic.",
     "A sequential source both sides name ISO BMFF is then read as a movie through the adapter: the facade's reader on a source without random access, the reference's MOV demuxer on a context that cannot seek, without parsers, timestamp fill-in or edit lists, so that its packets are the samples and its times the media clock. Fold kind 5 with each track's track_ID and time base, kind 4 with each packet's track_ID, size, presentation time and decode time followed by its bytes, and kind 6 with 0 where the source was read to its end and 1 where the read was refused or failed.",
     "No standard decides how much of a prefix a probe needs, which of two signatures wins, whether a probe searches for a displaced sync grid, or whether it names a format before it is sure: such a difference is entered by its cause with the rule each side follows. A deviation is entered only where the wire syntax decides that the input is not the format the reference names."
@@ -29788,38 +29788,6 @@
     },
     {
       "id": "blocking-354-ts188-junk-192-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "bytes-350-ts188-junk-1-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "bytes-350-ts188-junk-1-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "bytes-352-ts188-junk-128-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "bytes-352-ts188-junk-128-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "bytes-355-ts188-junk-32-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "bytes-355-ts188-junk-32-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "bytes-359-ts188-junk-7-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "bytes-359-ts188-junk-7-ts-whole",
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     },
     {

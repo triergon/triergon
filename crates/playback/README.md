@@ -129,11 +129,12 @@ packet view FFmpeg's demuxer gives of the same bytes, reproduced by the
 `compat::pes` (PES of selected PIDs, with demux boundaries and clocks).
 
 **Probing.** `probe::Probe` accepts MP4 opening boxes `ftyp`, `styp`, `moov`, `free`, `wide`
-and `mdat`. For TS, exactly one three-sync pattern must match in the
-389-byte prefix; a source that ends first is TS188 or M2TS192 when exactly one
-spacing has a sync byte at each of its offsets the source reaches, two at least
-(one packet and all or part of a second). `SelectedInput` replays the prefix
-before reading more.
+and `mdat`. For aligned transport, exactly one three-sync pattern must match
+in the 389-byte prefix. When neither aligned spacing fits, the probe checks up
+to 580 bytes for a transport grid starting within one packet width. If the
+source ends before the third sync byte, two at one spacing suffice. A tie
+between spacings is invalid. `SelectedInput` replays the prefix before
+reading more.
 `triergon_raw_video::PlaybackProbe` also detects AVC and HEVC Annex B.
 
 ## Supported

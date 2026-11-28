@@ -80128,11 +80128,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 9866039525565846298
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 5736117304529296598
       }
     },
@@ -80148,11 +80143,6 @@
         "188"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 9866039525565846298
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 5736117304529296598
@@ -80172,11 +80162,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 1669966909520240858
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 15986788762193242774
       }
     },
@@ -80192,11 +80177,6 @@
         "192"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 1669966909520240858
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 15986788762193242774
@@ -80216,11 +80196,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 13434182515803833466
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 9304260294767283766
       }
     },
@@ -80236,11 +80211,6 @@
         "1024"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 13434182515803833466
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 9304260294767283766
@@ -80260,11 +80230,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 13434182515803833466
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 9304260294767283766
       }
     },
@@ -80280,11 +80245,6 @@
         "4096"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 13434182515803833466
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 9304260294767283766
@@ -80644,11 +80604,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 13095040502417802084
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 8965118281381252384
       }
     },
@@ -80664,11 +80619,6 @@
         "188"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 13095040502417802084
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 8965118281381252384
@@ -80688,11 +80638,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 18436835487189791169
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 14306913266153241469
       }
     },
@@ -80708,11 +80653,6 @@
         "192"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 18436835487189791169
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 14306913266153241469
@@ -80732,11 +80672,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 16967805425192404389
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 12837883204155854689
       }
     },
@@ -80752,11 +80687,6 @@
         "1024"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 16967805425192404389
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 12837883204155854689
@@ -80776,11 +80706,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 16967805425192404389
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 12837883204155854689
       }
     },
@@ -80796,11 +80721,6 @@
         "4096"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 16967805425192404389
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 12837883204155854689
@@ -81438,11 +81358,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 17806791729447118446
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 13676869508410568746
       }
     },
@@ -81458,11 +81373,6 @@
         "188"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 17806791729447118446
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 13676869508410568746
@@ -81482,11 +81392,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 7396340002211008970
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 3266417781174459270
       }
     },
@@ -81502,11 +81407,6 @@
         "192"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 7396340002211008970
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 3266417781174459270
@@ -81526,11 +81426,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 16365225529118620913
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 12235303308082071213
       }
     },
@@ -81546,11 +81441,6 @@
         "1024"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 16365225529118620913
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 12235303308082071213
@@ -81570,11 +81460,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 16365225529118620913
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 12235303308082071213
       }
     },
@@ -81590,11 +81475,6 @@
         "4096"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 16365225529118620913
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 12235303308082071213
@@ -82430,11 +82310,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 2884330924714866114
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 17201152777387868030
       }
     },
@@ -82450,11 +82325,6 @@
         "188"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 2884330924714866114
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 17201152777387868030
@@ -82474,11 +82344,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 18011904516267883560
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 13881982295231333860
       }
     },
@@ -82494,11 +82359,6 @@
         "192"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 18011904516267883560
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 13881982295231333860
@@ -82518,11 +82378,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 6574626666070952345
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 2444704445034402645
       }
     },
@@ -82538,11 +82393,6 @@
         "1024"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 6574626666070952345
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 2444704445034402645
@@ -82562,11 +82412,6 @@
       "expected": {
         "packets": 1,
         "bytes": 16,
-        "digest": 6574626666070952345
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 16,
         "digest": 2444704445034402645
       }
     },
@@ -82582,11 +82427,6 @@
         "4096"
       ],
       "expected": {
-        "packets": 1,
-        "bytes": 16,
-        "digest": 6574626666070952345
-      },
-      "candidate_expected": {
         "packets": 1,
         "bytes": 16,
         "digest": 2444704445034402645

@@ -7,7 +7,7 @@
   "worker_operation": "probe-",
   "contract": [
     "Run the incremental container probe and the combined container and Annex B probe over the supplied prefix as a whole source with the declared read window. The reference opens the same prefix as a whole non-seekable stream with av_probe_input_buffer2 at the default probe size, reading in the same windows, and reads every byte back through EOF.",
-    "Fold kind 3, the verdict (0 unknown, 5 Matroska, 6 ISO BMFF, 8 MPEG-TS, 9 AVC, 10 HEVC), carrier-width evidence and replay presence. For an MPEG-TS verdict the candidate folds its selected spacing and the reference worker the spacing the sync bytes of the first three packets inside the input follow, as FFmpeg names MPEG-TS without one; otherwise both fold the same prefix fact, the spacing whose three H.222.0 sync positions hold 0x47 (sync at 0, 188 and 376 or at 4, 196 and 388), 0 if neither or both do.",
+    "Fold kind 3, the verdict (0 unknown, 5 Matroska, 6 ISO BMFF, 8 MPEG-TS, 9 AVC, 10 HEVC), carrier-width evidence and replay presence. For an MPEG-TS verdict the candidate folds its selected spacing. The reference worker derives the spacing from aligned sync bytes or, when no aligned grid fits, a grid starting within one packet width with three sync bytes, or two if the source ends before the third. A displaced tie has width 0. For other verdicts both fold the same prefix fact, the spacing whose three H.222.0 sync positions hold 0x47 (sync at 0, 188 and 376 or at 4, 196 and 388), 0 if neither or both do.",
     "Require the format or codec from the probe step to equal the format or codec returned by finish. For a selected container, fold the supplied prefix length and MD5 of the byte stream delivered by the returned source; the reference checks every byte its opener reads back against the prefix and hashes the prefix. For selected raw video, compare every replayed access unit and the terminal outcome with a fresh reader of the same prefix. Check source ranges, coded flags and the exact bytes of each unit against the original input.",
     "Load and truncate the input before the operation.",
     "No standard decides how many bytes identify a container, whether a probe searches for a displaced sync grid, or whether a player opens a file that starts with a movie fragment: such a difference is entered by its cause with the rule each side follows. A deviation is entered only where the wire syntax decides that the input is not the format the reference names."
@@ -19155,38 +19155,6 @@
   ],
   "open_cases": [
     {
-      "id": "playback-350-ts188-junk-1-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-350-ts188-junk-1-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-350-ts188-junk-1-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-350-ts188-junk-1-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-352-ts188-junk-128-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-352-ts188-junk-128-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-352-ts188-junk-128-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-352-ts188-junk-128-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
       "id": "playback-353-ts188-junk-188-ts-377",
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     },
@@ -19203,70 +19171,6 @@
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     },
     {
-      "id": "playback-355-ts188-junk-32-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-355-ts188-junk-32-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-355-ts188-junk-32-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-355-ts188-junk-32-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-359-ts188-junk-7-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-359-ts188-junk-7-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-359-ts188-junk-7-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-359-ts188-junk-7-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-350-ts188-junk-1-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-350-ts188-junk-1-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-350-ts188-junk-1-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-350-ts188-junk-1-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-352-ts188-junk-128-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-352-ts188-junk-128-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-352-ts188-junk-128-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-352-ts188-junk-128-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
       "id": "raw-353-ts188-junk-188-ts-377",
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     },
@@ -19280,38 +19184,6 @@
     },
     {
       "id": "raw-354-ts188-junk-192-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-355-ts188-junk-32-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-355-ts188-junk-32-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-355-ts188-junk-32-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-355-ts188-junk-32-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-359-ts188-junk-7-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-359-ts188-junk-7-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-359-ts188-junk-7-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-359-ts188-junk-7-ts-whole",
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     }
   ]
