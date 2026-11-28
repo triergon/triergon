@@ -43,12 +43,14 @@ pub(crate) fn word(b: &[u8], at: usize) -> Result<u32> {
 }
 /// Opens the movie of a selected MP4 input: reads its metadata within work budgets.
 #[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct Mp4Open<S: Source> {
-    input: InputCursor,
     source: SourceOwner<S>,
-    opener: MovieOpen,
+    input: InputCursor,
     request: Option<triergon_core::InputRequest>,
     failed: bool,
+    // Keep the transport fields at fixed offsets as the movie opener changes size.
+    opener: MovieOpen,
 }
 impl<S: Source> Mp4Open<S> {
     /// An opener that refuses out-of-source, truncated and zero-timescale media. Fails
