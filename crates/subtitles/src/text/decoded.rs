@@ -7,7 +7,7 @@ use triergon_core::{Bytes, Result, Rounding, TimeBase};
 /// duration stay distinct.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Clock {
-    /// Presentation time; `None` when unknown, as is `i64::MIN`.
+    /// Presentation time, or `None` when unknown.
     pub pts: Option<i64>,
     /// Decoding time, carried; the subtitle's times do not use it.
     pub dts: Option<i64>,
@@ -37,18 +37,19 @@ impl Subtitle {
     /// A subtitle of `ass` with the times the decode call gives a packet at
     /// `clock` in `packet_timebase`: the PTS in microseconds when both are
     /// known, and the duration in milliseconds, kept to 32 bits, as the end of
-    /// the display.
+    /// the display. The compatibility receiver reads a PTS of `i64::MIN`
+    /// as unknown.
     // Returning a bare subtitle costs 4.97% on the invalid ASS UTF-8 workload.
     pub(crate) fn at(ass: Bytes, clock: Clock, packet_timebase: Option<TimeBase>) -> Result<Self> {
         let pts = clock
             .pts
             .filter(|&pts| pts != i64::MIN)
-            .and_then(|pts| packet_timebase.map(|base| rescale(pts, base, 1_000_000)))
+            .and_then(|pts| rescale(pts, packet_timebase?, 1_000_000))
             .filter(|&pts| pts != i64::MIN);
         let duration = clock
             .duration
             .filter(|&duration| duration != 0)
-            .and_then(|duration| packet_timebase.map(|base| rescale(duration, base, 1000)))
+            .and_then(|duration| rescale(duration, packet_timebase?, 1000))
             .unwrap_or(0);
         let end = duration as u32;
         Ok(Self {
@@ -61,9 +62,9 @@ impl Subtitle {
 }
 
 /// `ticks` in `base` as whole `1/denominator` units, rounded to nearest with
-/// ties away from zero; `i64::MIN` when it does not fit.
-fn rescale(ticks: i64, base: TimeBase, denominator: u64) -> i64 {
+/// ties away from zero; `None` when it does not fit.
+fn rescale(ticks: i64, base: TimeBase, denominator: u64) -> Option<i64> {
     TimeBase::new(1, denominator)
         .and_then(|to| base.rescale(ticks, to, Rounding::NearestAway))
-        .unwrap_or(i64::MIN)
+        .ok()
 }
