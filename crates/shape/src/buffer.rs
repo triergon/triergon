@@ -689,7 +689,7 @@ impl Buffer {
     /// Copies the rest of the input to the output and makes the output the
     /// content.
     pub(crate) fn sync(&mut self) -> Result<()> {
-        debug_assert!(self.output != Output::None);
+        debug_assert_ne!(self.output, Output::None);
         self.next_glyphs(self.len() - self.idx)?;
         if self.output == Output::Separate {
             std::mem::swap(&mut self.info, &mut self.out);
