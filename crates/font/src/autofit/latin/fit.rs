@@ -7,6 +7,7 @@
 
 use super::super::hints::{
     Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point, SegmentSlice,
+    balance_three_stems,
 };
 use super::super::style::CoverageEntry;
 use super::super::tables::{SCRIPTS, STYLES};
@@ -364,35 +365,6 @@ impl Fitter<'_> {
         has_non_stem_edges
     }
 
-    #[inline]
-    fn balance_three_stems(&mut self) {
-        let count = self.edges.len();
-        // A lowercase m: six vertical edges sans serif, twelve with. Its three
-        // stems keep their even spacing if they had it.
-        if self.dim == Dimension::Horizontal && (count == 6 || count == 12) {
-            let [e1, e2, e3] = (if count == 6 { [0, 2, 4] } else { [1, 5, 9] }).map(EdgeId);
-            let dist1 = self.edges[e2].opos - self.edges[e1].opos;
-            let dist2 = self.edges[e3].opos - self.edges[e2].opos;
-            if abs(dist1 - dist2) < 8 {
-                let delta = self.edges[e3].pos - (2 * self.edges[e2].pos - self.edges[e1].pos);
-                let shift = |edge: &mut Edge| edge.pos = wrap(edge.pos - delta);
-                shift(&mut self.edges[e3]);
-                if let Some(link) = self.edges[e3].link {
-                    shift(&mut self.edges[link]);
-                }
-                // The serifs move with the stem.
-                if count == 12 {
-                    shift(&mut self.edges[EdgeId(8)]);
-                    shift(&mut self.edges[EdgeId(11)]);
-                }
-                self.edges[e3].flags.insert(EdgeFlags::DONE);
-                if let Some(link) = self.edges[e3].link {
-                    self.edges[link].flags.insert(EdgeFlags::DONE);
-                }
-            }
-        }
-    }
-
     /// Follows the stem for a nearby serif and places standalone edges.
     #[inline]
     fn fit_remaining(&mut self, anchor: &mut Option<EdgeId>) {
@@ -494,7 +466,7 @@ fn hint_edges(
     }
     let has_non_stem_edges =
         fit.fit_stems(&mut anchor, dim == Dimension::Vertical && top_to_bottom);
-    fit.balance_three_stems();
+    balance_three_stems::<false>(&mut fit.edges, dim);
     if has_non_stem_edges || anchor.is_none() {
         fit.fit_remaining(&mut anchor);
     }

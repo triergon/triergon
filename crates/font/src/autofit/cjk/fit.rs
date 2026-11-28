@@ -3,7 +3,9 @@
 //! standard widths and without the light, monochrome and LCD modes'
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PointFlags};
+use super::super::hints::{
+    Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PointFlags, balance_three_stems,
+};
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, wrap};
 use crate::work::charge;
@@ -234,35 +236,6 @@ impl Fitter<'_> {
     }
 
     #[inline]
-    fn balance_three_stems(&mut self, dim: Dimension) {
-        let count = self.edges.len();
-        // A lowercase m: six vertical edges sans serif, twelve with. Its three
-        // stems keep their even spacing if they had it.
-        if dim == Dimension::Horizontal && (count == 6 || count == 12) {
-            let [e1, e2, e3] = (if count == 6 { [0, 2, 4] } else { [1, 5, 9] }).map(EdgeId);
-            let span = abs(wrap(
-                (self.edges[e2].opos - self.edges[e1].opos)
-                    - (self.edges[e3].opos - self.edges[e2].opos),
-            ));
-            let stem = |e: EdgeId| self.edges[e].link.is_some_and(|link| link == e.next());
-            if stem(e1) && stem(e2) && stem(e3) && span < 8 {
-                let delta =
-                    wrap(self.edges[e3].pos - wrap(2 * self.edges[e2].pos - self.edges[e1].pos));
-                let mut shift = |e: EdgeId| self.edges[e].pos = wrap(self.edges[e].pos - delta);
-                shift(e3);
-                shift(e3.next());
-                // The serifs move with the stem.
-                if count == 12 {
-                    shift(EdgeId(8));
-                    shift(EdgeId(11));
-                }
-                self.edges[e3].flags.insert(EdgeFlags::DONE);
-                self.edges[e3.next()].flags.insert(EdgeFlags::DONE);
-            }
-        }
-    }
-
-    #[inline]
     fn align_serifs(&mut self, mut skipped: i32) -> i32 {
         // Serifs follow their base.
         for e in (0..self.edges.len()).map(EdgeId) {
@@ -337,7 +310,7 @@ fn hint_edges(
     };
     let anchored = fit.align_blues();
     let skipped = fit.fit_stems(dim, anchored);
-    fit.balance_three_stems(dim);
+    balance_three_stems::<true>(&mut fit.edges, dim);
     if skipped != 0 && fit.align_serifs(skipped) != 0 {
         fit.interpolate_remaining();
     }

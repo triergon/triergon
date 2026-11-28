@@ -10,7 +10,7 @@
 
 use crate::Orientation;
 use crate::fixed::Scale;
-use crate::fixed::wrap32::{div_fix, mul_fix, to_i32, wrap};
+use crate::fixed::wrap32::{abs, div_fix, mul_fix, to_i32, wrap};
 use crate::fixed_list::FixedList;
 use crate::outline::{Outline, PointKind};
 use crate::work::charge;
@@ -319,6 +319,53 @@ pub(super) type EdgeSlice<'a> = Records<&'a mut [Edge], EdgeId>;
 type Segments = Records<BudgetVec<Segment>, SegmentId>;
 pub(super) type SegmentSlice<'a> = Records<&'a [Segment], SegmentId>;
 pub(super) type SegmentSliceMut<'a> = Records<&'a mut [Segment], SegmentId>;
+
+/// Keeps the three vertical stems of an m evenly spaced when they began that
+/// way. CJK requires adjacent linked edges and measures spacing in 32 bits.
+#[inline]
+pub(super) fn balance_three_stems<const CJK: bool>(edges: &mut EdgeSlice<'_>, dim: Dimension) {
+    if dim != Dimension::Horizontal {
+        return;
+    }
+    let count = edges.len();
+    let [first, middle, last] = match count {
+        6 => [0, 2, 4],
+        12 => [1, 5, 9],
+        _ => return,
+    }
+    .map(EdgeId);
+    let span = (edges[middle].opos - edges[first].opos) - (edges[last].opos - edges[middle].opos);
+    if CJK
+        && [first, middle, last]
+            .into_iter()
+            .any(|edge| edges[edge].link != Some(edge.next()))
+    {
+        return;
+    }
+    if abs(if CJK { wrap(span) } else { span }) >= 8 {
+        return;
+    }
+    let placement = 2 * edges[middle].pos - edges[first].pos;
+    let delta = if CJK {
+        wrap(edges[last].pos - wrap(placement))
+    } else {
+        edges[last].pos - placement
+    };
+    let linked = edges[last].link;
+    let mut shift = |edge: EdgeId| edges[edge].pos = wrap(edges[edge].pos - delta);
+    shift(last);
+    if let Some(linked) = linked {
+        shift(linked);
+    }
+    if count == 12 {
+        shift(EdgeId(8));
+        shift(EdgeId(11));
+    }
+    edges[last].flags.insert(EdgeFlags::DONE);
+    if let Some(linked) = linked {
+        edges[linked].flags.insert(EdgeFlags::DONE);
+    }
+}
 
 /// A segment: consecutive points about aligned along a dimension.
 #[derive(Clone, Copy, Debug)]
