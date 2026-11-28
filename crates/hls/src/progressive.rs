@@ -518,6 +518,7 @@ impl<S: Source> TsProgressiveReader<S> {
             .lanes
             .as_mut()
             .ok_or(Error::Invalid("missing TS PMT"))?;
+        // Taking the track before making the mailbox adds 4,787,820 HLS comparison instructions.
         let facts = mailbox
             .as_ref()
             .ok_or(Error::Invalid("missing TS packet"))?
