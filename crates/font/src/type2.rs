@@ -1,5 +1,5 @@
 //! Byte-level decoding of Adobe Type 2 and CFF2 charstrings.
-//! Operator decoding retains its FreeType 2.15.0 notice (see `docs/provenance.md`).
+//! Operator decoding is translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use crate::cff::shared_integer;
 use crate::read::Reader;
@@ -7,8 +7,7 @@ use triergon_core::Result;
 
 /// A Type 2 operator code, including reserved codes.
 ///
-/// Constructing a code does not check whether its operator is available in a
-/// particular charstring version.
+/// Each interpreter applies its charstring version's set of allowed operators.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Opcode(u16);
