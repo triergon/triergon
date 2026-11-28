@@ -390,7 +390,7 @@ fn operation(
                     return Err(failure("current reply was refused"));
                 }
             }
-            TsProgressiveStep::Unit(unit) => {
+            TsProgressiveStep::Ready(unit) => {
                 if let TsProgressiveUnit::Video(ref unit) = unit
                     && unit
                         .clock
@@ -418,7 +418,7 @@ fn operation(
                 }
             }
             TsProgressiveStep::Yield => {}
-            TsProgressiveStep::End => break,
+            TsProgressiveStep::End(()) => break,
             TsProgressiveStep::Backpressure { .. } => {
                 return Err(failure("progressive pool backpressure"));
             }

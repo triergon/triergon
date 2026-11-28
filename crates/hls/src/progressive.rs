@@ -47,26 +47,8 @@ pub enum TsProgressiveUnit {
     },
 }
 
-/// One step of a [`TsProgressiveReader`].
-#[derive(Debug)]
-pub enum TsProgressiveStep {
-    /// The work budget ran out: advance again with more work.
-    Yield,
-    /// The source is pending on this request: provide a reply or advance again.
-    NeedInput(InputRequest),
-    /// The pool is full of output the caller still holds: release some, then
-    /// advance again.
-    Backpressure {
-        /// Bytes the step needed.
-        requested: usize,
-        /// Bytes the pool had free.
-        available: usize,
-    },
-    /// A completed unit.
-    Unit(TsProgressiveUnit),
-    /// The source ended and both assemblers drained.
-    End,
-}
+/// One step of a [`TsProgressiveReader`], with each completed access unit.
+pub type TsProgressiveStep = crate::ReaderStep<TsProgressiveUnit>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -406,7 +388,7 @@ impl<S: Source> TsProgressiveReader<S> {
                             return Err(Error::Unsupported("progressive AVC picture without PTS"));
                         }
                         self.saw_video = true;
-                        return Ok(TsProgressiveStep::Unit(TsProgressiveUnit::Video(unit)));
+                        return Ok(TsProgressiveStep::Ready(TsProgressiveUnit::Video(unit)));
                     }
                     AssemblyStep::Yield => {}
                     AssemblyStep::NeedPayload if self.phase == Phase::Video => {
@@ -431,7 +413,7 @@ impl<S: Source> TsProgressiveReader<S> {
                             frame.pts.or(frame.dts),
                             frame.duration,
                         )?;
-                        return Ok(TsProgressiveStep::Unit(TsProgressiveUnit::Audio {
+                        return Ok(TsProgressiveStep::Ready(TsProgressiveUnit::Audio {
                             frame,
                             presentation,
                         }));
@@ -448,7 +430,7 @@ impl<S: Source> TsProgressiveReader<S> {
                     _ => return Err(Error::Invalid("unexpected progressive AAC state")),
                 }
             }
-            Phase::End => return Ok(TsProgressiveStep::End),
+            Phase::End => return Ok(TsProgressiveStep::End(())),
             Phase::Failed => return Err(Error::Closed),
         }
         Ok(TsProgressiveStep::Yield)
@@ -695,7 +677,7 @@ impl<S: Source> TsProgressiveReader<S> {
             lanes.audio = None;
         }
         self.phase = Phase::End;
-        Ok(TsProgressiveStep::End)
+        Ok(TsProgressiveStep::End(()))
     }
 
     /// Retires the reader after a failure.
@@ -1093,12 +1075,12 @@ mod tests {
             for _ in 0..2_000_000 {
                 let mut work = WorkBudget::new(quantum);
                 let ended = match reader.advance(&mut work, &cancel) {
-                    Ok(TsProgressiveStep::Unit(unit)) => {
+                    Ok(TsProgressiveStep::Ready(unit)) => {
                         retained.push(unit);
                         false
                     }
                     Ok(TsProgressiveStep::Yield) => false,
-                    Ok(TsProgressiveStep::End) => {
+                    Ok(TsProgressiveStep::End(())) => {
                         assert!(!private_audio);
                         true
                     }
@@ -1160,13 +1142,13 @@ mod tests {
                 let mut work = WorkBudget::new(quantum);
                 let step = reader.advance(&mut work, &cancel).unwrap();
                 let tag = match &step {
-                    TsProgressiveStep::Unit(TsProgressiveUnit::Video(video)) => format!(
+                    TsProgressiveStep::Ready(TsProgressiveUnit::Video(video)) => format!(
                         "video {:?} {} {:?}",
                         video.clock,
                         video.idr,
                         video.feed_spans().flatten().collect::<Vec<_>>()
                     ),
-                    TsProgressiveStep::Unit(TsProgressiveUnit::Audio {
+                    TsProgressiveStep::Ready(TsProgressiveUnit::Audio {
                         frame,
                         presentation,
                     }) => format!("audio {presentation:?} {:?}", frame.bytes.as_ref()),
@@ -1175,7 +1157,7 @@ mod tests {
                 trace.push((tag, work.spent()));
                 peak = peak.max(pool.used());
                 match step {
-                    TsProgressiveStep::Unit(unit) => {
+                    TsProgressiveStep::Ready(unit) => {
                         if let TsProgressiveUnit::Video(video) = &unit {
                             largest = largest.max(video.source_bytes().len());
                         }
@@ -1189,7 +1171,7 @@ mod tests {
                             reader.reuse_unit(oldest);
                         }
                     }
-                    TsProgressiveStep::End => {
+                    TsProgressiveStep::End(()) => {
                         drop((reader, held));
                         assert_eq!(pool.used(), Budget::control_storage_bytes());
                         return (trace, peak, largest);

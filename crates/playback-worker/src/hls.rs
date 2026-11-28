@@ -106,7 +106,7 @@ fn open_segment(pool: &Budget, raw: &Bytes, profile: HlsMediaProfile) -> Result<
         }
         .map_err(|error| format!("read segment: {error:?}"))?;
         match progress {
-            HlsSegmentProgress::Ready => {
+            HlsSegmentProgress::Ready(()) => {
                 let segment = match &mut reader {
                     Reader::AvcAac(reader) => reader
                         .take_with_ns_clocks(&cancel)

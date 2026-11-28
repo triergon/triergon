@@ -48,7 +48,7 @@ fn segment(pool: &Budget, bytes: Bytes) -> Result<Option<HlsSegment>> {
     let cancel = AtomicBool::new(false);
     loop {
         match reader.advance(&mut WorkBudget::new(16_384), &cancel)? {
-            HlsSegmentProgress::Ready => return reader.take(&cancel),
+            HlsSegmentProgress::Ready(()) => return reader.take(&cancel),
             HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => continue,
             HlsSegmentProgress::Backpressure { requested, available } =>
                 return Err(Error::Backpressure(Backpressure { requested, available })),
@@ -64,7 +64,7 @@ fn media_segment(
     let cancel = AtomicBool::new(false);
     loop {
         match reader.advance(&mut WorkBudget::new(16_384), &cancel)? {
-            HlsSegmentProgress::Ready => return reader.take(&cancel),
+            HlsSegmentProgress::Ready(()) => return reader.take(&cancel),
             HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => continue,
             HlsSegmentProgress::Backpressure { requested, available } =>
                 return Err(Error::Backpressure(Backpressure { requested, available })),
@@ -80,11 +80,11 @@ fn progressive(
     let cancel = AtomicBool::new(false);
     loop {
         match reader.advance(&mut WorkBudget::new(16_384), &cancel)? {
-            TsProgressiveStep::Unit(unit) => {
+            TsProgressiveStep::Ready(unit) => {
                 consume(&unit);
                 reader.reuse_unit(unit);
             }
-            TsProgressiveStep::End => return Ok(()),
+            TsProgressiveStep::End(()) => return Ok(()),
             TsProgressiveStep::Yield | TsProgressiveStep::NeedInput(_) => continue,
             TsProgressiveStep::Backpressure { requested, available } =>
                 return Err(Error::Backpressure(Backpressure { requested, available })),

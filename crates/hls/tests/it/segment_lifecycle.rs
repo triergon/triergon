@@ -108,7 +108,7 @@ fn request(reader: &mut HlsSegmentReader<ObservedSource>) -> InputRequest {
 fn ready(reader: &mut HlsSegmentReader<ObservedSource>) -> triergon_core::Result<()> {
     for _ in 0..30_000 {
         match poll(reader)? {
-            HlsSegmentProgress::Ready => return Ok(()),
+            HlsSegmentProgress::Ready(()) => return Ok(()),
             HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => {}
             other @ HlsSegmentProgress::Backpressure { .. } => {
                 panic!("unexpected segment progress {other:?}")

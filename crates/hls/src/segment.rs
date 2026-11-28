@@ -224,25 +224,8 @@ impl<'a, C, V, A> Iterator for FeedUnits<'a, C, V, A> {
 
 impl<C, V, A> ExactSizeIterator for FeedUnits<'_, C, V, A> {}
 
-/// One step of a segment reader.
-#[derive(Debug)]
-pub enum HlsSegmentProgress {
-    /// The work budget ran out: advance again with more work.
-    Yield,
-    /// The source is pending on this request: provide a reply or advance again.
-    NeedInput(InputRequest),
-    /// The pool is full of output the caller still holds: release some, then
-    /// advance again.
-    // Carrying core Backpressure in both reader steps raises the HLS comparison total by 80 instructions.
-    Backpressure {
-        /// Bytes the step needed.
-        requested: usize,
-        /// Bytes the pool had free.
-        available: usize,
-    },
-    /// The segment is complete: take it.
-    Ready,
-}
+/// One step of a segment reader. `Ready(())` signals that the segment can be taken.
+pub type HlsSegmentProgress = crate::ReaderStep<(), std::convert::Infallible>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -698,11 +681,11 @@ where
                     self.seal()?;
                 }
             }
-            Phase::Sealed => return Ok(HlsSegmentProgress::Ready),
+            Phase::Sealed => return Ok(HlsSegmentProgress::Ready(())),
             Phase::Taken | Phase::Failed => return Err(Error::Closed),
         }
         if self.phase == Phase::Sealed {
-            Ok(HlsSegmentProgress::Ready)
+            Ok(HlsSegmentProgress::Ready(()))
         } else {
             Ok(HlsSegmentProgress::Yield)
         }
@@ -1142,7 +1125,7 @@ mod tests {
         for _ in 0..10_000 {
             if matches!(
                 reader.advance(&mut WorkBudget::new(4096), &cancel).unwrap(),
-                HlsSegmentProgress::Ready
+                HlsSegmentProgress::Ready(())
             ) {
                 break;
             }

@@ -321,7 +321,7 @@ fn complete_segment_preserves_ffmpeg_cross_track_feed_order() {
             for _ in 0..200_000 {
                 assert!(reader.take(&cancel).unwrap().is_none());
                 match reader.advance(&mut WorkBudget::new(work), &cancel).unwrap() {
-                    HlsSegmentProgress::Ready => {
+                    HlsSegmentProgress::Ready(()) => {
                         ready = true;
                         break;
                     }

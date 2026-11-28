@@ -215,7 +215,7 @@ fn early_units_and_eof_match_retained_payload_order_and_wire_clocks() {
             let mut pauses = 0;
             loop {
                 match next(&mut reader, work).unwrap() {
-                    TsProgressiveStep::Unit(TsProgressiveUnit::Video(unit)) => {
+                    TsProgressiveStep::Ready(TsProgressiveUnit::Video(unit)) => {
                         assert_eq!(order.next(), Some(b'v'));
                         let mut row = video.next().unwrap().split_ascii_whitespace().skip(1);
                         let pts = row.next().unwrap().parse::<i64>().unwrap();
@@ -231,7 +231,7 @@ fn early_units_and_eof_match_retained_payload_order_and_wire_clocks() {
                             before_end[0] += 1;
                         }
                     }
-                    TsProgressiveStep::Unit(TsProgressiveUnit::Audio {
+                    TsProgressiveStep::Ready(TsProgressiveUnit::Audio {
                         frame,
                         presentation,
                     }) => {
@@ -278,7 +278,7 @@ fn early_units_and_eof_match_retained_payload_order_and_wire_clocks() {
                         }
                         pauses += 1;
                     }
-                    TsProgressiveStep::End => break,
+                    TsProgressiveStep::End(()) => break,
                     other => panic!("unexpected step {other:?}"),
                 }
             }
@@ -286,7 +286,7 @@ fn early_units_and_eof_match_retained_payload_order_and_wire_clocks() {
             assert!(order.next().is_none() && video.next().is_none() && audio.next().is_none());
             assert!(matches!(
                 next(&mut reader, work),
-                Ok(TsProgressiveStep::End)
+                Ok(TsProgressiveStep::End(()))
             ));
             drop(reader);
             closed(&pool, &source);
@@ -325,18 +325,18 @@ fn continuous_mux_exceeds_the_live_budget() {
     let mut payload_bytes = 0;
     loop {
         match next(&mut reader, 4096).unwrap() {
-            TsProgressiveStep::Unit(TsProgressiveUnit::Video(unit)) => {
+            TsProgressiveStep::Ready(TsProgressiveUnit::Video(unit)) => {
                 counts[0] += 1;
                 payload_bytes += unit.source_bytes().len();
             }
-            TsProgressiveStep::Unit(TsProgressiveUnit::Audio { frame, .. }) => {
+            TsProgressiveStep::Ready(TsProgressiveUnit::Audio { frame, .. }) => {
                 counts[1] += 1;
                 payload_bytes += frame.bytes.len();
             }
             TsProgressiveStep::NeedInput(request) => {
                 assert_eq!(request.offset, source.read.get() as u64);
             }
-            TsProgressiveStep::End => break,
+            TsProgressiveStep::End(()) => break,
             other => panic!("unexpected step {other:?}"),
         }
     }
@@ -370,12 +370,12 @@ fn a_pes_at_the_window_boundary_leaves_room_for_the_next_reply() {
     let mut counts = [0, 0];
     loop {
         match next(&mut reader, 65536).unwrap() {
-            TsProgressiveStep::Unit(TsProgressiveUnit::Video(_)) => counts[0] += 1,
-            TsProgressiveStep::Unit(TsProgressiveUnit::Audio { .. }) => counts[1] += 1,
+            TsProgressiveStep::Ready(TsProgressiveUnit::Video(_)) => counts[0] += 1,
+            TsProgressiveStep::Ready(TsProgressiveUnit::Audio { .. }) => counts[1] += 1,
             TsProgressiveStep::NeedInput(request) => {
                 assert_eq!(request.offset, source.read.get() as u64);
             }
-            TsProgressiveStep::End => break,
+            TsProgressiveStep::End(()) => break,
             other => panic!("expected to read both windows, got {other:?}"),
         }
     }
@@ -435,7 +435,7 @@ fn corrupt_selected_carriers_retire_the_feed() {
         source.completion.set(Some(Completion::End));
         loop {
             match next(&mut reader, 4096) {
-                Ok(TsProgressiveStep::Unit(_) | TsProgressiveStep::NeedInput(_)) => {}
+                Ok(TsProgressiveStep::Ready(_) | TsProgressiveStep::NeedInput(_)) => {}
                 Err(Error::Invalid(actual)) if actual == expected => break,
                 other => panic!("expected {expected}, got {other:?}"),
             }
@@ -449,7 +449,7 @@ fn drain_to_request(reader: &mut TsProgressiveReader<Body<'_>>) -> InputRequest 
     loop {
         match next(reader, 4096).unwrap() {
             TsProgressiveStep::NeedInput(request) => return request,
-            TsProgressiveStep::Unit(_) => {}
+            TsProgressiveStep::Ready(_) => {}
             other => panic!("expected an open body, got {other:?}"),
         }
     }
@@ -465,7 +465,7 @@ fn carrier_aligned_end_inside_a_finite_audio_pes_is_refused() {
     source.completion.set(Some(Completion::End));
     loop {
         match next(&mut reader, 4096) {
-            Ok(TsProgressiveStep::Unit(TsProgressiveUnit::Video(_))) => {}
+            Ok(TsProgressiveStep::Ready(TsProgressiveUnit::Video(_))) => {}
             Err(Error::Truncated | Error::Invalid("HLS AAC corrupt or empty PES")) => break,
             other => panic!("expected refusal of truncated audio PES, got {other:?}"),
         }
@@ -509,7 +509,7 @@ fn cancellation_retires_the_body_and_old_completion_cannot_end_its_replacement()
     drop(pressure);
     assert!(matches!(
         next(&mut reopened, 4096),
-        Ok(TsProgressiveStep::Unit(_))
+        Ok(TsProgressiveStep::Ready(_))
     ));
     drop(reopened);
     closed(&pool, &source);
@@ -565,7 +565,7 @@ fn progressive_units_through_packet_views_keep_their_tracks_and_times() {
     let (mut video, mut audio) = (Vec::new(), Vec::new());
     loop {
         match next(&mut reader, 4096).unwrap() {
-            TsProgressiveStep::Unit(unit) => {
+            TsProgressiveStep::Ready(unit) => {
                 let packet = reader.packet(&unit).unwrap();
                 match &unit {
                     TsProgressiveUnit::Video(unit) => {
@@ -590,7 +590,7 @@ fn progressive_units_through_packet_views_keep_their_tracks_and_times() {
                 }
                 reader.reuse_unit(unit);
             }
-            TsProgressiveStep::End => break,
+            TsProgressiveStep::End(()) => break,
             TsProgressiveStep::NeedInput(_) | TsProgressiveStep::Yield => {}
             TsProgressiveStep::Backpressure { .. } => panic!("unexpected backpressure"),
         }

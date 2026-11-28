@@ -426,7 +426,7 @@ fn segment(input: InputCursor, read: &ReadBody<'_>, view: View, trace: bool) -> 
             HlsSegmentProgress::NeedInput(request) => {
                 read.answer(&request, |r| reader.provide(r))?;
             }
-            HlsSegmentProgress::Ready => {
+            HlsSegmentProgress::Ready(()) => {
                 break reader.take(read.cancel)?.ok_or("missing segment")?;
             }
             HlsSegmentProgress::Backpressure { .. } => return Err("segment exhausted pool".into()),
@@ -476,7 +476,7 @@ fn media(input: InputCursor, read: &ReadBody<'_>, case: Case, trace: bool) -> Re
             HlsSegmentProgress::NeedInput(request) => {
                 read.answer(&request, |r| reader.provide(r))?;
             }
-            HlsSegmentProgress::Ready => {
+            HlsSegmentProgress::Ready(()) => {
                 break reader.take(read.cancel)?.ok_or("missing media segment")?;
             }
             HlsSegmentProgress::Backpressure { .. } => {
@@ -554,13 +554,13 @@ fn progressive(input: InputCursor, read: &ReadBody<'_>, view: View, trace: bool)
             TsProgressiveStep::NeedInput(request) => {
                 read.answer(&request, |r| reader.provide(r))?;
             }
-            TsProgressiveStep::Unit(unit @ TsProgressiveUnit::Video(_)) => {
+            TsProgressiveStep::Ready(unit @ TsProgressiveUnit::Video(_)) => {
                 video.try_push(unit).map_err(|error| error.error)?;
             }
-            TsProgressiveStep::Unit(unit @ TsProgressiveUnit::Audio { .. }) => {
+            TsProgressiveStep::Ready(unit @ TsProgressiveUnit::Audio { .. }) => {
                 audio.try_push(unit).map_err(|error| error.error)?;
             }
-            TsProgressiveStep::End => break,
+            TsProgressiveStep::End(()) => break,
             TsProgressiveStep::Backpressure { .. } => {
                 return Err("progressive reader exhausted pool".into());
             }
