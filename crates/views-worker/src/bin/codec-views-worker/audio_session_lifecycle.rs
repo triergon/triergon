@@ -6,7 +6,7 @@ use triergon::{Error, PacketInfo, RandomAccess, TimeBase, TrackId, Trim};
 use triergon_codec::{AudioDecoder, AudioFrame, ChannelLayout, Concealment, Decoded, SampleFormat};
 use triergon_harness_protocol::digest::signed;
 use triergon_session::{
-    AudioCodec, AudioSession, Discard, FeedError, OnRefusal, PcmBlock, Planar, Planes, QueueLimits,
+    AudioCodec, AudioSession, FeedError, OnRefusal, PcmBlock, Planar, Planes, QueueLimits,
     SessionState, StreamSelection, VideoCodec, VideoSession,
 };
 
@@ -18,7 +18,7 @@ const REFUSED: Error = Error::Invalid("caller PCM refusal");
 
 struct Packet<'a> {
     raw: &'a [u8],
-    base: TimeBase,
+    pts: i64,
     trim: Trim,
 }
 
@@ -30,10 +30,10 @@ impl PacketInfo for Packet<'_> {
         self.raw
     }
     fn time_base(&self) -> TimeBase {
-        self.base
+        TimeBase::MILLISECONDS
     }
     fn pts(&self) -> Option<i64> {
-        None
+        Some(self.pts)
     }
     fn dts(&self) -> Option<i64> {
         None
@@ -179,21 +179,29 @@ fn lifecycle(
         }
         .boxed(),
     ));
-    let base = TimeBase::new(1, u64::from(RATE)).map_err(|e| e.to_string())?;
-    let packet = |raw, start, end| Packet {
-        raw,
-        base,
-        trim: Trim { start, end },
-    };
-    let first = packet(&input[..5], Some(6), None);
-    let next = packet(&input[5..10], None, Some(1));
+    for (raw, pts, trim) in [
+        (
+            &input[..5],
+            0,
+            Trim {
+                start: Some(6),
+                end: None,
+            },
+        ),
+        (
+            &input[5..10],
+            20,
+            Trim {
+                start: None,
+                end: Some(1),
+            },
+        ),
+    ] {
+        session
+            .feed_packet(&Packet { raw, pts, trim })
+            .map_err(|error| error.to_string())?;
+    }
     let after = &input[10..];
-    session
-        .feed_discarding(first.payload(), Some(0), Discard::of(&first))
-        .map_err(|e| e.to_string())?;
-    session
-        .feed_discarding(next.payload(), Some(20 * MS), Discard::of(&next))
-        .map_err(|e| e.to_string())?;
     if session.feed(after, None) != Err(FeedError::Backpressure) {
         return Err("an occupied audio queue accepted another unit".into());
     }

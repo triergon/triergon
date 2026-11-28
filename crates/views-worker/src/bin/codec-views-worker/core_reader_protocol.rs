@@ -11,7 +11,7 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities,
     SourceFailure, SourceId, Step, Time, WorkBudget,
     blocking::{Blocking, Feed, seekable_capabilities},
-    container::{ContainerReader, Event, PacketInfo, SeekPolicy, SeekRequest, TrackInfo},
+    container::{ContainerReader, PacketInfo, SeekPolicy, SeekRequest, TrackInfo},
 };
 use triergon_harness_runner::{Operation, Totals};
 
@@ -490,20 +490,13 @@ fn blocking_seek(
         .map_err(|e| e.to_string())?
         .ok_or("missing initial packet")?;
     let zero = Time::new(0, 1).map_err(|e| e.to_string())?;
-    seeking
-        .begin_seek(SeekRequest {
+    let receipt = seeking
+        .seek(SeekRequest {
             track: first.track(),
             target: zero,
             policy: SeekPolicy::PreviousRandomAccess,
         })
-        .map_err(|e| e.to_string())?;
-    let receipt = loop {
-        match seeking.next_event().map_err(|e| e.to_string())? {
-            Some(Event::Seek(receipt)) => break receipt,
-            Some(Event::Other(_)) => {}
-            other => return Err(format!("expected restart seek receipt, got {other:?}")),
-        }
-    };
+        .map_err(|error| error.to_string())?;
     let packet = seeking
         .next_packet()
         .map_err(|e| e.to_string())?
