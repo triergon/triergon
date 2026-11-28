@@ -284,8 +284,11 @@ impl Decoder {
         // Spectral lines past `coded` are zero in every channel until the transform.
         let coded = decode_residues(setup, mapping, r, half, floors, spectra, scratch);
         for step in mapping.coupling.iter().rev() {
-            let (magnitude, angle) =
-                spectra.pair_mut(usize::from(step.magnitude), usize::from(step.angle));
+            let channels = [usize::from(step.magnitude), usize::from(step.angle)];
+            let Some([magnitude, angle]) = spectra.disjoint_mut(channels) else {
+                out.clear();
+                return Err(DecodeError::Invalid("coupling channels"));
+            };
             let (magnitude, angle) = (&mut magnitude[..coded], &mut angle[..coded]);
             match self.policy {
                 Policy::Specification => decouple::<false>(magnitude, angle),
