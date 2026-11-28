@@ -174,12 +174,6 @@ impl Reader {
         self.framer.finish(request.source, request.token)
     }
 
-    // Cold refusals here and in `Group::append` measured +0.226% on ATSC E-AC-3 (this step,
-    // inlined into `Framer::step`, grows by 182 instructions).
-    #[expect(
-        clippy::expect_used,
-        reason = "error returns +0.12 to +0.14%, cold refusals +0.226%"
-    )]
     pub(super) fn step(
         &mut self,
         work: &mut WorkBudget,
@@ -194,7 +188,10 @@ impl Reader {
             }
             if self.sealed {
                 let lookahead = self.pending.as_ref().map(Ac3Frame::bytes);
-                let group = self.group.as_mut().expect("sealed E-AC-3 group");
+                let group = self
+                    .group
+                    .as_mut()
+                    .ok_or(Error::Invalid("sealed E-AC-3 group"))?;
                 if self.direct_carriage {
                     group.validate_complete()?;
                 }
@@ -250,7 +247,10 @@ impl Reader {
             if !work.try_charge(1) {
                 return Ok(Step::Yield);
             }
-            let frame = self.pending.as_ref().expect("staged E-AC-3 syncframe");
+            let frame = self
+                .pending
+                .as_ref()
+                .ok_or(Error::Invalid("staged E-AC-3 syncframe"))?;
             let facts = frame.facts();
             if let Some(group) = &self.group
                 && group.end()? != facts.offset
@@ -298,7 +298,10 @@ impl Reader {
                             )?);
                             continue;
                         }
-                        let frame = self.pending.take().expect("E-AC-3 primary");
+                        let frame = self
+                            .pending
+                            .take()
+                            .ok_or(Error::Invalid("E-AC-3 primary"))?;
                         self.group = Some(Group::new(frame));
                         self.converter_sync = ConverterSync::Unchecked;
                     }
@@ -394,10 +397,6 @@ impl Group {
     }
 
     // Cloning the dependent into a reserved slot measured +0.161%, a cold refusal +0.226%.
-    #[expect(
-        clippy::expect_used,
-        reason = "error returns +0.12 to +0.14%, cold refusals +0.226%"
-    )]
     fn append(
         &mut self,
         pool: &Budget,
@@ -405,7 +404,9 @@ impl Group {
         substream_id: u8,
         maximum_bytes: usize,
     ) -> Result<()> {
-        let frame = pending.as_ref().expect("staged E-AC-3 dependent");
+        let frame = pending
+            .as_ref()
+            .ok_or(Error::Invalid("staged E-AC-3 dependent"))?;
         let first = self.first.header;
         let facts = frame.facts();
         let header = facts.header;

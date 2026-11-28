@@ -22,49 +22,49 @@ impl Reader {
         }
     }
 
-    // `get_or_insert_with` and field reads with one cold refusal measured +0.59%: the MPEG video
-    // reader's `materialize` then inlines into `Lane::step`.
-    #[expect(
-        clippy::expect_used,
-        reason = "error returns +0.12 to +0.14%; typed staging +0.056 to +0.59%"
-    )]
     pub(super) fn step(
         &mut self,
         pieces: &BudgetVec<Piece>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<DvbSubtitleUnit>> {
-        let piece = pieces.as_slice().last().expect("pending DVB subtitle PES");
+        let piece = pieces
+            .as_slice()
+            .last()
+            .ok_or(Error::Invalid("pending DVB subtitle PES"))?;
         let pes = piece.source.pes();
-        if self.pending.is_none() {
-            if !work.try_charge(1) {
-                return Ok(None);
+        let envelope = match &mut self.pending {
+            Some(envelope) => envelope,
+            None => {
+                if !work.try_charge(1) {
+                    return Ok(None);
+                }
+                if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
+                    || pes.header.declared_packet_length == 0
+                    || !pes.header.data_alignment_indicator
+                    || pes.header.pts_raw33.is_none()
+                {
+                    return Err(Error::Invalid("DVB subtitle PES header"));
+                }
+                self.pending.insert(Envelope::new())
             }
-            if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
-                || pes.header.declared_packet_length == 0
-                || !pes.header.data_alignment_indicator
-                || pes.header.pts_raw33.is_none()
-            {
-                return Err(Error::Invalid("DVB subtitle PES header"));
-            }
-            self.pending = Some(Envelope::new());
-        }
-        let envelope = self.pending.as_mut().expect("DVB subtitle envelope");
+        };
         if !envelope.scan(pes, self.policy, work, cancel)? {
             return Ok(None);
         }
         let Some(bytes) = envelope.materialize(pes, pieces, work, cancel)? else {
             return Ok(None);
         };
-        let envelope = self.pending.take().expect("materialized subtitle envelope");
-        Ok(Some(DvbSubtitleUnit {
+        let unit = DvbSubtitleUnit {
             bytes,
             range: piece.range.start + WRAPPER.len() as u64
                 ..piece.range.start + envelope.complete_end as u64,
             pes_end: piece.range.end,
             segment_count: envelope.segments,
             truncated: envelope.truncated,
-        }))
+        };
+        self.pending = None;
+        Ok(Some(unit))
     }
 }
 
@@ -221,12 +221,6 @@ impl Envelope {
         }
     }
 
-    // Cold refusals here and in `step` measured +0.19% (the MPEG video `materialize` inlines into
-    // `Lane::step`, 5,368 -> 5,898 instructions).
-    #[expect(
-        clippy::expect_used,
-        reason = "error returns +0.12 to +0.14%; cold refusals +0.19%"
-    )]
     fn materialize(
         &mut self,
         pes: &Pes,
@@ -238,11 +232,14 @@ impl Envelope {
         let contiguous = first.as_ref().len() >= self.complete_end;
         let size = self.complete_end - WRAPPER.len();
         let pool = pieces.budget();
-        if self.storage.is_none() {
-            self.storage = Some(Storage::new(pes, pieces, (!contiguous).then_some(size))?);
-            self.cursor = Cursor::default();
-        }
-        let storage = self.storage.as_mut().expect("DVB subtitle storage check");
+        let storage = match &mut self.storage {
+            Some(storage) => storage,
+            None => {
+                let storage = Storage::new(pes, pieces, (!contiguous).then_some(size))?;
+                self.cursor = Cursor::default();
+                self.storage.insert(storage)
+            }
+        };
         if !storage.step(pes, work, cancel)? {
             return Ok(None);
         }
@@ -257,14 +254,17 @@ impl Envelope {
                     .slice(WRAPPER.len()..self.complete_end)?,
             ));
         }
-        if self.buffer.is_none() {
-            if !work.try_charge(1) {
-                return Ok(None);
+        let buffer = match &mut self.buffer {
+            Some(buffer) => buffer,
+            None => {
+                if !work.try_charge(1) {
+                    return Ok(None);
+                }
+                let mut buffer = BudgetVec::new(pool);
+                buffer.try_reserve_exact(size)?;
+                self.buffer.insert(buffer)
             }
-            let mut bytes = BudgetVec::new(pool);
-            bytes.try_reserve_exact(size)?;
-            self.buffer = Some(bytes);
-        }
+        };
         while self.cursor.position < self.complete_end {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -274,10 +274,7 @@ impl Envelope {
                 return Ok(None);
             };
             let skip = WRAPPER.len().saturating_sub(start).min(part.len());
-            self.buffer
-                .as_mut()
-                .expect("DVB subtitle buffer")
-                .try_extend_from_slice(&part[skip..])?;
+            buffer.try_extend_from_slice(&part[skip..])?;
         }
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -285,10 +282,10 @@ impl Envelope {
         if !work.try_charge(1) {
             return Ok(None);
         }
-        match self.buffer.take().expect("DVB subtitle buffer").freeze() {
+        match std::mem::replace(buffer, BudgetVec::new(pool)).freeze() {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) => {
-                self.buffer = Some(error.value);
+                *buffer = error.value;
                 Err(error.error)
             }
         }
