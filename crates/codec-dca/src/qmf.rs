@@ -26,18 +26,18 @@ pub(crate) struct Qmf<const TAPS: usize> {
 }
 
 /// Per-channel synthesis history: 16 slots of `[U | W]` half vectors (`n` floats each,
-/// `LEN = 16 n`). `U` is antisymmetric and `W` symmetric about the middle, so their lower
+/// `TAPS = 16 n`). `U` is antisymmetric and `W` symmetric about the middle, so their lower
 /// halves determine them.
 #[derive(Clone, Debug)]
-pub(crate) struct QmfState<const LEN: usize> {
-    ring: [f32; LEN],
+pub(crate) struct QmfState<const TAPS: usize> {
+    ring: [f32; TAPS],
     pos: usize,
 }
 
-impl<const LEN: usize> QmfState<LEN> {
+impl<const TAPS: usize> QmfState<TAPS> {
     pub(crate) const fn new() -> Self {
         Self {
-            ring: [0.0; LEN],
+            ring: [0.0; TAPS],
             pos: 0,
         }
     }
@@ -72,26 +72,20 @@ impl<const TAPS: usize> Qmf<TAPS> {
     /// Synthesize one block: `input` holds `n` subband samples, `out` receives `n` PCM
     /// samples.
     #[inline]
-    pub(crate) fn synth<const LEN: usize>(
-        &self,
-        st: &mut QmfState<LEN>,
-        input: &[f32],
-        out: &mut [f32],
-    ) {
+    pub(crate) fn synth(&self, st: &mut QmfState<TAPS>, input: &[f32], out: &mut [f32]) {
         match TAPS / 16 {
-            32 => self.synth_n::<32, 16, LEN>(st, input, out),
-            _ => self.synth_n::<64, 32, LEN>(st, input, out),
+            32 => self.synth_n::<32, 16>(st, input, out),
+            _ => self.synth_n::<64, 32>(st, input, out),
         }
     }
 
     #[inline]
-    fn synth_n<const N: usize, const HALF: usize, const LEN: usize>(
+    fn synth_n<const N: usize, const HALF: usize>(
         &self,
-        st: &mut QmfState<LEN>,
+        st: &mut QmfState<TAPS>,
         input: &[f32],
         out: &mut [f32],
     ) {
-        debug_assert_eq!(LEN, 16 * N);
         // Converting to fixed array blocks in the frame loop adds 1.193488% instructions on DTS 6.1.
         let Some(out) = out.first_chunk_mut::<N>() else {
             return;
@@ -99,10 +93,9 @@ impl<const TAPS: usize> Qmf<TAPS> {
         // The new slot (time s) replaces the oldest one; slot (pos + m) & 15 holds s - m.
         st.pos = (st.pos + 15) & 15;
         let base = st.pos * N;
-        let (u, w) = st.ring[base..base + N].split_at_mut(HALF);
-        let (Some(u), Some(w)) = (u.first_chunk_mut::<HALF>(), w.first_chunk_mut::<HALF>()) else {
-            return;
-        };
+        let (halves, _) = st.ring[base..base + N].as_chunks_mut::<HALF>();
+        let (u, w) = halves.split_at_mut(1);
+        let (u, w) = (&mut u[0], &mut w[0]);
         // V = DCT-IV(X), the 0.25 factor of C.3.6 folded into the prototype;
         // U[i] = V[i] - V[N-1-i] and W[i] = -(V[i] + V[N-1-i]) for i < N/2.
         self.dct.transform::<N, HALF>(input, |k, a, b| {

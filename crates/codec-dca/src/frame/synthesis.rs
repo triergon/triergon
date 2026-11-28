@@ -262,15 +262,15 @@ fn synthesize_slots<const TAPS: usize, const BANDS: usize, const HALF: usize>(
                 tb[t * BANDS + b] = value;
             }
         }
-        run_bank::<TAPS, TAPS>(qmf, state, tb, &mut planes[plane], blocks);
+        run_bank::<TAPS>(qmf, state, tb, &mut planes[plane], blocks);
     }
 }
 
 /// Run `qmf` over `blocks` time-major blocks of `tb` into `plane`.
 #[inline(always)]
-fn run_bank<const TAPS: usize, const LEN: usize>(
+fn run_bank<const TAPS: usize>(
     qmf: &Qmf<TAPS>,
-    st: &mut QmfState<LEN>,
+    st: &mut QmfState<TAPS>,
     tb: &[f32],
     plane: &mut [f32],
     blocks: usize,
