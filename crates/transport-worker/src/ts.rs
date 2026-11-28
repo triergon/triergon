@@ -124,7 +124,7 @@ struct Cause {
 }
 
 impl Cause {
-    fn event(event: &TraceEvent, ordinal: u64, entity: SourceId, epochs: SourceEpochs) -> Self {
+    fn event(event: &TraceEvent, context: SourceContext, entity: SourceId) -> Self {
         let range = |range: Option<&SourceRange>| range.map(|range| (range.entity, range.offset));
         let (phase, located) = match event {
             TraceEvent::Transport(packet) => (
@@ -161,10 +161,10 @@ impl Cause {
         };
         Self {
             phase,
-            ordinal: Some(ordinal),
+            ordinal: Some(context.source_event_ordinal),
             source: located.map_or(entity, |(source, _)| source),
             offset: located.map(|(_, offset)| offset),
-            epochs,
+            epochs: context.epochs,
         }
     }
 
@@ -176,16 +176,6 @@ impl Cause {
             offset: Some(offset),
             epochs,
         }
-    }
-
-    fn context(self) -> triergon_core::Result<SourceContext> {
-        Ok(SourceContext {
-            source_event_ordinal: self
-                .ordinal
-                .ok_or(Error::Invalid("source event ordinal missing"))?,
-            epochs: self.epochs,
-            byte_run_epoch: None,
-        })
     }
 
     fn refusal(self, error: &dyn std::fmt::Display) -> Refusal {
@@ -211,7 +201,7 @@ fn observer(
     input: &InputCursor,
     program: u16,
     map: &ProgramMap,
-    cause: Cause,
+    epochs: SourceEpochs,
 ) -> triergon_core::Result<TransportFaultRecovery> {
     let pool = input.budget();
     let unrouted = Error::Unsupported(UNROUTED);
@@ -254,7 +244,7 @@ fn observer(
         stream_type: stream.stream_type,
         stream_id,
         entity: input.source(),
-        epochs: cause.epochs,
+        epochs,
     };
     let (budget, limits) = (pool.clone(), ParseLimits::default());
     let observer = if let Some(carriage) = registered {
@@ -331,7 +321,7 @@ impl Session {
         input: &InputCursor,
         program: u16,
         event: &TraceEvent,
-        cause: Cause,
+        context: SourceContext,
         quarantined: bool,
         hold_terminal: impl FnOnce(&mut TransportFaultRecovery) -> triergon_core::Result<()>,
     ) -> triergon_core::Result<()> {
@@ -361,10 +351,10 @@ impl Session {
                     .observer
                     .as_mut()
                     .ok_or_else(unrouted)?
-                    .confirm_source_timeline(event, cause.context()?)
+                    .confirm_source_timeline(event, context)
                     .map_err(boundary_error);
             }
-            if scope.epochs != cause.epochs
+            if scope.epochs != context.epochs
                 || (observer.awaiting_terminal_completion()
                     && !matches!(event, TraceEvent::Finished))
             {
@@ -378,7 +368,7 @@ impl Session {
                 if self.observer.is_some() || quarantined {
                     return Err(unrouted());
                 }
-                let observer = observer(input, program, map, cause)?;
+                let observer = observer(input, program, map, context.epochs)?;
                 let scope = observer.scope();
                 if self.route.is_some_and(|old| {
                     (old.pid, old.stream_type, old.stream_id)
@@ -395,7 +385,7 @@ impl Session {
                     && packet.pid == observer.scope().pid
                 {
                     observer
-                        .push(packet.clone(), cause.context()?)
+                        .push(packet.clone(), context)
                         .map_err(|rejected| rejected.error)?;
                 }
             }
@@ -411,7 +401,7 @@ impl Session {
                 self.observer
                     .as_mut()
                     .ok_or_else(unrouted)?
-                    .confirm_source_fault(fault, cause.context()?)?;
+                    .confirm_source_fault(fault, context)?;
             }
             TraceEvent::Diagnostic(fault)
                 if fault.rejected.is_some()
@@ -423,7 +413,7 @@ impl Session {
                 self.observer
                     .as_mut()
                     .ok_or_else(unrouted)?
-                    .push_rejected_fault(fault.clone(), cause.context()?)
+                    .push_rejected_fault(fault.clone(), context)
                     .map_err(|rejected| rejected.error)?;
             }
             TraceEvent::Diagnostic(fault)
@@ -590,7 +580,7 @@ impl Session {
 
     fn confirm_terminal_finished(
         &mut self,
-        cause: Cause,
+        context: SourceContext,
         input: &mut InputCursor,
         cancel: &AtomicBool,
         witness: impl FnOnce(&InputCursor) -> triergon_core::Result<ObservedTrace<()>>,
@@ -601,7 +591,7 @@ impl Session {
             let finished = witness(input)?;
             return observer.confirm_terminal_finished(
                 &finished,
-                cause.context()?,
+                context,
                 input,
                 &mut WorkBudget::new(WORK),
                 cancel,
@@ -685,13 +675,10 @@ fn packet_operation(
         };
         match step {
             Step::Ready(mut observed) => {
-                let context = observed.context();
-                let cause = Cause::event(
-                    observed.event(),
-                    context.source_event_ordinal,
-                    observed.input().source(),
-                    context.epochs,
-                );
+                let context = SourceContext {
+                    byte_run_epoch: None,
+                    ..observed.context()
+                };
                 let grant = observed.required_work()?;
                 let disposition = observed.observe(
                     session.observer.as_mut(),
@@ -703,7 +690,7 @@ fn packet_operation(
                         observed.input(),
                         request.program,
                         observed.event(),
-                        cause,
+                        context,
                         observed.clock_is_quarantined(),
                         |observer| observed.hold_terminal_transport(observer),
                     ),
@@ -718,18 +705,21 @@ fn packet_operation(
                 };
                 if let Err(error) = routed {
                     let eligible = error == Error::Unsupported(UNROUTED);
+                    let cause = Cause::event(observed.event(), context, observed.input().source());
                     return refused(session, &error, cause, eligible);
                 }
                 if let Err(error) = session.drain_after_event(observed.event(), cancel) {
+                    let cause = Cause::event(observed.event(), context, observed.input().source());
                     return refused(session, &error, cause, false);
                 }
                 if matches!(observed.event(), TraceEvent::Finished) {
+                    let cause = Cause::event(observed.event(), context, observed.input().source());
                     drop(observed);
                     let Some(eof) = logical_eof else {
                         let error = Error::Invalid("source finished without logical EOF");
                         return refused(session, &error, cause, false);
                     };
-                    match session.confirm_terminal_finished(cause, &mut input, cancel, |input| {
+                    match session.confirm_terminal_finished(context, &mut input, cancel, |input| {
                         malformed.source_finished(input)
                     }) {
                         Ok(true) => {}
@@ -825,27 +815,33 @@ fn sequence_operation(pool: &Budget, request: &Request, cancel: &AtomicBool) -> 
         match step {
             Step::Ready(observed) => {
                 let event = observed.event();
-                let cause = Cause::event(event, ordinal, input.source(), demux.source_epochs());
+                let context = SourceContext {
+                    source_event_ordinal: ordinal,
+                    epochs: demux.source_epochs(),
+                    byte_run_epoch: None,
+                };
                 ordinal += 1;
+                let cause = || Cause::event(event, context, input.source());
                 if let Err(error) = session.observe(
                     &input,
                     request.program,
                     event,
-                    cause,
+                    context,
                     demux.clock_is_quarantined(),
-                    |observer| observer.hold_terminal_transport(&observed, cause.context()?),
+                    |observer| observer.hold_terminal_transport(&observed, context),
                 ) {
-                    return Ok(session.refusal(&error, cause));
+                    return Ok(session.refusal(&error, cause()));
                 }
                 if let Err(error) = session.drain_after_event(event, cancel) {
-                    return Ok(session.refusal(&error, cause));
+                    return Ok(session.refusal(&error, cause()));
                 }
                 if matches!(event, TraceEvent::Finished) {
+                    let cause = cause();
                     let Some(eof) = logical_eof else {
                         let error = Error::Invalid("source finished without logical EOF");
                         return Ok(session.refusal(&error, cause));
                     };
-                    match session.confirm_terminal_finished(cause, &mut input, cancel, |input| {
+                    match session.confirm_terminal_finished(context, &mut input, cancel, |input| {
                         demux.source_finished(input)
                     }) {
                         Ok(true) => {}
