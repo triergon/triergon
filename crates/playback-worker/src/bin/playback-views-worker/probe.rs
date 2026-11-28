@@ -244,26 +244,23 @@ fn record(verdict: u64, width: u64, replay: Option<Replay>, trace: bool) -> Resu
     for word in [3, verdict, width, u64::from(replay.is_some())] {
         fold(&mut digest, word);
     }
-    let bytes = match replay {
-        Some((size, hash)) => {
-            fold(&mut digest, size);
-            fold_bytes(&mut digest, &hash);
-            if trace {
-                write_row(
-                    &mut io::stdout().lock(),
-                    3,
-                    &[verdict, width, 1, size],
-                    &hash,
-                )?;
-            }
-            16
+    let bytes = if let Some((size, hash)) = replay {
+        fold(&mut digest, size);
+        fold_bytes(&mut digest, &hash);
+        if trace {
+            write_row(
+                &mut io::stdout().lock(),
+                3,
+                &[verdict, width, 1, size],
+                &hash,
+            )?;
         }
-        None => {
-            if trace {
-                write_row(&mut io::stdout().lock(), 3, &[verdict, width, 0], &[])?;
-            }
-            0
+        16
+    } else {
+        if trace {
+            write_row(&mut io::stdout().lock(), 3, &[verdict, width, 0], &[])?;
         }
+        0
     };
     Ok(Totals {
         packets: 1,
