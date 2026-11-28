@@ -44,7 +44,9 @@ channel counts that change between frames.
 - `decode` scales as FFmpeg converts its FLAC decoder output to `f32`: up to 16
   bits per sample the samples go through 16-bit (`(x << (16 - bits)) as i16 / 2^15`),
   above that through 32-bit (`(x << (32 - bits)) as f32 / 2^31`, which rounds 25- to
-  32-bit samples to `f32`). `decode_integer` returns the samples themselves.
+  32-bit samples to `f32`). `decode_integer` returns the samples themselves in
+  an `IntegerFrame`. Its getters report the sample rate, layout, sample width and
+  sample count for the stored planes.
 - Rice residuals share a cache refill across several samples. The decoder checks
   the frame bit limit after each partition and rejects a partition whose final
   code crosses it.

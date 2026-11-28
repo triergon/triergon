@@ -21,10 +21,10 @@ pub(super) enum Mode {
 }
 
 fn pack(frame: &IntegerFrame, pcm: &mut Vec<u8>) -> Result<(), String> {
-    let block = frame.samples_per_channel;
-    let width = usize::from(frame.bits_per_sample).div_ceil(8);
+    let block = frame.samples_per_channel();
+    let width = usize::from(frame.bits_per_sample()).div_ceil(8);
     let bytes = block
-        .checked_mul(frame.layout.channels())
+        .checked_mul(frame.layout().channels())
         .and_then(|count| count.checked_mul(width))
         .ok_or("FLAC integer output size overflow")?;
     if bytes > (32 << 20) - pcm.len() {
@@ -45,11 +45,11 @@ fn decode(decoder: &mut Decoder, packet: &[u8], frame: &mut IntegerFrame) -> Res
     let decoded = decoder
         .decode_integer(packet, frame)
         .map_err(|error| format!("{error:?}"))?;
-    if decoded.sample_rate != frame.sample_rate
-        || decoded.layout != frame.layout
-        || decoded.bits_per_sample != frame.bits_per_sample
-        || decoded.samples_per_channel != frame.samples_per_channel
-        || !frame.plane(frame.layout.channels()).is_empty()
+    if decoded.sample_rate != frame.sample_rate()
+        || &decoded.layout != frame.layout()
+        || decoded.bits_per_sample != frame.bits_per_sample()
+        || decoded.samples_per_channel != frame.samples_per_channel()
+        || !frame.plane(frame.layout().channels()).is_empty()
     {
         return Err("inconsistent FLAC integer output".into());
     }
@@ -77,9 +77,9 @@ pub(super) fn run(
     while let Some(packet) = next {
         decode(&mut decoder, packet.payload(), &mut integer)?;
         let observed = (
-            integer.sample_rate,
-            integer.layout.channels(),
-            integer.bits_per_sample,
+            integer.sample_rate(),
+            integer.layout().channels(),
+            integer.bits_per_sample(),
         );
         if format
             .replace(observed)
@@ -88,7 +88,7 @@ pub(super) fn run(
             return Err("FLAC stream changed format within the checksum span".into());
         }
         pack(&integer, &mut pcm)?;
-        samples += integer.samples_per_channel as u64;
+        samples += integer.samples_per_channel() as u64;
         next = source.next_packet(&cancel).map_err(|e| error(&e))?;
     }
     let (rate, channels, bits) = format.ok_or("no decoded FLAC frames")?;
@@ -109,16 +109,16 @@ pub(super) fn run(
             &mut trace,
             3,
             &[
-                u64::from(integer.sample_rate),
-                integer.layout.channels() as u64,
-                u64::from(integer.bits_per_sample),
-                integer.samples_per_channel as u64,
+                u64::from(integer.sample_rate()),
+                integer.layout().channels() as u64,
+                u64::from(integer.bits_per_sample()),
+                integer.samples_per_channel() as u64,
             ],
             &md5::digest(&pcm),
         )?;
     }
     if decoder.decode_integer(&[], &mut integer).is_ok()
-        || integer.samples_per_channel != 0
+        || integer.samples_per_channel() != 0
         || integer.planes().any(|plane| !plane.is_empty())
     {
         return Err("failed FLAC frame retained integer samples".into());
@@ -152,7 +152,7 @@ fn check_crc(
             let mut pcm = Vec::new();
             if rejected {
                 if !matches!(result, Err(DecodeError::CrcMismatch))
-                    || integer.samples_per_channel != 0
+                    || integer.samples_per_channel() != 0
                     || integer.planes().any(|plane| !plane.is_empty())
                 {
                     return Err("FLAC CRC rejection did not clear the decoded frame".into());
@@ -168,7 +168,7 @@ fn check_crc(
                     mode as u64,
                     index as u64,
                     u64::from(rejected),
-                    integer.samples_per_channel as u64,
+                    integer.samples_per_channel() as u64,
                 ],
                 &md5::digest(&pcm),
             )?;

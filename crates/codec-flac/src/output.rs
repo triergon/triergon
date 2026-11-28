@@ -108,14 +108,10 @@ fn fill(plane: &mut [f32], samples: impl Iterator<Item = i32>, convert: impl Fn(
 /// [`Decoder::integer_frame`]: crate::Decoder::integer_frame
 #[derive(Debug)]
 pub struct IntegerFrame {
-    /// Samples per second.
-    pub sample_rate: u32,
-    /// The planes, one per channel.
-    pub layout: ChannelLayout,
-    /// The value range of every sample: `-2^(bits - 1)` to `2^(bits - 1) - 1`.
-    pub bits_per_sample: u8,
-    /// Samples in each plane; 0 after a failed frame.
-    pub samples_per_channel: usize,
+    sample_rate: u32,
+    layout: ChannelLayout,
+    bits_per_sample: u8,
+    samples_per_channel: usize,
     /// Plane after plane, `samples_per_channel` each.
     samples: BudgetVec<i32>,
 }
@@ -130,6 +126,26 @@ impl IntegerFrame {
             samples_per_channel: 0,
             samples: BudgetVec::new(budget),
         }
+    }
+
+    /// Sample rate in hertz, or 0 before decoding the first frame.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Speaker position of each plane, in plane order.
+    pub fn layout(&self) -> &ChannelLayout {
+        &self.layout
+    }
+
+    /// Signed sample width in bits. Samples are right-justified.
+    pub fn bits_per_sample(&self) -> u8 {
+        self.bits_per_sample
+    }
+
+    /// Samples in each plane, or 0 after a failed decode.
+    pub fn samples_per_channel(&self) -> usize {
+        self.samples_per_channel
     }
 
     /// The samples of plane `plane` (empty beyond the layout).

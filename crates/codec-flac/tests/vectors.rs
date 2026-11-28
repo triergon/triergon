@@ -128,7 +128,7 @@ fn check_vector(path: &Path, expectation: &str) -> bool {
                 (x << (32 - bits)) as f32 / 2_147_483_648.0
             }
         };
-        for i in 0..integer.samples_per_channel {
+        for i in 0..integer.samples_per_channel() {
             for (plane, floats) in integer.planes().zip(&float.planes) {
                 assert_eq!(floats[i], scale(plane[i]), "{}", path.display());
                 pcm.extend_from_slice(&plane[i].to_le_bytes()[..width]);

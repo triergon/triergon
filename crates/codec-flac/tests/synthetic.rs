@@ -343,7 +343,7 @@ fn too_small_a_budget_is_a_budget_error() {
     flac.decode(&small, &mut out).unwrap();
     assert_eq!(out.samples_per_channel, 16);
     flac.decode_integer(&small, &mut integer).unwrap();
-    assert_eq!(integer.samples_per_channel, 16);
+    assert_eq!(integer.samples_per_channel(), 16);
 
     // A shared pool returns to its idle level once the decoder and its outputs drop.
     let pool = Budget::new(1 << 20).unwrap();
