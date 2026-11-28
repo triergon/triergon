@@ -54,11 +54,11 @@ fn coded_values_map_onto_the_configuration() {
     let mut src = [0i8; MAX_PAR];
     src[..4].copy_from_slice(&[-7, 6, -1, -2]);
     let mut out = [0i8; MAX_PAR];
-    to_config(&src, 20, true, &mut out);
+    to_config(&src, 20, Bands::ThirtyFour, &mut out);
     assert_eq!((out[1], out[4]), (0, -1));
     let mut ten = [0i8; MAX_PAR];
     ten[..10].copy_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7, -1, -2]);
-    to_config(&ten, 10, false, &mut out);
+    to_config(&ten, 10, Bands::Twenty, &mut out);
     assert_eq!(
         &out[..20],
         &[
@@ -80,7 +80,7 @@ fn ipd_of_34_bands_maps_onto_20_by_truncated_means() {
             *v = ((m * s + c) % 8) as u8;
         }
         let mut out = [0u8; MAX_PAR];
-        to_config(&src, 34, false, &mut out);
+        to_config(&src, 34, Bands::Twenty, &mut out);
         assert_eq!(&out[..11], &want);
         assert!(out[11..].iter().all(|&v| v == 0));
     }

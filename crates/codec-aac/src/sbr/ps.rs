@@ -112,6 +112,28 @@ type MatrixTable = [[[[[f32; 4]; 8]; 31]; 2]; 2];
 /// Row phases (cos, sin) per parameter band.
 type Phases = [(f64, f64); MAX_PAR];
 
+/// The parameter grid used by the synthesis bank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Bands {
+    Twenty,
+    ThirtyFour,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+enum IidGrid {
+    Coarse,
+    Fine,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+enum Mixing {
+    A,
+    B,
+}
+
 /// The last header's flags and modes (`None`: parameter disabled).
 #[derive(Clone, Copy, Debug, Default)]
 struct Header {
@@ -122,15 +144,19 @@ struct Header {
 
 impl Header {
     /// 34 bands when an enabled mode is 2 or 5; `None` with IID and ICC disabled.
-    fn big(&self) -> Option<bool> {
+    fn bands(&self) -> Option<Bands> {
         if self.iid.is_none() && self.icc.is_none() {
             return None;
         }
-        Some(
-            [self.iid, self.icc]
-                .iter()
-                .any(|m| m.is_some_and(|m| m % 3 == 2)),
-        )
+        if [self.iid, self.icc]
+            .into_iter()
+            .flatten()
+            .any(|m| m % 3 == 2)
+        {
+            Some(Bands::ThirtyFour)
+        } else {
+            Some(Bands::Twenty)
+        }
     }
 }
 
@@ -141,9 +167,9 @@ struct Frame {
     last_slot: [u8; MAX_ENV],
     iid: [[i8; MAX_PAR]; MAX_ENV],
     icc: [[i8; MAX_PAR]; MAX_ENV],
-    big: bool,
-    fine: bool,
-    second: bool,
+    bands: Bands,
+    iid_grid: IidGrid,
+    mixing: Mixing,
 }
 
 impl Frame {
@@ -153,9 +179,9 @@ impl Frame {
             last_slot: [0; MAX_ENV],
             iid: [[0; MAX_PAR]; MAX_ENV],
             icc: [[0; MAX_PAR]; MAX_ENV],
-            big: false,
-            fine: false,
-            second: false,
+            bands: Bands::Twenty,
+            iid_grid: IidGrid::Coarse,
+            mixing: Mixing::A,
         }
     }
 }
@@ -190,7 +216,7 @@ enum Fault {
     /// Found while reading: the coded count.
     Read(usize),
     /// The data overran the extension: the count with the extra envelope.
-    Length(usize, bool),
+    Length(usize, Bands),
 }
 
 /// Mixing matrices per (procedure, grid, IID index + 15, ICC index): h11, h12, h21, h22.
@@ -286,10 +312,10 @@ impl Index for u8 {
     }
 }
 
-/// Coded values of `nb` bands onto the configuration run (`big`: 34 bands). Only IPD/OPD
+/// Coded values of `nb` bands onto the synthesis grid. Only IPD/OPD
 /// meet 34 coded bands in the 20-band configuration (IID last ran 34 bands, the frame has
 /// IID disabled): band b takes the mean of the 34-band rows `CONV_34_20` lists, truncated.
-fn to_config<T: Index>(src: &[T], nb: usize, big: bool, out: &mut [T; MAX_PAR]) {
+fn to_config<T: Index>(src: &[T], nb: usize, bands: Bands, out: &mut [T; MAX_PAR]) {
     *out = [T::default(); MAX_PAR];
     let mut v20 = [T::default(); 20];
     match nb {
@@ -298,7 +324,7 @@ fn to_config<T: Index>(src: &[T], nb: usize, big: bool, out: &mut [T; MAX_PAR]) 
             .enumerate()
             .for_each(|(j, v)| *v = src[j / 2]),
         20 => v20.copy_from_slice(&src[..20]),
-        _ if big => {
+        _ if bands == Bands::ThirtyFour => {
             out.copy_from_slice(&src[..MAX_PAR]);
             return;
         }
@@ -309,7 +335,7 @@ fn to_config<T: Index>(src: &[T], nb: usize, big: bool, out: &mut [T; MAX_PAR]) 
             }
         }
     }
-    if big {
+    if bands == Bands::ThirtyFour {
         for (o, &(a, b)) in out.iter_mut().zip(&t::MAP_20_34) {
             let s = v20[a as usize].into() + v20[b as usize].into();
             *o = T::mean(s, 2);
@@ -347,8 +373,8 @@ pub(crate) struct Ps {
     /// before any).
     count: usize,
     count_before: usize,
-    big: Option<bool>,
-    big_before: Option<bool>,
+    bands: Option<Bands>,
+    previous_bands: Option<Bands>,
     frame: Frame,
     have_frame: bool,
     /// Target matrices per envelope index, real and imaginary parts, and the start
@@ -409,8 +435,8 @@ impl Ps {
             phase_history: [[[0; MAX_PAR]; 2]; 2],
             count: 0,
             count_before: 0,
-            big: Some(false),
-            big_before: None,
+            bands: Some(Bands::Twenty),
+            previous_bands: None,
             frame: Frame::new(),
             have_frame: false,
             store_re: [[[0.0; 4]; MAX_PAR]; MAX_ENV],
@@ -432,8 +458,8 @@ impl Ps {
         self.phase_history = [[[0; MAX_PAR]; 2]; 2];
         self.count = 0;
         self.count_before = 0;
-        self.big = Some(false);
-        self.big_before = None;
+        self.bands = Some(Bands::Twenty);
+        self.previous_bands = None;
         self.have_frame = false;
         self.status = Status::Absent;
     }
@@ -663,14 +689,14 @@ impl Ps {
 
     /// The configuration of a frame with header `h`: a header with IID and ICC disabled
     /// keeps the previous one (20 bands at the start).
-    fn config(&self, h: Header) -> bool {
-        h.big().unwrap_or(self.big.unwrap_or(false))
+    fn config(&self, h: Header) -> Bands {
+        h.bands().or(self.bands).unwrap_or(Bands::Twenty)
     }
 
-    /// A frame of configuration `big` was read to its end.
-    fn read_config(&mut self, big: bool) {
-        self.big_before = self.big;
-        self.big = Some(big);
+    /// Records the grid of the frame just read.
+    fn read_config(&mut self, bands: Bands) {
+        self.previous_bands = self.bands;
+        self.bands = Some(bands);
     }
 
     /// Keep the values of the `coded` (at least one) envelopes read: the first entries of
@@ -703,10 +729,10 @@ impl Ps {
                 self.count_before = self.count;
                 self.count = n;
             }
-            Some(Fault::Length(n, big)) => {
+            Some(Fault::Length(n, bands)) => {
                 self.count_before = self.count;
                 self.count = n;
-                self.read_config(big);
+                self.read_config(bands);
             }
             None => {}
         }
@@ -780,7 +806,7 @@ impl Ps {
             self.fault(Some(Fault::Read(raw.coded_env)));
             return false;
         };
-        let big = self.config(h);
+        let bands = self.config(h);
         if h.iid.is_none() {
             self.kept_iid = [[0; MAX_PAR]; 4];
         }
@@ -808,25 +834,33 @@ impl Ps {
             v
         };
         if overrun {
-            self.fault(Some(Fault::Length(envelopes, big)));
+            self.fault(Some(Fault::Length(envelopes, bands)));
             return false;
         }
         let coded = n.max(1);
         let f = &mut self.frame;
         f.envelopes = envelopes;
         f.last_slot = last_slot;
-        f.big = big;
-        f.fine = h.iid.is_some_and(|m| m >= 3);
-        f.second = h.icc.is_some_and(|m| m >= 3);
+        f.bands = bands;
+        f.iid_grid = if h.iid.is_some_and(|m| m >= 3) {
+            IidGrid::Fine
+        } else {
+            IidGrid::Coarse
+        };
+        f.mixing = if h.icc.is_some_and(|m| m >= 3) {
+            Mixing::B
+        } else {
+            Mixing::A
+        };
         for e in 0..envelopes {
             let src = e.min(coded - 1);
             f.iid[e] = [0; MAX_PAR];
             f.icc[e] = [0; MAX_PAR];
             if let Some(m) = h.iid {
-                to_config(&iid[src], band_count(m), big, &mut f.iid[e]);
+                to_config(&iid[src], band_count(m), bands, &mut f.iid[e]);
             }
             if let Some(m) = h.icc {
-                to_config(&icc[src], band_count(m), big, &mut f.icc[e]);
+                to_config(&icc[src], band_count(m), bands, &mut f.icc[e]);
             }
         }
         // a frame without coded envelopes repeats the kept values and writes none
@@ -871,7 +905,7 @@ impl Ps {
         }
         self.count_before = self.count;
         self.count = envelopes;
-        self.read_config(big);
+        self.read_config(bands);
         self.have_frame = true;
         self.active = true;
         self.status = Status::Run;
@@ -903,19 +937,19 @@ impl Ps {
             self.phase_history = [[[0; MAX_PAR]; 2]; 2];
         }
         self.matrices(synth);
-        let big = self.frame.big;
+        let big = self.frame.bands == Bands::ThirtyFour;
         synth.run(big, &mut x[..], &mut x_r[..]);
     }
 
     fn changed(&self) -> bool {
-        matches!((self.big_before, self.big), (Some(a), Some(b)) if a != b)
+        matches!((self.previous_bands, self.bands), (Some(a), Some(b)) if a != b)
     }
 
     /// The frame's per-slot matrices into the synthesis scratch.
     fn matrices(&mut self, synth: &mut Synth) {
         let f = self.frame;
-        let pars = layouts()[usize::from(f.big)].pars;
-        let image_pars = layouts()[usize::from(f.big)].image_pars;
+        let pars = layouts()[f.bands as usize].pars;
+        let image_pars = layouts()[f.bands as usize].image_pars;
         let table = matrices();
         let has_phase = self.phase_on && self.seen_iid;
         // start of the first envelope: the target stored at the previous frame's last index,
@@ -925,7 +959,7 @@ impl Ps {
             None => (self.start_re, self.start_im),
         };
         if self.changed() {
-            let old = self.big_before == Some(true);
+            let old = self.previous_bands == Some(Bands::ThirtyFour);
             convert(&mut re0, old);
             convert(&mut im0, old);
         }
@@ -934,7 +968,7 @@ impl Ps {
         // phases reach the bands IPD/OPD can cover (11 of 20, 17 of 34); above them the real
         // part is the unphased entry and the stored imaginary part is neither computed nor
         // replaced (p12, o21)
-        let phased = ipd_bands(if f.big { 34 } else { 20 });
+        let phased = ipd_bands(if f.bands == Bands::ThirtyFour { 34 } else { 20 });
         let mut first = 0usize;
         for e in 0..f.envelopes {
             if e > 0 {
@@ -945,12 +979,12 @@ impl Ps {
             let mut im1 = [[0f32; 4]; MAX_PAR];
             // unit phasors above the phased bands: the entries stay unturned
             let (pl, pr) = if has_phase {
-                self.smooth(e, phased, f.big)
+                self.smooth(e, phased, f.bands)
             } else {
                 ([(1.0, 0.0); MAX_PAR], [(1.0, 0.0); MAX_PAR])
             };
             for b in 0..pars {
-                let h = table[usize::from(f.second)][usize::from(f.fine)]
+                let h = table[f.mixing as usize][f.iid_grid as usize]
                     [(i32::from(f.iid[e][b]) + 15) as usize][f.icc[e][b] as usize];
                 for (i, &v) in h.iter().enumerate() {
                     let (c, s) = if i < 2 { pl[b] } else { pr[b] };
@@ -1012,12 +1046,12 @@ impl Ps {
     /// keep their values for a later layout with more IPD bands. Probes o20, o21 and o22
     /// (`signal/open` in `harness/codecs/aac/ps`); they reject the history converted or
     /// kept at a registered change and zeroed or converted at a corner.
-    fn smooth(&mut self, e: usize, phased: usize, big: bool) -> (Phases, Phases) {
+    fn smooth(&mut self, e: usize, phased: usize, bands: Bands) -> (Phases, Phases) {
         let mut out = [[(1.0, 0.0); MAX_PAR]; 2];
         let mut unit = [[(1.0, 0.0); MAX_PAR]; 2];
         let mut cur = [[0u8; MAX_PAR]; 2];
         for (c, coded) in cur.iter_mut().zip(&self.phase[e]) {
-            to_config(coded, self.phase_bands[e], big, c);
+            to_config(coded, self.phase_bands[e], bands, c);
         }
         for k in 0..2 {
             for b in 0..phased {
