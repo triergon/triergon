@@ -92,6 +92,32 @@ fn assert_origin(run: &Run, fixture: &Fixture, count: usize) {
 }
 
 #[test]
+fn negative_preroll_retry_counts_both_scans_in_the_receipt_and_limit() {
+    let clusters = [cluster(0, simple(1, 1, 0, 0x80, &[b'x'; 512]))];
+    let fixture = file(&entry(1, 1, &u(0x56bb, 80_000_000)), &[], &clusters);
+    let result = run(&fixture.raw, 7, 1, false, 0);
+    assert_eq!(result.receipt.actual, 0);
+    assert_eq!(result.receipt.scanned, fixture.clusters * 2);
+
+    let pool = Budget::new(128 * 1024).unwrap();
+    let mut reader = new_reader(
+        &pool,
+        &fixture.raw,
+        Limits {
+            scan_bytes: fixture.clusters,
+            ..Limits::default()
+        },
+    );
+    let mut feed = Feed::new(&fixture.raw, 7);
+    open(&mut reader, &mut feed).unwrap();
+    reader.seek_for_playback(0, 0).unwrap();
+    assert_eq!(
+        seek(&mut reader, &mut feed, 8192).unwrap_err(),
+        Error::Policy("operation read bytes")
+    );
+}
+
+#[test]
 fn scan_prefix_resource_scan_does_not_materialize_a_fragmented_32k_opaque_frame() {
     let fixture = repeated(1, 32 * 1024);
     let eligible = run(&fixture.raw, 64, 8192, false, 0);

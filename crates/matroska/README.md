@@ -188,6 +188,9 @@ keyframes. The `MatroskaSeekReceipt` reports `actual_ns`, `used_index`, `scanned
 `replays_from_start` (so one-time start trimming is not repeated). Recovery can fail
 with `missing timed audio duration` if a timed packet has no duration. After any failure
 or cancellation the caller must seek or `reset` before reading more packets.
+A preroll search can retry at zero if the preroll target precedes the first
+keyframe. The receipt counts bytes from both scan passes, including bytes read
+again, and both passes draw on the same seek scan allowance.
 
 **Colour.** The neutral `TrackInfo::colour` view reports which values came from
 the source and which are schema defaults. `Track::colour` keeps every source
