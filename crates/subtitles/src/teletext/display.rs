@@ -410,71 +410,73 @@ impl Canvas<'_> {
                         self.draw(all, object, Pen::new(layer, origin, self.set))?;
                     }
                 }
-                Triplet::Row { row, mode, data } => {
-                    let (row, column) = match mode {
-                        0x01 => (row, 0),
-                        0x04 if data < 40 => (row, data),
-                        0x07 if row == 23 && pen.layer == Layer::Page => (0, 0),
-                        _ => continue,
-                    };
-                    let (row, column) = (
-                        pen.origin.0 + usize::from(row),
-                        pen.origin.1 + usize::from(column),
-                    );
-                    if row > pen.row && !pen.row_colour.down {
-                        pen.row_colour = RowColour::BLACK;
-                    }
-                    if mode != 0x04
-                        && let Some(colour) = RowColour::from_data(data)
-                    {
-                        pen.row_colour = colour;
-                    }
-                    if row > pen.row {
-                        let end = pen.row_end();
-                        self.paint(&mut pen, end);
-                        if pen.layer != Layer::Passive {
-                            pen.attributes = Attributes {
-                                inverted: pen.attributes.inverted,
-                                ..Attributes::default()
-                            };
-                        }
-                    } else {
-                        let end = pen.column + 1;
-                        self.paint(&mut pen, end);
-                    }
-                    pen.move_to(row, column);
-                }
-                Triplet::Column {
-                    column: address,
-                    mode,
-                    data,
-                } => {
-                    if !takes_position(mode, data) {
-                        continue;
-                    }
-                    pen.column = pen.column.max(pen.origin.1 + usize::from(address));
-                    if pen.column >= COLUMNS || pen.row >= ROWS {
-                        continue;
-                    }
-                    let column = pen.column;
-                    self.paint(&mut pen, column);
-                    if mode == 0x08 {
-                        // Modified G0 and G2 character set designation.
-                        pen.set = CharacterSet::from_designation(data).unwrap_or(pen.set);
-                    } else if !pen.attributes.set(mode, data)
-                        && let Some(glyph) = placed_glyph(mode, data, pen.set)
-                    {
-                        let row = pen.row;
-                        self.rows[row][column].glyph = glyph;
-                        self.placements.waiting[row][column] = Some(pen.layer);
-                        pen.placed = Some(column);
-                    }
+                Triplet::Row { row, mode, data } => self.draw_row(&mut pen, row, mode, data),
+                Triplet::Column { column, mode, data } => {
+                    self.draw_column(&mut pen, column, mode, data);
                 }
             }
         }
         let end = pen.row_end();
         self.paint(&mut pen, end);
         Some(())
+    }
+
+    fn draw_row(&mut self, pen: &mut Pen, row: u8, mode: u8, data: u8) {
+        let (row, column) = match mode {
+            0x01 => (row, 0),
+            0x04 if data < 40 => (row, data),
+            0x07 if row == 23 && pen.layer == Layer::Page => (0, 0),
+            _ => return,
+        };
+        let (row, column) = (
+            pen.origin.0 + usize::from(row),
+            pen.origin.1 + usize::from(column),
+        );
+        if row > pen.row && !pen.row_colour.down {
+            pen.row_colour = RowColour::BLACK;
+        }
+        if mode != 0x04
+            && let Some(colour) = RowColour::from_data(data)
+        {
+            pen.row_colour = colour;
+        }
+        if row > pen.row {
+            let end = pen.row_end();
+            self.paint(pen, end);
+            if pen.layer != Layer::Passive {
+                pen.attributes = Attributes {
+                    inverted: pen.attributes.inverted,
+                    ..Attributes::default()
+                };
+            }
+        } else {
+            let end = pen.column + 1;
+            self.paint(pen, end);
+        }
+        pen.move_to(row, column);
+    }
+
+    fn draw_column(&mut self, pen: &mut Pen, address: u8, mode: u8, data: u8) {
+        if !takes_position(mode, data) {
+            return;
+        }
+        pen.column = pen.column.max(pen.origin.1 + usize::from(address));
+        if pen.column >= COLUMNS || pen.row >= ROWS {
+            return;
+        }
+        let column = pen.column;
+        self.paint(pen, column);
+        if mode == 0x08 {
+            // Modified G0 and G2 character set designation.
+            pen.set = CharacterSet::from_designation(data).unwrap_or(pen.set);
+        } else if !pen.attributes.set(mode, data)
+            && let Some(glyph) = placed_glyph(mode, data, pen.set)
+        {
+            let row = pen.row;
+            self.rows[row][column].glyph = glyph;
+            self.placements.waiting[row][column] = Some(pen.layer);
+            pen.placed = Some(column);
+        }
     }
 
     /// Gives the active row the pen's attributes up to column `end`; a
