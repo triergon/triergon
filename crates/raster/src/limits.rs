@@ -1,14 +1,15 @@
 //! Work and size bounds, over core's [`WorkBudget`].
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use triergon_core::{Error, Result, WorkBudget};
+use triergon_core::{Result, WorkBudget};
 
 /// The largest bitmap libass allocates: its stride (the width rounded up to
 /// 16) times its height stays within `i32::MAX - 16` bytes. A larger bitmap is
 /// not drawn, in libass and here.
 pub const MAX_BITMAP_BYTES: usize = i32::MAX as usize - crate::bitmap::ALIGNMENT;
 
-/// Bounds on the sizes of one operation. Exceeding one is [`Error::Policy`].
+/// Bounds on the sizes of one operation. Exceeding one is
+/// [`Error::Policy`](triergon_core::Error::Policy).
 /// Storage is charged separately to the [`Budget`] a value is created with, and
 /// work to the [`WorkBudget`] the caller passes for a frame: one unit per
 /// subdivision step, emitted point, polyline segment and 16×16 tile filled,
@@ -39,11 +40,7 @@ impl Default for Limits {
 /// Charges `units` before the work is done; running out is `Error::Policy`.
 #[inline]
 pub(crate) fn charge(work: &mut WorkBudget, units: u64) -> Result<()> {
-    if work.try_charge(units) {
-        Ok(())
-    } else {
-        Err(Error::Policy("raster work"))
-    }
+    work.charge(units, "raster work")
 }
 
 /// The work of one pass over a `width` × `height` image: a unit per 16 samples
