@@ -1,10 +1,10 @@
 use std::{cell::RefCell, rc::Rc, sync::atomic::AtomicBool};
+use triergon_core::source::{ByteSource, Source, SourceReply};
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceFailure, SourceId,
     Step, WorkBudget,
 };
 use triergon_framing::nal::{Codec, RawAnnexBLimits, RawAnnexBReader};
-use triergon_playback::{ByteSource, Source, SourceReply};
 use triergon_raw_video::RawVideoSource;
 
 const SOURCE: SourceId = SourceId(72);

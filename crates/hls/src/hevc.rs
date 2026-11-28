@@ -5,24 +5,27 @@
 use crate::{
     ELEMENTARY_SOURCE,
     avc::{AvcRaster, AvcTsClock, AvcTsLimits},
-    pes::{PES_CORRUPT, clock_describes, lane_track},
+    pes::{clock_describes, lane_track},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, BudgetVecIntoIter, Bytes, Error, InputWindow, Result, SourceCapabilities,
     SourceId, SourceLocation, Step, WorkBudget,
 };
+use triergon_framing::hevc;
 use triergon_framing::nal::{
     Codec, NalHeader, RawAccessUnit, RawAnnexBLimits, RawAnnexBReader, ReaderLimits,
 };
+use triergon_mpegts::compat::pes::Carriage;
+use triergon_mpegts::compat::pes::PesInput;
 use triergon_mpegts::{
     AssemblyStep,
     compat::pes::{DemuxPacket, DemuxPayloadKind, DemuxSpan, DemuxTimeView, RegisteredCarriage},
     pes::stream_id,
     transport::pid,
 };
-use triergon_playback::{TrackKey, pes_feed::PesInput};
-use triergon_playback::{compat::pes::AdmittedCarriage, compat::pes::Carriage};
+use triergon_playback::TrackKey;
+use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_raw_video::RawVideoConfigTracker;
 
 #[derive(Debug)]
@@ -258,7 +261,7 @@ impl Active {
         {
             return Err(Error::Invalid("HLS HEVC PES track or configuration"));
         }
-        if packet.flags & PES_CORRUPT != 0
+        if packet.is_corrupt()
             || packet.payload_kind == DemuxPayloadKind::DeclaredIncomplete
             || packet.payload_len == 0
             || packet.spans.is_empty()
@@ -466,10 +469,10 @@ fn picture_entry(unit: &RawAccessUnit, entry: Entry) -> Result<Entry> {
         .iter()
         .find_map(|nal| match nal.facts().header {
             NalHeader::Hevc {
-                nal_unit_type: kind @ (0..=9 | 16..=21),
+                nal_unit_type: kind,
                 layer_id: 0,
                 temporal_id_plus_one,
-            } => Some((
+            } if hevc::is_slice(kind) => Some((
                 kind,
                 temporal_id_plus_one,
                 nal.bytes().get(2).is_some_and(|byte| byte & 0x80 != 0),
@@ -487,13 +490,13 @@ fn picture_entry(unit: &RawAccessUnit, entry: Entry) -> Result<Entry> {
             "independent HEVC segment must start with IRAP",
         )),
         Entry::First => Ok(Entry::Leading(kind)),
-        Entry::Leading(_) if matches!(kind, 8 | 9) => Err(Error::Unsupported(
+        Entry::Leading(_) if hevc::is_rasl(kind) => Err(Error::Unsupported(
             "independent HEVC segment starts with RASL dependencies",
         )),
-        Entry::Leading(18 | 20) if matches!(kind, 6 | 7) => {
+        Entry::Leading(hevc::BLA_N_LP | hevc::IDR_N_LP) if hevc::is_radl(kind) => {
             Err(Error::Invalid("HEVC N_LP picture has leading pictures"))
         }
-        Entry::Leading(_) if matches!(kind, 6 | 7) => Ok(entry),
+        Entry::Leading(_) if hevc::is_radl(kind) => Ok(entry),
         _ => Ok(Entry::Started),
     }
 }

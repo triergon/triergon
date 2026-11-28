@@ -1,7 +1,7 @@
 //! Aligned Dolby syncframes for one selected independent HLS TS segment.
 use crate::{
     ELEMENTARY_SOURCE,
-    pes::{PES_CORRUPT, clock_describes, lane_track, pes_time},
+    pes::{clock_describes, lane_track, pes_time},
     segment::HlsMediaAudioUnit,
 };
 use std::sync::atomic::AtomicBool;
@@ -10,6 +10,8 @@ use triergon_core::{
     Time, WorkBudget,
 };
 use triergon_framing::ac3::{Ac3FrameDetails, Ac3FrameLimits, Ac3FrameReader, Ac3StreamSelection};
+use triergon_mpegts::compat::pes::Carriage;
+use triergon_mpegts::compat::pes::PesInput;
 use triergon_mpegts::{
     AssemblyStep,
     compat::pes::{
@@ -19,8 +21,8 @@ use triergon_mpegts::{
     pes::stream_id,
     transport::pid,
 };
-use triergon_playback::{TrackKey, pes_feed::PesInput};
-use triergon_playback::{compat::pes::AdmittedCarriage, compat::pes::Carriage};
+use triergon_playback::TrackKey;
+use triergon_playback::compat::pes::AdmittedCarriage;
 
 const MAXIMUM_SYNCFRAME_BYTES: usize = 4096;
 const TS_PAYLOAD_BYTES: usize = 184;
@@ -123,7 +125,7 @@ impl HlsDolby {
         {
             return Err(Error::Invalid("HLS Dolby PES track or configuration"));
         }
-        if packet.flags & PES_CORRUPT != 0
+        if packet.is_corrupt()
             || packet.payload_kind != DemuxPayloadKind::DeclaredComplete
             || packet.boundary != DemuxBoundary::FiniteLength
             || packet.payload_len == 0

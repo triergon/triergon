@@ -3,11 +3,14 @@ use triergon_core::{
     Budget, Bytes, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceFailure,
     SourceId, Time, WorkBudget,
 };
+use triergon_core::{
+    Error,
+    source::{Source, SourceReply},
+};
 use triergon_hls::progressive::{
     TsProgressiveLimits, TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit,
 };
 use triergon_mpegts::psi::PsiCrc32;
-use triergon_playback::{Error, Source, SourceReply};
 
 const BASELINE: &[u8] = include_bytes!("../../../playback/tests/fixtures/hls/baseline-stereo.ts");
 // Audio and video have produced complete units by the end of the first audio PES.
@@ -123,7 +126,7 @@ fn reader<'a>(
 fn next(
     reader: &mut TsProgressiveReader<Body<'_>>,
     quantum: u64,
-) -> triergon_playback::Result<TsProgressiveStep> {
+) -> triergon_core::Result<TsProgressiveStep> {
     let cancel = AtomicBool::new(false);
     for _ in 0..200_000 {
         match reader.advance(&mut WorkBudget::new(quantum), &cancel)? {

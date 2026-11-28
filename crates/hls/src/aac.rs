@@ -1,9 +1,11 @@
 //! Access units for explicitly selected TS AAC ADTS carriage (PMT stream type
 //! 0x0f). PES boundaries are transport boundaries, even inside an ADTS header.
-use crate::pes::{PES_CORRUPT, clock_describes, lane_track, pes_time};
+use crate::pes::{clock_describes, lane_track, pes_time};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, Time, WorkBudget};
 use triergon_framing::aac::{self, AacAdtsHeader};
+use triergon_mpegts::compat::pes::Carriage;
+use triergon_mpegts::compat::pes::{PesInput, SpentLists};
 use triergon_mpegts::{
     AssemblyStep,
     compat::pes::{
@@ -13,11 +15,8 @@ use triergon_mpegts::{
     pes::stream_id,
     transport::pid,
 };
-use triergon_playback::{
-    TrackKey,
-    pes_feed::{PesInput, SpentLists},
-};
-use triergon_playback::{compat::pes::AdmittedCarriage, compat::pes::Carriage};
+use triergon_playback::TrackKey;
+use triergon_playback::compat::pes::AdmittedCarriage;
 
 const PREFIX_BYTES: usize = 7;
 /// The largest ADTS frame: its 13-bit `frame_length`.
@@ -254,7 +253,7 @@ impl HlsAac {
         {
             return Err(Error::Invalid("HLS AAC PES track or configuration"));
         }
-        if packet.flags & PES_CORRUPT != 0
+        if packet.is_corrupt()
             || packet.payload_kind == DemuxPayloadKind::DeclaredIncomplete
             || packet.payload_len == 0
             || packet.empty

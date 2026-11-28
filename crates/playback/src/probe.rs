@@ -39,7 +39,7 @@ pub enum ProbeProgress {
 pub struct Probe<S: Source> {
     input: Option<InputCursor>,
     source: Option<SourceOwner<S>>,
-    prefix: [u8; 580],
+    prefix: [u8; MAXIMUM_CACHED_PREFIX_BYTES],
     used: usize,
     request: Option<InputRequest>,
     pending_reply: Option<SourceReply>,
@@ -62,7 +62,7 @@ impl<S: Source> Probe<S> {
         Ok(Self {
             input: Some(input),
             source: Some(owner),
-            prefix: [0; 580],
+            prefix: [0; MAXIMUM_CACHED_PREFIX_BYTES],
             used: 0,
             request: None,
             pending_reply: None,
@@ -124,10 +124,10 @@ impl<S: Source> Probe<S> {
             if let SourceReply::Data(window) = reply
                 && !window.bytes().is_empty()
             {
-                if self.cache.len() >= 581 {
+                if self.cache.len() >= MAXIMUM_REPLAY_REPLIES {
                     return Err(Error::Limit {
                         requested: self.cache.len() + 1,
-                        maximum: 581,
+                        maximum: MAXIMUM_REPLAY_REPLIES,
                     });
                 }
                 self.cache
@@ -209,6 +209,10 @@ impl<S: Source> Probe<S> {
         })
     }
 }
+// The cache also retains windows read beyond the decisive signature.
+const MAXIMUM_CACHED_PREFIX_BYTES: usize = 580;
+const MAXIMUM_REPLAY_REPLIES: usize = MAXIMUM_CACHED_PREFIX_BYTES + 1;
+
 /// Prefix bytes [`detect_container`] needs for a conclusive answer.
 pub const CONTAINER_SIGNATURE_BYTES: usize = M2ts192.prefix_len();
 

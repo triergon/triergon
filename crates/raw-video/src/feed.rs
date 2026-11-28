@@ -230,9 +230,9 @@ impl<S: Source> Active<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use triergon_core::source::ByteSource;
     use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId};
     use triergon_framing::nal::{Codec, RawAnnexBLimits, RawAnnexBReader};
-    use triergon_playback::ByteSource;
 
     #[test]
     fn configuration_pressure_retains_pending_packet_and_submission_clock() {

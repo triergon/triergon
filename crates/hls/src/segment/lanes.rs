@@ -9,10 +9,9 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, Result, Time, WorkBudget};
 use triergon_mpegts::{
     AssemblyStep,
-    compat::pes::{DemuxPacket, DemuxTimeView, RegisteredCarriage},
+    compat::pes::{Carriage, DemuxPacket, DemuxTimeView, RegisteredCarriage, SpentLists},
 };
-use triergon_playback::pes_feed::SpentLists;
-use triergon_playback::{compat::pes::AdmittedCarriage, compat::pes::Carriage};
+use triergon_playback::compat::pes::AdmittedCarriage;
 
 /// The AVC and AAC reader uses concrete lanes. Only the reader that takes its codecs
 /// from the PMT needs the variant dispatch and the larger lane and output storage.

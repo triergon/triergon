@@ -3,11 +3,17 @@
 
 use super::Sps;
 use triergon_core::{Error, Result};
-use triergon_framing::hevc::{check_parameter_sets, read_sps_prefix, read_sps_reorder};
+use triergon_framing::hevc::{
+    AUD, BLA_W_LP, PREFIX_SEI, SUFFIX_SEI, check_parameter_sets, is_slice, read_sps_prefix,
+    read_sps_reorder,
+};
+pub(super) use triergon_framing::hevc::{PPS, SPS, VPS};
 pub(super) use triergon_framing::hevc::{
     read_pps_ids, read_slice_prefix, read_sps_timing, read_vps_id,
 };
 use triergon_framing::nal::{Codec, NalHeader};
+
+const FILLER_DATA: u8 = 38;
 
 pub(super) fn sps(payload: &[u8]) -> Result<(u8, Sps)> {
     let sps = read_sps_prefix(payload)?;
@@ -60,16 +66,16 @@ pub fn startup_chain<'a>(nals: impl Iterator<Item = &'a [u8]>) -> Result<Startup
         };
         let payload = &nal[2..];
         let parameter_set = match nal_unit_type {
-            32 => &mut vps_set,
-            33 => &mut sps_set,
-            34 => &mut pps_set,
-            39 | 40 => continue,
+            VPS => &mut vps_set,
+            SPS => &mut sps_set,
+            PPS => &mut pps_set,
+            PREFIX_SEI | SUFFIX_SEI => continue,
             _ => return Err(Error::Unsupported("HEVC discovery parameter-set chain")),
         };
         // An exact repeat identifies the same active chain (H.265 §7.4.2.4.2).
         match *parameter_set {
             None => {
-                if nal_unit_type == 34 {
+                if nal_unit_type == PPS {
                     picture_parameter_set_ids = Some(read_pps_ids(payload)?);
                 }
                 *parameter_set = Some(payload);
@@ -104,10 +110,13 @@ pub fn startup_chain<'a>(nals: impl Iterator<Item = &'a [u8]>) -> Result<Startup
 pub fn parameter_set_payload(nal: &[u8]) -> Option<(usize, &[u8])> {
     let (header, payload) = nal.split_first_chunk::<2>()?;
     // The chain admits layer zero and temporal ID zero.
-    let [kind @ (0x40 | 0x42 | 0x44), 1] = *header else {
+    const VPS_HEADER: u8 = VPS << 1;
+    const SPS_HEADER: u8 = SPS << 1;
+    const PPS_HEADER: u8 = PPS << 1;
+    let [kind @ (VPS_HEADER | SPS_HEADER | PPS_HEADER), 1] = *header else {
         return None;
     };
-    Some((usize::from((kind - 0x40) >> 1), payload))
+    Some((usize::from((kind - VPS_HEADER) >> 1), payload))
 }
 
 /// What a startup clock needs of one NAL of a sample.
@@ -130,19 +139,19 @@ pub enum StartupNal {
 pub fn startup_nal(nal: &[u8], header: NalHeader) -> Result<StartupNal> {
     match header {
         NalHeader::Hevc {
-            nal_unit_type: kind @ (0..=9 | 16..=21),
+            nal_unit_type: kind,
             layer_id: 0,
             temporal_id_plus_one: 1,
-        } => {
+        } if is_slice(kind) => {
             let (first, pps) = read_slice_prefix(&nal[2..], kind)?;
             Ok(StartupNal::Picture {
                 first,
-                random_access: kind >= 16,
+                random_access: kind >= BLA_W_LP,
                 pps,
             })
         }
         NalHeader::Hevc {
-            nal_unit_type: 35 | 38..=40,
+            nal_unit_type: AUD | FILLER_DATA..=SUFFIX_SEI,
             layer_id: 0,
             ..
         } => Ok(StartupNal::Supplemental),

@@ -23,6 +23,8 @@ use ts::compat::pes::{
 };
 use ts::psi::DescriptorNamespace;
 use ts::transport::pid;
+const UNDISCOVERED_PROGRAM: u16 = 0;
+
 /// TS delivery mode and track discovery policy.
 // Preserve the byte encoding used on the per-carrier path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,7 +229,7 @@ impl TsEngine {
         let pool = input.budget().clone();
         let program = stream.selected_program();
         let clock = || match program {
-            0 => Ok(None),
+            UNDISCOVERED_PROGRAM => Ok(None),
             program => DemuxClock::new(program).map(Some),
         };
         Ok(Self {
@@ -816,7 +818,7 @@ impl TsEngine {
                             drained = self.offer_transport(index, packet, context, w, c)?;
                         }
                     }
-                    TraceEvent::Pes(_) if self.program == 0 => {
+                    TraceEvent::Pes(_) if self.program == UNDISCOVERED_PROGRAM => {
                         return Err(Error::Invalid("TS PES before program discovery"));
                     }
                     TraceEvent::Finished => self.life.finish(),
@@ -924,7 +926,7 @@ impl TsEngine {
             self.pcr_pid = Some(map.pcr_pid);
         }
         if let TraceEvent::Pat(table) = event {
-            if self.program == 0 {
+            if self.program == UNDISCOVERED_PROGRAM {
                 let program = self.stream.selected_program();
                 if !feed_only {
                     self.source_pes_clock = Some(DemuxClock::new(program)?);

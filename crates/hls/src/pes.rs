@@ -1,13 +1,10 @@
 //! Admission checks every HLS lane makes before accepting a PES.
 use triergon_core::{Error, Result, Time};
-use triergon_mpegts::compat::pes::DemuxTimeView;
-use triergon_playback::{TrackKey, pes_feed::PesFacts};
+use triergon_mpegts::compat::pes::{DemuxTimeView, PesFacts};
+use triergon_playback::TrackKey;
 
 /// Ticks per second of PES timestamps: the rate of [`triergon_core::TimeBase::HZ_90000`].
 pub(crate) const PES_CLOCK_HZ: u32 = 90_000;
-
-/// The demux packet flag of a PES whose payload the demuxer marks corrupt.
-pub(crate) const PES_CORRUPT: u32 = 2;
 
 /// Whether a PES belongs to an HLS lane's track and configuration epoch.
 pub(crate) fn lane_track(track: TrackKey, configuration_epoch: u64, packet: &PesFacts<'_>) -> bool {

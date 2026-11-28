@@ -8,15 +8,17 @@ use crate::{
     pmt::select_pid,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Error, InputCursor, InputRequest, Result, Time, WorkBudget};
+use triergon_mpegts::compat::pes::{FeedPacket, PesInput, SpentLists};
 use triergon_mpegts::psi::{PatTable, ProgramMap, stream_type};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
 use triergon_mpegts::{AssemblyStep, ParseLimits};
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
-    Source, SourceOwner, SourceReply, TrackKey,
-    pes_feed::{FeedPacket, FeedStep, PesInput, ProgressiveFeed, SpentLists},
+    TrackKey,
+    pes_feed::{FeedStep, ProgressiveFeed},
 };
 
 /// Bounds of a [`TsProgressiveReader`].
@@ -769,7 +771,7 @@ mod tests {
             random_access: false,
         };
         let input = InputCursor::new(&pool, id, caps, 4096).unwrap();
-        let source = triergon_playback::ByteSource::new(
+        let source = triergon_core::source::ByteSource::new(
             id,
             Bytes::copy_from_slice(&pool, &[]).unwrap(),
             188,
@@ -1047,7 +1049,7 @@ mod tests {
                 length: Some(wire.len() as u64),
                 random_access: false,
             };
-            let source = triergon_playback::ByteSource::new(
+            let source = triergon_core::source::ByteSource::new(
                 id,
                 Bytes::copy_from_slice(&pool, &wire).unwrap(),
                 window,
@@ -1110,7 +1112,7 @@ mod tests {
                 length: Some(wire.len() as u64),
                 random_access: false,
             };
-            let source = triergon_playback::ByteSource::new(
+            let source = triergon_core::source::ByteSource::new(
                 id,
                 Bytes::copy_from_slice(&pool, wire).unwrap(),
                 window,

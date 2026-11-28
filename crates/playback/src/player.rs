@@ -411,6 +411,7 @@ fn widening_product(a: u64, b: u64) -> u128 {
     (u128::from(a_high * b_high) << 64) + (middle << 32) + u128::from(a_low * b_low)
 }
 
+// The event stays at offset zero in the 768-byte pending slot on AArch64.
 #[derive(Debug)]
 #[repr(C)]
 struct PendingEvent {
@@ -1175,6 +1176,7 @@ impl<S: Source> Player<S> {
         result
     }
 
+    // READY admits a new event in the same turn instead of staging it for the next turn.
     fn drive<const READY: bool>(
         &mut self,
         w: &mut WorkBudget,
@@ -1243,7 +1245,7 @@ impl<S: Source> Player<S> {
             let Some((bytes, delivery)) = self.admit(&pending.event, w, *events)? else {
                 return Ok(Progress::Yield);
             };
-            // Changing pending-state admission raised TS program counts by 0.46% with the same layout.
+            // Extracting the pending arm as a cold call raises gated TS program counts by 0.49% on average.
             let PendingEvent { event, source } = self
                 .pending
                 .take()
@@ -1339,6 +1341,7 @@ impl<S: Source> Player<S> {
         progress
     }
 
+    // Forcing this into the read loop raises gated progressive MP4 counts by up to 0.53%.
     fn admit(
         &self,
         e: &Event,
@@ -1494,7 +1497,7 @@ impl<S: Source> Player<S> {
             && matches!(delivery, Delivery::Present | Delivery::Unselected)
             && event.track() == Some(seek.intent.track)
             && !matches!(&event, Event::Mp4(crate::mp4::Mp4Event::ShortPacket(_)))
-            && !matches!(&event, Event::DemuxPes { packet, .. } if packet.flags & 2 != 0)
+            && !matches!(&event, Event::DemuxPes { packet, .. } if packet.is_corrupt())
         {
             // Reordered packets still need the original presentation target.
             // Only the preroll input accounting ends here.

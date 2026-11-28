@@ -15,6 +15,8 @@ use triergon_isobmff::{
     fragment::{FragmentBuilder, FragmentContext, ImplicitBase, OwnedFragmentCursor},
 };
 
+const MAXIMUM_FRAGMENTS_PER_BATCH: usize = 64;
+
 /// Bounds of progressive MP4 playback through later fragments.
 #[derive(Clone, Copy, Debug)]
 pub struct ProgressiveLimits {
@@ -34,7 +36,7 @@ impl Default for ProgressiveLimits {
         Self {
             metadata_bytes: 16 << 20,
             roots: 1_000_000,
-            fragments_per_batch: 64,
+            fragments_per_batch: MAXIMUM_FRAGMENTS_PER_BATCH,
             samples_per_batch: 65_536,
             format: iso::Limits::default(),
         }
@@ -145,7 +147,7 @@ pub(crate) struct ProgressiveState {
     select: usize,
     best: Option<usize>,
     demux_next: [u64; crate::MAXIMUM_TRACKS],
-    cursor_tracks: [u8; 64],
+    cursor_tracks: [u8; MAXIMUM_FRAGMENTS_PER_BATCH],
     blocked_in_extent: bool,
     needs_reorder: bool,
     sort: Option<SampleSort>,
@@ -164,7 +166,7 @@ impl ProgressiveState {
         if limits.metadata_bytes < 8
             || limits.roots == 0
             || limits.fragments_per_batch == 0
-            || limits.fragments_per_batch > 64
+            || limits.fragments_per_batch > MAXIMUM_FRAGMENTS_PER_BATCH
             || limits.samples_per_batch == 0
         {
             return Err(Error::Invalid("progressive MP4 policy"));
@@ -210,7 +212,7 @@ impl ProgressiveState {
             select: 0,
             best: None,
             demux_next: [0; crate::MAXIMUM_TRACKS],
-            cursor_tracks: [0; 64],
+            cursor_tracks: [0; MAXIMUM_FRAGMENTS_PER_BATCH],
             blocked_in_extent: false,
             needs_reorder: false,
             sort: None,

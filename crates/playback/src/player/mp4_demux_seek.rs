@@ -240,7 +240,7 @@ pub(super) fn demux_global_seek<'a>(
     media_tracks_only: bool,
 ) -> Result<GlobalSeekJob<'a>> {
     let tracks = movie.tracks();
-    let maximum = request.limits.index.packets.max_tracks.min(64);
+    let maximum = request.limits.index.packets.max_tracks.min(MAXIMUM_TRACKS);
     if tracks.len() > maximum {
         return Err(Error::Limit {
             requested: tracks.len(),
@@ -370,8 +370,8 @@ impl Mp4DemuxSeekJob<'_> {
             }
             self.row += 1;
         }
-        let mut tracks = [0; 64];
-        let mut starts = [0; 64];
+        let mut tracks = [0; MAXIMUM_TRACKS];
+        let mut starts = [0; MAXIMUM_TRACKS];
         let receipt = self
             .receipt
             .as_ref()

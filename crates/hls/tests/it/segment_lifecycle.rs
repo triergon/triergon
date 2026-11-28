@@ -1,5 +1,6 @@
 use std::{cell::Cell, rc::Rc, sync::atomic::AtomicBool};
 
+use triergon_core::source::{ByteSource, Source, SourceReply};
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities,
     SourceFailure, SourceId, WorkBudget,
@@ -8,7 +9,6 @@ use triergon_hls::segment::{
     HlsFeedUnit, HlsSegmentAudio, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader,
     HlsSegmentTracks,
 };
-use triergon_playback::{ByteSource, Source, SourceReply};
 
 const RAW: &[u8] = include_bytes!("../../../playback/tests/fixtures/hls/bframes-multislice.ts");
 
@@ -90,7 +90,7 @@ fn input(
 
 fn poll(
     reader: &mut HlsSegmentReader<ObservedSource>,
-) -> triergon_playback::Result<HlsSegmentProgress> {
+) -> triergon_core::Result<HlsSegmentProgress> {
     reader.advance(&mut WorkBudget::new(4096), &AtomicBool::new(false))
 }
 
@@ -105,7 +105,7 @@ fn request(reader: &mut HlsSegmentReader<ObservedSource>) -> InputRequest {
     panic!("missing source request");
 }
 
-fn ready(reader: &mut HlsSegmentReader<ObservedSource>) -> triergon_playback::Result<()> {
+fn ready(reader: &mut HlsSegmentReader<ObservedSource>) -> triergon_core::Result<()> {
     for _ in 0..30_000 {
         match poll(reader)? {
             HlsSegmentProgress::Ready => return Ok(()),

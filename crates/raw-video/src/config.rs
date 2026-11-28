@@ -44,7 +44,7 @@ impl RawVideoConfiguration {
         if !matches!(
             NalHeader::parse(self.codec, &self.sps)?,
             NalHeader::Hevc {
-                nal_unit_type: 33,
+                nal_unit_type: hevc::SPS,
                 layer_id: 0,
                 ..
             }
@@ -168,8 +168,10 @@ impl RawVideoConfigTracker {
             } else if active.is_none() {
                 let raw = &nal.bytes()[self.codec.minimum_header_bytes()..];
                 let pps_id = match (self.codec, nal_type) {
-                    (Codec::Avc, 1 | 5) => avc::read_slice_prefix(raw)?.2,
-                    (Codec::Hevc, 0..=9 | 16..=21) => hevc::read_slice_prefix(raw, nal_type)?.1,
+                    (Codec::Avc, avc::SLICE | avc::IDR) => avc::read_slice_prefix(raw)?.2,
+                    (Codec::Hevc, kind) if triergon_framing::hevc::is_slice(kind) => {
+                        hevc::read_slice_prefix(raw, nal_type)?.1
+                    }
                     _ => continue,
                 };
                 active = Some(self.resolve(pps_id, updates.as_slice())?);
@@ -187,11 +189,11 @@ impl RawVideoConfigTracker {
 
     fn parameter<'a>(&self, nal_type: u8, bytes: &'a Bytes) -> Result<Option<Update<'a>>> {
         let kind = match (self.codec, nal_type) {
-            (Codec::Hevc, 32) => ParameterSet::HevcVps,
-            (Codec::Hevc, 33) => ParameterSet::HevcSps,
-            (Codec::Hevc, 34) => ParameterSet::HevcPps,
-            (Codec::Avc, 7) => ParameterSet::AvcSps,
-            (Codec::Avc, 8) => ParameterSet::AvcPps,
+            (Codec::Hevc, hevc::VPS) => ParameterSet::HevcVps,
+            (Codec::Hevc, hevc::SPS) => ParameterSet::HevcSps,
+            (Codec::Hevc, hevc::PPS) => ParameterSet::HevcPps,
+            (Codec::Avc, avc::SPS) => ParameterSet::AvcSps,
+            (Codec::Avc, avc::PPS) => ParameterSet::AvcPps,
             _ => return Ok(None),
         };
         if bytes.len() > self.max_parameter_set_bytes {

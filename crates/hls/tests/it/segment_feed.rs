@@ -2,6 +2,7 @@
 use std::fmt::Write;
 use std::sync::atomic::AtomicBool;
 
+use triergon_core::source::{ByteSource, SourceOwner};
 use triergon_core::{
     Budget, Bytes, InputCursor, Rounding, SourceCapabilities, SourceId, Time, TimeBase, WorkBudget,
 };
@@ -13,14 +14,14 @@ use triergon_hls::{
         HlsFeedUnit, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader, HlsSegmentTracks,
     },
 };
+use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::{
     AssemblyStep, ParseLimits, clock::SourceTimePolicy, compat::pes::RegisteredCarriage,
     psi::DescriptorNamespace,
 };
-use triergon_playback::compat::pes::{self, Carriage};
+use triergon_playback::compat::pes;
 use triergon_playback::{
-    ByteSource, ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, SourceOwner, State,
-    TrackKey,
+    ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, State, TrackKey,
 };
 
 fn payload(out: &mut String, bytes: &[u8]) {

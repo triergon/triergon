@@ -8,18 +8,18 @@ use crate::{
     pmt::select_pid,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Budget, BudgetVec, Error, InputCursor, InputRequest, Result, WorkBudget};
 use triergon_mpegts::psi::{ElementaryStream, ProgramMap, stream_type};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::{
     AssemblyStep, PacketFormat, ParseLimits,
-    compat::pes::{PrivateAudioCarriage, PrivateAudioDescriptors},
+    compat::pes::{PrivateAudioCarriage, PrivateAudioDescriptors, SpentLists},
 };
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
-    ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, Source, SourceOwner,
-    SourceReply, State, TrackKey,
-    pes_feed::{SegmentProfile, SpentLists},
+    ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, State, TrackKey,
+    pes_feed::SegmentProfile,
 };
 
 mod lanes;
@@ -332,7 +332,7 @@ impl TrackSelection {
 
 struct SegmentReader<S: Source, V: LaneAssembler, A: LaneAssembler> {
     pool: Budget,
-    // Driving the shared feed directly raises one-byte segment input counts by 2.35%.
+    // Returning the shared feed step by value raises gated segment counts by 0.236% and one-byte push views by 2.35%.
     player: Option<Player<LimitedSource<S>>>,
     limits: HlsSegmentLimits,
     selection: TrackSelection,
@@ -1090,8 +1090,8 @@ fn check_extent(offset: u64, count: usize, maximum: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use triergon_core::source::ByteSource;
     use triergon_core::{Bytes, SourceCapabilities, SourceId};
-    use triergon_playback::ByteSource;
 
     #[test]
     fn borrowed_media_spans_match_contiguous_feed_after_reader_drop() {
