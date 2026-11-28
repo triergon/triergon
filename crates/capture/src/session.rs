@@ -99,22 +99,16 @@ pub struct Session {
 }
 
 impl Session {
-    /// A session converting with the chroma filter chosen by width
-    /// ([`Converter::new`]). Fails with [`CaptureError::Pixel`] for a geometry
+    /// A session using the centre-sited chroma filter for every frame width.
+    /// Fails with [`CaptureError::Pixel`] for a geometry
     /// outside the ranges of [`SessionConfig`], [`CaptureError::Encoder`] for rates
     /// or an intra period the encoder refuses, and [`CaptureError::Mux`] for a
     /// multiplex it cannot write.
     pub fn open(cfg: &SessionConfig) -> Result<Session> {
-        Self::open_with_converter(cfg, Converter::new)
-    }
-
-    /// A session converting with the centre-sited chroma filter at every width
-    /// ([`Converter::filtered`]); fails as [`open`](Self::open) does.
-    pub fn open_filtered(cfg: &SessionConfig) -> Result<Session> {
         Self::open_with_converter(cfg, Converter::filtered)
     }
 
-    fn open_with_converter(
+    pub(crate) fn open_with_converter(
         cfg: &SessionConfig,
         converter: fn(MacroblockGeometry) -> Converter,
     ) -> Result<Session> {

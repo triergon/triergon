@@ -19,6 +19,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use triergon_capture::compat::ffmpeg::open as open_session;
 use triergon_capture::{
     FrameRate, Orientation, PictureView, Plane, Session, SessionConfig, Sink, SinkError,
 };
@@ -55,14 +56,6 @@ impl Sink for HashSink {
 
 fn fail(what: &str) -> ExitCode {
     failed(Some("capture-worker"), 2, what)
-}
-
-fn open_session(cfg: &SessionConfig) -> triergon_capture::Result<Session> {
-    if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
-        Session::open_filtered(cfg)
-    } else {
-        Session::open(cfg)
-    }
 }
 
 /// Runs one session over the first `count` frames into `sink`; returns its VBV

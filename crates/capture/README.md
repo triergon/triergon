@@ -30,9 +30,9 @@ gives the visible and coded sizes. The optional `reference-trace` feature expose
 last converted input, reconstructed picture and accumulated VBV underflow bits through
 `converted()`, `reconstruction()` and `vbv_underflow_bits()`.
 
-`Session::open` selects the chroma conversion by width, as the reference does on 32-bit
-ARMv7; `Session::open_filtered` uses the centre-sited chroma filter at every width, as it
-does on Linux AArch64.
+`Session::open` applies the centre-sited chroma filter at every width.
+`compat::ffmpeg::open` uses that filter on Linux AArch64 and selects the
+filter by width on other targets.
 
 ## Supported
 
