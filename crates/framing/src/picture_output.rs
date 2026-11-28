@@ -762,11 +762,6 @@ impl<P> DecodedPictures<P> {
         limits: HevcLimits,
         mut leave: impl FnMut(Leave<'_, P>),
     ) -> std::result::Result<PictureId, Refused<P>> {
-        if output {
-            for p in self.stored.iter_mut().filter(|p| p.waiting && p.poc > poc) {
-                p.latency = p.latency.saturating_add(1);
-            }
-        }
         let new = NewPicture {
             poc,
             output,
@@ -774,7 +769,16 @@ impl<P> DecodedPictures<P> {
             field: None,
             hold: false,
         };
+        let previous = self.stored.len();
         let id = self.store(new, picture)?;
+        if output {
+            for p in self.stored[..previous]
+                .iter_mut()
+                .filter(|p| p.waiting && p.poc > poc)
+            {
+                p.latency = p.latency.saturating_add(1);
+            }
+        }
         while self.over_reorder_or_latency(limits) && self.bump(&mut leave) {}
         Ok(id)
     }

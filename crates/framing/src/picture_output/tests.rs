@@ -128,6 +128,28 @@ fn hevc_latency_count_bumps_a_picture_waiting_too_long() {
 }
 
 #[test]
+fn a_refused_hevc_store_does_not_age_the_pictures_waiting_for_output() {
+    let pool = pool();
+    let mut dpb = DecodedPictures::new(&pool);
+    let limits = HevcLimits::from_sps(5, 2, 1);
+    let mut seen = Seen::default();
+    dpb.stored.try_reserve_exact(1).unwrap();
+    dpb.hevc_store(6, true, 6, limits, seen.leave()).unwrap();
+
+    let blocker = pool.reserve(pool.available()).unwrap();
+    let refused = dpb
+        .hevc_store(4, true, 4, limits, seen.leave())
+        .unwrap_err();
+    assert_eq!(refused.picture, 4);
+    drop(blocker);
+
+    dpb.hevc_store(4, true, 4, limits, seen.leave()).unwrap();
+    assert!(seen.output.is_empty());
+    dpb.hevc_store(3, true, 3, limits, seen.leave()).unwrap();
+    assert_eq!(seen.output, [3, 4, 6]);
+}
+
+#[test]
 fn observed_hevc_room_is_made_before_the_reference_picture_set_applies() {
     // Case hevc-dpb-ts (sps_max_dec_pic_buffering_minus1 2): before B5 is
     // decoded the buffer holds 0, 3, 6 and 4; holding 4 = 2 + 2 outputs 4 and

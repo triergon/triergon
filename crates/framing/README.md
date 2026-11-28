@@ -116,6 +116,9 @@ that parse configurations or assemble decoder input. Comparison projections requ
 
 ## Behaviour and limits
 
+A refused HEVC picture store returns the picture and leaves the waiting pictures'
+latency counts intact for a retry.
+
 **Reference compatibility.** The format modules follow the specifications.
 `compat::nal` reproduces FFmpeg's `mp4toannexb` packet receiver where a consumer needs
 its result, and names the FFmpeg revision it reproduces.
