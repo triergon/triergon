@@ -69,7 +69,7 @@ channel counts that change between frames.
   each frame then supplies its own sample rate, and its sample size or the first
   frame's.
 - A failed frame leaves the output empty and the decoder usable. FLAC frames carry no
-  inter-frame state, so `reset` has nothing to drop.
+  signal history. `reset` clears the sample size learned in a headerless stream.
 - Storage: the channel buffers, the float output and the integer frames
   (`Decoder::integer_frame`) are charged to the decoder's `Budget` as they grow, and a
   refusal is `DecodeError::Budget`. The default `Limits::live_storage_bytes`, 7 MiB,

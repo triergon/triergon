@@ -29,6 +29,10 @@ impl FrameDecoder {
         }
     }
 
+    pub(crate) fn reset(&mut self) {
+        self.stream.reset();
+    }
+
     /// Decodes the frame `au` into `out`, leaving it empty on failure.
     pub(crate) fn decode(
         &mut self,
@@ -77,6 +81,7 @@ impl FrameDecoder {
         if self.crc == CrcPolicy::Reject && crc16_a52(0, frame_bytes) != 0 {
             return Err(DecodeError::CrcMismatch);
         }
+        self.stream.accept(frame.bits_per_sample);
         Ok(frame)
     }
 }

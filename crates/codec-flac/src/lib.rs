@@ -126,6 +126,11 @@ impl Decoder {
 
     /// Replaces `out` with the frame `au` holds as the lossless integer samples. On
     /// failure `out` is left empty.
+    ///
+    /// # Errors
+    ///
+    /// Refuses malformed or unsupported frames, CRC mismatches under the rejecting
+    /// policy and storage charges the pool cannot cover.
     pub fn decode_integer(
         &mut self,
         au: &[u8],
@@ -135,8 +140,10 @@ impl Decoder {
         self.frames.decode(au, &mut output)
     }
 
-    /// Does nothing: FLAC frames are independent, so there is no signal history to drop.
-    pub fn reset(&mut self) {}
+    /// Forgets the sample size learned from a headerless stream.
+    pub fn reset(&mut self) {
+        self.frames.reset();
+    }
 }
 
 impl AudioDecoder for Decoder {

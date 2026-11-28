@@ -60,7 +60,7 @@ impl Stream {
     /// and sample size where it codes them, else STREAMINFO's; a sample size other than
     /// the stream's refused; STREAMINFO's maximum block size enforced; the stream layout
     /// while the channel count matches STREAMINFO, the default layout otherwise.
-    pub(crate) fn frame(&mut self, header: &FlacFrameHeader) -> Result<FrameInfo, DecodeError> {
+    pub(crate) fn frame(&self, header: &FlacFrameHeader) -> Result<FrameInfo, DecodeError> {
         let info = self.info.as_ref();
         let sample_rate = header
             .sample_rate
@@ -71,13 +71,13 @@ impl Stream {
             .bits_per_sample
             .or(self.bits_per_sample)
             .ok_or(DecodeError::Invalid("frame without a sample size"))?;
-        match self.bits_per_sample {
-            Some(stream) if stream != bits_per_sample => {
-                return Err(DecodeError::Unsupported(
-                    "sample size change within a stream",
-                ));
-            }
-            _ => self.bits_per_sample = Some(bits_per_sample),
+        if self
+            .bits_per_sample
+            .is_some_and(|stream| stream != bits_per_sample)
+        {
+            return Err(DecodeError::Unsupported(
+                "sample size change within a stream",
+            ));
         }
         if let Some(info) = info
             && header.block_size > u32::from(info.max_block_size)
@@ -97,5 +97,13 @@ impl Stream {
             layout,
             samples_per_channel: header.block_size as usize,
         })
+    }
+
+    pub(crate) fn accept(&mut self, bits_per_sample: u8) {
+        self.bits_per_sample = Some(bits_per_sample);
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.bits_per_sample = self.info.map(|info| info.bits_per_sample);
     }
 }

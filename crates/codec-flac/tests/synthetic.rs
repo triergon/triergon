@@ -31,6 +31,47 @@ fn constant_and_verbatim_subframes() {
 }
 
 #[test]
+fn a_refused_headerless_frame_cannot_set_the_stream_sample_size() {
+    let mut rejected = frame(4, 0, S16, &|bits| {
+        subframe_header(bits, 0);
+        bits.put(0, 16);
+    });
+    *rejected.last_mut().unwrap() ^= 1;
+    let accepted = frame(4, 0, 6, &|bits| {
+        subframe_header(bits, 0);
+        bits.put(0, 24);
+    });
+    let mut decoder = Decoder::new(&[])
+        .unwrap()
+        .with_crc_policy(CrcPolicy::Reject);
+    let mut out = decoder.integer_frame();
+    assert_eq!(
+        decoder.decode_integer(&rejected, &mut out),
+        Err(DecodeError::CrcMismatch)
+    );
+    assert_eq!(
+        decoder
+            .decode_integer(&accepted, &mut out)
+            .unwrap()
+            .bits_per_sample,
+        24
+    );
+    assert!(out.plane(usize::MAX / 4).is_empty());
+    decoder.reset();
+    let frame16 = frame(4, 0, S16, &|bits| {
+        subframe_header(bits, 0);
+        bits.put(0, 16);
+    });
+    assert_eq!(
+        decoder
+            .decode_integer(&frame16, &mut out)
+            .unwrap()
+            .bits_per_sample,
+        16
+    );
+}
+
+#[test]
 fn fixed_predictors_of_every_order() {
     let residual = [3, -1, 4, -1, 5, -9, 2, 6, 0, 1, -2, 1];
     for order in 0..=4usize {

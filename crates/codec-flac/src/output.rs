@@ -137,7 +137,7 @@ impl IntegerFrame {
         let len = self.samples_per_channel;
         plane
             .checked_mul(len)
-            .and_then(|start| self.samples.get(start..start + len))
+            .and_then(|start| self.samples.get(start..)?.get(..len))
             .unwrap_or_default()
     }
 
@@ -149,7 +149,7 @@ impl IntegerFrame {
     fn plane_mut(&mut self, plane: usize) -> Option<&mut [i32]> {
         let len = self.samples_per_channel;
         let start = plane.checked_mul(len)?;
-        self.samples.get_mut(start..start + len)
+        self.samples.get_mut(start..)?.get_mut(..len)
     }
 }
 
