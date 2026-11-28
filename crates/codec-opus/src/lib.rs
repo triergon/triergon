@@ -221,7 +221,7 @@ impl Decoder {
         let packets = self.staging.packets(au);
         let mut missing_frame = false;
         for (index, (stream, packet)) in self.streams.iter_mut().zip(packets).enumerate() {
-            missing_frame |= packet.frames().any(|frame| frame.is_empty());
+            missing_frame |= packet.frames().any(<[u8]>::is_empty);
             let staged = self.staging.stream(index);
             let produced = stream.decode(&packet, staged, &mut self.work, emphasis);
             if let (Some(alignment), Some(_)) = (&mut self.alignment, next_held) {
