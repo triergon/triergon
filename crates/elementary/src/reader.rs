@@ -295,6 +295,7 @@ impl<F: Format> Reader<F> {
     pub fn stream(&self) -> Option<&Track> {
         self.opened.as_ref().map(|(track, _)| track)
     }
+
     /// Tags found so far: ID3v2 at the start, ID3v1 and APEv2 once reached. Every
     /// entry is charged to the pool, including tags retained by length alone.
     pub fn tags(&self) -> &[Tag] {
@@ -368,10 +369,10 @@ impl<F: Format> Reader<F> {
             match next {
                 Flow::Ready(None) => {}
                 Flow::Ready(Some(event)) => return Ok(Step::Ready(event)),
-                Flow::Wait(Wait::Step(Step::NeedInput(request))) => {
+                Flow::Wait(Wait::Input(request)) => {
                     return Ok(Step::NeedInput(request));
                 }
-                Flow::Wait(Wait::Step(_)) => return Ok(Step::Yield),
+                Flow::Wait(Wait::Yield) => return Ok(Step::Yield),
                 Flow::Wait(Wait::End) => self.phase = Phase::End,
             }
         }
@@ -502,7 +503,7 @@ impl<F: Format> Reader<F> {
         }
         let offset = self.input.position();
         let Some(bytes) = self.input.take(len, work, cancel)? else {
-            return Ok(Flow::Wait(Wait::Step(Step::Yield)));
+            return Ok(Flow::Wait(Wait::Yield));
         };
         match owner {
             Owner::Tag(kind) => self.record(Tag {
@@ -648,7 +649,7 @@ impl<F: Format> Reader<F> {
                 Scan::Passed(_) => return self.sync_exhausted(),
                 Scan::Spent => {
                     self.phase = Phase::Sync { at, scanned };
-                    return Ok(Flow::Wait(Wait::Step(Step::Yield)));
+                    return Ok(Flow::Wait(Wait::Yield));
                 }
             };
             let header = match self.format.probe(&view[candidate..]) {
@@ -716,7 +717,7 @@ impl<F: Format> Reader<F> {
             };
             return self
                 .jump(seeking, plan)
-                .map(|request| Flow::Wait(Wait::Step(Step::NeedInput(request))));
+                .map(|request| Flow::Wait(Wait::Input(request)));
         }
         if self.opened.is_none() {
             return Err(Error::Invalid("no frame in the source"));
@@ -1015,7 +1016,7 @@ impl<F: Format> Reader<F> {
                 }
                 Scan::Spent => {
                     cut.search = p;
-                    return Ok(Flow::Wait(Wait::Step(Step::Yield)));
+                    return Ok(Flow::Wait(Wait::Yield));
                 }
             };
             match self.format.probe(&view[candidate..]) {
@@ -1090,7 +1091,7 @@ impl<F: Format> Reader<F> {
                 Scan::Passed(_) => return Ok(Flow::Ready(None)),
                 Scan::Spent => {
                     cut.gap = q;
-                    return Ok(Flow::Wait(Wait::Step(Step::Yield)));
+                    return Ok(Flow::Wait(Wait::Yield));
                 }
             };
             let header = match self.format.probe(&view[candidate..]) {
@@ -1167,7 +1168,7 @@ impl<F: Format> Reader<F> {
         let offset = self.input.position();
         let Some(data) = self.input.take(unit.len, work, cancel)? else {
             self.phase = Phase::Frame(cut);
-            return Ok(Flow::Wait(Wait::Step(Step::Yield)));
+            return Ok(Flow::Wait(Wait::Yield));
         };
         let time_base = self
             .stream()

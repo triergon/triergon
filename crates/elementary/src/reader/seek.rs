@@ -4,7 +4,7 @@ use crate::stream::{SeekDetail, TRACK, Track};
 use crate::syntax::{Gap, Plan, SeekBasis, SeekContext};
 
 use triergon_core::container::{Event, SeekMethod, SeekPolicy, SeekReceipt, SeekRequest};
-use triergon_core::{Error, InputRequest, Result, Rounding, Step, Time};
+use triergon_core::{Error, InputRequest, Result, Rounding, Time};
 
 /// A bisecting seek stops jumping once its range is this short and reads forward.
 const BISECT_SPAN: u64 = 64 << 10;
@@ -100,7 +100,7 @@ impl<F: Format> Reader<F> {
                         method: seeking.method,
                     },
                 )?;
-                Ok(Flow::Wait(Wait::Step(Step::NeedInput(request))))
+                Ok(Flow::Wait(Wait::Input(request)))
             }
             Progress::Estimate => {
                 let basis = seeking.basis;
@@ -118,7 +118,7 @@ impl<F: Format> Reader<F> {
                             sample: self.format.estimate(seeking.probe, context, basis),
                         };
                         let request = self.jump(seeking, Plan::Scan)?;
-                        return Ok(Flow::Wait(Wait::Step(Step::NeedInput(request))));
+                        return Ok(Flow::Wait(Wait::Input(request)));
                     }
                     if let Ok(lead) = usize::try_from(offset - seeking.probe) {
                         sample = self.format.estimate(seeking.probe, context, basis);

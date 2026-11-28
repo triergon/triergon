@@ -14,8 +14,10 @@ use triergon_core::{
 /// Why the view is shorter than asked for.
 #[derive(Debug)]
 pub(crate) enum Wait {
-    /// The step must return this (input request or yield).
-    Step(Step<std::convert::Infallible>),
+    /// More input is needed.
+    Input(InputRequest),
+    /// The work budget is spent.
+    Yield,
     /// The source ended: the view holds everything that is left.
     End,
 }
@@ -24,8 +26,8 @@ impl Wait {
     pub(crate) fn from_step<T>(step: Step<T>) -> Option<Wait> {
         match step {
             Step::Ready(_) => None,
-            Step::NeedInput(request) => Some(Wait::Step(Step::NeedInput(request))),
-            Step::Yield => Some(Wait::Step(Step::Yield)),
+            Step::NeedInput(request) => Some(Wait::Input(request)),
+            Step::Yield => Some(Wait::Yield),
             Step::End(_) => Some(Wait::End),
             Step::Backpressure(never) => match never {},
         }
@@ -304,7 +306,7 @@ impl Input {
         if carried > 0 {
             let count = work.take(len.min(carried));
             if count == 0 {
-                return Ok(Err(Wait::Step(Step::Yield)));
+                return Ok(Err(Wait::Yield));
             }
             self.head += count as usize;
             self.return_to_window();
@@ -313,7 +315,7 @@ impl Input {
         if self.back > 0 {
             let count = work.take(len.min(self.back as u64));
             if count == 0 {
-                return Ok(Err(Wait::Step(Step::Yield)));
+                return Ok(Err(Wait::Yield));
             }
             self.back -= count as usize;
             return Ok(Ok(count));
@@ -336,7 +338,7 @@ impl Input {
                 .read_discard(usize::try_from(len).unwrap_or(usize::MAX), work, cancel)?;
         Ok(match step {
             Step::Ready(count) => Ok(count as u64),
-            other => Err(Wait::from_step(other).unwrap_or(Wait::Step(Step::Yield))),
+            other => Err(Wait::from_step(other).unwrap_or(Wait::Yield)),
         })
     }
 
