@@ -522,7 +522,7 @@ fn extremum(
         .on_first
         .zip(segment.on_last)
         .is_some_and(|(first, last)| abs(contour.x(last) - contour.x(first)) > units_per_em / 14);
-    let round = !flat && !(contour.on(segment.first) && contour.on(segment.last));
+    let round = !(flat || contour.on(segment.first) && contour.on(segment.last));
     if (round && properties.intersects(BlueProperties::NEUTRAL))
         || y == wrap32::MIN
         || y == wrap32::MAX
