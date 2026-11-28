@@ -474,8 +474,7 @@ impl ElementReader {
             _ => (false, usize::MAX),
         };
         if collect && size > maximum as u64 {
-            // Counted element and range errors cost up to 0.06224% more media instructions.
-            return Err(Error::Policy("element bytes"));
+            return Err(crate::step::byte_limit_error(size, maximum));
         }
         if size > self.scan_left {
             return Err(Error::Policy("operation read bytes"));
@@ -841,13 +840,8 @@ impl ElementReader {
                         if count == 0 {
                             return Ok(ParseStep::Yield);
                         }
-                        if body.transfer == BodyTransfer::Borrow {
-                            // Commit the same bounded byte prefix as OwnedExact.
-                            // The checked immutable view stays unpublished until
-                            // all byte work and the final publication unit finish.
-                            span.get(body.copied..body.copied + count)
-                                .ok_or(Error::Invalid("borrowed body commit range"))?;
-                        } else {
+                        // Both transfer modes have the same byte work and publication boundary.
+                        if body.transfer != BodyTransfer::Borrow {
                             // Direct and discarded bodies need no empty pool
                             // owner. Construct the exact builder only once the
                             // bounded copy work is available.
