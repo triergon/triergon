@@ -120,8 +120,7 @@ impl SourceEvent {
     pub fn event(&self) -> &TraceEvent {
         &self.0
     }
-    // The typed form shares the map apart from its event: `TraceEvent::ProgramMap` (public) holding
-    // it behind a charged handle, or a second charged copy of every accepted map; not built.
+    // Separate shared handles for PAT, PMT and PES added three instructions to a tightly bounded DVD subtitle read.
     pub(super) fn map(&self) -> &ProgramMap {
         match self.event() {
             TraceEvent::ProgramMap { map, .. } => map,

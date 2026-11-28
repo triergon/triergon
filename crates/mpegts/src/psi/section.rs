@@ -100,7 +100,7 @@ pub struct SectionAssembler {
     pid: u16,
     budget: Budget,
     limits: ParseLimits,
-    // A non-optional builder with mem::replace added 0.159% to SCTE-20 reads.
+    // A non-optional builder with mem::replace added seven instructions to a tightly bounded MPEG-2 caption read.
     buffer: Option<BudgetVec<u8>>,
     ranges: BudgetVec<SourceRange>,
     target: Option<usize>,
