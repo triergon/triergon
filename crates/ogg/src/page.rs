@@ -1,5 +1,5 @@
 //! Ogg pages (RFC 3533 section 6): the page header, its lacing and CRC, the capture of
-//! whole pages from incremental input, and a page writer for tests and fixture tools.
+//! whole pages from incremental input, and page writing.
 use std::sync::atomic::AtomicBool;
 use triergon_bitstream::crc::Crc32Mpeg;
 use triergon_core::{BudgetVec, Bytes, Error, InputCursor, Result, Step, WorkBudget};

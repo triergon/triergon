@@ -6,7 +6,7 @@ use triergon_core::container::{
 };
 use triergon_core::{Bytes, TimeBase};
 
-/// The one track of an elementary stream: index 0, as FFmpeg numbers it.
+/// The identifier of the single audio track.
 pub const TRACK: TrackId = TrackId(0);
 
 /// Resource limits of a reader. Every input-dependent allocation is charged to the
@@ -121,7 +121,7 @@ impl Packet {
         &self.data
     }
     /// `false` for the last packet when the input ended inside its frame, or when it
-    /// holds bytes after the last frame that start no frame (FFmpeg delivers both).
+    /// holds trailing bytes that do not start a frame.
     pub fn is_complete(&self) -> bool {
         self.complete
     }
