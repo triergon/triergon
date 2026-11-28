@@ -130,6 +130,17 @@ struct SpectralExtension {
 
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
+struct Coupling {
+    subbands: usize,
+    bands: usize,
+    /// Coupling coordinates in Q29 (1.0 = 2^29); every coordinate is exact in it.
+    coordinates: [[i32; 18]; 5],
+    start: usize,
+    end: usize,
+}
+
+#[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Substream {
     phsflginu_pos: Option<usize>,
     pub downmix: DownmixCodes,
@@ -141,12 +152,7 @@ pub(crate) struct Substream {
     pub num_blocks: usize,
     dynrng: [f32; 2],
     spectral: SpectralExtension,
-    ncplsubnd: usize,
-    ncplbnd: usize,
-    /// Coupling coordinates in Q29 (1.0 = 2^29); every coordinate is exact in it.
-    cplco: [[i32; 18]; 5],
-    cplstrtmant: usize,
-    cplendmant: usize,
+    coupling: Coupling,
     nrematbd: usize,
     exps: [[u8; 256]; NCH],
     endmant: [usize; NCH],
@@ -310,13 +316,15 @@ impl Substream {
             cplbegf: 0,
             cplendf: 0,
             cplbndstrc: [false; 18],
-            ncplsubnd: 0,
-            ncplbnd: 0,
+            coupling: Coupling {
+                subbands: 0,
+                bands: 0,
+                coordinates: [[0; 18]; 5],
+                start: 0,
+                end: 0,
+            },
             cpl_sb_band: [0; 18],
-            cplco: [[0; 18]; 5],
             phsflg: [false; 18],
-            cplstrtmant: 0,
-            cplendmant: 0,
             rematflg: [false; 4],
             nrematbd: 0,
             exps: [[0; 256]; NCH],
@@ -442,14 +450,14 @@ mod noise_tests {
         let mut sub = Substream::new();
         sub.nfchans = 2;
         sub.cplinu = true;
-        sub.cplstrtmant = 37;
-        sub.cplendmant = 49;
-        sub.ncplsubnd = 1;
+        sub.coupling.start = 37;
+        sub.coupling.end = 49;
+        sub.coupling.subbands = 1;
         sub.chincpl[..2].fill(true);
         sub.endmant[..2].fill(37);
         sub.dithflag[1] = true;
-        sub.cplco[0][0] = 1 << 26;
-        sub.cplco[1][0] = 1 << 26;
+        sub.coupling.coordinates[0][0] = 1 << 26;
+        sub.coupling.coordinates[1][0] = 1 << 26;
 
         let mut rng = Rng::new(true);
         let mut reader = BitReader::new(&[0; crate::PAD]);

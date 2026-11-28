@@ -41,9 +41,9 @@ impl Substream {
         for ch in 0..nfch {
             if self.expstr[ch][blk] != ExpStrategy::Reuse {
                 if self.chincpl[ch] && cplinu {
-                    self.endmant[ch] = self.cplstrtmant;
+                    self.endmant[ch] = self.coupling.start;
                 } else if eac3 && self.spxinu && self.chinspx[ch] {
-                    self.endmant[ch] = spx_band_start(self.spx_begin);
+                    self.endmant[ch] = spx_band_start(self.spectral.begin);
                 } else {
                     let chbwcod = br.read(6) as usize;
                     if chbwcod > 60 {
@@ -71,11 +71,11 @@ impl Substream {
         if cplinu && self.expstr[CPL][blk] != ExpStrategy::Reuse {
             let cplabsexp = (br.read(4) as u8) << 1;
             let gs = self.expstr[CPL][blk].group_size();
-            let ngrps = (self.cplendmant - self.cplstrtmant) / (3 * gs);
-            let start = self.cplstrtmant;
+            let ngrps = (self.coupling.end - self.coupling.start) / (3 * gs);
+            let start = self.coupling.start;
             decode_exponents(br, &mut self.exps[CPL], cplabsexp, start, ngrps, gs)?;
-            self.strtmant[CPL] = self.cplstrtmant;
-            self.endmant[CPL] = self.cplendmant;
+            self.strtmant[CPL] = self.coupling.start;
+            self.endmant[CPL] = self.coupling.end;
             self.ba_rerun[CPL] = BaRerun::Psd;
         } else if cplinu
             && new_cpl_strategy

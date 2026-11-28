@@ -16,7 +16,7 @@ impl Substream {
         for ch in 0..nfch {
             let end = self.endmant[ch];
             top[ch] = if self.cplinu && self.chincpl[ch] {
-                let (lo, hi) = (self.cplstrtmant, self.cplendmant);
+                let (lo, hi) = (self.coupling.start, self.coupling.end);
                 if end < lo {
                     self.icoef[ch][end..lo].fill(0);
                 }
@@ -35,9 +35,9 @@ impl Substream {
                     continue;
                 }
                 let dith = self.dithflag[ch] && noise == NoiseMode::Normal && !self.aht[CPL];
-                for sb in 0..self.ncplsubnd {
+                for sb in 0..self.coupling.subbands {
                     let bnd = self.cpl_sb_band[sb] as usize;
-                    let co = i64::from(self.cplco[ch][bnd]);
+                    let co = i64::from(self.coupling.coordinates[ch][bnd]);
                     // Phase flags negate after the coordinate product (matters for the
                     // rounding of the Q23 result; matches FFmpeg 9.0.2).
                     let flip = ch == 1

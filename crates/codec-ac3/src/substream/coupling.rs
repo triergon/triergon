@@ -71,13 +71,13 @@ impl Substream {
                         cplcoe0[ch] = true;
                     }
                     let mstrcplco = br.read(2);
-                    for bnd in 0..self.ncplbnd {
+                    for bnd in 0..self.coupling.bands {
                         let e = br.read(4);
                         let m = br.read(4) as i32;
                         // 7.4.3: mantissa m/16 (e = 15) or (m + 16)/32, scaled by
                         // 2^-(e + 3 * mstrcplco); in Q29 the shift is at most 24.
                         let mant = if e == 15 { 2 * m } else { m + 16 };
-                        self.cplco[ch][bnd] = mant << (24 - (e + 3 * mstrcplco));
+                        self.coupling.coordinates[ch][bnd] = mant << (24 - (e + 3 * mstrcplco));
                     }
                 }
             } else if eac3 {
@@ -90,13 +90,13 @@ impl Substream {
                 cplstre: new_cpl_strategy,
                 phsflginu_bit: self.phsflginu_pos,
                 phsflg_bit: br.position(),
-                ncplbnd: self.ncplbnd,
+                ncplbnd: self.coupling.bands,
                 cplcoe_any: cplcoe0[0] || cplcoe0[1],
                 dba_bit: 0,
             });
         }
         if mode == AudioCodingMode::Stereo && self.phsflginu && (cplcoe0[0] || cplcoe0[1]) {
-            for bnd in 0..self.ncplbnd {
+            for bnd in 0..self.coupling.bands {
                 self.phsflg[bnd] = br.bit();
             }
             self.features.phase_flags = true;
@@ -240,7 +240,7 @@ impl Substream {
         if begf + ncplsubnd > 18 {
             return Err(bad("coupling range"));
         }
-        self.ncplsubnd = ncplsubnd;
+        self.coupling.subbands = ncplsubnd;
         let read_strc = if eac3 { br.bit() } else { true };
         if read_strc {
             for bnd in 1..ncplsubnd {
@@ -258,9 +258,9 @@ impl Substream {
             }
             self.cpl_sb_band[sb] = nb as u8;
         }
-        self.ncplbnd = nb + 1;
-        self.cplstrtmant = begf * 12 + 37;
-        self.cplendmant = ((self.cplendf + 3) * 12 + 37) as usize;
+        self.coupling.bands = nb + 1;
+        self.coupling.start = begf * 12 + 37;
+        self.coupling.end = ((self.cplendf + 3) * 12 + 37) as usize;
         Ok(())
     }
 }

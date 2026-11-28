@@ -81,7 +81,7 @@ impl Substream {
                     }
                     self.apply_aht(CPL, blk);
                 } else {
-                    let (s, e) = (self.cplstrtmant, self.cplendmant);
+                    let (s, e) = (self.coupling.start, self.coupling.end);
                     // Compatible coupling draws once here, even if every channel
                     // suppresses the resulting noise during decoupling.
                     read_mantissas(
