@@ -29,8 +29,8 @@ fn comment() -> Vec<u8> {
 
 /// A setup with one two-entry VQ codebook, one floor 1 without
 /// partitions, one type 2 residue over the whole spectrum with one class coding pass 0,
-/// one mapping coupling channels 0 and 1, and a short and a long mode.
-fn setup(channels: u32, residue_end: u64, minimum: u64) -> Vec<u8> {
+/// one mapping, and a short and a long mode. The mapping can couple channels 0 and 1.
+fn setup(channels: u32, residue_end: u64, minimum: u64, coupled: bool) -> Vec<u8> {
     let mut b = Bits::default();
     b.put(0, 8); // one codebook
     b.put(0x56_4342, 24).put(1, 16).put(2, 24); // sync, dimensions 1, 2 entries
@@ -50,7 +50,7 @@ fn setup(channels: u32, residue_end: u64, minimum: u64) -> Vec<u8> {
     b.put(0, 8); // pass 0 book
     b.put(0, 6).put(0, 16); // one mapping, type 0
     b.put(0, 1); // one submap
-    if channels > 1 {
+    if coupled {
         let bits = 32 - (channels - 1).leading_zeros();
         b.put(1, 1).put(0, 8).put(0, bits).put(1, bits);
     } else {
@@ -100,7 +100,7 @@ fn configuration(channels: u8) -> Vec<u8> {
     laced(
         &identification(channels, 0x76),
         &comment(),
-        &setup(u32::from(channels), 64, 0),
+        &setup(u32::from(channels), 64, 0, channels > 1),
     )
 }
 
@@ -158,7 +158,7 @@ fn configuration_is_the_laced_headers() {
     let decoder = Decoder::new(&configuration(1)).unwrap();
     assert_eq!(decoder.sample_rate(), 48_000);
     assert_eq!(decoder.layout().channels(), 1);
-    let (id, c, s) = (identification(1, 0x76), comment(), setup(1, 64, 0));
+    let (id, c, s) = (identification(1, 0x76), comment(), setup(1, 64, 0, false));
     let budget = Budget::new(1 << 20).unwrap();
     let packets = Decoder::from_headers_in(&id, &c, &s, &budget).unwrap();
     assert_eq!(packets.layout(), decoder.layout());
@@ -180,7 +180,7 @@ fn a_small_budget_is_refused() {
     assert!(matches!(decoder(2, tiny), Err(DecodeError::Budget(_))));
     // A shared pool carries the decoder's charge while it lives.
     let budget = Budget::new(1 << 20).unwrap();
-    let eight = laced(&identification(8, 0xd6), &comment(), &setup(8, 64, 0));
+    let eight = laced(&identification(8, 0xd6), &comment(), &setup(8, 64, 0, true));
     let decoder = Decoder::new_in(&eight, &budget).unwrap();
     let used = budget.used();
     // Eight channels' spectra, overlaps and floors of 4096-sample blocks.
@@ -254,11 +254,11 @@ fn malformed_packets_fail_without_disturbing_the_decoder() {
 fn exhausted_floor_laps_a_silent_block_in_every_channel() {
     use triergon_codec_vorbis::compat::ffmpeg::Policy;
 
-    // The zero codeword denotes a nonzero vector, making zero extension observable.
+    // Codeword 0 yields a nonzero vector even without coupling.
     let config = laced(
         &identification(2, 0x76),
         &comment(),
-        &setup(2, 64, 768 << 21 | 0x10_0000),
+        &setup(2, 64, 768 << 21 | 0x10_0000, false),
     );
     let mut candidate = Decoder::new(&config).unwrap();
     let mut reference = Decoder::new(&config).unwrap();
@@ -302,7 +302,7 @@ fn reset_drops_the_overlap() {
 #[test]
 fn malformed_setups_are_rejected() {
     let id = identification(2, 0x76);
-    let mut setup = setup(2, 64, 0);
+    let mut setup = setup(2, 64, 0, true);
     let budget = Budget::new(Limits::default().live_storage_bytes).unwrap();
     for len in 0..setup.len() {
         assert!(Decoder::from_headers_in(&id, &comment(), &setup[..len], &budget).is_err());
@@ -312,7 +312,7 @@ fn malformed_setups_are_rejected() {
     assert!(Decoder::from_headers_in(&id, &comment(), &setup, &budget).is_err());
     let mut seed = 99u32;
     for _ in 0..500 {
-        let mut setup = self::setup(2, 64, 0);
+        let mut setup = self::setup(2, 64, 0, true);
         for _ in 0..3 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let at = 7 + (seed >> 8) as usize % (setup.len() - 7);
