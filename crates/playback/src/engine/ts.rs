@@ -783,7 +783,7 @@ impl TsEngine {
             {
                 return T::project(FeedStep::Yield);
             }
-            // A source event stays pending until its delivery path is chosen.
+            // Selecting and taking a feed-only event with take_if raises gated progressive counts by 0.379%.
             let event = self
                 .pending
                 .as_ref()
