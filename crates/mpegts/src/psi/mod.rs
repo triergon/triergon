@@ -17,8 +17,8 @@ pub(crate) use descriptors::DESCRIPTOR_LENGTH;
 pub use descriptors::{Descriptor, Descriptors};
 pub use dts_hd::{DvbDtsHd, DvbDtsHdAsset, DvbDtsHdSubstream};
 pub use dvb::{
-    CodecIdentification, DescriptorNamespace, DvbNamespaceEvidence, DvbSubtitling,
-    DvbSubtitlingService, DvbSubtitlingServices, DvbSubtitlingSignalling,
+    CodecIdentification, DescriptorNamespace, DvbSubtitling, DvbSubtitlingService,
+    DvbSubtitlingServices, DvbSubtitlingSignalling,
 };
 pub use pat_table::{PatCollector, PatSourceRange, PatTable};
 pub(crate) use section::POINTER_FIELD;

@@ -145,7 +145,7 @@ impl ElementaryStream {
     /// or conflicting descriptor returns an error.
     pub fn dvb_dts_hd(&self) -> Result<Option<DvbDtsHd<'_>>> {
         if self.stream_type != stream_type::PES_PRIVATE_DATA
-            || !matches!(self.descriptor_namespace(), DescriptorNamespace::Dvb(_))
+            || !matches!(self.descriptor_namespace(), DescriptorNamespace::Dvb)
         {
             return Ok(None);
         }

@@ -14,7 +14,7 @@ use triergon_core::{
     Budget, Bytes, InputCursor, Result, SourceCapabilities, SourceId, Time, WorkBudget,
 };
 use triergon_isobmff::{Limits, Next, config::ConfigurationLimits, movie::EntryLayout};
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+use triergon_mpegts::psi::DescriptorNamespace;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, ParseLimits, clock::SourceTimePolicy};
 use triergon_playback::{
@@ -37,7 +37,7 @@ fn pool() -> Budget {
 }
 
 fn dvb() -> DescriptorNamespace {
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)
+    DescriptorNamespace::Dvb
 }
 
 fn ts_player(

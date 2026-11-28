@@ -5,14 +5,12 @@ use triergon_core::container::CodecId;
 use triergon_core::{Budget, Bytes, SourceId, WorkBudget};
 use triergon_mpegts::compat::stream::{self, Program, ProgramReader};
 use triergon_mpegts::psi::{
-    DescriptorNamespace, DvbNamespaceEvidence, ElementaryStream, PmtReader, PsiCrc32,
-    SectionAssembler, TableStep,
+    DescriptorNamespace, ElementaryStream, PmtReader, PsiCrc32, SectionAssembler, TableStep,
 };
 use triergon_mpegts::transport::parse_transport;
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits};
 
-const DVB: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const DVB: DescriptorNamespace = DescriptorNamespace::Dvb;
 /// Two subtitling services: "eng" type 0x10 pages 1/2, "deu" type 0x20 pages 0x0102/0x0304.
 const SUBTITLING: [u8; 18] = [
     0x59, 16, b'e', b'n', b'g', 0x10, 0, 1, 0, 2, b'd', b'e', b'u', 0x20, 1, 2, 3, 4,

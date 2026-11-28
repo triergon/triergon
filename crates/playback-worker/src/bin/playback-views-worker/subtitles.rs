@@ -14,11 +14,7 @@ use triergon_harness_protocol::{
     hex,
 };
 use triergon_harness_runner::{Outcome, measure_outcome};
-use triergon_mpegts::{
-    PacketFormat,
-    clock::SourceTimePolicy,
-    psi::{DescriptorNamespace, DvbNamespaceEvidence},
-};
+use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy, psi::DescriptorNamespace};
 use triergon_playback::{
     ByteSource, Engine, Event, Format, Output, Player, PlayerPolicy, Progress, Selection,
     SourceOwner, TrackKey,
@@ -313,7 +309,7 @@ fn player(case: &Case<'_>, pool: &Budget, raw: &Bytes) -> Result<Player<ByteSour
             case.program,
             triergon_mpegts::ParseLimits::default(),
             SourceTimePolicy::RelativeEpochZero,
-            DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile),
+            DescriptorNamespace::Dvb,
         )?,
     };
     Ok(Player::new(

@@ -3,10 +3,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
-use triergon::mpegts::{
-    Reader, ReaderLimits,
-    psi::{DescriptorNamespace, DvbNamespaceEvidence},
-};
+use triergon::mpegts::{Reader, ReaderLimits, psi::DescriptorNamespace};
 use triergon::playback::Format;
 use triergon::render::ass::{Change, Frame, ImageKind};
 use triergon::session::{Canvas, PcmBlock, Published};
@@ -76,13 +73,7 @@ fn open_dvb(
     caps: SourceCapabilities,
     format: Format,
 ) -> Result<AnyReader> {
-    open_ts(
-        pool,
-        id,
-        caps,
-        format,
-        DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile),
-    )
+    open_ts(pool, id, caps, format, DescriptorNamespace::Dvb)
 }
 
 fn open_ts(

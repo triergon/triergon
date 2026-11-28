@@ -236,7 +236,7 @@ impl Framer {
                     )?)))
                 }
             }
-            stream_type::PES_PRIVATE_DATA if matches!(namespace, DescriptorNamespace::Dvb(_)) => {
+            stream_type::PES_PRIVATE_DATA if matches!(namespace, DescriptorNamespace::Dvb) => {
                 let descriptors = PrivateAudioDescriptors {
                     program: track.program_map().program_descriptors.as_ref(),
                     elementary: stream.descriptor_bytes.as_ref(),

@@ -30,7 +30,7 @@ mod worker {
         PacketFormat, ParseLimits,
         clock::SourceTimePolicy,
         compat::pes::{PrivateAudioCarriage, RegisteredCarriage},
-        psi::{DescriptorNamespace, DvbNamespaceEvidence},
+        psi::DescriptorNamespace,
     };
     use triergon_playback::{
         ByteSource, ClockChoice, Delivery, Engine, Event, Format, Output, Player, PlayerPolicy,
@@ -55,8 +55,7 @@ mod worker {
     const MAX_PACKET: usize = 1 << 20;
     const SOURCE: SourceId = SourceId(1);
     const NEXT: SourceId = SourceId(2);
-    const NAMESPACE: DescriptorNamespace =
-        DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+    const NAMESPACE: DescriptorNamespace = DescriptorNamespace::Dvb;
 
     #[derive(Clone, Copy)]
     struct Geometry {

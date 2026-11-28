@@ -231,7 +231,7 @@ impl Catalogue {
                 // identifying audio descriptor. The registered-carriage check
                 // validates that pair and rejects conflicting descriptors.
                 let observed = if kind == stream_type::PES_PRIVATE_DATA
-                    && matches!(stream.descriptor_namespace(), DescriptorNamespace::Dvb(_))
+                    && matches!(stream.descriptor_namespace(), DescriptorNamespace::Dvb)
                     && stream.descriptors().any(|item| {
                         item.is_ok_and(|descriptor| {
                             descriptor.registration().is_ok_and(|registration| {

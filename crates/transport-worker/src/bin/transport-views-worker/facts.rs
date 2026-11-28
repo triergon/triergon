@@ -11,7 +11,7 @@ use triergon_mpegts::compat::pes::{
     ClockOrigin, DemuxClock, DemuxScope, DvbSubtitlesDescriptors, PesFaultKind,
     PrivateAudioCarriage, PrivateAudioDescriptors, RegisteredCarriage, SourceContext,
 };
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence, ProgramMap, TableStep};
+use triergon_mpegts::psi::{DescriptorNamespace, ProgramMap, TableStep};
 use triergon_mpegts::reference_trace::recovery::{
     DemuxObservation, PatRoute, PatSelection, RecoveryObserver, RejectedPolicy,
 };
@@ -136,7 +136,7 @@ struct Recovery {
 impl Recovery {
     fn new(program: u16, pid: u16, policy: Policy, pool: &Budget) -> Result<Self, Stop> {
         let namespace = if matches!(policy, Policy::PrivateAudio | Policy::DvbSubtitles) {
-            DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)
+            DescriptorNamespace::Dvb
         } else {
             DescriptorNamespace::Unspecified
         };

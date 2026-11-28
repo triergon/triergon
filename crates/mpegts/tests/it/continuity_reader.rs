@@ -6,7 +6,7 @@ use triergon_core::{
     SourceId, Step, WorkBudget,
 };
 use triergon_mpegts::compat::annex_b::{ContinuityEvent, ContinuityReader};
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+use triergon_mpegts::psi::DescriptorNamespace;
 use triergon_mpegts::reader::EntityTransition;
 use triergon_mpegts::stream::{CarrierObservation, FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
@@ -50,9 +50,7 @@ fn borrowed_carriers_keep_the_owned_events_in_source_order() {
     fn trace(raw: &[u8], grant: u64, borrowed: bool) -> Vec<String> {
         let pool = Budget::new(8 << 20).unwrap();
         let limits = ReaderLimits {
-            descriptor_namespace: DescriptorNamespace::Dvb(
-                DvbNamespaceEvidence::CallerDeclaredTransportProfile,
-            ),
+            descriptor_namespace: DescriptorNamespace::Dvb,
             ..ReaderLimits::default()
         };
         let caps = SourceCapabilities {

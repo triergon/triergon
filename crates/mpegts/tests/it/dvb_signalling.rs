@@ -11,14 +11,13 @@ use triergon_mpegts::compat::pes::{
 };
 use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::{
-    CodecIdentification, Descriptor, DescriptorNamespace, Descriptors, DvbNamespaceEvidence,
-    PmtReader, ProgramMap, Section, SectionAssembler, TableStep,
+    CodecIdentification, Descriptor, DescriptorNamespace, Descriptors, PmtReader, ProgramMap,
+    Section, SectionAssembler, TableStep,
 };
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
 
-const DVB: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const DVB: DescriptorNamespace = DescriptorNamespace::Dvb;
 const SINGLE: [u8; 10] = [0x59, 8, b'e', b'n', b'g', 0x14, 0x12, 0x34, 0xab, 0xcd];
 
 fn descriptor(raw: &[u8]) -> Descriptor<'_> {

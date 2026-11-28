@@ -7,8 +7,8 @@ use triergon_core::container::CodecId;
 use triergon_core::{Budget, Error, SourceLocation, Step, WorkBudget};
 use triergon_mpegts::compat::pes::SourceContext;
 use triergon_mpegts::psi::{
-    DescriptorNamespace, DvbNamespaceEvidence, ElementaryStream, PatCollector, PatReader, PatTable,
-    PmtReader, ProgramMap, Section, SectionAssembler, SectionHeader, TableStep,
+    DescriptorNamespace, ElementaryStream, PatCollector, PatReader, PatTable, PmtReader,
+    ProgramMap, Section, SectionAssembler, SectionHeader, TableStep,
 };
 use triergon_mpegts::reference_trace::catalogue::{
     Catalogue, PsiCompatibility, PsiCompatibilityPolicies, PsiCompatibilitySourceStatus,
@@ -51,9 +51,7 @@ pub(super) fn operation<'a>(
             .ok_or("invalid program number")?,
         namespace: match namespace.to_str() {
             Some("unspecified") => DescriptorNamespace::Unspecified,
-            Some("dvb") => {
-                DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)
-            }
+            Some("dvb") => DescriptorNamespace::Dvb,
             Some("atsc") => DescriptorNamespace::Atsc,
             _ => return Err("expected unspecified, dvb or atsc namespace".into()),
         },

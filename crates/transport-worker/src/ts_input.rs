@@ -7,7 +7,7 @@ use triergon_core::{Budget, BudgetVec, Bytes, Error, SourceCapabilities, SourceI
 use triergon_mpegts::PacketFormat;
 use triergon_mpegts::compat::dts::UnlabelledCore;
 use triergon_mpegts::compat::pes::PcrPolicy;
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+use triergon_mpegts::psi::DescriptorNamespace;
 
 /// Bound the preloaded entity list independently of the byte budget.
 const MAX_ENTITIES: usize = 64;
@@ -119,10 +119,7 @@ pub(crate) fn parse(pool: &Budget, path: &Path, arguments: &[String]) -> Result<
     };
     let program: u16 = program.parse()?;
     let (namespace, rest) = match rest {
-        [option, rest @ ..] if option == "--dvb" => (
-            DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile),
-            rest,
-        ),
+        [option, rest @ ..] if option == "--dvb" => (DescriptorNamespace::Dvb, rest),
         [option, rest @ ..] if option == "--atsc" => (DescriptorNamespace::Atsc, rest),
         _ => (DescriptorNamespace::Unspecified, rest),
     };

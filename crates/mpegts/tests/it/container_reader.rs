@@ -752,8 +752,8 @@ fn audio_eof_limits() -> ReaderLimits {
 }
 
 fn audio_eof_namespace() -> triergon_mpegts::psi::DescriptorNamespace {
-    use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)
+    use triergon_mpegts::psi::DescriptorNamespace;
+    DescriptorNamespace::Dvb
 }
 
 #[test]
@@ -1339,7 +1339,7 @@ fn retained_pes_and_au_limits_are_enforced_without_pes_fallback() {
 
 #[test]
 fn corroborated_dvb_ac3_reports_the_signalled_codec_and_preserves_the_private_tag() {
-    use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+    use triergon_mpegts::psi::DescriptorNamespace;
     let mut frame = [0; 192];
     // Authored AC-3 envelope: 48 kHz, stereo, 48 kbit/s; opaque coded body.
     frame[..8].copy_from_slice(&[0x0b, 0x77, 0, 0, 4, 0x40, 0x40, 0x1f]);
@@ -1353,9 +1353,7 @@ fn corroborated_dvb_ac3_reports_the_signalled_codec_and_preserves_the_private_ta
     let mut drive = Drive::new(
         &ts.bytes,
         ReaderLimits {
-            descriptor_namespace: DescriptorNamespace::Dvb(
-                DvbNamespaceEvidence::CallerDeclaredTransportProfile,
-            ),
+            descriptor_namespace: DescriptorNamespace::Dvb,
             ..ReaderLimits::default()
         },
         1,

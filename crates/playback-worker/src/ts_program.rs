@@ -17,7 +17,7 @@ use triergon_mpegts::{
     PacketFormat, ParseLimits,
     clock::SourceTimePolicy,
     compat::pes::{DemuxPacket, DemuxTimeView, PrivateAudioCarriage, RegisteredCarriage},
-    psi::{DescriptorNamespace, DvbNamespaceEvidence},
+    psi::DescriptorNamespace,
 };
 use triergon_playback::compat::pes::{
     self, Carriage, PidSelection,
@@ -33,8 +33,7 @@ const OPERATION: &str = "ts-program-pes";
 const PROGRAM: u16 = 1;
 const WINDOW: usize = 32 * 1024;
 const WORK: u64 = 1 << 16;
-const NAMESPACE: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const NAMESPACE: DescriptorNamespace = DescriptorNamespace::Dvb;
 
 fn carriage(name: &str) -> Option<Carriage> {
     Some(match name {

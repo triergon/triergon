@@ -37,7 +37,7 @@ fn preflight(
             "DVB subtitles require PMT stream type 0x06 and PES stream ID 0xbd",
         ));
     }
-    if !matches!(namespace, DescriptorNamespace::Dvb(_)) {
+    if !matches!(namespace, DescriptorNamespace::Dvb) {
         return Err(Error::Unsupported(
             "DVB subtitle PES requires an explicit DVB namespace",
         ));

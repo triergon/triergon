@@ -17,7 +17,7 @@ use triergon_mpegts::compat::input::{InputBootstrap, InputStep};
 use triergon_mpegts::compat::pes::{DemuxClock, PrivateAudioCarriage};
 use triergon_mpegts::compat::{adts, latm};
 use triergon_mpegts::pes::{Pes, PesHeader};
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+use triergon_mpegts::psi::DescriptorNamespace;
 use triergon_mpegts::reader::{
     AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, PacketClock, UnframedAudioPolicy,
     UnframedVideo,
@@ -54,10 +54,7 @@ pub(super) fn operation<'a>(
     };
     let program = program.parse().map_err(explain)?;
     let (descriptor_namespace, mut rest) = match rest {
-        ["--dvb", rest @ ..] => (
-            DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile),
-            rest,
-        ),
+        ["--dvb", rest @ ..] => (DescriptorNamespace::Dvb, rest),
         ["--atsc", rest @ ..] => (DescriptorNamespace::Atsc, rest),
         _ => (DescriptorNamespace::Unspecified, rest),
     };

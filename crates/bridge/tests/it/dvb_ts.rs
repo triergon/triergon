@@ -3,7 +3,7 @@ use triergon_bridge::subtitles::ts::dvb::{
     DvbQueueAction, DvbServiceSelection, DvbStep, DvbTsBridge,
 };
 use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, WorkBudget};
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence, PsiCrc32};
+use triergon_mpegts::psi::{DescriptorNamespace, PsiCrc32};
 use triergon_mpegts::stream::{FaultKind, TraceEvent, TraceFault};
 use triergon_mpegts::{PacketFormat, ParseLimits, clock::SourceTimePolicy};
 use triergon_playback::{
@@ -39,7 +39,7 @@ fn play(
         1,
         ParseLimits::default(),
         policy,
-        DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile),
+        DescriptorNamespace::Dvb,
     )
     .unwrap();
     let source =

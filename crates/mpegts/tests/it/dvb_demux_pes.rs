@@ -9,9 +9,7 @@ use triergon_mpegts::compat::pes::{
 };
 use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
-use triergon_mpegts::psi::{
-    CodecIdentification, DescriptorNamespace, Descriptors, DvbNamespaceEvidence,
-};
+use triergon_mpegts::psi::{CodecIdentification, DescriptorNamespace, Descriptors};
 #[cfg(feature = "reference-trace")]
 use triergon_mpegts::reference_trace::recovery::{
     DemuxObservation, RecoveryObserver, RejectedPolicy,
@@ -24,8 +22,7 @@ const EPOCH: SourceEpochs = SourceEpochs {
     clock: 0,
     configuration: 2,
 };
-const NS: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const NS: DescriptorNamespace = DescriptorNamespace::Dvb;
 const DS: &[u8] = &[0x59, 8, b'e', b'n', b'g', 0x14, 0, 1, 0, 2];
 const BODY: &[u8] = &[0x20, 0, 0x0f, 0x80, 0, 1, 0, 0, 0xff];
 const RAW: &[u8] = include_bytes!("../data/dvb/dvb2-literals-fields.ts");

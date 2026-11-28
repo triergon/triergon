@@ -19,7 +19,7 @@ use triergon_mpegts::compat::pes::{
     SourceContext,
 };
 use triergon_mpegts::pes::{Pes, PesAssembler, PesHeader};
-use triergon_mpegts::psi::{DescriptorNamespace, Descriptors, DvbNamespaceEvidence, ProgramMap};
+use triergon_mpegts::psi::{DescriptorNamespace, Descriptors, ProgramMap};
 use triergon_mpegts::stream::{CompactTraceEvent, FeedContinuation, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{Continuity, ContinuityOutcome, PacketFormat, TransportPacket};
 use triergon_mpegts::{AssemblyStep, ParseLimits, SourceEpochs, SourceRange};
@@ -152,10 +152,7 @@ pub(super) fn operation<'a>(
         _ => (false, tail),
     };
     let (namespace, paths) = match tail {
-        [option, rest @ ..] if option == "--dvb" => (
-            DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile),
-            rest,
-        ),
+        [option, rest @ ..] if option == "--dvb" => (DescriptorNamespace::Dvb, rest),
         [option, rest @ ..] if option == "--atsc" => (DescriptorNamespace::Atsc, rest),
         _ => (DescriptorNamespace::Unspecified, tail),
     };
@@ -667,7 +664,7 @@ impl Observer {
                 let program = map.program_descriptors.as_ref();
                 let elementary = stream.descriptor_bytes.as_ref();
                 let dvb_subtitle = stream.stream_type == 6
-                    && matches!(map.descriptor_namespace, DescriptorNamespace::Dvb(_))
+                    && matches!(map.descriptor_namespace, DescriptorNamespace::Dvb)
                     && Descriptors::new(elementary)
                         .any(|entry| entry.is_ok_and(|entry| entry.tag == 0x59));
                 if dvb_subtitle {

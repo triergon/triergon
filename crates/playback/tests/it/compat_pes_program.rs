@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, SourceCapabilities, SourceId, Time, WorkBudget,
 };
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+use triergon_mpegts::psi::DescriptorNamespace;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{
     ParseLimits,
@@ -18,8 +18,7 @@ use triergon_playback::{
 use triergon_playback::{compat::pes::Carriage, compat::pes::PidSelection};
 
 const ENTITY: SourceId = SourceId(77);
-const NAMESPACE: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const NAMESPACE: DescriptorNamespace = DescriptorNamespace::Dvb;
 const MIXED: &[u8] = include_bytes!("../fixtures/ts/program-private-avc-dvb.ts");
 const RETYPE: &[u8] = include_bytes!("../fixtures/ts/program-pmt-retype.ts");
 const EOF: &[u8] = include_bytes!("../fixtures/ts/program-eof-avc-aac.ts");

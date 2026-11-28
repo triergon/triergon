@@ -99,9 +99,10 @@ file.
 When the stream discovers its program, the value is `None` until a complete
 PAT establishes the selection.
 
-A PMT track reports the codec named by its stream type or, for private PES data in
-a DVB namespace, by the first descriptor that names one; others stay
-`CodecId::Other` with their tag. `poll_compact` coalesces null-packet runs; the feed
+A PMT track reports the codec named by its stream type. For private PES data in a
+transport identified as `DescriptorNamespace::Dvb`, the first descriptor that names
+a codec identifies the track. Unidentified tracks retain their tag in `CodecId::Other`.
+`poll_compact` coalesces null-packet runs; the feed
 polls (`poll_feed`, `poll_feed_carriers`, `poll_feed_with_payload_runs`) hand PES
 continuations directly to a `compat::pes::DemuxObserver`.
 The owned `DemuxPacket` and

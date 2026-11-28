@@ -239,7 +239,7 @@ fn observer(
     // DVB subtitles need the declared namespace and a subtitling descriptor; AC-3
     // and E-AC-3 a DVB tag or their ATSC stream type. Nothing else is inferred.
     let dvb_subtitles = stream.stream_type == 6
-        && matches!(map.descriptor_namespace, DescriptorNamespace::Dvb(_))
+        && matches!(map.descriptor_namespace, DescriptorNamespace::Dvb)
         && has_tag(&[0x59]);
     let private_audio = matches!(stream.stream_type, 0x81 | 0x87)
         || (stream.stream_type == 6 && !dvb_subtitles && has_tag(&[0x6a, 0x7a]));

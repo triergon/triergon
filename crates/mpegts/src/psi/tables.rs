@@ -363,7 +363,7 @@ impl PmtReader {
                         .next()
                         .ok_or(Error::Invalid("descriptor disappeared"))??;
                 descriptor.validate_selected_syntax()?;
-                if matches!(self.namespace, super::DescriptorNamespace::Dvb(_)) {
+                if matches!(self.namespace, super::DescriptorNamespace::Dvb) {
                     // Each TLV is at most 257 bytes. Service counting is O(1);
                     // no uncharged second descriptor walk or metadata allocation.
                     descriptor.validate_dvb_audio_syntax()?;

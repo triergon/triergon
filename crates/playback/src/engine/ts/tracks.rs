@@ -87,7 +87,7 @@ impl TsEngine {
                 | stream_type::ATSC_AC3
                 | stream_type::ATSC_EAC3 => Carriage::AudioFromPmt,
                 stream_type::PES_PRIVATE_DATA
-                    if (matches!(map.descriptor_namespace, DescriptorNamespace::Dvb(_))
+                    if (matches!(map.descriptor_namespace, DescriptorNamespace::Dvb)
                         || self.delivery == Delivery::MediaFeed)
                         && PrivateAudioCarriage::is_signalled_by_dvb_descriptor(stream) =>
                 {
@@ -150,7 +150,7 @@ impl TsEngine {
                 stream_type::AAC_LATM => Carriage::Registered(RegisteredCarriage::AacLatm),
                 stream_type::PES_PRIVATE_DATA
                     if !hls_audio
-                        && !matches!(map.descriptor_namespace, DescriptorNamespace::Dvb(_)) =>
+                        && !matches!(map.descriptor_namespace, DescriptorNamespace::Dvb) =>
                 {
                     return Err(Error::Unsupported(
                         "private PMT audio needs an explicit DVB namespace",
