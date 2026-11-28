@@ -63,10 +63,10 @@ channel counts that change between frames.
 - Layout: FFmpeg's FLAC defaults (mono, stereo, 3.0, quad, 5.0(side), 5.1(side), 6.1,
   7.1; the five- and six-channel surround pair is side left/right where RFC 9639 says
   back/surround). A `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` Vorbis comment in the
-  configuration replaces it, as FFmpeg's demuxers do: the first such comment, read like
-  C `strtol` with base 0, naming exactly as many of the 18 WAVEFORMATEXTENSIBLE speakers
-  as STREAMINFO has channels. A frame with another channel count uses the default
-  layout of its count.
+  configuration replaces it when the first such comment names exactly as many of the
+  18 WAVEFORMATEXTENSIBLE speakers as STREAMINFO has channels. The parser accepts
+  decimal and leading-zero octal as well as the hexadecimal form in RFC 9639 section
+  8.6.2. A frame with another channel count uses the default layout of its count.
 - An empty configuration decodes a stream picked up at a frame header (no STREAMINFO):
   each frame then supplies its own sample rate, and its sample size or the first
   frame's.

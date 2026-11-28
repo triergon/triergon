@@ -52,7 +52,7 @@ impl Stream {
             .map_while(Result::ok)
             .find(|block| block.kind == flac::VORBIS_COMMENT)
             .and_then(|block| masked_layout(block.body, info.channels))
-            .unwrap_or_else(|| default_layout(info.channels));
+            .map_or_else(|| default_layout(info.channels), Ok)?;
         Ok(Stream {
             info: Some(info),
             layout,
@@ -93,7 +93,7 @@ impl Stream {
         let channels = header.channels.channels();
         let layout = match info {
             Some(info) if info.channels == channels => self.layout,
-            _ => default_layout(channels),
+            _ => default_layout(channels)?,
         };
         Ok(FrameInfo {
             sample_rate,
