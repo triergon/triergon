@@ -95,14 +95,6 @@ const fn ipd_bands(nb: usize) -> usize {
         _ => 17,
     }
 }
-const fn band_count(mode: u8) -> usize {
-    match mode % 3 {
-        0 => 10,
-        1 => 20,
-        _ => 34,
-    }
-}
-
 /// Values of up to four coded envelopes.
 type Values = [[i8; MAX_PAR]; 4];
 /// The IPD/OPD extension as read: enable bit, per envelope (dt, values) for IPD and OPD.
@@ -134,11 +126,51 @@ enum Mixing {
     B,
 }
 
+/// An IID or ICC mode: one of three band counts in either coding family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Mode {
+    A10,
+    A20,
+    A34,
+    B10,
+    B20,
+    B34,
+}
+
+impl Mode {
+    fn from_bits(bits: u8) -> core::result::Result<Self, ()> {
+        [
+            Self::A10,
+            Self::A20,
+            Self::A34,
+            Self::B10,
+            Self::B20,
+            Self::B34,
+        ]
+        .get(usize::from(bits))
+        .copied()
+        .ok_or(())
+    }
+
+    fn band_count(self) -> usize {
+        match self {
+            Self::A10 | Self::B10 => 10,
+            Self::A20 | Self::B20 => 20,
+            Self::A34 | Self::B34 => 34,
+        }
+    }
+
+    fn second_family(self) -> bool {
+        self as u8 >= Self::B10 as u8
+    }
+}
+
 /// The last header's flags and modes (`None`: parameter disabled).
 #[derive(Clone, Copy, Debug, Default)]
 struct Header {
-    iid: Option<u8>,
-    icc: Option<u8>,
+    iid: Option<Mode>,
+    icc: Option<Mode>,
     ext: bool,
 }
 
@@ -151,7 +183,7 @@ impl Header {
         if [self.iid, self.icc]
             .into_iter()
             .flatten()
-            .any(|m| m % 3 == 2)
+            .any(|mode| matches!(mode, Mode::A34 | Mode::B34))
         {
             Some(Bands::ThirtyFour)
         } else {
@@ -518,23 +550,19 @@ impl Ps {
     /// Read the fields of `ps_data()`; `None` for a reserved mode.
     fn read(&self, br: &mut CachedBitReader<'_>) -> Option<Raw> {
         let header = if br.bit() {
-            let mut h = Header::default();
-            if br.bit() {
-                h.iid = Some(br.read(3) as u8);
-            }
-            if br.bit() {
-                h.icc = Some(br.read(3) as u8);
-            }
-            h.ext = br.bit();
-            if h.iid.is_some_and(|m| m > 5) || h.icc.is_some_and(|m| m > 5) {
-                return None;
-            }
-            Some(h)
+            let iid = br.bit().then(|| br.read(3) as u8);
+            let icc = br.bit().then(|| br.read(3) as u8);
+            let ext = br.bit();
+            Some(Header {
+                iid: iid.map(Mode::from_bits).transpose().ok()?,
+                icc: icc.map(Mode::from_bits).transpose().ok()?,
+                ext,
+            })
         } else {
             None
         };
         let h = header.unwrap_or(self.header);
-        let iid_bands = h.iid.map_or(self.iid_bands, band_count);
+        let iid_bands = h.iid.map_or(self.iid_bands, Mode::band_count);
         let class1 = br.bit();
         let idx = br.read(2) as usize;
         let coded_env = if class1 { idx + 1 } else { [0, 1, 2, 4][idx] };
@@ -555,11 +583,15 @@ impl Ps {
         let b = &books().ps;
         // books: IID df/dt, fine IID df/dt, ICC df/dt; symbols are values + 14, 30 or 7
         if let Some(mode) = h.iid {
-            let (book, off) = if mode >= 3 { (2, 30) } else { (0, 14) };
+            let (book, off) = if mode.second_family() {
+                (2, 30)
+            } else {
+                (0, 14)
+            };
             Self::read_values(
                 br,
                 &mut raw.iid[..coded_env],
-                band_count(mode),
+                mode.band_count(),
                 [&b[book], &b[book + 1]],
                 off,
             );
@@ -568,7 +600,7 @@ impl Ps {
             Self::read_values(
                 br,
                 &mut raw.icc[..coded_env],
-                band_count(mode),
+                mode.band_count(),
                 [&b[4], &b[5]],
                 7,
             );
@@ -708,7 +740,7 @@ impl Ps {
                 (&mut self.kept_icc, icc, h.icc),
             ] {
                 if let Some(m) = mode {
-                    let n = band_count(m);
+                    let n = m.band_count();
                     for (kept, values) in kept.iter_mut().zip(values).take(coded) {
                         kept[..n].copy_from_slice(&values[..n]);
                     }
@@ -753,13 +785,13 @@ impl Ps {
         let mut iid = [[0; MAX_PAR]; 4];
         let mut icc = [[0; MAX_PAR]; 4];
         if let Some(m) = h.iid {
-            let lim = if m >= 3 { 15 } else { 7 };
+            let lim = if m.second_family() { 15 } else { 7 };
             let last = &self.kept_iid[self.kept_env];
-            iid = Self::resolve(&raw.iid, n, band_count(m), last, -lim, lim)?;
+            iid = Self::resolve(&raw.iid, n, m.band_count(), last, -lim, lim)?;
         }
         if let Some(m) = h.icc {
             let last = &self.kept_icc[self.kept_env];
-            icc = Self::resolve(&raw.icc, n, band_count(m), last, 0, 7)?;
+            icc = Self::resolve(&raw.icc, n, m.band_count(), last, 0, 7)?;
         }
         Some((iid, icc))
     }
@@ -798,7 +830,7 @@ impl Ps {
             self.header = h;
             if let Some(m) = h.iid {
                 self.seen_iid = true;
-                self.iid_bands = band_count(m);
+                self.iid_bands = m.band_count();
             }
         }
         let h = self.header;
@@ -816,8 +848,8 @@ impl Ps {
         let n = raw.coded_env;
         let (iid, icc) = if n == 0 {
             // one envelope holding the last values; kept fine values on the coarse grid fail
-            let kept = &self.kept_iid[self.kept_env][..h.iid.map_or(0, band_count)];
-            if h.iid.is_some_and(|m| m < 3) && kept.iter().any(|v| v.abs() > 7) {
+            let kept = &self.kept_iid[self.kept_env][..h.iid.map_or(0, Mode::band_count)];
+            if h.iid.is_some_and(|mode| !mode.second_family()) && kept.iter().any(|v| v.abs() > 7) {
                 self.fault(Some(Fault::Read(n)));
                 return false;
             }
@@ -842,12 +874,12 @@ impl Ps {
         f.envelopes = envelopes;
         f.last_slot = last_slot;
         f.bands = bands;
-        f.iid_grid = if h.iid.is_some_and(|m| m >= 3) {
+        f.iid_grid = if h.iid.is_some_and(Mode::second_family) {
             IidGrid::Fine
         } else {
             IidGrid::Coarse
         };
-        f.mixing = if h.icc.is_some_and(|m| m >= 3) {
+        f.mixing = if h.icc.is_some_and(Mode::second_family) {
             Mixing::B
         } else {
             Mixing::A
@@ -857,10 +889,10 @@ impl Ps {
             f.iid[e] = [0; MAX_PAR];
             f.icc[e] = [0; MAX_PAR];
             if let Some(m) = h.iid {
-                to_config(&iid[src], band_count(m), bands, &mut f.iid[e]);
+                to_config(&iid[src], m.band_count(), bands, &mut f.iid[e]);
             }
             if let Some(m) = h.icc {
-                to_config(&icc[src], band_count(m), bands, &mut f.icc[e]);
+                to_config(&icc[src], m.band_count(), bands, &mut f.icc[e]);
             }
         }
         // a frame without coded envelopes repeats the kept values and writes none

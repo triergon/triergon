@@ -124,8 +124,8 @@ fn frame_with(header: Option<Header>, coded_env: usize, ipd: Option<PhaseData>) 
 #[test]
 fn an_error_frame_resets_the_phases_and_concealment_disables_them() {
     let header = Header {
-        iid: Some(5),
-        icc: Some(5),
+        iid: Some(Mode::B34),
+        icc: Some(Mode::B34),
         ext: true,
     };
     // frequency-differential: the first band's index, then steps of 0
@@ -165,9 +165,9 @@ fn a_time_differential_mode_change_uses_only_the_last_coded_parameters() {
     for (policy, uncoded) in [(Policy::Conceal, 0), (Policy::Reference, 3)] {
         let mut ps = Ps::new();
         ps.policy = policy;
-        assert!(ps.apply_raw(&frame(1, false, 3), false));
-        assert!(ps.apply_raw(&frame(0, false, -1), false));
-        assert!(ps.apply_raw(&frame(1, true, 0), false));
+        assert!(ps.apply_raw(&frame(Mode::A20, false, 3), false));
+        assert!(ps.apply_raw(&frame(Mode::A10, false, -1), false));
+        assert!(ps.apply_raw(&frame(Mode::A20, true, 0), false));
         assert_eq!(ps.frame.iid[0][..10], [-1; 10]);
         assert_eq!(ps.frame.iid[0][10..20], [uncoded; 10]);
     }
@@ -190,15 +190,15 @@ fn a_time_differential_envelope_reads_the_values_of_its_envelope_index() {
     };
     let mut ps = Ps::new();
     ps.policy = Policy::Reference;
-    let mut four = frame_with(Some(header(1)), 4, None);
+    let mut four = frame_with(Some(header(Mode::A20)), 4, None);
     for (e, envelope) in four.iid.iter_mut().enumerate() {
         *envelope = coded(false, e as i8);
     }
     assert!(ps.apply_raw(&four, false));
-    let mut ten = frame_with(Some(header(0)), 1, None);
+    let mut ten = frame_with(Some(header(Mode::A10)), 1, None);
     ten.iid[0] = coded(false, -1);
     assert!(ps.apply_raw(&ten, false));
-    let mut twenty = frame_with(Some(header(1)), 1, None);
+    let mut twenty = frame_with(Some(header(Mode::A20)), 1, None);
     twenty.iid[0] = coded(true, 0);
     assert!(ps.apply_raw(&twenty, false));
     assert_eq!(ps.frame.iid[0][..10], [-1; 10]);
