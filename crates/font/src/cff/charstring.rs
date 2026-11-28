@@ -568,13 +568,13 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
             }
             Op::RMoveTo | Op::HMoveTo | Op::VMoveTo => self.move_to(op, s)?,
             Op::RLineTo | Op::HLineTo | Op::VLineTo => self.lines(op, s)?,
-            Op::RRCurveTo
-            | Op::RCurveLine
-            | Op::RLineCurve
-            | Op::VVCurveTo
-            | Op::HHCurveTo
-            | Op::VHCurveTo
-            | Op::HVCurveTo => self.curves(op, s)?,
+            Op::RRCurveTo => self.curves(CurveOp::RRCurveTo, s)?,
+            Op::RCurveLine => self.curves(CurveOp::RCurveLine, s)?,
+            Op::RLineCurve => self.curves(CurveOp::RLineCurve, s)?,
+            Op::VVCurveTo => self.curves(CurveOp::VVCurveTo, s)?,
+            Op::HHCurveTo => self.curves(CurveOp::HHCurveTo, s)?,
+            Op::VHCurveTo => self.curves(CurveOp::VHCurveTo, s)?,
+            Op::HVCurveTo => self.curves(CurveOp::HVCurveTo, s)?,
             Op::Flex | Op::HFlex | Op::Flex1 | Op::HFlex1 => {
                 let curves = flex(op, s.stack.as_slice())?;
                 s.stack.clear();
@@ -611,8 +611,52 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
             }
             Op::Blend => self.blend(s)?,
             // FreeType's CFF2 interpreter skips the Type 2 arithmetic operators.
-            _ if CFF2 => s.stack.clear(),
-            _ => arithmetic(op, s)?,
+            Op::DotSection
+            | Op::And
+            | Op::Or
+            | Op::Not
+            | Op::Abs
+            | Op::Add
+            | Op::Sub
+            | Op::Div
+            | Op::Neg
+            | Op::Eq
+            | Op::Drop
+            | Op::Put
+            | Op::Get
+            | Op::IfElse
+            | Op::Random
+            | Op::Mul
+            | Op::Sqrt
+            | Op::Dup
+            | Op::Exch
+            | Op::Index
+            | Op::Roll
+                if CFF2 =>
+            {
+                s.stack.clear()
+            }
+            Op::DotSection => arithmetic(ArithmeticOp::DotSection, s)?,
+            Op::And => arithmetic(ArithmeticOp::And, s)?,
+            Op::Or => arithmetic(ArithmeticOp::Or, s)?,
+            Op::Not => arithmetic(ArithmeticOp::Not, s)?,
+            Op::Abs => arithmetic(ArithmeticOp::Abs, s)?,
+            Op::Add => arithmetic(ArithmeticOp::Add, s)?,
+            Op::Sub => arithmetic(ArithmeticOp::Sub, s)?,
+            Op::Div => arithmetic(ArithmeticOp::Div, s)?,
+            Op::Neg => arithmetic(ArithmeticOp::Neg, s)?,
+            Op::Eq => arithmetic(ArithmeticOp::Eq, s)?,
+            Op::Drop => arithmetic(ArithmeticOp::Drop, s)?,
+            Op::Put => arithmetic(ArithmeticOp::Put, s)?,
+            Op::Get => arithmetic(ArithmeticOp::Get, s)?,
+            Op::IfElse => arithmetic(ArithmeticOp::IfElse, s)?,
+            Op::Random => arithmetic(ArithmeticOp::Random, s)?,
+            Op::Mul => arithmetic(ArithmeticOp::Mul, s)?,
+            Op::Sqrt => arithmetic(ArithmeticOp::Sqrt, s)?,
+            Op::Dup => arithmetic(ArithmeticOp::Dup, s)?,
+            Op::Exch => arithmetic(ArithmeticOp::Exch, s)?,
+            Op::Index => arithmetic(ArithmeticOp::Index, s)?,
+            Op::Roll => arithmetic(ArithmeticOp::Roll, s)?,
         }
         Ok(Flow::Continue)
     }
@@ -682,12 +726,10 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
     /// bottom, and for the `vv`, `hh`, `vh` and `hv` forms the two bottom
     /// operands skipped when the count has bit 1 set. Reading past the
     /// operands fails the glyph.
-    fn curves<const N: usize>(
-        &mut self,
-        op: CharstringOperator,
-        s: &mut State<'_, N>,
-    ) -> Result<()> {
-        use CharstringOperator as Op;
+    // Keep the common curve handler out of the per-operator dispatch.
+    #[inline(never)]
+    fn curves<const N: usize>(&mut self, op: CurveOp, s: &mut State<'_, N>) -> Result<()> {
+        use CurveOp as Op;
         let (args, pen) = (Operands(s.stack.as_slice()), &mut s.pen);
         let n = args.len();
         let mut i = 0;
@@ -756,7 +798,6 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                     i += 4;
                 }
             }
-            _ => {}
         }
         s.stack.clear();
         Ok(())
@@ -825,9 +866,47 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CurveOp {
+    RRCurveTo,
+    RCurveLine,
+    RLineCurve,
+    VVCurveTo,
+    HHCurveTo,
+    VHCurveTo,
+    HVCurveTo,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArithmeticOp {
+    DotSection,
+    And,
+    Or,
+    Not,
+    Abs,
+    Add,
+    Sub,
+    Div,
+    Neg,
+    Eq,
+    Drop,
+    Put,
+    Get,
+    IfElse,
+    Random,
+    Mul,
+    Sqrt,
+    Dup,
+    Exch,
+    Index,
+    Roll,
+}
+
 /// The Type 2 arithmetic, storage and stack operators (TN 5177 4.4 and 4.5).
-fn arithmetic<const N: usize>(op: CharstringOperator, s: &mut State<'_, N>) -> Result<()> {
-    use CharstringOperator as Op;
+#[cold]
+#[inline(never)]
+fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<()> {
+    use ArithmeticOp as Op;
     let stack = &mut s.stack;
     let saturate = |v: Fixed| if v == Fixed::MIN { Fixed::MAX } else { v };
     match op {
@@ -911,14 +990,8 @@ fn arithmetic<const N: usize>(op: CharstringOperator, s: &mut State<'_, N>) -> R
             let count = to_int(stack.pop()?);
             roll(stack, count, shift)?;
         }
-        _ => unreachable_operator()?,
     }
     Ok(())
-}
-
-/// Only arithmetic operators reach [`arithmetic`].
-fn unreachable_operator() -> Result<()> {
-    Err(Error::Invalid("charstring operator outside its family"))
 }
 
 /// `roll`: rotates the top `count` operands upward by `shift`.
