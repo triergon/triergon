@@ -54,6 +54,10 @@ const TESTS: &[Test] = &[
         run: capture_contract::encoder_rate_loop_matches_the_approved_contract,
     },
     Test {
+        name: "subtitles::refuse_invalid_sup_after_large_canvas",
+        run: refuse_invalid_sup_after_large_canvas,
+    },
+    Test {
         name: "catalogue::native_catalogue_exact_source_and_all_checksum_work",
         run: catalogue::native_catalogue_exact_source_and_all_checksum_work,
     },
@@ -138,6 +142,40 @@ const TESTS: &[Test] = &[
         run: zlib::stored_fixed_dynamic_windows_blocks_and_overlap,
     },
 ];
+
+fn refuse_invalid_sup_after_large_canvas(cx: &mut Context<'_>) -> Outcome {
+    // A 16,255 × 16,257 presentation segment, then two invalid sync bytes
+    // before the end segment.
+    let input = b"PG\x00\x01\x5f\x90\x00\x01\x5f\x90\x16\x00\x13\x3f\x7f\x3f\x81\
+                  \x10\x00\x00\x80\x00\x00\x01\x00\x01\x00\x00\x00\x0a\x00\x0a\
+                  00PG\x00\x00\x00\x00\x00\x00\x00\x00\x80\x00\x00";
+    let directory = crate::process::TempDir::new(None)?;
+    let path = directory.0.join("invalid-sync.sup");
+    std::fs::write(&path, input).map_err(|e| format!("{}: {e}", path.display()))?;
+    let candidate = cx
+        .root
+        .join(crate::harness::gate_build::release_dir()?)
+        .join("subtitle-worker");
+    let reference = cx.root.join("target/harness/ffmpeg-subtitles-worker");
+    for (worker, code, diagnostic) in [
+        (candidate, 2, "subtitle-worker: pgs: invalid sup unit\n"),
+        (
+            reference,
+            1,
+            "reference prepare: Invalid data found when processing input\n",
+        ),
+    ] {
+        let result = finish(&argv(&worker, "sub-input", &path, &[&"pgs"]), TIMEOUT)?;
+        cx.same(result.code, code, worker.display())?;
+        cx.same(result.stdout.as_slice(), &[][..], worker.display())?;
+        cx.same(
+            result.stderr.as_slice(),
+            diagnostic.as_bytes(),
+            worker.display(),
+        )?;
+    }
+    Ok(())
+}
 
 /// Run every test whose name contains `filter`; fails if any check failed.
 pub fn run(root: &Path, filter: Option<&str>) -> Result<(), String> {
