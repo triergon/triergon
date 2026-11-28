@@ -1415,3 +1415,22 @@ impl SampleTable {
         }
     }
 }
+
+impl SampleCursor<'_> {
+    /// Advances the seek index through a damaged chunk without needing its byte range.
+    /// A saturated offset remains invalid until a new chunk supplies its own base.
+    pub(crate) fn skip_seek_fields(&mut self) -> Result<(u64, i128, bool)> {
+        let ordinal = self.enter()?;
+        let size = self.table.sizes.get(ordinal - 1)?;
+        let end = self.at.chunks.byte.saturating_add(u64::from(size));
+        let dts = self.at.dts;
+        let sync = sequential_contains(
+            self.table.sync.as_ref(),
+            &mut self.at.sync_row,
+            ordinal,
+            true,
+        )?;
+        self.leave(ordinal, end)?;
+        Ok((ordinal, dts, sync))
+    }
+}

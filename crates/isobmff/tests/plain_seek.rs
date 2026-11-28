@@ -77,6 +77,54 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+#[test]
+fn seek_checks_the_selected_chunk_independently() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let mut bytes = fixture("r-end-co64.mov");
+    with_chunk_offset(&mut bytes, 2, 1_u64 << 63);
+    let movie = support::parse(&pool, &bytes);
+    let track = movie.demux()[0];
+    let damage = Error::Invalid("sample outside media extent");
+    assert_eq!(index(&pool, track, &movie.media).unwrap_err(), damage);
+    for quantum in [1, 3, 4096] {
+        let landing = seek(&pool, track, &movie.media, 2999, quantum).unwrap();
+        assert_eq!(landing.selected.occurrence.source.range, 28..40);
+        assert_eq!(
+            seek(&pool, track, &movie.media, 3000, quantum).unwrap_err(),
+            damage
+        );
+    }
+
+    let bytes = with_sample_size("r-front-stco.mov", 5, 1 << 29);
+    let movie = support::parse(&pool, &bytes);
+    let track = movie.demux()[0];
+    let landing = seek(&pool, track, &movie.media, 3000, 1).unwrap();
+    assert_eq!(landing.selected.occurrence.source.range, 711..723);
+
+    let mut job = SeekJob::new_complete_source(
+        &pool,
+        track,
+        &movie.media,
+        3000,
+        SeekLimits::default(),
+        DemuxProfile::NoParseNoFillin,
+    )
+    .unwrap();
+    while job.poll(&mut WorkBudget::new(1), &cancel()).unwrap() == BuildStatus::Yield {}
+    let mut packets = job.finish().unwrap().cursor().unwrap();
+    for ordinal in [4, 5] {
+        assert_eq!(
+            packets.poll(&mut WorkBudget::new(1), &cancel()).unwrap(),
+            CursorStatus::Ready
+        );
+        assert_eq!(packets.take_occurrence().unwrap().source.ordinal, ordinal);
+    }
+    assert_eq!(
+        packets.poll(&mut WorkBudget::new(1), &cancel()),
+        Err(damage)
+    );
+}
+
 fn index(
     pool: &Budget,
     track: DemuxTrack<'_>,
@@ -447,7 +495,30 @@ fn malformed_tables_refuse_as_full_scans_do() {
     with_chunk_offset(&mut bytes, 2, last_chunk);
     let mut movie = support::parse(&pool, &bytes);
     movie.media.push(last_chunk..u64::MAX);
-    check("sample end past 2^64", &movie, Error::Overflow);
+    let tracks = movie.demux();
+    assert_eq!(
+        index(&pool, tracks[0], &movie.media).unwrap_err(),
+        Error::Overflow
+    );
+    for target in TARGETS {
+        assert_eq!(
+            global_seek(&pool, &tracks, &movie.media, tracks[0].track_id, target).unwrap_err(),
+            Error::Overflow
+        );
+    }
+    assert_eq!(
+        seek(&pool, tracks[0], &movie.media, 2999, 1)
+            .unwrap()
+            .selected
+            .occurrence
+            .source
+            .range,
+        28..40
+    );
+    assert_eq!(
+        seek(&pool, tracks[0], &movie.media, 3000, 1).unwrap_err(),
+        Error::Overflow
+    );
 
     // Its last chunk at 2^63, one past the greatest signed 64-bit position.
     let mut bytes = fixture("r-end-co64.mov");

@@ -262,37 +262,92 @@ impl Source<'_> {
                     );
                     while check.poll(&mut self.work(), &self.cancel)? == BuildStatus::Yield {}
                 }
-                if *eof {
-                    self.drain(&mut input, &movie)?;
-                }
-                self.track_seek(&movie, track, *ticks, out)
+                let drained = if *eof {
+                    self.drain(&mut input, &movie)?
+                } else {
+                    None
+                };
+                self.track_seek(&movie, track, *ticks, drained.as_ref(), out)
             }
             Query::Plan(request) => self.plan(&mut input, &movie, track, *request, out),
             Query::Lookup(ticks) => self.lookup(track, ticks, out),
         }
     }
 
-    fn drain(&self, input: &mut InputCursor, movie: &Movie) -> triergon_core::Result<()> {
-        let tracks = movie
-            .tracks()
-            .iter()
-            .map(|track| demux_track(movie, track))
-            .collect::<triergon_core::Result<Vec<_>>>()?;
+    fn drain<'a>(
+        &self,
+        input: &mut InputCursor,
+        movie: &'a Movie,
+    ) -> triergon_core::Result<Option<PacketCursor<'a>>> {
+        let single;
+        let multiple;
+        let tracks = if let [track] = movie.tracks() {
+            single = [demux_track(movie, track)?];
+            single.as_slice()
+        } else {
+            multiple = movie
+                .tracks()
+                .iter()
+                .map(|track| demux_track(movie, track))
+                .collect::<triergon_core::Result<Vec<_>>>()?;
+            multiple.as_slice()
+        };
         let mut cursor = PacketCursor::new_complete_source(
             movie.pool(),
-            &tracks,
+            tracks,
             movie.media(),
             PacketLimits::default(),
             PROFILE,
         )?;
         loop {
-            match cursor.poll(&mut self.work(), &self.cancel)? {
-                CursorStatus::Yield => (),
-                CursorStatus::End => return Ok(()),
-                CursorStatus::Ready => {
+            match cursor.poll(&mut self.work(), &self.cancel) {
+                Ok(CursorStatus::Yield) => (),
+                Ok(CursorStatus::End) => return Ok((tracks.len() == 1).then_some(cursor)),
+                Ok(CursorStatus::Ready) => {
                     let occurrence = cursor.take_occurrence()?;
                     self.payload(input, movie, occurrence.source)?;
                 }
+                Err(
+                    error @ (Error::Invalid("sample outside media extent" | "sample outside mdat")
+                    | Error::Overflow),
+                ) if tracks.len() == 1 => {
+                    self.drain_regular_prefix(input, movie, tracks[0], error)?;
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[cold]
+    fn drain_regular_prefix(
+        &self,
+        input: &mut InputCursor,
+        movie: &Movie,
+        track: DemuxTrack<'_>,
+        range_error: Error,
+    ) -> triergon_core::Result<()> {
+        if track.edits.is_some() || !track.fragments.is_empty() {
+            return Err(range_error);
+        }
+        let mut samples = track.table.cursor();
+        loop {
+            match samples.poll(&mut self.work()) {
+                Ok(Next::Item(sample)) => {
+                    // A negative signed index size refuses the drain before a seek.
+                    if sample.range.end - sample.range.start > 0x1fff_ffff {
+                        return Err(range_error);
+                    }
+                    if let Err(error) = self.payload(input, movie, sample) {
+                        return match error {
+                            Error::Invalid("sample outside media extents") => Ok(()),
+                            _ => Err(error),
+                        };
+                    }
+                }
+                Ok(Next::Yield) => {}
+                Ok(Next::End) => return Ok(()),
+                Err(error) => return Err(error),
             }
         }
     }
@@ -302,16 +357,27 @@ impl Source<'_> {
         movie: &Movie,
         track: &MovieTrack,
         ticks: i64,
+        drained: Option<&PacketCursor<'_>>,
         out: &mut Output<'_, '_>,
     ) -> triergon_core::Result<()> {
-        let mut seek = SeekJob::new_complete_source(
-            movie.pool(),
-            demux_track(movie, track)?,
-            movie.media(),
-            ticks,
-            SeekLimits::default(),
-            PROFILE,
-        )?;
+        let limits = SeekLimits::default();
+        let mut seek = if let Some(cursor) = drained {
+            SeekJob::after_drain(
+                cursor,
+                track.header().track_id,
+                ticks,
+                limits.index.max_entries,
+            )?
+        } else {
+            SeekJob::new_complete_source(
+                movie.pool(),
+                demux_track(movie, track)?,
+                movie.media(),
+                ticks,
+                limits,
+                PROFILE,
+            )?
+        };
         while seek.poll(&mut self.work(), &self.cancel)? == BuildStatus::Yield {}
         let plan = seek.finish()?;
         let entry = &plan.landing().selected;

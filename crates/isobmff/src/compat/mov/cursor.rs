@@ -1645,6 +1645,7 @@ impl<'a> PacketCursor<'a> {
     ) -> Result<CursorStatus> {
         self.poll_until::<true>(work, cancel)
     }
+
     /// Polls; with `PREPARE`, only up to the first fill.
     fn poll_until<const PREPARE: bool>(
         &mut self,
@@ -2149,4 +2150,21 @@ fn record_duration(
         *duration = (*duration).max(micros);
     }
     Ok(())
+}
+
+impl<'a> PacketCursor<'a> {
+    #[cfg(feature = "reference-trace")]
+    pub(super) fn checked_index_inputs(&self) -> (&Budget, &'a [Range<u64>], PacketLimits) {
+        (self.slots.budget(), self.media, self.limits)
+    }
+    pub(super) fn failed_range_validation(&self) -> bool {
+        matches!(self.phase, Phase::Validate | Phase::Bounds)
+            && matches!(
+                self.failed,
+                Some(
+                    Error::Invalid("sample outside mdat" | "sample outside media extent")
+                        | Error::Overflow
+                )
+            )
+    }
 }

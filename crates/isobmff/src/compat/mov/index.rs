@@ -534,26 +534,8 @@ struct Context<'a> {
     encoded_edits: Option<EncodedEdits<'a>>,
 }
 type EncodedEdits<'a> = &'a [Option<crate::compat::mov::encoded_edits::EncodedEditPlan>];
-/// A backward seek on one track as FFmpeg's MOV demuxer does it: reads the track's
-/// index and selects the last key entry whose timestamp is at or before the target,
-/// or the first key entry when there is none. The target is in ticks of the track's
-/// demux time base, as the demuxer's seek takes it, and is not rounded.
-///
-/// The demuxer first lowers the target by the track's composition shift: the largest
-/// amount by which a composition time it took into account precedes its decode time
-/// (ISO/IEC 14496-12 section 8.6.1.3), from every `ctts` row but the last two and from
-/// every fragment sample. A regular track's index times lie that far below its decode
-/// times, so the seek lands on the last key whose decode time is at or before the
-/// target; a fragmented track's index keeps the decode times, so there the key's decode
-/// time lies at least the shift before the target. The standard's presentation mapping
-/// (sections 8.6.6 and 8.6.1.3) would compare composition times instead.
-///
-/// The index times are the demuxer's signed 64-bit field. A decode time from 2^63 on,
-/// which a version 1 `tfdt` may state (section 8.8.12), reads there as a negative time
-/// and is compared as one, as the demuxer compares it; the source samples keep such
-/// times exact.
 #[derive(Debug)]
-pub struct SeekJob<'a> {
+struct SeekJob<'a> {
     context: Context<'a>,
     index: IndexCursor<'a>,
     timestamp: i64,
@@ -596,13 +578,13 @@ enum Plain<'a> {
 pub struct SeekPlan<'a> {
     context: Context<'a>,
     landing: SeekLanding,
+    recovery: Option<RecoveryReplay<'a>>,
 }
-/// Yields a track's packets from a seek's landing on. It replays the packets
-/// before the landing from the tables, so their clock state carries over, without
-/// yielding them or reading any payload.
+/// Yields a track's packets from a seek's landing without reading payloads.
+/// It replays earlier table entries where needed to carry their clock state.
 #[derive(Debug)]
 pub struct SeekCursor<'a> {
-    cursor: PacketCursor<'a>,
+    source: SeekReplay<'a>,
     selected: IndexEntry,
     next: u64,
     maximum: u64,
@@ -611,30 +593,15 @@ pub struct SeekCursor<'a> {
     ready: Option<PacketOccurrence>,
     failed: Option<Error>,
 }
+
+#[expect(clippy::large_enum_variant, reason = "Keep the packet cursor inline")]
+#[derive(Debug)]
+enum SeekReplay<'a> {
+    Validated(PacketCursor<'a>),
+    Recovery(RecoveryReplay<'a>),
+}
+
 impl<'a> SeekJob<'a> {
-    /// A seek of `track`, whose samples lie in `media`, to `timestamp`, reading
-    /// the track as [`IndexCursor::new_complete_source`] does. `Error::Unsupported`
-    /// for `i64::MIN`, the demuxer's null value.
-    pub fn new_complete_source(
-        pool: &Budget,
-        track: DemuxTrack<'a>,
-        media: &'a [Range<u64>],
-        timestamp: i64,
-        limits: SeekLimits,
-        profile: DemuxProfile,
-    ) -> Result<Self> {
-        Self::build(
-            Context {
-                pool: pool.clone(),
-                track,
-                media,
-                limits,
-                profile,
-                encoded_edits: None,
-            },
-            timestamp,
-        )
-    }
     fn build(context: Context<'a>, timestamp: i64) -> Result<Self> {
         if timestamp == i64::MIN {
             return Err(Error::Unsupported("seek timestamp is the null value"));
@@ -675,7 +642,7 @@ impl<'a> SeekJob<'a> {
     }
     /// Advances the seek; failures are sticky. `Error::Unsupported` where the
     /// demuxer's choice is not reproduced: no key entry to land on.
-    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
+    fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
         if let Some(error) = self.failed {
             return Err(error);
         }
@@ -844,15 +811,6 @@ impl<'a> SeekJob<'a> {
             }
         }
     }
-    // Returning an optional plan from the poll adds up to 2.703% instructions.
-    /// The plan of a ready seek; `Error::Invalid` before it is ready.
-    pub fn finish(mut self) -> Result<SeekPlan<'a>> {
-        let (landing, _) = self.take_landing()?;
-        Ok(SeekPlan {
-            context: self.context,
-            landing,
-        })
-    }
     /// The landing of a ready seek and the track's packet state there, when
     /// it was kept. Takes them out of the job, which is spent afterwards.
     fn take_landing(&mut self) -> Result<(SeekLanding, Option<TrackResume<'a>>)> {
@@ -892,27 +850,32 @@ impl<'a> SeekPlan<'a> {
     /// the landing on.
     pub fn cursor(&self) -> Result<SeekCursor<'a>> {
         let c = &self.context;
-        let cursor = if let Some(plans) = c.encoded_edits {
-            PacketCursor::new_encoded_regular(
-                &c.pool,
-                &[c.track],
-                c.media,
-                c.limits.index.packets,
-                plans,
-            )?
+        let (source, next) = if let Some(replay) = self.recovery {
+            (SeekReplay::Recovery(replay), self.landing.selected.ordinal)
         } else {
-            PacketCursor::new_complete_source(
-                &c.pool,
-                &[c.track],
-                c.media,
-                c.limits.index.packets,
-                c.profile,
-            )?
+            let cursor = if let Some(plans) = c.encoded_edits {
+                PacketCursor::new_encoded_regular(
+                    &c.pool,
+                    &[c.track],
+                    c.media,
+                    c.limits.index.packets,
+                    plans,
+                )?
+            } else {
+                PacketCursor::new_complete_source(
+                    &c.pool,
+                    &[c.track],
+                    c.media,
+                    c.limits.index.packets,
+                    c.profile,
+                )?
+            };
+            (SeekReplay::Validated(cursor), 0)
         };
         Ok(SeekCursor {
-            cursor,
+            source,
             selected: self.landing.selected.clone(),
-            next: 0,
+            next,
             maximum: c.limits.max_replayed_occurrences,
             reached: false,
             ended: false,
@@ -946,7 +909,17 @@ impl SeekCursor<'_> {
             if self.ended {
                 return Ok(CursorStatus::End);
             }
-            match self.cursor.poll(work, cancel)? {
+            let cursor = match &mut self.source {
+                SeekReplay::Recovery(replay) => {
+                    let status = replay.poll(work, self.next, self.maximum, &mut self.ready)?;
+                    if status == CursorStatus::Ready {
+                        self.next += 1;
+                    }
+                    return Ok(status);
+                }
+                SeekReplay::Validated(cursor) => cursor,
+            };
+            match cursor.poll(work, cancel)? {
                 CursorStatus::Yield => return Ok(CursorStatus::Yield),
                 CursorStatus::End => {
                     if !self.reached {
@@ -961,7 +934,7 @@ impl SeekCursor<'_> {
                     }
                     let next = self.next.checked_add(1).ok_or(Error::Overflow)?;
                     bound(next, self.maximum)?;
-                    let row = self.cursor.take_occurrence()?;
+                    let row = cursor.take_occurrence()?;
                     let ordinal = self.next;
                     self.next = next;
                     if ordinal < self.selected.ordinal {
@@ -999,7 +972,7 @@ impl SeekCursor<'_> {
 }
 
 /// A backward seek on every track as FFmpeg's MOV demuxer does it: seeks the
-/// reference track as [`SeekJob`] does, then each other track to the selected
+/// reference track's checked index, then each other track to the selected
 /// entry's timestamp, not the requested one or the entry's file position. The
 /// rescaled constructors convert that timestamp to each track's demux time base,
 /// rounding to nearest with ties away from zero.
@@ -1273,8 +1246,9 @@ impl<'a> GlobalSeekJob<'a> {
         Ok(self)
     }
     /// Advances the seek, track by track; failures are sticky. Fails as
-    /// [`SeekJob::poll`] does for any track, and with `Error::Limit` when the
-    /// entries read across tracks pass the index limit.
+    /// [`IndexCursor::poll`] does for any track, with `Error::Limit` when the
+    /// entries read across tracks pass the index limit, or with
+    /// `Error::Unsupported` when a landing needs a key that is unavailable.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
         if let GlobalStage::Failed(error) = self.stage {
             return Err(error);
@@ -1517,3 +1491,7 @@ impl<'a> GlobalSeekPlan<'a> {
         cursor.with_resume_points(self.anchors.as_slice(), self.setup.limits.index.packets)
     }
 }
+
+mod recovery;
+use recovery::RecoveryReplay;
+pub use recovery::SeekJob as TrackSeekJob;

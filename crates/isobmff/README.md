@@ -329,9 +329,9 @@ media header time and the creation tag the metadata view reports.
   packets; the FFmpeg-compatible view does, including AAC and Opus trim for range
   playback and, for fragmented files, one open-ended rate-one media edit after an
   optional leading empty edit.
-- **Seek.** Seek planners select a preceding container sync sample, record
-  available and missing preroll, and validate every media range before publishing
-  a plan. A sync sample is a container fact, not proof of decoder recovery. `sidx`
+- **Seek.** Seek planners select a preceding container sync sample and record
+  available and missing preroll. Source plans validate the ranges they decode.
+  A sync sample is a container fact, not proof of decoder recovery. `sidx`
   and `tfra` entries are hints, not verified against the media. The
   FFmpeg-compatible `SeekJob` and checkpointed `RangeSeekJob` land on the last key
   entry at or before the target in index order, including when repeated edits put
@@ -339,6 +339,12 @@ media header time and the creation tag the metadata view reports.
   the composition shift, the largest amount by which a considered composition
   time precedes its decode time. The index times use signed 64-bit values, so a
   decode time from 2^63 on (an unsigned version-1 `tfdt`) compares as negative.
+  Global seeks validate every media range before publishing a plan.
+  For an unedited regular track admitted by `SeekJob`, the sample-size,
+  sample-to-chunk and chunk-offset tables establish the selected sample's byte
+  range independently of damage in other chunks (ISO/IEC 14496-12:2015
+  §§8.7.3–8.7.5). The selected range must lie in a media extent. Replay from
+  a recovered landing checks each subsequent sample before yielding it.
 - **Completion.** Call a builder's `finish` or a cursor's `take` after the
   matching poll announces that its result is available.
 - **Refusals.** Unknown box versions, unknown flags, `stz2` widths other than 4, 8
