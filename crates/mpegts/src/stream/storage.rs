@@ -56,15 +56,13 @@ impl TransportStorageCursor {
     ) -> Result<Option<StorageItem<'a>>> {
         const CHANGED: Error = Error::Invalid("MPEG-TS transport storage changed during scan");
         let routes = stream.routes.as_slice();
-        let blocked_assembler = || -> Result<Option<&'a PesAssembler>> {
+        let blocked_assembler = || -> Result<&'a PesAssembler> {
             let index = blocked.ok_or(Error::Invalid("PES storage audit outside drain"))?;
-            Ok(routes.get(index).ok_or(CHANGED)?.assembler.as_ref())
+            Ok(&routes.get(index).ok_or(CHANGED)?.assembler)
         };
         let item = match *self {
             Self::BlockedSpan(index) => {
-                if let Some(bytes) =
-                    blocked_assembler()?.and_then(|assembler| assembler.span_backing(index))
-                {
+                if let Some(bytes) = blocked_assembler()?.span_backing(index) {
                     *self = Self::BlockedSpan(index + 1);
                     Some(StorageItem::CountedBytes(bytes))
                 } else {
@@ -75,7 +73,7 @@ impl TransportStorageCursor {
             Self::BlockedPayload => {
                 *self = Self::Carrier;
                 blocked_assembler()?
-                    .and_then(PesAssembler::pending_backing)
+                    .pending_backing()
                     .map(StorageItem::CountedBytes)
             }
             Self::PsiFault => {
@@ -148,9 +146,8 @@ impl TransportStorageCursor {
                 }
             }
             Self::Assembler(index) => {
-                if Some(index) != blocked
-                    && let Some(assembler) = &routes.get(index).ok_or(CHANGED)?.assembler
-                {
+                if Some(index) != blocked {
+                    let assembler = &routes.get(index).ok_or(CHANGED)?.assembler;
                     *self = Self::Span(index, 0);
                     Some(StorageItem::Fixed(assembler.table_storage()?))
                 } else {
@@ -159,12 +156,7 @@ impl TransportStorageCursor {
                 }
             }
             Self::Span(route, index) => {
-                let assembler = routes
-                    .get(route)
-                    .ok_or(CHANGED)?
-                    .assembler
-                    .as_ref()
-                    .ok_or(Error::Invalid("PES storage audit route"))?;
+                let assembler = &routes.get(route).ok_or(CHANGED)?.assembler;
                 if let Some(bytes) = assembler.span_backing(index) {
                     *self = Self::Span(route, index + 1);
                     Some(StorageItem::Bytes(bytes))
@@ -179,8 +171,7 @@ impl TransportStorageCursor {
                     .get(route)
                     .ok_or(CHANGED)?
                     .assembler
-                    .as_ref()
-                    .and_then(PesAssembler::pending_backing)
+                    .pending_backing()
                     .map(StorageItem::Bytes)
             }
             Self::End => None,
@@ -211,8 +202,7 @@ impl TransportStream {
         };
         let Some(span_floor) = self.routes.as_slice()[index]
             .assembler
-            .as_ref()
-            .and_then(PesAssembler::blocked_growth_floor)
+            .blocked_growth_floor()
         else {
             return Ok(None);
         };

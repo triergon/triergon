@@ -49,9 +49,8 @@ struct PesRoute {
     stream_type: u8,
     descriptors: Bytes,
     epochs: SourceEpochs,
-    continuity: Option<Continuity>,
-    assembler: Option<PesAssembler>,
-    reuse: Option<usize>,
+    continuity: Continuity,
+    assembler: PesAssembler,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
@@ -324,11 +323,7 @@ impl TransportStream {
         {
             return Err(Error::SourceMismatch);
         }
-        route
-            .assembler
-            .as_mut()
-            .ok_or(Error::SourceMismatch)?
-            .resume_elementary_offset(offset)
+        route.assembler.resume_elementary_offset(offset)
     }
     pub(crate) fn route_state(
         &self,
@@ -340,10 +335,7 @@ impl TransportStream {
             .get(index)
             .filter(|route| route.pid == pid)
             .map(|route| {
-                let pending = route
-                    .assembler
-                    .as_ref()
-                    .and_then(PesAssembler::pending_header_location);
+                let pending = route.assembler.pending_header_location();
                 (route.epochs, pending)
             })
     }

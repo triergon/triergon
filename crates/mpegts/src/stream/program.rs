@@ -152,9 +152,18 @@ mod tests {
                     clock: 0,
                     configuration: 0,
                 },
-                continuity: None,
-                assembler: None,
-                reuse: None,
+                continuity: super::super::Continuity::new(256).unwrap(),
+                assembler: super::super::PesAssembler::new(
+                    256,
+                    true,
+                    budget.clone(),
+                    crate::ParseLimits::default(),
+                    SourceEpochs {
+                        clock: 0,
+                        configuration: 0,
+                    },
+                )
+                .unwrap(),
             };
             let stream = ProgramStream {
                 route: &route,

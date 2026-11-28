@@ -74,9 +74,7 @@ impl TransportStream {
             self.clock_samples = PcrSamples::One;
             for route in self.routes.as_mut_slice() {
                 route.epochs.clock = self.clock_epoch;
-                if let Some(assembler) = route.assembler.as_mut() {
-                    assembler.discard(route.epochs);
-                }
+                route.assembler.discard(route.epochs);
             }
             return Ok(Some(TraceEvent::Timeline {
                 program: self.program,

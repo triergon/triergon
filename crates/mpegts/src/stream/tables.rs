@@ -107,9 +107,7 @@ impl TransportStream {
             }
             Route::Pes(index) => {
                 if let Some(PesRoute {
-                    assembler: Some(assembler),
-                    epochs,
-                    ..
+                    assembler, epochs, ..
                 }) = self.routes.as_mut_slice().get_mut(index)
                 {
                     assembler.discard(*epochs);
@@ -183,7 +181,6 @@ impl TransportStream {
     }
 
     /// True once every stream is staged and the commit's work unit is paid.
-    // Building complete replacement routes before reuse measured +0.435% on unlabelled DTS.
     fn stage_routes(
         &mut self,
         build: &mut MapBuild,
@@ -198,30 +195,20 @@ impl TransportStream {
                 return Ok(false);
             }
             let stream = &build.map.streams.as_slice()[build.position];
-            let reuse = self.routes.as_slice().iter().position(|old| {
-                old.pid == stream.pid
-                    && old.stream_type == stream.stream_type
-                    && old.descriptors.as_ref() == stream.descriptor_bytes.as_ref()
-            });
             let epochs = SourceEpochs {
                 clock: self.clock_epoch,
                 configuration: build.epoch,
             };
-            let assembler = if reuse.is_some() {
-                None
-            } else {
-                let mut assembler = PesAssembler::new(
-                    stream.pid,
-                    is_video_stream_type(stream.stream_type),
-                    self.budget.clone(),
-                    self.limits,
-                    epochs,
-                )?;
-                if self.unbounded_adts && stream.stream_type == stream_type::AAC_ADTS {
-                    assembler.allow_unbounded_adts();
-                }
-                Some(assembler)
-            };
+            let mut assembler = PesAssembler::new(
+                stream.pid,
+                is_video_stream_type(stream.stream_type),
+                self.budget.clone(),
+                self.limits,
+                epochs,
+            )?;
+            if self.unbounded_adts && stream.stream_type == stream_type::AAC_ADTS {
+                assembler.allow_unbounded_adts();
+            }
             build
                 .routes
                 .try_push(PesRoute {
@@ -229,9 +216,8 @@ impl TransportStream {
                     stream_type: stream.stream_type,
                     descriptors: stream.descriptor_bytes.clone(),
                     epochs,
-                    continuity: Some(Continuity::new(stream.pid)?),
+                    continuity: Continuity::new(stream.pid)?,
                     assembler,
-                    reuse,
                 })
                 .map_err(|error| error.error)?;
             build.position += 1;
@@ -244,14 +230,6 @@ impl TransportStream {
 
     /// Atomic commit: all allocations and validation precede these bounded moves.
     fn commit_map(&mut self, mut build: MapBuild) -> Result<Option<TraceEvent>> {
-        for route in build.routes.as_mut_slice() {
-            if let Some(index) = route.reuse.take() {
-                let previous = &mut self.routes.as_mut_slice()[index];
-                route.assembler = previous.assembler.take();
-                route.continuity = previous.continuity.take();
-                route.epochs = previous.epochs;
-            }
-        }
         let pcr = if build.map.pcr_pid == pid::NULL {
             None
         } else {
@@ -273,6 +251,17 @@ impl TransportStream {
         } else {
             None
         };
+        for route in build.routes.as_mut_slice() {
+            if let Some(previous) = self.routes.as_mut_slice().iter_mut().find(|old| {
+                old.pid == route.pid
+                    && old.stream_type == route.stream_type
+                    && old.descriptors.as_ref() == route.descriptors.as_ref()
+            }) {
+                std::mem::swap(&mut route.assembler, &mut previous.assembler);
+                std::mem::swap(&mut route.continuity, &mut previous.continuity);
+                route.epochs = previous.epochs;
+            }
+        }
         self.routes = build.routes;
         self.pmt_source = Some(build.map.source.clone());
         self.pmt_version = Some(build.map.header.version);
@@ -511,9 +500,15 @@ mod tests {
                     stream_type: stream_type::H264,
                     descriptors: Bytes::copy_from_slice(&pool, &[]).unwrap(),
                     epochs: stream.source_epochs(),
-                    continuity: Some(Continuity::new(pid).unwrap()),
-                    assembler: None,
-                    reuse: None,
+                    continuity: Continuity::new(pid).unwrap(),
+                    assembler: PesAssembler::new(
+                        pid,
+                        true,
+                        pool.clone(),
+                        limits,
+                        stream.source_epochs(),
+                    )
+                    .unwrap(),
                 })
                 .unwrap();
         }
