@@ -169,14 +169,21 @@ struct Stem {
     used: bool,
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MaskPhase {
+    #[default]
+    Unset,
+    Applied,
+    Pending,
+}
+
 /// A hint mask: one bit per stem, horizontal stems first.
 #[derive(Clone, Copy, Debug, Default)]
 struct Mask {
     bits: [u8; MAX_HINTS / 8],
     count: usize,
-    valid: bool,
-    /// Read since the last hint map was built from it.
-    new: bool,
+    phase: MaskPhase,
 }
 
 impl Mask {
@@ -186,8 +193,7 @@ impl Mask {
             return Err(Error::Invalid("more than 96 stem hints"));
         }
         self.count = count;
-        self.valid = true;
-        self.new = true;
+        self.phase = MaskPhase::Pending;
         Ok(())
     }
 
@@ -492,7 +498,6 @@ impl Blues {
 pub(super) struct HintMap {
     edges: [Edge; MAX_EDGES],
     count: usize,
-    valid: bool,
 }
 
 impl HintMap {
@@ -506,15 +511,13 @@ impl HintMap {
                 scale: 0,
             }; MAX_EDGES],
             count: 0,
-            valid: false,
         }
     }
 
-    /// Copies `other`: its edges, their count and whether it is built.
+    /// Copies the edges of `other`.
     fn copy_from(&mut self, other: &Self) {
         self.edges[..other.count].copy_from_slice(&other.edges[..other.count]);
         self.count = other.count;
-        self.valid = other.valid;
     }
 
     /// The device space coordinate of `cs`: uniformly scaled by `scale`
@@ -561,7 +564,6 @@ impl HintMap {
             return Ok(());
         }
         if let Some(initial) = initial
-            && initial.valid
             && !first.is_locked()
         {
             if pair {
@@ -717,6 +719,7 @@ struct Hinted<'b> {
     stems: Stems,
     /// The edges blue zones capture from all stems, which place the others.
     initial: HintMap,
+    initial_built: bool,
     /// The map of the current mask.
     current: HintMap,
     /// The map at the current subpath's first point.
@@ -793,7 +796,6 @@ impl Hinted<'_> {
                 stem.used = true;
             }
         }
-        map.valid = true;
         Ok(())
     }
 
@@ -806,12 +808,14 @@ impl Hinted<'_> {
         origin: Fixed,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        if self.initial.valid {
+        if self.initial_built {
             return Ok(());
         }
         let mut all = Mask::default();
         all.set_all(count)?;
-        self.place(Map::Initial, horizontal, &all, origin, work)
+        self.place(Map::Initial, horizontal, &all, origin, work)?;
+        self.initial_built = true;
+        Ok(())
     }
 }
 
@@ -845,6 +849,7 @@ impl<'b> Hints<'b> {
                 blues,
                 stems: [Stem::default(); MAX_HINTS],
                 initial: HintMap::new(),
+                initial_built: false,
                 current: HintMap::new(),
                 first: HintMap::new(),
                 counters: HintMap::new(),
@@ -859,12 +864,12 @@ impl<'b> Hints<'b> {
     /// Whether the stems are fixed: stem operators are ignored once a hint
     /// mask is read or, at the first move, set.
     pub(super) const fn are_fixed(&self) -> bool {
-        self.mask.valid
+        !matches!(self.mask.phase, MaskPhase::Unset)
     }
 
     /// Whether a hint mask was read since the last hint map was built.
     pub(super) const fn mask_is_new(&self) -> bool {
-        self.mask.new
+        matches!(self.mask.phase, MaskPhase::Pending)
     }
 
     /// The current hint map; `None` unhinted.
@@ -942,7 +947,7 @@ impl<'b> Hints<'b> {
         if let Some(h) = &mut self.hinted {
             h.build_initial(count, horizontal, origin, work)?;
         }
-        if !self.mask.valid {
+        if !self.are_fixed() {
             self.mask.set_all(self.count())?;
         }
         if horizontal > self.mask.count {
@@ -955,7 +960,7 @@ impl<'b> Hints<'b> {
             h.place(Map::Current, horizontal, &self.mask, origin, work)?;
         }
         self.built = true;
-        self.mask.new = false;
+        self.mask.phase = MaskPhase::Applied;
         Ok(())
     }
 
