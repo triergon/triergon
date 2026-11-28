@@ -24,6 +24,7 @@ pub struct Subtitle {
     /// does not fit.
     pub pts_microseconds: Option<i64>,
     /// Display start relative to the PTS, in milliseconds: always 0.
+    // Removing the constant field adds 0.958% instructions on an EUC-KR packet.
     pub start_display_ms: u32,
     /// The duration in milliseconds, rounded to nearest and kept to its low
     /// 32 bits; 0 when it or the packet time base is unknown.

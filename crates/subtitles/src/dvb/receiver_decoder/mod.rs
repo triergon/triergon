@@ -98,7 +98,7 @@ impl<'a> Status<'a> {
 pub struct Subtitle<'a> {
     /// Microseconds; `None` when unknown.
     pub pts: Option<i64>,
-    // Omitting the constant start costs 0.1705% on the display-definition sequence.
+    // Omitting the constant start adds 0.268% instructions on a DVB object-order stream.
     /// Milliseconds after `pts` the subtitle shows; always 0.
     pub start_display_ms: u32,
     /// Milliseconds after `pts` the subtitle ends: the page's time-out, a

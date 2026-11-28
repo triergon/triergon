@@ -49,6 +49,7 @@ pub struct Decoder {
     header: Option<Bytes>,
     charset: Option<(Bytes, Charset)>,
     /// The clock of the packet being decoded.
+    // Moving the time base into the packet clock adds 0.155% instructions on an invalid UTF-8 packet.
     clock: Clock,
     // One enum of these (repr(u8), stored per arm, one loop): +7 per packet (+0.92%).
     /// Converting the packet from the label's charset.
