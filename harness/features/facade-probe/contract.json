@@ -28569,6 +28569,25 @@
   ],
   "open_policies": [
     {
+      "policy": "Evidence for transport format detection in a partial prefix",
+      "undecided": "ITU-T H.222.0 §2.4.3.2 specifies the 188-byte transport packet and its sync byte. It does not prescribe how to select a file format from a partial prefix with leading bytes.",
+      "rule": "Require the first packet within one packet width, with three sync bytes at one spacing or two at the end of the source.",
+      "documented": "crates/triergon/README.md#behaviour-and-limits",
+      "reference_rule": "The reference detects these two captures with prefixes of 204 through 407 bytes and declines detection at 408 bytes and above. At 377 and 389 bytes it selects transport.",
+      "compat": "none: the transient classification provides insufficient sync evidence to establish a stable packet grid",
+      "cases": [
+        "blocking-353-ts188-junk-188-ts-377",
+        "blocking-353-ts188-junk-188-ts-389",
+        "blocking-354-ts188-junk-192-ts-377",
+        "blocking-354-ts188-junk-192-ts-389",
+        "sequential-353-ts188-junk-188-ts-377",
+        "sequential-353-ts188-junk-188-ts-389",
+        "sequential-354-ts188-junk-192-ts-377",
+        "sequential-354-ts188-junk-192-ts-389"
+      ],
+      "states": "first packet must begin within one packet width"
+    },
+    {
       "policy": "Whether a probe names Matroska from the EBML header ID alone, before the DocType that identifies it",
       "undecided": "RFC 8794 §§7 and 11.2 reserve the EBML header ID 0x1A45DFA3 and RFC 9559 §4 identifies Matroska by the header's DocType; neither says what a probe answers from 4, 8 or 32 bytes.",
       "rule": "Selects Matroska from the ID in every mode; the adapters open its reader on the 4 or 8 bytes and read them back.",
@@ -29721,7 +29740,7 @@
     {
       "policy": "A box of type moof holds boxes: one whose payload is not a sequence of boxes is malformed",
       "undecided": "ISO/IEC 14496-12:2015 §8.8.4.1: the Movie Fragment Box contains a movie fragment header and track fragment boxes; this input's first box is typed moof and holds the payload of a file type box.",
-      "rule": "Fails with truncated input when it walks the box: its first child would cross the box's end.",
+      "rule": "Fails with invalid data: child box exceeds parent when its first child crosses the end of the complete box.",
       "documented": "crates/isobmff/README.md#behaviour-and-limits",
       "reference_rule": "Passes the box over and reads the movie that follows it.",
       "compat": "none: the forward reader must establish a fragment layout before it can identify subsequent media ranges",
@@ -29768,43 +29787,6 @@
         "sequential-278-pending-reverse-ranges-mp4-whole"
       ],
       "states": "a fragment whose samples precede its moof"
-    }
-  ],
-  "pending_module_requirements": [
-    "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-  ],
-  "open_cases": [
-    {
-      "id": "blocking-353-ts188-junk-188-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-353-ts188-junk-188-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-354-ts188-junk-192-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-354-ts188-junk-192-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-353-ts188-junk-188-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-353-ts188-junk-188-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-354-ts188-junk-192-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-354-ts188-junk-192-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     }
   ]
 }

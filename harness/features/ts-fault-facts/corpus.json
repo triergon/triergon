@@ -975,17 +975,6 @@
         "packets": 3,
         "bytes": 41,
         "digest": 5163137376740456928
-      },
-      "candidate_expected": {
-        "packets": 1,
-        "bytes": 0,
-        "digest": 8,
-        "refusal_diagnostics": [
-          {
-            "class": "invalid",
-            "detail": "invalid data: registered PES carriage disagrees with the PMT stream type"
-          }
-        ]
       }
     },
     {

@@ -48,17 +48,5 @@
       ],
       "states": "whose allocation fails as Error::Allocation"
     }
-  ],
-  "open_unpinned": [
-    {
-      "cases": [
-        "outlines-71",
-        "outlines-83"
-      ],
-      "cause": "The candidate's fold of these composites is recorded on the 32-bit ARM host, the one target they are listed on",
-      "targets": [
-        "thumbv7neon-unknown-linux-gnueabihf"
-      ]
-    }
   ]
 }

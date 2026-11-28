@@ -170,6 +170,8 @@ fn example(lane: &str) -> Option<&'static str> {
     Some(match decoder_lane(lane) {
         "ac3-nodither" => "codec-ac3-decode",
         "track-reset" => "audio-decode",
+        "mp3-intensity-policy" => "codec-mp3-decode",
+        "opus-silk-policy" => "codec-opus-decode",
         lane if !session_vector_lanes(lane).is_empty() => "session_decode",
         "h264" => "codec-h264-decode",
         "hevc" => "codec-hevc-decode",

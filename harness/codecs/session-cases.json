@@ -2740,8 +2740,8 @@
    "skip-flip-25 - variable blocksize file created with flake revision 264, modified to create smaller blocks.flac"
  ],
  "open_case_readings": {
-   "rate-change-lc-to-implicit-sbr.adts": "The ADTS reader reads one sequence: where the coded sampling frequency index changes, a new sequence of ISO/IEC 13818-7 section 6.2.1, it refuses with Unsupported after the last frame before the change, and the session ends with that error after 432 blocks and 442368 samples. The reference decodes the next sequence too (1186 frames, 1861095 samples). Reading a stream whose sequences change their sampling frequency is not implemented (crates/elementary, Syntax::NEW_SEQUENCE).",
-   "skip-flip-25 - variable blocksize file created with flake revision 264, modified to create smaller blocks.flac": "FLAC recovery stops after 93,056 samples per channel. Resume at a verified frame after damage without emitting samples from a failed integrity check."
+   "rate-change-lc-to-implicit-sbr.adts": "The reader delivers both ADTS sequences in 1,186 blocks and uses each coded rate. The reference keeps the first sequence’s packet cadence, resamples the planar output at 44.1 kHz and refuses the rate change in the device output. The session has no compatibility output policy for this sequence transition.",
+   "skip-flip-25 - variable blocksize file created with flake revision 264, modified to create smaller blocks.flac": "The FLAC reader resumes at verified frame boundaries. The reference groups damaged frames differently, assigns different timestamps and produces different PCM. Its device output stops at the first decode error. The session has no compatibility policy for this damaged stream."
  },
  "open_policies": [
    {

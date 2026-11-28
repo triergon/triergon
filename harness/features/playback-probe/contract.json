@@ -18999,6 +18999,24 @@
   ],
   "open_policies": [
     {
+      "policy": "Evidence for transport format detection in a partial prefix",
+      "undecided": "ITU-T H.222.0 §2.4.3.2 specifies the 188-byte transport packet and its sync byte. It does not prescribe how to select a file format from a partial prefix with leading bytes.",
+      "rule": "Require a unique grid starting within one packet width, with three sync bytes or two if the source ends before the third.",
+      "documented": "triergon_playback::probe::Probe",
+      "reference_rule": "The reference detects these two captures with prefixes of 204 through 407 bytes and declines detection at 408 bytes and above. At 377 and 389 bytes it selects transport.",
+      "compat": "none: the transient classification provides insufficient sync evidence to establish a stable packet grid",
+      "cases": [
+        "playback-353-ts188-junk-188-ts-377",
+        "playback-353-ts188-junk-188-ts-389",
+        "playback-354-ts188-junk-192-ts-377",
+        "playback-354-ts188-junk-192-ts-389",
+        "raw-353-ts188-junk-188-ts-377",
+        "raw-353-ts188-junk-188-ts-389",
+        "raw-354-ts188-junk-192-ts-377",
+        "raw-354-ts188-junk-192-ts-389"
+      ]
+    },
+    {
       "policy": "Whether a probe names Matroska from the EBML header ID alone, before the DocType that identifies it",
       "undecided": "RFC 8794 §§7 and 11.2 reserve the EBML header ID 0x1A45DFA3 and RFC 9559 §4 identifies Matroska by the header's DocType; neither says what a probe answers from 4, 8 or 32 bytes.",
       "rule": "Selects Matroska from the ID and replays the 4 or 8 bytes.",
@@ -19148,43 +19166,6 @@
         "raw-349-moof-first-mp4-389",
         "raw-349-moof-first-mp4-whole"
       ]
-    }
-  ],
-  "pending_module_requirements": [
-    "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-  ],
-  "open_cases": [
-    {
-      "id": "playback-353-ts188-junk-188-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-353-ts188-junk-188-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-354-ts188-junk-192-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "playback-354-ts188-junk-192-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-353-ts188-junk-188-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-353-ts188-junk-188-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-354-ts188-junk-192-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "raw-354-ts188-junk-192-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     }
   ]
 }

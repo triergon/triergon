@@ -384,8 +384,8 @@
         "digest": 8,
         "refusal_diagnostics": [
           {
-            "class": "unsupported",
-            "detail": "service name encoding: control character"
+            "class": "invalid",
+            "detail": "invalid data: service name encoding: control character"
           }
         ]
       }

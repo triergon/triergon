@@ -1,3 +1,4 @@
+use triergon_core::container::CodecId;
 use triergon_mpegts::compat::pes::{
     DemuxObserver, MalformedInputCompletion, MalformedInputFact, MalformedInputKind,
     MalformedSourceDisposition, MalformedSourceEvent, PacketCompletion, PesFaultPolicy,
@@ -125,7 +126,7 @@ fn forward(
             map, active: true, ..
         } => {
             if recovery.is_some() || step.clock_is_quarantined() {
-                return Err("selected fault policy requires one active AVC map".into());
+                return Err("selected fault policy requires one active program map".into());
             }
             let [stream] = map.streams.as_slice() else {
                 return Err("selected fault policy requires one stream".into());
@@ -133,20 +134,20 @@ fn forward(
             if stream.pid != pid {
                 return Err("selected PID is absent".into());
             }
+            let carriage = if stream.codec() == Some(CodecId::Aac) {
+                RegisteredCarriage::AacAdts
+            } else {
+                RegisteredCarriage::Avc
+            };
             let scope = DemuxScope {
                 program,
                 pid,
                 stream_type: stream.stream_type,
-                stream_id: 0xe0,
+                stream_id: carriage.stream_id(),
                 entity: SOURCE,
                 epochs: context.epochs,
             };
-            let observer = DemuxObserver::new_registered(
-                scope,
-                RegisteredCarriage::Avc,
-                pool.clone(),
-                limits,
-            )?;
+            let observer = DemuxObserver::new_registered(scope, carriage, pool.clone(), limits)?;
             let policy = PesFaultPolicy {
                 timing_headers: true,
                 rejected_clock_fields: true,

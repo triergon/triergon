@@ -801,8 +801,8 @@
         "digest": 8,
         "refusal_diagnostics": [
           {
-            "class": "limit",
-            "detail": "Limit { requested: 65, maximum: 64 }"
+            "class": "policy",
+            "detail": "Policy(\"HEVC configuration array count\")"
           }
         ]
       }
@@ -828,8 +828,8 @@
         "digest": 8,
         "refusal_diagnostics": [
           {
-            "class": "limit",
-            "detail": "Limit { requested: 65, maximum: 64 }"
+            "class": "policy",
+            "detail": "Policy(\"HEVC configuration array count\")"
           }
         ]
       }
@@ -887,8 +887,8 @@
         "digest": 8,
         "refusal_diagnostics": [
           {
-            "class": "limit",
-            "detail": "Limit { requested: 257, maximum: 256 }"
+            "class": "policy",
+            "detail": "Policy(\"HEVC configuration NAL unit count\")"
           }
         ]
       }
@@ -914,8 +914,8 @@
         "digest": 8,
         "refusal_diagnostics": [
           {
-            "class": "limit",
-            "detail": "Limit { requested: 257, maximum: 256 }"
+            "class": "policy",
+            "detail": "Policy(\"HEVC configuration NAL unit count\")"
           }
         ]
       }

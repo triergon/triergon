@@ -3,7 +3,7 @@
 use std::{ffi::OsString, io::Write};
 
 use triergon::{Error, PacketInfo, RandomAccess, TimeBase, TrackId, Trim};
-use triergon_codec::{AudioDecoder, AudioFrame, ChannelLayout, Decoded, SampleFormat};
+use triergon_codec::{AudioDecoder, AudioFrame, ChannelLayout, Concealment, Decoded, SampleFormat};
 use triergon_harness_protocol::digest::signed;
 use triergon_session::{
     AudioCodec, AudioSession, Discard, FeedError, OnRefusal, PcmBlock, Planar, Planes, QueueLimits,
@@ -53,6 +53,7 @@ struct CallerPcm {
     delay: usize,
     flush_error: bool,
     had_input: bool,
+    report_conditions: bool,
 }
 
 impl CallerPcm {
@@ -82,7 +83,16 @@ impl AudioDecoder for CallerPcm {
         };
         Self::frame(out, data, u32::from(*scale) * RATE)?;
         self.had_input = true;
-        Ok(Decoded::default())
+        let concealment = match (self.report_conditions, data.first()) {
+            (true, Some(1)) => Concealment::DATA_MISSING,
+            (true, Some(8)) => Concealment::CHECKSUM_FAILED,
+            (true, Some(16)) => Concealment::EXTENSION_SKIPPED,
+            _ => Concealment::default(),
+        };
+        Ok(Decoded {
+            downmix: None,
+            concealment,
+        })
     }
 
     fn delay(&self) -> usize {
@@ -127,6 +137,9 @@ fn block(
     {
         return Err("session changed a planar sample".into());
     }
+    let conditions = u64::from(pcm.concealment.contains(Concealment::DATA_MISSING))
+        | (u64::from(pcm.concealment.contains(Concealment::CHECKSUM_FAILED)) << 1)
+        | (u64::from(pcm.concealment.contains(Concealment::EXTENSION_SKIPPED)) << 2);
     work.record_trace(
         trace,
         kind,
@@ -135,6 +148,7 @@ fn block(
             u64::from(pcm.sample_rate),
             pcm.pts.map_or(u64::MAX, signed),
             pcm.samples.samples_per_channel() as u64,
+            conditions,
         ],
         &bytes,
     )
@@ -161,6 +175,7 @@ fn lifecycle(
             delay: 6,
             flush_error: false,
             had_input: false,
+            report_conditions: true,
         }
         .boxed(),
     ));
@@ -239,6 +254,7 @@ fn refusals(
                 delay: 0,
                 flush_error: true,
                 had_input: false,
+                report_conditions: false,
             }
             .boxed(),
         ));

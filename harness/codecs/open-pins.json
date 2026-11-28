@@ -412,6 +412,369 @@
      }
     }
    },
+   "ac3-dither-policy": {
+    ".research/codec-derived/ac3/csi_miami_5.1_256_spx_small.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1732608
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1732608
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "441dabe8d911bdd8a46420a0e4ed93efad8c61555ce46367ddfee9cde966c0a8",
+       "decoder.ours_pcm_sha256": "cac4b538be8c834510411a7c7c6c0cdde4a195938c97c06cb0ab8c7eec959aed",
+       "decoder.reference_diagnostics_sha256": "441dabe8d911bdd8a46420a0e4ed93efad8c61555ce46367ddfee9cde966c0a8",
+       "decoder.reference_pcm_sha256": "1dfd473166352d78dc5ef85fbf07f722339ac0c55d282ac29dd6952cd8679126"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/csi_miami_stereo_128_spx.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 7999488
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 7999488
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "4e08c8c4e03062f82d3930a2731908ddea990fbd572c9f992a0d2e48bcc8f2e0",
+       "decoder.ours_pcm_sha256": "f6521ca72557cac5d5f13a6dd251ea558525e266bc01d239777f9c3bdb3fd2e4",
+       "decoder.reference_diagnostics_sha256": "4e08c8c4e03062f82d3930a2731908ddea990fbd572c9f992a0d2e48bcc8f2e0",
+       "decoder.reference_pcm_sha256": "2f2bea6bcb4a3e943f618a1ae5f9907375875cd4afda2fce5c1654e72340b755"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/csi_miami_stereo_128_spx_small.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 5996544
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 5996544
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "51a8f6bc3f3737a404f9805dce90b836052607111d244179f73c2fd4f0b2c601",
+       "decoder.ours_pcm_sha256": "61be40c2a32ee3e59506b54f19e344b8a7a3568c3ae5efbb75a238f5d9d19864",
+       "decoder.reference_diagnostics_sha256": "51a8f6bc3f3737a404f9805dce90b836052607111d244179f73c2fd4f0b2c601",
+       "decoder.reference_pcm_sha256": "c9b1c5e606ec63419896a6504983b0743fd3b1343ec70f45e771e3f76f776111"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/diatonis.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1548288
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1548288
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "bdf1668dc3b50469c5386d9b6bc5ad5efa32f5ca8cafda042798e10c50a8ad8c",
+       "decoder.ours_pcm_sha256": "1c0b304f7531352f60d3b4b115d8f748ef90bfade090ff49a30e08fdc560fd15",
+       "decoder.reference_diagnostics_sha256": "bdf1668dc3b50469c5386d9b6bc5ad5efa32f5ca8cafda042798e10c50a8ad8c",
+       "decoder.reference_pcm_sha256": "cabce54c4dc9055d69b04454fb5936caf71c7066e3e6e626bbe88a625e4523b0"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/matrix2_commentary1_stereo_192_small.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1597440
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1597440
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "11f4ed8f313d173647df58ab58073d948ac2d7dc40710a1c7661de9192aefcf9",
+       "decoder.ours_pcm_sha256": "da21c4b96c597818e9dac5dd451d1e54990a1b188b73e90c7d70a900201f17c4",
+       "decoder.reference_diagnostics_sha256": "11f4ed8f313d173647df58ab58073d948ac2d7dc40710a1c7661de9192aefcf9",
+       "decoder.reference_pcm_sha256": "838c9332e64c721e3fa038a7d0b4e799ae334de130093592674bcbabd219b171"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/millers_crossing_4.0.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1523712
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1523712
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "64dbe5d2217d6c67ca4a8ec97e117e0c80261c873f34ec62327a0f320093cd4d",
+       "decoder.ours_pcm_sha256": "131656cefe017ab55d442786bf6ade0a59850d69fa8d1587c952d02d153a3856",
+       "decoder.reference_diagnostics_sha256": "64dbe5d2217d6c67ca4a8ec97e117e0c80261c873f34ec62327a0f320093cd4d",
+       "decoder.reference_pcm_sha256": "52a9c1434facf72f238e32b20250458926a6f7e9645870b032ef99c7bc5a930b"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/monsters_inc_2.0_192_small.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1609728
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1609728
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "97ab9bb1df435d7f4066fe4106db78e68a8f0b7fb95db681518f1dd0906157d5",
+       "decoder.ours_pcm_sha256": "c03e8faa002872e8c5a7fff1960dea8824cbf948a4bc10f762162e317f17074e",
+       "decoder.reference_diagnostics_sha256": "97ab9bb1df435d7f4066fe4106db78e68a8f0b7fb95db681518f1dd0906157d5",
+       "decoder.reference_pcm_sha256": "42ef2084ca3e5ad2aa46a19cf8735edc4b4189db2476b583dbe8d0d60c9bc48c"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/monsters_inc_5.1_448_small.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 2064384
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 2064384
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "b6ba958cf57d231de4d3d54ca9332df345644628739dfd34fa4b187ae0d4ffbd",
+       "decoder.ours_pcm_sha256": "9c641109235b445bfaeb74a14caddef1ee7bf6c8320e4d63de7478516951365a",
+       "decoder.reference_diagnostics_sha256": "b6ba958cf57d231de4d3d54ca9332df345644628739dfd34fa4b187ae0d4ffbd",
+       "decoder.reference_pcm_sha256": "2ac889775d1e66c7c081659aa2e67498ade69e1cf979ccc65ae752266921e7ee"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/mp3ac325_a0.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 184320
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 184320
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "e8288d5592188e9200981b54fd3243410919382e016916833819cbce86c3fffe",
+       "decoder.ours_pcm_sha256": "a0763e87b92c8b758aa24c68f34ef02d9857466eef5577c8a224698976adf192",
+       "decoder.reference_diagnostics_sha256": "55a856c6b5cafd6472d72cf71fa71591ed9bc26b05a8d89c0162c17880f0db8f",
+       "decoder.reference_pcm_sha256": "25f7934589f887d503dbdd7b8d217a45c388e1007fae305e7db1712183da57e5"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/mp3ac325_a1.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 61440
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 61440
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "ab59a7c31e8ab8b338e41a1209b36629f0b8d7868cc292cada6f9704e2200338",
+       "decoder.ours_pcm_sha256": "fb006be7e2c5406c407fa5a6b1732e2c06eb4c0f5cf92e6e65070df3bf0a1cad",
+       "decoder.reference_diagnostics_sha256": "ab59a7c31e8ab8b338e41a1209b36629f0b8d7868cc292cada6f9704e2200338",
+       "decoder.reference_pcm_sha256": "9800388a1731309573ff16b0b098b9dc37916080cae1b2d191e5548c8185e582"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/serenity_english_5.1_1536_small.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 595968
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 595968
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "2456750df735d977e5ffb89bb2f23875596d2a51a2bcab84e05ab6eef745e623",
+       "decoder.ours_pcm_sha256": "3aaebeb83e986e924a9a786d4442d64e8876958a8525c0b96b4ea6b1932ef9ee",
+       "decoder.reference_diagnostics_sha256": "3cc6fb68b25db20cb187f17194b68342f28dc4e5270773352bdc86077b26dd4d",
+       "decoder.reference_pcm_sha256": "ede5f14f031ed519acfa1d7a2702432404fda7887f0e24e59e5a3edf1f96b96d"
+      }
+     }
+    },
+    ".research/codec-derived/ac3/the_great_wall_7.1.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 7716864
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 7716864
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "76e826a8c3f699b225776ad013c9a3377c29551bac13e010f19cdba05557ab60",
+       "decoder.ours_pcm_sha256": "9694e6934f10e43af82ebd83096f64eea64627d18d92de8bf5e53d760b15b94c",
+       "decoder.reference_diagnostics_sha256": "61030b509c37e19b94e3ab6da060f4c7ae0822969b3ec6c5f8fcb6c0f4d3d11f",
+       "decoder.reference_pcm_sha256": "f3cfbfad4481b1b788b10e2ae6f714c5be35dd243faad6445069b70f4e1c5837"
+      }
+     }
+    },
+    ".research/fate-samples/ac3/millers_crossing_4.0.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1523712
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1523712
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "64dbe5d2217d6c67ca4a8ec97e117e0c80261c873f34ec62327a0f320093cd4d",
+       "decoder.ours_pcm_sha256": "131656cefe017ab55d442786bf6ade0a59850d69fa8d1587c952d02d153a3856",
+       "decoder.reference_diagnostics_sha256": "64dbe5d2217d6c67ca4a8ec97e117e0c80261c873f34ec62327a0f320093cd4d",
+       "decoder.reference_pcm_sha256": "52a9c1434facf72f238e32b20250458926a6f7e9645870b032ef99c7bc5a930b"
+      }
+     }
+    },
+    ".research/fate-samples/ac3/monsters_inc_2.0_192_small.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1609728
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1609728
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "97ab9bb1df435d7f4066fe4106db78e68a8f0b7fb95db681518f1dd0906157d5",
+       "decoder.ours_pcm_sha256": "c03e8faa002872e8c5a7fff1960dea8824cbf948a4bc10f762162e317f17074e",
+       "decoder.reference_diagnostics_sha256": "97ab9bb1df435d7f4066fe4106db78e68a8f0b7fb95db681518f1dd0906157d5",
+       "decoder.reference_pcm_sha256": "42ef2084ca3e5ad2aa46a19cf8735edc4b4189db2476b583dbe8d0d60c9bc48c"
+      }
+     }
+    },
+    ".research/fate-samples/ac3/monsters_inc_5.1_448_small.ac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 2064384
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 2064384
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "b6ba958cf57d231de4d3d54ca9332df345644628739dfd34fa4b187ae0d4ffbd",
+       "decoder.ours_pcm_sha256": "9c641109235b445bfaeb74a14caddef1ee7bf6c8320e4d63de7478516951365a",
+       "decoder.reference_diagnostics_sha256": "b6ba958cf57d231de4d3d54ca9332df345644628739dfd34fa4b187ae0d4ffbd",
+       "decoder.reference_pcm_sha256": "2ac889775d1e66c7c081659aa2e67498ade69e1cf979ccc65ae752266921e7ee"
+      }
+     }
+    },
+    ".research/fate-samples/eac3/csi_miami_5.1_256_spx_small.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1732608
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1732608
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "441dabe8d911bdd8a46420a0e4ed93efad8c61555ce46367ddfee9cde966c0a8",
+       "decoder.ours_pcm_sha256": "cac4b538be8c834510411a7c7c6c0cdde4a195938c97c06cb0ab8c7eec959aed",
+       "decoder.reference_diagnostics_sha256": "441dabe8d911bdd8a46420a0e4ed93efad8c61555ce46367ddfee9cde966c0a8",
+       "decoder.reference_pcm_sha256": "1dfd473166352d78dc5ef85fbf07f722339ac0c55d282ac29dd6952cd8679126"
+      }
+     }
+    },
+    ".research/fate-samples/eac3/csi_miami_stereo_128_spx.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 7999488
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 7999488
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "4e08c8c4e03062f82d3930a2731908ddea990fbd572c9f992a0d2e48bcc8f2e0",
+       "decoder.ours_pcm_sha256": "f6521ca72557cac5d5f13a6dd251ea558525e266bc01d239777f9c3bdb3fd2e4",
+       "decoder.reference_diagnostics_sha256": "4e08c8c4e03062f82d3930a2731908ddea990fbd572c9f992a0d2e48bcc8f2e0",
+       "decoder.reference_pcm_sha256": "2f2bea6bcb4a3e943f618a1ae5f9907375875cd4afda2fce5c1654e72340b755"
+      }
+     }
+    },
+    ".research/fate-samples/eac3/serenity_english_5.1_1536_small.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 595968
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 595968
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "2456750df735d977e5ffb89bb2f23875596d2a51a2bcab84e05ab6eef745e623",
+       "decoder.ours_pcm_sha256": "3aaebeb83e986e924a9a786d4442d64e8876958a8525c0b96b4ea6b1932ef9ee",
+       "decoder.reference_diagnostics_sha256": "3cc6fb68b25db20cb187f17194b68342f28dc4e5270773352bdc86077b26dd4d",
+       "decoder.reference_pcm_sha256": "ede5f14f031ed519acfa1d7a2702432404fda7887f0e24e59e5a3edf1f96b96d"
+      }
+     }
+    },
+    ".research/fate-samples/eac3/the_great_wall_7.1.eac3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 7716864
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 7716864
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_diagnostics_sha256": "76e826a8c3f699b225776ad013c9a3377c29551bac13e010f19cdba05557ab60",
+       "decoder.ours_pcm_sha256": "9694e6934f10e43af82ebd83096f64eea64627d18d92de8bf5e53d760b15b94c",
+       "decoder.reference_diagnostics_sha256": "61030b509c37e19b94e3ab6da060f4c7ae0822969b3ec6c5f8fcb6c0f4d3d11f",
+       "decoder.reference_pcm_sha256": "f3cfbfad4481b1b788b10e2ae6f714c5be35dd243faad6445069b70f4e1c5837"
+      }
+     }
+    }
+   },
    "dts-filter-policy": {
     "blocks256s.dts": {
      "candidate": {
@@ -549,6 +912,23 @@
       }
      }
     },
+    "x96_zero.dts": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 196608
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 196608
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "b438e04db1d61b911b9259fadf7a8387901aa16921277824d2bdfbd61a3a0de3",
+       "decoder.reference_pcm_sha256": "2c4a24b026168a63378bcd4d73b8d442779009261c3700169e6b008dc58a1725"
+      }
+     }
+    },
     "xll_x96_51_24_96_1509.core.dts": {
      "candidate": {
       "decoder.ours_pcm_bytes": 147456
@@ -563,6 +943,571 @@
       "aarch64-unknown-linux-gnu": {
        "decoder.ours_pcm_sha256": "1b82a76e360f8421db999bfffc9e7a02e2c7057597e62b42b4a8742d47fe46ea",
        "decoder.reference_pcm_sha256": "97041010a15fa9d23b9e160db03ec975524f4b05698387cad33ee5a38d568204"
+      }
+     }
+    }
+   },
+   "mp3-intensity-policy": {
+    ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen2.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "1a46377ab56bcb8e48d25861785dde0dc358eb57ec05ca313f8d128bd65f0384",
+       "decoder.reference_pcm_sha256": "15e6740299c1adf2f7dcbefef735913df0be971c8a0f67d5fbf049921da5f160"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen3.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "9d0ee435b86d1e7634500767c31c5cecc3a74b5e28752763a9e859441e156b44",
+       "decoder.reference_pcm_sha256": "aa9df4bc18ef98f60f70a819ba4d6a7cb5202ffbfdb0dd5ea9f9c064ebdf292b"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen4.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "d800e9e48c6f03b30becb8f7a6d5a7a374af6560a9cc5f49d41d46897de5416f",
+       "decoder.reference_pcm_sha256": "8159f0be3b56e8a3cfc0987b60b60fba3aa631cc8cb534915c47a1499f85b194"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen2.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "9aa2d2ba26f3ab694af0eea194b86ff661aec25a415d37b87708a97cb02b2dc6",
+       "decoder.reference_pcm_sha256": "fd424528289f7cadf6588c49801f4314a28fea9b19adad7e770d122ef96ff265"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen3.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "c93840e6eb27002e17bae3d8a2ec0661c5e7627d0fd408d10cb31931f54ba3e1",
+       "decoder.reference_pcm_sha256": "1dc263b402dac5e5993d7d1a2e8592b6253e03537a694e5e9adf620f77a1bfa4"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen4.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "6707b6154f564f6f2eb728f9d024c6d31c7214d07407ed78d9e46d36a4d7268c",
+       "decoder.reference_pcm_sha256": "b1c10bfb1975846cd0dd9506263496c3c528f2addfc5150c50d67da5308ae591"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen2.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "07704a369da90cd7b7b447a9b1af62f0df516cbcf5fa5999475ec8aa90f53f5b",
+       "decoder.reference_pcm_sha256": "b2b8df57c3c9df486d4c1459e8fef6a5d43a25ad51b75380a600ec5ddf9bb5a2"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen3.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "32c46e0bb44a4e517bb4faae5cedbf2b6ca6506bc520d9b59cdea75e30819772",
+       "decoder.reference_pcm_sha256": "457ca6f16302a23bc0b9e7edd48a2cc15a8ce9414d54a338bf8123e15c45f59c"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen4.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "cc01c5987568a16f5317986e771e487d11644bc7f13223cf22a8795a55ed9d05",
+       "decoder.reference_pcm_sha256": "c7d838960c5d3164d342b7fdf57889b9ae7002c9f007745a5a1e941324455c3d"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen2.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "d4151229652102af606f50bb4aa7dfeba8691f3b3247881324d83a56439b1c0a",
+       "decoder.reference_pcm_sha256": "b45ab3add6dcbc5f6aabacec0ea45af56728d647e11444efb57aa8464ea43005"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen3.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "be2acad2daee3a4809bacc2c8b0c09061de130867152df0bc2af6ddfb0593787",
+       "decoder.reference_pcm_sha256": "b25172ab65e72fefe964325a78c375dcd404d8043b185e720f98223abcb98f87"
+      }
+     }
+    },
+    ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen4.mp3": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 105984
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 105984
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "e4470bef33c6df25e3f6a713577493880103c5a4624747eb06d741ebbc764181",
+       "decoder.reference_pcm_sha256": "888b69a06091d91961abfa75289fe6e528ae58fc091263c9f3ab3864ccb629dd"
+      }
+     }
+    }
+   },
+   "opus-silk-policy": {
+    ".research/codec-inputs/opus-speech-24-mono.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 5763840
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 5763840
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "c52495cb65e82599f12abd7d5bf3df4358a8d814827ef3a866c5991af281dc94",
+       "decoder.reference_pcm_sha256": "acc0663fb1c4145a4e386c540bee904ac6234f538a4156f02d9cf5cd606bf62a"
+      }
+     }
+    },
+    ".research/opus-generated/hybrid_mo_20.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1539840
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1539840
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "89f3fe1fac5bb4768775d4eec03b08e8c56282cbcefb3b6a19651c6d8b86e787",
+       "decoder.reference_pcm_sha256": "ed1637c56f39ac191aca96ae10f2216d93afb1a4aae8c750e2c3dc61be39bed8"
+      }
+     }
+    },
+    ".research/opus-generated/mc_255.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 7710720
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 7710720
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "c1cc32ec19b369777eb84ffb313dc3106ac05c49df32a8da9fc5d7f2bfa46e51",
+       "decoder.reference_pcm_sha256": "7e0604c2dcddc9e4f0ec9daf3b9ec12b9eb79e08a7a77bb7ef5355749fa3cc7a"
+      }
+     }
+    },
+    ".research/opus-generated/mc_3.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 2891520
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 2891520
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "1812376ae52fa61a4f3e87c9152c6cab6f08b3f970a0a046e26bfce66c4594df",
+       "decoder.reference_pcm_sha256": "f8a33be9c11ba6e75c8b13eedb686575a866ea2b01f35262d644566cc1bcee09"
+      }
+     }
+    },
+    ".research/opus-generated/mc_5.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 4819200
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 4819200
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "a7c028fc7d6bee60c7c5f90e20cb956e20901fa8ae64a5c6ee6213c1428184c0",
+       "decoder.reference_pcm_sha256": "46d3b258ab5c9601d512687269b96469983810725facb2b3ce084aa2c30c687d"
+      }
+     }
+    },
+    ".research/opus-generated/mc_6_voip.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 5783040
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 5783040
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "30e917a922f2b7bff938f34ad4ea069befafae544f649ca180c4d17947137ed6",
+       "decoder.reference_pcm_sha256": "94701e0f1807b64d790ef80865eedf7e7b3f14ef689ddd69f07eecf21f65dc4f"
+      }
+     }
+    },
+    ".research/opus-generated/silk_nb_10.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 3075840
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 3075840
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "9dc89b77538953d6e1768f8befe9927584d6cf6db1a433cdcdfed3e67b5d768d",
+       "decoder.reference_pcm_sha256": "3dc90f71df39663c64663082ae1264ecd153f799b8ac2792129ad2c19fab2531"
+      }
+     }
+    },
+    ".research/opus-generated/silk_nb_20.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 3079680
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 3079680
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "199ac5e7b90c4afe7c0516dc8796e9e2bb18c1726c73528d72584ff3461b3980",
+       "decoder.reference_pcm_sha256": "0d1070fcf79f3747e1dd6e892970fe9de4cc2dcd49bb6f1f98e433a338afeee7"
+      }
+     }
+    },
+    ".research/opus-generated/silk_nb_40.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 3087360
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 3087360
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "5a3119e4133991567010e18f13a63fec5b51604664eb20a33bfe0949947b4ad7",
+       "decoder.reference_pcm_sha256": "eee6889dbe202fd839f67c9c82e1ec837f1f7210531661d07d4ae2fbd0eafc2d"
+      }
+     }
+    },
+    ".research/opus-generated/silk_nb_60.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 3087360
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 3087360
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "cc1247e5b00ffc706fa17f5c7e6579c7d96b8e1464b0eb3370241a13f774648d",
+       "decoder.reference_pcm_sha256": "1b2020c435a0dff612d0426c57fdc2776d9625db09d878f65022235f5567736a"
+      }
+     }
+    },
+    ".research/opus-generated/silk_wb_10.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1537920
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1537920
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "f2166a7f4782d1625f40d03f53c66ab19d5c6d59d35b2cb5b6a77182b39200e9",
+       "decoder.reference_pcm_sha256": "6132dbcd563f7597e28c95141918901a8ad03f52d9c3166dd1a6d3465a7178a9"
+      }
+     }
+    },
+    ".research/opus-generated/silk_wb_20.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1539840
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1539840
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "c6179493e188ee39e5f79d2e3bbdf859f082f99631f3966e41099008e873d832",
+       "decoder.reference_pcm_sha256": "6700b1e64ec6fcb6bcc3f0fc207594f969b47d202885d43542dec3a420ec06b9"
+      }
+     }
+    },
+    ".research/opus-generated/silk_wb_40.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1543680
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1543680
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "b57b73003b94c4b1b825644be5f351dbb62de300195e470a0f78d4a3aefbd894",
+       "decoder.reference_pcm_sha256": "812813b5e19655f2f98dbb14bd2cf1b3b1cdd0cad6171d5a474b272734805eef"
+      }
+     }
+    },
+    ".research/opus-generated/silk_wb_60.opus": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 1543680
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 1543680
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "8485ecfe81e27113abfa67dd318bb74e7efeae9a0868d4ee03841ea55505f04a",
+       "decoder.reference_pcm_sha256": "aef86af285659010a8af6ec3d1ea58c47f7c3e4005fff955185052e4b8fdd038"
+      }
+     }
+    },
+    ".research/opus-testvectors/testvector02.bit": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 9611520
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 9611520
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "6981bdb914ffd3f53f875a980d8cc4d09fbd4a2aa36b35de1bd7b47648e05238",
+       "decoder.reference_pcm_sha256": "8e5b60c68eb523624e8abae5870a6ebfc512eeace2f9cf05a0697692aa534241"
+      }
+     }
+    },
+    ".research/opus-testvectors/testvector03.bit": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 8125440
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 8125440
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "ca6b2a8f82ceeadbb74c75e7abcb67e6358a6990cb9e7c8eead8ca21a35eba84",
+       "decoder.reference_pcm_sha256": "3b618ddeece955481107f5f17863249620328cde2f5d0e79684f7377dd46673a"
+      }
+     }
+    },
+    ".research/opus-testvectors/testvector04.bit": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 10225920
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 10225920
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "3cb861837ad69600adce88520230d8b5f8fcf9bc3accba81fae052c247dbc7ea",
+       "decoder.reference_pcm_sha256": "c5aeeb77ddc841014fb995d9dec92f84974733e4bb7407aada733bc97461ba33"
+      }
+     }
+    },
+    ".research/opus-testvectors/testvector05.bit": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 10433280
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 10433280
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "42c278fd7e50dba7d0e9b1779ebd727eae9cb90869097eb033663760b579448f",
+       "decoder.reference_pcm_sha256": "93e6e4d594f8d64100e6813e4e56b3b34f52ca2dcfaf74cab31bd8146370457d"
+      }
+     }
+    },
+    ".research/opus-testvectors/testvector06.bit": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 9607680
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 9607680
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "d8daa91d710a247c95149cc520805ddfeeada788657a9e69401b62ab30b908fe",
+       "decoder.reference_pcm_sha256": "24a62ac8b582fce373a374981eb4895f04d9862799fa675ee05eccc500023737"
+      }
+     }
+    },
+    ".research/opus-testvectors/testvector10.bit": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 12291840
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 12291840
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "d684221e9424904bdf8312878f830efa65d6500c98b60eedd1c1663ddd70865a",
+       "decoder.reference_pcm_sha256": "bb4514fcd8a5e6e990a206df1d16c74fcfe4353e07e966fa2fb394a766dffc3e"
+      }
+     }
+    },
+    ".research/opus-testvectors/testvector12.bit": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 10229760
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 10229760
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "8e604732b302ca0c93ad002d7cbd7ab298df52bfb635bd890c0d74b1947c1d36",
+       "decoder.reference_pcm_sha256": "83ded7852e705f8ae46fba89ce598ddc6c094106fa74288a674da423b6ca8a95"
       }
      }
     }
@@ -980,19 +1925,20 @@
       "decoder.ours_channels": 2,
       "decoder.ours_info.channels": 2,
       "decoder.ours_info.errors": 0,
-      "decoder.ours_info.frames": 432,
+      "decoder.ours_info.frames": 1186,
       "decoder.ours_info.layout": "stereo",
       "decoder.ours_info.sample_rate": 44100,
-      "decoder.ours_info.samples_per_channel": 442368,
+      "decoder.ours_info.samples_per_channel": 1986560,
       "decoder.ours_layout": "stereo",
-      "decoder.ours_pcm_bytes": 3538944,
+      "decoder.ours_pcm_bytes": 15892480,
       "decoder.ours_rate": 44100,
-      "decoder.ours_rc": 1,
-      "decoder.ours_samples": 442368,
-      "decoder.timeline.ours_at_difference": null,
-      "decoder.timeline.ours_blocks": 432,
-      "output.ours_rc": 1,
-      "output.samples_ours": 442368
+      "decoder.ours_rc": 0,
+      "decoder.ours_samples": 1986560,
+      "decoder.timeline.ours_at_difference.nb_samples": 2048,
+      "decoder.timeline.ours_at_difference.pts_ns": 10073687075,
+      "decoder.timeline.ours_blocks": 1186,
+      "output.ours_rc": 0,
+      "output.samples_ours": 1986560
      },
      "reference": {
       "decoder.ffmpeg_channels": 2,
@@ -1002,21 +1948,21 @@
       "decoder.ffmpeg_rc": 0,
       "decoder.ffmpeg_samples": 1861095,
       "decoder.timeline.reference_at_difference.nb_samples": 2048,
-      "decoder.timeline.reference_at_difference.pts_ns": 10031020408,
+      "decoder.timeline.reference_at_difference.pts_ns": 10054240363,
       "decoder.timeline.reference_frames": 1186,
       "output.reference_rc": 1,
       "output.samples_ref": 442368
      },
      "comparison": {
       "decoder.status": "fail",
-      "decoder.timeline.first_difference": 432,
+      "decoder.timeline.first_difference": 433,
       "decoder.timeline.status": "fail",
       "output.status": "fail"
      },
      "exact": {
       "aarch64-unknown-linux-gnu": {
        "decoder.ffmpeg_pcm_sha256": "cdfda8a080bd5b9fb59c98e12214d02588cf3ff77fc99fddf7bed9f9af1f0aff",
-       "decoder.ours_pcm_sha256": "5174787ea3b1fd5b684335e4111848633811f20ea0bfefbe6ab9cb7d61d9c758"
+       "decoder.ours_pcm_sha256": "6b87dab97617bbd4b4f62306a535feca3afbff9530303c6c15a565c2f555431d"
       }
      }
     },
@@ -2042,21 +2988,21 @@
      "candidate": {
       "decoder.ours_channels": 2,
       "decoder.ours_info.channels": 2,
-      "decoder.ours_info.errors": 271,
-      "decoder.ours_info.frames": 1791,
+      "decoder.ours_info.errors": 2739,
+      "decoder.ours_info.frames": 15716,
       "decoder.ours_info.layout": "stereo",
       "decoder.ours_info.sample_rate": 44100,
-      "decoder.ours_info.samples_per_channel": 28656,
+      "decoder.ours_info.samples_per_channel": 251452,
       "decoder.ours_layout": "stereo",
-      "decoder.ours_pcm_bytes": 229248,
+      "decoder.ours_pcm_bytes": 2011616,
       "decoder.ours_rate": 44100,
       "decoder.ours_rc": 0,
-      "decoder.ours_samples": 28656,
+      "decoder.ours_samples": 251452,
       "decoder.timeline.ours_at_difference.nb_samples": 16,
       "decoder.timeline.ours_at_difference.pts_ns": 1088435,
-      "decoder.timeline.ours_blocks": 1791,
+      "decoder.timeline.ours_blocks": 15716,
       "output.ours_rc": 0,
-      "output.samples_ours": 28656
+      "output.samples_ours": 251452
      },
      "reference": {
       "decoder.ffmpeg_channels": 2,
@@ -2080,7 +3026,7 @@
      "exact": {
       "aarch64-unknown-linux-gnu": {
        "decoder.ffmpeg_pcm_sha256": "5a67c63cece1184980464dd500a101fee666062df36383bb67cfd2e710810a80",
-       "decoder.ours_pcm_sha256": "55fef36ab6d70a15028bc385f83baff8d45c7379f283d111a21a6cbc24f59990"
+       "decoder.ours_pcm_sha256": "5fca1f1c539990df19dadc043ffebd5141cd9c415274664a2d7b721143e9b1f3"
       }
      }
     },
@@ -3158,20 +4104,21 @@
      "candidate": {
       "decoder.ours_channels": 2,
       "decoder.ours_info.channels": 2,
+      "decoder.ours_info.errors": 269,
+      "decoder.ours_info.frames": 4886,
       "decoder.ours_info.layout": "stereo",
-      "decoder.ours_info.nb_samples": 384,
-      "decoder.ours_info.pts_ns": 2197188209,
       "decoder.ours_info.sample_rate": 44100,
+      "decoder.ours_info.samples_per_channel": 1046537,
       "decoder.ours_layout": "stereo",
-      "decoder.ours_pcm_bytes": 744448,
+      "decoder.ours_pcm_bytes": 8372296,
       "decoder.ours_rate": 44100,
-      "decoder.ours_rc": 1,
-      "decoder.ours_samples": 93056,
+      "decoder.ours_rc": 0,
+      "decoder.ours_samples": 1046537,
       "decoder.timeline.ours_at_difference.nb_samples": 64,
       "decoder.timeline.ours_at_difference.pts_ns": 1451247,
-      "decoder.timeline.ours_blocks": 466,
-      "output.ours_rc": 1,
-      "output.samples_ours": 93056
+      "decoder.timeline.ours_blocks": 4886,
+      "output.ours_rc": 0,
+      "output.samples_ours": 1046537
      },
      "reference": {
       "decoder.ffmpeg_channels": 2,
@@ -3195,7 +4142,7 @@
      "exact": {
       "aarch64-unknown-linux-gnu": {
        "decoder.ffmpeg_pcm_sha256": "99e021ecb0b28e7b6513f339828cc54815d5657462ff17e09aaf34516e343b31",
-       "decoder.ours_pcm_sha256": "f68f5bb7037ef0ae66024dce7588afaad3affcd717d37cd9ec2377221c4fd462"
+       "decoder.ours_pcm_sha256": "31fb9175d561c09c49cdb3be04bace7f4088f17e57ef85fa58ecb8597c011829"
       }
      }
     },
@@ -4759,21 +5706,21 @@
      "candidate": {
       "decoder.ours_channels": 2,
       "decoder.ours_info.channels": 2,
-      "decoder.ours_info.errors": 97,
-      "decoder.ours_info.frames": 1985,
+      "decoder.ours_info.errors": 148,
+      "decoder.ours_info.frames": 3113,
       "decoder.ours_info.layout": "stereo",
       "decoder.ours_info.sample_rate": 44100,
-      "decoder.ours_info.samples_per_channel": 31760,
+      "decoder.ours_info.samples_per_channel": 49800,
       "decoder.ours_layout": "stereo",
-      "decoder.ours_pcm_bytes": 254080,
+      "decoder.ours_pcm_bytes": 398400,
       "decoder.ours_rate": 44100,
       "decoder.ours_rc": 0,
-      "decoder.ours_samples": 31760,
+      "decoder.ours_samples": 49800,
       "decoder.timeline.ours_at_difference.nb_samples": 16,
       "decoder.timeline.ours_at_difference.pts_ns": 4716553,
-      "decoder.timeline.ours_blocks": 1985,
+      "decoder.timeline.ours_blocks": 3113,
       "output.ours_rc": 0,
-      "output.samples_ours": 31760
+      "output.samples_ours": 49800
      },
      "reference": {
       "decoder.ffmpeg_channels": 2,
@@ -4797,7 +5744,7 @@
      "exact": {
       "aarch64-unknown-linux-gnu": {
        "decoder.ffmpeg_pcm_sha256": "e4b3be20f2ced2808b8f758381ec17567cea8a0382faa4ee07f65dc7d314426e",
-       "decoder.ours_pcm_sha256": "34bb2a88cefae0c64cdc9631f84876724a74de27594ca42228e8efb1628066ca"
+       "decoder.ours_pcm_sha256": "d9918e3acf8ff005a911c51519ffaf8091892b73e358af65c61b750f96c2fcf6"
       }
      }
     },
@@ -8329,21 +9276,21 @@
      "candidate": {
       "decoder.ours_channels": 1,
       "decoder.ours_info.channels": 1,
-      "decoder.ours_info.errors": 106,
-      "decoder.ours_info.frames": 1922,
+      "decoder.ours_info.errors": 158,
+      "decoder.ours_info.frames": 3038,
       "decoder.ours_info.layout": "mono",
       "decoder.ours_info.sample_rate": 44100,
-      "decoder.ours_info.samples_per_channel": 30752,
+      "decoder.ours_info.samples_per_channel": 48600,
       "decoder.ours_layout": "mono",
-      "decoder.ours_pcm_bytes": 123008,
+      "decoder.ours_pcm_bytes": 194400,
       "decoder.ours_rate": 44100,
       "decoder.ours_rc": 0,
-      "decoder.ours_samples": 30752,
+      "decoder.ours_samples": 48600,
       "decoder.timeline.ours_at_difference.nb_samples": 16,
       "decoder.timeline.ours_at_difference.pts_ns": 9070295,
-      "decoder.timeline.ours_blocks": 1922,
+      "decoder.timeline.ours_blocks": 3038,
       "output.ours_rc": 0,
-      "output.samples_ours": 30752
+      "output.samples_ours": 48600
      },
      "reference": {
       "decoder.ffmpeg_channels": 1,
@@ -8367,7 +9314,7 @@
      "exact": {
       "aarch64-unknown-linux-gnu": {
        "decoder.ffmpeg_pcm_sha256": "4b43bbeb901176b70595adac53d05de7fbdca8ff7aa01825d4be811fbcc817af",
-       "decoder.ours_pcm_sha256": "9ffa7f6c19cee22aa6826c4f14ccdb1ae6339f77feaf10c8c8f6617f95c91e8c"
+       "decoder.ours_pcm_sha256": "d697559399d5da4e18c1496316121de0e67fc3c0315a07fc8c6330781e6b5c5a"
       }
      }
     },

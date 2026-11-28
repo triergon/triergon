@@ -58,18 +58,6 @@
       "states": "A coordinate landing exactly on INT_MIN"
     }
   ],
-  "open_unpinned": [
-    {
-      "cases": [
-        "drawings-int-min-x-ass",
-        "drawings-int-min-y-ass"
-      ],
-      "cause": "The candidate's fold of these drawings on 32-bit ARM is recorded on that host; the AArch64 fold is pinned",
-      "targets": [
-        "thumbv7neon-unknown-linux-gnueabihf"
-      ]
-    }
-  ],
   "iterations": 1,
   "minimum_pairs": 30,
   "confidence": 0.95,

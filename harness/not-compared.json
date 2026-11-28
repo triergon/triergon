@@ -87,16 +87,16 @@
       }
     ],
     "triergon-codec-dca": [],
-    "triergon-codec-flac": [],
-    "triergon-codec-h264": [],
-    "triergon-codec-hevc": [
+    "triergon-codec-flac": [
       {
-        "name": "picture-properties",
-        "entry_points": ["ColourDescription::colour_description_present", "ColourDescription::video_signal_type_present"],
-        "degree": "no-reference",
-        "needs": "Picture properties compare decoded CICP, effective range, aspect ratio and visible planes. The frame reference does not expose the two coded VUI presence bits."
+        "name": "frame-checksum-reporting",
+        "entry_points": ["FrameInfo::crc_ok", "Decoder::with_crc_policy"],
+        "degree": "unit-tests",
+        "needs": "Compare checksum status and successful frame output across clean, damaged and clean frames under the Report policy."
       }
     ],
+    "triergon-codec-h264": [],
+    "triergon-codec-hevc": [],
     "triergon-codec-mp3": [],
     "triergon-codec-mpeg1": [],
     "triergon-codec-opus": [],
@@ -129,7 +129,14 @@
     "triergon-matroska": [],
     "triergon-mpegts": [],
     "triergon-ogg": [],
-    "triergon-pixel": [],
+    "triergon-pixel": [
+      {
+        "name": "picture-properties",
+        "entry_points": ["ColourDescription::colour_description_present", "ColourDescription::video_signal_type_present"],
+        "degree": "no-reference",
+        "needs": "Picture properties compare decoded CICP, effective range, aspect ratio and visible planes. The frame reference does not expose the two coded VUI presence bits."
+      }
+    ],
     "triergon-playback": [
       {
         "name": "fifo-delivery-and-pump",

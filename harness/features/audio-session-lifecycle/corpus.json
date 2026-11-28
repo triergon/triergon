@@ -12,7 +12,7 @@
         "lifecycle"
       ],
       "expected": {
-        "trace_sha256": "7308a3674624f4b87a5327de394014d3eb21c26f4de298ac3cfc4f0168852f83"
+        "trace_sha256": "c77f1ade88449a57059b0ee4767dc89c3f92a5f0a913705c1d09fa4acf82442f"
       }
     },
     {
@@ -25,7 +25,7 @@
         "refusals"
       ],
       "expected": {
-        "trace_sha256": "1d7642d63141dfc67e36c08742c6110b5c1434643ba97a2818880974af17f002"
+        "trace_sha256": "f3ee1edc58e96adc31bfe494cac19281847d97df4d7550a11d9f0f82f05e56aa"
       }
     }
   ]

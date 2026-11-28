@@ -540,14 +540,5 @@
       ],
       "states": "A finite input binding requires a unique packet grid"
     }
-  ],
-  "pending_module_requirements": [
-    "Register the AAC carriage for the AAC diagnostic fixture."
-  ],
-  "open_cases": [
-    {
-      "id": "pes-audio-zero-length-invalid",
-      "requirement": "Register the AAC carriage for the AAC diagnostic fixture."
-    }
   ]
 }
