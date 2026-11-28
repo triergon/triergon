@@ -114,13 +114,15 @@ pub(crate) struct StreamDecoder {
     celt: CeltDecoder,
     previous: Previous,
     final_range: u32,
-    /// Internal rate of the last SILK frame, while SILK runs.
-    silk_rate: Option<u32>,
-    /// SILK output samples the resampler holds back, released when SILK stops or
-    /// changes rate.
+    silk_running: Option<RunningSilk>,
+}
+
+/// The SILK rate and the resampled audio still owed at that rate.
+#[derive(Debug)]
+struct RunningSilk {
+    rate: u32,
     held: usize,
-    /// The end of a fade into a redundant frame that falls on held-back samples.
-    pending_fade: PendingFade,
+    fade: PendingFade,
 }
 
 /// The part of a SILK-to-CELT fade that applies to held-back samples: fade positions
@@ -140,9 +142,7 @@ impl StreamDecoder {
             celt: CeltDecoder::new(channels),
             previous: Previous::None,
             final_range: 0,
-            silk_rate: None,
-            held: 0,
-            pending_fade: PendingFade::default(),
+            silk_running: None,
         }
     }
 
@@ -161,9 +161,7 @@ impl StreamDecoder {
         self.celt.reset();
         self.previous = Previous::None;
         self.final_range = 0;
-        self.silk_rate = None;
-        self.held = 0;
-        self.pending_fade = PendingFade::default();
+        self.silk_running = None;
     }
 
     /// Refuse `packet` if this stream cannot decode it, and otherwise return the samples
@@ -201,23 +199,23 @@ impl StreamDecoder {
     fn output_len(&self, packet: &Packet<'_>) -> usize {
         let silk = SilkConfig::of(packet.toc);
         let duration = packet.frames().len() * packet.toc.duration.samples();
-        if silk.map(SilkConfig::rate) == self.silk_rate {
+        if silk.map(SilkConfig::rate) == self.silk_running.as_ref().map(|s| s.rate) {
             duration
         } else {
-            duration + self.held - silk.map_or(0, SilkConfig::start_latency)
+            duration + self.pending() - silk.map_or(0, SilkConfig::start_latency)
         }
     }
 
     /// The samples [`StreamDecoder::flush`] releases.
     pub(crate) fn pending(&self) -> usize {
-        self.held
+        self.silk_running.as_ref().map_or(0, |silk| silk.held)
     }
 
     /// Whether decoding `packet` writes CELT frames alone, which can leave their
     /// de-emphasis to the caller ([`Emphasis::Defer`]): a CELT-only packet while the SILK
     /// resampler holds nothing back to release.
     pub(crate) fn can_defer_emphasis(&self, packet: &Packet<'_>) -> bool {
-        packet.toc.mode == Mode::Celt && self.silk_rate.is_none()
+        packet.toc.mode == Mode::Celt && self.silk_running.is_none()
     }
 
     /// The de-emphasis filter memory of each channel ([`CeltDecoder::deemphasis_memory`]).
@@ -259,23 +257,25 @@ impl StreamDecoder {
     /// Release the samples the SILK resampler still holds into `work.pcm[channel][..]`,
     /// as at the end of the stream; returns the samples per channel written.
     pub(crate) fn flush(&mut self, work: &mut Workspace) -> usize {
-        self.silk_rate = None;
         self.flush_silk(work, 0)
     }
 
     fn flush_silk(&mut self, work: &mut Workspace, at: usize) -> usize {
+        let Some(active) = &self.silk_running else {
+            return 0;
+        };
         let [left, right] = &mut work.pcm;
         let mut out = [&mut left[at..], &mut right[at..]];
         let released = self.silk.flush(&mut out[..self.channels]);
-        self.held = 0;
         // Finish a fade into a redundant frame that reached into the held samples.
-        let fade = core::mem::take(&mut self.pending_fade);
+        let fade = &active.fade;
         for (pcm, redundant) in work.pcm.iter_mut().zip(&fade.redundant).take(self.channels) {
             let pcm = &mut pcm[at..at + released.min(fade.len)];
             for (i, (p, &r)) in pcm.iter_mut().zip(redundant).enumerate() {
                 *p = celt::fade(fade.from + i, *p, r);
             }
         }
+        self.silk_running = None;
         released
     }
 
@@ -300,13 +300,25 @@ impl StreamDecoder {
         // The SILK resampler releases what it holds back when SILK stops or changes rate.
         let silk_rate = silk.map(|(config, ..)| config.rate());
         let mut at = start;
-        if self.silk_rate.is_some() && self.silk_rate != silk_rate {
+        if self
+            .silk_running
+            .as_ref()
+            .is_some_and(|active| Some(active.rate) != silk_rate)
+        {
             at += self.flush_silk(work, at);
         }
-        self.silk_rate = silk_rate;
 
         let len = match silk {
-            Some((config, staged, pulses)) => self.decode_silk(config, &staged.silk, pulses, work),
+            Some((config, staged, pulses)) => {
+                let len = self.decode_silk(config, &staged.silk, pulses, work);
+                let active = self.silk_running.get_or_insert_with(|| RunningSilk {
+                    rate: config.rate(),
+                    held: 0,
+                    fade: PendingFade::default(),
+                });
+                active.held += config.duration_48k() - len;
+                len
+            }
             None => toc.duration.samples(),
         };
         let mut redundant_range = 0;
@@ -362,11 +374,8 @@ impl StreamDecoder {
         let n = silk.duration_48k();
         let [left, right] = &mut work.silk;
         let mut out = [&mut left[..n], &mut right[..n]];
-        let len = self
-            .silk
-            .decode(silk, layer, pulses, &mut out[..self.channels]);
-        self.held += n - len;
-        len
+        self.silk
+            .decode(silk, layer, pulses, &mut out[..self.channels])
     }
 
     /// The CELT layer of a CELT-only or hybrid frame into `work.pcm[..][at..]`
@@ -412,7 +421,7 @@ impl StreamDecoder {
     /// which the SILK resampler may still hold the last samples: their part of the fade
     /// is applied when they are released.
     fn fade_out_into_redundant(&mut self, work: &mut Workspace, end: usize) {
-        let held = self.held.min(MAX_HELD);
+        let held = self.pending().min(MAX_HELD);
         let visible = FADE - held;
         for (pcm, redundant) in work.pcm.iter_mut().zip(&work.redundant).take(self.channels) {
             let pcm = &mut pcm[end - visible..end];
@@ -428,7 +437,9 @@ impl StreamDecoder {
         for (tail, redundant) in pending.redundant.iter_mut().zip(&work.redundant) {
             tail[..held].copy_from_slice(&redundant[FADE + visible..]);
         }
-        self.pending_fade = pending;
+        if let Some(active) = &mut self.silk_running {
+            active.fade = pending;
+        }
     }
 
     /// Decode a 5 ms redundant CELT frame into `work.redundant` and return its final
