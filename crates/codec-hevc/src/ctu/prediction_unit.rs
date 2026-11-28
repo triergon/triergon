@@ -2,7 +2,7 @@
 //! candidates, temporal motion vectors and AMVP (8.5.3.2).
 
 use super::{
-    Cu, PART_2NX2N, PART_2NXN, PART_2NXND, PART_2NXNU, PART_NLX2N, PART_NRX2N, PART_NX2N,
+    Cu, PART_2NX2N, PART_2NXN, PART_2NXND, PART_2NXNU, PART_NLX2N, PART_NRX2N, PART_NX2N, RefEntry,
     SliceDecoder,
 };
 use crate::cabac::ctx;
@@ -481,6 +481,39 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         }
     }
 
+    /// First available candidate with the requested short- or long-term reference type.
+    #[inline(always)]
+    fn scaled_candidate<const N: usize>(
+        &self,
+        positions: [(i32, i32); N],
+        available: [bool; N],
+        lx: usize,
+        current: RefEntry<'_, P>,
+    ) -> Option<Mv> {
+        for ((x, y), available) in positions.into_iter().zip(available) {
+            if !available {
+                continue;
+            }
+            let motion = self.motion_at(x as u32, y as u32);
+            for list in [lx, 1 - lx] {
+                let index = motion.ref_idx[list];
+                if index < 0 {
+                    continue;
+                }
+                let reference = self.refs.list[list][index as usize];
+                if reference.lt == current.lt {
+                    let mv = motion.mv[list];
+                    return Some(if reference.poc != current.poc && !current.lt {
+                        Self::scale_mv(mv, self.poc - reference.poc, self.poc - current.poc)
+                    } else {
+                        mv
+                    });
+                }
+            }
+        }
+        None
+    }
+
     /// Luma motion vector prediction (8.5.3.2.6 / 8.5.3.2.7).
     #[inline(never)]
     fn amvp(
@@ -498,7 +531,6 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         let ly = 1 - lx;
         let cur = self.refs.list[lx][ref_idx];
         let poc_of = |l: usize, i: i8| self.refs.list[l][i as usize].poc;
-        let lt_of = |l: usize, i: i8| self.refs.list[l][i as usize].lt;
         let a_pos = [
             (xp as i32 - 1, yp as i32 + h as i32),
             (xp as i32 - 1, yp as i32 + h as i32 - 1),
@@ -522,33 +554,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 }
             }
         }
-        if !avail_a {
-            for k in 0..2 {
-                if av_a[k] && !avail_a {
-                    let m = self.motion_at(a_pos[k].0 as u32, a_pos[k].1 as u32);
-                    let mut found = None;
-                    if m.ref_idx[lx] >= 0 && lt_of(lx, m.ref_idx[lx]) == cur.lt {
-                        found = Some((
-                            m.mv[lx],
-                            poc_of(lx, m.ref_idx[lx]),
-                            lt_of(lx, m.ref_idx[lx]),
-                        ));
-                    } else if m.ref_idx[ly] >= 0 && lt_of(ly, m.ref_idx[ly]) == cur.lt {
-                        found = Some((
-                            m.mv[ly],
-                            poc_of(ly, m.ref_idx[ly]),
-                            lt_of(ly, m.ref_idx[ly]),
-                        ));
-                    }
-                    if let Some((mv, rpoc, rlt)) = found {
-                        avail_a = true;
-                        mv_a = mv;
-                        if rpoc != cur.poc && !rlt && !cur.lt {
-                            mv_a = Self::scale_mv(mv, self.poc - rpoc, self.poc - cur.poc);
-                        }
-                    }
-                }
-            }
+        if !avail_a && let Some(mv) = self.scaled_candidate(a_pos, av_a, lx, cur) {
+            avail_a = true;
+            mv_a = mv;
         }
         // mvpListLX[0] is mvLXA whenever A is available (B only replaces an unavailable A).
         if flag == 0 && avail_a {
@@ -583,33 +591,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             mv_a = mv_b;
         }
         if !is_scaled {
-            avail_b = false;
-            for k in 0..3 {
-                if av_b[k] && !avail_b {
-                    let m = self.motion_at(b_pos[k].0 as u32, b_pos[k].1 as u32);
-                    let mut found = None;
-                    if m.ref_idx[lx] >= 0 && lt_of(lx, m.ref_idx[lx]) == cur.lt {
-                        found = Some((
-                            m.mv[lx],
-                            poc_of(lx, m.ref_idx[lx]),
-                            lt_of(lx, m.ref_idx[lx]),
-                        ));
-                    } else if m.ref_idx[ly] >= 0 && lt_of(ly, m.ref_idx[ly]) == cur.lt {
-                        found = Some((
-                            m.mv[ly],
-                            poc_of(ly, m.ref_idx[ly]),
-                            lt_of(ly, m.ref_idx[ly]),
-                        ));
-                    }
-                    if let Some((mv, rpoc, rlt)) = found {
-                        avail_b = true;
-                        mv_b = mv;
-                        if rpoc != cur.poc && !rlt && !cur.lt {
-                            mv_b = Self::scale_mv(mv, self.poc - rpoc, self.poc - cur.poc);
-                        }
-                    }
-                }
-            }
+            let scaled = self.scaled_candidate(b_pos, av_b, lx, cur);
+            avail_b = scaled.is_some();
+            mv_b = scaled.unwrap_or(Mv::ZERO);
         }
         let mut list = [Mv::ZERO; 2];
         let mut i = 0;
