@@ -580,7 +580,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         builder: C,
         observer: O,
     ) -> Self {
-        let depth = match cff.version {
+        let depth = match cff.version() {
             Version::Cff1 => MAX_SUBR_DEPTH,
             Version::Cff2 => u32::MAX,
         }
@@ -597,13 +597,13 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
     }
 
     fn top_glyph(&mut self, glyph: u32) -> Result<()> {
-        match self.cff.version {
-            Version::Cff1 => self.glyph::<CFF_OPERANDS>(glyph, (0, 0), true),
-            Version::Cff2 => self.glyph::<CFF2_OPERANDS>(glyph, (0, 0), true),
+        match self.cff.version() {
+            Version::Cff1 => self.glyph::<CFF_OPERANDS, false>(glyph, (0, 0), true),
+            Version::Cff2 => self.glyph::<CFF2_OPERANDS, true>(glyph, (0, 0), true),
         }
     }
 
-    fn glyph<const N: usize>(
+    fn glyph<const N: usize, const CFF2: bool>(
         &mut self,
         glyph: u32,
         origin: (Fixed, Fixed),
@@ -621,13 +621,13 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 y: origin.1,
                 path: Path::new(self.scaling, origin.1),
             },
-            width_seen: self.cff.version == Version::Cff2,
+            width_seen: CFF2,
             seac: None,
             vsindex: private.vsindex,
             blended: false,
             random: 0,
         };
-        self.run(charstring, 0, &mut s)?;
+        self.run::<N, CFF2>(charstring, 0, &mut s)?;
         s.pen.path.close(&mut self.builder, self.work)?;
         if let Some(seac) = s.seac {
             if !top || self.cff.is_cid_keyed() {
@@ -644,13 +644,13 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                     .cff
                     .glyph_for_sid(sid)
                     .ok_or(Error::Invalid("seac component"))?;
-                self.glyph::<N>(component, at, false)?;
+                self.glyph::<N, CFF2>(component, at, false)?;
             }
         }
         Ok(())
     }
 
-    fn run<const N: usize>(
+    fn run<const N: usize, const CFF2: bool>(
         &mut self,
         charstring: &[u8],
         depth: u32,
@@ -659,20 +659,20 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         let mut r = Reader::new(charstring);
         while !r.at_end() {
             charge(self.work, 1)?;
-            let op = match token(&mut r, self.cff.version)? {
+            let op = match token(&mut r, if CFF2 { Version::Cff2 } else { Version::Cff1 })? {
                 Token::Number(v) => {
                     s.stack.push(v)?;
                     continue;
                 }
                 Token::Operator(op) => op,
-                Token::ReservedEscape if self.cff.version == Version::Cff2 => {
+                Token::ReservedEscape if CFF2 => {
                     s.stack.clear();
                     continue;
                 }
                 Token::ReservedEscape => return Err(Error::Invalid("reserved charstring escape")),
             };
             self.observer.operator(op);
-            match self.operate(op, &mut r, depth, s)? {
+            match self.operate::<N, CFF2>(op, &mut r, depth, s)? {
                 Flow::Continue => {}
                 flow => return Ok(flow),
             }
@@ -681,7 +681,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         Ok(if depth == 0 { Flow::End } else { Flow::Return })
     }
 
-    fn operate<const N: usize>(
+    fn operate<const N: usize, const CFF2: bool>(
         &mut self,
         op: CharstringOperator,
         r: &mut Reader<'_>,
@@ -730,7 +730,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                     self.curve_by(&mut s.pen, curve)?;
                 }
             }
-            Op::CallSubr | Op::CallGSubr => return self.call(op, depth, s),
+            Op::CallSubr | Op::CallGSubr => return self.call::<N, CFF2>(op, depth, s),
             Op::Return => return Ok(Flow::Return),
             Op::EndChar => {
                 let n = s.stack.len();
@@ -759,7 +759,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
             }
             Op::Blend => self.blend(s)?,
             // FreeType's CFF2 interpreter skips the Type 2 arithmetic operators.
-            _ if self.cff.version == Version::Cff2 => s.stack.clear(),
+            _ if CFF2 => s.stack.clear(),
             _ => arithmetic(op, s)?,
         }
         Ok(Flow::Continue)
@@ -910,7 +910,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         Ok(())
     }
 
-    fn call<const N: usize>(
+    fn call<const N: usize, const CFF2: bool>(
         &mut self,
         op: CharstringOperator,
         depth: u32,
@@ -933,7 +933,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 Error::Policy("charstring subroutine depth")
             });
         }
-        Ok(match self.run(subr, nested, s)? {
+        Ok(match self.run::<N, CFF2>(subr, nested, s)? {
             Flow::End => Flow::End,
             Flow::Continue | Flow::Return => Flow::Continue,
         })
