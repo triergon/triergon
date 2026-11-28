@@ -84,7 +84,8 @@ pub fn at_size(font: &Font, height: i32) -> Result<SizedFont<'_>> {
 }
 
 /// libass's ascent and descent of the size in 26.6 pixels: the ascender and
-/// negated descender of [`vertical_metrics`] times the y scale.
+/// negated descender of [`vertical_metrics`] times the y scale, narrowed
+/// to the renderer's signed 32-bit line metrics.
 pub fn ascent_descent(sized: &SizedFont<'_>) -> (i32, i32) {
     let face = vertical_metrics(sized.font());
     let y_scale = sized.metrics().y_scale;
@@ -93,7 +94,8 @@ pub fn ascent_descent(sized: &SizedFont<'_>) -> (i32, i32) {
 }
 
 /// The scale libass gives HarfBuzz for the size: units per em times the
-/// 16.16 scales, shifted down by 16.
+/// 16.16 scales, shifted down by 16 and narrowed to the shaper's signed
+/// 32-bit scale.
 pub fn harfbuzz_scale(sized: &SizedFont<'_>) -> (i32, i32) {
     let upem = u64::from(sized.font().units_per_em());
     let scale = |s: i64| ((s.cast_unsigned().wrapping_mul(upem)) >> 16) as i32;
@@ -231,7 +233,8 @@ pub fn synthesis(font: &Font, weight: u32, slant: u32) -> Synthesis {
 }
 
 /// The emboldening strength libass uses at the size, in 26.6 units: the em
-/// in pixels over 64.
+/// in pixels over 64, narrowed to the outline emboldener's signed 32-bit
+/// distance.
 pub fn embolden_strength(sized: &SizedFont<'_>) -> i32 {
     (mul_fix(
         i64::from(sized.font().units_per_em()),

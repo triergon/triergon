@@ -96,7 +96,7 @@ for image in frame.images {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-## What it reads
+## Supported
 
 **Lines.** Input ends at its first NUL byte and is split at CR and LF; UTF-8 byte
 order marks are skipped at every line start, and leading blanks of a line are

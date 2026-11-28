@@ -27,7 +27,7 @@ pub struct Fonts {
     /// before the fonts a script embeds.
     pub attached: Vec<Bytes>,
     /// The family tried when the requested one has no face for a character
-    /// (`ass_set_fonts`' default family).
+    /// (`ass_set_fonts`' default family), as bytes for the font-name matcher.
     pub default_family: Option<Vec<u8>>,
     /// The font file whose first face is used when neither the requested nor
     /// the default family has one for a character (`ass_set_fonts`' default

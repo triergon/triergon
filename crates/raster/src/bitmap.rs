@@ -99,7 +99,7 @@ impl Bitmap {
         self.data.as_slice()
     }
 
-    /// Row `y`, `width` bytes.
+    /// Row `y`, `width` bytes. Call this only with `y < self.height()`.
     pub fn row(&self, y: usize) -> &[u8] {
         &self.data.as_slice()[y * self.stride..][..self.width]
     }
