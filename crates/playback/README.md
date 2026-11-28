@@ -92,8 +92,8 @@ plan's tracks, or the streams of the transport stream's active program map. An
 MP4 track's codec and configuration record come from its first sample entry,
 which `mp4::PreparedMp4::identify_tracks` reads on request; until then an `mp4a`
 entry names no codec and no record.
-[`triergon-bridge`](../bridge/README.md)'s `access::AccessUnits` frames a track's
-packets as the access units its decoder takes.
+[`triergon-framing`](../framing/README.md)'s `access::AccessUnits` frames a
+track's packets as the access units its decoder takes.
 
 **Where the packet view ends.** A transport stream delivers source events
 (`Event::Ts`: carriers, tables, PES, faults) and, through `compat::pes`, demux
@@ -290,6 +290,8 @@ timestamp directly.
 **Sinks.** `pump::Sink` owns an accepted `Feed` until it reports the feed's token
 complete. A full or failed sink hands the same feed back. Each token is unique
 to its pump and stays distinct across seeks and catalogue replacements.
+`Pump::player` borrows the owned player. `Pump::into_sink` stops the player
+and the sink before returning the sink.
 The sink manages its own threading, and the trait has no `Send` bound.
 
 ## Features
