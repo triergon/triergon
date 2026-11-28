@@ -148,7 +148,7 @@ pub struct TransportFramer {
     push_ack: Option<(u64, usize)>,
     inspection: Option<TransportInspector>,
     rejection: Option<RejectedTransport>,
-    carry: Option<BudgetVec<u8>>,
+    carry: BudgetVec<u8>,
     budget: Budget,
     progressive_windows: [Option<Bytes>; MAX_PROGRESSIVE_SHARED_WINDOWS],
     format: PacketFormat,
@@ -165,7 +165,7 @@ impl TransportFramer {
     /// A framer for `format` that charges its partial-packet carry to `budget`.
     pub fn new(budget: Budget, format: PacketFormat) -> Self {
         Self {
-            carry: Some(BudgetVec::new(&budget)),
+            carry: BudgetVec::new(&budget),
             budget,
             format,
             pcr_policy: crate::compat::pes::PcrPolicy::Strict,
@@ -192,7 +192,7 @@ impl TransportFramer {
     }
 
     pub(crate) fn carry_storage(&self) -> Result<usize> {
-        self.carry.as_ref().map_or(Ok(0), crate::table_storage)
+        crate::table_storage(&self.carry)
     }
 
     pub(crate) fn compact_progressive_input(&mut self) {
@@ -201,7 +201,7 @@ impl TransportFramer {
 
     /// Drops any partial packet, pending inspection and rejection, and forgets the input position.
     pub fn discard(&mut self) {
-        self.carry = Some(BudgetVec::new(&self.budget));
+        self.carry = BudgetVec::new(&self.budget);
         self.start = None;
         self.next = None;
         self.token = None;
@@ -228,7 +228,7 @@ impl TransportFramer {
             && self.observed_input(input)
             && self.inspection.is_none()
             && self.push_ack.is_none()
-            && self.carry.as_ref().is_some_and(BudgetVec::is_empty)
+            && self.carry.is_empty()
     }
     /// The carrier whose inspection failed the last push or poll, with its original bytes and
     /// faults; `None` once taken, after [`Self::discard`], or when that failure was not a
@@ -248,14 +248,11 @@ impl TransportFramer {
             if !work.try_charge(1) {
                 return Ok(None);
             }
-            let carry = self
-                .carry
-                .take()
-                .ok_or(Error::Invalid("missing packet carry"))?;
+            let carry = std::mem::replace(&mut self.carry, BudgetVec::new(&self.budget));
             let source = match carry.freeze() {
                 Ok(source) => source,
                 Err(error) => {
-                    self.carry = Some(error.value);
+                    self.carry = error.value;
                     return Err(error.error);
                 }
             };
@@ -263,7 +260,6 @@ impl TransportFramer {
                 .start
                 .take()
                 .ok_or(Error::Invalid("missing packet start"))?;
-            self.carry = Some(BudgetVec::new(&self.budget));
             if !cancel.load(Ordering::Relaxed)
                 && let Some(carrier) = PlainCarrier::inspect(&source, self.format, start, work)
             {
@@ -378,7 +374,7 @@ impl TransportFramer {
             && self.inspection.is_none()
             && self.rejection.is_none()
             && self.push_ack.is_none()
-            && self.carry.as_ref().is_some_and(BudgetVec::is_empty)
+            && self.carry.is_empty()
             && self.progressive_windows[0]
                 .as_ref()
                 .zip(input.buffered_owner())
@@ -421,7 +417,7 @@ impl TransportFramer {
             || self.inspection.is_some()
             || self.rejection.is_some()
             || self.push_ack.is_some()
-            || self.carry.as_ref().is_none_or(|carry| !carry.is_empty())
+            || !self.carry.is_empty()
         {
             return Ok(None);
         }
@@ -504,7 +500,7 @@ impl TransportFramer {
                 });
             }
             if old.request() != token.request() {
-                let empty = self.carry.as_ref().is_some_and(BudgetVec::is_empty);
+                let empty = self.carry.is_empty();
                 if !self.entity_end_seen || !empty {
                     return Err(Error::StaleRequest {
                         expected: old.request(),
@@ -549,10 +545,7 @@ impl TransportFramer {
             if work.remaining() == 0 {
                 return Ok(Step::Yield);
             }
-            let carry = self
-                .carry
-                .as_mut()
-                .ok_or(Error::Invalid("missing packet carry"))?;
+            let carry = &mut self.carry;
             let missing = self.format.bytes() - carry.len();
             if missing == 0 {
                 return self
@@ -717,9 +710,7 @@ impl TransportFramer {
             if self.next.is_some_and(|expected| expected != offset) {
                 return FrameState::Error(Error::Invalid("non-contiguous transport input"));
             }
-            let Some(carry) = self.carry.as_mut() else {
-                return FrameState::Error(Error::Invalid("missing packet carry"));
-            };
+            let carry = &mut self.carry;
             let missing = self.format.bytes() - carry.len();
             if missing != 0 {
                 if input.is_empty() {
@@ -784,7 +775,7 @@ impl TransportFramer {
         if self.inspection.is_some() || self.push_ack.is_some() {
             return Err(Error::Invalid("TS inspection pending"));
         }
-        if self.carry.as_ref().is_some_and(|carry| !carry.is_empty()) {
+        if !self.carry.is_empty() {
             Err(Error::Truncated)
         } else {
             Ok(())
