@@ -169,10 +169,10 @@ pub(crate) fn configuration_units(codec: Codec, record: &[u8]) -> impl Iterator<
             at += header;
             left = count;
         }
-        let unit = record.get(at..at + 2).and_then(|len| {
-            let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
-            record.get(at + 2..at + 2 + len)
-        });
+        let unit = record
+            .get(at..)
+            .and_then(|tail| split_length_prefixed(tail, 2))
+            .map(|(unit, _)| unit);
         if let Some(unit) = unit {
             at += 2 + unit.len();
             left -= 1;
