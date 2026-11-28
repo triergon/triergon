@@ -1050,3 +1050,39 @@ fn forward_reader_retries_later_fragment_metadata_after_backpressure() {
     }
     panic!("forward reader did not finish");
 }
+
+#[test]
+fn forward_reader_limits_fragments_waiting_for_future_media() {
+    let base = include_bytes!("fixtures/f-trex-defaults.mp4");
+    let mut tfhd = vec![0, 0, 0, 3];
+    tfhd.extend(1u32.to_be_bytes());
+    tfhd.extend((1u64 << 40).to_be_bytes());
+    tfhd.extend(1u32.to_be_bytes());
+    let mut traf = common::atom(b"tfhd", &tfhd);
+    traf.extend_from_slice(&base[659..719]);
+    let moof = common::atom(b"moof", &common::atom(b"traf", &traf));
+    // The open ends at the first mdat. Every later fragment references the same
+    // track and starts long after the bytes supplied here.
+    let mut file = base[..763].to_vec();
+    for _ in 0..4 {
+        file.extend_from_slice(&moof);
+    }
+    let pool = Budget::new(128 << 10).unwrap();
+    let mut limits = ReaderLimits::default();
+    limits.open.fragments = 2;
+    let mut reader = Reader::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: None,
+            random_access: false,
+        },
+        limits,
+        4096,
+    )
+    .unwrap();
+    assert_eq!(
+        read_forward(&mut reader, &pool, &file, 3, 5).unwrap_err(),
+        Error::Policy("undelivered fragments per track")
+    );
+}

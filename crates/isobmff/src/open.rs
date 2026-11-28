@@ -75,7 +75,8 @@ pub struct OpenLimits {
     /// Deepest nesting of container boxes walked in `moov`, which counts as 1; 1 to 32,
     /// default 12.
     pub depth: usize,
-    /// Most `moof` boxes; default 4096.
+    /// Most `moof` boxes during opening and undelivered fragments per track
+    /// during forward delivery. The default is 4096.
     pub fragments: usize,
     /// Count limits for every box, table and description walk.
     pub format: Limits,
@@ -1239,5 +1240,15 @@ impl MovieOpen {
             pool: self.pool.clone(),
             demux_edits: std::sync::OnceLock::new(),
         })
+    }
+}
+
+impl MoofWalk {
+    /// The track about to receive an index.
+    pub(crate) fn publishing_track(&self) -> Option<usize> {
+        match &self.traf {
+            TrafStage::Build { track, builder } if builder.is_ready() => Some(*track),
+            _ => None,
+        }
     }
 }

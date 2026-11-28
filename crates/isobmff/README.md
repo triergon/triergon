@@ -213,9 +213,10 @@ Without random access:
   track whose chunks go back in the file, two samples that share bytes, a fragment
   whose samples precede its `moof`. A sample without bytes is delivered wherever the
   cursor is.
-- A `moof` and its index are held until their samples are delivered, so memory does
-  not grow with the source, and `OpenLimits::roots` and `fragments` bound the open,
-  not the boxes after it. `Reader::media_extents` is the first `mdat`.
+- A `moof` and its index are held until their samples are delivered.
+  `OpenLimits::fragments` bounds undelivered fragments per track and reports
+  `Error::Policy("undelivered fragments per track")` when another would exceed
+  the bound. `Reader::media_extents` is the first `mdat`.
 - `ReaderEvent::Box` for an `mdat` follows its samples; one of size zero is passed at
   the end of the source, which the reader reads to.
 - `request_seek` fails with the cursor's `Error::Unsupported("random-access input")`

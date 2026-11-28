@@ -215,7 +215,7 @@ impl Forward {
                     }
                     Step::Ready(BoxEvent::Header(header)) => {
                         *root = Root::Announced(header);
-                        Step::Yield
+                        return Ok(None);
                     }
                     Step::Ready(BoxEvent::Metadata(moof)) => {
                         for track in tracks.iter_mut() {
@@ -241,9 +241,15 @@ impl Forward {
                         _ => reader.skip(input)?,
                     }
                     *root = Root::Next;
-                    Ok(Some(Step::Yield))
+                    Ok(None)
                 }
                 Root::Moof(walk) => {
+                    if let Some(at) = walk.publishing_track() {
+                        let track = &tracks[at];
+                        if track.source.fragments.len() - track.fragment >= limits.open.fragments {
+                            return Err(Error::Policy("undelivered fragments per track"));
+                        }
+                    }
                     let trex = self.trex.as_slice();
                     if walk.poll(
                         tracks,
@@ -255,7 +261,7 @@ impl Forward {
                     )? {
                         *root = Root::Next;
                     }
-                    Ok(Some(Step::Yield))
+                    Ok((work.remaining() == 0).then_some(Step::Yield))
                 }
             },
             At::Ending => {
