@@ -17,6 +17,7 @@ mod content_encoding;
 mod ebml;
 mod element;
 mod hdr10_plus;
+pub mod ids;
 pub mod metadata;
 mod packet;
 mod reader;

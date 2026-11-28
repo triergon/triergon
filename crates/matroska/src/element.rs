@@ -15,18 +15,11 @@ use triergon_core::{
     SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
 };
 
+pub(crate) use crate::ids::{BLOCK_GROUP, CRC32, EBML, SIMPLE_BLOCK, TIMESTAMP, VOID};
 use crate::metadata::{
     ATTACHMENTS, CHAPTERS, CLUSTER, CUES, INFO, SEEK_HEAD, SEGMENT, TAGS, TRACKS,
     is_segment_metadata,
 };
-/// The EBML header, the two elements valid anywhere (RFC 8794 §11), and the Cluster
-/// children the reader collects (RFC 9559 §5.1.3).
-pub(crate) const EBML: u64 = 0x1a45dfa3;
-pub(crate) const VOID: u64 = 0xec;
-pub(crate) const CRC32: u64 = 0xbf;
-pub(crate) const TIMESTAMP: u64 = 0xe7;
-pub(crate) const BLOCK_GROUP: u64 = 0xa0;
-pub(crate) const SIMPLE_BLOCK: u64 = 0xa3;
 
 /// One decoded EBML element header (RFC 8794 §§4–6) and where it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

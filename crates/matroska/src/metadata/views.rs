@@ -130,9 +130,9 @@ impl<'a> Targets<'a> {
     pub fn type_name(self) -> Result<Option<&'a str>> {
         self.0.string(0x63ca)
     }
-    /// The values of every child with element ID `kind` in source order: `0x63c5`
-    /// TagTrackUID, `0x63c9` TagEditionUID, `0x63c4` TagChapterUID or `0x63c6`
-    /// TagAttachmentUID.
+    /// The values of every child with element ID `kind` in source order. Use
+    /// [`crate::ids::TAG_TRACK_UID`], [`crate::ids::TAG_EDITION_UID`],
+    /// [`crate::ids::TAG_CHAPTER_UID`] or [`crate::ids::TAG_ATTACHMENT_UID`].
     pub fn uids(self, kind: u64) -> impl Iterator<Item = Result<u64>> {
         self.0
             .children()

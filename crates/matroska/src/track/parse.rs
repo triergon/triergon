@@ -15,7 +15,7 @@ use crate::{
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, WorkBudget};
 
-pub(crate) const VIDEO: u64 = 0xe0;
+pub(crate) use crate::ids::VIDEO;
 
 /// Where the reading of one TrackEntry stands. A phase owns no storage, so a
 /// phase change never drops one; the jobs it starts run in `TrackJob::side`.

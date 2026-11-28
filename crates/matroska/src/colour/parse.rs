@@ -11,19 +11,11 @@ use crate::{
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::WorkBudget;
 
-pub(crate) const MATRIX_COEFFICIENTS: u64 = 0x55b1;
-pub(crate) const BITS_PER_CHANNEL: u64 = 0x55b2;
-pub(crate) const CHROMA_SUBSAMPLING_HORZ: u64 = 0x55b3;
-pub(crate) const CHROMA_SUBSAMPLING_VERT: u64 = 0x55b4;
-pub(crate) const CB_SUBSAMPLING_HORZ: u64 = 0x55b5;
-pub(crate) const CB_SUBSAMPLING_VERT: u64 = 0x55b6;
-pub(crate) const CHROMA_SITING_HORZ: u64 = 0x55b7;
-pub(crate) const CHROMA_SITING_VERT: u64 = 0x55b8;
-pub(crate) const RANGE: u64 = 0x55b9;
-pub(crate) const TRANSFER_CHARACTERISTICS: u64 = 0x55ba;
-pub(crate) const PRIMARIES: u64 = 0x55bb;
-pub(crate) const MAX_CLL: u64 = 0x55bc;
-pub(crate) const MAX_FALL: u64 = 0x55bd;
+pub(crate) use crate::ids::{
+    BITS_PER_CHANNEL, CB_SUBSAMPLING_HORZ, CB_SUBSAMPLING_VERT, CHROMA_SITING_HORZ,
+    CHROMA_SITING_VERT, CHROMA_SUBSAMPLING_HORZ, CHROMA_SUBSAMPLING_VERT, MATRIX_COEFFICIENTS,
+    MAX_CLL, MAX_FALL, PRIMARIES, RANGE, TRANSFER_CHARACTERISTICS,
+};
 
 #[derive(Debug)]
 pub(crate) struct ColourJob {

@@ -9,19 +9,9 @@ use crate::{
 use std::{mem::size_of, ops::Range, sync::Arc};
 use triergon_core::{Budget, Reservation};
 
-/// EBML element ID of Info, the [`Document::kind`] of segment information.
-pub const INFO: u64 = 0x1549a966;
-/// EBML element ID of Attachments, the [`Document::kind`] of attached files.
-pub const ATTACHMENTS: u64 = 0x1941a469;
-/// EBML element ID of Chapters, the [`Document::kind`] of editions and chapters.
-pub const CHAPTERS: u64 = 0x1043a770;
-/// EBML element ID of Tags, the [`Document::kind`] of tags.
-pub const TAGS: u64 = 0x1254c367;
-pub(crate) const SEGMENT: u64 = 0x18538067;
-pub(crate) const CLUSTER: u64 = 0x1f43b675;
-pub(crate) const TRACKS: u64 = 0x1654ae6b;
-pub(crate) const CUES: u64 = 0x1c53bb6b;
-pub(crate) const SEEK_HEAD: u64 = 0x114d9b74;
+pub use crate::ids::{ATTACHMENTS, CHAPTERS, INFO, TAGS};
+pub(crate) use crate::ids::{CLUSTER, CUES, SEEK_HEAD, SEGMENT, TRACKS};
+use crate::ids::{TAG_ATTACHMENT_UID, TAG_CHAPTER_UID, TAG_EDITION_UID, TAG_TRACK_UID};
 
 /// The Segment children that carry metadata: every level-one element except Cluster.
 pub(crate) fn is_segment_metadata(id: u64) -> bool {
@@ -406,10 +396,10 @@ fn unsigned(id: u64) -> bool {
             | 0x6955
             | 0x6922
             | 0x68ca
-            | 0x63c5
-            | 0x63c9
-            | 0x63c4
-            | 0x63c6
+            | TAG_TRACK_UID
+            | TAG_EDITION_UID
+            | TAG_CHAPTER_UID
+            | TAG_ATTACHMENT_UID
             | 0x4484
     )
 }

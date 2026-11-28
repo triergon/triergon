@@ -251,6 +251,8 @@ and 48 kHz for Opus. For immutable input, the source created by
 string or payload copies. Attachments stay valid after the reader is dropped. Chapter
 times are exact unsigned nanoseconds; ordered editions are reported, not executed.
 Building a document validates every node once in resumable, work-charged steps.
+The `ids` module names document kinds and the four tag target IDs accepted by
+`metadata::Targets::uids`.
 An EBML string ends at its first NUL (RFC 8794 §13). Bytes after that NUL remain
 part of the source span and work allowance. String validation applies to its value.
 
