@@ -96,16 +96,14 @@ fn video(codec: VideoCodec, data: &[u8], out: &mut Output) {
     };
     let mut scaler = Scaler::default();
     let mut rgba = vec![0_u8; Canvas::default().bytes()];
-    let mut n = 0;
     let annex_b = match codec {
         VideoCodec::H264 => Codec::Avc,
         VideoCodec::Hevc => Codec::Hevc,
     };
-    for unit in AccessUnitSplitter::new(annex_b, data) {
-        if let Err(error) = decoder.send(unit, Some(n)) {
+    for (ordinal, unit) in AccessUnitSplitter::new(annex_b, data).enumerate() {
+        if let Err(error) = decoder.send(unit, Some(ordinal as i64)) {
             eprintln!("decode error: {}", error.0);
         }
-        n += 1;
         while let Some(view) = decoder.receive() {
             scaler.letterbox(&view, &mut rgba);
             out.emit(&rgba);
