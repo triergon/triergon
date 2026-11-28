@@ -101,7 +101,9 @@ length are bisected by granule position within that link, each probe reading at 
 `Limits::seek_probe_bytes` (a Theora target that is not a keyframe is bisected again
 for the keyframe its granule positions name); other sources are read again from the
 start (`SeekMethod::Restart`). The receipt sets `replays_from_start` when delivery
-starts at the first media packet.
+starts at the first media packet. Blocking seeks preserve format events for
+`next_event`, reject a packet before the receipt and report an end before the receipt
+as `Error::Truncated`.
 
 ## Behaviour and limits
 

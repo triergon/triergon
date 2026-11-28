@@ -1,6 +1,6 @@
 //! A blocking adapter over [`std::io`] sources.
 use crate::reader::{Format, Reader};
-use crate::stream::{Limits, Packet, ReaderEvent};
+use crate::stream::{Limits, Packet, ReaderEvent, Track};
 use std::io::{Read, Seek};
 use std::sync::atomic::AtomicBool;
 use triergon_core::blocking::{Blocking, seekable_capabilities};
@@ -15,6 +15,8 @@ const SOURCE: SourceId = SourceId(1);
 #[derive(Debug)]
 pub struct BlockingReader<F: Format, S> {
     driver: Blocking<Reader<F>, S>,
+    // The only format event is Opened, once per source.
+    pending: Option<ReaderEvent>,
 }
 
 impl<F: Format, S: Read + Seek> BlockingReader<F, S> {
@@ -30,6 +32,7 @@ impl<F: Format, S: Read + Seek> BlockingReader<F, S> {
         let reader = Reader::new(pool, SOURCE, capabilities, limits, WINDOW)?;
         Ok(BlockingReader {
             driver: Blocking::seekable(reader, source, pool),
+            pending: None,
         })
     }
 }
@@ -50,7 +53,13 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
         let reader = Reader::new(pool, SOURCE, capabilities, limits, WINDOW)?;
         Ok(BlockingReader {
             driver: Blocking::sequential(reader, source, pool),
+            pending: None,
         })
+    }
+
+    /// The audio track once the first frame is known.
+    pub fn tracks(&self) -> &[Track] {
+        self.reader().stream().map_or(&[], std::slice::from_ref)
     }
 
     /// The underlying reader, for its track, tags and format facts.
@@ -64,7 +73,10 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
         &mut self,
         cancel: &AtomicBool,
     ) -> Result<Option<Event<Packet, ReaderEvent>>> {
-        self.driver.next_event_or_cancel(cancel)
+        match self.pending.take() {
+            Some(event) => Ok(Some(Event::Other(event))),
+            None => self.driver.next_event_or_cancel(cancel),
+        }
     }
 
     /// The next packet, passing other events by; `None` at the end of the stream.
@@ -79,16 +91,23 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
 
     /// Read until the track is known.
     fn open_track(&mut self, cancel: &AtomicBool) -> Result<()> {
-        while self.reader().stream().is_none() {
-            if self.next_event(cancel)?.is_none() {
-                return Err(Error::Invalid("no frame in the source"));
-            }
+        if self.reader().has_opened() {
+            return Ok(());
         }
-        Ok(())
+        match self.driver.next_event_or_cancel(cancel)? {
+            Some(Event::Other(event)) => {
+                self.pending = Some(event);
+                Ok(())
+            }
+            None => Err(Error::Invalid("no frame in the source")),
+            Some(_) => Err(Error::Invalid("event before the stream is open")),
+        }
     }
 
     /// Seek and return the receipt; packets from the landing point follow.
-    /// Fails with [`Error::Unsupported`] on a sequential source.
+    /// Format events stay available through [`Self::next_event`].
+    /// A sequential source returns [`Error::Unsupported`]; an end before the receipt
+    /// returns [`Error::Truncated`].
     pub fn seek(&mut self, request: SeekRequest, cancel: &AtomicBool) -> Result<SeekReceipt> {
         if !self.reader().capabilities().random_access {
             return Err(Error::Unsupported("seeking a sequential source"));
@@ -96,10 +115,11 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
         self.open_track(cancel)?;
         self.driver.begin_seek(request)?;
         loop {
-            match self.next_event(cancel)? {
+            match self.driver.next_event_or_cancel(cancel)? {
                 Some(Event::Seek(receipt)) => return Ok(receipt),
-                Some(_) => {}
-                None => return Err(Error::Invalid("seek target beyond the stream")),
+                Some(Event::Other(event)) => self.pending = Some(event),
+                Some(Event::Packet(_)) => return Err(Error::Invalid("packet before seek receipt")),
+                None => return Err(Error::Truncated),
             }
         }
     }

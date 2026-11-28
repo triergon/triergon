@@ -143,8 +143,10 @@ impl<R: Read> BlockingReader<R> {
         Ok(None)
     }
 
-    /// Seek and wait for the receipt; the packets after it follow from
-    /// [`BlockingReader::next_packet`].
+    /// Seek and return the receipt; packets from the landing point follow.
+    /// Format events stay available through [`Self::next_event`].
+    /// A sequential source returns [`Error::Unsupported`]; an end before the receipt
+    /// returns [`Error::Truncated`].
     pub fn seek(&mut self, request: SeekRequest, cancel: &AtomicBool) -> Result<SeekReceipt> {
         if !self.reader().capabilities().random_access {
             return Err(Error::Unsupported("seeking a sequential source"));
@@ -155,7 +157,8 @@ impl<R: Read> BlockingReader<R> {
             self.queued.reserve(1)?;
             match self.driver.next_event_or_cancel(cancel)? {
                 Some(Event::Seek(receipt)) => return Ok(receipt),
-                Some(other) => self.queued.push(other)?,
+                Some(event @ Event::Other(_)) => self.queued.push(event)?,
+                Some(Event::Packet(_)) => return Err(Error::Invalid("packet before seek receipt")),
                 None => return Err(Error::Truncated),
             }
         }

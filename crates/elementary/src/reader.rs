@@ -296,6 +296,10 @@ impl<F: Format> Reader<F> {
         self.opened.as_ref().map(|(track, _)| track)
     }
 
+    pub(crate) fn has_opened(&self) -> bool {
+        self.audio_start.is_some()
+    }
+
     /// Tags found so far: ID3v2 at the start, ID3v1 and APEv2 once reached. Every
     /// entry is charged to the pool, including tags retained by length alone.
     pub fn tags(&self) -> &[Tag] {

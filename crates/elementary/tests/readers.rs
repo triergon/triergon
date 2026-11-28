@@ -8,7 +8,7 @@ use triergon_core::container::{
 use triergon_core::{Budget, Error, Step, Time, WorkBudget};
 use triergon_elementary::{
     Ac3, Adts, BlockingReader, Flac, FlacBlockKind, Format, Kind, Limits, MpegAudio, Reader,
-    SeekBasis, TagKind, probe,
+    ReaderEvent, SeekBasis, TagKind, probe,
 };
 
 /// The same packets whatever the window size and step work, for a known and for an
@@ -662,6 +662,38 @@ fn sequential_open_reads_packets_and_refuses_seeking() {
         Error::Unsupported("seeking a sequential source")
     );
     assert!(reader.next_packet(&cancel).unwrap().is_some());
+}
+
+#[test]
+fn a_blocking_seek_keeps_the_opened_event_for_the_next_event_call() {
+    let file = mp3_stream(4);
+    let mut reader = BlockingReader::<MpegAudio, _>::open_seekable(
+        std::io::Cursor::new(file),
+        Limits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(reader.tracks().is_empty());
+    let receipt = reader
+        .seek(
+            SeekRequest {
+                track: triergon_elementary::TRACK,
+                target: Time::new(0, 1).unwrap(),
+                policy: SeekPolicy::PreviousRandomAccess,
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert!(receipt.replays_from_start);
+    assert_eq!(reader.tracks().len(), 1);
+    assert!(matches!(
+        reader.next_event(&cancel).unwrap(),
+        Some(Event::Other(ReaderEvent::Opened))
+    ));
+    assert!(matches!(
+        reader.next_event(&cancel).unwrap(),
+        Some(Event::Packet(_))
+    ));
 }
 
 #[test]
