@@ -570,17 +570,21 @@ fn diagnostic_header(raw: &[u8], pid: u16, start: usize) -> Option<CarrierHeader
     .then_some(header)
 }
 
-const CHECK_ENVELOPE: u8 = 0;
-const CHECK_PREFIX: u8 = 1;
-const CHECK_LENGTH: u8 = 2;
-const CHECK_FLAGS: u8 = 3;
-const CHECK_TIMESTAMP: u8 = 4;
-const RESERVE_HEADER_RANGE: u8 = 5;
-const RECORD_HEADER_RANGE: u8 = 6;
-const RESERVE_PAYLOAD_SPAN: u8 = 7;
-const RECORD_PAYLOAD_SPAN: u8 = 8;
-const RECORD_HEADER: u8 = 9;
-const COMPLETE: u8 = 10;
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+enum FaultPhase {
+    CheckEnvelope = 0,
+    CheckPrefix = 1,
+    CheckLength = 2,
+    CheckFlags = 3,
+    CheckTimestamp = 4,
+    ReserveHeaderRange = 5,
+    RecordHeaderRange = 6,
+    ReservePayloadSpan = 7,
+    RecordPayloadSpan = 8,
+    RecordHeader = 9,
+    Complete = 10,
+}
 
 /// One damaged carrier being checked and cut into a packet, phase by phase. The
 /// comparison-only selected-AVC view stages its carriers as these jobs too.
@@ -591,7 +595,7 @@ pub(crate) struct TransportFaultJob {
     input: SourceContext,
     diagnostic: Option<(TraceFault, SourceContext)>,
     start: usize,
-    phase: u8,
+    phase: FaultPhase,
     pts: Option<u64>,
     header_len: usize,
     header: Option<PesFaultHeader>,
@@ -695,7 +699,7 @@ impl TransportFaultJob {
             input,
             diagnostic: None,
             start,
-            phase: CHECK_ENVELOPE,
+            phase: FaultPhase::CheckEnvelope,
             pts: None,
             header_len: 0,
             header: None,
@@ -777,7 +781,7 @@ impl TransportFaultJob {
             input,
             diagnostic: Some((fault, input)),
             start,
-            phase: CHECK_ENVELOPE,
+            phase: FaultPhase::CheckEnvelope,
             pts: None,
             header_len: 0,
             header: None,
@@ -882,9 +886,8 @@ impl TransportFaultJob {
             let body = raw
                 .get(self.start..)
                 .ok_or(Error::Invalid("selected diagnostic payload offset"))?;
-            // Typed recovery stages counted at least 0.29% more instructions on a PES fault workload.
-            match self.phase {
-                CHECK_ENVELOPE => {
+            self.phase = match self.phase {
+                FaultPhase::CheckEnvelope => {
                     let Some(header) = diagnostic_header(raw, inner.scope().pid, self.start) else {
                         return Err(Error::Unsupported(
                             "selected diagnostic raw envelope unobserved",
@@ -924,15 +927,17 @@ impl TransportFaultJob {
                             "selected diagnostic additional transport fault/context",
                         ));
                     }
+                    FaultPhase::CheckPrefix
                 }
-                CHECK_PREFIX => {
+                FaultPhase::CheckPrefix => {
                     if body.len() < 9 || body[..4] != [0, 0, 1, stream_id::VIDEO_FIRST] {
                         return Err(Error::Unsupported(
                             "selected diagnostic PES prefix unobserved",
                         ));
                     }
+                    FaultPhase::CheckLength
                 }
-                CHECK_LENGTH => {
+                FaultPhase::CheckLength => {
                     let declared = usize::from(u16::from_be_bytes([body[4], body[5]]));
                     if declared == 0 || declared + 6 != body.len() {
                         return Err(Error::Unsupported(
@@ -942,8 +947,9 @@ impl TransportFaultJob {
                     if body.len() > inner.limits().pes_bytes {
                         return Err(crate::limit(body.len(), inner.limits().pes_bytes));
                     }
+                    FaultPhase::CheckFlags
                 }
-                CHECK_FLAGS => {
+                FaultPhase::CheckFlags => {
                     let forbidden = self.kind == PesFaultKind::ForbiddenTimeFlags;
                     if body[6] != 0x80
                         || body[7] != (if forbidden { 0x40 } else { 0x80 })
@@ -960,8 +966,9 @@ impl TransportFaultJob {
                             "selected diagnostic empty/truncated PES unobserved",
                         ));
                     }
+                    FaultPhase::CheckTimestamp
                 }
-                CHECK_TIMESTAMP => {
+                FaultPhase::CheckTimestamp => {
                     if self.header_len == 14 {
                         let time = &body[9..14];
                         let markers = crate::pes::timestamp_markers(time);
@@ -976,45 +983,52 @@ impl TransportFaultJob {
                             self.pts = Some(crate::pes::timestamp_bits(time));
                         }
                     }
+                    FaultPhase::ReserveHeaderRange
                 }
-                RESERVE_HEADER_RANGE => {
+                FaultPhase::ReserveHeaderRange => {
                     let result = self.header_ranges.try_reserve_exact(1);
                     self.check_reservation(inner, result)?;
+                    FaultPhase::RecordHeaderRange
                 }
-                RECORD_HEADER_RANGE => self
-                    .header_ranges
-                    .try_push(SourceRange {
-                        entity: inner.scope().entity,
-                        offset: self.carrier.source_offset() + self.start as u64,
-                        bytes: self.header_len,
-                    })
-                    .map_err(|failure| failure.error)?,
-                RESERVE_PAYLOAD_SPAN => {
+                FaultPhase::RecordHeaderRange => {
+                    self.header_ranges
+                        .try_push(SourceRange {
+                            entity: inner.scope().entity,
+                            offset: self.carrier.source_offset() + self.start as u64,
+                            bytes: self.header_len,
+                        })
+                        .map_err(|failure| failure.error)?;
+                    FaultPhase::ReservePayloadSpan
+                }
+                FaultPhase::ReservePayloadSpan => {
                     let result = self.spans.try_reserve_exact(1);
                     self.check_reservation(inner, result)?;
+                    FaultPhase::RecordPayloadSpan
                 }
-                RECORD_PAYLOAD_SPAN => self
-                    .spans
-                    .try_push(DemuxSpan {
-                        bytes: self
-                            .carrier
-                            .backing_bytes()
-                            .slice(self.start + self.header_len..188)?,
-                        source: SourceRange {
-                            entity: inner.scope().entity,
-                            offset: self.carrier.source_offset()
-                                + (self.start + self.header_len) as u64,
-                            bytes: body.len() - self.header_len,
-                        },
-                        transport: SourceRange {
-                            entity: inner.scope().entity,
-                            offset: self.carrier.source_offset(),
-                            bytes: 188,
-                        },
-                        context: self.input,
-                    })
-                    .map_err(|failure| failure.error)?,
-                RECORD_HEADER => {
+                FaultPhase::RecordPayloadSpan => {
+                    self.spans
+                        .try_push(DemuxSpan {
+                            bytes: self
+                                .carrier
+                                .backing_bytes()
+                                .slice(self.start + self.header_len..188)?,
+                            source: SourceRange {
+                                entity: inner.scope().entity,
+                                offset: self.carrier.source_offset()
+                                    + (self.start + self.header_len) as u64,
+                                bytes: body.len() - self.header_len,
+                            },
+                            transport: SourceRange {
+                                entity: inner.scope().entity,
+                                offset: self.carrier.source_offset(),
+                                bytes: 188,
+                            },
+                            context: self.input,
+                        })
+                        .map_err(|failure| failure.error)?;
+                    FaultPhase::RecordHeader
+                }
+                FaultPhase::RecordHeader => {
                     self.header = Some(PesFaultHeader {
                         bytes: self
                             .carrier
@@ -1026,12 +1040,11 @@ impl TransportFaultJob {
                             .map(|_| self.kind != PesFaultKind::TimestampMarkers),
                         time_flags: body[7] >> 6,
                     });
-                    self.phase = COMPLETE;
+                    self.phase = FaultPhase::Complete;
                     return Ok(AssemblyStep::Output(()));
                 }
-                _ => return Err(Error::Invalid("transport fault phase")),
-            }
-            self.phase += 1;
+                FaultPhase::Complete => return Err(Error::Invalid("transport fault phase")),
+            };
         }
     }
     // One packet type and recovered variant measured +0.234% on PES with a third carrier copy.
