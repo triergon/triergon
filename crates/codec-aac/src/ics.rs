@@ -108,6 +108,64 @@ pub(crate) struct IcsInfo {
     pub predictor_reset_group: u8,
 }
 
+impl IcsInfo {
+    pub(crate) fn groups(&self) -> impl Iterator<Item = WindowBands> {
+        let mut first = 0;
+        let edges = &self.swb[..=self.max_sfb];
+        self.window_group_len[..self.num_window_groups]
+            .iter()
+            .enumerate()
+            .map(move |(group, &len)| {
+                let begin = first;
+                first += usize::from(len);
+                WindowBands {
+                    index: group * MAX_SFB,
+                    begin,
+                    end: first,
+                    edges,
+                }
+            })
+    }
+}
+
+pub(crate) struct WindowBands {
+    index: usize,
+    begin: usize,
+    end: usize,
+    edges: &'static [u16],
+}
+
+impl WindowBands {
+    fn windows(&self) -> core::ops::Range<usize> {
+        self.begin..self.end
+    }
+
+    pub(crate) fn bands(&self) -> impl Iterator<Item = Band> {
+        self.edges.windows(2).enumerate().map(|(band, edge)| Band {
+            index: self.index + band,
+            windows: self.windows(),
+            start: usize::from(edge[0]),
+            end: usize::from(edge[1]),
+        })
+    }
+}
+
+pub(crate) struct Band {
+    pub(crate) index: usize,
+    windows: core::ops::Range<usize>,
+    start: usize,
+    end: usize,
+}
+
+impl Band {
+    pub(crate) fn coefficients(&self) -> impl Iterator<Item = core::ops::Range<usize>> {
+        self.windows.clone().map(|window| {
+            let offset = window * 128;
+            offset + self.start..offset + self.end
+        })
+    }
+}
+
 impl Default for IcsInfo {
     fn default() -> Self {
         IcsInfo {
@@ -812,31 +870,22 @@ fn decode_bands(
 
 /// M/S stereo (ISO/IEC 14496-3 4.6.8.1). `mask[g*MAX_SFB+sfb]`.
 pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) {
-    let info = &l.info;
-    let mut win = 0;
-    for g in 0..info.num_window_groups {
-        let glen = info.window_group_len[g] as usize;
-        for sfb in 0..info.max_sfb {
-            let i = g * MAX_SFB + sfb;
-            if !mask[i] || l.band_type[i] >= NOISE_HCB || r.band_type[i] >= NOISE_HCB {
+    for group in l.info.groups() {
+        for band in group.bands() {
+            let index = band.index;
+            if !mask[index] || l.band_type[index] >= NOISE_HCB || r.band_type[index] >= NOISE_HCB {
                 continue;
             }
-            let s = info.swb[sfb] as usize;
-            let e = info.swb[sfb + 1] as usize;
-            for w in win..win + glen {
-                let (a, b) = (
-                    &mut l.coef[w * 128 + s..w * 128 + e],
-                    &mut r.coef[w * 128 + s..w * 128 + e],
-                );
-                for (x, y) in a.iter_mut().zip(b.iter_mut()) {
-                    let m = *x;
-                    let sd = *y;
-                    *x = m + sd;
-                    *y = m - sd;
+            for range in band.coefficients() {
+                let (left, right) = (&mut l.coef[range.clone()], &mut r.coef[range]);
+                for (mid, side) in left.iter_mut().zip(right) {
+                    let m = *mid;
+                    let s = *side;
+                    *mid = m + s;
+                    *side = m - s;
                 }
             }
         }
-        win += glen;
     }
 }
 
