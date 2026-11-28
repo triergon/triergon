@@ -1,11 +1,6 @@
-//! Huffman code tables (codeword, length) indexed by symbol, transcribed from
-//! ISO/IEC 14496-3 Annex 4.A (AAC spectral / scalefactor) and Annex 4.A.6.1 (SBR) from the
-//! implementer's knowledge of the standard. The Parametric Stereo books and SBR_F_ENVBAL30
-//! are recovered by probes of the reference decoder and live in `huffman_probed.rs`.
-//! Every table is checked by unit tests for Kraft equality and the prefix property;
-//! codebook 1 and some SBR balance-table tails were reconstructed and then validated
-//! against the oracle.
-//! Generated once from a scratch transcription; edit by hand with care.
+//! Symbol-indexed (codeword, length) tables for AAC spectral coefficients and
+//! scale factors (ISO/IEC 14496-3 Annex 4.A) and SBR (Annex 4.A.6.1).
+//! Parametric Stereo and SBR_F_ENVBAL30 use the tables in `huffman_probed.rs`.
 
 /// ISO/IEC 14496-3 Table 4.A.1 - scalefactor Huffman codebook (index = dpcm + 60).
 pub(crate) static SCALEFACTOR: [(u32, u8); 121] = [

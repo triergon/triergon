@@ -263,9 +263,14 @@ impl RawLcDecoder {
         Ok(Self { core })
     }
 
-    /// Set up an explicit program layout from the byte-aligned PCE in an
+    /// Sets up an explicit program layout from the byte-aligned PCE in an
     /// AudioSpecificConfig with channel configuration zero. Pass the complete
     /// `program_config_element()` field through its comment, starting at its tag.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an incomplete PCE, trailing bytes, an unsupported sample rate or
+    /// program layout, or a storage charge the pool cannot cover.
     pub fn with_program_config_in(
         frequency_index: u8,
         program_config: &[u8],
