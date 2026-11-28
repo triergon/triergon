@@ -444,9 +444,15 @@ impl GlyphLoad<'_> {
         let metrics = match &self.hinter {
             Hinter::Latin(metrics) => metrics,
             Hinter::Cjk(metrics) => {
-                hints.x_scale = x_scale;
-                hints.y_scale = y_scale;
-                hints.reload(outline, self.font.units_per_em(), work)?;
+                hints.reload(
+                    outline,
+                    Scale {
+                        x: x_scale,
+                        y: y_scale,
+                    },
+                    self.font.units_per_em(),
+                    work,
+                )?;
                 cjk::apply(hints, metrics, work)?;
                 hints.save(outline);
                 return Ok((0, pix_round(pp2x)));
@@ -463,9 +469,15 @@ impl GlyphLoad<'_> {
             }
             Hinter::Indic => return Err(Error::Unsupported("the Indic auto-hinter")),
         };
-        hints.x_scale = x_scale;
-        hints.y_scale = y_scale;
-        hints.reload(outline, self.font.units_per_em(), work)?;
+        hints.reload(
+            outline,
+            Scale {
+                x: x_scale,
+                y: y_scale,
+            },
+            self.font.units_per_em(),
+            work,
+        )?;
         let info = latin::Glyph {
             coverage: self.globals.coverage.entry(self.glyph.0),
             adjustment: self.globals.adjustment(self.glyph),
@@ -476,7 +488,9 @@ impl GlyphLoad<'_> {
         if scope == Scope::Outline {
             hints.save(outline);
         }
-        let edges = hints.axis[0].edges.as_slice();
+        let edges = hints.axis[hints::Dimension::Horizontal.index()]
+            .edges
+            .as_slice();
         let [first, .., last] = edges else {
             return Ok((0, pix_round(pp2x)));
         };

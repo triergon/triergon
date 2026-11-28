@@ -9,6 +9,7 @@
 //! positions wrap in 32 bits (see [`crate::fixed::wrap32`]).
 
 use crate::Orientation;
+use crate::fixed::Scale;
 use crate::fixed::wrap32::{div_fix, mul_fix, to_i32, wrap};
 use crate::outline::{Outline, PointKind};
 use crate::work::charge;
@@ -491,8 +492,7 @@ impl GlyphHints {
         }
     }
 
-    /// Loads the points of `outline`, in font units, scaling them by the
-    /// hints' scales, and finds each point's directions and whether it is
+    /// Loads the points of `outline`, in font units, scaling them by `scale`, and finds each point's directions and whether it is
     /// weak.
     ///
     /// Vectors shorter than a threshold of 20/2048 em (taxicab length) are
@@ -503,9 +503,12 @@ impl GlyphHints {
     pub(super) fn reload(
         &mut self,
         outline: &Outline,
+        scale: Scale,
         units_per_em: u16,
         work: &mut WorkBudget,
     ) -> Result<()> {
+        self.x_scale = scale.x;
+        self.y_scale = scale.y;
         let source = outline.points();
         let ends = outline.contour_ends();
         let count = ends.last().map_or(0, |&end| end as usize).min(source.len());
@@ -548,8 +551,8 @@ impl GlyphHints {
                     PointKind::Quadratic => PointFlags::CONIC,
                     PointKind::Cubic => PointFlags::CUBIC,
                 };
-                let ox = wrap(mul_fix(x, self.x_scale));
-                let oy = wrap(mul_fix(y, self.y_scale));
+                let ox = wrap(mul_fix(x, scale.x));
+                let oy = wrap(mul_fix(y, scale.y));
                 let point = Point {
                     flags,
                     in_dir: Direction::None,
@@ -1046,10 +1049,18 @@ mod tests {
         }
         outline.end_contour().unwrap();
         let mut hints = GlyphHints::new(&budget);
-        hints.x_scale = 0x2_0000;
-        hints.y_scale = 0x1_0000;
         let mut work = WorkBudget::new(1 << 20);
-        hints.reload(&outline, 2048, &mut work).unwrap();
+        hints
+            .reload(
+                &outline,
+                crate::fixed::Scale {
+                    x: 0x2_0000,
+                    y: 0x1_0000,
+                },
+                2048,
+                &mut work,
+            )
+            .unwrap();
         assert_eq!(
             hints.axis[Dimension::Horizontal.index()].major_dir,
             Direction::Down
