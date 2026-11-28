@@ -1,5 +1,4 @@
 //! Reads one finite metadata range through the reader's input cursor.
-use crate::step::Required;
 use crate::{Error, Result, ebml, element::ElementHeader, step::ParseStep, storage::SharedBytes};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
@@ -34,11 +33,10 @@ pub(crate) struct RangeLeafJob {
     header: ElementHeader,
     phase: Phase,
     size: usize,
-    // Plain buffer and result slots cost up to 0.069% more instructions on late-metadata views.
-    buffer: Option<BudgetVec<u8>>,
+    buffer: BudgetVec<u8>,
     span: Option<Bytes>,
     copied: usize,
-    result: Option<SharedBytes>,
+    result: SharedBytes,
     failed: bool,
     header_only: bool,
     read_left: Option<u64>,
@@ -76,10 +74,10 @@ impl RangeLeafJob {
             },
             phase: Phase::Header,
             size: 0,
-            buffer: Some(BudgetVec::new(input.budget())),
+            buffer: BudgetVec::new(input.budget()),
             span: None,
             copied: 0,
-            result: None,
+            result: SharedBytes::default(),
             failed: false,
             header_only: false,
             read_left: None,
@@ -226,7 +224,7 @@ impl RangeLeafJob {
                         self.header.id = id;
                         self.header.size = (!unknown).then_some(size);
                         self.header.data = input.position();
-                        self.result = Some(SharedBytes::default());
+                        self.result = SharedBytes::default();
                         self.phase = Phase::Done;
                         continue;
                     }
@@ -250,10 +248,7 @@ impl RangeLeafJob {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    self.buffer
-                        .as_mut()
-                        .required("missing range buffer")?
-                        .try_reserve_exact(self.size)?;
+                    self.buffer.try_reserve_exact(self.size)?;
                     self.phase = Phase::Body;
                 }
                 Phase::Body => {
@@ -263,8 +258,6 @@ impl RangeLeafJob {
                             return Ok(ParseStep::Yield);
                         }
                         self.buffer
-                            .as_mut()
-                            .required("missing range buffer")?
                             .try_extend_from_slice(&span[self.copied..self.copied + count])?;
                         self.copied += count;
                         if self.copied == span.len() {
@@ -273,7 +266,7 @@ impl RangeLeafJob {
                         }
                         continue;
                     }
-                    let have = self.buffer.as_ref().required("missing range buffer")?.len();
+                    let have = self.buffer.len();
                     if have == self.size {
                         self.phase = Phase::Freeze;
                         continue;
@@ -304,14 +297,14 @@ impl RangeLeafJob {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    let buffer = self.buffer.take().required("missing range buffer")?;
+                    let buffer = std::mem::replace(&mut self.buffer, BudgetVec::new(&self.pool));
                     match buffer.freeze() {
                         Ok(bytes) => {
-                            self.result = Some(SharedBytes::from_core(bytes));
+                            self.result = SharedBytes::from_core(bytes);
                             self.phase = Phase::Done;
                         }
                         Err(error) => {
-                            self.buffer = Some(error.value);
+                            self.buffer = error.value;
                             return Err(error.error);
                         }
                     }
@@ -319,11 +312,7 @@ impl RangeLeafJob {
                 Phase::Done => {
                     return Ok(ParseStep::Event(RangeLeaf {
                         header: self.header,
-                        data: self
-                            .result
-                            .as_ref()
-                            .required("missing range result")?
-                            .clone(),
+                        data: self.result.clone(),
                     }));
                 }
             }
