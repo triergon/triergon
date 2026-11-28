@@ -122,6 +122,29 @@ enum Phase {
         bytes: [u8; 38],
         read: usize,
     },
+    Children(Children),
+    Ready(Children),
+    Taken,
+}
+
+#[derive(Debug)]
+struct Children {
+    defaults: Defaults,
+    at: usize,
+    boxes: BudgetVec<Modifier>,
+    fonts: BudgetVec<FontRecord>,
+    font_table: FontTable,
+    step: Child,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontTable {
+    Missing,
+    Present,
+}
+
+#[derive(Debug)]
+enum Child {
     /// The header of the child box at `start`, read so far: 8 bytes, or 16
     /// when its size field is 1.
     Header {
@@ -164,8 +187,6 @@ enum Phase {
         font: FontRecord,
         paid: bool,
     },
-    Ready,
-    Taken,
 }
 
 /// Parses one tx3g sample description in a layout the caller names.
@@ -175,13 +196,6 @@ pub struct ConfigJob {
     layout: ConfigLayout,
     budget: Budget,
     limits: ConfigLimits,
-    /// The fixed fields, once read.
-    defaults: Option<Defaults>,
-    /// The next byte to read.
-    at: usize,
-    boxes: BudgetVec<Modifier>,
-    fonts: BudgetVec<FontRecord>,
-    ftab_seen: bool,
     unicode_font_names: bool,
     phase: Phase,
     failed: Option<Error>,
@@ -222,11 +236,6 @@ impl ConfigJob {
             layout,
             budget: pool.clone(),
             limits,
-            defaults: None,
-            at: 0,
-            boxes: BudgetVec::new(pool),
-            fonts: BudgetVec::new(pool),
-            ftab_seen: false,
             unicode_font_names: false,
             phase: Phase::Fixed {
                 bytes: [0; 38],
@@ -299,8 +308,7 @@ impl ConfigJob {
         if let Err(error) = result
             && !matches!(error, Error::Cancelled | Error::Backpressure { .. })
         {
-            self.fonts = BudgetVec::new(&self.budget);
-            self.boxes = BudgetVec::new(&self.budget);
+            self.phase = Phase::Taken;
             self.failed = Some(error);
         }
         result
@@ -308,16 +316,10 @@ impl ConfigJob {
     fn inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ConfigStatus> {
         loop {
             cancelled(cancel)?;
-            match self.phase {
-                Phase::Ready => return Ok(ConfigStatus::Ready),
-                Phase::Taken => return Err(Error::Invalid("tx3g config already taken")),
-                _ => {}
-            }
-            if work.remaining() == 0 {
-                return Ok(ConfigStatus::Yield);
-            }
-            let raw = self.raw.as_ref();
             match &mut self.phase {
+                Phase::Ready(_) => return Ok(ConfigStatus::Ready),
+                Phase::Taken => return Err(Error::Invalid("tx3g config already taken")),
+                _ if work.remaining() == 0 => return Ok(ConfigStatus::Yield),
                 Phase::Fixed { bytes, read } => {
                     let count = if self.layout == ConfigLayout::SampleEntryBody {
                         38
@@ -325,25 +327,89 @@ impl ConfigJob {
                         30
                     };
                     if *read < count {
-                        read_byte(raw, *read, bytes, read, work)?;
+                        read_byte(self.raw.as_ref(), *read, bytes, read, work)?;
                     } else {
-                        self.defaults = Some(Self::defaults(self.layout, bytes)?);
-                        self.at = count;
-                        self.phase = Phase::Header {
-                            start: count,
-                            bytes: [0; 16],
-                            read: 0,
-                        };
+                        self.phase = Phase::Children(Children {
+                            defaults: Self::defaults(self.layout, bytes)?,
+                            at: count,
+                            boxes: BudgetVec::new(&self.budget),
+                            fonts: BudgetVec::new(&self.budget),
+                            font_table: FontTable::Missing,
+                            step: Child::Header {
+                                start: count,
+                                bytes: [0; 16],
+                                read: 0,
+                            },
+                        });
                     }
                 }
-                Phase::Header { start, bytes, read } => {
+                Phase::Children(children) => {
+                    match children.read(
+                        self.raw.as_ref(),
+                        self.limits,
+                        self.unicode_font_names,
+                        work,
+                        cancel,
+                    )? {
+                        ConfigStatus::Yield => return Ok(ConfigStatus::Yield),
+                        ConfigStatus::Ready => {
+                            if let Phase::Children(children) =
+                                std::mem::replace(&mut self.phase, Phase::Taken)
+                            {
+                                self.phase = Phase::Ready(children);
+                            }
+                            return Ok(ConfigStatus::Ready);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /// Hands over the description once [`Self::poll`] returned
+    /// [`ConfigStatus::Ready`]; `Error::Invalid` before that and on a second
+    /// call, and the job's error after a failure.
+    pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<Configuration> {
+        cancelled(cancel)?;
+        if let Some(error) = self.failed {
+            return Err(error);
+        }
+        let phase = std::mem::replace(&mut self.phase, Phase::Taken);
+        let Phase::Ready(children) = phase else {
+            self.phase = phase;
+            return Err(Error::Invalid("tx3g config not ready"));
+        };
+        Ok(Configuration {
+            raw: self.raw.clone(),
+            layout: self.layout,
+            defaults: children.defaults,
+            fonts: children.fonts,
+            boxes: children.boxes,
+        })
+    }
+}
+
+impl Children {
+    fn read(
+        &mut self,
+        raw: &[u8],
+        limits: ConfigLimits,
+        unicode_font_names: bool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ConfigStatus> {
+        loop {
+            cancelled(cancel)?;
+            if work.remaining() == 0 {
+                return Ok(ConfigStatus::Yield);
+            }
+            match &mut self.step {
+                Child::Header { start, bytes, read } => {
                     if self.at == raw.len() && *read == 0 {
                         // TS 126 245 §5.16 requires a font table in the sample description.
-                        if !self.ftab_seen {
+                        if self.font_table == FontTable::Missing {
                             return Err(Error::Invalid("tx3g font table absent"));
                         }
-                        self.phase = Phase::Ready;
-                        continue;
+                        return Ok(ConfigStatus::Ready);
                     }
                     if *read == 0 {
                         *start = self.at;
@@ -360,20 +426,20 @@ impl ConfigJob {
                         continue;
                     }
                     let modifier = box_header(*bytes, *start, header, raw.len())?;
-                    if self.boxes.len() >= self.limits.max_boxes {
+                    if self.boxes.len() >= limits.max_boxes {
                         return Err(Error::Limit {
                             requested: self.boxes.len() + 1,
-                            maximum: self.limits.max_boxes,
+                            maximum: limits.max_boxes,
                         });
                     }
-                    self.phase = Phase::BoxCommit {
+                    self.step = Child::BoxCommit {
                         kind: modifier.kind,
                         range: modifier.range,
                         header,
                         paid: false,
                     };
                 }
-                Phase::BoxCommit {
+                Child::BoxCommit {
                     kind,
                     range,
                     header,
@@ -390,38 +456,38 @@ impl ConfigJob {
                         })
                         .map_err(|e| e.error)?;
                     if *kind == *b"ftab" {
-                        if self.ftab_seen {
+                        if self.font_table == FontTable::Present {
                             return Err(Error::Invalid("duplicate tx3g font table"));
                         }
-                        self.ftab_seen = true;
+                        self.font_table = FontTable::Present;
                         self.at = range.start + *header;
-                        self.phase = Phase::FontCount {
+                        self.step = Child::FontCount {
                             end: range.end,
                             bytes: [0; 2],
                             read: 0,
                         };
                     } else {
                         self.at = range.end;
-                        self.phase = Phase::Header {
+                        self.step = Child::Header {
                             start: range.end,
                             bytes: [0; 16],
                             read: 0,
                         };
                     }
                 }
-                Phase::FontCount { end, bytes, read } => {
+                Child::FontCount { end, bytes, read } => {
                     if *read < 2 {
                         read_byte(&raw[..*end], self.at, bytes, read, work)?;
                         self.at += 1;
                     } else {
                         let left = usize::from(u16::from_be_bytes(*bytes));
-                        if left > self.limits.max_fonts {
+                        if left > limits.max_fonts {
                             return Err(Error::Limit {
                                 requested: left,
-                                maximum: self.limits.max_fonts,
+                                maximum: limits.max_fonts,
                             });
                         }
-                        self.phase = Phase::FontHeader {
+                        self.step = Child::FontHeader {
                             end: *end,
                             left,
                             bytes: [0; 3],
@@ -429,7 +495,7 @@ impl ConfigJob {
                         };
                     }
                 }
-                Phase::FontHeader {
+                Child::FontHeader {
                     end,
                     left,
                     bytes,
@@ -439,7 +505,7 @@ impl ConfigJob {
                         if self.at != *end {
                             return Err(Error::Invalid("tx3g font table trailing bytes"));
                         }
-                        self.phase = Phase::Header {
+                        self.step = Child::Header {
                             start: self.at,
                             bytes: [0; 16],
                             read: 0,
@@ -459,13 +525,13 @@ impl ConfigJob {
                             return Err(Error::Truncated);
                         }
                         let name = self.at..name_end;
-                        let decoder = if self.unicode_font_names {
+                        let decoder = if unicode_font_names {
                             Name::Probe(Probe::new(name.clone(), Encoding::Tx3gInBand))
                         } else {
                             Name::Scalars(Cursor::new(name.clone(), Encoding::Utf8))
                         };
                         self.at = name.end;
-                        self.phase = Phase::FontName {
+                        self.step = Child::FontName {
                             end: *end,
                             left: *left,
                             font: FontRecord {
@@ -476,7 +542,7 @@ impl ConfigJob {
                         };
                     }
                 }
-                Phase::FontName {
+                Child::FontName {
                     end,
                     left,
                     font,
@@ -492,7 +558,7 @@ impl ConfigJob {
                         Poll::Yield => return Ok(ConfigStatus::Yield),
                         Poll::Ready(_) => {}
                         Poll::End => {
-                            self.phase = Phase::FontCommit {
+                            self.step = Child::FontCommit {
                                 end: *end,
                                 left: *left,
                                 font: font.clone(),
@@ -501,7 +567,7 @@ impl ConfigJob {
                         }
                     },
                 },
-                Phase::FontCommit {
+                Child::FontCommit {
                     end,
                     left,
                     font,
@@ -512,38 +578,15 @@ impl ConfigJob {
                         *paid = true;
                     }
                     self.fonts.try_push(font.clone()).map_err(|e| e.error)?;
-                    self.phase = Phase::FontHeader {
+                    self.step = Child::FontHeader {
                         end: *end,
                         left: *left - 1,
                         bytes: [0; 3],
                         read: 0,
                     };
                 }
-                // The loop's head returns in these phases.
-                Phase::Ready | Phase::Taken => {}
             }
         }
-    }
-    /// Hands over the description once [`Self::poll`] returned
-    /// [`ConfigStatus::Ready`]; `Error::Invalid` before that and on a second
-    /// call, and the job's error after a failure.
-    pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<Configuration> {
-        cancelled(cancel)?;
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        let (Phase::Ready, Some(defaults)) = (&self.phase, self.defaults) else {
-            return Err(Error::Invalid("tx3g config not ready"));
-        };
-        let result = Configuration {
-            raw: self.raw.clone(),
-            layout: self.layout,
-            defaults,
-            fonts: std::mem::replace(&mut self.fonts, BudgetVec::new(&self.budget)),
-            boxes: std::mem::replace(&mut self.boxes, BudgetVec::new(&self.budget)),
-        };
-        self.phase = Phase::Taken;
-        Ok(result)
     }
 }
 
