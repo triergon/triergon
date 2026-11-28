@@ -227,7 +227,7 @@ impl Decoder {
         })
     }
 
-    /// Selects the inverse coupling convention for subsequent packets.
+    /// Selects the coupling convention and how subsequent packets handle exhaustion.
     #[must_use]
     pub fn with_policy(mut self, policy: Policy) -> Self {
         self.policy = policy;
@@ -282,7 +282,21 @@ impl Decoder {
         }
         floors_read.inspect_err(|_| out.clear())?;
         // Spectral lines past `coded` are zero in every channel until the transform.
-        let coded = decode_residues(setup, mapping, r, half, floors, spectra, scratch);
+        let residue_start = *r;
+        let mut coded = decode_residues::<true>(setup, mapping, r, half, floors, spectra, scratch);
+        let exhausted = r.overrun();
+        if exhausted && self.policy == Policy::Specification {
+            // Replay only an exhausted residue to remove vectors decoded from implied bits.
+            coded = decode_exhausted_residues(
+                setup,
+                mapping,
+                residue_start,
+                half,
+                floors,
+                spectra,
+                scratch,
+            );
+        }
         for step in mapping.coupling.iter().rev() {
             let channels = [usize::from(step.magnitude), usize::from(step.angle)];
             let Some([magnitude, angle]) = spectra.disjoint_mut(channels) else {
@@ -297,7 +311,7 @@ impl Decoder {
         }
         apply_floors(setup, mapping, block, floors, spectra, coded);
         self.synthesize(block, out).inspect_err(|_| out.clear())?;
-        Ok(if r.overrun() {
+        Ok(if exhausted {
             Concealment::INPUT_TRUNCATED
         } else {
             Concealment::default()
@@ -409,7 +423,7 @@ fn decode_floors(
 /// Residue decode by submap (sections 4.3.3, 4.3.4): a channel's residue is coded if
 /// its floor is used or it is coupled with a channel whose floor is. Returns how many
 /// leading spectral lines of any channel may be nonzero.
-fn decode_residues(
+fn decode_residues<const ZERO_EXTEND: bool>(
     setup: &Setup,
     mapping: &Mapping,
     r: &mut LsbReader<'_>,
@@ -445,7 +459,7 @@ fn decode_residues(
             };
             count += 1;
         }
-        let lines = setup.residues[usize::from(submap.residue)].decode(
+        let lines = setup.residues[usize::from(submap.residue)].decode::<ZERO_EXTEND>(
             r,
             &setup.codebooks,
             half,
@@ -456,6 +470,20 @@ fn decode_residues(
         coded_lines = coded_lines.max(lines);
     }
     coded_lines
+}
+
+#[cold]
+#[inline(never)]
+fn decode_exhausted_residues(
+    setup: &Setup,
+    mapping: &Mapping,
+    mut r: LsbReader<'_>,
+    half: usize,
+    floors: &[ChannelFloor],
+    spectra: &mut Spectra,
+    scratch: &mut residue::Scratch,
+) -> usize {
+    decode_residues::<false>(setup, mapping, &mut r, half, floors, spectra, scratch)
 }
 
 /// The dot product of each channel's floor curve and residue (section 4.3.6) over the

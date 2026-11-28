@@ -113,17 +113,34 @@ impl Codebook {
     /// one 32-bit window of the reader at a time, so the reader is advanced once per
     /// window instead of once per codeword.
     #[inline(always)]
-    pub(crate) fn vectors(
+    pub(crate) fn vectors<const ZERO_EXTEND: bool>(
         &self,
         r: &mut LsbReader<'_>,
         count: usize,
         mut f: impl FnMut(&[f32]),
     ) -> bool {
+        if !ZERO_EXTEND {
+            return self.tail_vectors(r, count, f);
+        }
         let mut window = LsbWindow::new(r);
         for _ in 0..count {
             let Some(vector) = self.entry(&mut window).and_then(|e| self.vector_of(e)) else {
                 return false;
             };
+            f(vector);
+        }
+        true
+    }
+
+    /// Decodes only complete codewords.
+    fn tail_vectors(&self, r: &mut LsbReader<'_>, count: usize, mut f: impl FnMut(&[f32])) -> bool {
+        for _ in 0..count {
+            let Some(vector) = self.vector(r) else {
+                return false;
+            };
+            if r.overrun() {
+                return false;
+            }
             f(vector);
         }
         true

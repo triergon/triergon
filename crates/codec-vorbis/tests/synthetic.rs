@@ -231,6 +231,40 @@ fn reports_exhaustion_in_the_floor_and_residue_of_successful_packets() {
 }
 
 #[test]
+fn exhausted_residue_keeps_only_complete_vectors() {
+    use triergon_codec_vorbis::compat::ffmpeg::Policy;
+
+    let biased = laced(
+        &identification(1, 0x76),
+        &comment(),
+        &setup(1, 64, 768 << 21 | 0x10_0000, false),
+    );
+    let mut candidate = Decoder::new(&biased).unwrap();
+    let mut compatible = Decoder::new(&biased)
+        .unwrap()
+        .with_policy(Policy::Reference);
+    let mut control = decoder(1, Limits::default()).unwrap();
+    // Five residue bits fit after the floor: one full partition and one vector
+    // of the next. Codeword zero in the biased book adds a unit coefficient.
+    let short = audio(1, 0, 255, &[0; 5]);
+    let mut residue = [0; 48];
+    residue[1..3].fill(1);
+    residue[4] = 1;
+    let full = audio(1, 0, 255, &residue);
+    let mut actual = AudioFrame::default();
+    let mut expected = AudioFrame::default();
+    let mut extended = AudioFrame::default();
+    for _ in 0..2 {
+        let decoded = AudioDecoder::decode(&mut candidate, &short, &mut actual).unwrap();
+        assert_eq!(decoded.concealment, Concealment::INPUT_TRUNCATED);
+        control.decode(&full, &mut expected).unwrap();
+        compatible.decode(&short, &mut extended).unwrap();
+    }
+    assert_eq!(actual.planes, expected.planes);
+    assert_ne!(actual.planes, extended.planes);
+}
+
+#[test]
 fn malformed_packets_fail_without_disturbing_the_decoder() {
     let mut decoder = decoder(2, Limits::default()).unwrap();
     let mut frame = AudioFrame::default();

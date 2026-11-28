@@ -59,9 +59,9 @@ layout holds) at any sample rate.
   length 1, which reads one bit (errata 20150226), and a codebook without used entries,
   from which nothing decodes.
 - An exhausted floor packet contributes a silent block in every channel (Vorbis I
-  section 4.3.2). Residue reads past the packet end yield zero bits.
-  `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` also uses implied zero
-  bits while decoding floors. Floor 0 curves are evaluated in single precision.
+  section 4.3.2). An exhausted residue retains the values already decoded
+  (section 8.6.2). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` continues
+  floor and residue decoding with implied zero bits. Floor 0 curves use single precision.
 - Inverse coupling takes the positive branch only for a positive magnitude (Vorbis I
   section 4.3.5). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` takes that
   branch for either sign of zero as well.
