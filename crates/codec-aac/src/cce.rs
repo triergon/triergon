@@ -213,25 +213,19 @@ pub(crate) fn apply_spectral(
             continue;
         };
         let gains = &c.gains[list];
-        let info = c.cd.info;
-        let mut win = 0;
-        for g in 0..info.num_window_groups {
-            let glen = info.window_group_len[g] as usize;
-            for sfb in 0..info.max_sfb {
-                let i = g * MAX_SFB + sfb;
+        for group in c.cd.info.groups() {
+            for band in group.bands() {
+                let i = band.index;
                 if c.cd.band_type[i] == ZERO_HCB {
                     continue;
                 }
                 let gain = gains[i];
-                let s = info.swb[sfb] as usize;
-                let e = info.swb[sfb + 1] as usize;
-                for w in win..win + glen {
-                    for k in w * 128 + s..w * 128 + e {
-                        cd.coef[k] += gain * c.cd.coef[k];
+                for range in band.coefficients() {
+                    for (out, &source) in cd.coef[range.clone()].iter_mut().zip(&c.cd.coef[range]) {
+                        *out += gain * source;
                     }
                 }
             }
-            win += glen;
         }
     }
 }
