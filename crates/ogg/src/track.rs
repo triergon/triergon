@@ -11,24 +11,25 @@ use triergon_core::{Bytes, Error, TimeBase};
 /// The track identity is the serial number in the low 32 bits and the chain link
 /// (0 for the first) above them, so a link that reuses a serial is still a new track.
 #[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct Track {
+    pub(crate) config: Configuration,
+    pub(crate) headers: HeaderState,
+    pub(crate) end: Option<i64>,
+    /// Where the reference clock ended this track, for the next link.
+    pub(crate) reference_end: Option<i64>,
+    pub(crate) time_base: TimeBase,
     pub(crate) id: TrackId,
+    tag: [u8; 8],
+    /// Ticks from this link's time zero to the physical stream's.
+    pub(crate) offset: i64,
+    pub(crate) reference_shift: i64,
     pub(crate) serial: u32,
     pub(crate) link: u32,
     /// Position among the tracks of its link.
     pub(crate) position: u32,
     pub(crate) mapping: Mapping,
-    tag: [u8; 8],
     tag_len: u8,
-    pub(crate) config: Configuration,
-    pub(crate) time_base: TimeBase,
-    /// Ticks from this link's time zero to the physical stream's.
-    pub(crate) offset: i64,
-    pub(crate) headers: HeaderState,
-    pub(crate) end: Option<i64>,
-    /// Where the reference clock ended this track, for the next link.
-    pub(crate) reference_end: Option<i64>,
-    pub(crate) reference_shift: i64,
 }
 
 #[derive(Clone, Copy, Debug)]

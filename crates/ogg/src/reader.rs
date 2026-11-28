@@ -92,13 +92,14 @@ pub enum ReaderEvent {
 
 /// The state of one logical stream of the current link.
 #[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Stream {
-    serial: u32,
     track: Option<usize>,
-    assembler: Assembler,
-    previous: Previous,
     clock: Clock,
     reference: ReferenceClock,
+    assembler: Assembler,
+    previous: Previous,
+    serial: u32,
 }
 
 impl Stream {
@@ -161,7 +162,7 @@ impl AsMut<Slot> for Media {
 /// The page being processed; kept until every packet is handled, so a step that
 /// fails for want of memory resumes it.
 #[derive(Debug)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Current {
     stage: Stage,
     page: Page,
