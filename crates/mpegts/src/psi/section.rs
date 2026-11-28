@@ -284,7 +284,7 @@ impl SectionAssembler {
                     crc,
                 }));
             }
-            let Some(payload) = self.payload.as_ref() else {
+            let Some(payload) = self.payload.as_mut() else {
                 return if self.ended {
                     if length != 0 {
                         Err(Error::Truncated)
@@ -299,10 +299,6 @@ impl SectionAssembler {
                 if length != 0 {
                     return Err(Error::Invalid("PSI pointer before partial end"));
                 }
-                let payload = self
-                    .payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PSI payload missing"))?;
                 payload.fresh = true;
                 payload.stuffing = false;
                 continue;
@@ -322,10 +318,7 @@ impl SectionAssembler {
                 if count == 0 {
                     return Ok(AssemblyStep::Yield);
                 }
-                self.payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PSI payload missing"))?
-                    .position += count;
+                payload.position += count;
                 continue;
             }
             if payload.stuffing || (length == 0 && byte == 0xff) {
@@ -346,10 +339,6 @@ impl SectionAssembler {
                     return Err(Error::Invalid("PSI stuffing tail"));
                 }
                 work.take(count as u64);
-                let payload = self
-                    .payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PSI payload missing"))?;
                 payload.stuffing = true;
                 payload.position += count;
                 continue;
@@ -390,10 +379,7 @@ impl SectionAssembler {
                 self.crc.update_byte(byte);
             }
             work.take(count as u64 - 1);
-            self.payload
-                .as_mut()
-                .ok_or(Error::Invalid("PSI payload missing"))?
-                .position += count;
+            payload.position += count;
             if length + count == 3 {
                 let data = self
                     .buffer
