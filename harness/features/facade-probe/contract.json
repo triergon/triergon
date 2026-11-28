@@ -29775,38 +29775,6 @@
   ],
   "open_cases": [
     {
-      "id": "blocking-350-ts188-junk-1-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-350-ts188-junk-1-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-350-ts188-junk-1-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-350-ts188-junk-1-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-352-ts188-junk-128-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-352-ts188-junk-128-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-352-ts188-junk-128-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-352-ts188-junk-128-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
       "id": "blocking-353-ts188-junk-188-ts-377",
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     },
@@ -29820,38 +29788,6 @@
     },
     {
       "id": "blocking-354-ts188-junk-192-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-355-ts188-junk-32-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-355-ts188-junk-32-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-355-ts188-junk-32-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-355-ts188-junk-32-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-359-ts188-junk-7-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-359-ts188-junk-7-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-359-ts188-junk-7-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "blocking-359-ts188-junk-7-ts-whole",
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     },
     {
@@ -29887,38 +29823,6 @@
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     },
     {
-      "id": "sequential-350-ts188-junk-1-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-350-ts188-junk-1-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-350-ts188-junk-1-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-350-ts188-junk-1-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-352-ts188-junk-128-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-352-ts188-junk-128-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-352-ts188-junk-128-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-352-ts188-junk-128-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
       "id": "sequential-353-ts188-junk-188-ts-377",
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     },
@@ -29932,38 +29836,6 @@
     },
     {
       "id": "sequential-354-ts188-junk-192-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-355-ts188-junk-32-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-355-ts188-junk-32-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-355-ts188-junk-32-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-355-ts188-junk-32-ts-whole",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-359-ts188-junk-7-ts-2048",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-359-ts188-junk-7-ts-377",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-359-ts188-junk-7-ts-389",
-      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
-    },
-    {
-      "id": "sequential-359-ts188-junk-7-ts-whole",
       "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     }
   ]
