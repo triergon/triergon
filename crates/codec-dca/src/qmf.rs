@@ -146,38 +146,3 @@ impl<const TAPS: usize> Qmf<TAPS> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Qmf, QmfState};
-
-    /// Timing probe (development only): `cargo test --release -- --ignored qmf_speed --nocapture`.
-    #[test]
-    #[ignore = "timing probe; run on demand with --release"]
-    fn qmf_speed() {
-        fn probe<const TAPS: usize, const LEN: usize>(proto: &[f64; TAPS]) {
-            let n = TAPS / 16;
-            let q = Qmf::new(proto, 1.0);
-            let mut st = QmfState::<LEN>::new();
-            let mut x = vec![0.0f32; n];
-            let mut out = vec![0.0f32; n];
-            let iters = 2_000_000;
-            let t = std::time::Instant::now();
-            let mut acc = 0.0f32;
-            for i in 0..iters {
-                x.iter_mut()
-                    .enumerate()
-                    .for_each(|(k, v)| *v = ((i + k) % 7) as f32 - 3.0);
-                q.synth(&mut st, &x, &mut out);
-                acc += out[3];
-            }
-            let ns = t.elapsed().as_nanos() as f64 / iters as f64;
-            eprintln!(
-                "n={n}: {ns:.1} ns per block ({:.2} ns/sample) acc={acc}",
-                ns / n as f64
-            );
-        }
-        probe::<512, 512>(&crate::tables::QMF_NONPERFECT);
-        probe::<1024, 1024>(&crate::tables::X96_FIR);
-    }
-}

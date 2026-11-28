@@ -495,7 +495,6 @@ mod tests {
             err < 1e-4,
             "short err {err} scale {s2} vs long scale {scale}"
         );
-        eprintln!("long scale {scale} short scale {s2}");
     }
 
     #[test]
@@ -540,42 +539,5 @@ mod tests {
         let mut delay2 = [0f32; 256];
         t.short(&x, &mut delay2, &mut out);
         assert!(out.iter().any(|v| v.abs() > 1e-3));
-    }
-}
-
-#[cfg(test)]
-mod perf {
-    use super::*;
-    #[test]
-    #[ignore = "timing probe; run on demand with --release"]
-    fn imdct_speed() {
-        let mut t = Imdct::new();
-        let mut x = [0f32; 256];
-        for (i, v) in x.iter_mut().enumerate() {
-            *v = (i as f32 * 0.37).sin();
-        }
-        let mut d = [0f32; 256];
-        let mut o = [0f32; 256];
-        let n = 500_000;
-        let (mut long, mut short) = (f64::MAX, f64::MAX);
-        for _ in 0..7 {
-            let st = std::time::Instant::now();
-            for _ in 0..n {
-                t.long(&x, &mut d, &mut o);
-                x[3] += o[5] * 1e-9;
-            }
-            long = long.min(st.elapsed().as_secs_f64());
-            let st = std::time::Instant::now();
-            for _ in 0..n {
-                t.short(&x, &mut d, &mut o);
-                x[3] += o[5] * 1e-9;
-            }
-            short = short.min(st.elapsed().as_secs_f64());
-        }
-        eprintln!(
-            "long: {:.1} ns/call, short: {:.1} ns/call",
-            long / n as f64 * 1e9,
-            short / n as f64 * 1e9
-        );
     }
 }
