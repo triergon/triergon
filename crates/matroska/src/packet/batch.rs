@@ -271,7 +271,6 @@ enum Phase {
     Lace,
     Reserve,
     StartFrame,
-    Frame,
     Store,
     Publish,
     Ready,
@@ -360,6 +359,7 @@ enum SideJob {
     /// No side job: the block's own steps run.
     Idle,
     Group(GroupJob),
+    Restore(RestoreJob) = 2,
     StateCopy(StateCopyJob) = 3,
     StateChange(StateChangeJob) = 4,
 }
@@ -389,7 +389,6 @@ pub(crate) struct PacketBatchJob {
     staged: Staged,
     frame: usize,
     publish: usize,
-    restore: Option<RestoreJob>,
     ready: SharedBytes,
     decoded_capacity: usize,
     failed: bool,
@@ -442,7 +441,6 @@ impl PacketBatchJob {
             staged: Staged::Single(None),
             frame: 0,
             publish: 0,
-            restore: None,
             ready: SharedBytes::default(),
             decoded_capacity: 0,
             failed: false,
@@ -526,6 +524,14 @@ impl PacketBatchJob {
                             self.discard = group.discard_padding_ns().unwrap_or(0);
                             self.group = Some(group);
                             self.side = SideJob::Idle;
+                        }
+                        other => return crate::step::pending(other),
+                    },
+                    SideJob::Restore(job) => match job.step(work, cancel)? {
+                        ParseStep::Event(bytes) => {
+                            self.ready = bytes;
+                            self.side = SideJob::Idle;
+                            self.phase = Phase::Store;
                         }
                         other => return crate::step::pending(other),
                     },
@@ -705,28 +711,15 @@ impl PacketBatchJob {
                         } else {
                             RestorePlan::header(track.packet_prefix.clone())
                         };
-                        self.restore = Some(RestoreJob::new(
+                        self.side = SideJob::Restore(RestoreJob::new(
                             self.source.slice(range)?,
                             plan,
                             self.limits,
                             limit,
                             self.live_configuration()?.budget(),
                         )?);
-                        self.phase = Phase::Frame;
+                        continue 'side;
                     }
-                    Phase::Frame => match self
-                        .restore
-                        .as_mut()
-                        .required("missing frame restore")?
-                        .step(work, cancel)?
-                    {
-                        ParseStep::Event(bytes) => {
-                            self.ready = bytes;
-                            self.restore = None;
-                            self.phase = Phase::Store;
-                        }
-                        other => return crate::step::pending(other),
-                    },
                     Phase::Store => {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
@@ -849,12 +842,15 @@ impl PacketBatchJob {
     }
 }
 
-// At most one of the side job and the lace is live: the same slots as one job.
+// Preserve the charge traversal order during a suspended frame restore.
 crate::storage::usage::storage!(PacketBatchJob, |s| [
     s.source,
     s.configuration,
     s.staged,
-    s.restore,
+    match &s.side {
+        SideJob::Restore(job) => Some(job),
+        _ => None,
+    },
     matches!(s.phase, Phase::Store).then_some(&s.ready),
     s.side,
     s.lace,
@@ -884,7 +880,7 @@ impl crate::storage::usage::Storage for Staged {
 impl crate::storage::usage::Storage for SideJob {
     fn storage_slots(&self) -> Result<usize> {
         match self {
-            Self::Idle => Ok(0),
+            Self::Idle | Self::Restore(_) => Ok(0),
             Self::Group(job) => crate::storage::usage::Storage::storage_slots(job),
             Self::StateCopy(job) => crate::storage::usage::Storage::storage_slots(job),
             Self::StateChange(job) => crate::storage::usage::Storage::storage_slots(job),
@@ -892,7 +888,7 @@ impl crate::storage::usage::Storage for SideJob {
     }
     fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
         match self {
-            Self::Idle => Ok(None),
+            Self::Idle | Self::Restore(_) => Ok(None),
             Self::Group(job) => crate::storage::usage::Storage::storage_owner(job, index),
             Self::StateCopy(job) => crate::storage::usage::Storage::storage_owner(job, index),
             Self::StateChange(job) => crate::storage::usage::Storage::storage_owner(job, index),

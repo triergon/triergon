@@ -147,7 +147,6 @@ impl SimplePacketJob {
             staged: Staged::Single(self.staged.take()),
             frame: 0,
             publish: 0,
-            restore: None,
             ready: SharedBytes::default(),
             decoded_capacity: 0,
             failed: self.failed,
