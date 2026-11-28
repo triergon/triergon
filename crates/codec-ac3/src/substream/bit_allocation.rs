@@ -22,7 +22,7 @@ impl Substream {
         let mut rerun_all = BaRerun::Nothing;
         if !eac3 || self.bamode {
             if br.bit() {
-                self.ba = BaParams {
+                self.allocation.params = BaParams {
                     sdcycod: br.read(2) as u8,
                     fdcycod: br.read(2) as u8,
                     sgaincod: br.read(2) as u8,
@@ -41,8 +41,8 @@ impl Substream {
                 dbpbcod: 2,
                 floorcod: 7,
             };
-            if self.ba != def {
-                self.ba = def;
+            if self.allocation.params != def {
+                self.allocation.params = def;
                 rerun_all = rerun_all.max(BaRerun::Mask);
             }
         }
@@ -55,8 +55,8 @@ impl Substream {
                 br.bit()
             };
             if cplleake {
-                self.cplfleak = br.read(3) as u8;
-                self.cplsleak = br.read(3) as u8;
+                self.allocation.fast_leak = br.read(3) as u8;
+                self.allocation.slow_leak = br.read(3) as u8;
                 self.ba_rerun[CPL] = self.ba_rerun[CPL].max(BaRerun::Mask);
             } else if !eac3 && new_cpl_strategy && blk == 0 {
                 return Err(bad("coupling leak info missing"));
@@ -78,18 +78,18 @@ impl Substream {
         let eac3 = self.eac3;
         if !eac3 {
             if br.bit() {
-                self.csnroffst = br.read(6) as u8;
+                self.allocation.coarse_offset = br.read(6) as u8;
                 if cplinu {
-                    self.fsnroffst[CPL] = br.read(4) as u8;
-                    self.fgaincod[CPL] = br.read(3) as u8;
+                    self.allocation.fine_offset[CPL] = br.read(4) as u8;
+                    self.allocation.fast_gain[CPL] = br.read(3) as u8;
                 }
                 for ch in 0..nfch {
-                    self.fsnroffst[ch] = br.read(4) as u8;
-                    self.fgaincod[ch] = br.read(3) as u8;
+                    self.allocation.fine_offset[ch] = br.read(4) as u8;
+                    self.allocation.fast_gain[ch] = br.read(3) as u8;
                 }
                 if self.lfeon {
-                    self.fsnroffst[LFE] = br.read(4) as u8;
-                    self.fgaincod[LFE] = br.read(3) as u8;
+                    self.allocation.fine_offset[LFE] = br.read(4) as u8;
+                    self.allocation.fast_gain[LFE] = br.read(3) as u8;
                 }
                 rerun_all = rerun_all.max(BaRerun::Mask);
             } else if blk == 0 {
@@ -97,12 +97,12 @@ impl Substream {
             }
         } else {
             if self.snroffststr == 0 {
-                if blk == 0 || self.csnroffst != self.frmcsnroffst {
+                if blk == 0 || self.allocation.coarse_offset != self.frmcsnroffst {
                     rerun_all = rerun_all.max(BaRerun::Bap);
                 }
-                self.csnroffst = self.frmcsnroffst;
+                self.allocation.coarse_offset = self.frmcsnroffst;
                 let f = self.frmfsnroffst;
-                for v in &mut self.fsnroffst {
+                for v in &mut self.allocation.fine_offset {
                     if *v != f {
                         rerun_all = rerun_all.max(BaRerun::Bap);
                     }
@@ -111,19 +111,19 @@ impl Substream {
             } else {
                 let snroffste = blk == 0 || br.bit();
                 if snroffste {
-                    self.csnroffst = br.read(6) as u8;
+                    self.allocation.coarse_offset = br.read(6) as u8;
                     if self.snroffststr == 1 {
                         let f = br.read(4) as u8;
-                        self.fsnroffst = [f; NCH];
+                        self.allocation.fine_offset = [f; NCH];
                     } else {
                         if cplinu {
-                            self.fsnroffst[CPL] = br.read(4) as u8;
+                            self.allocation.fine_offset[CPL] = br.read(4) as u8;
                         }
                         for ch in 0..nfch {
-                            self.fsnroffst[ch] = br.read(4) as u8;
+                            self.allocation.fine_offset[ch] = br.read(4) as u8;
                         }
                         if self.lfeon {
-                            self.fsnroffst[LFE] = br.read(4) as u8;
+                            self.allocation.fine_offset[LFE] = br.read(4) as u8;
                         }
                     }
                     rerun_all = rerun_all.max(BaRerun::Bap);
@@ -143,8 +143,8 @@ impl Substream {
                 }
             }
             for ch in 0..NCH {
-                if self.fgaincod[ch] != new[ch] {
-                    self.fgaincod[ch] = new[ch];
+                if self.allocation.fast_gain[ch] != new[ch] {
+                    self.allocation.fast_gain[ch] = new[ch];
                     self.ba_rerun[ch] = self.ba_rerun[ch].max(BaRerun::Mask);
                 }
             }
@@ -217,9 +217,11 @@ impl Substream {
     }
 
     pub(super) fn run_bit_allocation(&mut self, cplinu: bool) -> Result<(), E> {
-        let all_zero_snr = self.csnroffst == 0
-            && self.coded_channels().all(|ch| self.fsnroffst[ch] == 0)
-            && (!cplinu || self.fsnroffst[CPL] == 0);
+        let all_zero_snr = self.allocation.coarse_offset == 0
+            && self
+                .coded_channels()
+                .all(|ch| self.allocation.fine_offset[ch] == 0)
+            && (!cplinu || self.allocation.fine_offset[CPL] == 0);
         let chans: [usize; 7] = [0, 1, 2, 3, 4, CPL, LFE];
         for &ch in &chans {
             let present = if ch == CPL {
@@ -260,21 +262,23 @@ impl Substream {
                     end,
                     fscod: self.hth_idx,
                     rate_shift: self.rate_shift,
-                    params: self.ba,
-                    fgain: FASTGAIN[self.fgaincod[ch] as usize],
-                    cpl_leak: (ch == CPL).then_some((self.cplfleak, self.cplsleak)),
+                    params: self.allocation.params,
+                    fgain: FASTGAIN[self.allocation.fast_gain[ch] as usize],
+                    cpl_leak: (ch == CPL)
+                        .then_some((self.allocation.fast_leak, self.allocation.slow_leak)),
                     dba: &self.dba[ch],
                 };
                 bitalloc::stage_mask(&p, cache).map_err(bad)?;
             }
-            let snroffset =
-                ((((self.csnroffst as i32) - 15) << 4) + self.fsnroffst[ch] as i32) << 2;
+            let snroffset = ((((self.allocation.coarse_offset as i32) - 15) << 4)
+                + self.allocation.fine_offset[ch] as i32)
+                << 2;
             bitalloc::stage_bap(
                 cache,
                 start,
                 end,
                 snroffset,
-                self.ba.floorcod,
+                self.allocation.params.floorcod,
                 self.aht[ch],
                 &mut self.bap[ch],
             );

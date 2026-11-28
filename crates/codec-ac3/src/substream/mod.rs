@@ -141,6 +141,17 @@ struct Coupling {
 
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
+struct BitAllocation {
+    params: BaParams,
+    coarse_offset: u8,
+    fine_offset: [u8; NCH],
+    fast_gain: [u8; NCH],
+    fast_leak: u8,
+    slow_leak: u8,
+}
+
+#[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Substream {
     phsflginu_pos: Option<usize>,
     pub downmix: DownmixCodes,
@@ -221,12 +232,7 @@ pub(crate) struct Substream {
     frmcsnroffst: u8,
     frmfsnroffst: u8,
     spxattencod: [u8; 5],
-    ba: BaParams,
-    csnroffst: u8,
-    fsnroffst: [u8; NCH],
-    fgaincod: [u8; NCH],
-    cplfleak: u8,
-    cplsleak: u8,
+    allocation: BitAllocation,
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -333,12 +339,14 @@ impl Substream {
             bap: [[0; 256]; NCH],
             ba_rerun: [BaRerun::Psd; NCH],
             ba_cache: Default::default(),
-            ba: BaParams::default(),
-            csnroffst: 0,
-            fsnroffst: [0; NCH],
-            fgaincod: [0; NCH],
-            cplfleak: 0,
-            cplsleak: 0,
+            allocation: BitAllocation {
+                params: BaParams::default(),
+                coarse_offset: 0,
+                fine_offset: [0; NCH],
+                fast_gain: [0; NCH],
+                fast_leak: 0,
+                slow_leak: 0,
+            },
             dba: [Dba::default(); NCH],
             aht_coef: [[[0.0; 256]; 6]; NCH],
             icoef: [[0; 256]; NCH],
