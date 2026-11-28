@@ -27,7 +27,7 @@ fn input(p: &Budget, label: &[u8], suffix: &[u8]) -> Input {
     }
 }
 fn run(p: &Budget, i: Input, q: u64) -> triergon_subtitles::compat::charset::PacketView {
-    let mut j = AssPacketJob::new(i, p, Limits::default(), 7).unwrap();
+    let mut j = AssPacketJob::new(p, i, Limits::default(), 7).unwrap();
     let c = AtomicBool::new(false);
     for _ in 0..100000 {
         if j.poll(&mut WorkBudget::new(q), &c).unwrap() == PacketStatus::Ready {
@@ -38,7 +38,7 @@ fn run(p: &Budget, i: Input, q: u64) -> triergon_subtitles::compat::charset::Pac
 }
 fn decode(p: &Budget, raw: &[u8], profile: M) -> Result<Vec<u8>, Error> {
     let b = Bytes::copy_from_slice(p, raw).unwrap();
-    let mut j = CharsetJob::new(&b, None, Charset::Multibyte(profile), p, Limits::default())?;
+    let mut j = CharsetJob::new(p, &b, None, Charset::Multibyte(profile), Limits::default())?;
     let c = AtomicBool::new(false);
     for _ in 0..100 {
         if j.poll(&mut WorkBudget::new(4096), &c)? == CharsetStatus::Ready {
@@ -191,7 +191,7 @@ fn unsupported_label_retains_source_without_guess() {
 fn work_zero_does_not_advance_and_cancel_resumes() {
     let p = Budget::new(1 << 20).unwrap();
     let mut j =
-        AssPacketJob::new(input(&p, b"cp932", &[0xf0, 0x40]), &p, Limits::default(), 7).unwrap();
+        AssPacketJob::new(&p, input(&p, b"cp932", &[0xf0, 0x40]), Limits::default(), 7).unwrap();
     let c = AtomicBool::new(false);
     let used = p.used();
     for _ in 0..10 {
@@ -225,17 +225,17 @@ fn foreign_label_configuration_and_generation_are_validated() {
     let mut i = input(&p, b"gbk", b"A");
     i.charset_label = Some(Bytes::copy_from_slice(&other, b"gbk").unwrap());
     assert!(matches!(
-        AssPacketJob::new(i, &p, Limits::default(), 7),
+        AssPacketJob::new(&p, i, Limits::default(), 7),
         Err(Error::ForeignPool)
     ));
     let mut i = input(&p, b"gbk", b"A");
     i.codec_private = Some(Bytes::copy_from_slice(&other, b"cfg").unwrap());
     assert!(matches!(
-        AssPacketJob::new(i, &p, Limits::default(), 7),
+        AssPacketJob::new(&p, i, Limits::default(), 7),
         Err(Error::ForeignPool)
     ));
     assert!(matches!(
-        AssPacketJob::new(input(&p, b"gbk", b"A"), &p, Limits::default(), 8),
+        AssPacketJob::new(&p, input(&p, b"gbk", b"A"), Limits::default(), 8),
         Err(Error::StaleGeneration { .. })
     ));
 }
@@ -245,7 +245,7 @@ fn unsupported_format_is_not_assumed_validated() {
     let mut i = input(&p, b"gbk", b"A");
     i.format = Format::Utf8Packet;
     assert!(matches!(
-        AssPacketJob::new(i, &p, Limits::default(), 7),
+        AssPacketJob::new(&p, i, Limits::default(), 7),
         Err(Error::Unsupported(_))
     ));
 }
@@ -256,7 +256,7 @@ fn decoded_limit_retains_source_as_refusal() {
         max_decoded_bytes: 20,
         ..Limits::default()
     };
-    let mut j = AssPacketJob::new(input(&p, b"cp932", &[0xf0, 0x40]), &p, lim, 7).unwrap();
+    let mut j = AssPacketJob::new(&p, input(&p, b"cp932", &[0xf0, 0x40]), lim, 7).unwrap();
     let c = AtomicBool::new(false);
     for _ in 0..2000 {
         if j.poll(&mut WorkBudget::new(1), &c).unwrap() == PacketStatus::Ready {
@@ -317,10 +317,10 @@ fn whole_free_big5_charmap_is_checked_independently() {
         for q in [1, 7, 4096] {
             let bytes = Bytes::copy_from_slice(&p, &raw).unwrap();
             let mut j = CharsetJob::new(
+                &p,
                 &bytes,
                 None,
                 Charset::Multibyte(RECEIVER_BIG5),
-                &p,
                 Limits::default(),
             )
             .unwrap();
@@ -370,7 +370,7 @@ fn pressure_retry_never_consumes_unbudgeted_work_or_discards_source() {
     let p = Budget::new(4096).unwrap();
     let i = input(&p, b"cp932", &[0xf0, 0x40]);
     let raw = i.payload.clone();
-    let mut j = AssPacketJob::new(i, &p, Limits::default(), 7).unwrap();
+    let mut j = AssPacketJob::new(&p, i, Limits::default(), 7).unwrap();
     let held = p.reserve(p.available()).unwrap();
     let c = AtomicBool::new(false);
     let mut pressure = false;
@@ -411,7 +411,7 @@ fn source_limit_is_checked_before_opaque_publication() {
         ..Limits::default()
     };
     assert!(matches!(
-        AssPacketJob::new(input(&p, b"gbk", b""), &p, l, 7),
+        AssPacketJob::new(&p, input(&p, b"gbk", b""), l, 7),
         Err(Error::Limit { .. })
     ));
 }
@@ -419,7 +419,7 @@ fn source_limit_is_checked_before_opaque_publication() {
 fn take_before_ready_and_repeated_take_are_explicit() {
     let p = Budget::new(4096).unwrap();
     let c = AtomicBool::new(false);
-    let mut j = AssPacketJob::new(input(&p, b"gbk", b"A"), &p, Limits::default(), 7).unwrap();
+    let mut j = AssPacketJob::new(&p, input(&p, b"gbk", b"A"), Limits::default(), 7).unwrap();
     assert!(j.take_output(&c).is_err());
     for _ in 0..1000 {
         if j.poll(&mut WorkBudget::new(1), &c).unwrap() == PacketStatus::Ready {
@@ -547,7 +547,7 @@ fn an_euc_kr_truncated_tail_work_zero_and_cancel_keep_the_source() {
     let p = Budget::new(1 << 20).unwrap();
     let i = input(&p, b"euc-kr", &[0xa2, 0xe8, 0xa2]);
     let original = i.payload.clone();
-    let mut j = AssPacketJob::new(i, &p, Limits::default(), 7).unwrap();
+    let mut j = AssPacketJob::new(&p, i, Limits::default(), 7).unwrap();
     let c = AtomicBool::new(false);
     let used = p.used();
     assert_eq!(

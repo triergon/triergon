@@ -190,25 +190,25 @@ impl ConfigJob {
     /// Like [`Self::new`], but a font name may also be UTF-16BE after a FEFF
     /// byte-order mark, as TS 126 245 strings may be.
     pub fn new_unicode_fonts(
+        pool: &Budget,
         raw: &Bytes,
         layout: ConfigLayout,
-        budget: &Budget,
         limits: ConfigLimits,
     ) -> Result<Self> {
-        let mut job = Self::new(raw, layout, budget, limits)?;
+        let mut job = Self::new(pool, raw, layout, limits)?;
         job.unicode_font_names = true;
         Ok(job)
     }
     /// Starts on `raw` in `layout`; font names must be UTF-8. Fails with
-    /// `Error::ForeignPool` when `raw` is not charged to `budget` and
+    /// `Error::ForeignPool` when `raw` is not charged to `pool` and
     /// `Error::Limit` when it is longer than `limits.max_bytes`.
     pub fn new(
+        pool: &Budget,
         raw: &Bytes,
         layout: ConfigLayout,
-        budget: &Budget,
         limits: ConfigLimits,
     ) -> Result<Self> {
-        if !raw.belongs_to(budget) {
+        if !raw.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
         if raw.len() > limits.max_bytes {
@@ -220,12 +220,12 @@ impl ConfigJob {
         Ok(Self {
             raw: raw.clone(),
             layout,
-            budget: budget.clone(),
+            budget: pool.clone(),
             limits,
             defaults: None,
             at: 0,
-            boxes: BudgetVec::new(budget),
-            fonts: BudgetVec::new(budget),
+            boxes: BudgetVec::new(pool),
+            fonts: BudgetVec::new(pool),
             ftab_seen: false,
             unicode_font_names: false,
             phase: Phase::Fixed {

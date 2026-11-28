@@ -187,7 +187,7 @@ impl AssPacketJob {
     /// [`Format::OpaqueAss`] with [`Encoding::Opaque`]; an input that
     /// [`Extractor::provide`] refuses for `generation` and `limits` fails
     /// with its error.
-    pub fn new(input: Input, pool: &Budget, limits: Limits, generation: u64) -> Result<Self> {
+    pub fn new(pool: &Budget, input: Input, limits: Limits, generation: u64) -> Result<Self> {
         if input.format != Format::OpaqueAss || input.encoding != Encoding::Opaque {
             return Err(Error::Unsupported("receiver requires opaque ASS packet"));
         }
@@ -284,10 +284,10 @@ impl Step {
                         result => result?,
                     };
                     *self = Self::Convert(CharsetJob::new(
+                        label.pool,
                         &source.input.payload,
                         source.input.charset_label.as_ref(),
                         charset,
-                        label.pool,
                         label.limits,
                     )?);
                 }

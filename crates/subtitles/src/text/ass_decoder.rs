@@ -99,10 +99,10 @@ impl Decoder {
             _ if packet.is_empty() => self.nothing = true,
             Some((label, charset)) => {
                 self.converter = Some(CharsetJob::new(
+                    &self.pool,
                     packet,
                     Some(label),
                     *charset,
-                    &self.pool,
                     self.limits,
                 )?);
             }

@@ -97,7 +97,7 @@ fn packet_conversion(
 ) -> triergon_core::Result<Option<Vec<u8>>> {
     let mut input = packet_input(Bytes::copy_from_slice(pool, input)?, Format::OpaqueAss);
     input.charset_label = Some(Bytes::copy_from_slice(pool, label)?);
-    let mut job = AssPacketJob::new(input, pool, Limits::default(), 0)?;
+    let mut job = AssPacketJob::new(pool, input, Limits::default(), 0)?;
     while job.poll(&mut WorkBudget::new(1024), cancel)? == PacketStatus::Yield {}
     Ok(job.take_output(cancel)?.visible().map(<[u8]>::to_vec))
 }
@@ -112,7 +112,7 @@ fn stream_conversion(
 ) -> Result<(), String> {
     let convert = || -> triergon_core::Result<Bytes> {
         let source = Bytes::copy_from_slice(pool, input)?;
-        let mut job = CharsetJob::new(&source, None, charset, pool, Limits::default())?;
+        let mut job = CharsetJob::new(pool, &source, None, charset, Limits::default())?;
         while job.poll(&mut WorkBudget::new(1024), cancel)? == CharsetStatus::Yield {}
         Ok(job.take_output(cancel)?.utf8)
     };
@@ -158,7 +158,7 @@ fn refused_offset(
     } else {
         for (offset, &byte) in input.iter().enumerate() {
             let one = Bytes::copy_from_slice(pool, &[byte]).map_err(|error| error.to_string())?;
-            let mut job = CharsetJob::new(&one, None, charset, pool, Limits::default())
+            let mut job = CharsetJob::new(pool, &one, None, charset, Limits::default())
                 .map_err(|error| error.to_string())?;
             if job.poll(&mut WorkBudget::new(16), cancel).is_err() {
                 return Ok(offset);

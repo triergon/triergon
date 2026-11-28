@@ -212,10 +212,10 @@ impl SemanticJob {
     /// `ConfigJob::new_unicode_fonts` refuse the input (`Error::StaleGeneration`,
     /// `Error::ForeignPool`, `Error::Limit`). The input is left as it was.
     pub fn new(
+        pool: &Budget,
         input: &Input,
         layout: Option<ConfigLayout>,
         track_timescale: Option<u32>,
-        pool: &Budget,
         limits: SemanticLimits,
         generation: u64,
     ) -> Result<Self> {
@@ -228,12 +228,12 @@ impl SemanticJob {
         Extractor::tx3g_iso_boxes(pool, limits.text, generation).check_input(input)?;
         let description = match layout {
             Some(layout) => Some(ConfigJob::new_unicode_fonts(
+                pool,
                 input
                     .codec_private
                     .as_ref()
                     .ok_or(Error::Invalid("tx3g description layout without source"))?,
                 layout,
-                pool,
                 limits.config,
             )?),
             None => None,
@@ -456,7 +456,7 @@ impl Fonts {
                     Charset::Utf8
                 };
                 self.font =
-                    FontStep::Convert(CharsetJob::new(&bytes, None, charset, pool, limits)?);
+                    FontStep::Convert(CharsetJob::new(pool, &bytes, None, charset, limits)?);
             }
             FontStep::Convert(job) => {
                 if job.poll(work, cancel)? == CharsetStatus::Yield {

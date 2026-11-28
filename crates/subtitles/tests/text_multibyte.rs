@@ -17,10 +17,10 @@ fn decode(raw: &[u8], profile: M, quantum: u64) -> Result<Vec<u8>, Error> {
     let pool = Budget::new(1024 * 1024).unwrap();
     let source = Bytes::copy_from_slice(&pool, raw).unwrap();
     let mut job = CharsetJob::new(
+        &pool,
         &source,
         None,
         Charset::Multibyte(profile),
-        &pool,
         Limits::default(),
     )?;
     let cancel = AtomicBool::new(false);
@@ -829,10 +829,10 @@ fn complete_validation_refuses_malformed_tail_before_any_output() {
     let pool = Budget::new(8192).unwrap();
     let raw = Bytes::copy_from_slice(&pool, &[b'A', 0xd6, 0xd0, 0xff]).unwrap();
     let mut job = CharsetJob::new(
+        &pool,
         &raw,
         None,
         Charset::Multibyte(M::GBK),
-        &pool,
         Limits::default(),
     )
     .unwrap();
@@ -859,10 +859,10 @@ fn declared_label_pool_and_backing_source_owner_survive_conversion() {
     let label = Bytes::copy_from_slice(&pool, b"contradictory/windows-1251").unwrap();
     let cancel = AtomicBool::new(false);
     let mut job = CharsetJob::new(
+        &pool,
         &raw,
         Some(&label),
         Charset::Multibyte(M::GBK),
-        &pool,
         Limits::default(),
     )
     .unwrap();
@@ -894,20 +894,20 @@ fn foreign_source_and_label_rejected_without_consuming_caller_owners() {
     let foreign = Bytes::copy_from_slice(&other, b"B").unwrap();
     assert!(matches!(
         CharsetJob::new(
+            &pool,
             &foreign,
             None,
             Charset::Multibyte(M::GBK),
-            &pool,
             Limits::default()
         ),
         Err(Error::ForeignPool)
     ));
     assert!(matches!(
         CharsetJob::new(
+            &pool,
             &source,
             Some(&foreign),
             Charset::Multibyte(M::GBK),
-            &pool,
             Limits::default()
         ),
         Err(Error::ForeignPool)
@@ -924,7 +924,7 @@ fn decoded_byte_cap_checks_real_expansion_without_truncation() {
         max_decoded_bytes: 2,
         ..Limits::default()
     };
-    let mut job = CharsetJob::new(&raw, None, Charset::Multibyte(M::GBK), &pool, limits).unwrap();
+    let mut job = CharsetJob::new(&pool, &raw, None, Charset::Multibyte(M::GBK), limits).unwrap();
     assert_eq!(
         job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
         Err(Error::Limit {
@@ -940,10 +940,10 @@ fn zero_work_job_has_no_progress_or_allocation() {
     let pool = Budget::new(4096).unwrap();
     let raw = Bytes::copy_from_slice(&pool, &[0xd6, 0xd0]).unwrap();
     let mut job = CharsetJob::new(
+        &pool,
         &raw,
         None,
         Charset::Multibyte(M::GBK),
-        &pool,
         Limits::default(),
     )
     .unwrap();
@@ -970,10 +970,10 @@ fn job_cancellation_at_each_single_unit_boundary_is_resumable() {
         let pool = Budget::new(8192).unwrap();
         let source = Bytes::copy_from_slice(&pool, &raw).unwrap();
         let mut job = CharsetJob::new(
+            &pool,
             &source,
             None,
             Charset::Multibyte(M::GBK),
-            &pool,
             Limits::default(),
         )
         .unwrap();
@@ -1006,10 +1006,10 @@ fn retained_output_pressure_retries_without_replaying_or_losing_source() {
     let pressure = pool.reserve(pool.limit() - pool.used()).unwrap();
     let cancel = AtomicBool::new(false);
     let mut job = CharsetJob::new(
+        &pool,
         &raw,
         None,
         Charset::Multibyte(M::GBK),
-        &pool,
         Limits::default(),
     )
     .unwrap();

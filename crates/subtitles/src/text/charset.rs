@@ -195,14 +195,14 @@ pub struct CharsetJob {
 }
 impl CharsetJob {
     /// A job converting `source`, declared with `label`, from `charset`.
-    /// `Error::ForeignPool` when either is not charged to `budget`;
+    /// `Error::ForeignPool` when either is not charged to `pool`;
     /// `Error::Limit` when the source exceeds `limits.max_input_bytes` or
     /// the label `limits.max_label_bytes`.
     pub fn new(
+        pool: &Budget,
         source: &Bytes,
         label: Option<&Bytes>,
         charset: Charset,
-        budget: &Budget,
         limits: Limits,
     ) -> Result<Self> {
         for (bytes, maximum) in [
@@ -212,7 +212,7 @@ impl CharsetJob {
         .into_iter()
         .filter_map(|(v, m)| v.map(|b| (b, m)))
         {
-            if !bytes.belongs_to(budget) {
+            if !bytes.belongs_to(pool) {
                 return Err(Error::ForeignPool);
             }
             if bytes.len() > maximum {
@@ -227,12 +227,12 @@ impl CharsetJob {
             source: source.clone(),
             label: label.cloned(),
             charset,
-            budget: budget.clone(),
+            budget: pool.clone(),
             limits,
             reader: charset.reader(range.clone()),
             range,
             length: 0,
-            output: BudgetVec::new(budget),
+            output: BudgetVec::new(pool),
             pending: [0; 4],
             pending_len: 0,
             pending_at: 0,

@@ -60,7 +60,7 @@ fn decode(scc: &str, options: Options) -> Vec<Event> {
 fn decode_refusing(scc: &str, options: Options, refuse: bool) -> Vec<Event> {
     let pool = Budget::new(1 << 24).expect("pool");
     let text = fs::read(fixture(scc)).expect("scc");
-    let packets = SccPackets::read(&text, &pool, &mut WorkBudget::new(1 << 20)).expect("packets");
+    let packets = SccPackets::read(&pool, &text, &mut WorkBudget::new(1 << 20)).expect("packets");
     let mut decoder = Decoder::new(&pool, options);
     assert_eq!(decoder.header(), ASS_HEADER);
     let mut subtitle = Subtitle::new(&pool);

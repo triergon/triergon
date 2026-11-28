@@ -50,7 +50,7 @@ impl SccPackets {
     /// # Errors
     ///
     /// When the budget cannot hold the packets or `work` cannot cover `text`.
-    pub fn read(text: &[u8], pool: &Budget, work: &mut WorkBudget) -> Result<Self> {
+    pub fn read(pool: &Budget, text: &[u8], work: &mut WorkBudget) -> Result<Self> {
         charge(work, text.len())?;
         let mut packets = Self {
             data: Text::new(pool),

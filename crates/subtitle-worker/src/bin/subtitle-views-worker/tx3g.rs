@@ -60,9 +60,9 @@ fn configuration(
     let bytes = Bytes::copy_from_slice(&pool, input)?;
     let limits = ConfigLimits::default();
     let mut job = if unicode {
-        ConfigJob::new_unicode_fonts(&bytes, layout, &pool, limits)?
+        ConfigJob::new_unicode_fonts(&pool, &bytes, layout, limits)?
     } else {
-        ConfigJob::new(&bytes, layout, &pool, limits)?
+        ConfigJob::new(&pool, &bytes, layout, limits)?
     };
     let cancel = AtomicBool::new(false);
     while job.poll(&mut WorkBudget::new(SLICE), &cancel)? == ConfigStatus::Yield {}
@@ -226,10 +226,10 @@ fn semantics(
         .map(|data| Bytes::copy_from_slice(&pool, data))
         .transpose()?;
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         description.map(|_| ConfigLayout::DefaultsRecord),
         timescale,
-        &pool,
         SemanticLimits::default(),
         0,
     )?;

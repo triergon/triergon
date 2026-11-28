@@ -71,7 +71,7 @@ fn options(args: &Args) -> Result<Options> {
 
 fn scc_track(bytes: &[u8]) -> Result<Track> {
     let pool = Budget::new(1 << 30)?;
-    let scc = SccPackets::read(bytes, &pool, &mut WorkBudget::new(u64::MAX))?;
+    let scc = SccPackets::read(&pool, bytes, &mut WorkBudget::new(u64::MAX))?;
     let packets = scc
         .iter()
         .map(|p| Packet {

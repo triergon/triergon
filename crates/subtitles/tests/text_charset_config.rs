@@ -66,7 +66,7 @@ use triergon_subtitles::text::tx3g_config::{ConfigJob, ConfigLayout, ConfigLimit
 fn converted(raw: &[u8], charset: Charset, q: u64) -> Vec<u8> {
     let pool = Budget::new(1024 * 1024).unwrap();
     let bytes = Bytes::copy_from_slice(&pool, raw).unwrap();
-    let mut job = CharsetJob::new(&bytes, None, charset, &pool, Limits::default()).unwrap();
+    let mut job = CharsetJob::new(&pool, &bytes, None, charset, Limits::default()).unwrap();
     let c = AtomicBool::new(false);
     for _ in 0..100000 {
         if job.poll(&mut WorkBudget::new(q), &c).unwrap() == CharsetStatus::Ready {
@@ -103,7 +103,7 @@ fn parsed_config(
 ) -> triergon_subtitles::text::tx3g_config::Configuration {
     let pool = Budget::new(1024 * 1024).unwrap();
     let bytes = Bytes::copy_from_slice(&pool, raw).unwrap();
-    let mut job = ConfigJob::new(&bytes, layout, &pool, ConfigLimits::default()).unwrap();
+    let mut job = ConfigJob::new(&pool, &bytes, layout, ConfigLimits::default()).unwrap();
     for _ in 0..100000 {
         if job
             .poll(&mut WorkBudget::new(q), &AtomicBool::new(false))
@@ -142,10 +142,10 @@ fn explicit_charset_label_retained_without_truth_or_detection_assertion() {
     let label = Bytes::copy_from_slice(&pool, b"X-UNKNOWN").unwrap();
     let c = AtomicBool::new(false);
     let mut job = CharsetJob::new(
+        &pool,
         &raw,
         Some(&label),
         Charset::Windows1251,
-        &pool,
         Limits::default(),
     )
     .unwrap();
@@ -175,7 +175,7 @@ fn charset_unknown_labels_and_undefined_bytes_remain_explicit_errors() {
     ] {
         let pool = Budget::new(4096).unwrap();
         let bytes = Bytes::copy_from_slice(&pool, raw).unwrap();
-        let mut job = CharsetJob::new(&bytes, None, charset, &pool, Limits::default()).unwrap();
+        let mut job = CharsetJob::new(&pool, &bytes, None, charset, Limits::default()).unwrap();
         assert!(
             job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false))
                 .is_err()
@@ -195,7 +195,7 @@ fn single_byte_charsets_charge_the_same_at_every_budget() {
         let pool = Budget::new(4096).unwrap();
         let bytes = Bytes::copy_from_slice(&pool, raw).unwrap();
         let mut job =
-            CharsetJob::new(&bytes, None, Charset::Windows1251, &pool, Limits::default()).unwrap();
+            CharsetJob::new(&pool, &bytes, None, Charset::Windows1251, Limits::default()).unwrap();
         let mut spent = 0;
         loop {
             let mut work = WorkBudget::new(q);
@@ -215,7 +215,7 @@ fn single_byte_charsets_charge_the_same_at_every_budget() {
     let pool = Budget::new(4096).unwrap();
     let bytes = Bytes::copy_from_slice(&pool, b"AB\x98C").unwrap();
     let mut job =
-        CharsetJob::new(&bytes, None, Charset::Windows1251, &pool, Limits::default()).unwrap();
+        CharsetJob::new(&pool, &bytes, None, Charset::Windows1251, Limits::default()).unwrap();
     let mut work = WorkBudget::new(4096);
     assert!(job.poll(&mut work, &c).is_err());
     assert_eq!(work.spent(), 3);
@@ -225,7 +225,7 @@ fn charset_zero_work_and_cancellation_are_resumable() {
     let pool = Budget::new(4096).unwrap();
     let raw = Bytes::copy_from_slice(&pool, &[0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]).unwrap();
     let mut job =
-        CharsetJob::new(&raw, None, Charset::Windows1251, &pool, Limits::default()).unwrap();
+        CharsetJob::new(&pool, &raw, None, Charset::Windows1251, Limits::default()).unwrap();
     let c = AtomicBool::new(false);
     let before = pool.used();
     assert_eq!(
@@ -252,17 +252,17 @@ fn charset_output_retention_and_foreign_owners_are_charged() {
     let before = pool.used();
     assert!(matches!(
         CharsetJob::new(
+            &pool,
             &raw,
             Some(&label),
             Charset::Windows1252,
-            &pool,
             Limits::default()
         ),
         Err(Error::ForeignPool)
     ));
     let c = AtomicBool::new(false);
     let mut job =
-        CharsetJob::new(&raw, None, Charset::Windows1252, &pool, Limits::default()).unwrap();
+        CharsetJob::new(&pool, &raw, None, Charset::Windows1252, Limits::default()).unwrap();
     while job.poll(&mut WorkBudget::new(7), &c).unwrap() != CharsetStatus::Ready {}
     let out = job.take_output(&c).unwrap();
     drop(job);
@@ -276,10 +276,10 @@ fn charset_decoded_and_source_limits_precede_publication() {
     let pool = Budget::new(4096).unwrap();
     let raw = Bytes::copy_from_slice(&pool, &[0x80]).unwrap();
     let mut job = CharsetJob::new(
+        &pool,
         &raw,
         None,
         Charset::Windows1252,
-        &pool,
         Limits {
             max_decoded_bytes: 2,
             ..Limits::default()
@@ -292,10 +292,10 @@ fn charset_decoded_and_source_limits_precede_publication() {
     ));
     assert!(matches!(
         CharsetJob::new(
+            &pool,
             &raw,
             None,
             Charset::Windows1252,
-            &pool,
             Limits {
                 max_input_bytes: 0,
                 ..Limits::default()
@@ -311,7 +311,7 @@ fn charset_reserve_and_freeze_pressure_preserve_scalar_state() {
     let hold = pool.reserve(pool.available() - 8).unwrap();
     let c = AtomicBool::new(false);
     let mut job =
-        CharsetJob::new(&raw, None, Charset::Windows1252, &pool, Limits::default()).unwrap();
+        CharsetJob::new(&pool, &raw, None, Charset::Windows1252, Limits::default()).unwrap();
     assert!(matches!(
         job.poll(&mut WorkBudget::new(4096), &c),
         Err(Error::Backpressure { .. })
@@ -329,7 +329,7 @@ fn charset_utf8_output_aliases_validated_original_storage() {
     let raw = Bytes::copy_from_slice(&pool, b"ASCII and UTF8 \xc3\x85").unwrap();
     let before = pool.used();
     let c = AtomicBool::new(false);
-    let mut job = CharsetJob::new(&raw, None, Charset::Utf8, &pool, Limits::default()).unwrap();
+    let mut job = CharsetJob::new(&pool, &raw, None, Charset::Utf8, Limits::default()).unwrap();
     while job.poll(&mut WorkBudget::new(1), &c).unwrap() != CharsetStatus::Ready {}
     let out = job.take_output(&c).unwrap();
     assert!(out.utf8.shares_storage_with(&raw));
@@ -396,9 +396,9 @@ fn tx3g_config_all_truncated_advertised_prefixes_fail() {
         let pool = Budget::new(4096).unwrap();
         let raw = Bytes::copy_from_slice(&pool, &bytes[..cut]).unwrap();
         let mut job = ConfigJob::new(
+            &pool,
             &raw,
             ConfigLayout::SampleEntryBody,
-            &pool,
             ConfigLimits::default(),
         )
         .unwrap();
@@ -418,9 +418,9 @@ fn tx3g_config_invalid_utf8_defaults_reserved_and_counts_refused() {
         let pool = Budget::new(4096).unwrap();
         let raw = Bytes::copy_from_slice(&pool, &bytes).unwrap();
         let mut job = ConfigJob::new(
+            &pool,
             &raw,
             ConfigLayout::SampleEntryBody,
-            &pool,
             ConfigLimits::default(),
         )
         .unwrap();
@@ -438,9 +438,9 @@ fn tx3g_config_zero_work_cancel_and_output_lifetime() {
     let before = pool.used();
     let c = AtomicBool::new(false);
     let mut job = ConfigJob::new(
+        &pool,
         &raw,
         ConfigLayout::SampleEntryBody,
-        &pool,
         ConfigLimits::default(),
     )
     .unwrap();
@@ -468,9 +468,9 @@ fn tx3g_config_foreign_and_finite_limits_preserve_input() {
     let raw = Bytes::copy_from_slice(&pool, &config_bytes(ConfigLayout::SampleEntryBody)).unwrap();
     assert!(matches!(
         ConfigJob::new(
+            &other,
             &raw,
             ConfigLayout::SampleEntryBody,
-            &other,
             ConfigLimits::default()
         ),
         Err(Error::ForeignPool)
@@ -485,7 +485,7 @@ fn tx3g_config_foreign_and_finite_limits_preserve_input() {
             ..ConfigLimits::default()
         },
     ] {
-        let mut job = ConfigJob::new(&raw, ConfigLayout::SampleEntryBody, &pool, limits).unwrap();
+        let mut job = ConfigJob::new(&pool, &raw, ConfigLayout::SampleEntryBody, limits).unwrap();
         assert!(matches!(
             job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
             Err(Error::Limit { .. })
@@ -573,7 +573,7 @@ fn all_single_byte_mappings_match_independent_python_codecs() {
                     let pool = Budget::new(4096).unwrap();
                     let raw = Bytes::copy_from_slice(&pool, &[byte as u8]).unwrap();
                     let mut job =
-                        CharsetJob::new(&raw, None, charset, &pool, Limits::default()).unwrap();
+                        CharsetJob::new(&pool, &raw, None, charset, Limits::default()).unwrap();
                     let c = AtomicBool::new(false);
                     loop {
                         match job.poll(&mut WorkBudget::new(q), &c) {
@@ -604,9 +604,9 @@ fn tx3g_config_backpressure_retry_keeps_exact_font_record_and_raw_owner() {
     let held = pool.reserve(pool.available() - 8).unwrap();
     let c = AtomicBool::new(false);
     let mut job = ConfigJob::new(
+        &pool,
         &raw,
         ConfigLayout::SampleEntryBody,
-        &pool,
         ConfigLimits::default(),
     )
     .unwrap();

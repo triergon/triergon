@@ -444,7 +444,7 @@ fn recoded(source: &[u8], label: &[u8]) -> Vec<Option<Vec<u8>>> {
             document::Status::Yield => {}
             document::Status::Ready(cue) => {
                 let mut job =
-                    CharsetJob::new(&cue.text, Some(&label), charset, &pool, Limits::default())
+                    CharsetJob::new(&pool, &cue.text, Some(&label), charset, Limits::default())
                         .unwrap();
                 texts.push(loop {
                     match job.poll(&mut WorkBudget::new(3), &cancel) {
