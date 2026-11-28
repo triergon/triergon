@@ -225,26 +225,14 @@ impl PayloadSources {
         }
     }
 
-    // Cloning both sources into a reserved table measured +0.069 to +0.109%: `BudgetVec::try_push`
-    // leaves the lane step. The infallible push into reserved capacity this needs is not in core.
-    #[expect(
-        clippy::expect_used,
-        reason = "pushing the two sources one by one measured +0.08% (BudgetVec::try_push out of line)"
-    )]
     pub(super) fn try_push(&mut self, pool: &Budget, source: PayloadSource) -> Result<()> {
         match self {
             Self::Inline(first @ None) => *first = Some(source),
-            Self::Inline(first) => {
-                // Reserve both entries before moving the retained first source.
+            Self::Inline(Some(first)) => {
                 let mut table = BudgetVec::new(pool);
-                let mut second = Some(source);
-                table.try_extend_with(2, |index| {
-                    if index == 0 {
-                        first.take().expect("first PES source")
-                    } else {
-                        second.take().expect("second PES source")
-                    }
-                })?;
+                table.try_reserve_exact(2)?;
+                table.try_push(first.clone()).map_err(|error| error.error)?;
+                table.try_push(source).map_err(|error| error.error)?;
                 *self = Self::Table(table);
             }
             Self::Table(table) => {
