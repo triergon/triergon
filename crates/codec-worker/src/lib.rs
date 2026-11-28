@@ -35,7 +35,7 @@ use triergon_harness_protocol::interleaved::InterleavedDigest;
 use triergon_harness_runner::{BenchLine, Boundary, Timer};
 use triergon_pixel::letterbox::{Canvas, Scaler};
 use triergon_session::mix::Downmix;
-use triergon_session::{AudioCodec, TrackDecoder, VideoCodec};
+use triergon_session::{TrackDecoder, VideoCodec};
 
 /// A refused access unit as a `decode error` line prints it: the `Debug` form of the
 /// decoder's own error. It has no `Debug` of its own, which lets every such error
@@ -172,20 +172,27 @@ fn dts_frame_len(data: &[u8]) -> Option<usize> {
     Some(((v >> 4) & 0x3fff) as usize + 1)
 }
 
+#[derive(Clone, Copy)]
+enum ElementaryAudio {
+    Ac3,
+    Eac3,
+    Aac,
+    Dts,
+}
+
 /// Elementary-stream frames, streamed to `each` without an index.
-fn audio_units<'a>(codec: AudioCodec, data: &'a [u8], mut each: impl FnMut(&'a [u8])) {
+fn audio_units<'a>(codec: ElementaryAudio, data: &'a [u8], mut each: impl FnMut(&'a [u8])) {
     let mut at = 0;
     while at < data.len() {
         let rest = &data[at..];
         let len = match codec {
-            AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::access_unit_len(rest).ok(),
-            AudioCodec::Aac => triergon_codec_aac::AdtsHeader::parse(rest)
+            ElementaryAudio::Ac3 | ElementaryAudio::Eac3 => {
+                triergon_codec_ac3::access_unit_len(rest).ok()
+            }
+            ElementaryAudio::Aac => triergon_codec_aac::AdtsHeader::parse(rest)
                 .ok()
                 .map(|h| h.frame_length),
-            AudioCodec::Dts => dts_frame_len(rest),
-            AudioCodec::Flac | AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::MpegAudio => {
-                unreachable!("file-format lanes read through their container")
-            }
+            ElementaryAudio::Dts => dts_frame_len(rest),
         };
         match len {
             Some(len) if len > 0 && len <= rest.len() => {
@@ -203,23 +210,20 @@ fn audio_units<'a>(codec: AudioCodec, data: &'a [u8], mut each: impl FnMut(&'a [
     }
 }
 
-fn audio(codec: AudioCodec, data: &[u8], out: &mut Output) {
+fn audio(codec: ElementaryAudio, data: &[u8], out: &mut Output) {
     let decoder: Box<dyn AudioDecoder<Error = Refusal>> = match codec {
-        AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::new()
+        ElementaryAudio::Ac3 | ElementaryAudio::Eac3 => triergon_codec_ac3::Decoder::new()
             .with_policy(triergon_codec_ac3::compat::ffmpeg::Policy::Reference)
             .boxed(),
-        AudioCodec::Aac => triergon_codec_aac::Decoder::new().boxed(),
-        AudioCodec::Dts => triergon_codec_dca::Decoder::new().boxed(),
-        AudioCodec::Flac | AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::MpegAudio => {
-            unreachable!("file-format lanes read through their container")
-        }
+        ElementaryAudio::Aac => triergon_codec_aac::Decoder::new().boxed(),
+        ElementaryAudio::Dts => triergon_codec_dca::Decoder::new().boxed(),
     };
     decode_audio_units(codec, data, out, decoder);
 }
 
 #[inline(always)]
 fn decode_audio_units(
-    codec: AudioCodec,
+    codec: ElementaryAudio,
     data: &[u8],
     out: &mut Output,
     mut decoder: Box<dyn AudioDecoder<Error = Refusal>>,
@@ -326,9 +330,9 @@ fn run(op: &str, data: &[u8], out: &mut Output) {
     match op {
         "video-h264" => video(VideoCodec::H264, data, out),
         "video-hevc" => video(VideoCodec::Hevc, data, out),
-        "audio-ac3" => audio(AudioCodec::Ac3, data, out),
-        "audio-eac3" => audio(AudioCodec::Eac3, data, out),
-        "audio-aac" => audio(AudioCodec::Aac, data, out),
+        "audio-ac3" => audio(ElementaryAudio::Ac3, data, out),
+        "audio-eac3" => audio(ElementaryAudio::Eac3, data, out),
+        "audio-aac" => audio(ElementaryAudio::Aac, data, out),
         aac_access_units::OPERATION | aac_access_units::COMPAT_OPERATION => {
             use triergon_session::compat::aac::Policy;
             let layout = if op == aac_access_units::OPERATION {
@@ -341,7 +345,7 @@ fn run(op: &str, data: &[u8], out: &mut Output) {
                 std::process::exit(2);
             }
         }
-        "audio-dts" => audio(AudioCodec::Dts, data, out),
+        "audio-dts" => audio(ElementaryAudio::Dts, data, out),
         "audio-flac" | "audio-mp3" | "audio-vorbis" | "audio-opus" => file_audio(data, out),
         _ => {
             eprintln!("unknown operation {op}");
@@ -484,7 +488,7 @@ fn raw(op: &str, data: &[u8], path: Option<&String>, options: &[String]) {
             let decoder = triergon_codec_aac::Decoder::new()
                 .with_extension_policy(Policy::Reference)
                 .boxed();
-            decode_audio_units(AudioCodec::Aac, data, &mut out, decoder);
+            decode_audio_units(ElementaryAudio::Aac, data, &mut out, decoder);
         }
         _ => {
             eprintln!("unknown raw output options");
