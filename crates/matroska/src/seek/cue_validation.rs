@@ -30,7 +30,7 @@ enum Phase {
     Batch,
     Drain,
     Replay,
-    Done,
+    Done(ValidatedCue),
 }
 #[derive(Debug)]
 pub(crate) struct CueValidationJob {
@@ -52,7 +52,6 @@ pub(crate) struct CueValidationJob {
     batch: Option<PacketBatchJob>,
     location: Option<ReplayLocation>,
     first: bool,
-    result: Option<ValidatedCue>,
     failed: bool,
     segment_data: Option<u64>,
     saw_state_change: bool,
@@ -116,7 +115,6 @@ impl CueValidationJob {
             batch: None,
             location: None,
             first: true,
-            result: None,
             failed: false,
             segment_data: None,
             saw_state_change: false,
@@ -387,23 +385,15 @@ impl CueValidationJob {
                         reader.restore_internal_block(location)?;
                         location.cluster_time
                     };
-                    self.result = Some(ValidatedCue {
+                    self.phase = Phase::Done(ValidatedCue {
                         actual_ns: self.wanted,
                         scanned_bytes: self.limits.scan_bytes - self.remaining,
                         location: location.clone(),
                         replay_cluster_time: cluster_time,
                         unchanged_state_prefix: !self.saw_state_change,
                     });
-                    self.phase = Phase::Done;
                 }
-                Phase::Done => {
-                    return Ok(ParseStep::Event(
-                        self.result
-                            .as_ref()
-                            .required("missing validated cue result")?
-                            .clone(),
-                    ));
-                }
+                Phase::Done(ref cue) => return Ok(ParseStep::Event(cue.clone())),
             }
         }
     }
