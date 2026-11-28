@@ -395,12 +395,8 @@ impl HlsAac {
             {
                 continue;
             }
-            #[expect(
-                clippy::expect_used,
-                reason = "the whole range of the joined tail is in bounds"
-            )]
             let span = if let Some(joined) = &input.joined {
-                joined.view(0..joined.len()).expect("complete joined tail")
+                joined.view(0..joined.len())?
             } else {
                 let needs_validation = !input.spans.has_current();
                 let Some(bytes) = input.spans.next_bytes() else {
