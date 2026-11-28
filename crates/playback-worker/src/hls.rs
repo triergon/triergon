@@ -52,22 +52,15 @@ impl Work {
         }
     }
 
-    fn payload(&mut self, data: &[u8]) -> Result<()> {
+    fn end_packet(&mut self, data: &[u8]) {
         for &byte in data {
             self.mix(u64::from(byte));
         }
         self.bytes += data.len();
-        Ok(())
+        self.packets += 1;
     }
 
-    fn video(
-        &mut self,
-        pts: i64,
-        dts: i64,
-        rap: bool,
-        raster: (u32, u32),
-        bytes: &[u8],
-    ) -> Result<()> {
+    fn video(&mut self, pts: i64, dts: i64, rap: bool, raster: (u32, u32), bytes: &[u8]) {
         let (width, height) = raster;
         let rap = u8::from(rap);
         self.fields(&[
@@ -79,19 +72,12 @@ impl Work {
             height.into(),
             bytes.len() as u64,
         ]);
-        self.payload(bytes)?;
-        self.end_packet()
+        self.end_packet(bytes);
     }
 
-    fn audio(&mut self, pts: i64, duration: i64, bytes: &[u8]) -> Result<()> {
+    fn audio(&mut self, pts: i64, duration: i64, bytes: &[u8]) {
         self.fields(&[2, pts as u64, duration as u64, bytes.len() as u64]);
-        self.payload(bytes)?;
-        self.end_packet()
-    }
-
-    fn end_packet(&mut self) -> Result<()> {
-        self.packets += 1;
-        Ok(())
+        self.end_packet(bytes);
     }
 
     fn totals(&self) -> Totals {
@@ -157,77 +143,71 @@ fn open_segment(pool: &Budget, raw: &Bytes, profile: HlsMediaProfile) -> Result<
     Err("segment never reached logical EOF".into())
 }
 
-fn fold_segment(pool: &Budget, segment: Segment) -> Result<Work> {
+fn fold_units<V, A>(
+    segment: &HlsSegment<HlsAudioClockNs, V, A>,
+    video: impl Fn(&mut Work, &V) -> Result<()>,
+    audio_bytes: impl Fn(&A) -> &[u8],
+) -> Result<Work> {
     let mut work = Work::default();
-    let (video_tail, audio_tail, feed_bytes, count) = match segment {
-        Segment::AvcAac(segment) => {
-            for video_pass in [true, false] {
-                for unit in segment.access_units() {
-                    match unit {
-                        HlsFeedUnit::Video(unit) if video_pass => {
-                            let clock = unit.clock.ok_or("missing AVC PES clock")?;
-                            let bytes = unit.contiguous_feed(pool)?;
-                            work.video(
-                                clock.pts90.ok_or("missing AVC PTS")?,
-                                clock.dts90.ok_or("missing AVC DTS")?,
-                                unit.idr,
-                                (unit.raster.width, unit.raster.height),
-                                bytes.as_ref(),
-                            )?;
-                        }
-                        HlsFeedUnit::Audio(unit, clock) if !video_pass => {
-                            work.audio(clock.pts_ns, clock.duration_ns, unit.bytes.as_ref())?;
-                        }
-                        _ => {}
-                    }
+    for video_pass in [true, false] {
+        for unit in segment.access_units() {
+            match unit {
+                HlsFeedUnit::Video(unit) if video_pass => video(&mut work, unit)?,
+                HlsFeedUnit::Audio(unit, clock) if !video_pass => {
+                    work.audio(clock.pts_ns, clock.duration_ns, audio_bytes(unit));
                 }
+                _ => {}
             }
-            (
-                segment.video_tail90(),
-                segment.audio_tail_ns(),
-                segment.feed_bytes(),
-                segment.access_units().len(),
-            )
         }
-        Segment::Family(segment) => {
-            let raster = segment.initial_raster();
-            for video_pass in [true, false] {
-                for unit in segment.access_units() {
-                    match unit {
-                        HlsFeedUnit::Video(unit) if video_pass => {
-                            let clock = unit.clock().ok_or("missing video PES clock")?;
-                            let bytes = unit.contiguous_feed(pool)?;
-                            work.video(
-                                clock.pts90.ok_or("missing video PTS")?,
-                                clock.dts90.ok_or("missing video DTS")?,
-                                unit.random_access(),
-                                (raster.width, raster.height),
-                                bytes.as_ref(),
-                            )?;
-                        }
-                        HlsFeedUnit::Audio(unit, clock) if !video_pass => {
-                            work.audio(clock.pts_ns, clock.duration_ns, unit.bytes.as_ref())?;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            (
-                segment.video_tail90(),
-                segment.audio_tail_ns(),
-                segment.feed_bytes(),
-                segment.access_units().len(),
-            )
-        }
-    };
-    if work.bytes != feed_bytes || work.packets != count {
+    }
+    if work.bytes != segment.feed_bytes() || work.packets != segment.access_units().len() {
         return Err("fold did not account for all sealed feed bytes and units".into());
     }
     work.fields(&[
-        video_tail as u64,
-        audio_tail.ok_or("no selected audio")? as u64,
+        segment.video_tail90() as u64,
+        segment.audio_tail_ns().ok_or("no selected audio")? as u64,
     ]);
     Ok(work)
+}
+
+fn fold_segment(pool: &Budget, segment: Segment) -> Result<Work> {
+    match segment {
+        Segment::AvcAac(segment) => fold_units(
+            &segment,
+            |work, unit| {
+                let clock = unit.clock.ok_or("missing AVC PES clock")?;
+                let bytes = unit.contiguous_feed(pool)?;
+                work.video(
+                    clock.pts90.ok_or("missing AVC PTS")?,
+                    clock.dts90.ok_or("missing AVC DTS")?,
+                    unit.idr,
+                    (unit.raster.width, unit.raster.height),
+                    bytes.as_ref(),
+                );
+                Ok(())
+            },
+            |unit| unit.bytes.as_ref(),
+        ),
+        Segment::Family(segment) => {
+            let raster = segment.initial_raster();
+            fold_units(
+                &segment,
+                |work, unit| {
+                    let clock = unit.clock().ok_or("missing video PES clock")?;
+                    let bytes = unit.contiguous_feed(pool)?;
+                    work.video(
+                        clock.pts90.ok_or("missing video PTS")?,
+                        clock.dts90.ok_or("missing video DTS")?,
+                        unit.random_access(),
+                        (raster.width, raster.height),
+                        bytes.as_ref(),
+                    );
+                    Ok(())
+                },
+                |unit| unit.bytes.as_ref(),
+            )
+        }
+    }
 }
 
 /// `hls-fold FILE VIDEO AUDIO`, `hls-bench FILE ITERATIONS VIDEO AUDIO` or
