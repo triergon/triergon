@@ -1,5 +1,3 @@
-//! One capture session: RGBA in, MPEG-1-in-TS bytes out.
-
 use crate::{CaptureError, Result, SinkError};
 use triergon_codec_mpeg1::{EncodedPicture, Encoder, EncoderConfig, FrameRate};
 use triergon_mpegts::mux::{MuxConfig, Muxer};
@@ -75,16 +73,9 @@ pub struct FrameReport {
     pub ts_bytes: usize,
 }
 
-/// A capture session: RGBA frames in, the transport stream of one MPEG-1 video
-/// program out.
-///
-/// [`open`](Self::open) builds the converter, encoder and multiplexer. Each
-/// [`encode`](Self::encode) converts, codes and multiplexes one frame and hands its
-/// complete bytes to a [`Sink`] before it returns; the first frame's bytes start
-/// with the service and program tables and a sequence-header I picture. The 90 kHz
-/// clock starts with DTS 0 and advances by the configured frame period. PTS leads
-/// DTS by one period. A conversion or encoder error leaves the session as it was.
-/// A refused sink closes it, and every later call is [`CaptureError::Closed`].
+/// Converts RGBA frames into one MPEG-1 video program in a transport stream.
+/// The first frame starts with the service and program tables and a sequence-header
+/// I picture. DTS starts at zero on the 90 kHz clock and PTS leads by one frame period.
 #[derive(Debug)]
 pub struct Session {
     converter: Converter,
@@ -140,11 +131,10 @@ impl Session {
         self.input.geometry()
     }
 
-    /// Convert, encode and multiplex one frame of `width × height × 4` RGBA bytes
-    /// (more are ignored), then hand its bytes to `sink`. Fails with
-    /// [`CaptureError::Pixel`] for a shorter frame, [`CaptureError::Encoder`] when
-    /// the encoder's storage is refused, [`CaptureError::Sink`] when the sink refuses
-    /// the bytes, and [`CaptureError::Closed`] after that.
+    /// Encode `width × height × 4` RGBA bytes and send the complete TS bytes to `sink`.
+    /// Excess input is ignored. A short frame or refused encoder allocation leaves the
+    /// session unchanged. A sink failure closes it and later calls return
+    /// [`CaptureError::Closed`]. DTS outside the muxer's PCR range returns [`CaptureError::Mux`].
     pub fn encode(
         &mut self,
         rgba: &[u8],

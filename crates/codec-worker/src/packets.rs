@@ -1,27 +1,8 @@
-//! `packets FORMAT FILE`: every packet a container reader emits, one JSON line each, for
-//! the reader comparison of `cargo xtask codecs readers`.
+//! JSON lines for the worker's packet and seek commands. See the [crate documentation]
+//! for the arguments and record fields. Reader refusals are output rows, so they can
+//! be compared even when no packets were emitted.
 //!
-//! FORMAT names the reader as FFmpeg is told the demuxer: `ogg` opens
-//! `triergon_ogg::BlockingReader`; `flac`, `mp3`, `aac`, `ac3` and `eac3` open the
-//! `triergon_elementary` reader of that format; `mov` opens the neutral ISO BMFF reader
-//! and prints what the `isobmff_packets` module describes. Each packet line holds exactly what the
-//! reader reports: the track index, `pts`, `dts`, `duration` and `trim_start`/`trim_end`
-//! in the packet's time base, the payload size, the source position (Ogg: the page that
-//! completes the packet; elementary streams: the first byte) and whether the access unit
-//! is complete; an Ogg packet that ends its page also gives the page's `granule`. Ogg
-//! packets also carry `compat`, the reader's FFmpeg-compatible view
-//! (`triergon_ogg::compat::clock::packet_timing`: `pts`, which is also the decode time,
-//! `duration`, `skip_samples` and `discard_padding`), and the reader's `resync` and
-//! `lost` events are lines of their own (`{"event": ...}`) where they occur. The last
-//! line lists the tracks and how reading ended: `eof`, or `error` with the reader's
-//! message (an error opening the file leaves no tracks). Reader errors are results, so
-//! the process exits 0 whenever it could read the file.
-//!
-//! `seek ogg FILE TRACK SECONDS POLICY` opens the file the same way, seeks track TRACK
-//! (its index once the reader is open) to SECONDS (a decimal number) with POLICY
-//! (`exact`: `SeekPolicy::PreviousRandomAccess`; `preroll`: `SeekPolicy::PlaybackPreroll`),
-//! prints the receipt as a `{"event":"seek",...}` line (its times as `[numerator,
-//! denominator]` seconds) and then every event to the end of the file as `packets` does.
+//! [crate documentation]: crate#reader-packets
 
 use std::fmt::Write as _;
 use std::fs::File;

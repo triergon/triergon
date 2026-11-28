@@ -60,8 +60,9 @@ converted output: a fingerprint of equal output, not a cryptographic hash.
   through `triergon_ogg::BlockingReader`; `flac`, `mp3`, `aac`, `ac3` and `eac3` through
   the `triergon_elementary` reader): track index, `time_base`, `pts`, `dts`, `duration`,
   `trim_start`, `trim_end`, `size`, source `position` and `complete`. Ogg packets also
-  carry `compat` (`triergon_ogg::compat::clock`), and `resync` and `lost` events are lines
-  of their own. The last line lists the tracks and how reading ended (`eof`, or `error`
+  carry `compat` (`triergon_ogg::compat::clock`) and the `granule` when a packet ends its
+  page. `resync` and `lost` events are lines of their own. The last line lists the tracks
+  and how reading ended (`eof`, or `error`
   with the reader's message).
 - `seek ogg FILE TRACK SECONDS POLICY` seeks track TRACK to SECONDS (`exact`:
   `SeekPolicy::PreviousRandomAccess`; `preroll`: `SeekPolicy::PlaybackPreroll`), prints the
@@ -69,5 +70,8 @@ converted output: a fingerprint of equal output, not a cryptographic hash.
   does.
 - `packets mov FILE [TRACK_ID@MICROSECONDS]` reads through `triergon_isobmff::Reader`:
   each line holds the track index and `track_id`, `time_base`, `pts`, `dts`, `duration`,
-  `size`, `position`, `sync`, the payload's MD5 as `hash`, `ordinal` and `description`;
-  a seek is requested once the movie is open and its receipt is a line of its own.
+  `size`, `position`, `sync` (1, 0, or `null` for unknown), the payload's MD5 as `hash`,
+  `ordinal` and the sample entry index `description`. After a seek to the preceding sync
+  sample, its receipt precedes the packets. The last line lists the tracks with their
+  edit lists and movie timescale. Each edit row is `[segment_duration, media_time,
+  rate_integer, rate_fraction]`.
