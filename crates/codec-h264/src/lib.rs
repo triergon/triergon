@@ -128,6 +128,13 @@ struct ActivePic {
     sh: SliceHeader,
 }
 
+/// Effects of 8.2.5 on a completed picture and the prior pictures it displaces.
+struct FinishedMarking {
+    new: NewMarking,
+    mmco5: bool,
+    no_output_prior: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 struct PendingField {
@@ -1012,6 +1019,45 @@ impl Decoder {
         ));
         let sps = &a.sps;
         let sh = &a.sh;
+        let FinishedMarking {
+            new,
+            mmco5,
+            no_output_prior,
+        } = self.mark_finished_picture(&target, sh, sps, is_ref);
+        self.carry_picture_order(&mut target, sh, a.poc_base, a.poc, mmco5, is_ref);
+        // Removal before storage (C.4.4): an IDR picture or mmco 5 outputs or discards every
+        // prior picture; a second field does neither.
+        let second_field = matches!(target, Target::SecondField(_));
+        self.dpb.avc_remove(
+            AvcPicture {
+                idr: sh.is_idr() && !second_field,
+                mmco5: mmco5 && !second_field,
+                no_output_of_prior_pics: no_output_prior,
+            },
+            leave(&mut self.out, &mut self.free),
+        );
+        self.store_finished_picture(target, sh, new);
+        // Bumping (C.4.5.3) while the DPB is over capacity or the reorder depth exceeded.
+        let dpb_size = dpb_frames(sps);
+        let reorder = sps
+            .vui
+            .and_then(|v| v.restriction)
+            .map(|r| r.max_num_reorder_frames as usize);
+        while (self.dpb.len() > dpb_size || reorder.is_some_and(|r| self.dpb.bumpable() > r))
+            && self.dpb.bump(leave(&mut self.out, &mut self.free))
+        {}
+    }
+
+    /// Apply reference picture marking (8.2.5), keeping the new picture's marking until storage.
+    #[inline]
+    fn mark_finished_picture(
+        &mut self,
+        target: &Target,
+        sh: &SliceHeader,
+        sps: &Sps,
+        is_ref: bool,
+    ) -> FinishedMarking {
+        let structure = sh.structure;
         let nums = PicNums {
             frame_num: sh.frame_num,
             max_frame_num: sps.max_frame_num(),
@@ -1024,7 +1070,7 @@ impl Decoder {
         if is_ref {
             let mut entries = dpb::by_number(self.dpb.entries_mut().collect());
             let first = match target {
-                Target::SecondField(id) => entries.iter().position(|e| e.id() == id),
+                Target::SecondField(id) => entries.iter().position(|e| e.id() == *id),
                 Target::New(_) => None,
             };
             let mut cur = match first {
@@ -1077,9 +1123,27 @@ impl Decoder {
                 RefPicMarking::NonReference => {}
             }
         }
+        FinishedMarking {
+            new,
+            mmco5,
+            no_output_prior,
+        }
+    }
+
+    /// Carry picture-order state to the next picture (8.2.1 and 8.2.5.4.5).
+    #[inline]
+    fn carry_picture_order(
+        &mut self,
+        target: &mut Target,
+        sh: &SliceHeader,
+        poc_base: i32,
+        mut poc: [i32; 2],
+        mmco5: bool,
+        is_ref: bool,
+    ) {
+        let structure = sh.structure;
         // POC state for the next picture.
-        let mut poc = a.poc;
-        if mmco5 && let Some(fs) = target_store(&mut self.dpb, &mut target) {
+        if mmco5 && let Some(fs) = target_store(&mut self.dpb, target) {
             let temp = match structure {
                 Structure::Frame => poc[0].min(poc[1]),
                 Structure::Top => poc[0],
@@ -1104,25 +1168,20 @@ impl Decoder {
                     0
                 };
             } else {
-                self.poc_state.prev_poc_msb = a.poc_base;
+                self.poc_state.prev_poc_msb = poc_base;
                 self.poc_state.prev_poc_lsb = sh.poc_lsb as i32;
             }
             self.poc_state.prev_ref_frame_num = if mmco5 { 0 } else { sh.frame_num };
         }
-        self.poc_state.prev_frame_num_offset = if mmco5 { 0 } else { a.poc_base };
+        self.poc_state.prev_frame_num_offset = if mmco5 { 0 } else { poc_base };
         self.poc_state.prev_frame_num = if mmco5 { 0 } else { sh.frame_num };
         self.poc_state.prev_mmco5 = mmco5;
-        // Removal before storage (C.4.4): an IDR picture or mmco 5 outputs or discards every
-        // prior picture; a second field does neither.
-        let second_field = matches!(target, Target::SecondField(_));
-        self.dpb.avc_remove(
-            AvcPicture {
-                idr: sh.is_idr() && !second_field,
-                mmco5: mmco5 && !second_field,
-                no_output_of_prior_pics: no_output_prior,
-            },
-            leave(&mut self.out, &mut self.free),
-        );
+    }
+
+    /// Store the completed picture or join its second field to the first (C.4.5).
+    #[inline]
+    fn store_finished_picture(&mut self, target: Target, sh: &SliceHeader, new: NewMarking) {
+        let structure = sh.structure;
         // Storage (C.4.5.1, C.4.5.2): every picture waits for output; a first field is
         // held from bumping until its second field joins it or none comes.
         let field = structure.is_field().then(|| structure.parity());
@@ -1167,15 +1226,6 @@ impl Decoder {
                 }
             }
         }
-        // Bumping (C.4.5.3) while the DPB is over capacity or the reorder depth exceeded.
-        let dpb_size = dpb_frames(sps);
-        let reorder = sps
-            .vui
-            .and_then(|v| v.restriction)
-            .map(|r| r.max_num_reorder_frames as usize);
-        while (self.dpb.len() > dpb_size || reorder.is_some_and(|r| self.dpb.bumpable() > r))
-            && self.dpb.bump(leave(&mut self.out, &mut self.free))
-        {}
     }
 }
 
