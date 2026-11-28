@@ -35,8 +35,9 @@ pub struct TraceFault {
     /// The PID the fault concerns, when there is one; `None` for a carrier the framer
     /// rejected.
     pub pid: Option<u16>,
-    /// Where the fault was found: the start of the carrier concerned, or the entity end
-    /// when no carrier is in hand.
+    /// Where the fault was found: the carrier start, or the entity end when no carrier
+    /// is in hand. A carrier with no entity uses `SourceId(0)` at its start offset. If
+    /// neither a carrier nor an entity end is available, both source ID and offset are zero.
     pub location: SourceLocation,
     /// What was wrong.
     pub error: Error,
