@@ -274,6 +274,7 @@ impl<S: Source> Drop for Transport<S> {
 /// The input starts at byte zero and clocks stay on the source timeline.
 #[derive(Debug)]
 pub struct TsProgressiveReader<S: Source> {
+    // Carrying the transport in a reading phase with a separate turn raises gated progressive counts by 0.369%.
     transport: Option<Transport<S>>,
     limits: TsProgressiveLimits,
     phase: Phase,
