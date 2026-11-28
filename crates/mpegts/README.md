@@ -101,9 +101,6 @@ a DVB namespace, by the first descriptor that names one; others stay
 polls (`poll_feed`, `poll_feed_carriers`, `poll_feed_with_payload_runs`) hand PES
 continuations directly to a `compat::pes::DemuxObserver`.
 
-The [PSI gate](../../harness/features/ts-psi-readers/contract.json) compares the
-standalone section and table readers with FFmpeg on TS188 and M2TS192, including
-current table versions, program membership, language flags and DVB services.
 In the active program, `ProgramStream::language` returns the first well-formed
 ISO 639 code from the PMT in source order. The descriptor iterator preserves
 every coded language and its role.
@@ -171,10 +168,6 @@ source clock key and lifting status. The default `time_policy` lifts timestamps 
 period zero (`RelativeEpochZero`); `Unanchored` and bounded policies are available.
 Missing DTS and unanchored per-frame timestamps stay absent; quarantined source
 clocks keep their raw fields with lifted values unresolved.
-
-The [PES assembler comparison](../../harness/features/ts-pes-assembler/contract.json)
-checks retained partial headers against transport payload bytes and compares
-the assembled packets, timestamps and payload with the demux reference.
 
 Source events arrive in order: `ReaderEvent::Transport` (each complete carrier),
 `Continuity`, `Source` (other trace events) and track catalogue changes with the
@@ -282,17 +275,10 @@ says why it ended. Carriages: `RegisteredCarriage` (AVC, HEVC, AAC ADTS and LATM
 private data entries a DVB AC-3 or enhanced AC-3 descriptor signals) and
 `DvbSubtitlesDescriptors`. `PesCutter`
 cuts any stream type, including PGS (`0x90`), teletext and caption-carrying video.
-The [observer comparison](../../harness/features/ts-observer-forms/contract.json)
-checks each owned and borrowed span against its input carrier and checks the
-source context and ordering returned by the compact cursor.
-The [catalogue comparison](../../harness/features/ts-catalogue/contract.json)
-checks retained section and carrier bytes and the source evidence for each
-PSI compatibility policy alongside the strict program and stream rows.
 `DemuxClock` places timestamps in the demuxer's 33-bit interval beside the raw
 values. Contexts outside the observed profile return `Error::Unsupported`.
-The [recovery comparison](../../harness/features/ts-recovery-trace/contract.json)
-checks the raw fields and interval origin for encoded and diagnostic headers,
-and compares their projected packet clocks with the demux reference.
+
+A finite input binding requires a unique packet grid.
 
 Opt-in fault handling, each requiring the actual source diagnostic before output
 and never reconstructing source clocks or validated PES:
@@ -308,28 +294,6 @@ and never reconstructing source clocks or validated PES:
   carrier count and the source context at its end).
 - `compat::annex_b::ContinuityReader` and `compat::opaque_video::OpaqueRecovery`
   report unframed video runs through continuity changes or a replayed fault.
-
-The [continuity reader comparison](../../harness/features/ts-reader-container/contract.json)
-checks the pending request and closure, then grades the residue's physical
-source end and typed confirming events alongside its paired packet result.
-
-The [source polling comparison](../../harness/features/ts-source-poll/contract.json)
-checks the five poll forms against original PSI, continuity counters, null
-carriers, selected PCR clock boundaries and physical entity ends.
-
-A finite input binding requires a unique packet grid.
-
-The [reader view comparison](../../harness/features/ts-reader-views/contract.json)
-checks track signalling against PMT carrier bytes and reconstructs the reported
-opaque or incomplete elementary ranges from the retained PES payload.
-
-The [fault and completion comparison](../../harness/features/ts-fault-facts/contract.json)
-checks physical ends, discarded carrier syntax and recovered source spans
-alongside the paired packet and terminal results.
-
-The [recovery comparison](../../harness/features/ts-recovery-trace/contract.json)
-checks selected PAT associations, initial and replacement PMT bindings, and
-diagnostic carrier and PES fields alongside recovered packet output.
 
 ## Writing TS
 
@@ -366,10 +330,6 @@ assert_eq!(out.len() % 188, 0);
   encoded names longer than 252 bytes together (one service descriptor), program
   number 0, a PMT or video PID outside 0x0020–0x1FFE, equal PMT and video PIDs, and
   stream types other than 0x01, 0x02 and 0x1b.
-
-The [mux read-back comparison](../../harness/features/ts-mux-readback/contract.json)
-checks the table cadence, continuity, PCR and PES headers, stuffing and coded
-picture bytes on the original transport stream before the reference demuxes it.
 
 | Item | FFmpeg 9.0.2 | `mux` | Reason |
 |---|---|---|---|
@@ -491,6 +451,8 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
 - ETSI TS 102 114 V1.6.1 (DTS, DTS-HD; seek recovery per §7.5.3.4, §8.3.1, §8.5 and
   Annex G.3.1); ISO/IEC 14496-3 §1.7.2 (LOAS); RFC 8216 (entity boundaries).
 
+## Verification
+
 The [original-input controls](../../harness/fate/README.md) check source
 program discovery events, PMT replacement, encoded clocks, PES payload ranges
 and diagnostics for unaligned input.
@@ -500,6 +462,37 @@ Integration tests use independently authored streams in `tests/data/` (listed in
 `cargo xtask fixture transport-dts-seek --record REFERENCE`. The comparison
 contracts are `harness/features/mpegts-*/contract.json`; results are in
 [docs/status.md](../../docs/status.md).
+
+- The [PSI comparison](../../harness/features/ts-psi-readers/contract.json) checks
+  current table versions, program membership, language flags and DVB services on
+  TS188 and M2TS192.
+- The [PES assembler comparison](../../harness/features/ts-pes-assembler/contract.json)
+  checks retained partial headers against transport payload bytes and compares
+  the assembled packets, timestamps and payload with the demux reference.
+- The [observer comparison](../../harness/features/ts-observer-forms/contract.json)
+  checks each owned and borrowed span against its input carrier and checks the
+  source context and ordering returned by the compact cursor.
+- The [catalogue comparison](../../harness/features/ts-catalogue/contract.json)
+  checks retained section and carrier bytes and the source evidence for each
+  PSI compatibility policy alongside the strict program and stream rows.
+- The [recovery comparison](../../harness/features/ts-recovery-trace/contract.json)
+  checks selected PAT associations and PMT bindings, encoded and diagnostic header
+  fields, timestamp intervals and the recovered packet clocks.
+- The [continuity reader comparison](../../harness/features/ts-reader-container/contract.json)
+  checks the pending request, closure, physical source end and residue evidence
+  alongside the packet result.
+- The [source polling comparison](../../harness/features/ts-source-poll/contract.json)
+  checks the five poll forms against original PSI, continuity counters, null
+  carriers, selected PCR clock boundaries and physical entity ends.
+- The [reader view comparison](../../harness/features/ts-reader-views/contract.json)
+  checks track signalling against PMT carrier bytes and reconstructs the reported
+  opaque or incomplete elementary ranges from the retained PES payload.
+- The [fault and completion comparison](../../harness/features/ts-fault-facts/contract.json)
+  checks physical ends, discarded carrier syntax and recovered source spans
+  alongside the paired packet and terminal results.
+- The [mux read-back comparison](../../harness/features/ts-mux-readback/contract.json)
+  checks the table cadence, continuity, PCR and PES headers, stuffing and coded
+  picture bytes on the original transport stream before the reference demuxes it.
 
 The [six-block ATSC E-AC-3 contract](../../harness/eac3-proof.md) describes the
 comparison of grouped packets, their source clocks and their payloads.
