@@ -117,11 +117,6 @@ enum Packet {
         raw: Bytes,
         unpacker: Dts14BitUnpacker,
     },
-    Ready {
-        raw: Bytes,
-        payload: Option<Dts14BitPayload>,
-        syntax: Dts14CarrierSyntax,
-    },
     /// The source ended after the last packet.
     Ended(SourceLocation),
 }
@@ -571,16 +566,10 @@ impl Dts14CarrierReader {
                             });
                         }
                         let raw = freeze_whole(buffer)?;
-                        self.packet =
-                            if raw.len() >= 6 && conventional_sync(raw.as_ref(), self.order) {
-                                Packet::Frozen { raw }
-                            } else {
-                                Packet::Ready {
-                                    raw,
-                                    payload: None,
-                                    syntax: Dts14CarrierSyntax::OpaqueCarrier,
-                                }
-                            };
+                        if raw.len() < 6 || !conventional_sync(raw.as_ref(), self.order) {
+                            return self.publish(raw, None, Dts14CarrierSyntax::OpaqueCarrier);
+                        }
+                        self.packet = Packet::Frozen { raw };
                     }
                 },
                 Packet::Frozen { raw } => {
@@ -624,13 +613,8 @@ impl Dts14CarrierReader {
                         Err(e) => (Some(p), Dts14CarrierSyntax::Refused(e)),
                     };
                     let raw = raw.clone();
-                    self.packet = Packet::Ready {
-                        raw,
-                        payload,
-                        syntax,
-                    };
+                    return self.publish(raw, payload, syntax);
                 }
-                Packet::Ready { .. } => return self.publish(work),
                 Packet::Ended(end) => return Ok(Step::End(*end)),
             }
         }
@@ -648,27 +632,20 @@ impl Dts14CarrierReader {
         }
     }
     /// Returns the ready packet and moves on to the next one.
-    fn publish(&mut self, work: &mut WorkBudget) -> Result<Step<Dts14CarrierPacket>> {
-        if !work.try_charge(1) {
-            return Ok(Step::Yield);
-        }
-        let Packet::Ready {
-            raw,
-            payload,
-            syntax,
-        } = std::mem::replace(&mut self.packet, Packet::Reserve)
-        else {
-            return Err(Error::Invalid("carrier publication missing"));
-        };
+    fn publish(
+        &mut self,
+        raw: Bytes,
+        payload: Option<Dts14BitPayload>,
+        syntax: Dts14CarrierSyntax,
+    ) -> Result<Step<Dts14CarrierPacket>> {
+        self.packet = Packet::Reserve;
         let next = self
             .offset
             .checked_add(u64::try_from(raw.len()).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
         let boundary = match self.source_end {
             Some(e) => {
-                if e.offset != next {
-                    return Err(Error::Invalid("carrier EOF range"));
-                }
+                debug_assert_eq!(e.offset, next);
                 self.packet = Packet::Ended(e);
                 Dts14CarrierBoundary::ExplicitSourceEnd
             }

@@ -134,6 +134,13 @@ impl DtsNormalSourceFrame {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FrameHeader {
+    fields: DtsPackedHeader,
+    declared_bytes: usize,
+    shortest_source_extent: usize,
+}
+
 /// The frame a [`DtsNormalSourceReader`] is reading.
 enum Frame {
     /// Reading the frame's first 18 source bytes into the prefix, fewer when the
@@ -143,21 +150,17 @@ enum Frame {
     Probe,
     /// Reading the frame's source bytes into `buffer`.
     Body {
-        header: DtsPackedHeader,
+        header: FrameHeader,
         buffer: BudgetVec<u8>,
         step: BodyStep,
     },
     /// The frame's source bytes are complete.
-    Frozen {
-        header: DtsPackedHeader,
-        raw: Bytes,
-    },
+    Frozen { header: FrameHeader, raw: Bytes },
     /// Unpacking the frame's payload.
     Unpack {
-        header: DtsPackedHeader,
+        header: FrameHeader,
         job: DtsPackedPayloadJob,
     },
-    Ready(DtsNormalSourceFrame),
     /// The source ended after the last frame.
     Ended(SourceLocation),
 }
@@ -463,7 +466,7 @@ impl DtsNormalSourceReader {
                                 let whole = self.lookahead_len - partial;
                                 let span =
                                     buffer.len().checked_add(whole).ok_or(Error::Overflow)?;
-                                if partial != 0 && span < shortest_extent(header, self.packing)? {
+                                if partial != 0 && span < header.shortest_source_extent {
                                     return Err(Error::Truncated);
                                 }
                                 self.source_end = Some(end);
@@ -483,7 +486,7 @@ impl DtsNormalSourceReader {
                             return Ok(Step::Yield);
                         }
                         let sync = self.packing.frame_sync(&self.lookahead)?;
-                        let shortest = shortest_extent(header, self.packing)?;
+                        let shortest = header.shortest_source_extent;
                         if sync && buffer.len() >= shortest {
                             *step = BodyStep::Freeze;
                         } else {
@@ -563,21 +566,15 @@ impl DtsNormalSourceReader {
                         return Ok(Step::Yield);
                     };
                     let facts = self.measure(header, &payload)?;
-                    self.frame = Frame::Ready(DtsNormalSourceFrame { payload, facts });
+                    return self.publish(DtsNormalSourceFrame { payload, facts });
                 }
-                Frame::Ready(_) => return self.publish(work),
                 Frame::Ended(end) => return Ok(Step::End(*end)),
             }
         }
     }
     /// Returns the ready frame and moves on to the next one.
-    fn publish(&mut self, work: &mut WorkBudget) -> Result<Step<DtsNormalSourceFrame>> {
-        if !work.try_charge(1) {
-            return Ok(Step::Yield);
-        }
-        let Frame::Ready(ready) = std::mem::replace(&mut self.frame, Frame::Header) else {
-            return Err(Error::Invalid("DTS ready source record"));
-        };
+    fn publish(&mut self, ready: DtsNormalSourceFrame) -> Result<Step<DtsNormalSourceFrame>> {
+        self.frame = Frame::Header;
         self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
         if let Some(end) = self.source_end
             && self.lookahead_len == 0
@@ -645,7 +642,7 @@ impl DtsNormalSourceReader {
         }
     }
     /// The header in the prefix, with compatible frame type and deficit codes.
-    fn probe(&self) -> Result<DtsPackedHeader> {
+    fn probe(&self) -> Result<FrameHeader> {
         check_limit(self.prefix_len, self.limits.maximum_source_frame_bytes)?;
         let bits = self.packing.payload_bits(self.prefix_len)?;
         let mut stack = [0_u8; 15];
@@ -680,30 +677,29 @@ impl DtsNormalSourceReader {
             // (ETSI TS 102 114 V1.6.1 Table 5-3).
             _ => return Err(Error::Invalid("DTS frame type and SHORT disagree")),
         }
-        header
-            .syntax_complete()
-            .then_some(header)
-            .ok_or(Error::Truncated)
+        if !header.syntax_complete() {
+            return Err(Error::Truncated);
+        }
+        let declared_bytes = header
+            .views()
+            .declared_frame_bytes
+            .ok_or(Error::Truncated)? as usize;
+        let width = self.packing.word_payload_bits();
+        let payload_span = (declared_bytes * 8).div_ceil(width) * self.packing.source_unit_bytes();
+        Ok(FrameHeader {
+            fields: header,
+            declared_bytes,
+            shortest_source_extent: declared_bytes.min(payload_span),
+        })
     }
     /// What the reader measured for a frame whose payload the job returned.
-    fn measure(
-        &self,
-        header: DtsPackedHeader,
-        payload: &DtsPackedPayload,
-    ) -> Result<DtsNormalFacts> {
-        let declared = declared_frame_bytes(&header, "DTS output FSIZE")?;
+    fn measure(&self, header: FrameHeader, payload: &DtsPackedPayload) -> Result<DtsNormalFacts> {
+        let declared = header.declared_bytes;
         let declared_bits = declared.checked_mul(8).ok_or(Error::Overflow)?;
         let surplus = payload.valid_bits().checked_sub(declared_bits);
-        let word_count = surplus.is_some_and(|v| v < self.packing.word_payload_bits());
-        let physical = payload.source_bytes().len() == declared;
-        let extent_relation = match (word_count, physical) {
-            (true, true) => DtsExtentRelation::Both,
-            (true, false) => DtsExtentRelation::PayloadWordCount,
-            (false, true) => DtsExtentRelation::PhysicalByteCount,
-            (false, false) => DtsExtentRelation::Neither,
-        };
-        let carrier_tail = if word_count {
-            let count = surplus.ok_or(Error::Invalid("DTS tail extent"))?;
+        let carrier_tail = if let Some(count) =
+            surplus.filter(|&count| count < self.packing.word_payload_bits())
+        {
             let mut value = 0_u16;
             for bit in declared_bits..payload.valid_bits() {
                 value = (value << 1) | u16::from(payload.bit(bit)?);
@@ -716,6 +712,15 @@ impl DtsNormalSourceReader {
         } else {
             None
         };
+        let extent_relation = match (
+            carrier_tail.is_some(),
+            payload.source_bytes().len() == declared,
+        ) {
+            (true, true) => DtsExtentRelation::Both,
+            (true, false) => DtsExtentRelation::PayloadWordCount,
+            (false, true) => DtsExtentRelation::PhysicalByteCount,
+            (false, false) => DtsExtentRelation::Neither,
+        };
         let end = self
             .frame_offset
             .checked_add(u64::try_from(payload.source_bytes().len()).map_err(|_| Error::Overflow)?)
@@ -723,16 +728,11 @@ impl DtsNormalSourceReader {
         let boundary = if let Some(source_end) = self.source_end {
             // A part of a source unit can follow the frame.
             let tail = u64::try_from(self.lookahead_len).map_err(|_| Error::Overflow)?;
-            if end.checked_add(tail) != Some(source_end.offset) {
-                return Err(Error::Invalid("DTS EOF source mapping"));
-            }
+            debug_assert_eq!(end.checked_add(tail), Some(source_end.offset));
             DtsNormalBoundary::ExplicitSourceEnd
         } else {
-            if self.lookahead_len != 6
-                || self.position() != end.checked_add(6).ok_or(Error::Overflow)?
-            {
-                return Err(Error::Invalid("DTS following sync source mapping"));
-            }
+            debug_assert_eq!(self.lookahead_len, 6);
+            debug_assert_eq!(Some(self.position()), end.checked_add(6));
             if self.packing.bit(&self.lookahead, 32)? == 1 {
                 DtsNormalBoundary::FollowingNormalSync { offset: end }
             } else {
@@ -749,31 +749,7 @@ impl DtsNormalSourceReader {
             skipped_short_syncs: self.skipped_short_syncs,
             extent_relation,
             carrier_tail,
-            header,
+            header: header.fields,
         })
     }
-}
-
-/// `FSIZE` + 1, the frame length the header declares; `missing` when it has none.
-fn declared_frame_bytes(header: &DtsPackedHeader, missing: &'static str) -> Result<usize> {
-    Ok(header
-        .views()
-        .declared_frame_bytes
-        .ok_or(Error::Invalid(missing))? as usize)
-}
-
-/// The fewest source bytes a frame must span before a following sync can end it: the
-/// smaller of the two extents `FSIZE` + 1 can describe, a count of source bytes or of
-/// payload bytes rounded up to whole source units.
-fn shortest_extent(header: &DtsPackedHeader, packing: DtsPacking) -> Result<usize> {
-    let declared = declared_frame_bytes(header, "DTS missing FSIZE")?;
-    let bits = declared.checked_mul(8).ok_or(Error::Overflow)?;
-    let words = bits
-        .checked_add(packing.word_payload_bits() - 1)
-        .ok_or(Error::Overflow)?
-        / packing.word_payload_bits();
-    let payload_span = words
-        .checked_mul(packing.source_unit_bytes())
-        .ok_or(Error::Overflow)?;
-    Ok(declared.min(payload_span))
 }

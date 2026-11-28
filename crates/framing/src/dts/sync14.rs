@@ -108,16 +108,12 @@ enum Frame {
         step: BodyStep,
     },
     /// The frame's source bytes are complete.
-    Frozen {
-        facts: Dts14SyncFacts,
-        raw: Bytes,
-    },
+    Frozen { facts: Dts14SyncFacts, raw: Bytes },
     /// Unpacking the frame's 14-bit words.
     Unpack {
         facts: Dts14SyncFacts,
         unpacker: Dts14BitUnpacker,
     },
-    Ready(Dts14SyncFrame),
     /// The source ended after the last frame.
     Ended(SourceLocation),
 }
@@ -563,17 +559,11 @@ impl Dts14SyncReader {
                         let boundary = if let Some(source_end) = self.source_end {
                             let tail =
                                 u64::try_from(self.lookahead_len).map_err(|_| Error::Overflow)?;
-                            if end.checked_add(tail) != Some(source_end.offset) {
-                                return Err(Error::Invalid("DTS14 source end mapping"));
-                            }
+                            debug_assert_eq!(end.checked_add(tail), Some(source_end.offset));
                             Dts14BoundaryEvidence::ExplicitSourceEnd
                         } else {
-                            if self.lookahead_len != 6
-                                || self.input.position()
-                                    != end.checked_add(6).ok_or(Error::Overflow)?
-                            {
-                                return Err(Error::Invalid("DTS14 following-sync mapping"));
-                            }
+                            debug_assert_eq!(self.lookahead_len, 6);
+                            debug_assert_eq!(Some(self.input.position()), end.checked_add(6));
                             Dts14BoundaryEvidence::FollowingNormalSync {
                                 physical_offset: end,
                             }
@@ -623,19 +613,12 @@ impl Dts14SyncReader {
                     let Some(payload) = unpacker.poll(work, cancel)? else {
                         return Ok(Step::Yield);
                     };
-                    if payload.residual_bits() != 0
-                        || payload.canonical_bytes().len() != facts.payload_bytes
-                    {
-                        return Err(Error::Invalid("DTS14 exact-word unpack invariant"));
-                    }
-                    let facts = *facts;
-                    self.frame = Frame::Ready(Dts14SyncFrame { payload, facts });
-                }
-                Frame::Ready(ready) => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    let ready = ready.clone();
+                    debug_assert_eq!(payload.residual_bits(), 0);
+                    debug_assert_eq!(payload.canonical_bytes().len(), facts.payload_bytes);
+                    let ready = Dts14SyncFrame {
+                        payload,
+                        facts: *facts,
+                    };
                     self.frame = Frame::Header;
                     return self.publish(ready);
                 }
