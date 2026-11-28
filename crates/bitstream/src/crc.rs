@@ -4,6 +4,7 @@
 //! |---|---|---|---|
 //! | [`crc8`] | `0x07` | MSB first | FLAC frame headers |
 //! | [`crc16_a52`] | `0x8005` | MSB first | ATSC A/52 frames, FLAC frames, MPEG audio frames |
+//! | [`crc16_ccitt`] | `0x1021` | MSB first | DTS-HD extension and XLL headers |
 //! | [`Crc32Mpeg`] | `0x04c11db7` | MSB first | ITU-T H.222.0 Annex A sections, Ogg pages |
 //! | [`Crc32Ieee`] | `0xedb88320` (reflected) | LSB first | EBML CRC-32 elements |
 
@@ -144,6 +145,19 @@ pub fn crc16_a52(mut crc: u16, data: &[u8]) -> u16 {
     }
     for &byte in chunks.remainder() {
         crc = (crc << 8) ^ t[0][((crc >> 8) as u8 ^ byte) as usize];
+    }
+    crc
+}
+
+/// Shifts `bytes` through the CRC-16 register (x^16 + x^12 + x^5 + 1), most significant
+/// bit first, starting from `crc`. DTS-HD starts from 0xffff and applies no final inversion.
+#[must_use]
+#[inline]
+pub fn crc16_ccitt(mut crc: u16, bytes: &[u8]) -> u16 {
+    for &byte in bytes {
+        let high = (crc >> 8) ^ u16::from(byte);
+        let folded = high ^ (high >> 4);
+        crc = (crc << 8) ^ (folded << 12) ^ (folded << 5) ^ folded;
     }
     crc
 }
@@ -290,6 +304,7 @@ mod tests {
     #[test]
     fn check_values() {
         assert_eq!(crc16_a52(0, b"123456789"), 0xfee8);
+        assert_eq!(crc16_ccitt(0xffff, b"123456789"), 0x29b1);
         assert_eq!(Crc32Mpeg::of(b"123456789"), 0x0376_e6e7);
         assert_eq!(Crc32Ieee::of(b"123456789"), 0xcbf4_3926);
         assert_eq!(crc8(0, b"123456789"), 0xf4);

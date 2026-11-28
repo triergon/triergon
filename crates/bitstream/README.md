@@ -101,8 +101,9 @@ assert_eq!(Engine::<WithHeadroom>::new(&[0xff, 0x80], 0).err(), Some(InvalidOffs
 
 ## Checksums
 
-[`crc`] holds the four checksums the workspace uses. Each function continues from a
-register value, so a message can arrive in pieces.
+[`crc`] includes CRC-16/CCITT for DTS-HD headers alongside the A/52, FLAC,
+MPEG-2 and EBML checksums. Each function continues from a register value, so
+a message can arrive in pieces.
 
 ```rust
 use triergon_bitstream::crc::{Crc32Ieee, Crc32Mpeg, crc16_a52};

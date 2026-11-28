@@ -5,6 +5,7 @@
 //! Section 7.5.3.4 requires XLL sync and specifies the initial decoding delay.
 //! Sections 8.5.2.1 and 8.5.4 keep XLL predictor history within a frame.
 use super::Packet;
+use triergon_bitstream::crc::crc16_ccitt;
 use triergon_bitstream::{BitCursor, BitSource};
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_framing::dts::{self, DtsFrameExtentLimits};
@@ -22,12 +23,7 @@ pub(super) struct Header {
 impl Header {
     pub(super) fn step(&mut self, bytes: &[u8], work: &mut WorkBudget) -> Result<bool> {
         let end = self.at + work.take((self.end - self.at) as u64) as usize;
-        for &byte in &bytes[self.at..end] {
-            // Annex B: CRC-CCITT, preset 0xffff, no final inversion.
-            let high = (self.crc >> 8) ^ u16::from(byte);
-            let folded = high ^ (high >> 4);
-            self.crc = (self.crc << 8) ^ (folded << 12) ^ (folded << 5) ^ folded;
-        }
+        self.crc = crc16_ccitt(self.crc, &bytes[self.at..end]);
         self.at = end;
         if end != self.end {
             Ok(false)
