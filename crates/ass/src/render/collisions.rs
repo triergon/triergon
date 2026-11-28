@@ -98,10 +98,17 @@ pub(super) struct EventBox {
     pub layer: i32,
     pub read_order: i32,
     pub rect: Rect,
-    pub detect_collisions: bool,
+    collision: Collision,
     /// Bottom-aligned events move up, others down.
     pub moves_up: bool,
     pub images: Range<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Collision {
+    Keep,
+    Find,
+    Publish,
 }
 
 impl EventBox {
@@ -119,16 +126,21 @@ impl EventBox {
             layer: event.layer,
             read_order: event.read_order,
             rect,
-            detect_collisions: state.detect_collisions,
+            collision: if state.detect_collisions && rect.height() != 0 && rect.width() != 0 {
+                Collision::Find
+            } else {
+                Collision::Keep
+            },
             moves_up: state.alignment.vertical == VAlign::Bottom,
             images,
         }
     }
 
-    /// Whether collision handling moves the event: it detects collisions and
-    /// has an area.
-    pub(super) fn takes_part(&self) -> bool {
-        self.detect_collisions && self.rect.height() != 0 && self.rect.width() != 0
+    /// Publishes a new placement once the frame can be returned.
+    pub(super) fn publish(&self, saved: &mut [Placement]) {
+        if self.collision == Collision::Publish {
+            saved[self.event].rect = self.rect;
+        }
     }
 }
 
@@ -323,53 +335,47 @@ fn fit(s: Rect, fixed: &mut Fixed, up: bool, work: &mut WorkBudget) -> Result<i3
 /// Collision handling over the events of one layer and their records: those
 /// placed before keep their place unless it changed height or now overlaps,
 /// the others move clear of them. Charged each event against those placed
-/// before it, and the sorts. `used` is reserved for every event before any
-/// record changes, so a refused reservation leaves the records as they were.
+/// before it, and the sorts. The saved placements stay intact until the
+/// frame is ready to publish.
 pub(super) fn fix(
     events: &mut [EventBox],
-    placed: &mut [Rect],
+    saved: &[Placement],
     images: &mut [Image],
     used: &mut Fixed,
     frame_height: i32,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    let taking_part = events.iter().filter(|e| e.takes_part()).count();
+    let taking_part = events
+        .iter()
+        .filter(|e| e.collision == Collision::Find)
+        .count();
     charge(work, taking_part.saturating_mul(taking_part))?;
     // Each event joins the boxes at most once.
     used.reset(events.len())?;
-    for (event, record) in events.iter_mut().zip(placed.iter_mut()) {
-        if !event.takes_part() {
+    for event in events.iter_mut().filter(|e| e.collision == Collision::Find) {
+        let record = saved[event.event].rect;
+        let height = record.height();
+        if height == 0
+            || (height > 0
+                && (height != event.rect.height()
+                    || used.as_slice().iter().any(|u| record.overlaps(u))))
+        {
             continue;
         }
-        if record.height() <= 0 {
-            continue;
-        }
-        let s = *record;
-        if record.height() != event.rect.height() {
-            *record = Rect::default();
-        }
-        if used.as_slice().iter().any(|u| s.overlaps(u)) {
-            *record = Rect::default();
-        }
-        if record.height() > 0 {
-            used.push(*record)?;
+        event.collision = Collision::Keep;
+        if height > 0 {
+            used.push(record)?;
             let by = record.y0.wrapping_sub(event.rect.y0);
             shift(event, images, by, frame_height);
         }
     }
     used.sort(work)?;
-    for (event, record) in events.iter_mut().zip(placed.iter_mut()) {
-        if !event.takes_part() {
-            continue;
-        }
-        if record.height() != 0 {
-            continue;
-        }
+    for event in events.iter_mut().filter(|e| e.collision == Collision::Find) {
         let by = fit(event.rect, used, event.moves_up, work)?;
         if by != 0 {
             shift(event, images, by, frame_height);
         }
-        *record = event.rect;
+        event.collision = Collision::Publish;
     }
     Ok(())
 }

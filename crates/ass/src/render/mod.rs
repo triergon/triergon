@@ -107,7 +107,6 @@ pub struct Renderer {
     /// The frame being assembled, then the one before it.
     next_frame: BudgetVec<Image>,
     boxes: BudgetVec<EventBox>,
-    placed: BudgetVec<collisions::Rect>,
     histories: BudgetVec<History>,
     used: collisions::Fixed,
     /// The work the last call to [`Renderer::render`] spent.
@@ -161,7 +160,6 @@ impl Renderer {
             last_frame: BudgetVec::new(budget),
             next_frame: BudgetVec::new(budget),
             boxes: BudgetVec::new(budget),
-            placed: BudgetVec::new(budget),
             histories: BudgetVec::new(budget),
             used: collisions::Fixed::new(budget),
             #[cfg(feature = "work-probe")]
@@ -257,19 +255,10 @@ impl Renderer {
             .sort_unstable_by_key(|b| (b.layer, b.read_order, b.event));
         // Publish collision placements only after the frame is complete.
         let saved = collisions::history(&mut self.histories, script, &pipeline.budget)?;
-        let placed = &mut self.placed;
-        placed.clear();
-        placed.try_reserve_exact(boxes.len())?;
-        for b in boxes.as_slice() {
-            placed.try_push(saved[b.event].rect).map_err(|e| e.error)?;
-        }
-        let mut records = placed.as_mut_slice();
         for layer in boxes.as_mut_slice().chunk_by_mut(|a, b| a.layer == b.layer) {
-            let (group, rest) = records.split_at_mut(layer.len());
-            records = rest;
             collisions::fix(
                 layer,
-                group,
+                saved,
                 pipeline.event_images.as_mut_slice(),
                 &mut self.used,
                 self.canvas.height,
@@ -283,8 +272,8 @@ impl Renderer {
                 next.try_push(image.clone()).map_err(|e| e.error)?;
             }
         }
-        for (b, record) in boxes.as_slice().iter().zip(self.placed.as_slice()) {
-            saved[b.event].rect = *record;
+        for b in boxes.as_slice() {
+            b.publish(saved);
         }
         images::drop_transparent(next);
         let change = Change::between(&self.last_frame, next);
