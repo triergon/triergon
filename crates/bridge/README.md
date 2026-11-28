@@ -64,6 +64,8 @@ open the raw data block of the first frame they publish with the configuration's
 program config element, as ISO/IEC 14496-3 1.A.4.3 asks, unless the packet's
 block already opens with one. A job dropped before it publishes leaves the element
 to the next; a framing made afresh, after a seek for example, sends it again.
+`AacPacketJob::step` delivers the framed ADTS packet. Consume the job with
+`into_source` to take back its original MP4 packet.
 
 **Superseded Matroska AAC IDs.** Discovery, `MatroskaFeedSetup` and
 `matroska::access_units` accept `A_AAC/MPEG2/LC` and `A_AAC/MPEG4/LC`, which
@@ -140,6 +142,8 @@ A tx3g string must fit inside the sample, and a modifier box must fit inside the
 sample too. Invalid text encoding refuses the cue. Matroska WebVTT BlockAdditions
 include an identifier line even when the identifier is empty.
 Matroska `S_TEXT/UTF8` and `S_TEXT/WEBVTT` Blocks are read as strict UTF-8.
+The text bridge shares the packet's payload allocation when it can and keeps
+the codec name and initialization for the active track configuration.
 `S_TEXT/ASS` and `S_TEXT/SSA` Blocks keep every byte and have no character view
 (`Format::OpaqueAss`): the codec mappings have muxers write them in UTF-8
 (section 5.3), and an ASS renderer such as `triergon-ass` reads the event line
@@ -158,6 +162,38 @@ several. Either keeps the service's composition and ancillary pages.
 `PgsTsTrack` hands each PES to `PgsBridge`. A teletext decode needs the
 decoder's whole packet work in one budget.
 
+Observe every transport output before offering its PES to the teletext bridge.
+When the bridge has requested input, use this loop to submit one output and
+deliver any resulting page, clear or refusal.
+
+```rust
+use std::sync::atomic::AtomicBool;
+use triergon_bridge::subtitles::ts::teletext::{TeletextStep, TeletextTsBridge};
+use triergon_core::{Result, WorkBudget};
+use triergon_playback::Output;
+
+fn submit_teletext(
+    bridge: &mut TeletextTsBridge,
+    output: Output,
+    packet_work: u64,
+    mut receive: impl FnMut(TeletextStep),
+) -> Result<Option<Output>> {
+    bridge.observe(&output)?;
+    let mut mailbox = Some(output);
+    if bridge.push(&mut mailbox)? {
+        let cancel = AtomicBool::new(false);
+        loop {
+            match bridge.poll(&mut WorkBudget::new(packet_work), &cancel)? {
+                TeletextStep::NeedPacket | TeletextStep::Finished => break,
+                TeletextStep::Yield => continue,
+                step => receive(step),
+            }
+        }
+    }
+    Ok(mailbox)
+}
+```
+
 **Bitmaps.** The DVB queue exposes up to eight rectangles per picture in decoder
 order and uses zero before it has a presentation clock. `Mp4DvdSetup` reads the
 colour table of an `mp4s` entry, and its `Mp4DvdTrack` hands each sample to
@@ -165,6 +201,39 @@ colour table of an `mp4s` entry, and its `Mp4DvdTrack` hands each sample to
 Matroska VobSub track's `vobsub_settings` reads its palette and canvas, or gives
 the receiver's defaults for a track without CodecPrivate; the DVD queue places
 pictures on that canvas.
+
+For normal delivery, use `MatroskaBitmapTrack::packet`. Use
+`MatroskaBitmapClockProbe` for a retained discovery prefix when the caller
+needs the demux-clock projection of those original packets.
+
+```rust
+use std::sync::atomic::AtomicBool;
+use triergon_bridge::subtitles::bitmap::{PgsBridge, PgsOutput, PgsStep};
+use triergon_bridge::subtitles::matroska::{MatroskaBitmapSource, MatroskaBitmapTrack};
+use triergon_core::{Result, WorkBudget};
+use triergon_playback::Output;
+
+fn submit_pgs(
+    track: &MatroskaBitmapTrack,
+    bridge: &mut PgsBridge<MatroskaBitmapSource>,
+    output: &Output,
+    sequence: u64,
+    mut receive: impl FnMut(PgsOutput<MatroskaBitmapSource>),
+) -> Result<()> {
+    let Some(packet) = track.packet(output, sequence)? else {
+        return Ok(());
+    };
+    bridge.provide(packet).map_err(|rejected| rejected.error)?;
+    let cancel = AtomicBool::new(false);
+    loop {
+        match bridge.step(&mut WorkBudget::new(16_384), &cancel)? {
+            PgsStep::Output(picture) => receive(picture),
+            PgsStep::NeedPacket | PgsStep::Finished => return Ok(()),
+            PgsStep::Yield => continue,
+        }
+    }
+}
+```
 
 **Captions.** `CaptionBridge` takes H.264 or HEVC access units or MPEG-2 PES
 payloads in decode order and decodes the caption frames FFmpeg's extraction
