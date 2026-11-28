@@ -7,7 +7,7 @@ use triergon_codec::{AudioFrame, SampleFormat};
 use triergon_session::TrackDecoder;
 use triergon_session::compat::aac::Policy;
 
-use crate::Output;
+use crate::{AacSpeakers, Output};
 
 const PADDING: usize = 64;
 const SAMPLES: usize = 1024;
@@ -95,9 +95,13 @@ pub(crate) fn decode(mut data: &[u8], layout: Policy, out: &mut Output) -> Resul
             for (id, speaker) in speakers.iter_mut().zip(layout) {
                 *id = *speaker as u8;
             }
+            let speakers = AacSpeakers {
+                channels,
+                ids: speakers,
+            };
             match out.aac_speakers {
-                None => out.aac_speakers = Some((speakers, channels)),
-                Some(previous) if previous == (speakers, channels) => {}
+                None => out.aac_speakers = Some(speakers),
+                Some(previous) if previous == speakers => {}
                 Some(_) => return Err("AAC speaker order changed".into()),
             }
         }

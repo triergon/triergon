@@ -64,13 +64,19 @@ impl From<triergon_codec::DecodeError> for VideoRefusal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AacSpeakers {
+    channels: usize,
+    ids: [u8; 8],
+}
+
 #[derive(Default)]
 struct Output {
     frames: u64,
     bytes: u64,
     digest: InterleavedDigest,
     raw: Option<std::io::BufWriter<std::fs::File>>,
-    aac_speakers: Option<([u8; 8], usize)>,
+    aac_speakers: Option<AacSpeakers>,
 }
 impl Output {
     fn emit(&mut self, bytes: &[u8]) {
@@ -452,8 +458,8 @@ fn raw(op: &str, data: &[u8], path: Option<&String>, options: &[String]) {
         out.bytes,
         out.digest.finish()
     );
-    if let Some((speakers, channels)) = out.aac_speakers {
-        print!(",\"speakers\":{:?}", &speakers[..channels]);
+    if let Some(AacSpeakers { channels, ids }) = out.aac_speakers {
+        print!(",\"speakers\":{:?}", &ids[..channels]);
     }
     println!("}}");
 }
