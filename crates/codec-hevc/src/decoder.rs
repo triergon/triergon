@@ -12,7 +12,7 @@ use crate::output::{OutInfo, Picture};
 use crate::picture::{AnyFrame, ColMotion, ColMv, Frame, FramePool, Pixel, SharedFrame};
 use crate::ps::{self, Layout, Pps, Shared, Sps};
 use crate::slice::{self, SliceHeader, SliceType};
-use crate::state::{PicState, SliceInfo};
+use crate::state::{PicState, SaoKind, SliceInfo};
 use crate::{DecodeError, Result};
 use crate::{deblock, sao};
 use triergon_codec::{Budget, BudgetVec, Charged, PictureView, VideoDecoder};
@@ -1007,7 +1007,7 @@ fn sao_row<P: Pixel>(
     };
     let any_sao = st.sao[rr * wc..(rr + 1) * wc]
         .iter()
-        .any(|s| s.type_idx != [0, 0, 0]);
+        .any(|s| s.kind != [SaoKind::Off; 3]);
     let mut y0s = [0i32; 3];
     for c in 0..3 {
         let cs = if c == 0 { ctb } else { ctb / 2 };

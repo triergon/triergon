@@ -1,17 +1,45 @@
 //! Prediction unit syntax (7.3.8.6, 7.3.8.9) and motion vector derivation: merge
 //! candidates, temporal motion vectors and AMVP (8.5.3.2).
 
-use super::{
-    Cu, PART_2NX2N, PART_2NXN, PART_2NXND, PART_2NXNU, PART_NLX2N, PART_NRX2N, PART_NX2N, RefEntry,
-    SliceDecoder,
-};
+use super::{Cu, Partition, RefEntry, SliceDecoder};
 use crate::cabac::ctx;
 use crate::picture::{ColMotion, Mv, Pixel, PuMotion};
 use crate::slice::SliceType;
 use crate::state::*;
 use crate::{DecodeError, Result};
 
+/// Reference lists selected by inter_pred_idc (7.4.9.9).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum InterPrediction {
+    L0 = 0,
+    L1 = 1,
+    Bi = 2,
+}
+
 impl<P: Pixel> SliceDecoder<'_, P> {
+    #[inline]
+    fn inter_prediction(&mut self, cu: &Cu, w: u32, h: u32) -> InterPrediction {
+        if self.sh.slice_type != SliceType::B {
+            return InterPrediction::L0;
+        }
+        if w + h != 12 {
+            let depth = self.blk(cu.x0, cu.y0).depth as usize;
+            if self
+                .cabac
+                .decision(&mut self.c[ctx::INTER_PRED_IDC + depth])
+                != 0
+            {
+                return InterPrediction::Bi;
+            }
+        }
+        if self.cabac.decision(&mut self.c[ctx::INTER_PRED_IDC + 4]) == 0 {
+            InterPrediction::L0
+        } else {
+            InterPrediction::L1
+        }
+    }
+
     /// Parses a prediction unit, derives its motion, stores it and performs motion
     /// compensation. Returns merge_flag.
     #[inline(never)]
@@ -42,30 +70,18 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             }
             m = self.merge_candidate(cu, xp, yp, w, h, part_idx, idx as usize);
         } else {
-            let mut pred_idc = 0u32; // 0 = L0, 1 = L1, 2 = BI
-            if self.sh.slice_type == SliceType::B {
-                if w + h != 12 {
-                    let d = self.blk(cu.x0, cu.y0).depth as usize;
-                    if self.cabac.decision(&mut self.c[ctx::INTER_PRED_IDC + d]) != 0 {
-                        pred_idc = 2;
-                    } else {
-                        pred_idc = self.cabac.decision(&mut self.c[ctx::INTER_PRED_IDC + 4]);
-                    }
-                } else {
-                    pred_idc = self.cabac.decision(&mut self.c[ctx::INTER_PRED_IDC + 4]);
-                }
-            }
+            let prediction = self.inter_prediction(cu, w, h);
             let mut mvd = [[0i32; 2]; 2];
             let mut ref_idx = [-1i32; 2];
             let mut mvp_flag = [0u32; 2];
-            if pred_idc != 1 {
+            if prediction != InterPrediction::L1 {
                 ref_idx[0] = self.parse_ref_idx(self.sh.num_ref_idx[0]) as i32;
                 mvd[0] = self.mvd_coding();
                 mvp_flag[0] = self.cabac.decision(&mut self.c[ctx::MVP_FLAG]);
             }
-            if pred_idc != 0 {
+            if prediction != InterPrediction::L0 {
                 ref_idx[1] = self.parse_ref_idx(self.sh.num_ref_idx[1]) as i32;
-                if self.sh.mvd_l1_zero && pred_idc == 2 {
+                if self.sh.mvd_l1_zero && prediction == InterPrediction::Bi {
                     mvd[1] = [0, 0];
                 } else {
                     mvd[1] = self.mvd_coding();
@@ -222,7 +238,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             part_idx = 0;
         }
         let part = if pml > 2 && cu.log2 == 3 {
-            PART_2NX2N
+            Partition::Full
         } else {
             cu.part
         };
@@ -244,7 +260,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         let a1 = (xp as i32 - 1, yp as i32 + h as i32 - 1);
         let av_a1 = self.avail_pb(cu, xp, yp, w, h, part_idx, a1.0, a1.1)
             && !same_mer(a1.0, a1.1)
-            && !(part_idx == 1 && matches!(part, PART_NX2N | PART_NLX2N | PART_NRX2N));
+            && !(part_idx == 1
+                && matches!(
+                    part,
+                    Partition::Vertical | Partition::LeftQuarter | Partition::RightQuarter
+                ));
         let m_a1 = if av_a1 {
             self.motion_at(a1.0 as u32, a1.1 as u32)
         } else {
@@ -261,7 +281,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         let b1 = (xp as i32 + w as i32 - 1, yp as i32 - 1);
         let av_b1 = self.avail_pb(cu, xp, yp, w, h, part_idx, b1.0, b1.1)
             && !same_mer(b1.0, b1.1)
-            && !(part_idx == 1 && matches!(part, PART_2NXN | PART_2NXNU | PART_2NXND));
+            && !(part_idx == 1
+                && matches!(
+                    part,
+                    Partition::Horizontal | Partition::TopQuarter | Partition::BottomQuarter
+                ));
         let m_b1 = if av_b1 {
             self.motion_at(b1.0 as u32, b1.1 as u32)
         } else {

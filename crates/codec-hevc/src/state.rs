@@ -21,9 +21,19 @@ pub(crate) struct BlkInfo {
     pub(crate) qp: i8,
 }
 
+/// Sample adaptive offset type (7.4.9.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SaoKind {
+    #[default]
+    Off = 0,
+    Band = 1,
+    Edge = 2,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SaoParams {
-    pub(crate) type_idx: [u8; 3],
+    pub(crate) kind: [SaoKind; 3],
     pub(crate) band_pos: [u8; 3],
     pub(crate) eo_class: [u8; 3],
     pub(crate) offset: [[i16; 4]; 3],

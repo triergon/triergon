@@ -1,7 +1,7 @@
 //! Transform tree and transform unit parsing (7.3.8.8, 7.3.8.10) with the intra
 //! prediction of each transform block (8.4.4.2).
 
-use super::{Cu, PART_2NX2N, SliceDecoder};
+use super::{Cu, Partition, SliceDecoder};
 use crate::cabac::ctx;
 use crate::intra::{self, MAX_REF};
 use crate::picture::Pixel;
@@ -24,7 +24,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
     ) -> Result<()> {
         let sps = self.sps;
         let inter_split =
-            sps.max_th_depth_inter == 0 && !cu.intra && cu.part != PART_2NX2N && depth == 0;
+            sps.max_th_depth_inter == 0 && !cu.intra && cu.part != Partition::Full && depth == 0;
         let split = if log2 <= sps.log2_max_tb
             && log2 > sps.log2_min_tb
             && depth < cu.max_trafo_depth

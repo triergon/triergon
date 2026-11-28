@@ -40,14 +40,19 @@ const Z4: [u8; 256] = {
     t
 };
 
-pub(crate) const PART_2NX2N: u8 = 0;
-pub(crate) const PART_2NXN: u8 = 1;
-pub(crate) const PART_NX2N: u8 = 2;
-pub(crate) const PART_NXN: u8 = 3;
-pub(crate) const PART_2NXNU: u8 = 4;
-pub(crate) const PART_2NXND: u8 = 5;
-pub(crate) const PART_NLX2N: u8 = 6;
-pub(crate) const PART_NRX2N: u8 = 7;
+/// Prediction unit partition (Table 7-10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Partition {
+    Full = 0,
+    Horizontal = 1,
+    Vertical = 2,
+    Quarters = 3,
+    TopQuarter = 4,
+    BottomQuarter = 5,
+    LeftQuarter = 6,
+    RightQuarter = 7,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct RefEntry<'a, P> {
@@ -98,7 +103,7 @@ struct Cu {
     y0: u32,
     log2: u32,
     intra: bool,
-    part: u8,
+    part: Partition,
     bypass: bool,
     max_trafo_depth: u32,
     intra_split: bool,

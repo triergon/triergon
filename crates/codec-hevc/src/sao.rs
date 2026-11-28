@@ -7,7 +7,7 @@
 
 use crate::picture::{Frame, Pixel, Plane};
 use crate::ps::{Layout, Pps, Sps};
-use crate::state::{F_NOFILTER, PicState};
+use crate::state::{F_NOFILTER, PicState, SaoKind};
 
 /// Table 8-13 hPos / vPos per SaoEoClass.
 const EO_POS: [[(i32, i32); 2]; 4] = [
@@ -48,7 +48,7 @@ pub(crate) fn sao_band<P: Pixel>(
     for rx in 0..wc {
         let rs = (ry * wc + rx) as usize;
         let p = &st.sao[rs];
-        if p.type_idx == [0, 0, 0] {
+        if p.kind == [SaoKind::Off; 3] {
             continue;
         }
         let ok = usable_neighbours(st, pps, layout, rx, ry, wc, hc);
@@ -67,8 +67,8 @@ pub(crate) fn sao_band<P: Pixel>(
             f
         };
         for c in 0..3 {
-            let t = p.type_idx[c];
-            if t == 0 {
+            let t = p.kind[c];
+            if t == SaoKind::Off {
                 continue;
             }
             let shift = if c == 0 { 0 } else { 1 };
@@ -98,7 +98,7 @@ pub(crate) fn sao_band<P: Pixel>(
             let s = &src.planes[c];
             let d = &mut dst.planes[c];
             let offs = p.offset[c];
-            if t == 1 {
+            if t == SaoKind::Band {
                 band_offset(s, d, region, p.band_pos[c], offs);
             } else {
                 edge_offset(s, d, region, p.eo_class[c], offs, &ok);

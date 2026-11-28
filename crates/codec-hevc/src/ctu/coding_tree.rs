@@ -1,10 +1,7 @@
 //! SAO syntax (7.3.8.3), coding quadtree (7.3.8.4) and coding unit (7.3.8.5) parsing,
 //! including PCM samples and intra prediction mode derivation (8.4.2).
 
-use super::{
-    Cu, PART_2NX2N, PART_2NXN, PART_2NXND, PART_2NXNU, PART_NLX2N, PART_NRX2N, PART_NX2N, PART_NXN,
-    SliceDecoder,
-};
+use super::{Cu, Partition, SliceDecoder};
 use crate::bits::BitCursor;
 use crate::cabac::ctx;
 use crate::picture::{Pixel, PuMotion};
@@ -54,19 +51,19 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 }
                 if c_idx == 0 || c_idx == 1 {
                     let t = if self.cabac.decision(&mut self.c[ctx::SAO_TYPE]) == 0 {
-                        0
+                        SaoKind::Off
                     } else if self.cabac.bypass() == 0 {
-                        1
+                        SaoKind::Band
                     } else {
-                        2
+                        SaoKind::Edge
                     };
-                    p.type_idx[c_idx] = t;
+                    p.kind[c_idx] = t;
                 } else {
-                    p.type_idx[2] = p.type_idx[1];
+                    p.kind[2] = p.kind[1];
                     p.eo_class[2] = p.eo_class[1];
                 }
-                let t = p.type_idx[c_idx];
-                if t == 0 {
+                let t = p.kind[c_idx];
+                if t == SaoKind::Off {
                     continue;
                 }
                 let bd = if c_idx == 0 { self.bd_y } else { self.bd_c };
@@ -79,7 +76,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                     }
                     *a = v as i16;
                 }
-                if t == 1 {
+                if t == SaoKind::Band {
                     for a in &mut abs {
                         if *a != 0 && self.cabac.bypass() == 1 {
                             *a = -*a;
@@ -98,11 +95,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             }
         }
         if !self.sh.sao_luma {
-            p.type_idx[0] = 0;
+            p.kind[0] = SaoKind::Off;
         }
         if !self.sh.sao_chroma {
-            p.type_idx[1] = 0;
-            p.type_idx[2] = 0;
+            p.kind[1] = SaoKind::Off;
+            p.kind[2] = SaoKind::Off;
         }
         self.st.sao[rs as usize] = p;
         Ok(())
@@ -217,7 +214,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             y0,
             log2,
             intra: false,
-            part: PART_2NX2N,
+            part: Partition::Full,
             bypass,
             max_trafo_depth: 0,
             intra_split: false,
@@ -248,13 +245,13 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             if !intra || log2 == self.min_cb {
                 cu.part = self.parse_part_mode(intra, log2);
             }
-            cu.intra_split = intra && cu.part == PART_NXN;
+            cu.intra_split = intra && cu.part == Partition::Quarters;
             let flags = if intra { F_INTRA } else { 0 };
             self.fill_blk(x0, y0, n, n, info(flags));
             if intra {
                 // Intra blocks have no motion.
                 self.clear_motion(x0, y0, n, n);
-                if cu.part == PART_2NX2N
+                if cu.part == Partition::Full
                     && self.sps.pcm
                     && log2 >= self.sps.log2_min_pcm
                     && log2 <= self.sps.log2_max_pcm
@@ -275,34 +272,34 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 }
             } else {
                 match cu.part {
-                    PART_2NX2N => {
+                    Partition::Full => {
                         merge_2nx2n = self.prediction_unit(&cu, x0, y0, n, n, 0, false)?;
                     }
-                    PART_2NXN => {
+                    Partition::Horizontal => {
                         self.prediction_unit(&cu, x0, y0, n, n / 2, 0, false)?;
                         self.prediction_unit(&cu, x0, y0 + n / 2, n, n / 2, 1, false)?;
                     }
-                    PART_NX2N => {
+                    Partition::Vertical => {
                         self.prediction_unit(&cu, x0, y0, n / 2, n, 0, false)?;
                         self.prediction_unit(&cu, x0 + n / 2, y0, n / 2, n, 1, false)?;
                     }
-                    PART_2NXNU => {
+                    Partition::TopQuarter => {
                         self.prediction_unit(&cu, x0, y0, n, n / 4, 0, false)?;
                         self.prediction_unit(&cu, x0, y0 + n / 4, n, n * 3 / 4, 1, false)?;
                     }
-                    PART_2NXND => {
+                    Partition::BottomQuarter => {
                         self.prediction_unit(&cu, x0, y0, n, n * 3 / 4, 0, false)?;
                         self.prediction_unit(&cu, x0, y0 + n * 3 / 4, n, n / 4, 1, false)?;
                     }
-                    PART_NLX2N => {
+                    Partition::LeftQuarter => {
                         self.prediction_unit(&cu, x0, y0, n / 4, n, 0, false)?;
                         self.prediction_unit(&cu, x0 + n / 4, y0, n * 3 / 4, n, 1, false)?;
                     }
-                    PART_NRX2N => {
+                    Partition::RightQuarter => {
                         self.prediction_unit(&cu, x0, y0, n * 3 / 4, n, 0, false)?;
                         self.prediction_unit(&cu, x0 + n * 3 / 4, y0, n / 4, n, 1, false)?;
                     }
-                    _ => {
+                    Partition::Quarters => {
                         let h = n / 2;
                         self.prediction_unit(&cu, x0, y0, h, h, 0, false)?;
                         self.prediction_unit(&cu, x0 + h, y0, h, h, 1, false)?;
@@ -312,7 +309,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 }
             }
             if !pcm {
-                let rqt_root_cbf = if !intra && !(cu.part == PART_2NX2N && merge_2nx2n) {
+                let rqt_root_cbf = if !intra && !(cu.part == Partition::Full && merge_2nx2n) {
                     self.cabac.decision(&mut self.c[ctx::RQT_ROOT_CBF]) != 0
                 } else {
                     true
@@ -355,46 +352,50 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         }
     }
 
-    fn parse_part_mode(&mut self, intra: bool, log2: u32) -> u8 {
+    fn parse_part_mode(&mut self, intra: bool, log2: u32) -> Partition {
         if self.cabac.decision(&mut self.c[ctx::PART_MODE]) != 0 {
-            return PART_2NX2N;
+            return Partition::Full;
         }
         if intra {
-            return PART_NXN;
+            return Partition::Quarters;
         }
         if log2 == self.min_cb {
             if self.cabac.decision(&mut self.c[ctx::PART_MODE + 1]) != 0 {
-                return PART_2NXN;
+                return Partition::Horizontal;
             }
             if log2 == 3 {
-                return PART_NX2N;
+                return Partition::Vertical;
             }
             if self.cabac.decision(&mut self.c[ctx::PART_MODE + 2]) != 0 {
-                return PART_NX2N;
+                return Partition::Vertical;
             }
-            return PART_NXN;
+            return Partition::Quarters;
         }
         let horizontal = self.cabac.decision(&mut self.c[ctx::PART_MODE + 1]) != 0;
         if !self.sps.amp {
-            return if horizontal { PART_2NXN } else { PART_NX2N };
+            return if horizontal {
+                Partition::Horizontal
+            } else {
+                Partition::Vertical
+            };
         }
         if horizontal {
             if self.cabac.decision(&mut self.c[ctx::PART_MODE + 3]) != 0 {
-                return PART_2NXN;
+                return Partition::Horizontal;
             }
             if self.cabac.bypass() == 0 {
-                PART_2NXNU
+                Partition::TopQuarter
             } else {
-                PART_2NXND
+                Partition::BottomQuarter
             }
         } else {
             if self.cabac.decision(&mut self.c[ctx::PART_MODE + 3]) != 0 {
-                return PART_NX2N;
+                return Partition::Vertical;
             }
             if self.cabac.bypass() == 0 {
-                PART_NLX2N
+                Partition::LeftQuarter
             } else {
-                PART_NRX2N
+                Partition::RightQuarter
             }
         }
     }
@@ -441,7 +442,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
     #[inline(never)]
     fn parse_intra_modes(&mut self, cu: &mut Cu) -> Result<()> {
         let n = 1u32 << cu.log2;
-        let nparts = if cu.part == PART_NXN { 4 } else { 1 };
+        let nparts = if cu.part == Partition::Quarters { 4 } else { 1 };
         let pb = if nparts == 4 { n / 2 } else { n };
         let mut prev = [false; 4];
         for p in prev.iter_mut().take(nparts) {
