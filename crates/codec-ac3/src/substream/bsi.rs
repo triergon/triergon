@@ -276,7 +276,7 @@ impl Substream {
         } else {
             (true, false)
         };
-        self.ahte = ahte;
+        self.audio_frame.aht_enabled = ahte;
         self.snroffststr = br.read(2) as u8;
         if self.snroffststr == 3 {
             return Err(bad("reserved snroffststr"));
@@ -285,18 +285,18 @@ impl Substream {
             t.transproce_bit = Some(br.position());
         }
         let transproce = br.bit();
-        self.blkswe = br.bit();
+        self.audio_frame.block_switches = br.bit();
         if let Some(t) = trace.cur() {
             t.dithflage_bit = Some(br.position());
         }
-        self.dithflage = br.bit();
-        self.bamode = br.bit();
-        self.frmfgaincode = br.bit();
+        self.audio_frame.dither_flags = br.bit();
+        self.audio_frame.allocation_params = br.bit();
+        self.audio_frame.fast_gain = br.bit();
         if let Some(t) = trace.cur() {
             t.dbaflde_bit = Some(br.position());
         }
-        self.dbaflde = br.bit();
-        self.skipflde = br.bit();
+        self.audio_frame.delta_allocation = br.bit();
+        self.audio_frame.skip_fields = br.bit();
         let spxattene = br.bit();
         let ncplblks = self.read_coupling_strategy(br, nblk);
         self.read_frame_exponents(br, expstre, nblk, nfch, ncplblks);

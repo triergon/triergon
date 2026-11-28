@@ -152,6 +152,18 @@ struct BitAllocation {
 
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
+struct AudioFrameFields {
+    aht_enabled: bool,
+    block_switches: bool,
+    dither_flags: bool,
+    allocation_params: bool,
+    fast_gain: bool,
+    delta_allocation: bool,
+    skip_fields: bool,
+}
+
+#[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Substream {
     phsflginu_pos: Option<usize>,
     pub downmix: DownmixCodes,
@@ -199,13 +211,7 @@ pub(crate) struct Substream {
     cpl_sb_band: [u8; 18],
     pub eac3: bool,
     pub lfeon: bool,
-    ahte: bool,
-    blkswe: bool,
-    dithflage: bool,
-    bamode: bool,
-    frmfgaincode: bool,
-    dbaflde: bool,
-    skipflde: bool,
+    audio_frame: AudioFrameFields,
     aht: [bool; NCH],
     aht_read: [bool; NCH],
     chinspxatten: [bool; 5],
@@ -277,14 +283,16 @@ impl Substream {
             chanmap: None,
             downmix: DownmixCodes::default(),
             configuration: None,
-            ahte: false,
+            audio_frame: AudioFrameFields {
+                aht_enabled: false,
+                block_switches: false,
+                dither_flags: false,
+                allocation_params: false,
+                fast_gain: false,
+                delta_allocation: false,
+                skip_fields: false,
+            },
             snroffststr: 0,
-            blkswe: false,
-            dithflage: false,
-            bamode: false,
-            frmfgaincode: false,
-            dbaflde: false,
-            skipflde: false,
             cplstre_blk: [false; 6],
             cplinu_blk: [false; 6],
             expstr: [[ExpStrategy::Reuse; 6]; NCH],

@@ -52,7 +52,7 @@ impl Substream {
         }
 
         // Skip field.
-        if (!self.eac3 || self.skipflde) && br.bit() {
+        if (!self.eac3 || self.audio_frame.skip_fields) && br.bit() {
             let skipl = br.read(9) as usize;
             br.skip(skipl * 8);
             self.features.skip_fields = true;
@@ -71,7 +71,7 @@ impl Substream {
     fn parse_block_switch_and_dither(&mut self, br: &mut BitReader<'_>, trace: &mut Trace) {
         let nfch = self.nfchans;
         let eac3 = self.eac3;
-        if !eac3 || self.blkswe {
+        if !eac3 || self.audio_frame.block_switches {
             for ch in 0..nfch {
                 self.blksw[ch] = br.bit();
             }
@@ -81,7 +81,7 @@ impl Substream {
         if let Some(t) = trace.cur() {
             t.dithflag_insert_bits.push(br.position());
         }
-        if !eac3 || self.dithflage {
+        if !eac3 || self.audio_frame.dither_flags {
             for ch in 0..nfch {
                 if let Some(t) = trace.cur() {
                     t.dithflag_bits.push(br.position());
