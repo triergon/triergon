@@ -413,6 +413,57 @@
     }
    },
    "dts-filter-policy": {
+    "blocks256s.dts": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 73728
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 73728
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "a36b29ee2b9466448c85f4edcb8195475f4896a7e99891f9a17c73494eb22856",
+       "decoder.reference_pcm_sha256": "73ee1d5f5c2f4cdce0200bc42fd8e518b84c939cfd2f6c118e35f75de223b655"
+      }
+     }
+    },
+    "lfe128_short.dts": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 73728
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 73728
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "a763b0511506ffa1b09235bcb1c816e39c7b5c71965a678fc555b8ce125381cb",
+       "decoder.reference_pcm_sha256": "f228044655425c01cbd13bb504ec268e50fba41afa801f03c2be7579fee8bd07"
+      }
+     }
+    },
+    "lfe_mixed.dts": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 86016
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 86016
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "139df3613e13dff6e557d7a2cdf5fe11749bf5d919e773513abfd01237527829",
+       "decoder.reference_pcm_sha256": "1275bacb71eeb6f8ba4be280409efb6a09e96354b87ba24f217c9edd7e147ae0"
+      }
+     }
+    },
     "perfect.dts": {
      "candidate": {
       "decoder.ours_pcm_bytes": 147456
@@ -444,6 +495,74 @@
       "aarch64-unknown-linux-gnu": {
        "decoder.ours_pcm_sha256": "6be000f548d7b58429ba3f2be86fbd26dfaea42c6d921590e569115eff002d80",
        "decoder.reference_pcm_sha256": "aec2e6f53e4ec94c931275239222156165d92cfedf5ef1fa235f81e6d54fb151"
+      }
+     }
+    },
+    "size_changes_adpcm.dts": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 112640
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 112640
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "90fed9c645c41165a0f612c03c58dedb89fc19f79c571b417ace55afcdefea42",
+       "decoder.reference_pcm_sha256": "f1646d155466237dc8eccebd29e56d678a0c61a5ab047a778e30510cdce4c616"
+      }
+     }
+    },
+    "x96_51_24_96_1509.core.dts": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 147456
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 147456
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "6665a4500a3e03a0c6c3be82b01528763f8018ecc2ab8b81223c0f897936b422",
+       "decoder.reference_pcm_sha256": "d4240288aefd72058aa066f9b5c5b6d68ee6e2e8fc10538d1da3586412eecae5"
+      }
+     }
+    },
+    "x96_basic.dts": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 196608
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 196608
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "0adfeab0aa7c7a982627ad92c8055c39b1e1197e706694c520c5b56a21b2ba6e",
+       "decoder.reference_pcm_sha256": "d1901bace1f6c0e98dcdaa75e1536f5665c503f2d59aee9b2d871bc1f41177a3"
+      }
+     }
+    },
+    "xll_x96_51_24_96_1509.core.dts": {
+     "candidate": {
+      "decoder.ours_pcm_bytes": 147456
+     },
+     "reference": {
+      "decoder.reference_pcm_bytes": 147456
+     },
+     "comparison": {
+      "decoder.status": "fail"
+     },
+     "exact": {
+      "aarch64-unknown-linux-gnu": {
+       "decoder.ours_pcm_sha256": "1b82a76e360f8421db999bfffc9e7a02e2c7057597e62b42b4a8742d47fe46ea",
+       "decoder.reference_pcm_sha256": "97041010a15fa9d23b9e160db03ec975524f4b05698387cad33ee5a38d568204"
       }
      }
     }

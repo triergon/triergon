@@ -83,11 +83,12 @@ with the specification; every other listed case withholds its comparison's accep
 |---|---|---|---|---|---|---|---|
 | [`codecs/correctness-manifest`](../harness/codecs/correctness-manifest.json) |  | 1 | 35 | 1 |  | 37 |  |
 | [`codecs/nodither-streams`](../harness/codecs/nodither-streams.json) | 5 | 2 |  |  |  | 7 |  |
-| [`codecs/pcm-policies`](../harness/codecs/pcm-policies.json) | 2 | 2 |  |  |  | 4 |  |
+| [`codecs/pcm-policies`](../harness/codecs/pcm-policies.json) | 9 | 2 |  |  |  | 11 |  |
 | [`codecs/play-manifest`](../harness/codecs/play-manifest.json) | 4 | 5 |  |  |  | 9 |  |
 | [`codecs/reader-seeks`](../harness/codecs/reader-seeks.json) | 20 | 10 |  |  |  | 30 |  |
 | [`codecs/session-cases`](../harness/codecs/session-cases.json) | 40 | 188 | 31 |  | 2 | 261 |  |
 | [`aac-adts-frames`](../harness/features/aac-adts-frames/contract.json) |  | 4 | 7 |  |  | 11 | 96 |
+| [`ac3-frame-info`](../harness/features/ac3-frame-info/contract.json) | 2 | 3 |  |  |  | 5 | 19 |
 | [`adts-sync`](../harness/features/adts-sync/contract.json) | 7 |  |  |  |  | 7 | 104 |
 | [`ass-parse-host`](../harness/features/ass-parse-host/contract.json) |  | 4 / 2 |  |  |  | 4 / 2 | 15 |
 | [`ass-render-host`](../harness/features/ass-render-host/contract.json) |  | 4 / 0 |  |  |  | 4 / 0 | 4 |
@@ -100,7 +101,7 @@ with the specification; every other listed case withholds its comparison's accep
 | [`carriage-trace`](../harness/features/carriage-trace/contract.json) | 9 |  |  |  |  | 9 | 278 |
 | [`charset-streams`](../harness/features/charset-streams/contract.json) |  | 13 |  |  |  | 13 | 108 |
 | [`codec-config-views`](../harness/features/codec-config-views/contract.json) |  | 9 | 6 |  |  | 15 | 169 |
-| [`codec-layouts`](../harness/features/codec-layouts/contract.json) |  | 1 |  |  |  | 1 | 437 |
+| [`codec-layouts`](../harness/features/codec-layouts/contract.json) | 2 | 4 |  |  |  | 6 | 437 |
 | [`dsp-imdct`](../harness/features/dsp-imdct/contract.json) | 19 / 0 |  |  |  |  | 19 / 0 | 110 |
 | [`dts-core-frames`](../harness/features/dts-core-frames/contract.json) | 12 | 10 | 10 | 45 |  | 77 | 238 |
 | [`dts-packed-frames`](../harness/features/dts-packed-frames/contract.json) | 95 | 17 |  | 64 |  | 176 | 777 |
@@ -152,7 +153,7 @@ with the specification; every other listed case withholds its comparison's accep
 | [`tx3g-configuration`](../harness/features/tx3g-configuration/contract.json) | 1 | 55 |  |  |  | 56 | 84 |
 | [`video-nal-input`](../harness/features/video-nal-input/contract.json) |  | 2 | 52 |  |  | 54 | 597 |
 | [`vobsub-index`](../harness/features/vobsub-index/contract.json) | 2 | 1 |  |  |  | 3 | 210 |
-| **Total** | 1732 / 1713 | 2536 / 2528 | 187 | 147 | 221 | 4703 / 4676 | 43233 |
+| **Total** | 1743 / 1724 | 2542 / 2534 | 187 | 147 | 221 | 4720 / 4693 | 43252 |
 
 ## Linux AArch64
 

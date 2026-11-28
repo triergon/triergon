@@ -39,7 +39,17 @@
     ],
     "triergon-ass": [],
     "triergon-bitstream": [],
-    "triergon-bridge": [],
+    "triergon-bridge": [
+      {
+        "name": "dvd-packet-clock-picture",
+        "entry_points": [
+          "subtitles::bitmap::DvdOutput::packet_clock_picture",
+          "subtitles::bitmap::DvdQueuePicture"
+        ],
+        "degree": "unit-tests",
+        "needs": "Compare packet-clock nanoseconds, canvas bounds, borrowed rectangles and stop-only packets in the DVD bitmap views."
+      }
+    ],
     "triergon-capture": [
       {
         "name": "session-configuration",

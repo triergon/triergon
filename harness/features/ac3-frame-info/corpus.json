@@ -75,6 +75,11 @@
         "packets": 30,
         "bytes": 45,
         "digest": 18152938683332280163
+      },
+      "candidate_expected": {
+        "packets": 30,
+        "bytes": 45,
+        "digest": 7778876096725321332
       }
     },
     {
@@ -165,6 +170,11 @@
         "packets": 582,
         "bytes": 873,
         "digest": 16172571632540160073
+      },
+      "candidate_expected": {
+        "packets": 582,
+        "bytes": 873,
+        "digest": 12806389343234641550
       }
     },
     {
@@ -180,6 +190,11 @@
         "packets": 942,
         "bytes": 471,
         "digest": 13534222535713822025
+      },
+      "candidate_expected": {
+        "packets": 942,
+        "bytes": 471,
+        "digest": 13816410417964276796
       }
     },
     {
@@ -240,6 +255,11 @@
         "packets": 942,
         "bytes": 471,
         "digest": 13534222535713822025
+      },
+      "candidate_expected": {
+        "packets": 942,
+        "bytes": 471,
+        "digest": 13816410417964276796
       }
     },
     {
@@ -285,6 +305,11 @@
         "packets": 582,
         "bytes": 873,
         "digest": 16172571632540160073
+      },
+      "candidate_expected": {
+        "packets": 582,
+        "bytes": 873,
+        "digest": 12806389343234641550
       }
     }
   ]

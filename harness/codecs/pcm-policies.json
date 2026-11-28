@@ -28,6 +28,55 @@
    "path": ".research/dca-pcm-policy/pr_probe.dts",
    "bytes": 6240,
    "sha256": "df5b502847b2672ac9d6505287a11d74d4c867cfa7f1dc8198b963fffebea75f"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "x96_51_24_96_1509.core.dts",
+    "path": ".research/codec-derived/dts/x96_51_24_96_1509.core.dts",
+    "bytes": 12072,
+    "sha256": "e902cc493e94aa95024a276ff0d36f5ac76d614ed8c163621d3222112e1cdb93"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "xll_x96_51_24_96_1509.core.dts",
+    "path": ".research/codec-derived/dts/xll_x96_51_24_96_1509.core.dts",
+    "bytes": 12072,
+    "sha256": "e84b744c459a0c668668e481a16435e65facf2857a958fab90496dbab89b8956"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "x96_basic.dts",
+    "path": ".research/dca-pcm-policy/x96_basic.dts",
+    "bytes": 27436,
+    "sha256": "cfbc209529d82b2d92502d5cbbe998624cf01cd2be95dedf15182a368d6d3ede"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "lfe_mixed.dts",
+    "path": ".research/dca-pcm-policy/lfe_mixed.dts",
+    "bytes": 11820,
+    "sha256": "8223025114f1b29ec006c0f254afda3c6db8d163e075a5abd639623ae4eaa34c"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "size_changes_adpcm.dts",
+    "path": ".research/dca-pcm-policy/size_changes_adpcm.dts",
+    "bytes": 19056,
+    "sha256": "7ed8d66ee10679e285695022f7fe6472c74205b63e08735ee0341f9a153091b7"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "blocks256s.dts",
+    "path": ".research/dca-pcm-policy/blocks256s.dts",
+    "bytes": 11336,
+    "sha256": "f0076c2c3de03fd1d8e5fb4090e22f316d729554947ab1b29b71510a16a75fd4"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "lfe128_short.dts",
+    "path": ".research/dca-pcm-policy/lfe128_short.dts",
+    "bytes": 11786,
+    "sha256": "932be429d080c479136f0da5645305ec503466388fe456b79d1d281fb81ab92a"
   }
  ],
  "open_policies": [
@@ -67,6 +116,40 @@
     "perfect.dts",
     "pr_probe.dts"
    ]
+  },
+  {
+    "reading": "The X96 extension selects the five-tap LFE interpolator",
+    "clause": "ETSI TS 102 114 V1.6.1 Table 6-11 defines the X96 LFE interpolation filter.",
+    "candidate": "Use the five-tap Table 6-11 filter.",
+    "reference": "Use two taps with coefficients 0.75 and 0.25.",
+    "compat": "triergon_codec_dca::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      "x96_51_24_96_1509.core.dts",
+      "xll_x96_51_24_96_1509.core.dts",
+      "x96_basic.dts"
+    ]
+  },
+  {
+    "reading": "Core predictor history carries across frame-size growth",
+    "clause": "ETSI TS 102 114 V1.6.1 Annex C.3 describes retained core ADPCM prediction samples across frames.",
+    "candidate": "Keep the preceding predictor samples when the block count increases.",
+    "reference": "Reset the predictor at the increase in frame size.",
+    "compat": "triergon_codec_dca::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      "lfe_mixed.dts",
+      "size_changes_adpcm.dts"
+    ]
+  },
+  {
+    "reading": "The decoder carries decimated LFE history across short frames",
+    "clause": "ETSI TS 102 114 V1.6.1 Annex C.3.7 uses the preceding decimated LFE samples when interpolating.",
+    "candidate": "Retain the preceding decimated LFE samples across the frame boundary.",
+    "reference": "Fill the history by repeating the current short frame.",
+    "compat": "triergon_codec_dca::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      "blocks256s.dts",
+      "lfe128_short.dts"
+    ]
   }
  ]
 }

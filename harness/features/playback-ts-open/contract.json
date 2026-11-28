@@ -225,7 +225,7 @@
     {
       "policy": "Finite startup admission is bounded to 16 KiB",
       "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.2; the bound is a resource limit of the finite startup API, not a syntax rule",
-      "rule": "Refuses the startup with a limit error: capacity request 33216 exceeds policy 16384",
+      "rule": "Refuses the startup with a limit error: capacity request 33216 exceeds limit 16384",
       "reference_rule": "Demuxes the entity incrementally",
       "documented": "crates/mpegts/README.md#limits",
       "compat": "none: finite startup borrows the whole entity; callers needing larger inputs use the incremental transport reader",
@@ -233,33 +233,33 @@
         "m2ts-replay-avc-aac-00-video",
         "m2ts-replay-avc-aac-00-audio"
       ],
-      "detail": "capacity request 33216 exceeds policy 16384",
+      "detail": "capacity request 33216 exceeds limit 16384",
       "states": "inspects at most 16 KiB of a finite input's initial window"
     },
     {
       "policy": "Finite startup admission is bounded to 16 KiB",
       "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.2; the bound is a resource limit of the finite startup API, not a syntax rule",
-      "rule": "Refuses the startup with a limit error: capacity request 34368 exceeds policy 16384",
+      "rule": "Refuses the startup with a limit error: capacity request 34368 exceeds limit 16384",
       "reference_rule": "Demuxes the entity incrementally",
       "documented": "crates/mpegts/README.md#limits",
       "compat": "none: finite startup borrows the whole entity; callers needing larger inputs use the incremental transport reader",
       "cases": [
         "m2ts-replay-hevc-aac-00-video"
       ],
-      "detail": "capacity request 34368 exceeds policy 16384",
+      "detail": "capacity request 34368 exceeds limit 16384",
       "states": "inspects at most 16 KiB of a finite input's initial window"
     },
     {
       "policy": "Finite startup admission is bounded to 16 KiB",
       "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.2; the bound is a resource limit of the finite startup API, not a syntax rule",
-      "rule": "Refuses the startup with a limit error: capacity request 36288 exceeds policy 16384",
+      "rule": "Refuses the startup with a limit error: capacity request 36288 exceeds limit 16384",
       "reference_rule": "Demuxes the entity incrementally",
       "documented": "crates/mpegts/README.md#limits",
       "compat": "none: finite startup borrows the whole entity; callers needing larger inputs use the incremental transport reader",
       "cases": [
         "m2ts-entry-hevc-aac-44100-01-video"
       ],
-      "detail": "capacity request 36288 exceeds policy 16384",
+      "detail": "capacity request 36288 exceeds limit 16384",
       "states": "inspects at most 16 KiB of a finite input's initial window"
     }
   ]

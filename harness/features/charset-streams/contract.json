@@ -9,7 +9,8 @@
   "runner": "cargo xtask report",
   "contract": [
     "Compare complete UTF-8 conversions for every single byte, every byte pair in the multibyte profiles, and seeded streams. The ASS decoder exposes the visible string. Public glibc iconv supplies complete bytes after NUL and the first refused sequence's byte offset; the worker checks the visible prefix against ASS when present.",
-    "The exact differential byte and pair results in reviewed-mappings.tsv identify the strict-profile mapping exceptions observed on AArch64. Every compared matrix is retained with its reference fold."
+    "The exact differential byte and pair results in reviewed-mappings.tsv identify the strict-profile mapping exceptions observed on AArch64. Every compared matrix is retained with its reference fold.",
+    "The strict gbk profile accepts the Encoding Standard GBK labels except cp936 and windows-936. Both labels are available through compat::charset. The explicit ASCII, ISO-8859-1, Windows-1251 and Windows-1252 profiles use their named single-byte tables."
   ],
   "required_profiles": [
     "ascii",
