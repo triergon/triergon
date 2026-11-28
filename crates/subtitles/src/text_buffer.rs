@@ -1,13 +1,13 @@
-//! Budgeted text buffers that grow by doubling.
+//! Budgeted text storage with geometric growth.
 
 use triergon_core::{Budget, BudgetVec, Result};
 
 /// A byte buffer charged to a budget. It keeps its capacity when cleared, so a
 /// decoder reaches its steady size after a few captions.
 #[derive(Debug)]
-pub(crate) struct Text(BudgetVec<u8>);
+pub(crate) struct TextBuffer<const GROW_WITH_SLACK: bool = false>(BudgetVec<u8>);
 
-impl Text {
+impl<const GROW_WITH_SLACK: bool> TextBuffer<GROW_WITH_SLACK> {
     pub(crate) fn new(pool: &Budget) -> Self {
         Self(BudgetVec::new(pool))
     }
@@ -21,10 +21,17 @@ impl Text {
     /// allocates nor fails.
     #[inline]
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<()> {
-        let needed = self.0.len() + additional;
-        if needed > self.0.capacity() {
-            let target = needed.max(self.0.capacity() * 2).max(64);
-            self.0.try_reserve_exact(target - self.0.len())?;
+        if GROW_WITH_SLACK {
+            if self.0.capacity() - self.0.len() < additional {
+                self.0
+                    .try_reserve_exact(additional.max(self.0.capacity()).max(1024))?;
+            }
+        } else {
+            let needed = self.0.len() + additional;
+            if needed > self.0.capacity() {
+                let target = needed.max(self.0.capacity() * 2).max(64);
+                self.0.try_reserve_exact(target - self.0.len())?;
+            }
         }
         Ok(())
     }
@@ -53,9 +60,7 @@ impl Text {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-}
 
-impl Text {
     /// Drops the first `count` bytes, keeping the rest.
     pub(crate) fn drop_front(&mut self, count: usize) {
         let len = self.0.len();

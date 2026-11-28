@@ -27,7 +27,7 @@ pub(super) fn write_page(
     first_row: usize,
     alignment: &mut Alignment,
     palette: &Palette,
-    out: &mut Out<'_>,
+    out: &mut Out,
 ) -> Result<()> {
     if let Some(block) = Block::new(rows, first_row) {
         block.align(alignment);
@@ -51,7 +51,7 @@ pub(super) fn write_subtitle(
     first_row: usize,
     alignment: &mut Alignment,
     palette: &Palette,
-    out: &mut Out<'_>,
+    out: &mut Out,
 ) -> Result<bool> {
     let Some(block) = Block::new(rows, first_row) else {
         return Ok(false);
@@ -211,7 +211,7 @@ impl Vertical {
     }
 }
 
-fn blank_lines(count: usize, out: &mut Out<'_>) -> Result<()> {
+fn blank_lines(count: usize, out: &mut Out) -> Result<()> {
     (0..count).try_for_each(|_| out.str(" \\N"))
 }
 
@@ -231,7 +231,7 @@ impl<'a> Pen<'a> {
         }
     }
 
-    fn cell(&mut self, position: &Position, out: &mut Out<'_>) -> Result<()> {
+    fn cell(&mut self, position: &Position, out: &mut Out) -> Result<()> {
         if position.foreground != self.foreground {
             self.foreground = position.foreground;
             out.str("{\\c&H")?;

@@ -43,7 +43,7 @@ impl Writer {
         page: &Page,
         presentations: &Presentations,
         subtitle: bool,
-        out: &mut Out<'_>,
+        out: &mut Out,
     ) -> Result<()> {
         let settings = Settings::of(presentations);
         let designations = settings.designations;
@@ -87,7 +87,7 @@ impl Writer {
         if written {
             self.read_order += 1;
         } else {
-            out.0.clear();
+            out.clear();
         }
         Ok(())
     }

@@ -26,6 +26,7 @@ mod clock;
 mod data_field;
 mod decimal;
 mod teletext;
+mod text_buffer;
 mod work_credit;
 
 pub use clock::PacketClock;

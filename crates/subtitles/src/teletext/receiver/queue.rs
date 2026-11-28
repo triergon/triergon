@@ -1,5 +1,6 @@
 //! The written subtitles waiting for output.
 
+use super::out::Out;
 use triergon_core::{Budget, BudgetVec, Result};
 
 /// Subtitles the decoder holds; a page beyond them is lost.
@@ -9,7 +10,7 @@ pub(super) const CAPACITY: usize = 25;
 pub(super) struct Slot {
     pub(super) pts: Option<i64>,
     /// The ASS event line, empty for an empty subtitle.
-    pub(super) text: BudgetVec<u8>,
+    pub(super) text: Out,
 }
 
 /// A ring of [`CAPACITY`] reused slots, oldest first.
@@ -27,7 +28,7 @@ impl Queue {
         for _ in 0..CAPACITY {
             let slot = Slot {
                 pts: None,
-                text: BudgetVec::new(pool),
+                text: Out::new(pool),
             };
             slots.try_push(slot).map_err(|e| e.error)?;
         }

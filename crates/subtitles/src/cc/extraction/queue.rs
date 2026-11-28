@@ -5,7 +5,7 @@
 //! failing.
 
 use super::CaptionFrame;
-use crate::cc::text::Text;
+use crate::text_buffer::TextBuffer as Text;
 use triergon_core::{Budget, BudgetVec, Result};
 
 /// One queued frame: its times and its bytes in the arena.

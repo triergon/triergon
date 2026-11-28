@@ -67,8 +67,8 @@ mod tests;
 
 use crate::cc::cc_data::{constructs, is_field_pair};
 use crate::cc::line21::odd_parity;
-use crate::cc::text::Text;
 use crate::decimal::decimal;
+use crate::text_buffer::TextBuffer as Text;
 use memory::{Effect, Memory};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 

@@ -8,11 +8,11 @@
 
 use super::captions::{Gathered, Mark};
 use super::queue::FrameQueue;
-use crate::cc::text::Text;
 use crate::cc::video::mpeg2::{
     self, EXTENSION, FrameRate, GROUP, PICTURE, PictureCoding, PictureStructure, PictureType,
     SEQUENCE_HEADER, SequenceExtension, StartCode,
 };
+use crate::text_buffer::TextBuffer as Text;
 use triergon_core::{Budget, BudgetVec, Result};
 
 /// A PTS and where the stream bytes it came with start.

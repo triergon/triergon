@@ -14,7 +14,6 @@ pub mod video;
 pub(crate) mod extraction;
 pub(crate) mod receiver;
 pub(crate) mod scc;
-mod text;
 
 use triergon_core::{Error, Result, WorkBudget};
 

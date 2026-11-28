@@ -9,8 +9,8 @@
 
 use super::screen::{COLUMNS, Cell, Font, ROWS, Row, Screen, Style};
 use crate::cc::line21::{Character, Charset, Color};
-use crate::cc::text::Text;
 use crate::decimal::decimal;
+use crate::text_buffer::TextBuffer as Text;
 use triergon_core::Result;
 
 /// The ASS text of `screen`, replacing `out`.

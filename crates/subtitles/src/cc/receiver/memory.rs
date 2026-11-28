@@ -6,7 +6,7 @@ use super::screen::{COLUMNS, Cell, Font, ROWS, Screen, Style};
 use crate::cc::line21::{
     Background, Channel, Charset, Color, Command, Ink, MidRow, Pair, Preamble,
 };
-use crate::cc::text::Text;
+use crate::text_buffer::TextBuffer as Text;
 use triergon_core::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

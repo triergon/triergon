@@ -15,7 +15,7 @@
 //! packet equal to the one before it in time, duration and data is dropped.
 
 use super::charge;
-use super::text::Text;
+use crate::text_buffer::TextBuffer as Text;
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
 /// One packet: times in milliseconds and its `cc_data`.

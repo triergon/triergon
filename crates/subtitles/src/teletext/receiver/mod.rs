@@ -23,7 +23,6 @@ use super::page::{Assembler, Reception};
 use crate::PacketClock;
 use crate::data_field::DataField;
 use memory::{Checkpoint, Completed, PageMemory};
-use out::Out;
 use queue::Queue;
 use selection::SubtitlePages;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
@@ -245,7 +244,7 @@ impl Decoder {
             Some(slot) => Decoded::Ready(Subtitle {
                 pts: slot.pts,
                 end_display,
-                ass: std::str::from_utf8(slot.text.as_slice())
+                ass: std::str::from_utf8(slot.text.as_bytes())
                     .ok()
                     .filter(|text| !text.is_empty()),
             }),
@@ -334,7 +333,7 @@ impl Decoder {
                 continue;
             };
             self.writer
-                .write(page, presentations, subtitle, &mut Out(&mut slot.text))?;
+                .write(page, presentations, subtitle, &mut slot.text)?;
             slot.pts = pts;
             self.queue.push_back();
         }
