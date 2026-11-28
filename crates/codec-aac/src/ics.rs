@@ -4,6 +4,7 @@
 use crate::error::{DecodeError, Feature, Result};
 use crate::huffman::{FAST_BITS, SpectralBook, books, fast_field};
 use crate::tables::*;
+use core::num::NonZeroU8;
 use std::sync::LazyLock;
 use triergon_bitstream::CachedBitReader;
 
@@ -104,8 +105,7 @@ pub(crate) struct IcsInfo {
     pub prediction_used: [bool; 41],
     pub window_sequence: WindowSequence,
     pub window_shape: WindowShape,
-    /// 0 = no reset, else predictor_reset_group_number.
-    pub predictor_reset_group: u8,
+    pub predictor_reset_group: Option<NonZeroU8>,
 }
 
 impl IcsInfo {
@@ -180,7 +180,7 @@ impl Default for IcsInfo {
             num_window_groups: 1,
             window_group_len: [1, 0, 0, 0, 0, 0, 0, 0],
             predictor_data_present: false,
-            predictor_reset_group: 0,
+            predictor_reset_group: None,
             prediction_used: [false; 41],
             ltp: [Ltp::default(); 2],
             swb: swb_long(4),
@@ -294,7 +294,7 @@ pub(crate) fn parse_ics_info(
         WindowShape::Sine
     };
     info.predictor_data_present = false;
-    info.predictor_reset_group = 0;
+    info.predictor_reset_group = None;
     info.ltp[0].present = false;
     info.ltp[1].present = false;
     if info.window_sequence == WindowSequence::EightShort {
@@ -323,8 +323,9 @@ pub(crate) fn parse_ics_info(
             match cfg.aot {
                 ObjectType::Main => {
                     if br.bit() {
-                        info.predictor_reset_group = br.read(5) as u8;
-                        if info.predictor_reset_group == 0 || info.predictor_reset_group > 30 {
+                        let group = br.read(5) as u8;
+                        info.predictor_reset_group = NonZeroU8::new(group);
+                        if group == 0 || group > 30 {
                             return Err(DecodeError::Invalid("predictor_reset_group_number"));
                         }
                     }

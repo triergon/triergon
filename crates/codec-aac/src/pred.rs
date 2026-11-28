@@ -109,8 +109,8 @@ pub(crate) fn apply(ps: &mut PredState, cd: &mut ChannelData, cfg: &CoreCfg) {
             }
         }
     }
-    if info.predictor_reset_group > 0 {
-        let mut k = info.predictor_reset_group as usize - 1;
+    if let Some(group) = info.predictor_reset_group {
+        let mut k = usize::from(group.get()) - 1;
         while k < 1024 {
             ps.s[k] = RESET;
             k += 30;
