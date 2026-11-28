@@ -114,9 +114,9 @@ fn read_lpc(
         15 => return Err(DecodeError::Invalid("reserved LPC precision")),
         code => code + 1,
     };
-    // A negative shift is refused, as FFmpeg refuses it.
+    // RFC 9639 section 9.2.6 forbids negative predictor shifts.
     let shift = u32::try_from(reader.read_signed(5))
-        .map_err(|_| DecodeError::Unsupported("negative LPC shift"))?;
+        .map_err(|_| DecodeError::Invalid("negative LPC shift"))?;
     let mut coefficients = [0; MAX_ORDER];
     for c in &mut coefficients[..order] {
         *c = reader.read_signed(precision);

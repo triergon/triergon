@@ -54,8 +54,8 @@ channel counts that change between frames.
 - Following FFmpeg 9.0.2's decoder: the frame CRC-16 is not checked by default
   (`compat::ffmpeg::CrcPolicy::Ignore`; `with_crc_policy(CrcPolicy::Reject)` refuses mismatches with
   `CrcMismatch`); a frame whose sample size differs from STREAMINFO's (or, without one,
-  from the first frame's) is refused as `Unsupported`; so are negative LPC shifts. A
-  STREAMINFO maximum block size below 16, a block above it, a predictor order above the
+  from the first frame's) is refused as `Unsupported`. Negative LPC shifts (RFC 9639
+  section 9.2.6), a STREAMINFO maximum block size below 16, a block above it, a predictor order above the
   first residual partition, wasted bits not below the sample size and a frame missing
   any byte of its CRC-16 are `Invalid`.
 - Layout: FFmpeg's FLAC defaults (mono, stereo, 3.0, quad, 5.0(side), 5.1(side), 6.1,

@@ -196,7 +196,7 @@ fn ffmpeg_refusals() {
     let mut flac = decoder(1, 16);
     assert_eq!(
         integers(&mut flac, &negative_shift),
-        Err(DecodeError::Unsupported("negative LPC shift"))
+        Err(DecodeError::Invalid("negative LPC shift"))
     );
     // A sample size other than the stream's.
     let eight_bit = frame(2, 0, 1, &|b| verbatim(b, 8, &[1, 2]));

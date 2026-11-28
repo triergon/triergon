@@ -1,6 +1,6 @@
 //! Stream parameters from the configuration, and the format of each frame.
 use crate::layout::{default_layout, masked_layout};
-use crate::{DecodeError, FrameInfo};
+use crate::{DecodeError, Error, FrameInfo};
 use triergon_codec::ChannelLayout;
 use triergon_framing::flac::{self, FlacFrameHeader, FlacStreamInfo};
 
@@ -25,7 +25,11 @@ impl Stream {
                 bits_per_sample: None,
             });
         }
-        let invalid = |_| DecodeError::Invalid("FLAC configuration");
+        let invalid = |error| match error {
+            Error::Invalid(detail) => DecodeError::Invalid(detail),
+            Error::Truncated => DecodeError::Invalid("truncated FLAC metadata"),
+            _ => DecodeError::Invalid("FLAC configuration"),
+        };
         let mut blocks = flac::metadata_blocks(configuration).map_err(invalid)?;
         let first = blocks
             .next()
