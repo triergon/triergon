@@ -326,6 +326,9 @@ impl StreamDecoder {
 
         let len = match silk {
             Some((config, staged, pulses)) => {
+                if matches!(self.previous, Previous::Frame(Mode::Celt)) {
+                    self.silk.reset();
+                }
                 let len = if data.is_empty() && self.policy == Policy::Specification {
                     let n = config.duration_48k();
                     let [left, right] = &mut work.silk;
@@ -390,9 +393,6 @@ impl StreamDecoder {
         pulses: &[i32],
         work: &mut Workspace,
     ) -> usize {
-        if matches!(self.previous, Previous::Frame(Mode::Celt)) {
-            self.silk.reset();
-        }
         let n = silk.duration_48k();
         let [left, right] = &mut work.silk;
         let mut out = [&mut left[..n], &mut right[..n]];

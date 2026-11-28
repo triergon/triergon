@@ -322,12 +322,12 @@ impl SilkDecoder {
 
     /// Feeds silence to the resampler for the duration of an uncoded SILK layer.
     pub(crate) fn conceal(&mut self, config: SilkConfig, out: [&mut [f32]; 2]) -> usize {
-        self.configure(config.bandwidth, config.coded_channels);
-        let len = config.duration_48k() / (48_000 / config.rate()) as usize;
+        let follows_mono = self.configure(config.bandwidth, config.coded_channels);
+        let len = config.frame_len() * config.layout.frames;
         let zero = [0.0; MAX_PACKET];
         let [left, right] = out;
         let wrote = self.resamplers[0].process(&zero[..len], left);
-        if config.coded_channels == 2 {
+        if config.coded_channels == 2 || follows_mono {
             self.resamplers[1].process(&zero[..len], right);
         } else {
             right[..wrote].copy_from_slice(&left[..wrote]);
