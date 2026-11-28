@@ -78,7 +78,7 @@ impl fmt::Display for Error {
         match self {
             Self::Invalid(reason) => write!(f, "invalid data: {reason}"),
             Self::Limit { requested, maximum } => {
-                write!(f, "capacity request {requested} exceeds policy {maximum}")
+                write!(f, "capacity request {requested} exceeds limit {maximum}")
             }
             Self::Backpressure(Backpressure {
                 requested,
@@ -89,7 +89,7 @@ impl fmt::Display for Error {
                     "capacity request {requested} needs released output; {available} available"
                 )
             }
-            Self::Policy(limit) => write!(f, "resource limit: {limit}"),
+            Self::Policy(policy) => write!(f, "resource policy: {policy}"),
             Self::Allocation => f.write_str("allocation failed"),
             Self::Overflow => f.write_str("arithmetic overflow"),
             Self::Truncated => f.write_str("truncated input"),

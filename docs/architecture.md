@@ -62,9 +62,10 @@ storage, per-channel state and the output frames they fill; a refused charge is 
 decoder's `Budget` error. Fixed-size state allocated at construction and short lists
 the specification caps (reference lists, parameter-set slots) are not charged.
 
-Two outcomes are kept apart everywhere: a *limit* violation is permanent for that
-input, while *backpressure* means the caller is holding too much output and the
-parser can continue once it releases some.
+A `Limit` reports requested and maximum bytes for a permanent byte bound. A
+`Policy` names a configured bound in another unit, such as count, depth or work.
+`Backpressure` reports a current pool shortfall. The operation may succeed after
+enough charges are released, including charges for retained packets.
 
 ## Container contract
 
@@ -129,9 +130,10 @@ There is no global registry and no dynamic dispatch on the per-packet path.
 
 Readers, framers, subtitle decoders, the font and rendering crates and the composition
 crates report `triergon_core::Error`: a small `Copy` enum whose variant is the class of the failure
-(malformed input, a limit, backpressure, truncation, a transport failure,
-cancellation, an unsupported feature) and keeps its detail, such as the requested and
-maximum size of a limit violation or a `&'static str` naming the failed check.
+(malformed input, a byte limit, a resource policy, backpressure, truncation,
+a transport failure, cancellation, an unsupported feature) and keeps its detail,
+such as the requested and maximum size of a limit violation or a `&'static str`
+naming the failed check.
 Decoders report `triergon_codec::DecodeError`, or an enum of their own that names the
 same classes, and convert into `Error`. The capture pipeline's `CaptureError` wraps the
 pixel, encoder and multiplex errors it meets.

@@ -92,8 +92,10 @@ hand an allocation back as an empty `BudgetVec` for reuse without allocating.
 `OwnedInputBytes` adopts a caller `Vec<u8>` as immutable input. `used()` and `peak()`
 report requested capacity, not RSS or allocator overhead.
 
-[`Error`](src/error.rs) describes the three resource outcomes `Limit`, `Policy`
-and `Backpressure`. Readers can surface retryable pressure as `Step::Backpressure`.
+[`Error`](src/error.rs) describes three resource outcomes. `Limit` reports a
+permanent byte bound with the request and maximum. `Policy` names a configured
+bound in another unit. Readers can surface a current pool shortfall as
+`Step::Backpressure`.
 
 **Input cursor.** `InputCursor` holds at most one supplied window at a time
 (at most `maximum_window` bytes, or 12 inline bytes via `provide_inline`
