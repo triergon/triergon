@@ -21,7 +21,7 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
     let mut checkpoints = 0;
     let mut expected = Vec::new();
     for _ in 0..1_000_000 {
-        let ready = reader.lanes.as_slice().iter().find_map(|lane| {
+        let ready = reader.run.lanes.as_slice().iter().find_map(|lane| {
             let build = lane.build.as_ref()?;
             let BuildUnit::Packet(AccessUnit::Video(unit)) = &build.unit else {
                 return None;

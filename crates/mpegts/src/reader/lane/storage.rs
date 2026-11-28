@@ -103,6 +103,7 @@ impl StorageCursor {
             Self::Map => {
                 *self = Self::MapSource;
                 reader
+                    .run
                     .map
                     .as_ref()
                     .map(|source| {
@@ -118,6 +119,7 @@ impl StorageCursor {
             Self::MapSource => {
                 *self = Self::MapProgram;
                 reader
+                    .run
                     .map
                     .as_ref()
                     .map(|source| StorageItem::Bytes(&source.map().source))
@@ -125,12 +127,14 @@ impl StorageCursor {
             Self::MapProgram => {
                 *self = Self::MapStream(0);
                 reader
+                    .run
                     .map
                     .as_ref()
                     .map(|source| StorageItem::Bytes(&source.map().program_descriptors))
             }
             Self::MapStream(index) => {
                 let stream = reader
+                    .run
                     .map
                     .as_ref()
                     .and_then(|source| source.map().streams.as_slice().get(index));
@@ -148,11 +152,12 @@ impl StorageCursor {
             }
             Self::Boundary => {
                 *self = Self::BoundaryBacking;
-                if let Some(boundary) = &reader.boundary {
+                if let Some(boundary) = &reader.run.boundary {
                     if let crate::stream::TraceEvent::ProgramMap { .. } = boundary.event() {
                         // Publishing the PMT commits the same event as the map.
                         debug_assert!(
                             reader
+                                .run
                                 .map
                                 .as_ref()
                                 .is_some_and(|map| { map.0.shares_storage_with(&boundary.0) })
@@ -170,6 +175,7 @@ impl StorageCursor {
             Self::BoundaryBacking => {
                 *self = Self::Input;
                 reader
+                    .run
                     .boundary
                     .as_ref()
                     .and_then(|boundary| match boundary.event() {
@@ -189,7 +195,7 @@ impl StorageCursor {
                     .map(StorageItem::Bytes)
             }
             Self::Lane(index) => {
-                if let Some(lane) = reader.lanes.as_slice().get(index) {
+                if let Some(lane) = reader.run.lanes.as_slice().get(index) {
                     let live = reader.stream().is_some();
                     if lane.input.is_some()
                         || lane.build.is_some()
@@ -199,6 +205,7 @@ impl StorageCursor {
                             .is_some_and(|copy| copy.bytes.is_some())
                         || (!live && (lane.framer.is_some() || lane.residue.is_some()))
                         || reader
+                            .run
                             .map
                             .as_ref()
                             .is_none_or(|map| !map.0.shares_storage_with(&lane.track.source.0))
@@ -222,6 +229,7 @@ impl StorageCursor {
             Self::Framer(lane) => {
                 *self = Self::FramerBacking(lane, 0);
                 let framer = reader
+                    .run
                     .lanes
                     .as_slice()
                     .get(lane)
@@ -233,6 +241,7 @@ impl StorageCursor {
             }
             Self::FramerBacking(lane, index) => {
                 let framer = reader
+                    .run
                     .lanes
                     .as_slice()
                     .get(lane)
@@ -250,6 +259,7 @@ impl StorageCursor {
             }
             Self::Piece { lane, piece } => {
                 if let Some(source) = reader
+                    .run
                     .lanes
                     .as_slice()
                     .get(lane)
@@ -278,6 +288,7 @@ impl StorageCursor {
             }
             Self::Span { lane, piece, span } => {
                 let pes = reader
+                    .run
                     .lanes
                     .as_slice()
                     .get(lane)
@@ -398,7 +409,7 @@ impl StorageScan {
         finished: &SourceEvent,
     ) -> Result<Self> {
         if reader.stream().is_some()
-            || reader.boundary.is_some()
+            || reader.run.boundary.is_some()
             || !matches!(finished.event(), crate::stream::TraceEvent::Finished)
         {
             return Err(Error::Invalid("MPEG-TS fragment audit before source EOF"));
@@ -457,11 +468,11 @@ impl StorageScan {
     }
 
     fn start(reader: &crate::reader::Reader, start: StorageCursor, total: usize) -> Result<Self> {
-        let selection = match &reader.packet_tracks {
+        let selection = match &reader.session.packet_tracks {
             crate::reader::PacketTracks::Selected(tracks) => table_storage(tracks)?,
             _ => 0,
         };
-        let entities = if let Some(plan) = &reader.seek_entities {
+        let entities = if let Some(plan) = &reader.run.seek_entities {
             plan.charged_bytes()
                 .checked_add(plan.entries_bytes()?)
                 .ok_or(Error::Overflow)?
@@ -469,11 +480,11 @@ impl StorageScan {
             0
         };
         let total = total
-            .checked_add(table_storage(&reader.seek)?)
+            .checked_add(table_storage(&reader.run.seek)?)
             .and_then(|n| n.checked_add(entities))
-            .and_then(|n| n.checked_add(table_storage(&reader.lanes).ok()?))
-            .and_then(|n| n.checked_add(table_storage(&reader.tracks).ok()?))
-            .and_then(|n| n.checked_add(table_storage(&reader.staged_tracks).ok()?))
+            .and_then(|n| n.checked_add(table_storage(&reader.run.lanes).ok()?))
+            .and_then(|n| n.checked_add(table_storage(&reader.run.tracks).ok()?))
+            .and_then(|n| n.checked_add(table_storage(&reader.run.staged_tracks).ok()?))
             .and_then(|n| n.checked_add(selection))
             .ok_or(Error::Overflow)?;
         Ok(Self {

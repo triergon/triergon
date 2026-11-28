@@ -57,10 +57,10 @@ fn reader(pool: &Budget, selected: bool) -> Reader {
 }
 
 fn checkpoint(reader: &Reader) -> Option<usize> {
-    if reader.storage.is_some() {
+    if reader.run.storage.is_some() {
         return Some(4);
     }
-    reader.lanes.as_slice().iter().find_map(|lane| {
+    reader.run.lanes.as_slice().iter().find_map(|lane| {
         if let Some(copy) = &lane.incomplete {
             if copy.scan_complete(lane.pieces.len()) {
                 return Some(0);
@@ -199,7 +199,7 @@ fn fragment_storage_audit_counts_all_reader_owners_and_excludes_external_reserva
         let external = pool.reserve(19_937).unwrap();
         let mut reached = false;
         for _ in 0..1_000_000 {
-            if let Some(lane) = reader.lanes.as_slice().iter().find(|lane| {
+            if let Some(lane) = reader.run.lanes.as_slice().iter().find(|lane| {
                 lane.incomplete
                     .as_ref()
                     .is_some_and(|copy| copy.reader_storage.is_some())
@@ -282,6 +282,7 @@ fn tight_split_run(
     for _ in 0..1_000_000 {
         if baseline.is_none()
             && let Some(storage) = reader
+                .run
                 .lanes
                 .as_slice()
                 .iter()
@@ -370,10 +371,10 @@ fn reset_discards_a_suspended_storage_audit() {
     let mut reader = reader(&pool, false);
     let cancel = AtomicBool::new(false);
     for _ in 0..1_000_000 {
-        if reader.storage.is_some() {
+        if reader.run.storage.is_some() {
             let old = reader.request().unwrap().token;
             let request = reader.reset().unwrap();
-            assert!(reader.storage.is_none());
+            assert!(reader.run.storage.is_none());
             assert_ne!(old, request.token);
             assert_eq!(request.offset, 0);
             assert_eq!(pool.used(), Budget::control_storage_bytes());

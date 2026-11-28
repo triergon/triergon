@@ -133,8 +133,8 @@ impl Reader {
         if !matches!(source.event(), TraceEvent::ProgramMap { active: true, .. }) {
             return false;
         }
-        let lane = &self.lanes.as_slice()[index];
-        if self.limits.probe_unlabelled_dts_core
+        let lane = &self.run.lanes.as_slice()[index];
+        if self.session.limits.probe_unlabelled_dts_core
             && lane.track.stream().stream_type == stream_type::PES_PRIVATE_DATA
             && lane.track.stream().descriptor_bytes.is_empty()
         {
@@ -187,7 +187,7 @@ impl Reader {
     ) -> Result<ReaderStep<Self>> {
         self.healthy()?;
         let result = loop {
-            let result = if self.seek.is_empty() {
+            let result = if self.run.seek.is_empty() {
                 self.advance::<OBSERVING, false>(work, cancel, &mut observe)
             } else {
                 self.advance_seek(work, cancel)
@@ -195,9 +195,9 @@ impl Reader {
             if matches!(
                 &result,
                 Ok(Step::Backpressure(_)) | Err(Error::Backpressure { .. })
-            ) && self.seek_index.take().is_some()
+            ) && self.run.seek_index.take().is_some()
             {
-                self.storage = None;
+                self.run.storage = None;
                 continue;
             }
             break result;
@@ -256,18 +256,19 @@ impl Reader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<LaneOutput> {
-        let delivery = self
-            .seek
-            .as_slice()
-            .first()
-            .map_or(seek::PictureDelivery::Full, |seek| {
-                seek.picture_delivery(TrackId(
-                    self.lanes.as_slice()[index].track.stream().pid.into(),
-                ))
-            });
+        let delivery =
+            self.run
+                .seek
+                .as_slice()
+                .first()
+                .map_or(seek::PictureDelivery::Full, |seek| {
+                    seek.picture_delivery(TrackId(
+                        self.run.lanes.as_slice()[index].track.stream().pid.into(),
+                    ))
+                });
         let ready = |event| Ok(LaneOutput::Ready(Step::Ready(Event::Other(event))));
         loop {
-            match self.lanes.as_mut_slice()[index].step(draining, delivery, work, cancel)? {
+            match self.run.lanes.as_mut_slice()[index].step(draining, delivery, work, cancel)? {
                 LaneStep::PictureProbe(picture) => self.observe_seek_picture(picture)?,
                 LaneStep::Packet(packet) => {
                     return Ok(LaneOutput::Ready(Step::Ready(Self::output(packet))));
@@ -310,9 +311,9 @@ impl Reader {
             if work.remaining() == 0 {
                 return Ok(Step::Yield);
             }
-            if !matches!(self.flight, InFlight::Idle) {
+            if !matches!(self.run.flight, InFlight::Idle) {
                 // Stepping the work in place measured 0.6–1.1% more instructions than moving it out.
-                let flow = match std::mem::replace(&mut self.flight, InFlight::Idle) {
+                let flow = match std::mem::replace(&mut self.run.flight, InFlight::Idle) {
                     InFlight::Idle => Flow::Continue,
                     InFlight::Raw { event, step } => {
                         self.share_raw(event, step, work, cancel, SEEKING)?
@@ -326,19 +327,19 @@ impl Reader {
                     Flow::Return(step) => return Ok(step),
                 }
             }
-            if !matches!(self.lane_work, LaneWork::Idle) {
+            if !matches!(self.run.lane_work, LaneWork::Idle) {
                 match self.run_lane_work(work, cancel)? {
                     Flow::Continue => continue,
                     Flow::Return(step) => return Ok(step),
                 }
             }
-            if let super::Ending::Finished(at) = self.ending {
+            if let super::Ending::Finished(at) = self.run.ending {
                 return Ok(Step::End(at));
             }
             let Transport::Reading {
                 input,
                 stream: Stream::Open(stream),
-            } = &mut self.transport
+            } = &mut self.run.transport
             else {
                 return Err(Error::Invalid("MPEG-TS reader closed"));
             };
@@ -348,7 +349,7 @@ impl Reader {
                 observe(event);
             });
             if observed {
-                self.storage = None;
+                self.run.storage = None;
             }
             let step = match result {
                 Err(error @ Error::Backpressure { .. }) => {
@@ -356,7 +357,7 @@ impl Reader {
                 }
                 result => {
                     // Any transport progress ends the snapshot used for the audit.
-                    self.storage = None;
+                    self.run.storage = None;
                     result?
                 }
             };
@@ -386,7 +387,7 @@ impl Reader {
                 Step::Ready(event) => {
                     // Admit the event now unless the loop head would stop first.
                     if cancel.load(Ordering::Relaxed) || work.remaining() == 0 {
-                        self.flight = InFlight::Raw {
+                        self.run.flight = InFlight::Raw {
                             event,
                             step: RawStep::Prepare,
                         };
@@ -400,6 +401,7 @@ impl Reader {
                 Step::NeedInput(request) => {
                     if request.maximum == 0
                         && self
+                            .run
                             .seek_entities
                             .as_deref()
                             .and_then(|plan| plan.next())
@@ -433,11 +435,11 @@ impl Reader {
     ) -> Result<Flow> {
         if let RawStep::Prepare = step {
             if !work.try_charge(1) {
-                self.flight = InFlight::Raw { event, step };
+                self.run.flight = InFlight::Raw { event, step };
                 return Ok(Flow::Return(Step::Yield));
             }
             if !Self::is_inline_source(&event) {
-                let charge = match Shared::<TraceEvent>::reserve(&self.pool) {
+                let charge = match Shared::<TraceEvent>::reserve(&self.session.pool) {
                     Ok(charge) => charge,
                     Err(error) => {
                         let error = match &event {
@@ -454,14 +456,14 @@ impl Reader {
                             }
                             _ => error,
                         };
-                        self.flight = InFlight::Raw { event, step };
+                        self.run.flight = InFlight::Raw { event, step };
                         return Err(error);
                     }
                 };
                 let source = SourceEvent(Shared::new(event, charge));
                 // Begin admitting it now unless the loop head would stop first.
                 if cancel.load(Ordering::Relaxed) || work.remaining() == 0 {
-                    self.flight = InFlight::Source {
+                    self.run.flight = InFlight::Source {
                         source,
                         step: Admission::Begin,
                     };
@@ -474,11 +476,11 @@ impl Reader {
         // Inline source events keep the original begin and publish
         // work boundaries.
         if !work.try_charge(1) {
-            self.flight = InFlight::Raw { event, step };
+            self.run.flight = InFlight::Raw { event, step };
             return Ok(Flow::Return(Step::Yield));
         }
         if let RawStep::Begin = step {
-            self.flight = InFlight::Raw {
+            self.run.flight = InFlight::Raw {
                 event,
                 step: RawStep::Publish,
             };
@@ -503,11 +505,11 @@ impl Reader {
         match self.admission(&source, &mut step, work, cancel) {
             Ok(Admitted::Publish { rebuilt }) => Ok(self.publish(source, rebuilt, seeking)),
             Ok(Admitted::Kept(flow)) => {
-                self.flight = InFlight::Source { source, step };
+                self.run.flight = InFlight::Source { source, step };
                 Ok(flow)
             }
             Err(error) => {
-                self.flight = InFlight::Source { source, step };
+                self.run.flight = InFlight::Source { source, step };
                 Err(error)
             }
         }
@@ -546,7 +548,7 @@ impl Reader {
                 rebuild,
                 deferred_fragment,
             } => {
-                if *index < self.lanes.len() {
+                if *index < self.run.lanes.len() {
                     if matches!(source.event(), TraceEvent::Finished) {
                         match self.lane_step(*index, true, work, cancel)? {
                             LaneOutput::Ready(step) => return keep(Flow::Return(step)),
@@ -574,14 +576,14 @@ impl Reader {
                         // Release opaque parser storage before auditing
                         // the remaining owners for fragment publication.
                         self.release_transport();
-                        self.boundary = None;
+                        self.run.boundary = None;
                         *step = Admission::Fragments(0);
                         return keep(Flow::Continue);
                     }
                 } else {
-                    self.boundary = Some(source.clone());
-                    self.lanes.truncate(*retained);
-                    self.staged_tracks.clear();
+                    self.run.boundary = Some(source.clone());
+                    self.run.lanes.truncate(*retained);
+                    self.run.staged_tracks.clear();
                 }
                 *step = match rebuild.take() {
                     Some(map) => Admission::Build { index: 0, map },
@@ -596,7 +598,7 @@ impl Reader {
                     self.build_lane(*index, map)?;
                     *index += 1;
                 } else {
-                    self.lane_work = LaneWork::Unsupported(0);
+                    self.run.lane_work = LaneWork::Unsupported(0);
                     *step = match std::mem::replace(step, Admission::Begin) {
                         Admission::Build { map, .. } => Admission::Publish { rebuilt: Some(map) },
                         other => other,
@@ -624,9 +626,9 @@ impl Reader {
             }
             Admission::Fragments(index) => {
                 let index = *index;
-                if index == self.lanes.len() {
+                if index == self.run.lanes.len() {
                     *step = Admission::Publish { rebuilt: None };
-                } else if self.lanes.as_slice()[index].has_incomplete() {
+                } else if self.run.lanes.as_slice()[index].has_incomplete() {
                     if !self.audit_fragment(index, source, work, cancel)? {
                         return yielded();
                     }
@@ -684,6 +686,7 @@ impl Reader {
         let publish = Admission::Publish { rebuilt: None };
         let lane_of = |reader: &Self, pid: u16| {
             reader
+                .run
                 .lanes
                 .as_slice()
                 .iter()
@@ -691,8 +694,9 @@ impl Reader {
         };
         let next = match source.event() {
             TraceEvent::Pat(table) => {
-                self.tsid = Some(table.header.extension);
-                if self.map.is_some() && !self.stream().is_some_and(TransportStream::has_active_map)
+                self.run.tsid = Some(table.header.extension);
+                if self.run.map.is_some()
+                    && !self.stream().is_some_and(TransportStream::has_active_map)
                 {
                     drain(None)
                 } else {
@@ -703,7 +707,7 @@ impl Reader {
                 active: true,
                 configuration_epoch,
                 ..
-            } if self.map.as_ref().is_none_or(|map| {
+            } if self.run.map.as_ref().is_none_or(|map| {
                 !matches!(map.event(), TraceEvent::ProgramMap { configuration_epoch: old, .. }
                     if old == configuration_epoch)
             }) =>
@@ -711,7 +715,7 @@ impl Reader {
                 drain(Some(source.clone()))
             }
             TraceEvent::Discontinuity { .. } | TraceEvent::Finished => drain(None),
-            TraceEvent::Timeline { .. } => drain(self.map.clone()),
+            TraceEvent::Timeline { .. } => drain(self.run.map.clone()),
             TraceEvent::Continuity {
                 pid,
                 outcome: ContinuityOutcome::SignalledDiscontinuity,
@@ -720,10 +724,10 @@ impl Reader {
                 let Some(index) = lane_of(self, pes.pid) else {
                     return (publish, None);
                 };
-                let lane = &mut self.lanes.as_mut_slice()[index];
+                let lane = &mut self.run.lanes.as_mut_slice()[index];
                 if let PesRun::BeforeBoundary(start) = lane.run {
                     lane.run = PesRun::Idle;
-                    if let Some(boundary) = &self.boundary
+                    if let Some(boundary) = &self.run.boundary
                         && pes
                             .header_source_ranges
                             .as_slice()
@@ -757,13 +761,13 @@ impl Reader {
                 if let Some(index) = fault.pid.and_then(|pid| lane_of(self, pid)) {
                     Admission::FaultLane(index)
                 } else if fault.pid.is_none() {
-                    drain(self.map.clone())
+                    drain(self.run.map.clone())
                 } else {
                     publish
                 }
             }
             TraceEvent::Diagnostic(fault) if fault.kind == FaultKind::Program => {
-                drain(self.map.clone())
+                drain(self.run.map.clone())
             }
             _ => publish,
         };
@@ -779,11 +783,11 @@ impl Reader {
         cause: &SourceEvent,
     ) -> Option<ReaderEvent> {
         if self.keeps_lane(index, cause) {
-            self.lanes.as_mut_slice().swap(index, *retained);
+            self.run.lanes.as_mut_slice().swap(index, *retained);
             *retained += 1;
             return None;
         }
-        let lane = &self.lanes.as_slice()[index];
+        let lane = &self.run.lanes.as_slice()[index];
         lane.unpublished()
             .map(|elementary_range| ReaderEvent::Interrupted {
                 track: lane.track.clone(),
@@ -796,10 +800,12 @@ impl Reader {
     #[inline(never)]
     fn build_lane(&mut self, index: usize, source: &SourceEvent) -> Result<()> {
         let map = source.map();
-        self.lanes
-            .try_reserve_exact(map.streams.len() - self.lanes.len())?;
-        self.staged_tracks
-            .try_reserve_exact(map.streams.len() - self.staged_tracks.len())?;
+        self.run
+            .lanes
+            .try_reserve_exact(map.streams.len() - self.run.lanes.len())?;
+        self.run
+            .staged_tracks
+            .try_reserve_exact(map.streams.len() - self.run.staged_tracks.len())?;
         // Remember the exact open PES in a reused route.
         // Physical offsets can restart in every entity.
         let stream = &map.streams.as_slice()[index];
@@ -807,13 +813,17 @@ impl Reader {
             .stream()
             .and_then(|transport| transport.route_state(index, stream.pid))
             .ok_or(Error::Invalid("MPEG-TS track route missing"))?;
-        let unlabelled_dts_core = self.limits.unlabelled_dts_core.is_some_and(|selection| {
-            selection.program == map.header.extension
-                && selection.pid == stream.pid
-                && stream.stream_type == stream_type::PES_PRIVATE_DATA
-                && stream.descriptor_bytes.is_empty()
-                && map.program_descriptors.is_empty()
-        });
+        let unlabelled_dts_core =
+            self.session
+                .limits
+                .unlabelled_dts_core
+                .is_some_and(|selection| {
+                    selection.program == map.header.extension
+                        && selection.pid == stream.pid
+                        && stream.stream_type == stream_type::PES_PRIVATE_DATA
+                        && stream.descriptor_bytes.is_empty()
+                        && map.program_descriptors.is_empty()
+                });
         let track = Track {
             source: source.clone(),
             // A PMT cannot have more entries than the 13-bit PID space.
@@ -821,25 +831,33 @@ impl Reader {
             epoch: epochs.configuration,
             unlabelled_dts_core,
         };
-        let retained = self.lanes.as_slice()[index..]
+        let retained = self.run.lanes.as_slice()[index..]
             .iter()
             .position(|lane| lane.track.stream().pid == track.stream().pid);
         let position = if let Some(retained) = retained {
             let position = index + retained;
-            self.lanes.as_mut_slice()[position].track = track.clone();
+            self.run.lanes.as_mut_slice()[position].track = track.clone();
             position
         } else {
             let frame = self.frames_track(track.stream().pid);
-            let mut lane = Lane::new(&self.pool, track.clone(), self.limits, frame)?;
+            let mut lane = Lane::new(
+                &self.session.pool,
+                track.clone(),
+                self.session.limits,
+                frame,
+            )?;
             if let Some(start) = pending_header {
                 lane.run = PesRun::BeforeBoundary(start);
             }
-            let position = self.lanes.len();
-            self.lanes.try_push(lane).map_err(|e| e.error)?;
+            let position = self.run.lanes.len();
+            self.run.lanes.try_push(lane).map_err(|e| e.error)?;
             position
         };
-        self.lanes.as_mut_slice().swap(index, position);
-        self.staged_tracks.try_push(track).map_err(|e| e.error)?;
+        self.run.lanes.as_mut_slice().swap(index, position);
+        self.run
+            .staged_tracks
+            .try_push(track)
+            .map_err(|e| e.error)?;
         Ok(())
     }
 
@@ -847,7 +865,7 @@ impl Reader {
     /// by `cause`.
     #[inline(never)]
     fn restart_lane(&mut self, index: usize, cause: &SourceEvent) -> Result<Option<ReaderEvent>> {
-        let previous = &self.lanes.as_slice()[index];
+        let previous = &self.run.lanes.as_slice()[index];
         let track = previous.track.clone();
         let interrupted = previous
             .unpublished()
@@ -857,7 +875,7 @@ impl Reader {
                 cause: cause.clone(),
             });
         let frame = self.frames_track(track.stream().pid);
-        let mut lane = Lane::new(&self.pool, track, self.limits, frame)?;
+        let mut lane = Lane::new(&self.session.pool, track, self.session.limits, frame)?;
         // A clock fault can restart framing while the transport
         // still holds the PES that began before the program change.
         if let PesRun::BeforeBoundary(start) = previous.run
@@ -868,10 +886,10 @@ impl Reader {
         {
             lane.run = previous.run;
         }
-        if self.limits.probe_unlabelled_dts_core {
-            self.tracks.as_mut_slice()[index] = lane.track.clone();
+        if self.session.limits.probe_unlabelled_dts_core {
+            self.run.tracks.as_mut_slice()[index] = lane.track.clone();
         }
-        self.lanes.as_mut_slice()[index] = lane;
+        self.run.lanes.as_mut_slice()[index] = lane;
         Ok(interrupted)
     }
 
@@ -883,7 +901,7 @@ impl Reader {
     #[cold]
     #[inline(never)]
     fn ends_unframed_run(&self, index: usize, cause: &SourceEvent) -> bool {
-        self.lanes.as_slice()[index].holds_unframed_run()
+        self.run.lanes.as_slice()[index].holds_unframed_run()
             && !matches!(cause.event(), TraceEvent::Discontinuity { .. })
             && !self.keeps_lane(index, cause)
     }
@@ -905,7 +923,7 @@ impl Reader {
     ) -> Result<Admitted> {
         let step = match self.lane_step(index, true, work, cancel) {
             Err(error @ Error::Backpressure(_))
-                if self.lanes.as_slice()[index].copies_unaudited() =>
+                if self.run.lanes.as_slice()[index].copies_unaudited() =>
             {
                 return self.audit_unframed_run(index, cause, error, work, cancel);
             }
@@ -923,13 +941,13 @@ impl Reader {
                 Flow::Return(step)
             }
             LaneOutput::Deferred => {
-                self.lanes.as_mut_slice()[index].copy_fragment_unaudited();
+                self.run.lanes.as_mut_slice()[index].copy_fragment_unaudited();
                 Flow::Continue
             }
             // The lane has nothing to return for the run: leave what it holds to the
             // restart, which reports it as interrupted.
             LaneOutput::Done => {
-                self.lanes.as_mut_slice()[index].abandon_unframed_run();
+                self.run.lanes.as_mut_slice()[index].abandon_unframed_run();
                 Flow::Continue
             }
         }))
@@ -948,7 +966,7 @@ impl Reader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Admitted> {
-        let scan = match self.storage.take() {
+        let scan = match self.run.storage.take() {
             Some(scan) if scan.is_in_stream() => Some(scan),
             _ => StorageScan::in_stream(self, cause)?,
         };
@@ -956,10 +974,10 @@ impl Reader {
             return Err(pressure);
         };
         if !scan.step(self, cause, work, cancel)? {
-            self.storage = Some(scan);
+            self.run.storage = Some(scan);
             return Ok(Admitted::Kept(Flow::Return(Step::Yield)));
         }
-        self.lanes.as_mut_slice()[index].set_reader_storage(scan.bytes())?;
+        self.run.lanes.as_mut_slice()[index].set_reader_storage(scan.bytes())?;
         Ok(Admitted::Kept(Flow::Continue))
     }
 
@@ -973,24 +991,27 @@ impl Reader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        let mut storage = match self.storage.take() {
+        let mut storage = match self.run.storage.take() {
             Some(storage) => storage,
             None => StorageScan::new(self, finished)?,
         };
         if !storage.step(self, NoCause, work, cancel)? {
-            self.storage = Some(storage);
+            self.run.storage = Some(storage);
             return Ok(false);
         }
-        self.lanes.as_mut_slice()[index].set_reader_storage(storage.bytes())?;
+        self.run.lanes.as_mut_slice()[index].set_reader_storage(storage.bytes())?;
         Ok(true)
     }
 
     /// Queues the PES of `source` for lane `index` with its clock.
     fn feed(&mut self, index: usize, source: &SourceEvent) -> Result<()> {
         let pes = source.pes();
-        let track = &self.lanes.as_slice()[index].track;
+        let track = &self.run.lanes.as_slice()[index].track;
         let key = ClockKey {
-            tsid: self.tsid.ok_or(Error::Invalid("MPEG-TS PES before PAT"))?,
+            tsid: self
+                .run
+                .tsid
+                .ok_or(Error::Invalid("MPEG-TS PES before PAT"))?,
             program: track.program(),
             pcr_pid: track.program_map().pcr_pid,
             epoch: pes.epochs.clock,
@@ -1001,7 +1022,7 @@ impl Reader {
                 .stream()
                 .is_some_and(TransportStream::clock_is_quarantined),
         };
-        self.lane_work = LaneWork::Push {
+        self.run.lane_work = LaneWork::Push {
             lane: index,
             source: source.clone(),
             clock,
@@ -1017,29 +1038,32 @@ impl Reader {
         seeking: bool,
     ) -> Flow {
         if let Some(map) = rebuilt {
-            self.map = Some(map);
-            self.tracks = std::mem::replace(&mut self.staged_tracks, BudgetVec::new(&self.pool));
+            self.run.map = Some(map);
+            self.run.tracks = std::mem::replace(
+                &mut self.run.staged_tracks,
+                BudgetVec::new(&self.session.pool),
+            );
         }
         match source.event() {
             TraceEvent::Pat(_) if !self.stream().is_some_and(TransportStream::has_active_map) => {
-                self.map = None;
-                self.tracks.clear();
-                self.boundary = None;
+                self.run.map = None;
+                self.run.tracks.clear();
+                self.run.boundary = None;
             }
             TraceEvent::Discontinuity { .. } => {
-                self.map = None;
-                self.tracks.clear();
-                self.tsid = None;
-                self.boundary = None;
+                self.run.map = None;
+                self.run.tracks.clear();
+                self.run.tsid = None;
+                self.run.boundary = None;
             }
             TraceEvent::Finished => {
-                if let super::Ending::Ended(at) = self.ending {
-                    self.ending = super::Ending::Finished(at);
+                if let super::Ending::Ended(at) = self.run.ending {
+                    self.run.ending = super::Ending::Finished(at);
                 }
             }
             _ => (),
         }
-        if seeking && !self.seek.as_slice()[0].publishes_source(source.event()) {
+        if seeking && !self.run.seek.as_slice()[0].publishes_source(source.event()) {
             return Flow::Continue;
         }
         Flow::Return(Step::Ready(Event::Other(ReaderEvent::Source(source))))
@@ -1049,19 +1073,20 @@ impl Reader {
     /// active lane. The work stays owed unless it is done, also after an error.
     fn run_lane_work(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Flow> {
         // Stepping the work in place measured 0.6–1.1% more instructions than moving it out.
-        match std::mem::replace(&mut self.lane_work, LaneWork::Idle) {
+        match std::mem::replace(&mut self.run.lane_work, LaneWork::Idle) {
             LaneWork::Idle => Ok(Flow::Continue),
             LaneWork::Push {
                 lane,
                 source,
                 clock,
             } => {
-                let track_lane = &mut self.lanes.as_mut_slice()[lane];
-                let probing = self.limits.probe_unlabelled_dts_core && track_lane.is_probing_dts();
+                let track_lane = &mut self.run.lanes.as_mut_slice()[lane];
+                let probing =
+                    self.session.limits.probe_unlabelled_dts_core && track_lane.is_probing_dts();
                 match track_lane.push(source, clock, work) {
                     Ok(None) => {
-                        self.lane_work = LaneWork::Step(lane);
-                        if self.limits.probe_unlabelled_dts_core {
+                        self.run.lane_work = LaneWork::Step(lane);
+                        if self.session.limits.probe_unlabelled_dts_core {
                             if probing && let Some(error) = track_lane.unsupported {
                                 return Ok(Flow::Return(Step::Ready(Event::Other(
                                     ReaderEvent::Unsupported {
@@ -1070,7 +1095,7 @@ impl Reader {
                                     },
                                 ))));
                             }
-                            let published = &mut self.tracks.as_mut_slice()[lane];
+                            let published = &mut self.run.tracks.as_mut_slice()[lane];
                             if published.unlabelled_dts_core != track_lane.track.unlabelled_dts_core
                             {
                                 *published = track_lane.track.clone();
@@ -1079,7 +1104,7 @@ impl Reader {
                         Ok(Flow::Continue)
                     }
                     Ok(Some(source)) => {
-                        self.lane_work = LaneWork::Push {
+                        self.run.lane_work = LaneWork::Push {
                             lane,
                             source,
                             clock,
@@ -1087,7 +1112,7 @@ impl Reader {
                         Ok(Flow::Return(Step::Yield))
                     }
                     Err(refused) => {
-                        self.lane_work = LaneWork::Push {
+                        self.run.lane_work = LaneWork::Push {
                             lane,
                             source: refused.value,
                             clock,
@@ -1098,13 +1123,13 @@ impl Reader {
             }
             LaneWork::Unsupported(index) => {
                 if !work.try_charge(1) {
-                    self.lane_work = LaneWork::Unsupported(index);
+                    self.run.lane_work = LaneWork::Unsupported(index);
                     return Ok(Flow::Return(Step::Yield));
                 }
-                if index + 1 < self.lanes.len() {
-                    self.lane_work = LaneWork::Unsupported(index + 1);
+                if index + 1 < self.run.lanes.len() {
+                    self.run.lane_work = LaneWork::Unsupported(index + 1);
                 }
-                if let Some(lane) = self.lanes.as_slice().get(index)
+                if let Some(lane) = self.run.lanes.as_slice().get(index)
                     && let Some(error) = lane.unsupported
                     && !lane.is_probing_dts()
                 {
@@ -1119,12 +1144,12 @@ impl Reader {
             }
             LaneWork::Step(lane) => match self.lane_step(lane, false, work, cancel) {
                 Ok(LaneOutput::Ready(step)) => {
-                    self.lane_work = LaneWork::Step(lane);
+                    self.run.lane_work = LaneWork::Step(lane);
                     Ok(Flow::Return(step))
                 }
                 Ok(LaneOutput::Deferred | LaneOutput::Done) => Ok(Flow::Continue),
                 Err(error) => {
-                    self.lane_work = LaneWork::Step(lane);
+                    self.run.lane_work = LaneWork::Step(lane);
                     Err(error)
                 }
             },
@@ -1142,11 +1167,11 @@ impl Reader {
         let Transport::Reading {
             input,
             stream: Stream::Open(stream),
-        } = &mut self.transport
+        } = &mut self.run.transport
         else {
             return Err(Error::Invalid("MPEG-TS reader closed"));
         };
-        if let super::Ending::Continues(next) = self.ending {
+        if let super::Ending::Continues(next) = self.run.ending {
             let Some(end) = stream.media_entity_end(input, work, cancel)? else {
                 return Ok(Flow::Return(Step::Yield));
             };
@@ -1155,12 +1180,12 @@ impl Reader {
             }
             input.continue_source(next.source, next.capabilities)?;
             end.validate_continuation(input)?;
-            self.source = next.source;
-            self.caps = next.capabilities;
-            self.ending = super::Ending::Open;
+            self.run.source = next.source;
+            self.run.caps = next.capabilities;
+            self.run.ending = super::Ending::Open;
         } else {
             stream.end_of_source()?;
-            self.ending = super::Ending::Ended(location);
+            self.run.ending = super::Ending::Ended(location);
         }
         Ok(Flow::Continue)
     }
@@ -1177,33 +1202,33 @@ impl Reader {
             None => None,
         };
         let Some(floor) = floor else {
-            self.storage = None;
+            self.run.storage = None;
             return Err(error);
         };
-        let mut scan = match self.storage.take() {
+        let mut scan = match self.run.storage.take() {
             Some(scan) => scan,
             None => StorageScan::pes_growth(self, floor)?,
         };
         if !scan.step(self, NoCause, work, cancel)? {
-            self.storage = Some(scan);
+            self.run.storage = Some(scan);
             return Ok(Step::Yield);
         }
-        if scan.bytes() > self.pool.limit() {
+        if scan.bytes() > self.session.pool.limit() {
             if !work.try_charge(1) {
-                self.storage = Some(scan);
+                self.run.storage = Some(scan);
                 return Ok(Step::Yield);
             }
-            let limit = crate::limit(scan.bytes(), self.pool.limit());
+            let limit = crate::limit(scan.bytes(), self.session.pool.limit());
             let Transport::Reading {
                 stream: Stream::Open(stream),
                 ..
-            } = &mut self.transport
+            } = &mut self.run.transport
             else {
                 return Err(error);
             };
             return Ok(Step::Ready(stream.refuse_blocked_pes_growth(limit)));
         }
-        self.storage = Some(scan);
+        self.run.storage = Some(scan);
         Err(error)
     }
 }

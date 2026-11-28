@@ -519,13 +519,13 @@ impl Reader {
         if !picture.has_vcl {
             return Ok(());
         }
-        let seek = &mut self.seek.as_mut_slice()[0];
+        let seek = &mut self.run.seek.as_mut_slice()[0];
         match &mut seek.phase {
             Phase::Scan(scan) => scan
                 .observe(
                     picture,
                     seek.request.target,
-                    self.limits.time_policy,
+                    self.session.limits.time_policy,
                     seek.selected_epochs,
                 )
                 .map(|_| ()),
@@ -577,9 +577,9 @@ impl Reader {
         let plan = if let Some(entities) = options.entities {
             self.healthy()?;
             Some(EntityPlan::new(
-                &self.pool,
+                &self.session.pool,
                 entities,
-                self.limits.maximum_seek_scan_bytes,
+                self.session.limits.maximum_seek_scan_bytes,
             )?)
         } else {
             None
@@ -605,22 +605,24 @@ impl Reader {
         let length = if let Some(plan) = &entities {
             plan.total
         } else {
-            self.caps
+            self.run
+                .caps
                 .length
                 .filter(|_| {
-                    self.caps.random_access
-                        && !self.continued_entity
-                        && self.seek_entities.is_none()
+                    self.run.caps.random_access
+                        && !self.run.continued_entity
+                        && self.run.seek_entities.is_none()
                 })
                 .ok_or(Error::Unsupported(
                     "MPEG-TS seek needs one length-known seekable entity",
                 ))?
         };
-        if length > self.limits.maximum_seek_scan_bytes || self.limits.maximum_seek_scan_bytes == 0
+        if length > self.session.limits.maximum_seek_scan_bytes
+            || self.session.limits.maximum_seek_scan_bytes == 0
         {
             return Err(Error::Policy("MPEG-TS seek scan bytes"));
         }
-        if self.limits.time_policy == SourceTimePolicy::Unanchored {
+        if self.session.limits.time_policy == SourceTimePolicy::Unanchored {
             return Err(Error::Unsupported("MPEG-TS seek needs a resolved clock"));
         }
         let pid = u16::try_from(request.track.0)
@@ -639,16 +641,17 @@ impl Reader {
                 "MPEG-TS seek requires a supported video or audio track",
             ));
         }
-        let mut seek = BudgetVec::new(&self.pool);
+        let mut seek = BudgetVec::new(&self.session.pool);
         seek.try_reserve_exact(1)?;
         let index = self
+            .run
             .seek_index
             .as_ref()
             .filter(|index| {
                 index.epochs == selected_epochs
                     && index_entries.is_none()
                     && index.track == request.track
-                    && match (entities.as_deref(), self.seek_entities.as_deref()) {
+                    && match (entities.as_deref(), self.run.seek_entities.as_deref()) {
                         (None, None) => true,
                         (Some(next), Some(previous)) => next.same_source(previous),
                         _ => false,
@@ -665,24 +668,28 @@ impl Reader {
                 None,
             )
         } else {
-            let single_track =
-                matches!(&self.packet_tracks, PacketTracks::Selected(pids) if pids.len() == 1);
+            let single_track = matches!(&self.session.packet_tracks, PacketTracks::Selected(pids) if pids.len() == 1);
             // An indexed scan retains landing points. Replay can then stream
             // the suffix without keeping both the index and the output packets.
             let retain = (selected_epochs.is_none()
                 && index_entries.is_none()
                 && length <= 256 * 1024
                 && single_track)
-                .then(|| Retain::new(&self.pool));
+                .then(|| Retain::new(&self.session.pool));
             (
                 Phase::Scan(Scan {
                     index: index_entries.map(|maximum| IndexBuilder {
-                        points: BudgetVec::new(&self.pool),
+                        points: BudgetVec::new(&self.session.pool),
                         maximum,
                         physical: (selected_epochs.is_none() && entities.is_none())
                             .then(|| {
-                                physical::Capture::new(&self.pool, self.source, length, maximum)
-                                    .ok()
+                                physical::Capture::new(
+                                    &self.session.pool,
+                                    self.run.source,
+                                    length,
+                                    maximum,
+                                )
+                                .ok()
                             })
                             .flatten(),
                     }),
@@ -692,9 +699,12 @@ impl Reader {
             )
         };
         let direct = match (&phase, &index) {
-            (Phase::Replay { landing, .. }, Some(index)) => {
-                physical::Direct::new(index.physical.as_ref(), *landing, self.source, self.caps)
-            }
+            (Phase::Replay { landing, .. }, Some(index)) => physical::Direct::new(
+                index.physical.as_ref(),
+                *landing,
+                self.run.source,
+                self.run.caps,
+            ),
             _ => None,
         };
         if direct.is_some()
@@ -716,18 +726,17 @@ impl Reader {
         .map_err(|rejected| rejected.error)?;
         let mut input = if let Some(plan) = &entities {
             let (source, caps) = plan.first();
-            let mut next = Self::new(&self.pool, source, caps, self.limits, self.window)?;
+            let next = self.session.open(source, caps)?;
             let input = next.request()?;
-            std::mem::swap(&mut next.packet_tracks, &mut self.packet_tracks);
-            *self = next;
+            self.run = next;
             input
         } else {
             self.reset()?
         };
-        self.seek_entities = entities;
-        self.seek_index = index;
-        self.seek = seek;
-        if let Some(offset) = self.seek.as_slice()[0]
+        self.run.seek_entities = entities;
+        self.run.seek_index = index;
+        self.run.seek = seek;
+        if let Some(offset) = self.run.seek.as_slice()[0]
             .direct
             .as_ref()
             .map(physical::Direct::offset)
@@ -751,7 +760,7 @@ impl Reader {
             if work.remaining() == 0 {
                 return Ok(Step::Yield);
             }
-            let seek = &mut self.seek.as_mut_slice()[0];
+            let seek = &mut self.run.seek.as_mut_slice()[0];
             let request = seek.request;
             if let Some(probing) = &mut seek.probing {
                 match &mut probing.check {
@@ -788,7 +797,7 @@ impl Reader {
                         let better = scan.observe(
                             probe,
                             request.target,
-                            self.limits.time_policy,
+                            self.session.limits.time_policy,
                             seek.selected_epochs,
                         )?;
                         if let Some(retain) = &mut seek.retain
@@ -819,17 +828,17 @@ impl Reader {
             }
             if let Phase::Retained { output, end } = &mut seek.phase {
                 work.try_charge(1);
-                if let Some(event) = output.next(&mut self.tracks) {
+                if let Some(event) = output.next(&mut self.run.tracks) {
                     return Ok(Step::Ready(event));
                 }
                 let end = *end;
-                self.seek = BudgetVec::new(&self.pool);
+                self.run.seek = BudgetVec::new(&self.session.pool);
                 return Ok(Step::End(end));
             }
             if matches!(seek.phase, Phase::Deliver(_)) {
                 work.try_charge(1);
-                let delivered = self.seek.pop();
-                self.seek = BudgetVec::new(&self.pool);
+                let delivered = self.run.seek.pop();
+                self.run.seek = BudgetVec::new(&self.session.pool);
                 let Some(Seeking {
                     phase: Phase::Deliver(packet),
                     ..
@@ -846,7 +855,7 @@ impl Reader {
             } else {
                 self.advance::<true, true>(work, cancel, |_| ())
             };
-            let seek = &mut self.seek.as_mut_slice()[0];
+            let seek = &mut self.run.seek.as_mut_slice()[0];
             if matches!(
                 step,
                 Ok(Step::Backpressure(_)) | Err(Error::Backpressure { .. })
@@ -854,32 +863,33 @@ impl Reader {
                 if seek.direct.is_some() {
                     // The checkpoint is optional storage. If it prevents the
                     // restart from progressing, release it and replay normally.
-                    let mut seeking = std::mem::replace(&mut self.seek, BudgetVec::new(&self.pool));
+                    let mut seeking =
+                        std::mem::replace(&mut self.run.seek, BudgetVec::new(&self.session.pool));
                     seeking.as_mut_slice()[0].direct = None;
                     if let Phase::Replay { skipped, .. } = &mut seeking.as_mut_slice()[0].phase {
                         *skipped = false;
                     }
                     let input = self.reset()?;
-                    self.seek = seeking;
+                    self.run.seek = seeking;
                     return Ok(Step::NeedInput(input));
                 }
                 let dropped_index = if let Phase::Scan(scan) = &mut seek.phase {
                     scan.index.take().is_some()
                 } else {
-                    self.seek_index.take().is_some()
+                    self.run.seek_index.take().is_some()
                 };
                 if dropped_index || seek.retain.take().is_some() {
-                    self.storage = None;
+                    self.run.storage = None;
                     continue;
                 }
             }
             let mut step = step?;
-            if let Some(mut direct) = self.seek.as_mut_slice()[0].direct.take() {
+            if let Some(mut direct) = self.run.seek.as_mut_slice()[0].direct.take() {
                 let result = direct.observe(self, &mut step);
-                self.seek.as_mut_slice()[0].direct = Some(direct);
+                self.run.seek.as_mut_slice()[0].direct = Some(direct);
                 result?;
             }
-            let seek = &mut self.seek.as_mut_slice()[0];
+            let seek = &mut self.run.seek.as_mut_slice()[0];
             match (&mut seek.phase, step) {
                 (Phase::Scan(scan), Step::Ready(Event::Packet(packet))) => {
                     if packet.track() == request.track
@@ -900,7 +910,7 @@ impl Reader {
                         index.other(&event);
                     }
                     if let Some(retain) = &mut seek.retain
-                        && !retain.other(event, !self.tracks.is_empty())
+                        && !retain.other(event, !self.run.tracks.is_empty())
                     {
                         seek.retain = None;
                     }
@@ -912,7 +922,7 @@ impl Reader {
                                 "MPEG-TS selected epoch has no eligible access unit at or before the target",
                             );
                         }
-                        let audio = self.tracks.as_slice().iter().any(|track| {
+                        let audio = self.run.tracks.as_slice().iter().any(|track| {
                             track.id() == request.track && seekable_audio(track.codec())
                         });
                         Error::Unsupported(if audio {
@@ -922,15 +932,21 @@ impl Reader {
                         })
                     })?;
                     if let Some(retain) = seek.retain.take() {
-                        self.seek_index =
-                            scan.finish_index(&self.pool, request.track, seek.selected_epochs);
+                        self.run.seek_index = scan.finish_index(
+                            &self.session.pool,
+                            request.track,
+                            seek.selected_epochs,
+                        );
                         let scanned = self
+                            .run
                             .seek_entities
                             .as_deref()
                             .map_or(end.offset, |plan| plan.total);
                         let result = seek_result(request, landing, Some(scanned), retain.skipped);
-                        let tracks =
-                            std::mem::replace(&mut self.tracks, BudgetVec::new(&self.pool));
+                        let tracks = std::mem::replace(
+                            &mut self.run.tracks,
+                            BudgetVec::new(&self.session.pool),
+                        );
                         seek.phase = Phase::Retained {
                             output: retain.finish(result, tracks),
                             end,
@@ -938,18 +954,18 @@ impl Reader {
                         continue;
                     }
                     let (source, caps) = self
+                        .run
                         .seek_entities
                         .as_deref()
-                        .map_or((self.source, self.caps), |plan| plan.first());
-                    let mut replay =
-                        match Self::new(&self.pool, source, caps, self.limits, self.window) {
-                            Err(Error::Backpressure { .. }) if scan.index.take().is_some() => {
-                                continue;
-                            }
-                            replay => replay?,
-                        };
+                        .map_or((self.run.source, self.run.caps), |plan| plan.first());
+                    let mut replay = match self.session.open(source, caps) {
+                        Err(Error::Backpressure { .. }) if scan.index.take().is_some() => {
+                            continue;
+                        }
+                        replay => replay?,
+                    };
                     replay.seek_index =
-                        scan.finish_index(&self.pool, request.track, seek.selected_epochs);
+                        scan.finish_index(&self.session.pool, request.track, seek.selected_epochs);
                     let direct = replay.seek_index.as_ref().and_then(|index| {
                         physical::Direct::new(index.physical.as_ref(), landing, source, caps)
                     });
@@ -958,7 +974,7 @@ impl Reader {
                     } else {
                         replay.request()?
                     };
-                    let scanned = if let Some(mut plan) = self.seek_entities.take() {
+                    let scanned = if let Some(mut plan) = self.run.seek_entities.take() {
                         plan.next = 1;
                         let total = plan.total;
                         replay.seek_entities = Some(plan);
@@ -966,15 +982,14 @@ impl Reader {
                     } else {
                         end.offset
                     };
-                    self.seek.as_mut_slice()[0].phase = Phase::Replay {
+                    self.run.seek.as_mut_slice()[0].phase = Phase::Replay {
                         landing,
                         scanned_bytes: Some(scanned),
                         skipped: direct.is_some() && landing.offset != 0,
                     };
-                    self.seek.as_mut_slice()[0].direct = direct;
-                    std::mem::swap(&mut replay.packet_tracks, &mut self.packet_tracks);
-                    std::mem::swap(&mut replay.seek, &mut self.seek);
-                    *self = replay;
+                    self.run.seek.as_mut_slice()[0].direct = direct;
+                    std::mem::swap(&mut replay.seek, &mut self.run.seek);
+                    self.run = replay;
                     return Ok(Step::NeedInput(input));
                 }
                 (
@@ -1067,7 +1082,7 @@ mod tests {
         let mut points = BudgetVec::new(&pool);
         points.try_reserve_exact(64).unwrap();
         let charge = Shared::<SeekIndex>::reserve(&pool).unwrap();
-        reader.seek_index = Some(Shared::new(
+        reader.run.seek_index = Some(Shared::new(
             SeekIndex {
                 track: TrackId(256),
                 epochs: None,
@@ -1080,7 +1095,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         for _ in 0..32 {
             reader.step(&mut WorkBudget::new(4096), &cancel).unwrap();
-            if reader.seek_index.is_none() {
+            if reader.run.seek_index.is_none() {
                 drop(occupied);
                 assert!(reader.healthy().is_ok());
                 return;

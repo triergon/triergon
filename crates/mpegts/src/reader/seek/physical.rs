@@ -502,7 +502,7 @@ impl Direct {
                 } => {
                     if self.carriers != 2
                         || map.source.as_ref() != self.index.map.map().source.as_ref()
-                        || reader.lanes.len() != 1
+                        || reader.run.lanes.len() != 1
                     {
                         return Err(Error::SourceMismatch);
                     }
@@ -511,20 +511,21 @@ impl Direct {
                     let crate::reader::Transport::Reading {
                         stream: crate::reader::Stream::Open(stream),
                         ..
-                    } = &mut reader.transport
+                    } = &mut reader.run.transport
                     else {
                         return Err(Error::SourceMismatch);
                     };
                     stream.resume_elementary_offset(pid, checkpoint.elementary)?;
-                    reader.lanes.as_mut_slice()[0].resume_independent(
+                    reader.run.lanes.as_mut_slice()[0].resume_independent(
                         checkpoint.elementary,
                         checkpoint.frames,
                         checkpoint.nals,
                         self.index.map.clone(),
                     )?;
-                    reader.tracks.as_mut_slice()[0] = reader.lanes.as_slice()[0].track.clone();
-                    reader.map = Some(self.index.map.clone());
-                    reader.boundary = Some(self.index.map.clone());
+                    reader.run.tracks.as_mut_slice()[0] =
+                        reader.run.lanes.as_slice()[0].track.clone();
+                    reader.run.map = Some(self.index.map.clone());
+                    reader.run.boundary = Some(self.index.map.clone());
                     *source = self.index.map.clone();
                     self.restored = true;
                 }
