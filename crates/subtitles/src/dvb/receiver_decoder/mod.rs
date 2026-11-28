@@ -76,11 +76,8 @@ pub enum Status<'a> {
     /// [`resume`](Decoder::resume) or
     /// [`abandon`](Decoder::abandon) it.
     Yield,
-    /// The pool refused memory a segment needed after the packet's check
-    /// admitted it: another user of the pool took it in between. The segments
-    /// before it stay decoded and the decoder keeps the packet from that
-    /// segment on, as for [`Yield`](Self::Yield): resume it once the pool has
-    /// room, or abandon it.
+    /// The pool has insufficient room. After releasing storage, resume if
+    /// [`Decoder::has_kept_packet`] is true, or submit the packet again.
     NeedOutput(Error),
 }
 
@@ -401,7 +398,7 @@ impl Decoder {
     ///
     /// The memory the packet's segments may allocate, and room to keep the
     /// packet, are checked against the pool before any segment is decoded: a
-    /// packet the pool cannot hold now is refused (`Error::Backpressure`),
+    /// packet the pool cannot hold now returns [`Status::NeedOutput`],
     /// one it could never hold beside what the decoder holds
     /// (`Error::Limit`), and either changes nothing but the work of the
     /// check. Each segment's work, one unit per byte, per
@@ -437,7 +434,11 @@ impl Decoder {
         }
         self.presented = None;
         self.held = Held::default();
-        let plan = self.packet_memory(packet)?;
+        let plan = match self.packet_memory(packet) {
+            Ok(plan) => plan,
+            Err(error @ Error::Backpressure { .. }) => return Ok(Status::NeedOutput(error)),
+            Err(error) => return Err(error),
+        };
         // Room to keep the packet, while what the copy replaces is held.
         let kept = if packet.len() > self.held_packet.capacity() {
             packet.len()
@@ -466,7 +467,10 @@ impl Decoder {
         // The check's work is spent whether or not the packet is admitted.
         if let Some(error) = refusal {
             work.take(plan.work);
-            return Err(error);
+            return match error {
+                Error::Backpressure { .. } => Ok(Status::NeedOutput(error)),
+                _ => Err(error),
+            };
         }
         self.credit = 0;
         self.owed = plan.work;

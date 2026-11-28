@@ -512,7 +512,7 @@ fn refused_packet_changes_nothing() {
 }
 
 /// A packet the pool could never hold is refused with `Limit`, one it cannot
-/// hold now with `Backpressure`; neither is kept, and both pay for the check.
+/// hold now with `NeedOutput`; neither is kept, and both pay for the check.
 #[test]
 fn refusals_pay_for_the_check_and_say_whether_to_retry() {
     let large = packet(&[
@@ -536,9 +536,10 @@ fn refusals_pay_for_the_check_and_say_whether_to_retry() {
     let mut work = WorkBudget::new(u64::MAX);
     assert!(matches!(
         decoder.decode(&large, Some(0), &mut work, &cancel),
-        Err(Error::Backpressure { .. })
+        Ok(Status::NeedOutput(Error::Backpressure { .. }))
     ));
     assert!(work.spent() >= large.len() as u64);
+    assert!(!decoder.has_kept_packet());
     drop(taken);
     // Once the pool has room, it is decoded.
     let status = decoder.decode(&large, Some(0), &mut WorkBudget::new(u64::MAX), &cancel);
@@ -546,7 +547,7 @@ fn refusals_pay_for_the_check_and_say_whether_to_retry() {
 }
 
 /// A packet that fits the pool but never beside what the decoder holds is
-/// refused with `Limit`, so a caller that retries `Backpressure` moves on.
+/// refused with `Limit`, so a caller that retries `NeedOutput` moves on.
 #[test]
 fn a_packet_that_never_fits_beside_the_decoder_is_refused_with_limit() {
     let drawn = packet(&[
@@ -762,10 +763,15 @@ fn admitted_packets_never_stall() {
                     let status = decoder.decode(bytes, *pts, &mut work, &cancel);
                     drop(taken);
                     match status {
-                        Err(Error::Backpressure(triergon_core::Backpressure {
-                            requested,
-                            available,
-                        })) => room += requested - available,
+                        Ok(Status::NeedOutput(Error::Backpressure(
+                            triergon_core::Backpressure {
+                                requested,
+                                available,
+                            },
+                        ))) => {
+                            assert!(!decoder.has_kept_packet(), "{}", case.id);
+                            room += requested - available;
+                        }
                         status => break status.map(|_| ()),
                     }
                 };
