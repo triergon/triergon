@@ -91,16 +91,18 @@ the pre-skip or other container trims.
 - SILK bandwidth expansion rounds filter coefficients without the RFC range-limiting
   step. SILK preserves channel history across rate changes.
 - No packet loss concealment or forward error correction: every access unit is a packet.
-- Malformed packets return `DecodeError::Invalid`; streams of one
-  multistream packet with different durations are `Invalid`. A packet is checked whole
-  (every stream's framing, each hybrid frame's redundant frame size, the durations, then
-  the output frame's charge) before any stream decodes. A refused packet leaves every
-  stream as it was, so the next packet decodes as if it had not been sent.
+- A multistream packet must give every stream the same coded duration. When SILK
+  resampling delays one stream, the decoder holds back the same number of samples
+  from the others. `flush` emits the remaining aligned samples. Reference mode
+  refuses packets whose streams would produce unequal sample counts.
+- Before decoding any stream, `decode` checks every stream's framing, its hybrid
+  redundancy sizes and duration, and the output frame's storage charge. A refusal
+  preserves signal history so the next packet decodes as if it had not been sent.
 - Memory charged to the decoder's budget: at construction the state of each stream
-  (45 KiB: CELT history and energies, SILK state) with room to stage one packet of it
-  (20 KiB), the buffers and inverse MDCT tables the streams share (140 KiB), and the
+  (about 31 KiB: CELT history and energies, SILK state) with room to stage one packet
+  and align its output (about 20 KiB), shared frame buffers and transform tables, and the
   output frame before a packet that needs it larger. `Limits::live_storage_bytes` is 64
-  MiB by default, which holds the largest header with a wide margin: 255 streams (16
+  MiB by default, which holds the largest header with a wide margin: 255 streams (13
   MiB) and 93 channels of 120 ms (2 MiB). A refused charge is `DecodeError::Budget`; in
   `decode` it refuses only that packet. Nothing is allocated per packet.
 

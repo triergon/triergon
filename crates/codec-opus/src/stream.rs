@@ -17,7 +17,7 @@ const MAX_FRAME: usize = 2880;
 const REDUNDANT: usize = 240;
 const FADE: usize = 120;
 /// Most samples the SILK resampler holds back.
-const MAX_HELD: usize = 32;
+pub(crate) const MAX_HELD: usize = 32;
 /// Most frames with a SILK layer in one packet: 120 ms of 10 ms frames.
 const MAX_SILK_FRAMES: usize = 12;
 

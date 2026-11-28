@@ -288,3 +288,46 @@ fn malformed_packets_never_panic_and_the_decoder_recovers() {
         assert_eq!(frame.samples_per_channel, 960);
     }
 }
+
+#[test]
+fn multistream_narrowband_latency_keeps_celt_in_step() {
+    let config = head(2, 255, 2, 0, &[0, 1], 0);
+    let mut decoder = Decoder::new(&config).unwrap();
+    let mut celt = Decoder::new(&head(1, 0, 0, 0, &[], 0)).unwrap();
+    let mut frame = AudioFrame::default();
+    let mut expected = AudioFrame::default();
+    let mut seed = 1955;
+    let first = celt_packet(false, 40, &mut seed);
+    let second = celt_packet(false, 40, &mut seed);
+    // The first stream starts narrowband SILK, while the second starts CELT.
+    let narrow = [&[0x08, 0], first.as_slice()].concat();
+    let both_celt = [&[0xf8, 0], second.as_slice()].concat();
+    celt.decode(&first, &mut expected).unwrap();
+    decoder.decode(&narrow, &mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 936);
+    assert_eq!(frame.planes[1], expected.planes[0][..936]);
+    let tail = expected.planes[0][936..960].to_vec();
+    celt.decode(&second, &mut expected).unwrap();
+    decoder.decode(&both_celt, &mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 984);
+    assert_eq!(frame.planes[1][..24], tail);
+    assert_eq!(frame.planes[1][24..], expected.planes[0]);
+    decoder.flush(&mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 0);
+
+    decoder.reset();
+    decoder.decode(&narrow, &mut frame).unwrap();
+    decoder.flush(&mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 24);
+    assert_eq!(frame.planes[1], tail);
+    decoder.flush(&mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 0);
+
+    let mut reference = Decoder::new(&config)
+        .unwrap()
+        .with_policy(triergon_codec_opus::compat::ffmpeg::Policy::Reference);
+    assert_eq!(
+        reference.decode(&narrow, &mut frame),
+        Err(DecodeError::Invalid("streams of unequal duration"))
+    );
+}
