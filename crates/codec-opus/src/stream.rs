@@ -5,7 +5,7 @@ use crate::DecodeError;
 use crate::celt::{self, CeltDecoder, Emphasis, FrameLayout, HYBRID_START_BAND};
 use crate::packet::{Mode, Packet, Toc};
 use crate::range::{Position, RangeDecoder};
-use crate::silk::{MAX_PACKET_PULSES, SilkConfig, SilkDecoder, SilkLayer};
+use crate::silk::{MAX_PACKET_PULSES, Scratch, SilkConfig, SilkDecoder, SilkLayer};
 use triergon_codec::{Budget, BudgetVec, Error};
 
 /// Samples per channel of the longest packet (120 ms) plus what the SILK resampler may
@@ -28,6 +28,7 @@ pub(crate) struct Workspace {
     /// The decoded packet of the current stream.
     pub(crate) pcm: [BudgetVec<f32>; 2],
     silk: [BudgetVec<f32>; 2],
+    silk_scratch: Scratch,
     redundant: [[f32; REDUNDANT]; 2],
 }
 
@@ -39,6 +40,7 @@ impl Workspace {
             celt: celt::Workspace::new(budget)?,
             pcm: [buffer(MAX_PACKET)?, buffer(MAX_PACKET)?],
             silk: [buffer(MAX_FRAME)?, buffer(MAX_FRAME)?],
+            silk_scratch: Scratch::new(),
             redundant: [[0.0; REDUNDANT]; 2],
         })
     }
@@ -374,8 +376,13 @@ impl StreamDecoder {
         let n = silk.duration_48k();
         let [left, right] = &mut work.silk;
         let mut out = [&mut left[..n], &mut right[..n]];
-        self.silk
-            .decode(silk, layer, pulses, &mut out[..self.channels])
+        self.silk.decode(
+            silk,
+            layer,
+            pulses,
+            &mut out[..self.channels],
+            &mut work.silk_scratch,
+        )
     }
 
     /// The CELT layer of a CELT-only or hybrid frame into `work.pcm[..][at..]`

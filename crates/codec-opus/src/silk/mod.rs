@@ -226,12 +226,26 @@ pub(crate) struct SilkDecoder {
     prev_mid_only: bool,
     policy: Policy,
     resamplers: [Resampler; 2],
-    /// Scratch: reconstructed excitation of one SILK frame.
+}
+
+/// Reused by the elementary streams, one SILK frame at a time.
+#[derive(Debug)]
+pub(crate) struct Scratch {
     excitation: [f32; MAX_FRAME],
-    /// Scratch: decoded mid and side signal of one SILK frame.
     decoded: [[f32; MAX_FRAME]; 2],
-    /// Scratch: the whole Opus frame at the internal rate, after stereo unmixing.
     internal: [[f32; MAX_PACKET]; 2],
+    residual: [f32; MAX_FRAME],
+}
+
+impl Scratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            excitation: [0.0; MAX_FRAME],
+            decoded: [[0.0; MAX_FRAME]; 2],
+            internal: [[0.0; MAX_PACKET]; 2],
+            residual: [0.0; MAX_FRAME],
+        }
+    }
 }
 
 impl SilkDecoder {
@@ -245,9 +259,6 @@ impl SilkDecoder {
             prev_mid_only: false,
             policy: Policy::Specification,
             resamplers: [Resampler::new(), Resampler::new()],
-            excitation: [0.0; MAX_FRAME],
-            decoded: [[0.0; MAX_FRAME]; 2],
-            internal: [[0.0; MAX_PACKET]; 2],
         }
     }
 
@@ -282,13 +293,14 @@ impl SilkDecoder {
         layer: &SilkLayer,
         pulses: &[i32],
         out: &mut [&mut [f32]],
+        scratch: &mut Scratch,
     ) -> usize {
         debug_assert!(matches!(out.len(), 1 | 2));
         debug_assert!(out.iter().all(|plane| plane.len() == config.duration_48k()));
         let right_follows_mono = self.configure(config.bandwidth, config.coded_channels);
-        let len = self.decode_frames(config, layer, pulses, out.len());
+        let len = self.decode_frames(config, layer, pulses, out.len(), scratch);
 
-        let [left, right] = &self.internal;
+        let [left, right] = &scratch.internal;
         let [r0, r1] = &mut self.resamplers;
         let (first, rest) = out.split_at_mut(1);
         let out_left = &mut *first[0];
@@ -349,7 +361,7 @@ impl SilkDecoder {
         right_follows_mono
     }
 
-    /// Synthesize the regular SILK frames into `self.internal`; returns the samples per
+    /// Synthesize the regular SILK frames into `scratch.internal`; returns the samples per
     /// channel.
     fn decode_frames(
         &mut self,
@@ -357,6 +369,7 @@ impl SilkDecoder {
         layer: &SilkLayer,
         pulses: &[i32],
         out_channels: usize,
+        scratch: &mut Scratch,
     ) -> usize {
         let SilkConfig {
             bandwidth, layout, ..
@@ -377,19 +390,20 @@ impl SilkDecoder {
                     &pulses[..len],
                     info.frame_type,
                     info.seed,
-                    &mut self.excitation[..len],
+                    &mut scratch.excitation[..len],
                 );
                 self.channels[channel].decode(
                     info,
-                    &self.excitation[..len],
+                    &scratch.excitation[..len],
                     bandwidth,
                     layout.subframes,
-                    &mut self.decoded[channel][..len],
+                    &mut scratch.decoded[channel][..len],
+                    &mut scratch.residual,
                 );
             }
             let range = frame * len..(frame + 1) * len;
-            let [left, right] = &mut self.internal;
-            let [mid, side] = &self.decoded;
+            let [left, right] = &mut scratch.internal;
+            let [mid, side] = &scratch.decoded;
             if stereo && out_channels == 2 {
                 let side = (!symbols.mid_only).then(|| &side[..len]);
                 self.stereo.unmix(

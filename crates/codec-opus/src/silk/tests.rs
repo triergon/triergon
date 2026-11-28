@@ -29,7 +29,13 @@ fn malformed_frames_never_panic() {
         let mut out: [&mut [f32]; 2] = [&mut left[..duration], &mut right[..duration]];
         let mut pulses = [0; MAX_PACKET_PULSES];
         let layer = SilkLayer::parse(&mut rc, silk, &mut pulses);
-        decoder.decode(silk, &layer, &pulses, &mut out[..1 + round % 2]);
+        decoder.decode(
+            silk,
+            &layer,
+            &pulses,
+            &mut out[..1 + round % 2],
+            &mut Scratch::new(),
+        );
         // The interpolation filters have a worst-case gain below 1.91 for clamped input.
         let worst = left[..duration].iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(worst.is_finite() && worst <= 1.91, "{worst}");

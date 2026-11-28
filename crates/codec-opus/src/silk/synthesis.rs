@@ -25,8 +25,6 @@ pub(super) struct ChannelState {
     /// of them are kept whatever the current order, so that a switch to wideband
     /// continues from the true signal history (as FFmpeg does).
     lpc: [f32; MAX_ORDER],
-    /// LPC residual of the frame being decoded, scaled by its subframe gain.
-    residual: [f32; MAX_FRAME],
     prev_nlsf: Nlsf,
     prev_log_gain: i32,
     /// No previous frame to interpolate LSFs from.
@@ -38,7 +36,6 @@ impl ChannelState {
         ChannelState {
             out: [0.0; HISTORY + MAX_FRAME],
             lpc: [0.0; MAX_ORDER],
-            residual: [0.0; MAX_FRAME],
             prev_nlsf: [0; MAX_ORDER],
             prev_log_gain: RESET_LOG_GAIN,
             after_reset: true,
@@ -61,6 +58,7 @@ impl ChannelState {
         bandwidth: Bandwidth,
         subframes: usize,
         out: &mut [f32],
+        frame_residual: &mut [f32; MAX_FRAME],
     ) {
         let order = bandwidth.order();
         let n = bandwidth.subframe_len();
@@ -112,6 +110,7 @@ impl ChannelState {
                         (0, ltp.scale_q14)
                     };
                     let history = LtpHistory {
+                        samples: frame_residual,
                         start: j,
                         rewhiten_end,
                         out_scale: 4.0 * scale_q14 as f32 / gain_q16,
@@ -130,7 +129,7 @@ impl ChannelState {
                 let at = MAX_ORDER + i;
                 let value = residual + filter.predict(&lpc[at - order..at]);
                 lpc[at] = value;
-                self.residual[i] = residual;
+                frame_residual[i] = residual;
                 self.out[HISTORY + i] = value.clamp(-1.0, 1.0);
             }
         }
@@ -146,7 +145,7 @@ impl ChannelState {
         filter: &Predictor,
         lag: usize,
         taps: &[f32; 5],
-        history: &LtpHistory,
+        history: &LtpHistory<'_>,
         excitation: &[f32],
         res: &mut [f32],
     ) {
@@ -156,6 +155,7 @@ impl ChannelState {
             rewhiten_end,
             out_scale,
             residual_scale,
+            samples,
         } = *history;
         // buf[t] is the residual at frame offset j - lag - 2 + t.
         let span = lag + 2;
@@ -168,7 +168,7 @@ impl ChannelState {
                 let whitened = self.out[at] - filter.predict(&self.out[at - order..at]);
                 out_scale * whitened.clamp(-1.0, 1.0)
             } else {
-                residual_scale * self.residual[i as usize]
+                residual_scale * samples[i as usize]
             };
         }
         for (t, (r, &e)) in res.iter_mut().zip(excitation).enumerate() {
@@ -183,7 +183,8 @@ impl ChannelState {
 
 /// Where the residual history of a voiced subframe comes from.
 #[derive(Clone, Copy, Debug)]
-struct LtpHistory {
+struct LtpHistory<'a> {
+    samples: &'a [f32; MAX_FRAME],
     /// Frame offset of the subframe.
     start: usize,
     /// History before this frame offset is rewhitened from the clamped output and scaled
