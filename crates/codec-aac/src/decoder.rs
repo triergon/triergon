@@ -19,6 +19,7 @@ use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Sp
 
 pub(crate) trait Framing {
     const RAW: bool;
+    fn finish(core: &mut Core, frame: &mut AudioFrame);
 }
 
 pub(crate) enum AdtsBlock {}
@@ -26,10 +27,18 @@ pub(crate) enum RawBlock {}
 
 impl Framing for AdtsBlock {
     const RAW: bool = false;
+
+    fn finish(core: &mut Core, _frame: &mut AudioFrame) {
+        core.finish_adts();
+    }
 }
 
 impl Framing for RawBlock {
     const RAW: bool = true;
+
+    fn finish(core: &mut Core, frame: &mut AudioFrame) {
+        core.finish_raw(frame);
+    }
 }
 
 /// The syntactic elements of a raw data block, by their 3-bit `id_syn_ele` (ISO/IEC
@@ -795,7 +804,7 @@ impl Core {
                 "no channel configuration (missing PCE)",
             ));
         }
-        self.finish_frame::<F>(out);
+        F::finish(self, out);
         Ok(layout_changed)
     }
 
@@ -976,60 +985,66 @@ impl Core {
         Ok(changed)
     }
 
-    fn finish_frame<F: Framing>(&mut self, frame: &mut AudioFrame) {
+    fn finish_raw(&mut self, frame: &mut AudioFrame) {
         let cfg = self.spectral_config();
         crate::cce::process_cces(self);
-        for ei in 0..self.elements.len() {
-            let e: &mut ElementState = &mut self.elements[ei];
-            if !F::RAW && e.decoded == DecodedChannels::None {
+        for (element, slot) in self.elements.iter_mut().zip(&self.slots) {
+            let element: &mut ElementState = element;
+            // A fixed slot identifies its output planes in coded order.
+            for (channel, &plane) in slot.planes.iter().enumerate() {
+                let Some(plane) = plane else { continue };
+                process_channel(
+                    &mut self.fb,
+                    &cfg,
+                    &mut element.cd[channel],
+                    &mut element.ch[channel],
+                    &mut frame.planes[usize::from(plane)],
+                    &self.cce,
+                    element.kind,
+                    element.bs_tag,
+                    channel,
+                );
+            }
+        }
+    }
+
+    fn finish_adts(&mut self) {
+        let cfg = self.spectral_config();
+        crate::cce::process_cces(self);
+        for entry in &mut self.elements {
+            let e: &mut ElementState = entry;
+            if e.decoded == DecodedChannels::None {
                 continue;
             }
-            let (kind, tag) = (
-                if !F::RAW && e.decoded == DecodedChannels::First && e.kind == ElementId::Cpe {
-                    ElementId::Sce
-                } else {
-                    e.kind
-                },
-                e.bs_tag,
-            );
-            let channels = if F::RAW && e.kind != ElementId::Cpe {
-                1
+            let kind = if e.decoded == DecodedChannels::First && e.kind == ElementId::Cpe {
+                ElementId::Sce
             } else {
-                2
+                e.kind
             };
-            for c in 0..channels {
-                if F::RAW || e.decoded.includes(c) {
-                    let out = if F::RAW {
-                        // Every fixed slot has its own element in wire order. The
-                        // frame has already reserved a plane for each channel.
-                        let Some(plane) = self.slots[ei].planes[c] else {
-                            continue;
-                        };
-                        &mut frame.planes[usize::from(plane)][..]
-                    } else {
-                        &mut e.out[c][..]
-                    };
-                    let (cd, st) = (&mut e.cd[c], &mut e.ch[c]);
-                    process_channel(&mut self.fb, &cfg, cd, st, out, &self.cce, kind, tag, c);
+            for (channel, out) in e.out.iter_mut().enumerate() {
+                if e.decoded.includes(channel) {
+                    process_channel(
+                        &mut self.fb,
+                        &cfg,
+                        &mut e.cd[channel],
+                        &mut e.ch[channel],
+                        out,
+                        &self.cce,
+                        kind,
+                        e.bs_tag,
+                        channel,
+                    );
                 } else if e.kind == ElementId::Cpe {
-                    for v in &mut e.out[c][..1024] {
-                        *v = 0.0;
-                    }
+                    out[..1024].fill(0.0);
                 }
             }
         }
-        if F::RAW {
-            return;
-        }
         let (sbr_active, ps_active) = (self.sbr_active(), self.ps_active());
-        for ei in 0..self.elements.len() {
-            let e: &mut ElementState = &mut self.elements[ei];
+        for entry in &mut self.elements {
+            let e: &mut ElementState = entry;
             if e.decoded == DecodedChannels::None {
-                // element missing in this frame: output silence for it
-                for o in &mut e.out {
-                    for v in o.iter_mut() {
-                        *v = 0.0;
-                    }
+                for out in &mut e.out {
+                    out.fill(0.0);
                 }
                 continue;
             }
