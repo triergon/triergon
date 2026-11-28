@@ -65,9 +65,12 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
+    pub(crate) fn cursor(&mut self) -> (&'a [u8], &mut usize) {
+        (self.data, &mut self.at)
+    }
+
     fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
-        let bytes = self.data.get(self.at..).and_then(<[u8]>::first_chunk::<N>);
-        let bytes = *bytes.ok_or(TRUNCATED)?;
+        let bytes = array_at(self.data, self.at).ok_or(TRUNCATED)?;
         self.at += N;
         Ok(bytes)
     }
@@ -97,11 +100,6 @@ impl<'a> Reader<'a> {
         Ok(u32::from_be_bytes(self.array()?))
     }
 
-    /// The next four bytes, signed: `int32` or `Fixed`.
-    pub(crate) fn i32(&mut self) -> Result<i32> {
-        Ok(i32::from_be_bytes(self.array()?))
-    }
-
     /// The next four bytes as a table or feature tag.
     pub(crate) fn tag(&mut self) -> Result<[u8; 4]> {
         self.array()
@@ -117,10 +115,14 @@ impl<'a> Reader<'a> {
     }
 }
 
+pub(crate) fn array_at<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
+    data.get(at..)?.first_chunk().copied()
+}
+
 /// Reads two bytes at byte offset `at` as an unsigned big-endian integer.
 /// Returns `None` if either byte lies outside `data`.
 pub fn u16_at(data: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(*data.get(at..)?.first_chunk()?))
+    array_at(data, at).map(u16::from_be_bytes)
 }
 
 /// The big-endian 24-bit value at `at`, if `data` holds it.
@@ -132,7 +134,7 @@ pub(crate) fn u24_at(data: &[u8], at: usize) -> Option<u32> {
 /// Reads four bytes at byte offset `at` as an unsigned big-endian integer.
 /// Returns `None` if any byte lies outside `data`.
 pub fn u32_at(data: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(*data.get(at..)?.first_chunk()?))
+    array_at(data, at).map(u32::from_be_bytes)
 }
 
 /// A binary search over `count` items, where `compare(i)` orders item `i`
@@ -173,7 +175,7 @@ mod tests {
         assert_eq!(r.u16(), Ok(0x0102));
         assert_eq!(r.i16(), Ok(-2));
         assert_eq!(r.i16(), Ok(0x4000));
-        assert_eq!(r.i32(), Ok(-0x8000_0000));
+        assert_eq!(r.u32(), Ok(0x8000_0000));
         assert_eq!(r.u8(), Err(TRUNCATED));
         assert_eq!(r.offset(), 10);
         let mut r = Reader::at(&data, 1).unwrap();

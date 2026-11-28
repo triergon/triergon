@@ -103,6 +103,11 @@ units, y up, as FreeType loads it with `FT_LOAD_NO_SCALE`, with its advance:
   `blend` applies the region scalars FreeType builds at the origin of the axes
   of an `fvar` it accepts, and zero without one.
 
+`type2::float_operand` reads Type 2 operands as signed font units, including
+16.16 fractions. `type2::dict_integer` reads the signed integers used by CFF
+DICTs. A truncated operand leaves the cursor after its first byte and
+identifies the missing integer or fixed-point tail.
+
 `Font::control_box` reads a glyph's box without building its outline: the `glyf`
 header box as stored, or the box of every point a charstring draws, control
 points included, in unrounded 16.16 before the FontMatrix.

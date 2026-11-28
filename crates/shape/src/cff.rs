@@ -16,7 +16,7 @@
 
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_font::read::{u16_at, u32_at};
-use triergon_font::type2::Opcode as Op;
+use triergon_font::type2::{Opcode as Op, Operand, dict_integer, float_operand};
 use triergon_font::{CFF_STANDARD_ENCODING, Font, GlyphId, OutlineFormat};
 
 /// The argument stack's capacity, CFF2's limit, which HarfBuzz applies to CFF
@@ -330,16 +330,6 @@ fn dict_find(dict: &[u8], op: u16) -> Option<[i64; 2]> {
                 operands = [0; 2];
                 continue;
             }
-            28 => {
-                let v = u16_at(dict, at)?.cast_signed();
-                at += 2;
-                i64::from(v)
-            }
-            29 => {
-                let v = u32_at(dict, at)?.cast_signed();
-                at += 4;
-                i64::from(v)
-            }
             30 => {
                 // A real's nibbles end with the byte holding 0xF.
                 loop {
@@ -350,18 +340,10 @@ fn dict_find(dict: &[u8], op: u16) -> Option<[i64; 2]> {
                     }
                 }
             }
-            32..=246 => i64::from(b0) - 139,
-            247..=250 => {
-                let b1 = *dict.get(at)?;
-                at += 1;
-                (i64::from(b0) - 247) * 256 + i64::from(b1) + 108
-            }
-            251..=254 => {
-                let b1 = *dict.get(at)?;
-                at += 1;
-                -(i64::from(b0) - 251) * 256 - i64::from(b1) - 108
-            }
-            _ => return None,
+            _ => match dict_integer(b0, dict, &mut at) {
+                Operand::Number(value) => i64::from(value),
+                _ => return None,
+            },
         };
         operands = [operands[1], value];
     }
@@ -648,49 +630,27 @@ impl<'a> Run<'_, 'a, '_> {
     }
 
     /// Runs `code`, a charstring or subroutine at call depth `depth`.
-    // The shared fixed-point cursor costs 14.35% in the extent cases.
     fn code(&mut self, s: &mut State, code: &'a [u8], depth: u32, accents: bool) -> Step<Flow> {
         let mut at = 0;
         while let Some(&b0) = code.get(at) {
             self.count(s)?;
             at += 1;
-            let number = match b0 {
-                28 => {
-                    let Some(v) = u16_at(code, at) else {
+            match float_operand(b0, code, &mut at) {
+                Operand::Number(v) => {
+                    let Some(top) = s.stack.get_mut(s.len) else {
                         return Err(Fault::Glyph);
                     };
-                    at += 2;
-                    Some(f64::from(v.cast_signed()))
+                    *top = v;
+                    s.len += 1;
+                    continue;
                 }
-                32..=246 => Some(f64::from(b0) - 139.0),
-                247..=254 => {
-                    let Some(&b1) = code.get(at) else {
-                        return Err(Fault::Glyph);
-                    };
-                    at += 1;
-                    let v = |first: u8| f64::from(b0 - first) * 256.0 + f64::from(b1) + 108.0;
-                    Some(if b0 < 251 { v(247) } else { -v(251) })
+                Operand::ShortInteger => return Err(Fault::Glyph),
+                // A short 16.16 operand ends this glyph or subroutine.
+                Operand::ShortFixed => {
+                    self.count(s)?;
+                    return Ok(Flow::End);
                 }
-                255 => {
-                    // A 16.16 number cut short ends the charstring, or the
-                    // subroutine it is in, after which the caller goes on.
-                    // probe: cff2-tail, cff2-subr-tail
-                    let Some(v) = u32_at(code, at) else {
-                        self.count(s)?;
-                        return Ok(Flow::End);
-                    };
-                    at += 4;
-                    Some(f64::from(v.cast_signed()) / 65536.0)
-                }
-                _ => None,
-            };
-            if let Some(v) = number {
-                let Some(top) = s.stack.get_mut(s.len) else {
-                    return Err(Fault::Glyph);
-                };
-                *top = v;
-                s.len += 1;
-                continue;
+                Operand::Operator => {}
             }
             let op = if b0 == 12 {
                 // An escape without its second byte ends the charstring, or

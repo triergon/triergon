@@ -4,7 +4,8 @@
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use crate::fixed::div_fix;
-use crate::read::Reader;
+use crate::read::{Reader, TRUNCATED};
+use crate::type2::{Operand as Decoded, dict_integer as decode_integer};
 use triergon_core::{Error, Result};
 
 pub(super) const POWER_TENS: [i64; 10] = [
@@ -25,26 +26,17 @@ fn ten(n: i64) -> i64 {
     POWER_TENS[usize::try_from(n).unwrap_or(0).min(9)]
 }
 
-/// The integer that `byte` introduces: 28 is a 16-bit integer, 32 to 246 one byte,
-/// 247 to 254 two bytes. `None` for the bytes whose meaning differs between DICT
-/// data and charstrings.
-pub(crate) fn shared_integer(byte: u8, r: &mut Reader<'_>) -> Result<Option<i32>> {
-    Ok(Some(match byte {
-        28 => i32::from(r.i16()?),
-        32..=246 => i32::from(byte) - 139,
-        247..=250 => (i32::from(byte) - 247) * 256 + i32::from(r.u8()?) + 108,
-        251..=254 => -(i32::from(byte) - 251) * 256 - i32::from(r.u8()?) - 108,
-        _ => return Ok(None),
-    }))
-}
-
 /// A DICT integer in 32 bits, the five-byte form signed. 27, which no format
 /// defines, reads as a one-byte number.
 fn dict_integer(byte: u8, r: &mut Reader<'_>) -> Result<i32> {
-    match byte {
-        27 => Ok(i32::from(byte) - 139),
-        29 => r.i32(),
-        _ => shared_integer(byte, r)?.ok_or(Error::Invalid("reserved CFF DICT byte")),
+    if byte == 27 {
+        return Ok(i32::from(byte) - 139);
+    }
+    let (code, at) = r.cursor();
+    match decode_integer(byte, code, at) {
+        Decoded::Number(value) => Ok(value),
+        Decoded::ShortInteger | Decoded::ShortFixed => Err(TRUNCATED),
+        Decoded::Operator => Err(Error::Invalid("reserved CFF DICT byte")),
     }
 }
 
@@ -373,23 +365,8 @@ pub(super) fn number_length(bytes: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Operand, fixed_dynamic, shared_integer};
+    use super::{Operand, fixed_dynamic};
     use crate::read::Reader;
-
-    #[test]
-    fn one_two_and_three_byte_integers() {
-        let decode =
-            |bytes: &[u8]| shared_integer(bytes[0], &mut Reader::new(&bytes[1..])).unwrap();
-        assert_eq!(decode(&[32]), Some(-107));
-        assert_eq!(decode(&[246]), Some(107));
-        assert_eq!(decode(&[247, 0]), Some(108));
-        assert_eq!(decode(&[250, 255]), Some(1131));
-        assert_eq!(decode(&[251, 0]), Some(-108));
-        assert_eq!(decode(&[254, 255]), Some(-1131));
-        assert_eq!(decode(&[28, 0x80, 0]), Some(-32768));
-        assert_eq!(decode(&[29, 0, 0, 0, 1]), None);
-        assert_eq!(decode(&[255, 0, 1, 0, 0]), None);
-    }
 
     #[test]
     fn dict_operands_read_as_freetype_reads_them() {
