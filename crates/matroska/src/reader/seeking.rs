@@ -180,16 +180,19 @@ impl ScanSimple {
         self.header
     }
     pub(super) fn context_matches(&self, context: &ScanContext<'_>) -> bool {
-        self.source == context.source
+        self.matching_context(context).is_some()
+    }
+    fn matching_context<'a>(&self, context: &ScanContext<'a>) -> Option<(&'a Configuration, u64)> {
+        let configuration = context.configuration?;
+        let ticks = context.cluster_ticks?;
+        (self.source == context.source
             && self.header.generation == context.generation
-            && self.cluster_ticks == context.cluster_ticks
-            && self.cluster_ticks.is_some()
+            && self.cluster_ticks == Some(ticks)
             && self.scale == context.scale
-            && context.configuration.is_some_and(|configuration| {
-                Some(configuration.revision()) == self.revision
-                    && configuration.generation() == context.generation
-                    && configuration.belongs_to(context.pool)
-            })
+            && Some(configuration.revision()) == self.revision
+            && configuration.generation() == context.generation
+            && configuration.belongs_to(context.pool))
+        .then_some((configuration, ticks))
     }
     pub(super) fn draining(&self) -> bool {
         self.phase == SimplePhase::Drain
@@ -216,13 +219,9 @@ impl ScanSimple {
         if !work.try_charge(1) {
             return Ok(ParseStep::Yield);
         }
-        if !self.context_matches(context) {
+        let Some((configuration, cluster_ticks)) = self.matching_context(context) else {
             return Ok(ParseStep::Event(false));
-        }
-        // Returning both checked fields adds nine instructions across the views workloads.
-        let configuration = context
-            .configuration
-            .required("missing scan configuration")?;
+        };
         if self.phase == SimplePhase::Header {
             let Ok(prefix) = block_prefix(bytes) else {
                 return Ok(ParseStep::Event(false));
@@ -272,10 +271,7 @@ impl ScanSimple {
         // Carrying the prefix as plain phase state adds up to 0.104% demux instructions.
         let prefix = self.prefix.required("missing scan block prefix")?;
         let fields = FrameParameters {
-            // Returning the clock with the plain probe state adds up to 0.104% demux instructions.
-            cluster_ticks: context
-                .cluster_ticks
-                .required("missing scan Cluster timestamp")?,
+            cluster_ticks,
             offset: prefix.offset,
             scale: context.scale,
             duration_ticks: None,
