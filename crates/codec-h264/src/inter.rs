@@ -145,14 +145,13 @@ impl SliceDecoder<'_> {
             }
         }
         // 8.4.1.3.1 median.
-        let (mut ra, mut rb, mut rc, mut mb2, mut mc2) = (ra, rb, rc, mb, mc);
+        let (ra, mut rb, mut rc, mut mb2, mut mc2) = (ra, rb, rc, mb, mc);
         if b.is_none() && c.is_none() && a.is_some() {
             mb2 = ma;
             mc2 = ma;
             rb = ra;
             rc = ra;
         }
-        let _ = &mut ra;
         let cnt = (ra == ref_idx) as u32 + (rb == ref_idx) as u32 + (rc == ref_idx) as u32;
         if cnt == 1 {
             if ra == ref_idx {

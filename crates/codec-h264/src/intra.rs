@@ -508,7 +508,7 @@ impl SliceDecoder<'_> {
     }
 
     /// Residual of an inter macroblock added on top of the motion-compensated prediction.
-    pub(crate) fn residual_inter(&mut self, qp: i32, _qpc: [i32; 2]) {
+    pub(crate) fn residual_inter(&mut self, qp: i32) {
         if self.mb.t8x8 {
             for b8 in 0..4 {
                 if self.mb.b8 & (1 << b8) != 0 {

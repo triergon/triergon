@@ -1,7 +1,7 @@
 //! Deblocking filter process (clause 8.7), applied to the whole decoded picture after all of
 //! its slices are reconstructed. Supports frames, field pictures and MBAFF frames.
 
-use crate::mbinfo::{Kind, MbInfo, MbWidth, SliceDbk};
+use crate::mbinfo::{MbInfo, MbWidth, SliceDbk};
 use crate::picture::{FrameBuf, Motion, Structure, array, array_mut, copied};
 use crate::slicedec::CurPic;
 use crate::tables::{ALPHA, BETA, TC0};
@@ -394,7 +394,6 @@ fn transpose8(r: &mut [u64; 8]) {
 /// column (k - 4).
 #[cfg(target_pointer_width = "64")]
 #[inline(always)]
-// indexed form over parallel fixed-size arrays (mirrors the spec loops, keeps the hot loop vectorisable)
 #[expect(
     clippy::unwrap_used,
     reason = "lengths fixed by the ranges; this form transposes fastest"
@@ -417,7 +416,6 @@ fn load_v<const N: usize>(s: &[u8], q0: usize, line_step: usize, l: &mut Lanes, 
 /// are unchanged).
 #[cfg(target_pointer_width = "64")]
 #[inline(always)]
-// indexed form over parallel fixed-size arrays (mirrors the spec loops, keeps the hot loop vectorisable)
 #[expect(
     clippy::unwrap_used,
     reason = "lengths fixed by the ranges; this form transposes fastest"
@@ -1149,7 +1147,6 @@ fn deblock_mb(
             chroma_edge_h([cbs, crs], cbase_q + 4 * cstride, cstride, &pr, &mut lanes);
         }
     }
-    let _ = Kind::None;
 }
 
 #[cfg(test)]

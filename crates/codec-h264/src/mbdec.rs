@@ -1271,7 +1271,7 @@ impl SliceDecoder<'_> {
                 self.pic.mbs[cur].mvd = mvd;
             }
             self.inter_mb()?;
-            self.residual_inter(qp, qpc);
+            self.residual_inter(qp);
         }
         self.finish_nzmask();
         Ok(())
