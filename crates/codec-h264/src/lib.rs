@@ -157,11 +157,77 @@ struct PictureScratch {
     dbk: deblock::Progress,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScaleSource {
+    Sequence(u32),
+    Picture(u32),
+}
+
+/// One decoder's reusable LevelScale tables (8.5.12 and 8.5.13).
+#[derive(Debug)]
+struct LevelScale {
+    source: Option<ScaleSource>,
+    ls4: [[[i32; 16]; 6]; 6],
+    ls8: [[[i32; 64]; 6]; 2],
+}
+
+impl Default for LevelScale {
+    fn default() -> Self {
+        Self {
+            source: None,
+            ls4: [[[0; 16]; 6]; 6],
+            ls8: [[[0; 64]; 6]; 2],
+        }
+    }
+}
+
+impl LevelScale {
+    fn activate(&mut self, sps: &Sps, pps: &Pps) {
+        let source = if pps.pic_scaling_matrix_present {
+            ScaleSource::Picture(pps.id)
+        } else {
+            ScaleSource::Sequence(sps.id)
+        };
+        if self.source == Some(source) {
+            return;
+        }
+        let (s4, s8) = if pps.pic_scaling_matrix_present {
+            (pps.scaling4, pps.scaling8)
+        } else {
+            (sps.scaling4, sps.scaling8)
+        };
+        for i in 0..6 {
+            let mut ws = [0i32; 16];
+            for k in 0..16 {
+                ws[ZIGZAG4[k] as usize] = s4[i][k] as i32;
+            }
+            for m in 0..6 {
+                for p in 0..16 {
+                    self.ls4[i][m][p] = ws[p] * norm_adjust4(m, p / 4, p % 4);
+                }
+            }
+        }
+        for i in 0..2 {
+            let mut ws = [0i32; 64];
+            for k in 0..64 {
+                ws[ZIGZAG8[k] as usize] = s8[i][k] as i32;
+            }
+            for m in 0..6 {
+                for p in 0..64 {
+                    self.ls8[i][m][p] = ws[p] * norm_adjust8(m, p / 8, p % 8);
+                }
+            }
+        }
+        self.source = Some(source);
+    }
+}
+
 /// H.264 decoder.
 #[derive(Debug)]
 pub struct Decoder {
     spss: Vec<Option<Arc<Sps>>>,
     ppss: Vec<Option<Arc<Pps>>>,
+    level_scale: Option<Box<LevelScale>>,
     /// The decoded picture buffer: its frame stores, their marking and their output.
     dpb: DecodedPictures<FrameStore>,
     /// The frame stores not in the buffer, kept with their storage for reuse.
@@ -329,6 +395,7 @@ impl Decoder {
         Decoder {
             spss: vec![None; 32],
             ppss: vec![None; 256],
+            level_scale: None,
             dpb: DecodedPictures::new(budget),
             free: Vec::new(),
             stores: 0,
@@ -432,6 +499,11 @@ impl Decoder {
                 let mut r = BitReader::with_end(&self.rbsp, len * 8);
                 let sps = ps::parse_sps(&mut r)?;
                 let id = sps.id as usize;
+                if let Some(scale) = &mut self.level_scale
+                    && scale.source == Some(ScaleSource::Sequence(sps.id))
+                {
+                    scale.source = None;
+                }
                 self.spss[id] = Some(Arc::new(sps));
                 Ok(())
             }
@@ -441,6 +513,11 @@ impl Decoder {
                 let mut r = BitReader::with_end(&self.rbsp, len * 8);
                 let pps = ps::parse_pps(&mut r, &self.spss)?;
                 let id = pps.id as usize;
+                if let Some(scale) = &mut self.level_scale
+                    && scale.source == Some(ScaleSource::Picture(pps.id))
+                {
+                    scale.source = None;
+                }
                 self.ppss[id] = Some(Arc::new(pps));
                 Ok(())
             }
@@ -894,36 +971,10 @@ impl Decoder {
             }
         }
         let chroma = sps.chroma_format_idc != 0;
-        // Scaling tables.
-        let (s4, s8) = if pps.pic_scaling_matrix_present {
-            (pps.scaling4, pps.scaling8)
-        } else {
-            (sps.scaling4, sps.scaling8)
-        };
-        let mut ls4 = Box::new([[[0i32; 16]; 6]; 6]);
-        let mut ls8 = Box::new([[[0i32; 64]; 6]; 2]);
-        for i in 0..6 {
-            let mut ws = [0i32; 16];
-            for k in 0..16 {
-                ws[ZIGZAG4[k] as usize] = s4[i][k] as i32;
-            }
-            for m in 0..6 {
-                for p in 0..16 {
-                    ls4[i][m][p] = ws[p] * norm_adjust4(m, p / 4, p % 4);
-                }
-            }
-        }
-        for i in 0..2 {
-            let mut ws = [0i32; 64];
-            for k in 0..64 {
-                ws[ZIGZAG8[k] as usize] = s8[i][k] as i32;
-            }
-            for m in 0..6 {
-                for p in 0..64 {
-                    ls8[i][m][p] = ws[p] * norm_adjust8(m, p / 8, p % 8);
-                }
-            }
-        }
+        let scale = self
+            .level_scale
+            .get_or_insert_with(|| Box::new(LevelScale::default()));
+        scale.activate(sps, pps);
         let wp = match sh.slice_type {
             SliceType::P | SliceType::SP if pps.weighted_pred => Wp::Explicit,
             SliceType::B if pps.weighted_bipred_idc == 1 => Wp::Explicit,
@@ -976,8 +1027,8 @@ impl Decoder {
                 pps.chroma_qp_index_offset,
                 pps.second_chroma_qp_index_offset,
             ],
-            ls4,
-            ls8,
+            ls4: &scale.ls4,
+            ls8: &scale.ls8,
             ref_list,
             direct_8x8_inference: sps.direct_8x8_inference,
             wp,

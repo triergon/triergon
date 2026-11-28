@@ -24,7 +24,7 @@ pub(crate) enum Wp {
 pub(crate) type WeightTable = [[[(i32, i32); 3]; 32]; 2];
 
 /// Immutable per-slice decoding parameters.
-pub(crate) struct SliceCtx {
+pub(crate) struct SliceCtx<'scale> {
     pub(crate) sh: SliceHeader,
     pub(crate) slice_tag: NonZeroU16,
     pub(crate) cabac: bool,
@@ -33,9 +33,9 @@ pub(crate) struct SliceCtx {
     pub(crate) chroma: bool,
     pub(crate) chroma_qp_off: [i32; 2],
     /// LevelScale4x4: [iYCbCr + 3 * inter][qP % 6][raster].
-    pub(crate) ls4: Box<[[[i32; 16]; 6]; 6]>,
+    pub(crate) ls4: &'scale [[[i32; 16]; 6]; 6],
     /// LevelScale8x8: [inter][qP % 6][raster].
-    pub(crate) ls8: Box<[[[i32; 64]; 6]; 2]>,
+    pub(crate) ls8: &'scale [[[i32; 64]; 6]; 2],
     pub(crate) ref_list: [Vec<RefPic>; 2],
     pub(crate) direct_8x8_inference: bool,
     pub(crate) wp: Wp,
@@ -136,7 +136,7 @@ pub(crate) struct NbAddr {
 #[repr(C)]
 pub(crate) struct SliceDecoder<'a> {
     pub(crate) nb: NbAddr,
-    pub(crate) s: &'a SliceCtx,
+    pub(crate) s: &'a SliceCtx<'a>,
     pub(crate) pic: &'a mut CurPic,
     pub(crate) refs: Refs<'a>,
     pub(crate) vlc: &'static CavlcTables,
@@ -164,7 +164,7 @@ pub(crate) struct SliceDecoder<'a> {
 
 impl<'a> SliceDecoder<'a> {
     pub(crate) fn new(
-        s: &'a SliceCtx,
+        s: &'a SliceCtx<'a>,
         pic: &'a mut CurPic,
         refs: Refs<'a>,
         rbsp: &'a [u8],

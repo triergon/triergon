@@ -1106,7 +1106,7 @@ struct PartMv {
 // repr(C) in the measured field order: the macroblock functions load neighbouring fields together.
 #[repr(C)]
 struct McCtx<'s> {
-    s: &'s SliceCtx,
+    s: &'s SliceCtx<'s>,
     /// Destination geometry (picture position via mbx / y_pic, write offsets via off_* / stride_*).
     g: MbGeom,
     field_dbl: bool,
