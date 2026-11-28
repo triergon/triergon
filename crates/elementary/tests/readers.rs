@@ -116,7 +116,7 @@ fn a_tag_entry_is_retried_after_backpressure() {
         drop(held);
         assert!(matches!(
             reader.step(&mut WorkBudget::new(4096), &cancel).unwrap(),
-            Step::Ready(Event::Other(triergon_elementary::ReaderEvent::Opened))
+            Step::Ready(Event::Other(ReaderEvent::Opened))
         ));
         let [entry] = reader.tags() else {
             panic!("expected one tag")
@@ -188,6 +188,38 @@ fn a_lame_info_frame_is_not_audio_and_trims_like_ffmpeg() {
     let reading = read_file::<MpegAudio>(&longer, 1 << 30, 4096, true).unwrap();
     assert_eq!(reading.packets[0].start_trim, Some(1105));
     assert!(reading.packets.iter().all(|p| p.end_trim.is_none()));
+}
+
+#[test]
+fn a_flac_metadata_block_is_retried_after_backpressure() {
+    let mut file = flac_head(3 * 4096, &[(0, 0)]);
+    file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
+    let pool = Budget::new(4096).unwrap();
+    let mut reader = open::<Flac>(&pool, &file, true);
+    let request = reader.request();
+    supply(&mut reader, &pool, &file, &request, 4096);
+    let held = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        reader
+            .step(&mut WorkBudget::new(4096), &AtomicBool::new(false))
+            .unwrap(),
+        Step::Backpressure(_)
+    ));
+    assert!(reader.format().metadata().is_empty());
+    assert!(reader.format().stream_info().is_none());
+    drop(held);
+    assert_eq!(
+        read(&mut reader, &pool, &file, 4096, 4096)
+            .unwrap()
+            .packets
+            .len(),
+        3
+    );
+    assert_eq!(
+        reader.format().metadata()[0].kind,
+        FlacBlockKind::StreamInfo
+    );
+    assert_eq!(reader.format().seek_points().len(), 1);
 }
 
 #[test]

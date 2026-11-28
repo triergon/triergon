@@ -434,10 +434,11 @@ impl<F: Format> Reader<F> {
                     return Ok(Flow::Ready(None));
                 }
                 Prelude::Keep(len) => {
-                    self.phase = self.keep(len, Owner::Format, Then::Prelude)?;
-                    if matches!(self.phase, Phase::Discard { .. }) {
+                    let phase = self.keep(len, Owner::Format, Then::Prelude)?;
+                    if matches!(phase, Phase::Discard { .. }) {
                         self.format.omit(len)?;
                     }
+                    self.phase = phase;
                     return Ok(Flow::Ready(None));
                 }
                 Prelude::Done => {
@@ -498,9 +499,10 @@ impl<F: Format> Reader<F> {
             Flow::Ready(false) => return Err(Error::Truncated),
             Flow::Ready(true) => {}
         }
-        if matches!(owner, Owner::Tag(_)) {
-            // Reserve the tag entry before taking its bytes so backpressure can retry.
-            self.tags.try_reserve(1)?;
+        // Reserve the entries before taking their bytes so backpressure can retry.
+        match owner {
+            Owner::Tag(_) => self.tags.try_reserve(1)?,
+            Owner::Format => self.format.reserve_metadata(len)?,
         }
         let offset = self.input.position();
         let Some(bytes) = self.input.take(len, work, cancel)? else {

@@ -14,6 +14,8 @@ use triergon_core::container::{CodecId, SeekMethod};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result};
 use triergon_framing::flac::{self, FlacBlocking, FlacFrameHeader, FlacStreamInfo};
 
+const SEEK_POINT_BYTES: usize = 18;
+
 /// The kind of a metadata block (RFC 9639 section 8.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FlacBlockKind {
@@ -131,11 +133,10 @@ impl Flac {
     }
 
     fn read_seek_table(&mut self, body: &[u8]) -> Result<()> {
-        let points = body.chunks_exact(18);
+        let points = body.chunks_exact(SEEK_POINT_BYTES);
         if points.len() > self.seek_point_limit {
             return Ok(());
         }
-        self.seek_points.try_reserve_exact(points.len())?;
         for point in points {
             let sample = u64::from_be_bytes(point[..8].try_into().map_err(|_| Error::Truncated)?);
             if sample == u64::MAX {
@@ -288,6 +289,23 @@ impl Syntax for Flac {
             }
             Expect::Frames => Prelude::Done,
         })
+    }
+
+    fn reserve_metadata(&mut self, len: usize) -> Result<()> {
+        self.metadata.try_reserve(1)?;
+        let points = len / SEEK_POINT_BYTES;
+        if matches!(
+            self.expect,
+            Expect::Body {
+                kind: FlacBlockKind::SeekTable,
+                ..
+            }
+        ) && self.seek_points.is_empty()
+            && points <= self.seek_point_limit
+        {
+            self.seek_points.try_reserve_exact(points)?;
+        }
+        Ok(())
     }
 
     fn keep(&mut self, bytes: Bytes) -> Result<()> {

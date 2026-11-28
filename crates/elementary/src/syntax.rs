@@ -170,6 +170,10 @@ pub(crate) mod sealed {
         fn prelude(&mut self, _view: &[u8], _at_end: bool) -> Result<Prelude> {
             Ok(Prelude::Done)
         }
+        /// Reserve the entries needed to retain the next metadata body.
+        fn reserve_metadata(&mut self, _len: usize) -> Result<()> {
+            Ok(())
+        }
         /// Bytes a [`Prelude::Keep`] retained.
         fn keep(&mut self, _bytes: Bytes) -> Result<()> {
             Ok(())

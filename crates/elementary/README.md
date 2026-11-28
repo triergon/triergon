@@ -56,7 +56,8 @@ An ADTS stream that goes on with another sampling frequency or ID, a new sequenc
 (ISO/IEC 13818-7 section 6.2.1), is read up to its last frame before the change and
 then refused with `Unsupported`: the reader reads one sequence.
 
-FLAC metadata blocks are kept up to the retention limit (PADDING by length only), and
+FLAC metadata blocks are kept up to the retention limit (PADDING by length only). A
+paused metadata read resumes at the same block when the pool has room for it.
 SEEKTABLE and STREAMINFO are read; a stream whose first block is not STREAMINFO is
 refused, as FFmpeg refuses it. A stream without the `fLaC` marker (joined mid-way)
 starts at the first frame header that a CRC-16-confirmed frame follows, after any bytes
