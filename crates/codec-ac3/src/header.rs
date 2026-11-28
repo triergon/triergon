@@ -40,23 +40,83 @@ pub(crate) fn ac3_rate_shift(bsid: u8) -> u32 {
 }
 
 // A/52 section 5.3.2: lfeon and dialnorm follow the optional mix and surround fields.
-#[inline]
-fn ac3_lfe_bit(acmod: u8) -> u32 {
-    let mut bit = 3;
-    if (acmod & 1) != 0 && acmod != 1 {
-        bit += 2;
-    }
-    if acmod & 4 != 0 {
-        bit += 2;
-    }
-    if acmod == 2 {
-        bit += 2;
-    }
-    bit
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum AudioCodingMode {
+    DualMono,
+    Mono,
+    Stereo,
+    ThreeFront,
+    StereoMonoSurround,
+    ThreeFrontMonoSurround,
+    StereoSurroundPair,
+    ThreeFrontSurroundPair,
 }
 
-pub(crate) fn ac3_dialnorm(bsi_prefix: [u8; 2], acmod: u8) -> u8 {
-    ((u16::from_be_bytes(bsi_prefix) >> (10 - ac3_lfe_bit(acmod))) & 31) as u8
+impl AudioCodingMode {
+    pub(crate) fn from_bits(bits: u8) -> Self {
+        use AudioCodingMode::{
+            DualMono, Mono, Stereo, StereoMonoSurround, StereoSurroundPair, ThreeFront,
+            ThreeFrontMonoSurround, ThreeFrontSurroundPair,
+        };
+        [
+            DualMono,
+            Mono,
+            Stereo,
+            ThreeFront,
+            StereoMonoSurround,
+            ThreeFrontMonoSurround,
+            StereoSurroundPair,
+            ThreeFrontSurroundPair,
+        ][usize::from(bits & 7)]
+    }
+
+    pub(crate) fn has_center_mix(self) -> bool {
+        self as u8 & 1 != 0 && self != Self::Mono
+    }
+
+    pub(crate) fn has_surround(self) -> bool {
+        self as u8 & 4 != 0
+    }
+
+    pub(crate) fn has_surround_pair(self) -> bool {
+        self as u8 >= Self::StereoSurroundPair as u8
+    }
+
+    pub(crate) fn has_front_pair(self) -> bool {
+        self as u8 >= Self::Stereo as u8
+    }
+
+    pub(crate) fn is_multichannel(self) -> bool {
+        self as u8 > Self::Stereo as u8
+    }
+
+    pub(crate) fn speakers(self) -> &'static [crate::Speaker] {
+        use crate::Speaker::{BackCenter, FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight};
+        match self {
+            Self::DualMono | Self::Stereo => &[FrontLeft, FrontRight],
+            Self::Mono => &[FrontCenter],
+            Self::ThreeFront => &[FrontLeft, FrontCenter, FrontRight],
+            Self::StereoMonoSurround => &[FrontLeft, FrontRight, BackCenter],
+            Self::ThreeFrontMonoSurround => &[FrontLeft, FrontCenter, FrontRight, BackCenter],
+            Self::StereoSurroundPair => &[FrontLeft, FrontRight, SideLeft, SideRight],
+            Self::ThreeFrontSurroundPair => {
+                &[FrontLeft, FrontCenter, FrontRight, SideLeft, SideRight]
+            }
+        }
+    }
+
+    #[inline]
+    fn lfe_bit(self) -> u32 {
+        3 + 2
+            * (u32::from(self.has_center_mix())
+                + u32::from(self.has_surround())
+                + u32::from(self == Self::Stereo))
+    }
+}
+
+pub(crate) fn ac3_dialnorm(bsi_prefix: [u8; 2], mode: AudioCodingMode) -> u8 {
+    ((u16::from_be_bytes(bsi_prefix) >> (10 - mode.lfe_bit())) & 31) as u8
 }
 
 /// Which syntax a syncframe uses.
@@ -127,6 +187,10 @@ impl FrameHeader {
     pub fn samples(&self) -> usize {
         self.num_blocks * 256
     }
+
+    pub(crate) fn audio_coding_mode(&self) -> AudioCodingMode {
+        AudioCodingMode::from_bits(self.acmod)
+    }
 }
 
 /// Parse the header of the syncframe at the start of `data` (at least 8 bytes needed).
@@ -153,7 +217,7 @@ pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
         let words = ac3_frame_words(fscod, frmsizecod).ok_or(DecodeError::Invalid("frmsizecod"))?;
         let acmod = data[6] >> 5;
         let w = u16::from_be_bytes([data[6], data[7]]);
-        let lfeon = (w >> (15 - ac3_lfe_bit(acmod))) & 1 != 0;
+        let lfeon = (w >> (15 - AudioCodingMode::from_bits(acmod).lfe_bit())) & 1 != 0;
         return Ok(FrameHeader {
             syntax: Syntax::Ac3,
             bsid,
@@ -256,12 +320,12 @@ pub(crate) fn peek_chanmap(frame: &[u8]) -> Option<u16> {
     let mut r = BitReader::at(&b, 16);
     let strmtyp = r.read(2);
     r.skip(3 + 11 + 2 + 2); // substreamid, frmsiz, fscod, fscod2 or numblkscod
-    let acmod = r.read(3);
+    let mode = AudioCodingMode::from_bits(r.read(3) as u8);
     r.skip(1 + 5 + 5); // lfeon, bsid, dialnorm
     if r.bit() {
         r.skip(8);
     }
-    if acmod == 0 {
+    if mode == AudioCodingMode::DualMono {
         r.skip(5);
         if r.bit() {
             r.skip(8);

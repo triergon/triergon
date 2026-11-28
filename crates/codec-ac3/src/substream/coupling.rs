@@ -2,6 +2,7 @@
 
 use super::{E, Substream, bad};
 use crate::error::{DecodeError, Feature};
+use crate::header::AudioCodingMode;
 use crate::quant::EXP_SCALE;
 use crate::tables::{DEF_CPL_BNDSTRC, spx_band_start};
 use crate::trace::{BlockTrace, Trace};
@@ -55,7 +56,7 @@ impl Substream {
     ) {
         let nfch = self.nfchans;
         let eac3 = self.eac3;
-        let acmod = self.acmod;
+        let mode = self.audio_coding_mode;
         let mut cplcoe0 = [false; 2];
         for ch in 0..nfch {
             if self.chincpl[ch] {
@@ -94,7 +95,7 @@ impl Substream {
                 dba_bit: 0,
             });
         }
-        if acmod == 2 && self.phsflginu && (cplcoe0[0] || cplcoe0[1]) {
+        if mode == AudioCodingMode::Stereo && self.phsflginu && (cplcoe0[0] || cplcoe0[1]) {
             for bnd in 0..self.ncplbnd {
                 self.phsflg[bnd] = br.bit();
             }
@@ -110,7 +111,7 @@ impl Substream {
             return Ok(());
         }
         self.features.spx = true;
-        if self.acmod == 1 {
+        if self.audio_coding_mode == AudioCodingMode::Mono {
             self.chinspx[0] = true;
         } else {
             for ch in 0..self.nfchans {
@@ -202,7 +203,7 @@ impl Substream {
             self.features.ecpl = true;
             return Err(DecodeError::Unsupported(Feature::EnhancedCoupling));
         }
-        if eac3 && self.acmod == 2 {
+        if eac3 && self.audio_coding_mode == AudioCodingMode::Stereo {
             self.chincpl[0] = true;
             self.chincpl[1] = true;
         } else {
@@ -213,12 +214,16 @@ impl Substream {
         for ch in self.nfchans..5 {
             self.chincpl[ch] = false;
         }
-        self.phsflginu_pos = if self.acmod == 2 {
+        self.phsflginu_pos = if self.audio_coding_mode == AudioCodingMode::Stereo {
             Some(br.position())
         } else {
             None
         };
-        self.phsflginu = if self.acmod == 2 { br.bit() } else { false };
+        self.phsflginu = if self.audio_coding_mode == AudioCodingMode::Stereo {
+            br.bit()
+        } else {
+            false
+        };
         self.cplbegf = br.read(4) as i32;
         if eac3 && self.spxinu {
             let s = self.spxbegf as i32;

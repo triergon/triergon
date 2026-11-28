@@ -2,6 +2,7 @@
 
 use crate::DownmixCodes;
 use crate::compat::ffmpeg::Policy;
+use crate::header::AudioCodingMode;
 use triergon_codec::{DownmixLevels, SurroundEncoding};
 
 /// Preferred stereo downmix (dmixmod, Annex D Table D2.2; '11' = Pro Logic II as FFmpeg
@@ -86,10 +87,10 @@ const MIX_GAINS: [f64; 8] = [
 pub(crate) fn downmix_info(
     policy: Policy,
     eac3: bool,
-    acmod: u8,
+    mode: AudioCodingMode,
     c: &DownmixCodes,
 ) -> Option<DownmixInfo> {
-    if acmod <= 2 {
+    if !mode.is_multichannel() {
         return None;
     }
     let g = |code: u8| MIX_GAINS[(code & 7) as usize];

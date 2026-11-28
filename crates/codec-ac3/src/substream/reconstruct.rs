@@ -2,6 +2,7 @@
 //! range) and the inverse transform with overlap-add (7.4-7.9).
 
 use super::{BlockSink, CPL, LFE, NCH, NoiseMode, Substream};
+use crate::header::AudioCodingMode;
 use crate::imdct::Imdct;
 use crate::noise::Rng;
 use crate::tables::{REMAT_BANDS, spx_atten, spx_band_start};
@@ -39,7 +40,10 @@ impl Substream {
                     let co = i64::from(self.cplco[ch][bnd]);
                     // Phase flags negate after the coordinate product (matters for the
                     // rounding of the Q23 result; matches FFmpeg 9.0.2).
-                    let flip = ch == 1 && self.acmod == 2 && self.phsflginu && self.phsflg[bnd];
+                    let flip = ch == 1
+                        && self.audio_coding_mode == AudioCodingMode::Stereo
+                        && self.phsflginu
+                        && self.phsflg[bnd];
                     let lo = (begf + sb) * 12 + 37;
                     for bin in lo..lo + 12 {
                         let v = if self.bap[CPL][bin] != 0 {
@@ -65,7 +69,7 @@ impl Substream {
             }
         }
         // Rematrixing (7.5.4), limited to the lower bandwidth of the two channels.
-        if self.acmod == 2 && self.nrematbd > 0 {
+        if self.audio_coding_mode == AudioCodingMode::Stereo && self.nrematbd > 0 {
             let upper = self.endmant[0].min(self.endmant[1]);
             let (l, r) = self.icoef.split_at_mut(1);
             let (l, r) = (&mut l[0], &mut r[0]);
@@ -84,7 +88,7 @@ impl Substream {
         }
         // Conversion to float with the dynamic range gain (7.7.1) of each channel.
         let g0 = self.dynrng[0] * Q23_SCALE;
-        let g1 = if self.acmod == 0 {
+        let g1 = if self.audio_coding_mode == AudioCodingMode::DualMono {
             self.dynrng[1] * Q23_SCALE
         } else {
             g0
@@ -197,24 +201,26 @@ impl Substream {
     /// lengths, as if a previous downmix needed to be expanded to the coded channels.
     pub(super) fn remap_mixed_transform_overlap(&mut self) {
         let d = &mut self.delay;
-        match self.acmod {
-            0 | 2 => d[1] = d[0],
-            4 => d[2].fill(0.0),
-            6 => {
+        match self.audio_coding_mode {
+            AudioCodingMode::DualMono | AudioCodingMode::Stereo => d[1] = d[0],
+            AudioCodingMode::StereoMonoSurround => d[2].fill(0.0),
+            AudioCodingMode::StereoSurroundPair => {
                 d[3].fill(0.0);
                 d[2].fill(0.0);
             }
-            3 | 5 | 7 => {
-                if self.acmod == 7 {
+            AudioCodingMode::ThreeFront
+            | AudioCodingMode::ThreeFrontMonoSurround
+            | AudioCodingMode::ThreeFrontSurroundPair => {
+                if self.audio_coding_mode == AudioCodingMode::ThreeFrontSurroundPair {
                     d[4].fill(0.0);
                 }
-                if self.acmod >= 5 {
+                if self.audio_coding_mode.has_surround() {
                     d[3].fill(0.0);
                 }
                 d[2] = d[1];
                 d[1].fill(0.0);
             }
-            _ => {}
+            AudioCodingMode::Mono => {}
         }
     }
 

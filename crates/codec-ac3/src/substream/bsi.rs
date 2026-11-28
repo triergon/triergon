@@ -1,8 +1,9 @@
 //! Bit stream information (5.3.2, Annex E 2.3.1) and the E-AC-3 audio frame element
 //! (Annex E 2.3.2).
 
-use super::{CPL, DownmixCodes, E, ExpStrategy, LFE, NCH, NFCHANS, Substream, bad};
+use super::{CPL, DownmixCodes, E, ExpStrategy, LFE, NCH, Substream, bad};
 use crate::error::{DecodeError, Feature};
+use crate::header::AudioCodingMode;
 use crate::header::StreamType;
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
 use crate::trace::Trace;
@@ -16,15 +17,15 @@ impl Substream {
         let _frmsizecod = br.read(6);
         let bsid = br.read(5) as u8;
         let _bsmod = br.read(3);
-        let acmod = br.read(3) as u8;
+        let mode = AudioCodingMode::from_bits(br.read(3) as u8);
         let mut dm = DownmixCodes::default();
-        if (acmod & 1) != 0 && acmod != 1 {
+        if mode.has_center_mix() {
             dm.cmixlev = Some(br.read(2) as u8);
         }
-        if acmod & 4 != 0 {
+        if mode.has_surround() {
             dm.surmixlev = Some(br.read(2) as u8);
         }
-        if acmod == 2 {
+        if mode == AudioCodingMode::Stereo {
             br.skip(2); // dsurmod
         }
         let lfeon = br.bit();
@@ -38,7 +39,7 @@ impl Substream {
         if br.bit() {
             br.skip(7); // mixlevel, roomtyp
         }
-        if acmod == 0 {
+        if mode == AudioCodingMode::DualMono {
             br.skip(5); // dialnorm2
             if br.bit() {
                 br.skip(8);
@@ -73,7 +74,7 @@ impl Substream {
         self.eac3 = false;
         self.stream_type = StreamType::Independent;
         let shift = crate::header::ac3_rate_shift(bsid);
-        self.set_config(acmod, lfeon, fscod, (fscod as usize, shift), 6, bsid);
+        self.set_config(mode, lfeon, fscod, (fscod as usize, shift), 6, bsid);
         self.dialnorm = dialnorm;
         self.chanmap = None;
         self.downmix = dm;
@@ -95,14 +96,14 @@ impl Substream {
             (br.read(2) as usize, fscod as usize)
         };
         let num_blocks = [1, 2, 3, 6][numblkscod];
-        let acmod = br.read(3) as u8;
+        let mode = AudioCodingMode::from_bits(br.read(3) as u8);
         let lfeon = br.bit();
         let bsid = br.read(5) as u8;
         let dialnorm = br.read(5) as u8;
         if br.bit() {
             br.skip(8); // compr
         }
-        if acmod == 0 {
+        if mode == AudioCodingMode::DualMono {
             br.skip(5); // dialnorm2
             if br.bit() {
                 br.skip(8); // compr2
@@ -112,8 +113,8 @@ impl Substream {
         if stream_type == StreamType::Dependent && br.bit() {
             chanmap = Some(br.read(16) as u16);
         }
-        let dm = Self::parse_mixing_metadata(br, acmod, lfeon, stream_type, num_blocks);
-        Self::skip_information_metadata(br, acmod, fscod);
+        let dm = Self::parse_mixing_metadata(br, mode, lfeon, stream_type, num_blocks);
+        Self::skip_information_metadata(br, mode, fscod);
         if stream_type == StreamType::Independent && numblkscod != 3 {
             br.skip(1); // convsync
         }
@@ -129,7 +130,7 @@ impl Substream {
         }
         self.eac3 = true;
         self.stream_type = stream_type;
-        self.set_config(acmod, lfeon, fscod, (hth_idx, 0), num_blocks, bsid);
+        self.set_config(mode, lfeon, fscod, (hth_idx, 0), num_blocks, bsid);
         self.dialnorm = dialnorm;
         self.chanmap = chanmap;
         self.downmix = dm;
@@ -140,21 +141,21 @@ impl Substream {
     #[inline(always)]
     fn parse_mixing_metadata(
         br: &mut BitReader<'_>,
-        acmod: u8,
+        mode: AudioCodingMode,
         lfeon: bool,
         stream_type: StreamType,
         num_blocks: usize,
     ) -> DownmixCodes {
         let mut dm = DownmixCodes::default();
         if br.bit() {
-            if acmod > 2 {
+            if mode.is_multichannel() {
                 dm.dmixmod = Some(br.read(2) as u8);
             }
-            if (acmod & 1) != 0 && acmod > 2 {
+            if mode.has_center_mix() {
                 dm.ltrtcmixlev = Some(br.read(3) as u8);
                 dm.lorocmixlev = Some(br.read(3) as u8);
             }
-            if acmod & 4 != 0 {
+            if mode.has_surround() {
                 dm.ltrtsurmixlev = Some(br.read(3) as u8);
                 dm.lorosurmixlev = Some(br.read(3) as u8);
             }
@@ -165,7 +166,7 @@ impl Substream {
                 if br.bit() {
                     br.skip(6); // pgmscl
                 }
-                if acmod == 0 && br.bit() {
+                if mode == AudioCodingMode::DualMono && br.bit() {
                     br.skip(6); // pgmscl2
                 }
                 if br.bit() {
@@ -184,11 +185,11 @@ impl Substream {
                     }
                     _ => {}
                 }
-                if acmod < 2 {
+                if !mode.has_front_pair() {
                     if br.bit() {
                         br.skip(14); // panmean, paninfo
                     }
-                    if acmod == 0 && br.bit() {
+                    if mode == AudioCodingMode::DualMono && br.bit() {
                         br.skip(14); // panmean2, paninfo2
                     }
                 }
@@ -211,19 +212,19 @@ impl Substream {
 
     /// infomdate: production and source properties (Annex E 2.3).
     #[inline(always)]
-    fn skip_information_metadata(br: &mut BitReader<'_>, acmod: u8, fscod: u8) {
+    fn skip_information_metadata(br: &mut BitReader<'_>, mode: AudioCodingMode, fscod: u8) {
         if br.bit() {
             br.skip(5); // bsmod, copyrightb, origbs
-            if acmod == 2 {
+            if mode == AudioCodingMode::Stereo {
                 br.skip(4); // dsurmod, dheadphonmod
             }
-            if acmod >= 6 {
+            if mode.has_surround_pair() {
                 br.skip(2); // dsurexmod
             }
             if br.bit() {
                 br.skip(8); // mixlevel, roomtyp, adconvtyp
             }
-            if acmod == 0 && br.bit() {
+            if mode == AudioCodingMode::DualMono && br.bit() {
                 br.skip(8);
             }
             if fscod < 3 {
@@ -234,7 +235,7 @@ impl Substream {
 
     fn set_config(
         &mut self,
-        acmod: u8,
+        mode: AudioCodingMode,
         lfeon: bool,
         fscod: u8,
         (hth_idx, rate_shift): (usize, u32),
@@ -242,7 +243,7 @@ impl Substream {
         bsid: u8,
     ) {
         let key = NonZeroU32::new(
-            1 << 31 | (acmod as u32) | (lfeon as u32) << 3 | (fscod as u32) << 4 | rate_shift << 6,
+            1 << 31 | (mode as u32) | (lfeon as u32) << 3 | (fscod as u32) << 4 | rate_shift << 6,
         );
         if key != self.config_key {
             for d in &mut self.delay {
@@ -250,9 +251,9 @@ impl Substream {
             }
             self.config_key = key;
         }
-        self.acmod = acmod;
+        self.audio_coding_mode = mode;
         self.lfeon = lfeon;
-        self.nfchans = NFCHANS[acmod as usize];
+        self.nfchans = mode.speakers().len();
         self.fscod = fscod;
         self.hth_idx = hth_idx;
         self.rate_shift = rate_shift;
@@ -350,7 +351,7 @@ impl Substream {
     /// Each block's coupling strategy and whether it uses coupling.
     #[inline(always)]
     fn read_coupling_strategy(&mut self, br: &mut BitReader<'_>, nblk: usize) -> usize {
-        if self.acmod > 1 {
+        if self.audio_coding_mode.has_front_pair() {
             self.cplstre_blk[0] = true;
             self.cplinu_blk[0] = br.bit();
             for blk in 1..nblk {
@@ -391,7 +392,7 @@ impl Substream {
             }
         } else {
             self.features.frame_expstr = true;
-            if self.acmod > 1 && ncplblks > 0 {
+            if self.audio_coding_mode.has_front_pair() && ncplblks > 0 {
                 let s = br.read(5) as usize;
                 for blk in 0..6 {
                     self.expstr[CPL][blk] = FRM_EXPSTR[s][blk];

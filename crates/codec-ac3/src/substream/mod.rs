@@ -14,7 +14,7 @@ pub(crate) use exponents::ExpStrategy;
 
 use crate::bitalloc::{BaCache, BaParams, BaRerun, Dba};
 use crate::error::DecodeError;
-use crate::header::StreamType;
+use crate::header::{AudioCodingMode, StreamType};
 use crate::imdct::Imdct;
 use crate::noise::Rng;
 use crate::quant::GroupTables;
@@ -108,7 +108,7 @@ pub(crate) struct Substream {
     // ---- frame configuration ----
     pub eac3: bool,
     pub stream_type: StreamType,
-    pub acmod: u8,
+    pub audio_coding_mode: AudioCodingMode,
     pub lfeon: bool,
     pub nfchans: usize,
     pub fscod: u8,
@@ -234,23 +234,6 @@ impl BlockSink<'_> {
     }
 }
 
-/// Speaker/channel description of a coded channel, used by the layout logic.
-pub(crate) fn acmod_channels(acmod: u8) -> &'static [crate::Speaker] {
-    use crate::Speaker::{BackCenter, FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight};
-    match acmod {
-        0 => &[FrontLeft, FrontRight],
-        1 => &[FrontCenter],
-        2 => &[FrontLeft, FrontRight],
-        3 => &[FrontLeft, FrontCenter, FrontRight],
-        4 => &[FrontLeft, FrontRight, BackCenter],
-        5 => &[FrontLeft, FrontCenter, FrontRight, BackCenter],
-        6 => &[FrontLeft, FrontRight, SideLeft, SideRight],
-        _ => &[FrontLeft, FrontCenter, FrontRight, SideLeft, SideRight],
-    }
-}
-
-pub(crate) const NFCHANS: [usize; 8] = [2, 1, 2, 3, 3, 4, 4, 5];
-
 impl Substream {
     #[expect(
         clippy::large_stack_arrays,
@@ -260,7 +243,7 @@ impl Substream {
         Substream {
             eac3: false,
             stream_type: StreamType::Independent,
-            acmod: 0,
+            audio_coding_mode: AudioCodingMode::DualMono,
             lfeon: false,
             nfchans: 0,
             fscod: 0,

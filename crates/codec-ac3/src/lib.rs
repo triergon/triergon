@@ -34,9 +34,10 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
 
 use compat::ffmpeg::Policy;
 use downmix::downmix_info;
+use header::AudioCodingMode;
 use header::{check_crc, peek_chanmap};
 use quant::GroupTables;
-use substream::{BlockSink, LFE, NCH, PlaneMap, Substream, acmod_channels};
+use substream::{BlockSink, LFE, NCH, PlaneMap, Substream};
 use triergon_codec::{AudioDecoder, Charged, DownmixLevels, Reservation};
 
 /// Maximum number of output channels (A/52 Annex E 3.8.2: at most 16 per program).
@@ -314,7 +315,7 @@ impl Decoder {
         let program = self.program(au)?;
         let first = program.frames[0].header;
         let ProgramLayout { layout, maps } = program_layout(au, program.frames())?;
-        let dual_mono = first.acmod == 0;
+        let dual_mono = first.audio_coding_mode() == AudioCodingMode::DualMono;
         let rate = program.sample_rate;
         let samples = first.samples();
 
@@ -328,7 +329,7 @@ impl Decoder {
             if first.syntax == Syntax::Eac3 || self.opts.crc == CrcPolicy::Reject {
                 return Err(truncated);
             }
-            let dialnorm = header::ac3_dialnorm([au[6], au[7]], first.acmod);
+            let dialnorm = header::ac3_dialnorm([au[6], au[7]], first.audio_coding_mode());
             return self.conceal_truncated(&first, layout, rate, truncated, dialnorm, out);
         }
 
@@ -385,7 +386,12 @@ impl Decoder {
             if let Some(t) = self.trace.frames.get_mut(ntrace) {
                 t.offset = f.offset;
             }
-            downmix = downmix_info(Policy::Reference, sub.eac3, sub.acmod, &sub.downmix);
+            downmix = downmix_info(
+                Policy::Reference,
+                sub.eac3,
+                sub.audio_coding_mode,
+                &sub.downmix,
+            );
             if i == 0 {
                 info_dialnorm = sub.dialnorm;
                 features = sub.features;
@@ -502,7 +508,7 @@ impl Decoder {
         downmix_info(
             Policy::Specification,
             self.indep.eac3,
-            self.indep.acmod,
+            self.indep.audio_coding_mode,
             &self.indep.downmix,
         )
     }
@@ -518,7 +524,7 @@ impl Decoder {
         dialnorm: u8,
         out: &mut AudioFrame,
     ) -> Result<FrameInfo, DecodeError> {
-        let dual_mono = first.acmod == 0;
+        let dual_mono = first.audio_coding_mode() == AudioCodingMode::DualMono;
         let samples = first.samples();
         self.prepare_output(out, &layout, rate, samples)?;
         let same = self.last_layout == Some((layout, dual_mono));
@@ -543,7 +549,7 @@ impl Decoder {
                 downmix_info(
                     self.opts.compat,
                     false,
-                    first.acmod,
+                    first.audio_coding_mode(),
                     &DownmixCodes::default(),
                 )
             },
@@ -564,7 +570,7 @@ impl FrameInfo {
             sample_rate,
             samples: first.samples(),
             layout,
-            dual_mono: first.acmod == 0,
+            dual_mono: first.audio_coding_mode() == AudioCodingMode::DualMono,
             substreams: 0,
             crc_ok: false,
             concealed: None,
@@ -606,7 +612,7 @@ fn coded_speakers(au: &[u8], f: &SyncframeRef) -> Result<[Option<Speaker>; NCH],
         None
     };
     if let Some(map) = chanmap {
-        let nf = substream::NFCHANS[h.acmod as usize];
+        let nf = h.audio_coding_mode().speakers().len();
         let mut n = 0;
         for (bit, group) in CHANMAP_SPEAKERS.iter().enumerate() {
             if map & (0x8000 >> bit) != 0 {
@@ -622,7 +628,7 @@ fn coded_speakers(au: &[u8], f: &SyncframeRef) -> Result<[Option<Speaker>; NCH],
             return Err(DecodeError::Invalid("chanmap does not match acmod/lfeon"));
         }
     } else {
-        for (c, &sp) in acmod_channels(h.acmod).iter().enumerate() {
+        for (c, &sp) in h.audio_coding_mode().speakers().iter().enumerate() {
             speakers[c] = Some(sp);
         }
     }

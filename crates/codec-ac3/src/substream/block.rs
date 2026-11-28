@@ -3,6 +3,7 @@
 
 use super::{E, NoiseMode, Substream};
 use crate::bitalloc::BaRerun;
+use crate::header::AudioCodingMode;
 use crate::noise::Rng;
 use crate::quant::GroupTables;
 use crate::trace::Trace;
@@ -39,7 +40,7 @@ impl Substream {
         if cplinu {
             self.parse_cpl_coords(br, blk, new_cpl_strategy, trace);
         }
-        if self.acmod == 2 {
+        if self.audio_coding_mode == AudioCodingMode::Stereo {
             self.parse_rematrix(br, blk);
         }
         self.parse_exp_strategies(br, blk, cplinu)?;
@@ -100,7 +101,7 @@ impl Substream {
             self.dynrng[0] = dynrng_gain(br.read(8));
             self.features.dynrng = true;
         }
-        if self.acmod == 0 && br.bit() {
+        if self.audio_coding_mode == AudioCodingMode::DualMono && br.bit() {
             self.dynrng[1] = dynrng_gain(br.read(8));
         }
     }
