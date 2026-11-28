@@ -394,8 +394,10 @@ impl TrackJob {
                                 }
                                 0x23314f
                                     if once(&mut self.seen, 9)
-                                        && bytes != 1_f64.to_be_bytes()
-                                        && bytes != 1_f32.to_be_bytes() =>
+                                        && !ebml::float(bytes, 1.0, "TrackTimestampScale")
+                                            .is_ok_and(|scale| {
+                                                scale.to_bits() == 1_f64.to_bits()
+                                            }) =>
                                 {
                                     return Err(Error::Unsupported("TrackTimestampScale"));
                                 }
@@ -461,26 +463,18 @@ impl TrackJob {
                                 } else {
                                     match child.id {
                                         0x9f if once(&mut self.seen, 14) => {
-                                            t.channels = ebml::uint(bytes)?;
+                                            t.channels = if bytes.is_empty() {
+                                                1
+                                            } else {
+                                                ebml::uint(bytes)?
+                                            };
                                         }
                                         0xb5 if once(&mut self.seen, 15) => {
-                                            t.sample_rate = match bytes.len() {
-                                                4 => f64::from(f32::from_be_bytes(
-                                                    bytes
-                                                        .try_into()
-                                                        .map_err(|_| Error::Invalid("float"))?,
-                                                )),
-                                                8 => f64::from_be_bytes(
-                                                    bytes
-                                                        .try_into()
-                                                        .map_err(|_| Error::Invalid("float"))?,
-                                                ),
-                                                _ => {
-                                                    return Err(Error::Invalid(
-                                                        "sampling frequency width",
-                                                    ));
-                                                }
-                                            };
+                                            t.sample_rate = ebml::float(
+                                                bytes,
+                                                8000.,
+                                                "sampling frequency width",
+                                            )?;
                                             if !t.sample_rate.is_finite() || t.sample_rate <= 0. {
                                                 return Err(Error::Invalid("sampling frequency"));
                                             }

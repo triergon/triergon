@@ -159,6 +159,8 @@ parent's full capacity as retained.
 **Opening.** Sequential input requires metadata before the first Cluster. Seekable
 input follows bounded SeekHead chains to load late Tracks, Cues, chapters, tags
 and attachments; it never scans media to build an index.
+Empty Channels, SamplingFrequency and TrackTimestampScale elements take their
+schema defaults of 1, 8000 Hz and 1.0, respectively.
 
 **Timing.** `packet.timing.source()` gives exact rational nanoseconds with
 CodecDelay subtracted (RFC 9559 §11.2); fractional lace durations and negative PTS are

@@ -3,6 +3,32 @@ use crate::ebml_kit::{ABC, content_encoding, element, track, track_entry, uint, 
 use crate::packet::batch::PacketBatchJob;
 
 #[test]
+fn empty_channels_takes_the_schema_default() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let audio = element(0xe1, &element(0x9f, &[]));
+    let configuration = crate::test_kit::seed_configuration(&pool, &audio);
+    assert_eq!(configuration.tracks()[0].channels, 1);
+}
+
+#[test]
+fn empty_sampling_frequency_takes_the_schema_default() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let audio = element(0xe1, &element(0xb5, &[]));
+    let configuration = crate::test_kit::seed_configuration(&pool, &audio);
+    assert_eq!(
+        configuration.tracks()[0].sample_rate.to_bits(),
+        8000_f64.to_bits()
+    );
+}
+
+#[test]
+fn empty_track_timestamp_scale_keeps_the_block_clock() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let configuration = crate::test_kit::seed_configuration(&pool, &element(0x23314f, &[]));
+    assert_eq!(configuration.tracks().len(), 1);
+}
+
+#[test]
 fn raw_tracks_job_builds_configuration_with_bounded_work_and_original_source_views() {
     let pool = Budget::new(64 * 1024).unwrap();
     let baseline = pool.used();

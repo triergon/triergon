@@ -120,7 +120,6 @@ pub(crate) fn header(data: &[u8]) -> Result<Header> {
     })
 }
 
-/// A big-endian unsigned integer of zero to eight bytes (RFC 8794 §7.2).
 /// Whether this is the first occurrence of the child that owns `bit`. A child that
 /// may occur once is read at its first occurrence and passed over after it
 /// (RFC 8794 §12).
@@ -130,11 +129,22 @@ pub(crate) fn once(seen: &mut u16, bit: u16) -> bool {
     *seen |= 1 << bit;
     first
 }
+/// A big-endian unsigned integer of zero to eight bytes (RFC 8794 §7.2).
 pub(crate) fn uint(data: &[u8]) -> Result<u64> {
     if data.len() > 8 {
         return Err(Error::Invalid("integer width"));
     }
     Ok(data.iter().fold(0, |v, b| (v << 8) | u64::from(*b)))
+}
+
+/// A four- or eight-byte big-endian float, with the schema default for an empty value.
+pub(crate) fn float(data: &[u8], default: f64, width_error: &'static str) -> Result<f64> {
+    match data {
+        [] => Ok(default),
+        &[a, b, c, d] => Ok(f64::from(f32::from_be_bytes([a, b, c, d]))),
+        &[a, b, c, d, e, f, g, h] => Ok(f64::from_be_bytes([a, b, c, d, e, f, g, h])),
+        _ => Err(Error::Invalid(width_error)),
+    }
 }
 
 /// A big-endian two's-complement integer of zero to eight bytes (RFC 8794 §7.1).
