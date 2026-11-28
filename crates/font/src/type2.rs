@@ -1,4 +1,5 @@
 //! Byte-level decoding of Adobe Type 2 and CFF2 charstrings.
+//! Operator decoding retains its FreeType 2.15.0 notice (see `docs/provenance.md`).
 
 use crate::cff::shared_integer;
 use crate::read::Reader;
