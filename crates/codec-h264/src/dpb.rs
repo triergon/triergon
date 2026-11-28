@@ -81,7 +81,7 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
     let fnum = sh.frame_num as i32;
     // FrameNumOffset (8-6, 8-11) of the types that count from frame_num.
     let frame_num_offset = || {
-        if sh.idr {
+        if sh.is_idr() {
             0
         } else if st.prev_frame_num as i32 > fnum {
             st.prev_frame_num_offset
@@ -94,7 +94,7 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
     match &sps.poc {
         &PocType::Lsb { log2_max_lsb } => {
             let max_lsb = 1i32 << log2_max_lsb;
-            let (prev_msb, prev_lsb) = if sh.idr {
+            let (prev_msb, prev_lsb) = if sh.is_idr() {
                 (0, 0)
             } else {
                 (st.prev_poc_msb, st.prev_poc_lsb)
@@ -108,10 +108,10 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
                 prev_msb
             };
             let mut poc = [0; 2];
-            if !sh.field_pic {
+            if !sh.structure.is_field() {
                 poc[0] = msb.wrapping_add(lsb);
                 poc[1] = poc[0].wrapping_add(sh.delta_poc_bottom);
-            } else if !sh.bottom_field {
+            } else if sh.structure == Structure::Top {
                 poc[0] = msb.wrapping_add(lsb);
                 poc[1] = poc[0];
             } else {
@@ -146,10 +146,10 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
             }
             let to_bottom = *offset_for_top_to_bottom_field;
             let mut poc = [0; 2];
-            if !sh.field_pic {
+            if !sh.structure.is_field() {
                 poc[0] = expected.wrapping_add(sh.delta_poc[0]);
                 poc[1] = poc[0].wrapping_add(to_bottom).wrapping_add(sh.delta_poc[1]);
-            } else if !sh.bottom_field {
+            } else if sh.structure == Structure::Top {
                 poc[0] = expected.wrapping_add(sh.delta_poc[0]);
                 poc[1] = poc[0];
             } else {
@@ -162,7 +162,7 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
         }
         PocType::FrameNum => {
             let offset = frame_num_offset();
-            let temp = if sh.idr {
+            let temp = if sh.is_idr() {
                 0
             } else if nonref {
                 offset.wrapping_add(fnum).wrapping_mul(2).wrapping_sub(1)
@@ -600,13 +600,13 @@ pub(crate) fn apply_mmcos(
     dpb: &mut [Entry<'_, FrameStore>],
     cur: &mut Current<'_>,
     nums: &PicNums,
-    sh: &SliceHeader,
+    operations: &[Mmco],
     max_lt_idx: &mut Option<u32>,
 ) -> bool {
     let field = nums.structure.is_field();
     let curr = nums.curr_pic_num();
     let mut mmco5 = false;
-    for &m in &sh.mmcos {
+    for &m in operations {
         match m {
             Mmco::ShortTermUnused { difference_minus1 }
             | Mmco::ShortTermToLongTerm {

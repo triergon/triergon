@@ -76,14 +76,30 @@ pub(crate) struct WeightEntry {
     pub(crate) chroma: [Option<(i32, i32)>; 2],
 }
 
-type PredictionWeights = Box<[[WeightEntry; 32]; 2]>;
+#[derive(Clone, Debug)]
+pub(crate) struct PredictionWeights {
+    pub(crate) entries: Box<[[WeightEntry; 32]; 2]>,
+    pub(crate) log2_denom: [u32; 2],
+}
+
+/// Reference picture marking syntax (7.3.3.3).
+#[derive(Clone, Debug)]
+pub(crate) enum RefPicMarking {
+    NonReference,
+    Idr {
+        no_output_of_prior_pics: bool,
+        long_term: bool,
+    },
+    SlidingWindow,
+    Adaptive(Vec<Mmco>),
+}
 
 #[derive(Clone, Debug)]
-// Preserve the measured 168-byte slice header and field order on 64-bit targets.
+// Keep the 160-byte slice header in its measured field order on 64-bit targets.
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct SliceHeader {
     pub(crate) ref_mods: [Vec<ListModification>; 2],
-    pub(crate) mmcos: Vec<Mmco>,
+    pub(crate) ref_marking: RefPicMarking,
     pub(crate) delta_poc: [i32; 2],
     pub(crate) num_ref_idx_active: [u32; 2],
     pub(crate) weights: Option<PredictionWeights>,
@@ -91,37 +107,25 @@ pub(crate) struct SliceHeader {
     pub(crate) data_bit_pos: usize,
     pub(crate) first_mb: u32,
     pub(crate) frame_num: u32,
-    pub(crate) idr_pic_id: u32,
+    pub(crate) idr_pic_id: Option<u32>,
     pub(crate) poc_lsb: u32,
     pub(crate) delta_poc_bottom: i32,
     pub(crate) redundant_pic_cnt: u32,
-    pub(crate) luma_log2_wd: u32,
-    pub(crate) chroma_log2_wd: u32,
-    pub(crate) cabac_init_idc: u32,
     pub(crate) slice_qp: i32,
-    pub(crate) disable_deblocking_filter_idc: u32,
     pub(crate) slice_alpha_c0_offset: i32,
     pub(crate) slice_beta_offset: i32,
     pub(crate) nal: NalHeader,
-    pub(crate) idr: bool,
-    pub(crate) field_pic: bool,
-    pub(crate) bottom_field: bool,
+    pub(crate) structure: Structure,
     pub(crate) direct_spatial_mv_pred: bool,
-    pub(crate) no_output_of_prior_pics: bool,
-    pub(crate) long_term_reference_flag: bool,
-    pub(crate) adaptive_ref_pic_marking: bool,
     pub(crate) mbaff: bool,
     pub(crate) slice_type: SliceType,
+    pub(crate) cabac_init_idc: u8,
+    pub(crate) disable_deblocking_filter_idc: u8,
 }
 
 impl SliceHeader {
-    /// The coded picture the slice belongs to: a frame or one of its fields.
-    pub(crate) fn structure(&self) -> Structure {
-        match (self.field_pic, self.bottom_field) {
-            (false, _) => Structure::Frame,
-            (true, false) => Structure::Top,
-            (true, true) => Structure::Bottom,
-        }
+    pub(crate) fn is_idr(&self) -> bool {
+        self.idr_pic_id.is_some()
     }
 }
 
@@ -179,14 +183,16 @@ pub(crate) fn parse_slice_header(
         r.read(2);
     }
     let frame_num = r.read(sps.log2_max_frame_num);
-    let mut field_pic = false;
-    let mut bottom_field = false;
-    if !sps.frame_mbs_only {
-        field_pic = r.bit();
-        if field_pic {
-            bottom_field = r.bit();
+    let structure = if !sps.frame_mbs_only && r.bit() {
+        if r.bit() {
+            Structure::Bottom
+        } else {
+            Structure::Top
         }
-    }
+    } else {
+        Structure::Frame
+    };
+    let field_pic = structure.is_field();
     let mbaff = sps.mb_adaptive_frame_field && !field_pic;
     let pic_size_in_mbs = sps.pic_width_in_mbs * sps.frame_height_in_mbs() / (1 + field_pic as u32);
     if first_mb
@@ -195,10 +201,7 @@ pub(crate) fn parse_slice_header(
     {
         return Err(inval("first_mb_in_slice"));
     }
-    let mut idr_pic_id = 0;
-    if idr {
-        idr_pic_id = r.ue();
-    }
+    let idr_pic_id = idr.then(|| r.ue());
     let mut poc_lsb = 0;
     let mut delta_poc_bottom = 0;
     let mut delta_poc = [0; 2];
@@ -251,57 +254,19 @@ pub(crate) fn parse_slice_header(
         return Err(DecodeError::Unsupported("MVC/SVC slice extension"));
     }
     let ref_mods = read_ref_list_modifications(r, slice_type)?;
-    let mut luma_log2_wd = 0;
-    let mut chroma_log2_wd = 0;
-    let mut weights = None;
-    if (pps.weighted_pred && matches!(slice_type, SliceType::P | SliceType::SP))
+    let weights = if (pps.weighted_pred && matches!(slice_type, SliceType::P | SliceType::SP))
         || (pps.weighted_bipred_idc == 1 && slice_type == SliceType::B)
     {
-        let (luma, chroma, table) =
-            read_prediction_weights(r, sps, slice_type, num_ref_idx_active)?;
-        (luma_log2_wd, chroma_log2_wd, weights) = (luma, chroma, Some(table));
-    }
-    let mut no_output_of_prior_pics = false;
-    let mut long_term_reference_flag = false;
-    let mut adaptive_ref_pic_marking = false;
-    let mut mmcos = Vec::new();
-    if nal.nal_ref_idc != 0 {
-        if idr {
-            no_output_of_prior_pics = r.bit();
-            long_term_reference_flag = r.bit();
-        } else {
-            adaptive_ref_pic_marking = r.bit();
-            if adaptive_ref_pic_marking {
-                loop {
-                    let op = r.ue();
-                    if op == 0 {
-                        break;
-                    }
-                    if mmcos.len() > 66 || r.overrun() {
-                        return Err(inval("memory_management_control_operation"));
-                    }
-                    mmcos.push(match op {
-                        1 => Mmco::ShortTermUnused {
-                            difference_minus1: r.ue(),
-                        },
-                        2 => Mmco::LongTermUnused {
-                            long_term_pic_num: r.ue(),
-                        },
-                        3 => Mmco::ShortTermToLongTerm {
-                            difference_minus1: r.ue(),
-                            long_term_frame_idx: r.ue(),
-                        },
-                        4 => Mmco::MaxLongTermIdx { plus1: r.ue() },
-                        5 => Mmco::AllUnused,
-                        6 => Mmco::CurrentToLongTerm {
-                            long_term_frame_idx: r.ue(),
-                        },
-                        _ => return Err(inval("memory_management_control_operation")),
-                    });
-                }
-            }
-        }
-    }
+        Some(read_prediction_weights(
+            r,
+            sps,
+            slice_type,
+            num_ref_idx_active,
+        )?)
+    } else {
+        None
+    };
+    let ref_marking = read_ref_pic_marking(r, nal.nal_ref_idc != 0, idr)?;
     let mut cabac_init_idc = 0;
     if pps.entropy_coding_mode && !slice_type.is_intra() {
         cabac_init_idc = r.ue();
@@ -343,12 +308,10 @@ pub(crate) fn parse_slice_header(
     }
     Ok(SliceHeader {
         nal,
-        idr,
         first_mb,
         slice_type,
         frame_num,
-        field_pic,
-        bottom_field,
+        structure,
         idr_pic_id,
         poc_lsb,
         delta_poc_bottom,
@@ -357,21 +320,60 @@ pub(crate) fn parse_slice_header(
         direct_spatial_mv_pred,
         num_ref_idx_active,
         ref_mods,
-        luma_log2_wd,
-        chroma_log2_wd,
         weights,
-        no_output_of_prior_pics,
-        long_term_reference_flag,
-        adaptive_ref_pic_marking,
-        mmcos,
-        cabac_init_idc,
+        ref_marking,
+        cabac_init_idc: cabac_init_idc as u8,
         slice_qp,
-        disable_deblocking_filter_idc,
+        disable_deblocking_filter_idc: disable_deblocking_filter_idc as u8,
         slice_alpha_c0_offset,
         slice_beta_offset,
         mbaff,
         data_bit_pos: r.position(),
     })
+}
+
+/// dec_ref_pic_marking() (7.3.3.3).
+fn read_ref_pic_marking(r: &mut BitReader<'_>, reference: bool, idr: bool) -> R<RefPicMarking> {
+    if !reference {
+        return Ok(RefPicMarking::NonReference);
+    }
+    if idr {
+        return Ok(RefPicMarking::Idr {
+            no_output_of_prior_pics: r.bit(),
+            long_term: r.bit(),
+        });
+    }
+    if !r.bit() {
+        return Ok(RefPicMarking::SlidingWindow);
+    }
+    let mut operations = Vec::new();
+    loop {
+        let op = r.ue();
+        if op == 0 {
+            return Ok(RefPicMarking::Adaptive(operations));
+        }
+        if operations.len() > 66 || r.overrun() {
+            return Err(inval("memory_management_control_operation"));
+        }
+        operations.push(match op {
+            1 => Mmco::ShortTermUnused {
+                difference_minus1: r.ue(),
+            },
+            2 => Mmco::LongTermUnused {
+                long_term_pic_num: r.ue(),
+            },
+            3 => Mmco::ShortTermToLongTerm {
+                difference_minus1: r.ue(),
+                long_term_frame_idx: r.ue(),
+            },
+            4 => Mmco::MaxLongTermIdx { plus1: r.ue() },
+            5 => Mmco::AllUnused,
+            6 => Mmco::CurrentToLongTerm {
+                long_term_frame_idx: r.ue(),
+            },
+            _ => return Err(inval("memory_management_control_operation")),
+        });
+    }
 }
 
 /// Reference list modification (7.3.3.1).
@@ -413,7 +415,7 @@ fn read_prediction_weights(
     sps: &Sps,
     slice_type: SliceType,
     num_ref_idx_active: [u32; 2],
-) -> R<(u32, u32, PredictionWeights)> {
+) -> R<PredictionWeights> {
     let luma_log2_wd = r.ue();
     if luma_log2_wd > 7 {
         return Err(inval("luma_log2_weight_denom"));
@@ -450,5 +452,8 @@ fn read_prediction_weights(
             }
         }
     }
-    Ok((luma_log2_wd, chroma_log2_wd, w))
+    Ok(PredictionWeights {
+        entries: w,
+        log2_denom: [luma_log2_wd, chroma_log2_wd],
+    })
 }

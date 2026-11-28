@@ -3,7 +3,7 @@
 
 use crate::nal::{parse_header, unescape};
 use crate::ps::{Pps, Sps, parse_pps, parse_sps};
-use crate::slice::{Prefix, SliceType, parse_slice_header};
+use crate::slice::{Prefix, RefPicMarking, SliceType, parse_slice_header};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use triergon_bitstream::BitReader;
@@ -165,7 +165,7 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                             SliceType::SP => "SP",
                             SliceType::SI => "SI",
                         });
-                        f.field_pics |= sh.field_pic;
+                        f.field_pics |= sh.structure.is_field();
                         f.mbaff_pics |= sh.mbaff;
                         f.redundant_slices |= sh.redundant_pic_cnt > 0;
                         if sh.slice_type == SliceType::B {
@@ -182,10 +182,13 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                             f.weighted_explicit = true;
                         }
                         f.ref_list_mods |= !sh.ref_mods[0].is_empty() || !sh.ref_mods[1].is_empty();
-                        for m in &sh.mmcos {
-                            f.mmco_ops.insert(m.op());
+                        match &sh.ref_marking {
+                            RefPicMarking::Idr { long_term, .. } => f.long_term_idr |= *long_term,
+                            RefPicMarking::Adaptive(operations) => {
+                                f.mmco_ops.extend(operations.iter().map(|m| m.op()));
+                            }
+                            _ => {}
                         }
-                        f.long_term_idr |= sh.long_term_reference_flag;
                     }
                     Err(e) => f.errors.push(format!("slice: {e:?}")),
                 }

@@ -44,7 +44,7 @@ use picture::{
     Coding, DecodedFields, FrameBuf, FrameStore, MBF_INTRA, Motion, OutputInfo, RefPic, Structure,
 };
 use ps::{PocType, Pps, Sps, Vui};
-use slice::{Mmco, SliceHeader, SliceType};
+use slice::{Mmco, RefPicMarking, SliceHeader, SliceType};
 use slicedec::{ColInfo, CurPic, Refs, SliceCtx, SliceDecoder, Wp};
 use std::collections::VecDeque;
 use std::num::NonZeroU16;
@@ -499,8 +499,7 @@ impl Decoder {
             Some(a) => {
                 let a = &a.sh;
                 a.frame_num != sh.frame_num
-                    || a.field_pic != sh.field_pic
-                    || (sh.field_pic && a.bottom_field != sh.bottom_field)
+                    || a.structure != sh.structure
                     || (a.nal.nal_ref_idc == 0) != (sh.nal.nal_ref_idc == 0)
                     || match sps.poc {
                         PocType::Lsb { .. } => {
@@ -509,8 +508,7 @@ impl Decoder {
                         PocType::Cycle { .. } => a.delta_poc != sh.delta_poc,
                         PocType::FrameNum => false,
                     }
-                    || a.idr != sh.idr
-                    || (sh.idr && a.idr && a.idr_pic_id != sh.idr_pic_id)
+                    || a.idr_pic_id != sh.idr_pic_id
             }
         };
         if new_pic {
@@ -532,11 +530,11 @@ impl Decoder {
             self.dpb.flush(leave(&mut self.out, &mut self.free));
         }
         self.cur_dims = Some(dims);
-        if !sh.idr {
+        if !sh.is_idr() {
             // An IDR picture's frame_num starts the count again: no gap to fill.
             self.handle_frame_num_gap(sps, sh)?;
         }
-        let structure = sh.structure();
+        let structure = sh.structure;
         // The second field of the pending first field: opposite parity, same frame_num; the
         // second field of an IDR frame may be IDR too.
         let first = self
@@ -550,7 +548,8 @@ impl Decoder {
                     structure.is_field()
                         && structure != parity
                         && frame_num == sh.frame_num
-                        && (!sh.idr || self.dpb.entries().any(|e| e.id() == id && e.picture().idr))
+                        && (!sh.is_idr()
+                            || self.dpb.entries().any(|e| e.id() == id && e.picture().idr))
                 },
             )
             .map(|first| first.id);
@@ -657,7 +656,7 @@ impl Decoder {
             fs.poc[structure.index()] = poc[structure.index()];
         } else {
             fs.fields = DecodedFields::Empty;
-            fs.coding = if sh.field_pic {
+            fs.coding = if sh.structure.is_field() {
                 Coding::Fields
             } else if sh.mbaff {
                 Coding::Mbaff
@@ -668,7 +667,7 @@ impl Decoder {
             fs.poc = poc;
             fs.pts = self.pending_pts;
             fs.non_existing = false;
-            fs.idr = sh.idr;
+            fs.idr = sh.is_idr();
             let vui = sps.vui.unwrap_or_else(Vui::inferred);
             fs.info = OutputInfo {
                 crop: sps.crop_rect(),
@@ -801,11 +800,11 @@ impl Decoder {
             let poc = if !matches!(sps.poc, PocType::Lsb { .. }) {
                 let mut fake = SliceHeader {
                     frame_num: unused,
-                    idr: false,
+                    idr_pic_id: None,
                     ..sh.clone()
                 };
                 fake.nal.nal_ref_idc = 1;
-                fake.field_pic = false;
+                fake.structure = Structure::Frame;
                 fake.delta_poc = [0, 0];
                 dpb::compute_poc(sps, &fake, &self.poc_state).0
             } else {
@@ -864,7 +863,7 @@ impl Decoder {
         let nums = PicNums {
             frame_num: sh.frame_num,
             max_frame_num: sps.max_frame_num(),
-            structure: sh.structure(),
+            structure: sh.structure,
         };
         // The stored frame stores: while a second field is decoded, the first field of its
         // frame is one of them, visible to it.
@@ -924,14 +923,14 @@ impl Decoder {
             _ => Wp::Default,
         };
         let mut weights = Box::new([[[(0i32, 0i32); 3]; 32]; 2]);
-        let log_wd = [sh.luma_log2_wd, sh.chroma_log2_wd];
-        if wp == Wp::Explicit {
+        let log_wd = sh.weights.as_ref().map_or([0; 2], |table| table.log2_denom);
+        if let Some(table) = sh.weights.as_ref() {
             for l in 0..2 {
                 for i in 0..32 {
-                    let e = sh.weights.as_ref().map(|w| w[l][i]).unwrap_or_default();
-                    weights[l][i][0] = e.luma.unwrap_or((1 << sh.luma_log2_wd, 0));
-                    weights[l][i][1] = e.chroma[0].unwrap_or((1 << sh.chroma_log2_wd, 0));
-                    weights[l][i][2] = e.chroma[1].unwrap_or((1 << sh.chroma_log2_wd, 0));
+                    let entry = table.entries[l][i];
+                    weights[l][i][0] = entry.luma.unwrap_or((1 << log_wd[0], 0));
+                    weights[l][i][1] = entry.chroma[0].unwrap_or((1 << log_wd[1], 0));
+                    weights[l][i][2] = entry.chroma[1].unwrap_or((1 << log_wd[1], 0));
                 }
             }
         }
@@ -953,7 +952,7 @@ impl Decoder {
             NonZeroU16::new(slice_num + 1).ok_or(DecodeError::Policy("too many slices"))?;
         pic.slices
             .try_push(SliceDbk {
-                disable_idc: sh.disable_deblocking_filter_idc,
+                disable_idc: u32::from(sh.disable_deblocking_filter_idc),
                 alpha_off: sh.slice_alpha_c0_offset,
                 beta_off: sh.slice_beta_offset,
             })
@@ -995,7 +994,7 @@ impl Decoder {
         };
         // Conceal undecoded macroblocks minimalistically (keep prediction-free content).
         deblock::finish(&mut a.pic);
-        let structure = a.sh.structure();
+        let structure = a.sh.structure;
         let is_ref = a.sh.nal.nal_ref_idc != 0;
         let compact = a.sps.frame_mbs_only && a.sps.direct_8x8_inference;
         let mut target = a.target;
@@ -1031,41 +1030,50 @@ impl Decoder {
                 Some(at) => Current::Stored(at),
                 None => Current::New(&mut new),
             };
-            if sh.idr {
-                // All other references unused.
-                for (i, e) in entries.iter_mut().enumerate() {
-                    if Some(i) != first {
-                        e.set_marking(None, Marking::Unused);
+            match &sh.ref_marking {
+                RefPicMarking::Idr {
+                    no_output_of_prior_pics,
+                    long_term,
+                } => {
+                    for (i, entry) in entries.iter_mut().enumerate() {
+                        if Some(i) != first {
+                            entry.set_marking(None, Marking::Unused);
+                        }
+                    }
+                    no_output_prior = *no_output_of_prior_pics;
+                    let marking = if *long_term {
+                        Marking::LongTerm
+                    } else {
+                        Marking::ShortTerm
+                    };
+                    cur.mark(&mut entries, structure, marking, Some(0));
+                    self.max_lt_idx = long_term.then_some(0);
+                }
+                RefPicMarking::Adaptive(operations) => {
+                    mmco5 = dpb::apply_mmcos(
+                        &mut entries,
+                        &mut cur,
+                        &nums,
+                        operations,
+                        &mut self.max_lt_idx,
+                    );
+                    if !operations
+                        .iter()
+                        .any(|m| matches!(m, Mmco::CurrentToLongTerm { .. }))
+                    {
+                        cur.mark(&mut entries, structure, Marking::ShortTerm, None);
                     }
                 }
-                no_output_prior = sh.no_output_of_prior_pics;
-                let marking = if sh.long_term_reference_flag {
-                    Marking::LongTerm
-                } else {
-                    Marking::ShortTerm
-                };
-                cur.mark(&mut entries, structure, marking, Some(0));
-                self.max_lt_idx = sh.long_term_reference_flag.then_some(0);
-            } else {
-                let mut marked_long = false;
-                if sh.adaptive_ref_pic_marking {
-                    mmco5 =
-                        dpb::apply_mmcos(&mut entries, &mut cur, &nums, sh, &mut self.max_lt_idx);
-                    marked_long = sh
-                        .mmcos
-                        .iter()
-                        .any(|m| matches!(m, Mmco::CurrentToLongTerm { .. }));
-                } else {
+                RefPicMarking::SlidingWindow => {
                     let first_is_short = first.is_some_and(|at| {
                         entries[at].mark(structure.opposite()) == Marking::ShortTerm
                     });
                     if !first_is_short {
                         dpb::sliding_window(&mut entries, first, &nums, sps.max_num_ref_frames);
                     }
-                }
-                if !marked_long {
                     cur.mark(&mut entries, structure, Marking::ShortTerm, None);
                 }
+                RefPicMarking::NonReference => {}
             }
         }
         // POC state for the next picture.
@@ -1108,7 +1116,7 @@ impl Decoder {
         let second_field = matches!(target, Target::SecondField(_));
         self.dpb.avc_remove(
             AvcPicture {
-                idr: sh.idr && !second_field,
+                idr: sh.is_idr() && !second_field,
                 mmco5: mmco5 && !second_field,
                 no_output_of_prior_pics: no_output_prior,
             },
