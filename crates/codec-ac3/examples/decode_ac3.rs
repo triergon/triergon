@@ -50,6 +50,8 @@ fn main() {
     let mut pos = 0usize;
     let mut last_err: Option<DecodeError> = None;
     let mut third_downmix = None;
+    let print_downmix_codes = std::env::var_os("DMXCODES").is_some();
+    let print_all_downmix = std::env::var_os("DMXALL").is_some();
     while pos + 8 <= data.len() {
         let Ok(len) = access_unit_len(&data[pos..]) else {
             // Resynchronise on the next syncword.
@@ -70,13 +72,13 @@ fn main() {
                     crc_fail += 1;
                 }
                 merge(&mut feats, &info.features);
-                if frames == 3 && std::env::var_os("DMXCODES").is_some() {
-                    eprintln!("{:?}", info.downmix_codes);
-                }
                 if frames == 3 {
+                    if print_downmix_codes {
+                        eprintln!("{:?}", info.downmix_codes);
+                    }
                     third_downmix = info.downmix;
                 }
-                if std::env::var_os("DMXALL").is_some() {
+                if print_all_downmix {
                     eprintln!("DMX {}", fmt_downmix(info.downmix));
                 }
                 if first.is_none() {
@@ -88,8 +90,7 @@ fn main() {
                     ));
                 }
                 let n = frame.samples_per_channel;
-                interleaved.clear();
-                interleaved.reserve(n * frame.planes.len() * 4);
+                interleaved.reserve((n * frame.planes.len() * 4).saturating_sub(interleaved.len()));
                 triergon_harness_protocol::pcm::write_f32le(
                     &frame.planes,
                     n,
