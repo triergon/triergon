@@ -1,7 +1,7 @@
 //! The reader of Annex B byte streams: NAL units between start codes.
 
 use super::{AnnexBPrefix, NalFacts, NalUnit, ReaderLimits};
-use crate::nal::{Codec, NalHeader};
+use crate::nal::{ANNEX_B_LEADING_BYTES, Codec, NalHeader};
 use crate::{freeze_whole, retryable};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
@@ -352,7 +352,7 @@ impl AnnexBNalReader {
                             self.zeroes = 0;
                             self.phase = Phase::Reserve;
                         }
-                        Step::Ready(_) => return Err(Error::Invalid("Annex B leading bytes")),
+                        Step::Ready(_) => return Err(ANNEX_B_LEADING_BYTES),
                         Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                         Step::Yield => return Ok(Step::Yield),
                         Step::End(location) => {

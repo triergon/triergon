@@ -1,8 +1,6 @@
 //! Bytes no framer accepted and unfinished tails after logical EOF.
 use super::*;
 
-pub(super) const LEADING_VIDEO_BYTES: Error = Error::Invalid("Annex B leading bytes");
-
 #[derive(Default)]
 pub(super) struct VideoResidueScan {
     piece: usize,
@@ -48,7 +46,7 @@ impl VideoResidueScan {
                     self.zeroes = (self.zeroes + 1).min(2);
                 } else {
                     if *byte == 1 && self.zeroes == 2 {
-                        return Err(LEADING_VIDEO_BYTES);
+                        return Err(ANNEX_B_LEADING_BYTES);
                     }
                     self.zeroes = 0;
                 }

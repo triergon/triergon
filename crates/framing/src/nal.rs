@@ -37,3 +37,7 @@ pub use reader::{
 };
 pub use syntax::{skip_hevc_profile_tier_level, skip_vui_to_timing};
 pub use units::{AnnexBUnits, split_length_prefixed, start_code};
+
+/// The Annex B reader found nonzero bytes before the first start code.
+pub const ANNEX_B_LEADING_BYTES: triergon_core::Error =
+    triergon_core::Error::Invalid("Annex B leading bytes");

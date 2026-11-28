@@ -29,9 +29,7 @@ use crate::psi::{CodecIdentification, DescriptorNamespace, stream_type};
 use crate::stream::{StorageItem, TransportStorageCursor};
 use crate::{SourceEpochs, table_storage};
 use build::{Build, BuildUnit};
-use fragment::{
-    FragmentKind, Incomplete, LEADING_VIDEO_BYTES, ResidueScan, UnframedKind, VideoResidueScan,
-};
+use fragment::{FragmentKind, Incomplete, ResidueScan, UnframedKind, VideoResidueScan};
 use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
@@ -42,6 +40,7 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Charged, Error, InputRequest, InputWindow, Refused, Result,
     SourceCapabilities, SourceId, SourceLocation, Step, Time, WorkBudget,
 };
+use triergon_framing::nal::ANNEX_B_LEADING_BYTES;
 use triergon_framing::{
     aac::{AacAdtsCarrierLimits, AacAdtsCarrierReader, AacAdtsStreamLimits, AacAdtsStreamReader},
     ac3::{Ac3FrameLimits, Ac3FrameReader, Ac3StreamSelection},
@@ -900,7 +899,7 @@ impl Lane {
                 });
             }
             let step = match framer.step(work, cancel) {
-                Err(LEADING_VIDEO_BYTES)
+                Err(ANNEX_B_LEADING_BYTES)
                     if matches!(framer, Framer::Video(_))
                         && self.completed == 0
                         && self.limits.unframed_video_policy == UnframedVideo::Report =>
