@@ -70,6 +70,11 @@ pub struct Decoder {
 impl Decoder {
     /// A decoder for an `OpusHead` identification header (RFC 7845 section 5.1), the
     /// canonical configuration of every container, with a pool of the default limit.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an invalid header, an unsupported mapping, a channel count above the
+    /// layout capacity or a storage charge the pool cannot cover.
     pub fn new(configuration: &[u8]) -> Result<Decoder, DecodeError> {
         Decoder::with_limits(configuration, Limits::default())
     }
@@ -81,9 +86,18 @@ impl Decoder {
     }
 
     /// As [`Decoder::new`], charging the caller's pool.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the same configurations as [`Decoder::new`] and uses the caller's
+    /// pool for storage admission.
     pub fn new_in(configuration: &[u8], budget: &Budget) -> Result<Decoder, DecodeError> {
-        let head = OpusHead::parse(configuration)
-            .map_err(|_| DecodeError::Invalid("Opus identification header"))?;
+        let head = OpusHead::parse(configuration).map_err(|error| match error {
+            Error::Invalid(detail) => DecodeError::Invalid(detail),
+            Error::Unsupported(detail) => DecodeError::Unsupported(detail),
+            Error::Truncated => DecodeError::Invalid("truncated Opus identification header"),
+            _ => DecodeError::Invalid("Opus identification header"),
+        })?;
         let mapping = Mapping::new(&head)?;
         let mut streams = BudgetVec::new(budget);
         streams.try_reserve_exact(mapping.streams())?;
@@ -117,9 +131,14 @@ impl Decoder {
             .fold(0, |range, stream| range ^ stream.final_range())
     }
 
-    /// Emit the samples still held back at the end of the stream: the SILK resampler
+    /// Emits the samples still held back at the end of the stream: the SILK resampler
     /// delays the first narrowband frame after a start by up to 24 samples and releases
-    /// them when SILK stops, changes rate, or here. `out` is replaced (possibly empty).
+    /// them when SILK stops, changes rate, or here. Replaces `out`.
+    ///
+    /// # Errors
+    ///
+    /// Clears `out` and returns an error if streams hold different sample counts or
+    /// the pool cannot cover the output's storage charge.
     pub fn flush(&mut self, out: &mut AudioFrame) -> Result<(), DecodeError> {
         out.samples_per_channel = 0;
         let samples = self.streams.first().map_or(0, StreamDecoder::pending);
@@ -128,9 +147,11 @@ impl Decoder {
             .iter()
             .any(|stream| stream.pending() != samples)
         {
+            out.clear();
             return Err(DecodeError::Invalid("streams of unequal duration"));
         }
-        out.try_resize(self.mapping.channels(), samples, &mut self.output_charge)?;
+        out.try_resize(self.mapping.channels(), samples, &mut self.output_charge)
+            .inspect_err(|_| out.clear())?;
         for (index, stream) in self.streams.iter_mut().enumerate() {
             let produced = stream.flush(&mut self.work);
             debug_assert_eq!(produced, samples);
@@ -168,7 +189,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// Drop the signal history of every stream after a discontinuity.
+    /// Drops the signal history of every stream after a discontinuity.
     pub fn reset(&mut self) {
         for stream in self.streams.iter_mut() {
             stream.reset();

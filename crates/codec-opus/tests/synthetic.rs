@@ -194,7 +194,15 @@ fn headers_map_channels_to_ffmpeg_layouts() {
     let channels: Vec<u8> = (0..94).collect();
     assert!(matches!(
         Decoder::new(&head(94, 255, 94, 0, &channels, 0)),
-        Err(DecodeError::Unsupported(_))
+        Err(DecodeError::Policy("more than 93 output channels"))
+    ));
+    let mut unsupported_version = head(1, 0, 0, 0, &[], 0);
+    unsupported_version[8] = 16;
+    assert!(matches!(
+        Decoder::new(&unsupported_version),
+        Err(DecodeError::Unsupported(
+            "Opus identification header version"
+        ))
     ));
 }
 

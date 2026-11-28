@@ -57,12 +57,13 @@ the pre-skip or other container trims.
   mono, stereo, 3.0, quad, 5.0, 5.1, 6.1, 7.1) and 255 (coded order without speaker
   positions, `ChannelLayout::mask() == 0`), coupled and uncoupled streams, stream
   channels used by several outputs, and silent outputs (mapping index 255). Other
-  families are `Unsupported`, and so are headers of more than 93 output channels (RFC
-  7845 allows 255): 93 is the most a `ChannelLayout` holds.
+  families are `Unsupported`. The decoder reports `Policy` for more than 93 output
+  channels, the capacity of `ChannelLayout` (RFC 7845 allows 255).
 
 ## Behaviour and limits
 
 - `decode` replaces `out`; a refusal leaves `samples_per_channel == 0`.
+  `flush` also clears the supplied output on refusal.
 
 - The header's output gain is applied after de-emphasis, once per packet. Its pre-skip
   is not: the decoder reports it as its start delay (`AudioDecoder::delay`), which a
@@ -83,6 +84,9 @@ the pre-skip or other container trims.
   - Anti-collapse noise is drawn for every band of the first channel, then the second
     (the reference alternates the channels per band; both are within the conformance
     tolerance).
+- SILK bandwidth expansion rounds filter coefficients without the RFC range-limiting
+  step. SILK also delays mono by two internal-rate samples, sets the side sample to
+  zero for mid-only coding, and preserves channel history across rate changes.
 - No packet loss concealment or forward error correction: every access unit is a packet.
 - Malformed packets return `DecodeError::Invalid`; streams of one
   multistream packet with different durations are `Invalid`. A packet is checked whole

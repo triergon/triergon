@@ -25,7 +25,7 @@ impl Mapping {
         let channels = usize::from(head.channels);
         // The most channels an output layout holds.
         if channels > ChannelLayout::CAPACITY {
-            return Err(DecodeError::Unsupported("more than 93 output channels"));
+            return Err(DecodeError::Policy("more than 93 output channels"));
         }
         // Each coded channel's output plane. Families 0 and 1 use the Vorbis order (one
         // and two channels are the same in both), which FFmpeg reports in native order.
@@ -37,7 +37,7 @@ impl Mapping {
                 ))?,
             255 => (
                 ChannelLayout::unspecified(channels)
-                    .ok_or(DecodeError::Unsupported("more than 93 output channels"))?,
+                    .ok_or(DecodeError::Policy("more than 93 output channels"))?,
                 core::array::from_fn(|i| i as u8),
             ),
             _ => return Err(DecodeError::Unsupported("Opus channel mapping family")),
