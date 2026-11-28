@@ -158,8 +158,6 @@ pub(crate) struct Chan {
     /// quantised envelopes; [0] = last envelope of the previous frame
     env_q: [[i32; 49]; 6],
     q_orig: [[f32; 5]; 2],
-    // Removing this stored count adds 0.245% instructions on HE-AAC stereo.
-    prev_num_env: usize,
     prev_t_env_last: usize,
     /// gain / noise smoothing history (4 slots) per subband
     g_hist: [[f32; 64]; 4],
@@ -215,7 +213,6 @@ impl Chan {
             s_index_prev: [false; 64],
             e_orig: [[0.0; 49]; 5],
             q_orig: [[0.0; 5]; 2],
-            prev_num_env: 0,
             prev_t_env_last: NUM_TIME_SLOTS,
             l_a_prev: -1,
             analysis: qmf::Analysis::new(budget)?,
@@ -275,7 +272,6 @@ impl Chan {
         self.xl.fill([Cpx::default(); XL_LEN]);
         self.y_prev.fill([Cpx::default(); 64]);
         self.prev_t_env_last = NUM_TIME_SLOTS;
-        self.prev_num_env = 0;
         self.l_a_prev = -1;
         self.kx_prev = 32;
         self.m_prev = 0;
@@ -313,7 +309,6 @@ impl Chan {
             s_index_prev: _,
             e_orig,
             q_orig,
-            prev_num_env: _,
             prev_t_env_last: _,
             l_a_prev: _,
             analysis: _,
@@ -1499,7 +1494,6 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     for mm in 0..64 {
         c.s_index_prev[mm] = if mm < m { s_idx[ne - 1][mm] } else { false };
     }
-    c.prev_num_env = ne;
 }
 
 /// Assemble gain, noise and sine components over all envelope time slots (4.6.18.7.6).
