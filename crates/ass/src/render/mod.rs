@@ -24,7 +24,7 @@ mod wrap;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, Time, TimeBase, WorkBudget};
 use triergon_raster::compat::libass::{Clip as ClipRect, ClipFrame, FrameScale};
 use triergon_raster::{Matrix, Rect};
 
@@ -78,10 +78,33 @@ pub(super) fn fit<T>(store: &mut BudgetVec<T>) -> Result<()> {
 /// Identities of renderers, which collision records are tied to.
 static RENDERERS: AtomicU32 = AtomicU32::new(1);
 
+/// A position on the script's timeline in signed whole milliseconds.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timestamp(i64);
+
+impl Timestamp {
+    /// A position already expressed in whole milliseconds.
+    pub const fn from_milliseconds(milliseconds: i64) -> Self {
+        Self(milliseconds)
+    }
+}
+
+impl TryFrom<Time> for Timestamp {
+    type Error = Error;
+
+    /// Rounds down to whole milliseconds. Returns `Overflow` outside the
+    /// range of a signed 64-bit millisecond count.
+    fn try_from(time: Time) -> Result<Self> {
+        time.to_i64_ticks(TimeBase::MILLISECONDS, Rounding::Floor)
+            .map(Self)
+    }
+}
+
 /// Renders frames of scripts as libass's renderer does.
 ///
 /// ```no_run
-/// use triergon_ass::{Fonts, Options, Renderer, Script, Settings, Size};
+/// use triergon_ass::{Fonts, Options, Renderer, Script, Settings, Size, Timestamp};
 /// use triergon_core::{Budget, Bytes};
 ///
 /// let budget = Budget::new(256 << 20)?;
@@ -91,7 +114,8 @@ static RENDERERS: AtomicU32 = AtomicU32::new(1);
 /// settings.storage = Some(Size::new(1280, 720));
 /// let mut renderer = Renderer::new(&budget, &settings, &fonts)?;
 /// let mut script = Script::parse(&budget, &std::fs::read("subtitles.ass")?, &Options::default())?;
-/// for image in renderer.render(&mut script, 1500)?.images {
+/// let time = Timestamp::from_milliseconds(1500);
+/// for image in renderer.render(&mut script, time)?.images {
 ///     let _ = (image.kind, image.x, image.y, image.colour, image.rows());
 /// }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -185,7 +209,7 @@ impl Renderer {
     /// `Unsupported` when a selected font requires unsupported character
     /// mapping, AAT layout, or default glyph hinting. The previous frame is
     /// kept for comparison after an error.
-    pub fn render(&mut self, script: &mut Script, now: i64) -> Result<Frame<'_>> {
+    pub fn render(&mut self, script: &mut Script, now: Timestamp) -> Result<Frame<'_>> {
         if script.events().is_empty() {
             #[cfg(feature = "work-probe")]
             {
@@ -199,7 +223,7 @@ impl Renderer {
         // One budget bounds the whole frame: every event's evaluation, font
         // selection, shaping, layout and drawing, and collision handling.
         let mut work = WorkBudget::new(self.canvas.settings.work);
-        let change = self.render_frame(script, now, &mut work);
+        let change = self.render_frame(script, now.0, &mut work);
         #[cfg(feature = "work-probe")]
         {
             self.work_spent = work.spent();

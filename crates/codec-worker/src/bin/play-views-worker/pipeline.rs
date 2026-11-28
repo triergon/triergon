@@ -15,7 +15,9 @@ use triergon::{
         mp4::{Mp4IndexJob, Mp4Open, OpenLimits, OpenProgress, PlanLimits},
         probe::{Probe, ProbeProgress, SelectedInput},
     },
-    render::ass::{Fonts, Frame, Options as ScriptOptions, Renderer, Script, Settings, Size},
+    render::ass::{
+        Fonts, Frame, Options as ScriptOptions, Renderer, Script, Settings, Size, Timestamp,
+    },
     run_build,
     session::{
         AudioSession, Canvas, Discard, PcmBlock, Published, QueueLimits, SessionState,
@@ -337,7 +339,8 @@ pub(super) fn play_with_subtitles(
     let settings = Settings::new(Size::new(WIDTH as u32, HEIGHT as u32));
     let mut renderer = Renderer::new(pool, &settings, &Fonts::default())?;
     for &now_ms in times_ms {
-        observer.subtitle(now_ms, renderer.render(&mut script, now_ms)?)?;
+        let time = Timestamp::from_milliseconds(now_ms);
+        observer.subtitle(now_ms, renderer.render(&mut script, time)?)?;
     }
     Ok(())
 }

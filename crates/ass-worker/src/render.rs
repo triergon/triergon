@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use triergon_ass::{
-    Change, Fonts, FrameMargins, Image, ImageKind, Options, Renderer, Script, Settings,
+    Change, Fonts, FrameMargins, Image, ImageKind, Options, Renderer, Script, Settings, Timestamp,
     compat::libass::cache_limits,
 };
 use triergon_core::{Budget, Bytes};
@@ -263,7 +263,7 @@ impl Case<'_> {
         let start = Instant::now();
         let mut frames = |script: &mut Script, frames: Frames_| -> Result<()> {
             for now in frames.times() {
-                let frame = renderer.render(script, now)?;
+                let frame = renderer.render(script, Timestamp::from_milliseconds(now))?;
                 out.frame(now, frame.change, frame.images)?;
             }
             Ok(())

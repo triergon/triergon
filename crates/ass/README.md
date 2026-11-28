@@ -67,7 +67,7 @@ assert!(track.events().is_empty());
 A player renders frames with the fonts it attaches:
 
 ```rust,no_run
-use triergon_ass::{Change, Fonts, Options, Renderer, Script, Settings, Size};
+use triergon_ass::{Change, Fonts, Options, Renderer, Script, Settings, Size, Timestamp};
 use triergon_core::{Budget, Bytes};
 
 let budget = Budget::new(256 << 20)?;
@@ -84,7 +84,8 @@ settings.storage = Some(Size::new(1280, 720)); // the video's size
 let mut renderer = Renderer::new(&budget, &settings, &fonts)?;
 let options = Options { extract_fonts: true, ..Options::default() };
 let mut script = Script::parse(&budget, &std::fs::read("episode.ass")?, &options)?;
-let frame = renderer.render(&mut script, 61_500)?;
+let time = Timestamp::from_milliseconds(61_500);
+let frame = renderer.render(&mut script, time)?;
 if frame.change == Change::None {
     // Keep showing the previous frame's images.
 }
@@ -95,6 +96,9 @@ for image in frame.images {
 }
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+A player with an exact media `Time` can convert it with `Timestamp::try_from`.
+The conversion rounds down to a whole millisecond.
 
 ## Supported
 

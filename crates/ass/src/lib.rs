@@ -32,6 +32,7 @@ pub use evaluate::{
 pub use karaoke::{KaraokeGlyph, Syllable, Syllables};
 pub use render::{
     CacheLimits, Change, Fonts, Frame, FrameMargins, Image, ImageKind, Renderer, Settings, Size,
+    Timestamp,
 };
 pub use script::{
     Alignment, Bold, BorderStyle, ColourSlot, Colours, EmbeddedFont, Encoding, Event, HAlign, Info,

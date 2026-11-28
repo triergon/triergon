@@ -3,7 +3,7 @@ use triergon::{
     AnyReader, Budget, BudgetVec, ContainerReader, Error, PacketInfo, Result, TrackInfo,
     access::{AccessUnitLimits, AccessUnits},
     open_seekable,
-    render::ass::{Fonts, Options, Renderer, Script, Settings, Size},
+    render::ass::{Fonts, Options, Renderer, Script, Settings, Size, Timestamp},
     run_build,
     session::{
         AudioSession, Canvas, PcmBlock, QueueLimits, SessionState, VideoSession, audio_codec,
@@ -146,7 +146,7 @@ pub(super) fn play(
     drop(bytes);
     let settings = Settings::new(Size::new(WIDTH, HEIGHT));
     let mut renderer = Renderer::new(&pool, &settings, &Fonts::default())?;
-    let frame = renderer.render(&mut script, time)?;
+    let frame = renderer.render(&mut script, Timestamp::from_milliseconds(time))?;
     let images = frame
         .images
         .iter()

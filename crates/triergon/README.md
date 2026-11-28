@@ -51,7 +51,7 @@ framing job yields. For AAC, `AccessUnits` supplies ADTS to
 #     renderer: &mut triergon::render::ass::Renderer, script: &mut triergon::render::ass::Script,
 #     time_ms: i64,
 # ) -> Result<(), Box<dyn std::error::Error>> {
-use triergon::{Error, MediaKind, run_build};
+use triergon::{Error, MediaKind, render::ass::Timestamp, run_build};
 
 let mut job = units.packet(packet)?;
 let unit = run_build(|work| job.step(work, cancel))?
@@ -61,7 +61,7 @@ match track.kind() {
     MediaKind::Audio => { audio.feed_packet(&unit)?; audio.pull(None, 0, pcm); }
     _ => {}
 }
-let images = renderer.render(script, time_ms)?.images;
+let images = renderer.render(script, Timestamp::from_milliseconds(time_ms))?.images;
 # let _ = images;
 # Ok(())
 # }
