@@ -27,9 +27,6 @@ pub(crate) mod tables;
 pub(crate) mod vq;
 mod x96;
 
-#[cfg(test)]
-mod synthetic;
-
 pub use pack::Packing;
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 
