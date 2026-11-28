@@ -92,8 +92,8 @@ plan's tracks, or the streams of the transport stream's active program map. An
 MP4 track's codec and configuration record come from its first sample entry,
 which `mp4::PreparedMp4::identify_tracks` reads on request; until then an `mp4a`
 entry names no codec and no record.
-[`triergon-framing`](../framing/README.md)'s `access::AccessUnits` frames a
-track's packets as the access units its decoder takes.
+[`triergon-framing`](../framing/README.md)'s `compat::nal::access::AccessUnits`
+frames a track's packets as the access units its decoder takes.
 
 **Where the packet view ends.** A transport stream delivers source events
 (`Event::Ts`: carriers, tables, PES, faults) and, through `compat::pes`, demux
