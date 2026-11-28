@@ -1,6 +1,6 @@
 //! Bounded Colour/MasteringMetadata fields over the original TrackEntry owner.
 use crate::ebml::{ChildCursor, ChildStep};
-use crate::step::{Required, check};
+use crate::step::check;
 use crate::{
     Error, Result,
     colour::{Colour, MasteringMetadata},
@@ -21,7 +21,7 @@ pub(crate) use crate::ids::{
 pub(crate) struct ColourJob {
     source: SharedBytes,
     cursor: ChildCursor,
-    mastering: Option<ChildCursor>,
+    mastering: Option<(ChildCursor, MasteringMetadata)>,
     out: Colour,
     seen: u16,
     master_seen: u16,
@@ -57,24 +57,17 @@ impl ColourJob {
         }
         result
     }
-    /// Marks a child as seen: `false` for a repeat, which RFC 8794 §12 lets a reader
-    /// ignore (only the first occurrence of these maxOccurs-1 children counts).
-    fn first(seen: &mut u16, bit: u32) -> bool {
-        let mask = 1 << bit;
-        let first = *seen & mask == 0;
-        *seen |= mask;
-        first
-    }
     fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ParseStep<Colour>> {
         loop {
             check(cancel)?;
             if self.done {
                 return Ok(ParseStep::Event(self.out));
             }
-            if let Some(mastering) = &mut self.mastering {
+            if let Some((mastering, out)) = &mut self.mastering {
                 match mastering.step(&self.source, work, cancel)? {
                     ChildStep::Yield => return Ok(ParseStep::Yield),
                     ChildStep::End => {
+                        self.out.mastering = Some(*out);
                         self.mastering = None;
                         continue;
                     }
@@ -82,17 +75,12 @@ impl ColourJob {
                         if !(0x55d1..=0x55da).contains(&child.id) {
                             continue;
                         }
-                        let index = (child.id - 0x55d1) as u32;
-                        if !Self::first(&mut self.master_seen, index) {
+                        let index = (child.id - 0x55d1) as u16;
+                        if !ebml::once(&mut self.master_seen, index) {
                             continue;
                         }
                         let bytes = &self.source[child.payload];
                         let value = ebml::float(bytes, 0., "HDR float width")?;
-                        let out = self
-                            .out
-                            .mastering
-                            .as_mut()
-                            .required("missing mastering builder")?;
                         match index {
                             0..=7 => out.chromaticity[index as usize] = Some(value),
                             8 => out.luminance_max = Some(value),
@@ -107,18 +95,19 @@ impl ColourJob {
                 ChildStep::End => self.done = true,
                 ChildStep::Child(child) => {
                     if child.id == 0x55d0 {
-                        if !Self::first(&mut self.seen, 13) {
+                        if !ebml::once(&mut self.seen, 13) {
                             continue;
                         }
-                        self.out.mastering = Some(MasteringMetadata::default());
-                        self.master_seen = 0;
-                        self.mastering = Some(ChildCursor::new(child.payload));
+                        self.mastering = Some((
+                            ChildCursor::new(child.payload),
+                            MasteringMetadata::default(),
+                        ));
                         continue;
                     }
                     if !(MATRIX_COEFFICIENTS..=MAX_FALL).contains(&child.id) {
                         continue;
                     }
-                    if !Self::first(&mut self.seen, (child.id - MATRIX_COEFFICIENTS) as u32) {
+                    if !ebml::once(&mut self.seen, (child.id - MATRIX_COEFFICIENTS) as u16) {
                         continue;
                     }
                     let bytes = &self.source[child.payload];
