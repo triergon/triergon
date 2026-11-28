@@ -9,6 +9,27 @@ pub(crate) enum Block {
     Long = 1,
 }
 
+/// One value per stream block size.
+#[derive(Debug)]
+#[repr(transparent)]
+pub(crate) struct Blocks<T>(pub(crate) [T; 2]);
+
+impl<T> core::ops::Index<Block> for Blocks<T> {
+    type Output = T;
+
+    #[inline]
+    fn index(&self, block: Block) -> &T {
+        &self.0[block as usize]
+    }
+}
+
+impl<T> core::ops::IndexMut<Block> for Blocks<T> {
+    #[inline]
+    fn index_mut(&mut self, block: Block) -> &mut T {
+        &mut self.0[block as usize]
+    }
+}
+
 /// The window slope two blocks of one size overlap by, `m = blocksize / 2` samples of
 /// `sin(π/2 sin²((i + 1/2) / m · π/2))`, rising and (reversed) falling.
 #[derive(Debug)]
@@ -36,12 +57,11 @@ impl Slope {
 }
 
 /// The slope of each block size.
-#[derive(Debug)]
-pub(crate) struct Slopes([Slope; 2]);
+pub(crate) type Slopes = Blocks<Slope>;
 
 impl Slopes {
     pub(crate) fn new(blocksizes: [usize; 2], budget: &Budget) -> Result<Slopes, Error> {
-        Ok(Slopes([
+        Ok(Blocks([
             Slope::new(blocksizes[0], budget)?,
             Slope::new(blocksizes[1], budget)?,
         ]))
@@ -55,7 +75,7 @@ impl Slopes {
         } else {
             Block::Long
         };
-        &self.0[block as usize]
+        &self[block]
     }
 }
 
@@ -96,6 +116,7 @@ pub(crate) fn fade_out(previous: &[f32], slope: &Slope, out: &mut [f32]) {
     let half = slope.len() / 2;
     let lap = Lap::new(previous, half, out);
     let (w_in, w_out) = (&slope.rising[..half], &slope.falling[..half]);
+    // Adding the silent block’s +0.0 also gives its overlap-add sign of zero.
     for j in 0..half {
         let p = lap.previous[j];
         lap.rising[j] = p * w_out[j] + 0.0;

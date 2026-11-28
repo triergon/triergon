@@ -36,7 +36,7 @@ use mapping::{Mapping, Mode, decouple};
 use residue::Member;
 use setup::{Floor, Setup, ilog};
 use spectra::Spectra;
-use window::{Block, Slopes, fade_out, fold, overlap_add};
+use window::{Block, Blocks, Slopes, fade_out, fold, overlap_add};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,9 +86,9 @@ pub struct Decoder {
     layout: ChannelLayout,
     /// Output plane of each coded channel.
     planes: [u8; ChannelLayout::CAPACITY],
-    blocksizes: [usize; 2],
+    blocksizes: Blocks<usize>,
     setup: Setup,
-    imdct: [Imdct; 2],
+    imdct: Blocks<Imdct>,
     slopes: Slopes,
     /// The spectrum of each channel in the current block.
     spectra: Spectra,
@@ -177,8 +177,8 @@ impl Decoder {
             sample_rate: id.sample_rate,
             layout,
             planes,
-            blocksizes,
-            imdct,
+            blocksizes: Blocks(blocksizes),
+            imdct: Blocks(imdct),
             slopes: Slopes::new(blocksizes, budget)?,
             spectra: Spectra::new(channels, half, budget)?,
             overlap: Spectra::new(channels, half, budget)?,
@@ -227,7 +227,7 @@ impl Decoder {
         let r = &mut LsbReader::new(au);
         let mode = self.read_mode(r).inspect_err(|_| out.clear())?;
         let block = mode.block;
-        let half = self.blocksizes[block as usize] / 2;
+        let half = self.blocksizes[block] / 2;
         let Decoder {
             setup,
             spectra,
@@ -279,16 +279,16 @@ impl Decoder {
 
     /// Inverse MDCT and overlap-add of every channel into `out` (sections 4.3.7, 4.3.8).
     fn synthesize(&mut self, block: Block, out: &mut AudioFrame) -> Result<(), DecodeError> {
-        let half = self.blocksizes[block as usize] / 2;
+        let half = self.blocksizes[block] / 2;
         let quarter = half / 2;
-        let len = self.previous.map_or(0, |previous| {
-            self.blocksizes[previous as usize] / 4 + quarter
-        });
+        let len = self
+            .previous
+            .map_or(0, |previous| self.blocksizes[previous] / 4 + quarter);
         out.try_resize(self.layout.channels(), len, &mut self.output)?;
         out.layout = self.layout;
         out.sample_rate = self.sample_rate;
         out.samples_per_channel = len;
-        let imdct = &mut self.imdct[block as usize];
+        let imdct = &mut self.imdct[block];
         let dct = &mut self.dct[..half];
         for ((spectrum, saved), (floor, &plane)) in self
             .spectra
@@ -297,7 +297,7 @@ impl Decoder {
             .zip(self.floors.iter().zip(&self.planes))
         {
             let lapped = self.previous.map(|previous| {
-                let len = self.blocksizes[previous as usize] / 4;
+                let len = self.blocksizes[previous] / 4;
                 (&saved[..len], self.slopes.between(previous, block))
             });
             let out = &mut out.planes[usize::from(plane)];
