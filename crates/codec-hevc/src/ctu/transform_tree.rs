@@ -178,7 +178,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             self.intra_predict(0, x0, y0, log2, luma_mode);
         }
         if cbf_luma {
-            self.set_blk_area(x0, y0, n, n, |b| b.flags |= F_NZ);
+            self.set_blk_area(x0, y0, n, n, |b| {
+                b.flags = b.flags.union(BlockFlags::NONZERO)
+            });
             self.residual(cu, x0, y0, log2, 0, luma_mode);
         }
         // Chroma
@@ -229,7 +231,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             if !s.avail(xl, yl, lx, ly) {
                 return false;
             }
-            !(constrained && s.blk(lx as u32, ly as u32).flags & F_INTRA == 0)
+            !(constrained && !s.blk(lx as u32, ly as u32).flags.has(BlockFlags::INTRA))
         };
         let (x, y) = (x as i32, y as i32);
         // Left column, bottom to top: r[2n-1-i] = p[-1][i].

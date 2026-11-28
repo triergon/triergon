@@ -6,7 +6,7 @@
 
 use crate::picture::{Frame, Pixel, Plane};
 use crate::ps::{Pps, Sps};
-use crate::state::{BlkInfo, F_NOFILTER, PicState};
+use crate::state::{BlkInfo, BlockFlags, PicState};
 use crate::tables::{BETA_TABLE, TC_TABLE, qpc_from_qpi};
 
 /// Per-lane parameters for 16 lines = four 4-line luma edge segments, for the SIMD kernels.
@@ -361,7 +361,10 @@ fn filter_luma<P: Pixel, const VERT: bool>(
     if tc == 0 {
         return;
     }
-    let (np, nq) = (bp.flags & F_NOFILTER != 0, bq.flags & F_NOFILTER != 0);
+    let (np, nq) = (
+        bp.flags.has(BlockFlags::NO_FILTER),
+        bq.flags.has(BlockFlags::NO_FILTER),
+    );
     if VERT {
         luma_segment_v(d, pos, stride, beta, tc, np, nq, max);
     } else {
@@ -392,8 +395,8 @@ fn filter_chroma<P: Pixel>(
         xs,
         ls,
         tc,
-        bp.flags & F_NOFILTER != 0,
-        bq.flags & F_NOFILTER != 0,
+        bp.flags.has(BlockFlags::NO_FILTER),
+        bq.flags.has(BlockFlags::NO_FILTER),
         max,
     );
 }
@@ -490,8 +493,8 @@ impl EdgeBand<'_> {
                             (
                                 beta,
                                 tc,
-                                bp.flags & F_NOFILTER != 0,
-                                bq.flags & F_NOFILTER != 0,
+                                bp.flags.has(BlockFlags::NO_FILTER),
+                                bq.flags.has(BlockFlags::NO_FILTER),
                             )
                         };
                         any |= tc != 0;
@@ -554,8 +557,8 @@ impl EdgeBand<'_> {
                             let (bp, bq) = (self.block(lx - 1, ly), self.block(lx, ly));
                             (
                                 chroma_tc(bp, bq, self.offsets.at(lx, ly).1, off, bd),
-                                bp.flags & F_NOFILTER != 0,
-                                bq.flags & F_NOFILTER != 0,
+                                bp.flags.has(BlockFlags::NO_FILTER),
+                                bq.flags.has(BlockFlags::NO_FILTER),
                             )
                         } else {
                             (0, true, true)
@@ -625,8 +628,8 @@ impl EdgeBand<'_> {
                         (
                             beta,
                             tc,
-                            bp.flags & F_NOFILTER != 0,
-                            bq.flags & F_NOFILTER != 0,
+                            bp.flags.has(BlockFlags::NO_FILTER),
+                            bq.flags.has(BlockFlags::NO_FILTER),
                         )
                     };
                     any |= tc != 0;
@@ -679,8 +682,8 @@ impl EdgeBand<'_> {
                         let (bp, bq) = (self.block(lx, ly - 1), self.block(lx, ly));
                         (
                             chroma_tc(bp, bq, self.offsets.at(lx, ly).1, off, bd),
-                            bp.flags & F_NOFILTER != 0,
-                            bq.flags & F_NOFILTER != 0,
+                            bp.flags.has(BlockFlags::NO_FILTER),
+                            bq.flags.has(BlockFlags::NO_FILTER),
                         )
                     } else {
                         (0, true, true)

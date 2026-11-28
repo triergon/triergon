@@ -196,12 +196,12 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         if self.sh.slice_type != SliceType::I {
             let mut inc = 0;
             if self.avail(x0, y0, x0 as i32 - 1, y0 as i32)
-                && self.blk(x0 - 1, y0).flags & F_SKIP != 0
+                && self.blk(x0 - 1, y0).flags.has(BlockFlags::SKIP)
             {
                 inc += 1;
             }
             if self.avail(x0, y0, x0 as i32, y0 as i32 - 1)
-                && self.blk(x0, y0 - 1).flags & F_SKIP != 0
+                && self.blk(x0, y0 - 1).flags.has(BlockFlags::SKIP)
             {
                 inc += 1;
             }
@@ -225,14 +225,14 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         // QpY is stored with the block info now and rewritten at the end of the CU only if
         // a cu_qp_delta in this CU changed it.
         let qp_start = self.qp_y;
-        let info = |flags: u8| BlkInfo {
+        let info = |flags: BlockFlags| BlkInfo {
             flags,
             depth: d,
             ipm: 1,
             qp: qp_start as i8,
         };
         if skip {
-            self.fill_blk(x0, y0, n, n, info(F_SKIP));
+            self.fill_blk(x0, y0, n, n, info(BlockFlags::SKIP));
             self.prediction_unit(&cu, x0, y0, n, n, 0, true)?;
         } else {
             let intra = if self.sh.slice_type != SliceType::I {
@@ -246,7 +246,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 cu.part = self.parse_part_mode(intra, log2);
             }
             cu.intra_split = intra && cu.part == Partition::Quarters;
-            let flags = if intra { F_INTRA } else { 0 };
+            let flags = if intra {
+                BlockFlags::INTRA
+            } else {
+                BlockFlags::EMPTY
+            };
             self.fill_blk(x0, y0, n, n, info(flags));
             if intra {
                 // Intra blocks have no motion.
@@ -262,11 +266,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                     self.pcm_sample(x0, y0, log2)?;
                     let f = if self.sps.pcm_loop_filter_disabled {
                         self.st.any_nofilter = true;
-                        F_NOFILTER | F_PCM
+                        BlockFlags::PCM.union(BlockFlags::NO_FILTER)
                     } else {
-                        F_PCM
+                        BlockFlags::PCM
                     };
-                    self.set_blk_area(x0, y0, n, n, |b| b.flags |= f);
+                    self.set_blk_area(x0, y0, n, n, |b| b.flags = b.flags.union(f));
                 } else {
                     self.parse_intra_modes(&mut cu)?;
                 }
@@ -326,7 +330,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         }
         if bypass {
             self.st.any_nofilter = true;
-            self.set_blk_area(x0, y0, n, n, |b| b.flags |= F_NOFILTER);
+            self.set_blk_area(x0, y0, n, n, |b| {
+                b.flags = b.flags.union(BlockFlags::NO_FILTER)
+            });
         }
         // Final QpY for this CU (deblocking, prediction of later groups).
         if self.qp_y != qp_start {
@@ -540,7 +546,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             return 1;
         }
         let b = self.blk(xn as u32, yn as u32);
-        if b.flags & F_INTRA == 0 || b.flags & F_PCM != 0 {
+        if !b.flags.has(BlockFlags::INTRA) || b.flags.has(BlockFlags::PCM) {
             return 1;
         }
         if is_b && (yn as u32) < ((yp >> self.log2_ctb) << self.log2_ctb) {

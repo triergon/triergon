@@ -7,7 +7,7 @@
 
 use crate::picture::{Frame, Pixel, Plane};
 use crate::ps::{Layout, Pps, Sps};
-use crate::state::{F_NOFILTER, PicState, SaoKind};
+use crate::state::{BlockFlags, PicState, SaoKind};
 
 /// Table 8-13 hPos / vPos per SaoEoClass.
 const EO_POS: [[(i32, i32); 2]; 4] = [
@@ -61,7 +61,7 @@ pub(crate) fn sao_band<P: Pixel>(
             let mut f = false;
             for y in (y0 >> 2)..(y1 >> 2) {
                 for x in (x0 >> 2)..(x1 >> 2) {
-                    f |= st.blk[y * st.w4 + x].flags & F_NOFILTER != 0;
+                    f |= st.blk[y * st.w4 + x].flags.has(BlockFlags::NO_FILTER);
                 }
             }
             f
@@ -350,7 +350,10 @@ fn restore_unfiltered<P: Pixel>(
     for y in y0..y0 + h {
         for x in x0..x0 + w {
             let (lx, ly) = ((x << shift) as usize, (y << shift) as usize);
-            if st.blk[(ly >> 2) * st.w4 + (lx >> 2)].flags & F_NOFILTER != 0 {
+            if st.blk[(ly >> 2) * st.w4 + (lx >> 2)]
+                .flags
+                .has(BlockFlags::NO_FILTER)
+            {
                 d.data[y as usize * ds + x as usize] = s.data[(y - sy0) as usize * ss + x as usize];
             }
         }

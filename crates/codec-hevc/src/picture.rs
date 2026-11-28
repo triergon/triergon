@@ -267,7 +267,28 @@ pub(crate) struct ColMv {
     pub(crate) mv: [Mv; 2],
     pub(crate) ref_poc: [i32; 2],
     /// bit0/1: predFlagL0/L1, bit2/3: L0/L1 reference was long-term.
-    pub(crate) flags: u8,
+    flags: u8,
+}
+
+impl ColMv {
+    #[inline]
+    pub(crate) fn set_reference(&mut self, list: usize, poc: i32, long_term: bool) {
+        self.ref_poc[list] = poc;
+        self.flags |= 1 << list;
+        if long_term {
+            self.flags |= 4 << list;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn predicts_from(&self, list: usize) -> bool {
+        self.flags & (1 << list) != 0
+    }
+
+    #[inline]
+    pub(crate) fn uses_long_term(&self, list: usize) -> bool {
+        self.flags & (4 << list) != 0
+    }
 }
 
 /// Collocated motion of a picture, `w16` blocks to a row.

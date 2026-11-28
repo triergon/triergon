@@ -187,12 +187,11 @@ fn bs_at(
     sp: usize,
     sq: usize,
 ) -> u8 {
-    let fp = blk[ip].flags;
-    let fq = blk[iq].flags;
-    if (fp | fq) & F_INTRA != 0 {
+    let flags = blk[ip].flags.union(blk[iq].flags);
+    if flags.has(BlockFlags::INTRA) {
         return 2;
     }
-    if tu_edge && (fp | fq) & F_NZ != 0 {
+    if tu_edge && flags.has(BlockFlags::NONZERO) {
         return 1;
     }
     let mp = &motion[ip];

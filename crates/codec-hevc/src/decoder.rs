@@ -394,6 +394,7 @@ impl Context {
             beta_offset_div2: sh.beta_offset_div2,
             tc_offset_div2: sh.tc_offset_div2,
             lf_across_slices: sh.loop_filter_across_slices,
+            // Only indices in an active reference list are read.
             ref_poc: [[i32::MIN; 16]; 2],
             ref_lt: [[false; 16]; 2],
         };
@@ -755,18 +756,12 @@ impl Context {
                     if !m.is_inter() {
                         continue;
                     }
-                    let mut c = ColMv {
-                        mv: m.mv,
-                        ref_poc: [0; 2],
-                        flags: 0,
-                    };
+                    let mut c = ColMv::default();
+                    c.mv = m.mv;
                     for l in 0..2 {
                         if m.ref_idx[l] >= 0 {
-                            c.flags |= 1 << l;
-                            c.ref_poc[l] = si.ref_poc[l][m.ref_idx[l] as usize];
-                            if si.ref_lt[l][m.ref_idx[l] as usize] {
-                                c.flags |= 4 << l;
-                            }
+                            let index = m.ref_idx[l] as usize;
+                            c.set_reference(l, si.ref_poc[l][index], si.ref_lt[l][index]);
                         }
                     }
                     *out = c;

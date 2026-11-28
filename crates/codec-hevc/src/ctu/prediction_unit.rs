@@ -214,7 +214,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 && yc + h as i32 <= yn
                 && xc + w as i32 > xn)
         };
-        avail && self.blk(xn as u32, yn as u32).flags & F_INTRA == 0
+        avail && !self.blk(xn as u32, yn as u32).flags.has(BlockFlags::INTRA)
     }
 
     #[inline(never)]
@@ -472,8 +472,8 @@ impl<P: Pixel> SliceDecoder<'_, P> {
 
     fn col_mv(&self, col: &ColMotion, x: u32, y: u32, ref_idx: usize, lx: usize) -> Option<Mv> {
         let cm = col.data[(y >> 4) as usize * col.w16 + (x >> 4) as usize];
-        let p0 = cm.flags & 1 != 0;
-        let p1 = cm.flags & 2 != 0;
+        let p0 = cm.predicts_from(0);
+        let p1 = cm.predicts_from(1);
         if !p0 && !p1 {
             return None;
         }
@@ -488,7 +488,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         } else {
             0
         };
-        let col_lt = cm.flags & (4 << l) != 0;
+        let col_lt = cm.uses_long_term(l);
         let cur = &self.refs.list[lx][ref_idx];
         if cur.lt != col_lt {
             return None;

@@ -4,18 +4,35 @@ use crate::cabac::ctx;
 use crate::picture::PuMotion;
 use triergon_codec::{Budget, BudgetVec, Error};
 
-pub(crate) const F_INTRA: u8 = 1;
-pub(crate) const F_SKIP: u8 = 2;
-/// Samples must not be modified by the in-loop filters (PCM with pcm_loop_filter_disabled_flag,
-/// or cu_transquant_bypass_flag).
-pub(crate) const F_NOFILTER: u8 = 4;
-pub(crate) const F_PCM: u8 = 8;
-/// The luma transform block covering this 4x4 block has non-zero coefficients.
-pub(crate) const F_NZ: u8 = 16;
+/// Coding and filtering state packed into one byte per 4x4 block.
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(transparent)]
+pub(crate) struct BlockFlags(u8);
+
+impl BlockFlags {
+    pub(crate) const EMPTY: Self = Self(0);
+    pub(crate) const INTRA: Self = Self(1);
+    pub(crate) const SKIP: Self = Self(2);
+    /// PCM with filtering disabled, or transquant bypass.
+    pub(crate) const NO_FILTER: Self = Self(4);
+    pub(crate) const PCM: Self = Self(8);
+    /// The covering luma transform block has nonzero coefficients.
+    pub(crate) const NONZERO: Self = Self(16);
+
+    #[inline]
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline]
+    pub(crate) fn has(self, flag: Self) -> bool {
+        self.0 & flag.0 != 0
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct BlkInfo {
-    pub(crate) flags: u8,
+    pub(crate) flags: BlockFlags,
     pub(crate) depth: u8,
     pub(crate) ipm: u8,
     pub(crate) qp: i8,
