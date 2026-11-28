@@ -72,7 +72,8 @@ pub enum ElementEvent {
         /// The element ID of the Segment or Cluster.
         id: u64,
         /// Source byte offset where it ended: the end of its payload, or for an
-        /// unknown size the start of the element that closed it or the end of the source.
+        /// unknown size the enclosing Segment's end, the start of the element that
+        /// closed it, or the end of the source.
         offset: u64,
         /// The reader input generation it ended in.
         generation: u64,
@@ -416,7 +417,7 @@ impl ElementReader {
             }
             self.expected_cluster = false;
         }
-        if matches!(self.document, Document::Ended) {
+        if matches!(self.document, Document::Ended) && header.id != VOID {
             return Err(Error::Unsupported("element after finite Segment"));
         }
         self.check_parent(header, self.document.segment_end())?;
@@ -633,6 +634,9 @@ impl ElementReader {
                 Phase::Done => return Ok(ParseStep::Finished),
                 Phase::Eof => {
                     if let Some(master) = self.cluster.take() {
+                        if self.document.segment_end() == Some(self.position()) {
+                            self.phase = Phase::Between;
+                        }
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
                     if let Document::Segment(master) = self.document {
@@ -657,6 +661,11 @@ impl ElementReader {
                     if let Document::Segment(master) = self.document
                         && master.end == Some(self.position())
                     {
+                        if self.cluster.is_some() {
+                            // A known parent boundary also ends an unknown-size child.
+                            self.phase = Phase::Eof;
+                            continue;
+                        }
                         self.document = Document::Ended;
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }

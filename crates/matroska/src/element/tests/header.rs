@@ -55,6 +55,40 @@ fn provide_prefix(reader: &mut ElementReader, pool: &Budget, source: &[u8], chun
 }
 
 #[test]
+fn unknown_cluster_ends_at_its_finite_segment_before_trailing_void() {
+    let mut cluster = vec![0x1f, 0x43, 0xb6, 0x75, 0xff];
+    cluster.extend(element(TIMESTAMP, &[0]));
+    let mut source = crate::ebml_kit::mkv(&cluster);
+    let segment_end = source.len() as u64;
+    source.extend(element(VOID, b"padding"));
+
+    for chunk in [1, 8192] {
+        let pool = Budget::new(64 * 1024).unwrap();
+        let mut reader = reader(&pool);
+        let cancel = AtomicBool::new(false);
+        let mut ended = Vec::new();
+        let mut skipped_void = false;
+        for _ in 0..128 {
+            match reader.step(&mut WorkBudget::new(8192), &cancel).unwrap() {
+                ParseStep::NeedInput(_) => provide_prefix(&mut reader, &pool, &source, chunk),
+                ParseStep::Event(ElementEvent::End { id, offset, .. }) => ended.push((id, offset)),
+                ParseStep::Event(ElementEvent::Skipped(header)) if header.id == VOID => {
+                    assert_eq!(ended, [(CLUSTER, segment_end), (SEGMENT, segment_end)]);
+                    assert_eq!(header.start, segment_end);
+                    skipped_void = true;
+                }
+                ParseStep::Finished => break,
+                ParseStep::Event(_) | ParseStep::Yield => (),
+                ParseStep::Backpressure { .. } => panic!("ample pool"),
+            }
+        }
+        assert!(skipped_void);
+        assert_eq!(ended, [(CLUSTER, segment_end), (SEGMENT, segment_end)]);
+        assert_eq!(reader.position(), source.len() as u64);
+    }
+}
+
+#[test]
 fn header_loop_widths_fragmentation_and_literal_work_keep_source_and_owners() {
     for width in 1..=8 {
         for chunk in [1, 7, 8192] {
