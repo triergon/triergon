@@ -205,6 +205,39 @@ impl Motion {
     }
 }
 
+/// A field of a frame. Its value is the field's bit in DecodedFields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Field {
+    Top = 1,
+    Bottom = 2,
+}
+
+impl Field {
+    /// The order of field samples and picture order counts.
+    pub(crate) const ALL: [Self; 2] = [Self::Top, Self::Bottom];
+
+    #[inline]
+    pub(crate) fn index(self) -> usize {
+        self as usize - 1
+    }
+
+    #[inline]
+    pub(crate) fn structure(self) -> Structure {
+        match self {
+            Self::Top => Structure::Top,
+            Self::Bottom => Structure::Bottom,
+        }
+    }
+
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+}
+
 /// A coded or reference picture: a frame or one of its fields. A field's
 /// discriminant is its bit in [`DecodedFields`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -217,9 +250,6 @@ pub(crate) enum Structure {
 }
 
 impl Structure {
-    /// Both fields, in the order their counts and motion are kept.
-    pub(crate) const FIELDS: [Structure; 2] = [Structure::Top, Structure::Bottom];
-
     pub(crate) fn is_field(self) -> bool {
         self != Structure::Frame
     }
@@ -233,9 +263,13 @@ impl Structure {
         }
     }
 
-    /// A field's position in `[top, bottom]` arrays; a frame has none (it panics).
-    pub(crate) fn index(self) -> usize {
-        (self as u8 - 1) as usize
+    #[inline]
+    pub(crate) fn field(self) -> Option<Field> {
+        match self {
+            Structure::Frame => None,
+            Structure::Top => Some(Field::Top),
+            Structure::Bottom => Some(Field::Bottom),
+        }
     }
 
     /// The field marking of the picture buffer that a field has (a frame: the top field's).
@@ -259,12 +293,8 @@ pub(crate) enum DecodedFields {
 }
 
 impl DecodedFields {
-    pub(crate) fn include(&mut self, structure: Structure) {
-        let field = if structure == Structure::Frame {
-            Self::Both as u8
-        } else {
-            structure as u8
-        };
+    pub(crate) fn include(&mut self, field: Option<Field>) {
+        let field = field.map_or(Self::Both as u8, |field| field as u8);
         *self = match *self as u8 | field {
             1 => Self::Top,
             2 => Self::Bottom,
@@ -334,7 +364,7 @@ impl FrameStore {
         }
     }
     /// The field `field` is decoded.
-    pub(crate) fn has_field(&self, field: Structure) -> bool {
+    pub(crate) fn has_field(&self, field: Field) -> bool {
         self.fields as u8 & field as u8 != 0
     }
     /// PicOrderCnt of the frame / complementary field pair (8-1): min of the decoded fields.

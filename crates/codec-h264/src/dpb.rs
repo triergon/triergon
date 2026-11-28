@@ -3,7 +3,7 @@
 //! the frame stores in the decoded picture buffer, which keeps their marking.
 
 use crate::DecodeError;
-use crate::picture::{FrameStore, RefPic, Structure, ref_id};
+use crate::picture::{Field, FrameStore, RefPic, Structure, ref_id};
 use crate::ps::{PocType, Sps};
 use crate::slice::{ListModification, Mmco, SliceHeader, SliceType};
 use triergon_framing::picture_output::{Entry, Marking, View};
@@ -227,14 +227,14 @@ impl PicNums {
     }
 }
 
-fn field_ref(dpb: &[View<'_, FrameStore>], idx: usize, par: Structure) -> RefPic {
+fn field_ref(dpb: &[View<'_, FrameStore>], idx: usize, par: Field) -> RefPic {
     let fs = dpb[idx].store();
     RefPic {
         idx,
-        parity: par,
+        parity: par.structure(),
         poc: fs.poc[par.index()],
-        long: dpb[idx].mark(par) == Marking::LongTerm,
-        id: ref_id(fs.uid, par),
+        long: dpb[idx].mark(par.structure()) == Marking::LongTerm,
+        id: ref_id(fs.uid, par.structure()),
     }
 }
 
@@ -253,12 +253,12 @@ fn frame_ref(dpb: &[View<'_, FrameStore>], idx: usize) -> RefPic {
 fn fields_from_frames(
     dpb: &[View<'_, FrameStore>],
     frames: &[usize],
-    cur_par: Structure,
+    cur_par: Field,
     kind: Marking,
     out: &mut Vec<RefPic>,
 ) {
-    let has = |i: usize, par: Structure| -> bool {
-        dpb[i].store().has_field(par) && dpb[i].mark(par) == kind
+    let has = |i: usize, par: Field| -> bool {
+        dpb[i].store().has_field(par) && dpb[i].mark(par.structure()) == kind
     };
     let mut same: Vec<usize> = frames
         .iter()
@@ -310,8 +310,8 @@ pub(crate) fn init_ref_lists(
     let mut l0 = Vec::new();
     let mut l1 = Vec::new();
     let is_b = st == SliceType::B;
-    let field = nums.structure.is_field();
-    if !field {
+    let field = nums.structure.field();
+    if field.is_none() {
         let short: Vec<usize> = (0..dpb.len())
             .filter(|&i| dpb[i].is_short_frame() && !dpb[i].non_existing_bframe(is_b))
             .collect();
@@ -351,14 +351,13 @@ pub(crate) fn init_ref_lists(
             );
             l1.extend(long.iter().map(|&i| frame_ref(dpb, i)));
         }
-    } else {
-        let cur_par = nums.structure;
+    } else if let Some(cur_par) = field {
         // Either decoded field is marked `kind`.
         let any = |i: usize, kind: Marking| -> bool {
             let d = &dpb[i];
-            Structure::FIELDS
+            Field::ALL
                 .into_iter()
-                .any(|par| d.store().has_field(par) && d.mark(par) == kind)
+                .any(|par| d.store().has_field(par) && d.mark(par.structure()) == kind)
         };
         let short: Vec<usize> = (0..dpb.len())
             .filter(|&i| any(i, Marking::ShortTerm) && !dpb[i].non_existing_bframe(is_b))
@@ -370,8 +369,8 @@ pub(crate) fn init_ref_lists(
         let entry_poc = |i: usize| -> i32 {
             let d = &dpb[i];
             let mut v = i32::MAX;
-            for par in Structure::FIELDS {
-                if d.store().has_field(par) && d.mark(par) == Marking::ShortTerm {
+            for par in Field::ALL {
+                if d.store().has_field(par) && d.mark(par.structure()) == Marking::ShortTerm {
                     v = v.min(d.store().poc[par.index()]);
                 }
             }
@@ -437,8 +436,11 @@ pub(crate) fn modify_ref_list(
                     return Some(frame_ref(dpb, i));
                 }
             } else {
-                for par in Structure::FIELDS {
-                    if fs.has_field(par) && d.mark(par) == kind && num(fs, par) == pn {
+                for par in Field::ALL {
+                    if fs.has_field(par)
+                        && d.mark(par.structure()) == kind
+                        && num(fs, par.structure()) == pn
+                    {
                         return Some(field_ref(dpb, i, par));
                     }
                 }
@@ -503,9 +505,9 @@ pub(crate) fn modify_ref_list(
 
 /// Unmarks every field of `entry` marked `marking`.
 fn unmark(entry: &mut Entry<'_, FrameStore>, marking: Marking) {
-    for par in Structure::FIELDS {
-        if entry.mark(par) == marking {
-            entry.set_marking(Some(par.parity()), Marking::Unused);
+    for par in Field::ALL {
+        if entry.mark(par.structure()) == marking {
+            entry.set_marking(Some(par.structure().parity()), Marking::Unused);
         }
     }
 }
@@ -664,13 +666,13 @@ fn short_term_picture(
                 found = Some((i, Structure::Frame));
             }
         } else {
-            for par in Structure::FIELDS {
+            for par in Field::ALL {
                 if fs.has_field(par)
-                    && d.mark(par) == Marking::ShortTerm
-                    && nums.pic_num(fs, par) == pn
-                    && !(cur.is(i) && par == nums.structure)
+                    && d.mark(par.structure()) == Marking::ShortTerm
+                    && nums.pic_num(fs, par.structure()) == pn
+                    && !(cur.is(i) && par.structure() == nums.structure)
                 {
-                    found = Some((i, par));
+                    found = Some((i, par.structure()));
                 }
             }
         }
@@ -697,13 +699,13 @@ fn remove_long_term_picture(
                 d.set_marking(None, Marking::Unused);
             }
         } else {
-            for par in Structure::FIELDS {
+            for par in Field::ALL {
                 if d.store().has_field(par)
-                    && d.mark(par) == Marking::LongTerm
-                    && nums.long_term_pic_num(d.store(), par) == lpn
-                    && !(cur.is(i) && par == nums.structure)
+                    && d.mark(par.structure()) == Marking::LongTerm
+                    && nums.long_term_pic_num(d.store(), par.structure()) == lpn
+                    && !(cur.is(i) && par.structure() == nums.structure)
                 {
-                    d.set_marking(Some(par.parity()), Marking::Unused);
+                    d.set_marking(Some(par.structure().parity()), Marking::Unused);
                 }
             }
         }

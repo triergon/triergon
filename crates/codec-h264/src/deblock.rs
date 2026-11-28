@@ -735,9 +735,9 @@ fn advance(pic: &mut CurPic, all: bool) {
         return;
     }
     pic.dbk.next = end;
-    let field_pic = pic.structure.is_field();
-    let (vy, vc) = if field_pic {
-        let par = pic.structure.index();
+    let field = pic.structure.field();
+    let (vy, vc) = if let Some(field) = field {
+        let par = field.index();
         (
             View {
                 base: par * pic.buf.width,

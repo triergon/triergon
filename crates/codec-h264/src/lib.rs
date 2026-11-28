@@ -41,8 +41,8 @@ use nal::{parse_header, unescape};
 use output::output_picture;
 pub use output::{ColourDescription, Picture, Plane};
 use picture::{
-    Coding, DecodedFields, FrameBuf, FrameStore, MacroblockFlags, Motion, OutputInfo, RefPic,
-    Structure,
+    Coding, DecodedFields, Field, FrameBuf, FrameStore, MacroblockFlags, Motion, OutputInfo,
+    RefPic, Structure,
 };
 use ps::{PocType, Pps, Sps, Vui};
 use slice::{Mmco, RefPicMarking, SliceHeader, SliceType};
@@ -111,7 +111,7 @@ enum Target {
     /// A frame or first field: the frame store it takes when it is finished.
     New(FrameStore),
     /// A second field: the stored frame store of its first field.
-    SecondField(PictureId),
+    SecondField(PictureId, Field),
 }
 
 #[derive(Debug)]
@@ -302,7 +302,7 @@ fn keep_decoded(
     if spare_motion.len() < MAX_SPARE {
         spare_motion.push(spare);
     }
-    fs.fields.include(structure);
+    fs.fields.include(structure.field());
     PictureScratch {
         mbs: pic.mbs,
         slices: pic.slices,
@@ -342,7 +342,7 @@ fn target_store<'a>(
 ) -> Option<&'a mut FrameStore> {
     match target {
         Target::New(fs) => Some(fs),
-        Target::SecondField(id) => dpb.picture_mut(*id),
+        Target::SecondField(id, _) => dpb.picture_mut(*id),
     }
 }
 
@@ -642,9 +642,9 @@ impl Decoder {
             self.close_pending_field();
         }
         let (poc, fno) = dpb::compute_poc(sps, sh, &self.poc_state);
-        let mut target = match first {
-            Some(id) => Target::SecondField(id),
-            None => Target::New(self.alloc_store(sps)?),
+        let mut target = match (first, structure.field()) {
+            (Some(id), Some(field)) => Target::SecondField(id, field),
+            _ => Target::New(self.alloc_store(sps)?),
         };
         let pic = match self.prepare_picture(sps, sh, structure, poc, &mut target) {
             Ok(pic) => pic,
@@ -679,8 +679,11 @@ impl Decoder {
     ) -> Result<CurPic, DecodeError> {
         let w = sps.pic_width_in_mbs as usize;
         let fh = sps.frame_height_in_mbs() as usize;
-        let second_field = matches!(target, Target::SecondField(_));
-        if !second_field {
+        let second_field = match target {
+            Target::SecondField(_, field) => Some(*field),
+            Target::New(_) => None,
+        };
+        if second_field.is_none() {
             // The buffer's room for the picture once it is finished.
             self.dpb.try_reserve(1)?;
         }
@@ -716,7 +719,7 @@ impl Decoder {
         let mut buf = match fs.buf.take().map(Arc::try_unwrap) {
             Some(Ok(b)) => b,
             // Still held by an output picture: the second field needs the first field's samples.
-            Some(Err(a)) if second_field => match a.try_clone() {
+            Some(Err(a)) if second_field.is_some() => match a.try_clone() {
                 Ok(b) => b,
                 Err(error) => {
                     fs.buf = Some(a);
@@ -737,8 +740,8 @@ impl Decoder {
             }
             None => recycle_buf(&mut self.spare_bufs, w * 16, fh * 16, &self.budget)?,
         };
-        if second_field {
-            fs.poc[structure.index()] = poc[structure.index()];
+        if let Some(field) = second_field {
+            fs.poc[field.index()] = poc[field.index()];
         } else {
             fs.fields = DecodedFields::Empty;
             fs.coding = if sh.structure.is_field() {
@@ -954,7 +957,7 @@ impl Decoder {
         // frame is one of them, visible to it.
         let dpb = dpb::by_number(self.dpb.entries().collect());
         pic.first_field = match active.target {
-            Target::SecondField(id) => dpb.iter().position(|d| d.id() == id),
+            Target::SecondField(id, _) => dpb.iter().position(|d| d.id() == id),
             Target::New(_) => None,
         };
         // Reference lists.
@@ -1078,7 +1081,7 @@ impl Decoder {
         self.carry_picture_order(&mut target, sh, a.poc_base, a.poc, mmco5, is_ref);
         // Removal before storage (C.4.4): an IDR picture or mmco 5 outputs or discards every
         // prior picture; a second field does neither.
-        let second_field = matches!(target, Target::SecondField(_));
+        let second_field = matches!(target, Target::SecondField(..));
         self.dpb.avc_remove(
             AvcPicture {
                 idr: sh.is_idr() && !second_field,
@@ -1121,7 +1124,7 @@ impl Decoder {
         if is_ref {
             let mut entries = dpb::by_number(self.dpb.entries_mut().collect());
             let first = match target {
-                Target::SecondField(id) => entries.iter().position(|e| e.id() == *id),
+                Target::SecondField(id, _) => entries.iter().position(|e| e.id() == *id),
                 Target::New(_) => None,
             };
             let mut cur = match first {
@@ -1263,10 +1266,10 @@ impl Decoder {
                     Err(refused) => self.free.push(refused.picture),
                 }
             }
-            Target::SecondField(id) => {
+            Target::SecondField(id, second_field) => {
                 if let Some(mut first) = self.dpb.entry(id) {
                     let second = NewPicture {
-                        poc: first.picture().poc[structure.index()],
+                        poc: first.picture().poc[second_field.index()],
                         output: true,
                         marking: first.marking(structure.parity()),
                         field,

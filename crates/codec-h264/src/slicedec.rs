@@ -6,7 +6,7 @@ use crate::cabac::Cabac;
 use crate::cavlc::{self, CavlcTables};
 use crate::mbdec::Cavlc;
 use crate::mbinfo::{Kind, MbInfo, MbWidth, SliceDbk};
-use crate::picture::{FrameBuf, FrameStore, Motion, RefPic, Structure};
+use crate::picture::{Field, FrameBuf, FrameStore, Motion, RefPic, Structure};
 use crate::slice::{SliceHeader, SliceType};
 use core::num::NonZeroU16;
 use triergon_bitstream::BitReader;
@@ -270,7 +270,7 @@ impl<'a> SliceDecoder<'a> {
                     stride_y: sy * 2,
                     off_c: (py * 16 + bot) * sc + mbx * 8,
                     stride_c: sc * 2,
-                    field_parity: Structure::FIELDS[bot],
+                    field_parity: Field::ALL[bot].structure(),
                 }
             } else {
                 MbGeom {
@@ -285,18 +285,9 @@ impl<'a> SliceDecoder<'a> {
             }
         } else {
             let (mbx, mby) = p.w.split(addr);
-            if p.structure == Structure::Frame {
-                MbGeom {
-                    mbx,
-                    y_pic: mby * 16,
-                    off_y: mby * 16 * sy + mbx * 16,
-                    stride_y: sy,
-                    off_c: mby * 8 * sc + mbx * 8,
-                    stride_c: sc,
-                    field_parity: Structure::Frame,
-                }
-            } else {
-                let par = p.structure.index();
+            let field = p.structure.field();
+            if let Some(field) = field {
+                let par = field.index();
                 MbGeom {
                     mbx,
                     y_pic: mby * 16,
@@ -305,6 +296,16 @@ impl<'a> SliceDecoder<'a> {
                     off_c: (mby * 16 + par) * sc + mbx * 8,
                     stride_c: sc * 2,
                     field_parity: p.structure,
+                }
+            } else {
+                MbGeom {
+                    mbx,
+                    y_pic: mby * 16,
+                    off_y: mby * 16 * sy + mbx * 16,
+                    stride_y: sy,
+                    off_c: mby * 8 * sc + mbx * 8,
+                    stride_c: sc,
+                    field_parity: Structure::Frame,
                 }
             }
         }

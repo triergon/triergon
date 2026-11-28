@@ -6,7 +6,7 @@ use crate::mbinfo::Kind;
 use crate::mc::{
     NARROW_IN_SCRATCH, PlaneRef, chroma_mc, luma_mc, weight_bi, weight_bi_narrow, weight_uni,
 };
-use crate::picture::{Coding, FrameBuf, MacroblockFlags, Motion, RefPic, Structure, ref_id};
+use crate::picture::{Coding, Field, FrameBuf, MacroblockFlags, Motion, RefPic, Structure, ref_id};
 use crate::slicedec::{MbGeom, SliceCtx, SliceDecoder, Wp};
 use crate::tables::{B_SUB_TYPES, SUB_PARTS};
 
@@ -197,7 +197,7 @@ impl SliceDecoder<'_> {
             let f = *l.get((r >> 1) as usize)?;
             // An even index is the field of the current MB's parity, an odd one the other.
             let field = (self.cur & 1) ^ (r & 1) as usize;
-            let par = Structure::FIELDS[field];
+            let par = Field::ALL[field].structure();
             let st = self.refs.dpb[f.idx];
             // A frame of a frame list is short-term or long-term in both fields.
             Some(RefPic {
@@ -623,8 +623,7 @@ impl SliceDecoder<'_> {
             let b = (st.poc[1] - cur_poc).abs();
             t < b
         };
-        if self.pic.structure.is_field() {
-            // Current is a field.
+        if let Some(field) = self.pic.structure.field() {
             match st.coding {
                 Coding::Fields => {
                     motion = &st.motion[usize::from(col.parity == Structure::Bottom)];
@@ -652,7 +651,7 @@ impl SliceDecoder<'_> {
                         ym = (2 * ycol) % 16;
                         vs = VertScale::FrmToFld;
                     } else {
-                        mb_col = 2 * cur + self.pic.structure.index();
+                        mb_col = 2 * cur + field.index();
                         ym = ycol;
                         vs = VertScale::One;
                     }
