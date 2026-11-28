@@ -29,7 +29,6 @@ pub struct SectionHeader {
 
 fn header(section: &Section, id: u8) -> Result<SectionHeader> {
     let data = section.bytes().as_ref();
-    // Shared PSI header decoding added 16,522 instructions across the playback views.
     if data.len() < 12 || data[0] != id || section.crc_remainder() != Some(0) {
         return Err(Error::Invalid("PSI table identity/CRC"));
     }
@@ -38,14 +37,7 @@ fn header(section: &Section, id: u8) -> Result<SectionHeader> {
     if data[1] & 0xc0 != 0x80 || data[6] > data[7] {
         return Err(Error::Invalid("PSI syntax/section number"));
     }
-    Ok(SectionHeader {
-        table_id: id,
-        extension: u16::from_be_bytes([data[3], data[4]]),
-        version: (data[5] >> 1) & 31,
-        current_next: data[5] & 1 != 0,
-        section_number: data[6],
-        last_section_number: data[7],
-    })
+    Ok(fields::section_header(data, id))
 }
 
 /// A cooperative table parse outcome, governed by the caller’s work grant.
