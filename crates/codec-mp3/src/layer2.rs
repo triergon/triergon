@@ -6,7 +6,7 @@ use triergon_bitstream::CachedBitReader;
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegVersion};
 
 use crate::subband::{dequantize, joint_bound, scalefactor};
-use crate::synthesis::Synthesis;
+use crate::synthesis::{LeeFactors, Synthesis};
 
 /// A quantizer of Table B.4.
 #[derive(Clone, Copy, Debug)]
@@ -157,6 +157,7 @@ pub(crate) fn decode(
     synthesis: &mut [Synthesis; 2],
     planes: &mut [Vec<f32>],
 ) {
+    let lee = LeeFactors::shared();
     let channels = usize::from(header.channels());
     let table = AllocationTable::for_frame(header);
     let sblimit = table.subbands().count();
@@ -184,7 +185,7 @@ pub(crate) fn decode(
         for ((filter, slots), plane) in synthesis.iter_mut().zip(&subbands).zip(planes.iter_mut()) {
             let pcm = &mut plane.as_chunks_mut::<32>().0[granule * 3..][..3];
             for (subbands, pcm) in slots.iter().zip(pcm) {
-                filter.run(subbands, pcm);
+                filter.run(subbands, pcm, lee);
             }
         }
     }

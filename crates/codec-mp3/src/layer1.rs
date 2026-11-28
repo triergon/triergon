@@ -4,7 +4,7 @@ use triergon_bitstream::CachedBitReader;
 use triergon_framing::mpeg_audio::MpegAudioHeader;
 
 use crate::subband::{dequantize, joint_bound, scalefactor};
-use crate::synthesis::Synthesis;
+use crate::synthesis::{LeeFactors, Synthesis};
 
 /// Decode one whole frame into `planes` (384 samples each).
 pub(crate) fn decode(
@@ -13,6 +13,7 @@ pub(crate) fn decode(
     synthesis: &mut [Synthesis; 2],
     planes: &mut [Vec<f32>],
 ) {
+    let lee = LeeFactors::shared();
     let channels = usize::from(header.channels());
     let bound = joint_bound(header, 32);
     let mut reader = CachedBitReader::at(frame, if header.crc { 48 } else { 32 });
@@ -57,7 +58,7 @@ pub(crate) fn decode(
         for ((filter, subbands), plane) in
             synthesis.iter_mut().zip(&subbands).zip(planes.iter_mut())
         {
-            filter.run(subbands, &mut plane.as_chunks_mut::<32>().0[slot]);
+            filter.run(subbands, &mut plane.as_chunks_mut::<32>().0[slot], lee);
         }
     }
 }

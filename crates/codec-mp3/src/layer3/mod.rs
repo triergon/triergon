@@ -14,7 +14,7 @@ use triergon_bitstream::CachedBitReader;
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegVersion};
 
 use crate::DecodeError;
-use crate::synthesis::Synthesis;
+use crate::synthesis::{LeeFactors, Synthesis};
 use bands::Bands;
 use hybrid::Hybrid;
 use scalefactors::Scalefactors;
@@ -151,6 +151,7 @@ impl Layer3 {
             lsf,
         };
         let joint = JointStereo::of_frame(header);
+        let lee = LeeFactors::shared();
         for (gr, plane_part) in (0..if lsf { 1 } else { 2 }).zip((0..).step_by(576)) {
             let reuse = if gr == 1 { side.scfsi } else { [[false; 4]; 2] };
             let mut joint = joint;
@@ -199,7 +200,7 @@ impl Layer3 {
                 let (slots, _) = plane[plane_part..plane_part + 576].as_chunks_mut::<32>();
                 for (t, pcm) in slots.iter_mut().enumerate() {
                     let slot = core::array::from_fn(|sb| self.subbands[sb][t]);
-                    synthesis[ch].run(&slot, pcm);
+                    synthesis[ch].run(&slot, pcm, lee);
                 }
             }
         }
