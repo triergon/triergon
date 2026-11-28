@@ -64,6 +64,8 @@ the pre-skip or other container trims.
 
 - `decode` replaces `out`; a refusal leaves `samples_per_channel == 0`.
   `flush` also clears the supplied output on refusal.
+- `missing_frame` reports whether the last successful packet included an empty
+  coded frame. A refusal or `reset` clears the report.
 
 - The header's output gain is applied after de-emphasis, once per packet. Its pre-skip
   is not: the decoder reports it as its start delay (`AudioDecoder::delay`), which a

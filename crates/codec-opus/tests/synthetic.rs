@@ -331,3 +331,15 @@ fn multistream_narrowband_latency_keeps_celt_in_step() {
         Err(DecodeError::Invalid("streams of unequal duration"))
     );
 }
+
+#[test]
+fn the_packet_report_identifies_an_absent_coded_frame() {
+    let mut decoder = Decoder::new(&head(1, 0, 0, 0, &[], 0)).unwrap();
+    let mut frame = AudioFrame::default();
+    decoder.decode(&[0xf8], &mut frame).unwrap();
+    assert!(decoder.missing_frame());
+    assert!(decoder.decode(&[], &mut frame).is_err());
+    assert!(!decoder.missing_frame());
+    decoder.decode(&[0xf8, 0xff], &mut frame).unwrap();
+    assert!(!decoder.missing_frame());
+}
