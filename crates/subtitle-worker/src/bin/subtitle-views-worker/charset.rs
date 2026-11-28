@@ -56,26 +56,35 @@ pub(super) fn operation<'a>(
             .map_err(|error| error.to_string())?,
         None => return Err("invalid charset profile name".into()),
     };
-    let mode = mode.to_str().ok_or("invalid charset mode")?.to_owned();
-    if !matches!(mode.as_str(), "bytes" | "pairs" | "stream") {
-        return Err("expected bytes, pairs or stream mode".into());
-    }
+    let mode = match mode.to_str().ok_or("invalid charset mode")? {
+        "bytes" => Mode::Bytes,
+        "pairs" => Mode::Pairs,
+        "stream" => Mode::Stream,
+        _ => return Err("expected bytes, pairs or stream mode".into()),
+    };
     Ok(Operation {
         name: "charset-streams",
         run: Box::new(move |work, trace| {
             let mut records = Records { work, trace };
-            if mode == "stream" {
-                return stream_conversion(&mut records, input, 0, profile, &pool, &cancel);
-            }
-            for byte in 0..=u8::MAX {
-                if mode == "bytes" {
-                    stream_conversion(&mut records, &[byte], byte.into(), profile, &pool, &cancel)?;
-                } else {
-                    for trail in 0..=u8::MAX {
-                        let index = u16::from_be_bytes([byte, trail]);
+            match mode {
+                Mode::Stream => stream_conversion(&mut records, input, 0, profile, &pool, &cancel)?,
+                Mode::Bytes => {
+                    for byte in 0..=u8::MAX {
                         stream_conversion(
                             &mut records,
-                            &[byte, trail],
+                            &[byte],
+                            byte.into(),
+                            profile,
+                            &pool,
+                            &cancel,
+                        )?;
+                    }
+                }
+                Mode::Pairs => {
+                    for index in 0..=u16::MAX {
+                        stream_conversion(
+                            &mut records,
+                            &index.to_be_bytes(),
                             index.into(),
                             profile,
                             &pool,
@@ -87,6 +96,12 @@ pub(super) fn operation<'a>(
             Ok(())
         }),
     })
+}
+
+enum Mode {
+    Bytes,
+    Pairs,
+    Stream,
 }
 
 fn packet_conversion(
