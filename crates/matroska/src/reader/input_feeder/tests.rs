@@ -145,6 +145,59 @@ fn blocking_reposition_observes_cancellation_during_seek() {
 }
 
 #[test]
+fn a_seek_to_the_wrong_position_is_a_transport_error() {
+    struct WrongPosition;
+    impl Read for WrongPosition {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+    impl Seek for WrongPosition {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+    let pool = Budget::new(4096).unwrap();
+    let cancel = AtomicBool::new(false);
+    for synchronize in [false, true] {
+        let mut input = InputCursor::new(
+            &pool,
+            SourceId(31),
+            SourceCapabilities {
+                length: None,
+                random_access: true,
+            },
+            4,
+        )
+        .unwrap();
+        let request = input.request_range(8).unwrap();
+        let mut feeder = InputFeeder::new(WrongPosition, 4).unwrap();
+        let error = if synchronize {
+            feeder
+                .synchronize_seekable_position(&mut input, &request, &cancel)
+                .unwrap_err()
+        } else {
+            feeder
+                .feed_typed_request(
+                    &mut input,
+                    &request,
+                    false,
+                    &cancel,
+                    Some(|reader, offset| reader.seek(SeekFrom::Start(offset))),
+                )
+                .unwrap_err()
+        };
+        assert_eq!(error, Error::Transport);
+        assert_eq!(
+            input
+                .read_into(&mut [0], &mut WorkBudget::new(1), &cancel)
+                .unwrap_err(),
+            Error::Transport
+        );
+    }
+}
+
+#[test]
 fn blocking_feeder_keeps_transport_failure_distinct_from_explicit_end() {
     struct Broken;
     impl Read for Broken {

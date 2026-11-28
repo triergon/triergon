@@ -259,7 +259,7 @@ impl<R: Read> InputFeeder<R> {
                     Ok(position) if position == request.offset => self.position = position,
                     Ok(_) => {
                         input.fail(request.source, request.token, SourceFailure::Transport)?;
-                        return Err(Error::Invalid("Seek returned a different position"));
+                        return Err(Error::Transport);
                     }
                     Err(error) => {
                         input.fail(request.source, request.token, SourceFailure::Transport)?;
@@ -505,7 +505,7 @@ impl<R: Read + Seek> InputFeeder<R> {
                         request.token.clone(),
                         SourceFailure::Transport,
                     )?;
-                    return Err(Error::Invalid("Seek returned a different position"));
+                    return Err(Error::Transport);
                 }
                 Err(error) => {
                     input.fail(
