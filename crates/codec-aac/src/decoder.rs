@@ -457,8 +457,8 @@ impl Core {
         let channels = program
             .front
             .iter()
-            .chain(&program.side)
-            .chain(&program.back)
+            .chain(program.side.iter())
+            .chain(program.back.iter())
             .map(|element| 1 + usize::from(element.is_cpe))
             .sum::<usize>()
             + program.lfe.len();
@@ -1524,15 +1524,16 @@ pub(crate) mod tests {
 
     #[test]
     fn adts_program_keeps_the_back_pair_and_its_plane_order() {
-        use crate::pce::PceElement;
+        use crate::pce::{List, PceElement};
         let pair = PceElement {
             is_cpe: true,
             ..PceElement::default()
         };
+        let mut elements = [PceElement::default(), pair].into_iter();
         let pce = Pce {
-            front: vec![PceElement::default(), pair],
-            back: vec![PceElement { tag: 1, ..pair }],
-            lfe: vec![0],
+            front: List::read(2, || elements.next().unwrap()),
+            back: List::read(1, || PceElement { tag: 1, ..pair }),
+            lfe: List::read(1, || 0),
             ..Pce::default()
         };
         let (mut slots, unordered) = pce_slots(&pce, true);

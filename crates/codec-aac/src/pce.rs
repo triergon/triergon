@@ -13,31 +13,67 @@ pub(crate) struct PceElement {
     pub height: u8,
 }
 
+/// A syntax list with its count bounded by the width of the count field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct List<T, const N: usize> {
+    entries: [T; N],
+    len: usize,
+}
+
+impl<T: Copy + Default, const N: usize> Default for List<T, N> {
+    fn default() -> Self {
+        Self {
+            entries: [T::default(); N],
+            len: 0,
+        }
+    }
+}
+
+impl<T: Copy + Default, const N: usize> List<T, N> {
+    pub(crate) fn read(len: usize, mut entry: impl FnMut() -> T) -> Self {
+        let mut list = Self {
+            len,
+            ..Self::default()
+        };
+        list.entries[..len].fill_with(&mut entry);
+        list
+    }
+}
+
+impl<T, const N: usize> std::ops::Deref for List<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.entries[..self.len]
+    }
+}
+
+impl<T, const N: usize> std::ops::DerefMut for List<T, N> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.entries[..self.len]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct Pce {
     pub tag: u8,
     pub object_type: u8,
     pub sf_index: u8,
-    pub front: Vec<PceElement>,
-    pub side: Vec<PceElement>,
-    pub back: Vec<PceElement>,
-    pub lfe: Vec<u8>,
-    pub assoc: Vec<u8>,
+    pub front: List<PceElement, 15>,
+    pub side: List<PceElement, 15>,
+    pub back: List<PceElement, 15>,
+    pub lfe: List<u8, 3>,
+    pub assoc: List<u8, 7>,
     /// (is_ind_sw, tag)
-    pub cc: Vec<(bool, u8)>,
+    pub cc: List<(bool, u8), 15>,
 }
 
-fn read_elements(br: &mut CachedBitReader<'_>, n: usize, with_cpe: bool) -> Vec<PceElement> {
-    (0..n)
-        .map(|_| {
-            let is_cpe = if with_cpe { br.bit() } else { false };
-            PceElement {
-                is_cpe,
-                tag: br.read(4) as u8,
-                height: 0,
-            }
-        })
-        .collect()
+fn read_elements(br: &mut CachedBitReader<'_>, n: usize) -> List<PceElement, 15> {
+    List::read(n, || PceElement {
+        is_cpe: br.bit(),
+        tag: br.read(4) as u8,
+        height: 0,
+    })
 }
 
 /// Parse a PCE. `align_base` is the bit position that byte_alignment() refers to.
@@ -63,17 +99,15 @@ pub(crate) fn parse_pce(br: &mut CachedBitReader<'_>, align_base: usize) -> Resu
     if br.bit() {
         br.skip(3); // matrix_mixdown_idx, pseudo_surround_enable
     }
-    p.front = read_elements(br, nf, true);
-    p.side = read_elements(br, ns, true);
-    p.back = read_elements(br, nb, true);
-    p.lfe = (0..nl).map(|_| br.read(4) as u8).collect();
-    p.assoc = (0..na).map(|_| br.read(4) as u8).collect();
-    p.cc = (0..nc)
-        .map(|_| {
-            let ind = br.bit();
-            (ind, br.read(4) as u8)
-        })
-        .collect();
+    p.front = read_elements(br, nf);
+    p.side = read_elements(br, ns);
+    p.back = read_elements(br, nb);
+    p.lfe = List::read(nl, || br.read(4) as u8);
+    p.assoc = List::read(na, || br.read(4) as u8);
+    p.cc = List::read(nc, || {
+        let independent = br.bit();
+        (independent, br.read(4) as u8)
+    });
     // byte_alignment()
     let rel = br.position() - align_base;
     br.skip((8 - (rel & 7)) & 7);
@@ -108,8 +142,8 @@ fn apply_heights(program: &mut Pce, mut comment: CachedBitReader<'_>, bytes: usi
     let elements = program
         .front
         .iter_mut()
-        .chain(&mut program.side)
-        .chain(&mut program.back);
+        .chain(program.side.iter_mut())
+        .chain(program.back.iter_mut());
     let mut check = comment;
     if (0..count).all(|_| check.read(2) != 3) {
         for element in elements {
