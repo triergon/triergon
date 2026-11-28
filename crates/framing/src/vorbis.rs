@@ -207,11 +207,10 @@ pub fn header_type(packet: &[u8]) -> Option<u8> {
 
 /// Splits Xiph-laced packets (Matroska CodecPrivate for `A_VORBIS`): a byte holding the
 /// packet count minus one, the size of each packet but the last as runs of 255 ending in
-/// a smaller byte, then the packets. `out` receives the range of each packet in `bytes`,
-/// the last one reaching to the end. Fails when `bytes` is empty or ends inside the
-/// sizes, or the sizes pass its end.
-fn xiph_split(bytes: &[u8], out: &mut Vec<core::ops::Range<usize>>) -> Result<()> {
-    out.clear();
+/// a smaller byte, then the packets. The last packet reaches to the end. Fails
+/// for truncated lacing or payloads, or when the configuration has other than
+/// three packets.
+fn xiph_split(bytes: &[u8]) -> Result<[&[u8]; 3]> {
     let count = usize::from(*bytes.first().ok_or(Error::Truncated)?) + 1;
     let mut at = 1;
     let mut sizes = [0usize; 256];
@@ -225,16 +224,20 @@ fn xiph_split(bytes: &[u8], out: &mut Vec<core::ops::Range<usize>>) -> Result<()
             }
         }
     }
-    for &size in &sizes[..count - 1] {
+    let mut packets = [&[][..]; 3];
+    for (index, &size) in sizes[..count - 1].iter().enumerate() {
         let end = at.checked_add(size).ok_or(Error::Overflow)?;
-        if end > bytes.len() {
-            return Err(Error::Truncated);
+        let payload = bytes.get(at..end).ok_or(Error::Truncated)?;
+        if let Some(packet) = packets.get_mut(index) {
+            *packet = payload;
         }
-        out.push(at..end);
         at = end;
     }
-    out.push(at..bytes.len());
-    Ok(())
+    if count != packets.len() {
+        return Err(Error::Invalid("Vorbis configuration packet count"));
+    }
+    packets[2] = &bytes[at..];
+    Ok(packets)
 }
 
 /// The three Vorbis header packets of a canonical configuration.
@@ -253,15 +256,11 @@ impl<'a> VorbisHeaders<'a> {
     /// when the lacing is malformed, does not hold three packets, or a packet does not
     /// start with the type byte and `vorbis` of its place.
     pub fn from_laced(bytes: &'a [u8]) -> Result<VorbisHeaders<'a>> {
-        let mut ranges = Vec::with_capacity(3);
-        xiph_split(bytes, &mut ranges)?;
-        let [a, b, c] = ranges.as_slice() else {
-            return Err(Error::Invalid("Vorbis configuration packet count"));
-        };
+        let [identification, comment, setup] = xiph_split(bytes)?;
         let headers = VorbisHeaders {
-            identification: &bytes[a.clone()],
-            comment: &bytes[b.clone()],
-            setup: &bytes[c.clone()],
+            identification,
+            comment,
+            setup,
         };
         if header_type(headers.identification) != Some(1)
             || header_type(headers.comment) != Some(3)
@@ -311,12 +310,13 @@ mod tests {
         let c = vec![5u8; 7];
         let laced = xiph_join(&[&a, &b, &c]);
         assert_eq!(&laced[..5], &[2, 30, 255, 255, 90]);
-        let mut ranges = Vec::new();
-        xiph_split(&laced, &mut ranges).unwrap();
-        assert_eq!(ranges.len(), 3);
-        assert_eq!(&laced[ranges[1].clone()], &b[..]);
-        assert_eq!(&laced[ranges[2].clone()], &c[..]);
-        assert!(xiph_split(&laced[..40], &mut ranges).is_err());
+        assert_eq!(xiph_split(&laced).unwrap(), [&a[..], &b[..], &c[..]]);
+        assert_eq!(xiph_split(&laced[..40]), Err(Error::Truncated));
+        assert_eq!(
+            xiph_split(&[3, 0, 0, 0]),
+            Err(Error::Invalid("Vorbis configuration packet count"))
+        );
+        assert_eq!(xiph_split(&[3, 0, 0, 1]), Err(Error::Truncated));
     }
 
     /// A setup header whose body is `prefix` bits, then the mode count and modes, then
