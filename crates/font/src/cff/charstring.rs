@@ -508,15 +508,12 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         let mut r = Reader::new(charstring);
         while !r.at_end() {
             charge(self.work, 1)?;
-            let op = match decode::<false>(&mut r, CFF2)? {
+            let op = match decode(&mut r, CFF2)? {
                 Token::Number(v) => {
                     s.stack.push(v)?;
                     continue;
                 }
                 Token::Operator(op) => op,
-                Token::Reserved | Token::ShortInteger | Token::ShortFixed | Token::ShortEscape => {
-                    return Err(crate::read::TRUNCATED);
-                }
                 Token::ReservedEscape if CFF2 => {
                     s.stack.clear();
                     continue;

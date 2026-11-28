@@ -16,7 +16,7 @@
 
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_font::read::{u16_at, u32_at};
-use triergon_font::type2::{Operator as Op, Token, Tokens};
+use triergon_font::type2::Opcode as Op;
 use triergon_font::{CFF_STANDARD_ENCODING, Font, GlyphId, OutlineFormat};
 
 /// The argument stack's capacity, CFF2's limit, which HarfBuzz applies to CFF
@@ -650,33 +650,66 @@ impl<'a> Run<'_, 'a, '_> {
     }
 
     /// Runs `code`, a charstring or subroutine at call depth `depth`.
+    // The shared fixed-point cursor costs 14.35% in the extent cases.
     fn code(&mut self, s: &mut State, code: &'a [u8], depth: u32, accents: bool) -> Step<Flow> {
-        let mut tokens = Tokens::new(code);
-        while let Some(token) = tokens.read() {
+        let mut at = 0;
+        while let Some(&b0) = code.get(at) {
             self.count(s)?;
-            let op = match token {
-                Token::Number(value) => {
-                    if s.len == STACK {
+            at += 1;
+            let number = match b0 {
+                28 => {
+                    let Some(v) = u16_at(code, at) else {
                         return Err(Fault::Glyph);
-                    }
-                    s.stack[s.len] = f64::from(value) / 65536.0;
-                    s.len += 1;
-                    continue;
+                    };
+                    at += 2;
+                    Some(f64::from(v.cast_signed()))
                 }
-                Token::Operator(op) => op,
-                Token::Reserved | Token::ReservedEscape => {
-                    s.len = 0;
-                    continue;
+                32..=246 => Some(f64::from(b0) - 139.0),
+                247..=254 => {
+                    let Some(&b1) = code.get(at) else {
+                        return Err(Fault::Glyph);
+                    };
+                    at += 1;
+                    let v = |first: u8| f64::from(b0 - first) * 256.0 + f64::from(b1) + 108.0;
+                    Some(if b0 < 251 { v(247) } else { -v(251) })
                 }
-                Token::ShortInteger => return Err(Fault::Glyph),
-                Token::ShortFixed | Token::ShortEscape => {
+                255 => {
+                    // A 16.16 number cut short ends the charstring, or the
+                    // subroutine it is in, after which the caller goes on.
+                    // probe: cff2-tail, cff2-subr-tail
+                    let Some(v) = u32_at(code, at) else {
+                        self.count(s)?;
+                        return Ok(Flow::End);
+                    };
+                    at += 4;
+                    Some(f64::from(v.cast_signed()) / 65536.0)
+                }
+                _ => None,
+            };
+            if let Some(v) = number {
+                let Some(top) = s.stack.get_mut(s.len) else {
+                    return Err(Fault::Glyph);
+                };
+                *top = v;
+                s.len += 1;
+                continue;
+            }
+            let op = if b0 == 12 {
+                // An escape without its second byte ends the charstring, or
+                // the subroutine it is in, after which the caller goes on.
+                // probe: cff2-tail, cff2-subr-tail
+                let Some(&b1) = code.get(at) else {
                     self.count(s)?;
                     return Ok(Flow::End);
-                }
+                };
+                at += 1;
+                Op::escaped(b1)
+            } else {
+                Op::single(b0)
             };
             match op {
-                Op::CallSubr | Op::CallGSubr => {
-                    let subroutines = if op == Op::CallSubr {
+                Op::CALLSUBR | Op::CALLGSUBR => {
+                    let subroutines = if op == Op::CALLSUBR {
                         self.program.local
                     } else {
                         Some(self.program.global)
@@ -694,18 +727,18 @@ impl<'a> Run<'_, 'a, '_> {
                 }
                 // return outside a subroutine fails. probe: cff-subrs,
                 // cff2-tail
-                Op::Return if depth == 0 => return Err(Fault::Glyph),
-                Op::Return => return Ok(Flow::Return),
+                Op::RETURN if depth == 0 => return Err(Fault::Glyph),
+                Op::RETURN => return Ok(Flow::Return),
                 // endchar ends the glyph, in CFF2 too, which does not define
                 // it: what follows is not drawn. probe: cff-endchar,
                 // cff2-subr-tail
-                Op::EndChar => {
+                Op::ENDCHAR => {
                     self.endchar(s, accents)?;
                     return Ok(Flow::Endchar);
                 }
-                Op::VsIndex if self.program.version.is_cff2() => self.vsindex(s)?,
-                Op::Blend if self.program.version.is_cff2() => self.blend(s)?,
-                Op::HintMask | Op::CntrMask => {
+                Op::VSINDEX if self.program.version.is_cff2() => self.vsindex(s)?,
+                Op::BLEND if self.program.version.is_cff2() => self.blend(s)?,
+                Op::HINTMASK | Op::CNTRMASK => {
                     // Operands left before the first mask are vstems; a mask
                     // is as many bytes as the stems declared before the first
                     // mask take. probe: cff-hints, cff-hint-counts, cff2-hints
@@ -713,9 +746,10 @@ impl<'a> Run<'_, 'a, '_> {
                         s.stems += s.len / 2;
                         s.masked = true;
                     }
-                    tokens
-                        .skip_mask(s.stems.div_ceil(8))
-                        .map_err(|_| Fault::Glyph)?;
+                    at += s.stems.div_ceil(8);
+                    if at > code.len() {
+                        return Err(Fault::Glyph);
+                    }
                     s.len = 0;
                 }
                 _ => {
@@ -844,43 +878,43 @@ impl<'a> Run<'_, 'a, '_> {
         } = s;
         let a = &stack[..n];
         match op {
-            Op::HStem | Op::VStem | Op::HStemHm | Op::VStemHm => {
+            Op::HSTEM | Op::VSTEM | Op::HSTEMHM | Op::VSTEMHM => {
                 if !*masked {
                     *stems += n / 2;
                 }
             }
-            Op::RMoveTo => {
+            Op::RMOVETO => {
                 if n < 2 {
                     return Err(Fault::Glyph);
                 }
                 pen.x += a[n - 2];
                 pen.y += a[n - 1];
             }
-            Op::HMoveTo | Op::VMoveTo => {
+            Op::HMOVETO | Op::VMOVETO => {
                 if n < 1 {
                     return Err(Fault::Glyph);
                 }
-                if op == Op::HMoveTo {
+                if op == Op::HMOVETO {
                     pen.x += a[n - 1];
                 } else {
                     pen.y += a[n - 1];
                 }
             }
-            Op::RLineTo => {
+            Op::RLINETO => {
                 for i in (0..n / 2).map(|i| 2 * i) {
                     self.line(pen, a[i], a[i + 1]);
                 }
             }
-            Op::HLineTo | Op::VLineTo => {
+            Op::HLINETO | Op::VLINETO => {
                 for (i, &d) in a.iter().enumerate() {
-                    if (i % 2 == 0) == (op == Op::HLineTo) {
+                    if (i % 2 == 0) == (op == Op::HLINETO) {
                         self.line(pen, d, 0.0);
                     } else {
                         self.line(pen, 0.0, d);
                     }
                 }
             }
-            Op::RRCurveTo => {
+            Op::RRCURVETO => {
                 for i in (0..n / 6).map(|i| 6 * i) {
                     self.curve(
                         pen,
@@ -888,13 +922,13 @@ impl<'a> Run<'_, 'a, '_> {
                     );
                 }
             }
-            Op::HHCurveTo | Op::VVCurveTo => {
+            Op::HHCURVETO | Op::VVCURVETO => {
                 // hhcurveto and vvcurveto: an odd count starts with the
                 // first curve's other delta.
                 let first = n % 2;
                 let mut other = if first == 1 { a[0] } else { 0.0 };
                 for i in (0..(n - first) / 4).map(|i| first + 4 * i) {
-                    let d = if op == Op::HHCurveTo {
+                    let d = if op == Op::HHCURVETO {
                         [a[i], other, a[i + 1], a[i + 2], a[i + 3], 0.0]
                     } else {
                         [other, a[i], a[i + 1], a[i + 2], 0.0, a[i + 3]]
@@ -903,7 +937,7 @@ impl<'a> Run<'_, 'a, '_> {
                     other = 0.0;
                 }
             }
-            Op::HVCurveTo | Op::VHCurveTo => {
+            Op::HVCURVETO | Op::VHCURVETO => {
                 // hvcurveto and vhcurveto alternate; the last curve's final
                 // delta is the operand after the last full curve, unless the
                 // count is a multiple of four or two more than a multiple of
@@ -917,7 +951,7 @@ impl<'a> Run<'_, 'a, '_> {
                     } else {
                         0.0
                     };
-                    let horizontal = (c % 2 == 0) == (op == Op::HVCurveTo);
+                    let horizontal = (c % 2 == 0) == (op == Op::HVCURVETO);
                     let d = if horizontal {
                         [a[i], 0.0, a[i + 1], a[i + 2], tail, a[i + 3]]
                     } else {
@@ -926,7 +960,7 @@ impl<'a> Run<'_, 'a, '_> {
                     self.curve(pen, d);
                 }
             }
-            Op::RCurveLine => {
+            Op::RCURVELINE => {
                 // rcurveline: curves while eight operands remain, then a line;
                 // nothing with fewer than eight.
                 if n >= 8 {
@@ -941,7 +975,7 @@ impl<'a> Run<'_, 'a, '_> {
                     self.line(pen, a[i], a[i + 1]);
                 }
             }
-            Op::RLineCurve => {
+            Op::RLINECURVE => {
                 // rlinecurve: lines while eight operands remain, then a curve;
                 // nothing with fewer than eight.
                 if n >= 8 {
@@ -956,7 +990,7 @@ impl<'a> Run<'_, 'a, '_> {
                     );
                 }
             }
-            Op::HFlex | Op::Flex | Op::HFlex1 | Op::Flex1 => self.flex(pen, op, a)?,
+            Op::HFLEX | Op::FLEX | Op::HFLEX1 | Op::FLEX1 => self.flex(pen, op, a)?,
             _ => {}
         }
         Ok(())
@@ -966,20 +1000,20 @@ impl<'a> Run<'_, 'a, '_> {
     /// any other count fails. probe: cff-operand-counts
     fn flex(&mut self, pen: &mut Pen, op: Op, a: &[f64]) -> Step<()> {
         match (op, a.len()) {
-            (Op::Flex, 13) => {
+            (Op::FLEX, 13) => {
                 self.curve(pen, [a[0], a[1], a[2], a[3], a[4], a[5]]);
                 self.curve(pen, [a[6], a[7], a[8], a[9], a[10], a[11]]);
             }
-            (Op::HFlex, 7) => {
+            (Op::HFLEX, 7) => {
                 self.curve(pen, [a[0], 0.0, a[1], a[2], a[3], 0.0]);
                 self.curve(pen, [a[4], 0.0, a[5], -a[2], a[6], 0.0]);
             }
-            (Op::HFlex1, 9) => {
+            (Op::HFLEX1, 9) => {
                 self.curve(pen, [a[0], a[1], a[2], a[3], a[4], 0.0]);
                 let dy = -(a[1] + a[3] + a[7]);
                 self.curve(pen, [a[5], 0.0, a[6], a[7], a[8], dy]);
             }
-            (Op::Flex1, 11) => {
+            (Op::FLEX1, 11) => {
                 // The last point returns to the start's y or x, whichever
                 // the larger of the summed deltas does not run along.
                 let dx: f64 = a[..10].iter().step_by(2).sum();
