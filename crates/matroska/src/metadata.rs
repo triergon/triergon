@@ -166,19 +166,7 @@ impl<'a> Element<'a> {
     /// The payload as a big-endian IEEE 754 float of 4 or 8 bytes; empty reads as 0.
     /// Any other width is [`Error::Invalid`].
     pub fn float(self) -> Result<f64> {
-        let raw = self.raw();
-        match raw.len() {
-            0 => Ok(0.),
-            4 => Ok(f64::from(f32::from_be_bytes(
-                raw.try_into()
-                    .map_err(|_| Error::Invalid("metadata float width"))?,
-            ))),
-            8 => Ok(f64::from_be_bytes(
-                raw.try_into()
-                    .map_err(|_| Error::Invalid("metadata float width"))?,
-            )),
-            _ => Err(Error::Invalid("metadata float width")),
-        }
+        ebml::float(self.raw(), 0., "metadata float width")
     }
     /// The string before the first zero byte. An empty ChapLanguage
     /// reads as `eng` and an empty TagLanguage as `und`. Fails with

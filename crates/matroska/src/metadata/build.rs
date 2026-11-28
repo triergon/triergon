@@ -541,20 +541,7 @@ impl DocumentJob {
                             self.uid_kinds |= uid_kind;
                         }
                         if id == 0x4489 {
-                            let value = match payload.len() {
-                                0 => 0.,
-                                4 => f64::from(f32::from_be_bytes(
-                                    payload
-                                        .try_into()
-                                        .map_err(|_| Error::Invalid("metadata float width"))?,
-                                )),
-                                8 => f64::from_be_bytes(
-                                    payload
-                                        .try_into()
-                                        .map_err(|_| Error::Invalid("metadata float width"))?,
-                                ),
-                                _ => return Err(Error::Invalid("metadata float width")),
-                            };
+                            let value = ebml::float(payload, 0., "metadata float width")?;
                             if !value.is_finite() || value <= 0. {
                                 return Err(Error::Invalid("Segment duration range"));
                             }

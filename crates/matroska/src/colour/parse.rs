@@ -87,20 +87,7 @@ impl ColourJob {
                             continue;
                         }
                         let bytes = &self.source[child.payload];
-                        let value = match bytes.len() {
-                            0 => 0.,
-                            4 => f64::from(f32::from_be_bytes(
-                                bytes
-                                    .try_into()
-                                    .map_err(|_| Error::Invalid("HDR float width"))?,
-                            )),
-                            8 => f64::from_be_bytes(
-                                bytes
-                                    .try_into()
-                                    .map_err(|_| Error::Invalid("HDR float width"))?,
-                            ),
-                            _ => return Err(Error::Invalid("HDR float width")),
-                        };
+                        let value = ebml::float(bytes, 0., "HDR float width")?;
                         let out = self
                             .out
                             .mastering
