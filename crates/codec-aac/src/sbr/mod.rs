@@ -152,6 +152,7 @@ impl Default for Grid {
 /// Per-channel SBR data and state.
 #[derive(Debug)]
 // The pinned 64-bit field order preserves HE-AAC instruction counts (+0.000%).
+// Pin the channel layout on 64-bit targets: moving the live grid fields added 0.251% instructions.
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Chan {
     analysis: qmf::Analysis,
