@@ -178,19 +178,8 @@ impl Resolver {
                                 .metadata_bytes
                                 .checked_sub(stream.metadata_used)
                                 .ok_or(Error::Policy("metadata"))?;
-                            // Sharing leaf_allowance here adds up to 0.08409% media instructions.
-                            let maximum = if target.id == crate::metadata::ATTACHMENTS {
-                                left.checked_add(
-                                    stream
-                                        .limits
-                                        .attachment_bytes
-                                        .checked_sub(stream.catalogue.attachment_bytes())
-                                        .ok_or(Error::Policy("attachment payload bytes"))?,
-                                )
-                                .ok_or(Error::Overflow)?
-                            } else {
-                                left
-                            };
+                            let maximum =
+                                leaf_allowance(&stream.limits, &stream.catalogue, target.id, left)?;
                             self.phase = if document(target.id) {
                                 Phase::Catalogue { target, maximum }
                             } else {
