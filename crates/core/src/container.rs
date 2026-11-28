@@ -177,11 +177,10 @@ pub trait PacketInfo {
     fn trim(&self) -> Trim {
         Trim::default()
     }
-    /// [`pts`](Self::pts) as exact time.
-    fn pts_time(&self) -> Result<Option<Time>> {
+    /// [`pts`](Self::pts) as exact time, if the source carries one.
+    fn pts_time(&self) -> Option<Time> {
         self.pts()
-            .map(|ticks| Time::from_ticks(i128::from(ticks), self.time_base()))
-            .transpose()
+            .map(|ticks| Time::from_i64_ticks(ticks, self.time_base()))
     }
 }
 
@@ -405,7 +404,7 @@ mod tests {
     #[test]
     fn packet_time_is_exact_and_never_fabricated() {
         let p = Fixed;
-        assert_eq!(p.pts_time().unwrap(), Some(Time::new(-1, 1).unwrap()));
+        assert_eq!(p.pts_time(), Some(Time::new(-1, 1).unwrap()));
         assert_eq!(p.trim(), Trim::default());
         assert_eq!(p.dts(), None);
     }

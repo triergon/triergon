@@ -193,7 +193,7 @@ fn packet_record(
 }
 
 fn container(records: &mut Records<'_, '_>, input: &[u8], pool: &Budget) -> Result<(), String> {
-    let Ok(mut reader) = triergon::open_blocking(Cursor::new(input), pool) else {
+    let Ok(mut reader) = triergon::open_seekable(Cursor::new(input), pool) else {
         return records.row(3, &[0, (-1_i64) as u64], &[]);
     };
     records.row(3, &[0, 0], &[])?;

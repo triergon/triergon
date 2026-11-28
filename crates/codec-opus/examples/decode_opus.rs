@@ -190,7 +190,7 @@ fn decode_vector(path: &str, channels: u8, out: &mut Output) -> Result<Decoder, 
 fn decode_container(path: &str, out: &mut Output) -> Result<Decoder, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
     let pool = Budget::new(256 << 20).map_err(|e| e.to_string())?;
-    let mut source = triergon::open_blocking(std::io::BufReader::new(file), &pool)
+    let mut source = triergon::open_seekable(std::io::BufReader::new(file), &pool)
         .map_err(|e| format!("{path}: {e}"))?;
     let mut decoder: Option<(triergon::TrackId, Decoder)> = None;
     let mut frame = AudioFrame::default();

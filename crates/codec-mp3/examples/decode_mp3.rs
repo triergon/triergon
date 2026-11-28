@@ -41,7 +41,7 @@ fn main() {
         .map_err(|e| e.to_string())
         .and_then(|file| {
             let pool = Budget::new(256 << 20).map_err(|e| e.to_string())?;
-            triergon::open_blocking(std::io::BufReader::new(file), &pool).map_err(|e| e.to_string())
+            triergon::open_seekable(std::io::BufReader::new(file), &pool).map_err(|e| e.to_string())
         })
         .map_err(|error| {
             errors += 1;

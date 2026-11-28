@@ -740,7 +740,7 @@ mod worker {
                     packet.track().0,
                     base.numerator(),
                     base.denominator(),
-                    packet.pts_time()?,
+                    packet.pts_time(),
                     packet.trim(),
                 );
             }

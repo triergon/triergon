@@ -54,7 +54,7 @@ type Packets = Vec<(Envelope, Vec<u8>)>;
 
 fn matroska(input: &[u8], ordinal: usize) -> triergon::Result<Packets> {
     let pool = Budget::new(256 * 1024 * 1024)?;
-    let mut reader = triergon::open_blocking(Cursor::new(input), &pool)?;
+    let mut reader = triergon::open_seekable(Cursor::new(input), &pool)?;
     let mut packets = Vec::new();
     while let Some(packet) = reader.next_packet()? {
         let track = (0..reader.reader().track_count())

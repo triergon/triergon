@@ -4,6 +4,7 @@ mod common;
 use std::sync::atomic::AtomicBool;
 use triergon::mpegts::stream::TraceEvent;
 use triergon::mpegts::{AccessUnit, ReaderEvent};
+use triergon::source::SourceReader;
 use triergon::{
     AnyOther, AnyPacket, AnyReader, Budget, ContainerReader, Event, PacketInfo, Probed,
     SourceCapabilities, SourceFormat, SourceId, Step, WorkBudget, probe,
@@ -17,8 +18,9 @@ fn facade_delivers_source_aus_and_every_original_pes_without_decoder_injection()
         length: None,
         random_access: false,
     };
-    let mut reader = AnyReader::open(input, &pool, SourceId(301), caps).unwrap();
+    let reader = AnyReader::open(input, &pool, SourceId(301), caps).unwrap();
     assert!(matches!(reader, AnyReader::MpegTs(_)));
+    let mut reader = SourceReader::new(reader, common::byte_source(&pool, SourceId(301), input, 7));
     let mut video_source = Vec::new();
     let mut audio_source = Vec::new();
     let mut video_packets = Vec::new();
@@ -88,13 +90,14 @@ fn facade_delivers_source_aus_and_every_original_pes_without_decoder_injection()
                 panic!("unexpected gap: {event:?}")
             }
             Step::Ready(_) | Step::Yield => (),
-            Step::NeedInput(request) => common::answer(&mut reader, &pool, input, request, 7),
+            Step::NeedInput(request) => panic!("unexpected pending input: {request:?}"),
             Step::Backpressure(p) => panic!("{p:?}"),
             Step::End(_) => {
                 assert!(count.into_iter().all(|n| n > 0));
                 assert_eq!(carrier_end, input.len());
                 assert_eq!(video_source, video_packets);
                 assert_eq!(audio_source, audio_packets);
+                let mut reader = reader.into_reader();
                 assert_eq!(reader.track_count(), 2);
                 assert!((0..2).all(|i| !reader.track(i).unwrap().codec_tag().is_empty()));
                 let AnyReader::MpegTs(inner) = &mut reader else {

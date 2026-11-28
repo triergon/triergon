@@ -2,7 +2,7 @@ use std::{fs::File, io::Read, path::Path, sync::atomic::AtomicBool};
 use triergon::{
     AnyReader, Budget, BudgetVec, ContainerReader, Error, PacketInfo, Result, TrackInfo,
     access::{AccessUnitLimits, AccessUnits},
-    open_blocking,
+    open_seekable,
     render::ass::{Fonts, Options, Renderer, Script, Settings, Size},
     run_build,
     session::{
@@ -51,7 +51,7 @@ fn decode(
     pool: &Budget,
     media: &Path,
 ) -> std::result::Result<Playback, Box<dyn std::error::Error>> {
-    let mut source = open_blocking(File::open(media)?, pool)?;
+    let mut source = open_seekable(File::open(media)?, pool)?;
     if !matches!(source.reader(), AnyReader::Matroska(_)) {
         return Err(Error::Unsupported("unexpected playback container").into());
     }

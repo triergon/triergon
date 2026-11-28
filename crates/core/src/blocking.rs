@@ -25,6 +25,10 @@ type Reposition<S> = fn(&mut S, u64) -> std::io::Result<u64>;
 /// also [`Seek`]. Windows are read into one allocation charged to the reader's pool and
 /// refilled in place once the reader has released it; a new one is made only while the
 /// reader or its packets still hold the previous window.
+///
+/// An operation returning [`Error::Backpressure`] may succeed after enough charges
+/// are released. Dropping retained packets can free space. If the reader's own
+/// working set keeps the pool full, open the reader with a larger pool.
 #[derive(Debug)]
 pub struct Blocking<R, S> {
     reader: R,

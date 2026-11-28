@@ -416,6 +416,19 @@ impl Time {
                 .ok_or(Error::Invalid("time denominator"))?,
         })
     }
+    /// The exact time of a signed 64-bit tick count on `base`.
+    pub fn from_i64_ticks(ticks: i64, base: TimeBase) -> Self {
+        let absolute = ticks.unsigned_abs();
+        let denominator = base.denominator();
+        let [quotient, denominator] =
+            exact_quotients([absolute, denominator], gcd_u64(absolute, denominator));
+        // An i64 times a u64 fits i128, and the positive gcd divides the denominator.
+        let magnitude = i128::from(quotient) * i128::from(base.numerator());
+        Self {
+            numerator: if ticks < 0 { -magnitude } else { magnitude },
+            denominator: NonZeroU128::new(u128::from(denominator)).unwrap_or(NonZeroU128::MIN),
+        }
+    }
     /// The time of `ticks` ticks of `base`.
     pub fn from_ticks(ticks: i128, base: TimeBase) -> Result<Self> {
         let absolute = ticks.unsigned_abs();
@@ -719,6 +732,19 @@ impl PartialOrd for Time {
 #[cfg(test)]
 mod tick_scale_tests {
     use super::*;
+
+    #[test]
+    fn i64_ticks_cover_the_full_clock_range() {
+        for (numerator, denominator) in [(u64::MAX, 1), (1, u64::MAX), (5, 12)] {
+            let base = TimeBase::new(numerator, denominator).unwrap();
+            for ticks in [i64::MIN, -6, 0, 6, i64::MAX] {
+                assert_eq!(
+                    Time::from_i64_ticks(ticks, base),
+                    Time::from_ticks(i128::from(ticks), base).unwrap(),
+                );
+            }
+        }
+    }
 
     fn values() -> Vec<u64> {
         let mut values = vec![

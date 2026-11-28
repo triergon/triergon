@@ -3,8 +3,8 @@
 mod common;
 
 use triergon::{
-    AnyReader, Budget, CodecId, ContainerReader, MediaKind, PacketInfo, Probed, SourceFormat,
-    open_blocking, open_sequential, probe,
+    AnyReader, Budget, CodecId, ContainerReader, MediaKind, PacketInfo, Probed, SourceFormat, open,
+    open_seekable, probe,
 };
 use triergon_bitstream::crc::{crc8, crc16_a52};
 
@@ -57,7 +57,7 @@ fn blocking_probe_preserves_late_elementary_candidates_and_their_priority() {
     bytes.extend(flac_frame(7, 200));
     bytes.extend(flac_frame(8, 200));
     assert!(matches!(
-        open_sequential(&bytes[..], &pool).unwrap().reader(),
+        open(&bytes[..], &pool).unwrap().reader(),
         AnyReader::Flac(_)
     ));
     let mut mpeg = vec![0; 417];
@@ -65,11 +65,11 @@ fn blocking_probe_preserves_late_elementary_candidates_and_their_priority() {
     bytes.extend(mpeg.repeat(3));
     assert_eq!(probe(&bytes), Probed::Format(SourceFormat::MpegAudio));
     assert!(matches!(
-        open_sequential(&bytes[..], &pool).unwrap().reader(),
+        open(&bytes[..], &pool).unwrap().reader(),
         AnyReader::MpegAudio(_)
     ));
     assert!(matches!(
-        open_blocking(std::io::Cursor::new(bytes), &pool)
+        open_seekable(std::io::Cursor::new(bytes), &pool)
             .unwrap()
             .reader(),
         AnyReader::MpegAudio(_)

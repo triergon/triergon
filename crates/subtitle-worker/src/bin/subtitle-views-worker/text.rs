@@ -292,7 +292,7 @@ fn demux_extract(
     format: Format,
     pool: &Budget,
 ) -> Result<(), String> {
-    let Ok(mut reader) = triergon::open_blocking(Cursor::new(input), pool) else {
+    let Ok(mut reader) = triergon::open_seekable(Cursor::new(input), pool) else {
         return records.refused();
     };
     let mut selected = None;
@@ -410,7 +410,7 @@ fn is_font(mime: &[u8]) -> bool {
 
 fn renderer_context(input: &[u8]) -> triergon::Result<context::Context> {
     let pool = Budget::new(128 * 1024 * 1024)?;
-    let mut reader = triergon::open_blocking(Cursor::new(input), &pool)?;
+    let mut reader = triergon::open_seekable(Cursor::new(input), &pool)?;
     let _ = reader.next_packet()?;
     let AnyReader::Matroska(reader) = reader.reader() else {
         return Err(Error::Invalid("renderer context requires Matroska"));

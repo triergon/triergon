@@ -47,7 +47,7 @@ while filled < header.len() {
 assert_eq!(header, [0x1a, 0x45, 0xdf, 0xa3]);
 
 let base = TimeBase::new(1, 90_000)?;
-let pts = Time::from_ticks(183_003, base)?;               // exact, reduced
+let pts = Time::from_i64_ticks(183_003, base);             // exact, reduced
 assert_eq!(pts.to_nanoseconds(Rounding::NearestAway)?, 2_033_366_667);
 assert_eq!(base.rescale(183_003, TimeBase::MILLISECONDS, Rounding::Floor)?, 2033);
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -60,7 +60,7 @@ assert_eq!(base.rescale(183_003, TimeBase::MILLISECONDS, Rounding::Floor)?, 2033
 | Time | `Time` (reduced `i128`/`u128` seconds), `TimeBase` (reduced positive `u64` ratio), `TickScale`, `Rounding`, `round_ties_even_i32` |
 | Storage | `Budget`, `Reservation`, `Charged<T>`, `Bytes`, `BytesWriter`, `BudgetVec<T>`, `BudgetVecIntoIter`, `BytesView`, `OwnedInputBytes`, `ByteStorageAddress`, `nonzero_prefix_len` |
 | Input | `InputCursor`, `InputRequest`, `InputWindow`, `InputToken`, `SourceId`, `SourceCapabilities`, `SourceLocation`, `SourceFailure` |
-| Sources | module `source`: `Source` (a caller's transport, polled without blocking), `SourceReply` and `provide_to`, `Provide` (what takes replies: `InputCursor` or a reader), `SourceOwner`, `ByteSource` |
+| Sources | module `source`: `Source` (a caller's transport, polled without blocking), `SourceReader` (drives a container reader), `SourceReply` and `provide_to`, `Provide` (what takes replies: `InputCursor` or a reader), `SourceOwner`, `ByteSource` |
 | Source signatures | Module `signature` exposes the EBML and Ogg markers, the opening box type and the three sync bytes for each transport packet spacing. Each caller chooses its accepted boxes, how to resolve ambiguous transport and whether four-byte audio markers request a fifth byte. |
 | Steps | `Step<T, B>`, `Backpressure` |
 | Blocking I/O | module `blocking`: `Blocking` drives a `ContainerReader` from a `std::io::Read` (and `Seek`) source, `Feed` supplies an `InputCursor`, `seekable_capabilities` |

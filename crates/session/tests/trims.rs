@@ -1,7 +1,7 @@
 //! A clock-paced audio session drops what the container marks for discarding.
 #![cfg(feature = "codecs")]
 use triergon::ogg::page::{BEGIN_OF_STREAM, END_OF_STREAM, write_page};
-use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open_blocking};
+use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open_seekable};
 use triergon_codec::{AudioFrame, Speaker};
 use triergon_session::{AudioSession, Discard, Error, PcmBlock, QueueLimits, TrackDecoder};
 
@@ -53,7 +53,7 @@ fn opus_block_starts_at_the_first_sample_after_pre_skip() {
 
 fn opus_session(pre_skip: u16, clocked: bool) -> (PcmBlock, usize) {
     let pool = Budget::new(16 << 20).unwrap();
-    let mut source = open_blocking(std::io::Cursor::new(opus_file(pre_skip)), &pool).unwrap();
+    let mut source = open_seekable(std::io::Cursor::new(opus_file(pre_skip)), &pool).unwrap();
     let mut session = AudioSession::new(QueueLimits::AUDIO);
     let mut loaded = false;
     while let Some(packet) = source.next_packet().unwrap() {
@@ -80,7 +80,7 @@ fn opus_session(pre_skip: u16, clocked: bool) -> (PcmBlock, usize) {
 #[test]
 fn a_track_decoder_charges_its_configuration_to_the_callers_pool() {
     let pool = Budget::new(16 << 20).unwrap();
-    let mut source = open_blocking(std::io::Cursor::new(opus_file(312)), &pool).unwrap();
+    let mut source = open_seekable(std::io::Cursor::new(opus_file(312)), &pool).unwrap();
     source.next_packet().unwrap();
     let track = source.reader().track(0).unwrap();
     let tiny = Budget::new(Budget::control_storage_bytes() + 8).unwrap();
@@ -97,7 +97,7 @@ fn a_quicktime_aac_track_decodes_raw_packets_and_preserves_eight_speakers() {
     };
     let fixture = include_bytes!("../../playback/tests/fixtures/mp4/avc-aac-quicktime-7-1.mov");
     let budget = Budget::new(32 << 20).unwrap();
-    let mut source = open_blocking(std::io::Cursor::new(fixture), &budget).unwrap();
+    let mut source = open_seekable(std::io::Cursor::new(fixture), &budget).unwrap();
     let mut packet = source.next_packet().unwrap();
     let reader = source.reader();
     let track = (0..reader.track_count())
@@ -153,7 +153,7 @@ fn a_quicktime_aac_track_decodes_raw_packets_and_preserves_eight_speakers() {
 fn a_matroska_aac_track_decodes_raw_packets_with_its_codec_private() {
     let fixture = include_bytes!("../../matroska/tests/shared_bounded/hevc-aac.mkv");
     let budget = Budget::new(32 << 20).unwrap();
-    let mut source = open_blocking(std::io::Cursor::new(fixture), &budget).unwrap();
+    let mut source = open_seekable(std::io::Cursor::new(fixture), &budget).unwrap();
     let mut packet = source.next_packet().unwrap();
     let reader = source.reader();
     let track = (0..reader.track_count())
@@ -194,7 +194,7 @@ fn tone_power(samples: &[f32], frequency: f64) -> f64 {
 fn reset_replays_aac_without_the_previous_packets_overlap() {
     let fixture = include_bytes!("../../playback/tests/fixtures/mp4/avc-aac-quicktime-7-1.mov");
     let budget = Budget::new(32 << 20).unwrap();
-    let mut source = open_blocking(std::io::Cursor::new(fixture), &budget).unwrap();
+    let mut source = open_seekable(std::io::Cursor::new(fixture), &budget).unwrap();
     let first = source.next_packet().unwrap().unwrap();
     let reader = source.reader();
     let track = (0..reader.track_count())

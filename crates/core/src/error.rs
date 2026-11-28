@@ -9,8 +9,9 @@ use std::{fmt, io};
 /// Use [`Limit`](Self::Limit) for a permanent byte bound, including configured
 /// byte limits, with the requested and maximum byte counts. Use
 /// [`Policy`](Self::Policy) to name a configured bound measured in other units,
-/// such as a count, depth or amount of work. Use [`Backpressure`](Self::Backpressure)
-/// only when the caller can release capacity and retry the same operation.
+/// such as a count, depth or amount of work. [`Backpressure`](Self::Backpressure)
+/// reports a shortfall in available pool capacity. The same request may succeed
+/// after charges are released.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The input breaks its format's syntax or a caller broke a precondition;

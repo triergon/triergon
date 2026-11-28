@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
-use triergon::{Budget, CodecId, ContainerReader, PacketInfo, RandomAccess, open_sequential};
+use triergon::{Budget, CodecId, ContainerReader, PacketInfo, RandomAccess, open};
 use triergon_harness_protocol::digest::{fold, fold_bytes, fold_framed};
 use triergon_harness_runner::{Invocation, Mode, Result, Totals, measure_with};
 use triergon_session::{
@@ -47,7 +47,7 @@ impl Input {
             _ => return Err("expected ac3, aac, avc or avc-repeat".into()),
         };
         let pool = Budget::new(32 << 20)?;
-        let mut reader = open_sequential(file, &pool)?;
+        let mut reader = open(file, &pool)?;
         let mut payloads = Vec::new();
         while let Some(packet) = reader.next_packet()? {
             let catalogue = reader.reader();

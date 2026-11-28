@@ -3,9 +3,10 @@
 //! [`SourceReply::provide_to`] hands to whatever asked ([`Provide`]). A
 //! [`SourceOwner`] aborts and closes a source exactly once, and [`ByteSource`] serves
 //! immutable local bytes. HTTP, authentication and retries stay outside.
+use crate::container::{ContainerReader, ReaderStep, SeekRequest};
 use crate::{
     Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result, SourceFailure,
-    SourceId, WorkBudget,
+    SourceId, Step, WorkBudget,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// nor an empty reply is the end of the source.
 pub trait Source {
     /// Answers `request` within `work`, promptly: data, the end, a transport failure,
-    /// or `Pending`.
+    /// or `Pending`. Use a `Failed` reply to record a terminal failure on the
+    /// reader. An error returned directly stops the current poll.
     fn poll(
         &mut self,
         request: &InputRequest,
@@ -78,6 +80,21 @@ impl Provide for InputCursor {
     #[inline]
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         InputCursor::fail(self, source, token, failure)
+    }
+}
+
+impl<R: ContainerReader + ?Sized> Provide for R {
+    #[inline]
+    fn provide(&mut self, window: &InputWindow) -> Result<()> {
+        ContainerReader::provide(self, window)
+    }
+    #[inline]
+    fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
+        ContainerReader::finish(self, source, token)
+    }
+    #[inline]
+    fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
+        ContainerReader::fail(self, source, token, failure)
     }
 }
 
@@ -256,5 +273,76 @@ impl<S: Source> SourceOwner<S> {
 impl<S: Source> Drop for SourceOwner<S> {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// A container reader driven by a source that can return pending input.
+#[derive(Debug)]
+pub struct SourceReader<R, S: Source> {
+    reader: R,
+    source: SourceOwner<S>,
+    pending: Option<InputRequest>,
+}
+
+impl<R: ContainerReader, S: Source> SourceReader<R, S> {
+    /// Drives an open reader from the matching source.
+    pub fn new(reader: R, source: S) -> Self {
+        Self {
+            reader,
+            source: SourceOwner::new(source),
+            pending: None,
+        }
+    }
+
+    /// The reader, for its tracks and format detail.
+    pub fn reader(&self) -> &R {
+        &self.reader
+    }
+
+    /// Returns the reader and closes the source.
+    pub fn into_reader(self) -> R {
+        self.reader
+    }
+
+    /// Starts a seek. Subsequent steps drive it and deliver its receipt.
+    pub fn begin_seek(&mut self, request: SeekRequest) -> Result<()> {
+        let pending = self.reader.request_seek(request)?;
+        self.source.invalidate();
+        self.pending = Some(pending);
+        Ok(())
+    }
+
+    /// Drives the reader and source under one work budget. `NeedInput` means
+    /// the source has no reply yet. Call again when input is ready.
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ReaderStep<R>> {
+        loop {
+            if let Some(request) = &self.pending {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Error::Cancelled);
+                }
+                let before = work.remaining();
+                if before == 0 {
+                    return Ok(Step::Yield);
+                }
+                let reply = self.source.poll(request, work, cancel)?;
+                match reply.provide_to(&mut self.reader) {
+                    Ok(false) => return Ok(Step::NeedInput(request.clone())),
+                    Ok(true) => self.pending = None,
+                    Err(error) => {
+                        if matches!(reply, SourceReply::Failed { .. }) {
+                            self.pending = None;
+                        }
+                        return Err(error);
+                    }
+                }
+                if work.remaining() == before {
+                    work.take(1);
+                }
+            }
+            match self.reader.step(work, cancel)? {
+                Step::NeedInput(request) => self.pending = Some(request),
+                step => return Ok(step),
+            }
+        }
     }
 }

@@ -12,10 +12,10 @@ reader feature:
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-use triergon::{Budget, PacketInfo, open_blocking};
+use triergon::{Budget, PacketInfo, open_seekable};
 
 let pool = Budget::new(64 << 20)?;
-let mut source = open_blocking(std::fs::File::open("movie.mkv")?, &pool)?;
+let mut source = open_seekable(std::fs::File::open("movie.mkv")?, &pool)?;
 while let Some(packet) = source.next_packet()? {
     let (track, pts, bytes) = (packet.track(), packet.pts(), packet.payload().len());
     # let _ = (track, pts, bytes);
@@ -32,18 +32,16 @@ events before pulling packets.
 Use `triergon::access::AccessUnits` with `framing` or `codecs` when you have
 track metadata and packets from a container reader.
 
-To decode and render as well, with `playback,codecs,render`, open the source with
-`playback::probe::Probe` and
-read outputs from a `playback::Player`. Look up the packet's track with
-`Engine::track`, load the audio and video sessions with the matching decoders,
-and step `AccessUnits::for_track` once per selected track to obtain its framer.
-For indexed MP4, finish `PreparedMp4::identify_tracks` before selecting tracks
-or creating framers so their codec identities and sample descriptions are available.
-Use `run_build` to drive a framing job to its next output with a fresh work
-budget each time it yields.
+With `codecs,render`, use the same reader to decode packets and render subtitles.
+Read the opening events to discover tracks, load the audio and video sessions
+with the matching decoders, and drive `AccessUnits::for_track` to build a framer
+for each selected track. `run_build` supplies a fresh work budget whenever a
+framing job yields. For AAC, `AccessUnits` supplies ADTS to
+`session::audio_decoder` or `session::audio_decoder_in`. A configured
+`session::TrackDecoder` for raw AAC-LC takes the original container packets.
 
 ```rust,no_run
-# #[cfg(all(feature = "playback", feature = "codecs", feature = "render"))]
+# #[cfg(all(feature = "codecs", feature = "render"))]
 # fn play_one(
 #     track: &dyn triergon::TrackInfo, packet: &impl triergon::PacketInfo,
 #     units: &mut triergon::access::AccessUnits,
@@ -68,13 +66,13 @@ let images = renderer.render(script, time_ms)?.images;
 # }
 ```
 
-The [play example](examples/play/main.rs) uses `open_blocking` to read a Matroska file.
+The [play example](examples/play/main.rs) uses `open_seekable` to read a Matroska file.
 It shows track selection,
 decoder configuration, draining both sessions at EOF, and rendering an ASS
 script at a requested time. From the workspace root:
 
 ```sh
-cargo run -p triergon --features playback,codecs,render --example play -- \
+cargo run -p triergon --features codecs,render --example play -- \
   crates/playback/tests/fixtures/mkv-feed/three-tracks.mkv \
   harness/fixtures/ass-render/decorations-orientation.ass 500
 ```
@@ -85,11 +83,15 @@ Supply the ranges requested by `ContainerReader::step`. After
 `reader.request_seek(SeekRequest { track, target, policy })`, the reader delivers
 `Event::Seek(SeekReceipt)` before the next packet.
 
-`open_blocking(source, &pool)` does the probing and input handling for a
+Wrap the reader in `source::SourceReader` to poll a non-blocking `source::Source`
+within the same work budget. Its `NeedInput` step means the source has no reply
+yet. Use `source::ByteSource` to serve ranges from existing pooled bytes.
+
+`open_seekable(source, &pool)` does the probing and input handling for a
 `std::io::Read + Seek` source and returns a `Blocking` driver with `next_event`,
 `next_packet` and `seek`. `reader()` gives access to tracks and format-specific
 metadata. `into_inner()` returns the source at its current read position.
-`open_sequential` supports pipes without random access or a known length. Its
+`open` supports pipes without random access or a known length. Its
 `Replayed` source serves the unread prefix before the rest of the pipe. Calling
 `Replayed::into_inner()` yields the pipe at its current position and discards the
 unread prefix. Both adapters stop
@@ -105,6 +107,11 @@ with elementary readers or 389 bytes without them. A caller holding that room
 can release it and retry the same pipe. Fixed signatures allocate only the bytes
 consumed. Longer elementary probes use one buffer. The sequential adapter
 releases its retained capacity after replaying the last byte.
+
+`Blocking::next_event` and `next_packet` may return `Error::Backpressure` when
+the pool has too little free space. Drop retained packets that share the pool
+and retry after space becomes available. The pool also counts the reader's own
+working set, which may require opening the reader with a larger pool.
 
 The [facade probe comparison](../../harness/features/facade-probe/contract.json)
 checks prefix verdicts and the format selected by both adapters. For admitted inputs the
@@ -173,7 +180,7 @@ The meaning of each type is documented in
   format not recognised`) and a format without its feature (`reader feature not
   enabled`) are `Error::Unsupported`.
 - **ISO BMFF from a sequential source.** With random access the ISO BMFF reader reads
-  the movie index where it lies. Without it, a pipe through `open_sequential`
+  the movie index where it lies. Without it, a pipe through `open`
   included, the reader only moves forward: `moov` must precede the first `mdat`, each
   later `moof` is indexed as it arrives, and nothing is kept for the length of the
   source. An `mdat` before `moov` fails with `Error::Unsupported("progressive MP4
@@ -222,7 +229,8 @@ restarts and sticky failures through `AnyReader`
 MPEG-TS access units and transport events through `AnyOther::MpegTs`
 ([facade-mpegts](../../harness/features/facade-mpegts/contract.json),
 [facade-mpegts-controls](../../harness/features/facade-mpegts-controls/contract.json)),
-seeking ([facade-seek](../../harness/features/facade-seek/contract.json)), and the play
-example's decoded pictures, PCM and rendered subtitle images
-([play corpus](../../harness/codecs/play-manifest.json)). The gates are in
-[docs/quality.md](../../docs/quality.md).
+and seeking ([facade-seek](../../harness/features/facade-seek/contract.json)).
+The [play corpus](../../harness/codecs/play-manifest.json) compares decoded
+pictures, PCM and rendered subtitle images through `playback::Player`.
+The facade's play example has a separate [integration test](tests/play.rs).
+The gates are in [docs/quality.md](../../docs/quality.md).

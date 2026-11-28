@@ -27,7 +27,19 @@ mod probe;
     feature = "ogg",
     feature = "elementary"
 ))]
-pub use any::{AnyOther, AnyPacket, AnyReader, Replayed, open_blocking, open_sequential};
+pub use any::{
+    AnyOther, AnyPacket, AnyReader, Replayed, open_blocking as open_seekable,
+    open_sequential as open,
+};
+#[cfg(any(
+    feature = "matroska",
+    feature = "isobmff",
+    feature = "mpegts",
+    feature = "ogg",
+    feature = "elementary"
+))]
+#[doc(hidden)]
+pub use any::{open_blocking, open_sequential};
 pub use probe::{Probed, SourceFormat, probe, probe_whole};
 pub use triergon_core::blocking::Blocking;
 pub use triergon_core::container::{
@@ -35,6 +47,7 @@ pub use triergon_core::container::{
     MasteringDisplay, MediaKind, Origin, PacketInfo, RandomAccess, ReaderStep, SeekMethod,
     SeekPolicy, SeekReceipt, SeekRequest, Sourced, TrackId, TrackInfo, Trim,
 };
+pub use triergon_core::source;
 pub use triergon_core::{
     Backpressure, Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken,
     InputWindow, Result, Rounding, SourceCapabilities, SourceFailure, SourceId, SourceLocation,

@@ -122,8 +122,8 @@ pub enum SourceFailure {
     Cancelled,
 }
 
-/// The pool is full of output the caller still holds: `requested` bytes were
-/// needed and `available` were free. Release output, then step again.
+/// The pool had too little room for a request. A retry may succeed after enough
+/// charges are released. The pool tracks reader, caller and other charges together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Backpressure {
     /// Bytes the step needed.
@@ -147,7 +147,7 @@ pub enum Step<T, B = std::convert::Infallible> {
     NeedInput(InputRequest),
     /// The work budget is spent: call again with a new one.
     Yield,
-    /// The caller holds too much output: release some, then call again.
+    /// Too little output capacity is available. Retry after capacity becomes free.
     Backpressure(B),
     /// The source entity ended at this location. Whether that also ends the
     /// stream is for the parser above to decide: a playlist continues with its

@@ -1,10 +1,12 @@
 //! Drive bounded audio and video sessions on a stream and write their device output.
 //! The packet list supplies ranges for elementary formats without a file reader.
+mod support;
+
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use triergon::{
-    AnyReader, Budget, ContainerReader, MediaKind, PacketInfo, SourceId, open_blocking,
+    AnyReader, Budget, ContainerReader, MediaKind, PacketInfo, SourceId, open_seekable,
 };
 use triergon_core::blocking::{Blocking, seekable_capabilities};
 use triergon_core::{BudgetVec, Rounding};
@@ -104,12 +106,7 @@ impl OutputForm for Planar {
     fn emit(samples: &Planes, sink: &mut dyn Write) -> std::io::Result<usize> {
         let count = samples.samples_per_channel();
         let mut bytes = Vec::with_capacity(count * samples.planes.len() * size_of::<f32>());
-        for i in 0..count {
-            for plane in &samples.planes {
-                bytes.extend_from_slice(&plane[i].to_le_bytes());
-            }
-        }
-        sink.write_all(&bytes)?;
+        support::write_f32le(&samples.planes, count, &mut bytes, sink)?;
         Ok(count)
     }
 
@@ -296,7 +293,7 @@ fn audio<F: OutputForm>(
         };
         Blocking::seekable(reader, source, &pool)
     } else {
-        open_blocking(source, &pool)?
+        open_seekable(source, &pool)?
     };
     let first = source.next_packet()?.ok_or("audio source has no packets")?;
     let reader = source.reader();
@@ -322,7 +319,7 @@ fn audio<F: OutputForm>(
     while let Some(packet) = next {
         if packet.track() == id {
             let pts = packet
-                .pts_time()?
+                .pts_time()
                 .map(|time| time.to_nanoseconds(Rounding::NearestAway))
                 .transpose()?;
             run.feed(packet.payload(), pts, Discard::of(&packet))?;

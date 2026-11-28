@@ -32,7 +32,7 @@ pub enum AnyReader {
     /// Matroska or WebM with track configuration and block side data.
     #[cfg(feature = "matroska")]
     Matroska(triergon_matroska::Reader),
-    /// ISO BMFF samples from a seekable source.
+    /// ISO BMFF samples from a seekable or sequential source.
     #[cfg(feature = "isobmff")]
     Isobmff(triergon_isobmff::Reader),
     /// Access units and transport events from TS188 or M2TS192.

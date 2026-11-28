@@ -16,7 +16,7 @@ use triergon_harness_protocol::test_report::skipped;
 fn read(path: &Path) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
     let pool = Budget::new(256 << 20).unwrap();
     let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
-    let mut source = triergon::open_blocking(file, &pool).ok()?;
+    let mut source = triergon::open_seekable(file, &pool).ok()?;
     let mut frames = Vec::new();
     while let Ok(Some(packet)) = source.next_packet() {
         frames.push(packet.payload().to_vec());

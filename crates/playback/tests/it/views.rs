@@ -177,7 +177,7 @@ fn packet_views_carry_the_source_clock_and_the_demux_clock_beside_it() {
             TrackId(u64::from(source.configuration.track.track_id))
         );
         assert_eq!(packet.payload(), source.source.payload.as_ref());
-        assert_eq!(packet.pts_time().unwrap(), o.event().source_pts().unwrap());
+        assert_eq!(packet.pts_time(), o.event().source_pts().unwrap());
         let demux = packet.demux_times().unwrap();
         let demux_pts = demux
             .pts
