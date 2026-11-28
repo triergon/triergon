@@ -7,7 +7,8 @@
 //! seek after draining) and the seek target in milliseconds, then the Matroska file.
 
 use crate::matroska::{AVC_AAC, HEVC_DOLBY, WORK, ready};
-use crate::runner::{Invocation, Result, Totals, measure};
+use crate::packet_fold::Work;
+use crate::runner::{Invocation, Result, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::matroska::{
     MatroskaAvcClock, MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
@@ -55,15 +56,9 @@ impl Operation {
 
 /// Packets, payload bytes and the digest of one session: PTS, DTS, duration and
 /// size, then the payload as little-endian words, the last one zero-padded.
-#[derive(Default)]
-struct Work {
-    packets: u64,
-    bytes: u64,
-    digest: u64,
-}
 
-impl Work {
-    fn packet(&mut self, timing: MatroskaPacketTiming, data: &[u8]) {
+impl Work<()> {
+    fn matroska_packet(&mut self, timing: MatroskaPacketTiming, data: &[u8]) {
         self.packets += 1;
         self.bytes += data.len() as u64;
         fold(&mut self.digest, signed(timing.pts_ns.unwrap_or(i64::MIN)));
@@ -84,15 +79,6 @@ impl Work {
             fold(&mut self.digest, u64::from_le_bytes(chunk));
         }
     }
-
-    fn totals(self) -> Totals {
-        Totals {
-            packets: self.packets,
-            bytes: self.bytes,
-            digest: self.digest,
-            refusal: None,
-        }
-    }
 }
 
 enum Feed {
@@ -107,7 +93,7 @@ enum TimedFeed<'a> {
 
 /// Discover, optionally seek, and fold one video session from the validated corpus.
 // Propagating session errors through the runner cost up to +2.92% on the Matroska video workloads.
-fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
+fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work<()> {
     let cancel = AtomicBool::new(false);
     let id = SourceId(31);
     let reader = Reader::new_with_immutable_seek_index(
@@ -258,7 +244,7 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
                     .unwrap()
             }
         };
-        work.packet(timing, packet.packet.data.as_ref());
+        work.matroska_packet(timing, packet.packet.data.as_ref());
     };
     if let Some(prefix) = prefix {
         for event in prefix.into_outputs() {

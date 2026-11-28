@@ -11,13 +11,14 @@ use triergon_core::{Budget, Bytes, TimeBase};
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 
 /// Packet count, payload bytes and the ordered digest of one or more operations.
+/// Packet traces use a flag, while fold-only operations use the unit type.
 #[derive(Default)]
-pub struct Work {
+pub struct Work<Trace = bool> {
     pub packets: u64,
     pub bytes: u64,
     pub digest: u64,
     /// Print each folded record (the `trace` mode); never set in a measured mode.
-    trace: bool,
+    trace: Trace,
 }
 
 /// One delivered packet. Times are in the unit the runner's contract names; an
@@ -103,8 +104,10 @@ impl Work {
         self.bytes += seen as u64;
         Ok(())
     }
+}
 
-    fn totals(&self) -> Totals {
+impl<Trace> Work<Trace> {
+    pub(crate) fn totals(&self) -> Totals {
         Totals {
             packets: self.packets,
             bytes: self.bytes,

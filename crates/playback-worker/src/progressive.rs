@@ -1,6 +1,7 @@
 //! A bounded forward-only AVC/AAC TS188 session with two retained units per stream.
 
-use crate::runner::{Invocation, MAX_INPUT, Mode, Result, Totals, measure};
+use crate::packet_fold::Work;
+use crate::runner::{Invocation, MAX_INPUT, Mode, Result, measure};
 use std::cell::Cell;
 use std::error::Error;
 use std::fs::File;
@@ -13,7 +14,7 @@ use triergon_core::{
     Budget, Bytes, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId, Time,
     WorkBudget,
 };
-use triergon_harness_protocol::digest::fold_bytes;
+use triergon_harness_protocol::digest::{fold, fold_bytes};
 use triergon_hls::progressive::{
     TsProgressiveLimits, TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit,
 };
@@ -82,10 +83,6 @@ struct RetainedStream {
     retired_before_eof: u64,
 }
 
-fn mix(value: &mut u64, word: u64) {
-    *value = value.wrapping_mul(31).wrapping_add(word);
-}
-
 fn pair(time: Option<Time>) -> Result<[i64; 2]> {
     let Some(time) = time else {
         return Ok([0, 0]);
@@ -107,9 +104,9 @@ impl RetainedStream {
         if let Some(out) = out.as_deref_mut() {
             return self.trace_fields(out, tag, fields);
         }
-        mix(&mut self.digest, u64::from(tag as u32));
+        fold(&mut self.digest, u64::from(tag as u32));
         for &field in fields {
-            mix(&mut self.digest, field as u64);
+            fold(&mut self.digest, field as u64);
         }
         Ok(())
     }
@@ -117,10 +114,10 @@ impl RetainedStream {
     /// Folds and writes a unit's fields to the trace.
     #[cold]
     fn trace_fields(&mut self, out: &mut dyn Write, tag: char, fields: &[i64]) -> Result<()> {
-        mix(&mut self.digest, u64::from(tag as u32));
+        fold(&mut self.digest, u64::from(tag as u32));
         write!(out, "{tag}")?;
         for &field in fields {
-            mix(&mut self.digest, field as u64);
+            fold(&mut self.digest, field as u64);
             write!(out, " {field}")?;
         }
         write!(out, " ")?;
@@ -141,7 +138,7 @@ impl RetainedStream {
     #[cold]
     fn trace_payload(&mut self, out: &mut dyn Write, data: &[u8]) -> Result<()> {
         for &byte in data {
-            mix(&mut self.digest, u64::from(byte));
+            fold(&mut self.digest, u64::from(byte));
             write!(out, "{byte:02x}")?;
         }
         Ok(())
@@ -318,19 +315,12 @@ fn report_streams(input: &InputFacts, [video, audio]: &[RetainedStream; 2]) {
     );
 }
 
-#[derive(Default)]
-struct Work {
-    packets: u64,
-    bytes: u64,
-    digest: u64,
-}
-
 fn operation(
     path: &Path,
     has_dts: bool,
     mut out: Option<&mut dyn Write>,
     require_streaming: bool,
-) -> Result<Work> {
+) -> Result<Work<()>> {
     let mut file = File::open(path)?;
     let facts = file.metadata()?;
     let size = facts.len();
@@ -451,8 +441,8 @@ fn operation(
         }
         work.packets += stream.count;
         work.bytes += stream.bytes;
-        mix(&mut work.digest, stream.count);
-        mix(&mut work.digest, stream.digest);
+        fold(&mut work.digest, stream.count);
+        fold(&mut work.digest, stream.digest);
     }
     if pool.used() != Budget::control_storage_bytes() {
         return Err(failure("progressive pool retained charged storage"));
@@ -502,12 +492,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         } else {
             operation(path, has_dts, None, require_streaming)?
         };
-        Ok(Totals {
-            packets: work.packets,
-            bytes: work.bytes,
-            digest: work.digest,
-            refusal: None,
-        })
+        Ok(work.totals())
     })
 }
 

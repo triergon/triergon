@@ -1,5 +1,6 @@
 //! Compare seekable MP4 range playback and dedicated video sample entries.
 
+use crate::packet_fold::Work;
 use crate::runner::{Invocation, MAX_INPUT, Result, Totals, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::MediaKind;
@@ -34,21 +35,14 @@ const OPERATION: &str = "mp4-range-playback";
 const WINDOW: usize = 32 * 1024;
 const WORK: u64 = 4096;
 
-#[derive(Default)]
-struct Work {
-    packets: u64,
-    bytes: u64,
-    digest: u64,
-}
-
-impl Work {
+impl Work<()> {
     fn configuration(&mut self, tag: [u8; 4], data: &[u8]) {
         fold(&mut self.digest, u64::from(u32::from_le_bytes(tag)));
         fold(&mut self.digest, data.len() as u64);
         fold_bytes(&mut self.digest, data);
     }
 
-    fn packet(&mut self, packet: &Mp4Packet) -> Result<()> {
+    fn range_packet(&mut self, packet: &Mp4Packet) -> Result<()> {
         let row = packet
             .occurrence
             .as_ref()
@@ -77,15 +71,6 @@ impl Work {
         self.packets += 1;
         self.bytes += bytes.len() as u64;
         Ok(())
-    }
-
-    fn totals(self) -> Totals {
-        Totals {
-            packets: self.packets,
-            bytes: self.bytes,
-            digest: self.digest,
-            refusal: None,
-        }
     }
 }
 
@@ -180,7 +165,7 @@ fn prepare_tracks(
     movie: &Movie,
     input: &mut InputCursor,
     cancel: &AtomicBool,
-    result: &mut Work,
+    result: &mut Work<()>,
 ) -> Result<Tracks> {
     let work = || WorkBudget::new(WORK);
     let major_brand = movie.major_brand();
@@ -338,7 +323,7 @@ fn seek_to(
     player: &mut Mp4RangePlayer<'_, ByteSource>,
     seek: Seek,
     tracks: &Tracks,
-    result: &mut Work,
+    result: &mut Work<()>,
     cancel: &AtomicBool,
 ) -> Result<()> {
     let work = || WorkBudget::new(WORK);
@@ -420,7 +405,7 @@ fn session(pool: &Budget, data: &Bytes, seek: Option<Seek>) -> Result<Totals> {
         let progress = player.read_output(&mut output, &mut work(), &cancel)?;
         if let Some(item) = output.take() {
             match item.event() {
-                Event::Mp4(Mp4Event::Packet(packet)) => result.packet(packet)?,
+                Event::Mp4(Mp4Event::Packet(packet)) => result.range_packet(packet)?,
                 Event::Mp4(Mp4Event::Configuration(_)) | Event::Seek(_) => {}
                 _ => return Err("unexpected range playback output".into()),
             }

@@ -4,10 +4,12 @@
 //! application audio clock, materialize each contiguous video feed, and fold
 //! video units first and audio units second, followed by their presentation tails.
 
-use crate::runner::{Invocation, MAX_INPUT, Result, Totals, measure};
+use crate::packet_fold::Work;
+use crate::runner::{Invocation, MAX_INPUT, Result, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_core::source::ByteSource;
 use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, WorkBudget};
+use triergon_harness_protocol::digest::fold;
 use triergon_hls::{
     clock::HlsAudioClockNs,
     segment::{
@@ -34,29 +36,18 @@ enum Segment {
     Family(HlsMediaSegment),
 }
 
-#[derive(Default)]
-struct Work {
-    digest: u64,
-    packets: usize,
-    bytes: usize,
-}
-
-impl Work {
-    fn mix(&mut self, word: u64) {
-        self.digest = self.digest.wrapping_mul(31).wrapping_add(word);
-    }
-
+impl Work<()> {
     fn fields(&mut self, fields: &[u64]) {
         for &field in fields {
-            self.mix(field);
+            fold(&mut self.digest, field);
         }
     }
 
     fn end_packet(&mut self, data: &[u8]) {
         for &byte in data {
-            self.mix(u64::from(byte));
+            fold(&mut self.digest, u64::from(byte));
         }
-        self.bytes += data.len();
+        self.bytes += data.len() as u64;
         self.packets += 1;
     }
 
@@ -78,15 +69,6 @@ impl Work {
     fn audio(&mut self, pts: i64, duration: i64, bytes: &[u8]) {
         self.fields(&[2, pts as u64, duration as u64, bytes.len() as u64]);
         self.end_packet(bytes);
-    }
-
-    fn totals(&self) -> Totals {
-        Totals {
-            packets: self.packets as u64,
-            bytes: self.bytes as u64,
-            digest: self.digest,
-            refusal: None,
-        }
     }
 }
 
@@ -145,9 +127,9 @@ fn open_segment(pool: &Budget, raw: &Bytes, profile: HlsMediaProfile) -> Result<
 
 fn fold_units<V, A>(
     segment: &HlsSegment<HlsAudioClockNs, V, A>,
-    video: impl Fn(&mut Work, &V) -> Result<()>,
+    video: impl Fn(&mut Work<()>, &V) -> Result<()>,
     audio_bytes: impl Fn(&A) -> &[u8],
-) -> Result<Work> {
+) -> Result<Work<()>> {
     let mut work = Work::default();
     for video_pass in [true, false] {
         for unit in segment.access_units() {
@@ -160,7 +142,9 @@ fn fold_units<V, A>(
             }
         }
     }
-    if work.bytes != segment.feed_bytes() || work.packets != segment.access_units().len() {
+    if work.bytes != segment.feed_bytes() as u64
+        || work.packets != segment.access_units().len() as u64
+    {
         return Err("fold did not account for all sealed feed bytes and units".into());
     }
     work.fields(&[
@@ -170,7 +154,7 @@ fn fold_units<V, A>(
     Ok(work)
 }
 
-fn fold_segment(pool: &Budget, segment: Segment) -> Result<Work> {
+fn fold_segment(pool: &Budget, segment: Segment) -> Result<Work<()>> {
     match segment {
         Segment::AvcAac(segment) => fold_units(
             &segment,
