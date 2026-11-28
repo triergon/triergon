@@ -63,6 +63,8 @@ pub struct FrameInfo {
     pub layout: ChannelLayout,
     /// The block size, 1 to 65536 (at most STREAMINFO's maximum).
     pub samples_per_channel: usize,
+    /// Whether the frame footer's CRC-16 matched. Absent when validation is disabled.
+    pub crc_ok: Option<bool>,
 }
 
 /// A FLAC decoder: one frame per access unit.

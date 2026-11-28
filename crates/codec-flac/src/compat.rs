@@ -8,6 +8,8 @@ pub mod ffmpeg {
         /// Decode without validating the frame footer's CRC-16.
         #[default]
         Ignore,
+        /// Checks the frame footer and reports the result with the decoded samples.
+        Report,
         /// Return [`DecodeError::CrcMismatch`](crate::DecodeError::CrcMismatch) for a frame with a bad CRC-16.
         Reject,
     }

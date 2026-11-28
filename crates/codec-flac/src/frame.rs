@@ -51,7 +51,7 @@ impl FrameDecoder {
             Error::Invalid(what) => DecodeError::Invalid(what),
             _ => DecodeError::Invalid("truncated frame header"),
         })?;
-        let frame = self.stream.frame(&header)?;
+        let mut frame = self.stream.frame(&header)?;
         out.begin(&frame)?;
         let len = frame.samples_per_channel;
         let bits = u32::from(frame.bits_per_sample);
@@ -78,8 +78,12 @@ impl FrameDecoder {
         let frame_bytes = au
             .get(..reader.position() / 8 + 2)
             .ok_or(DecodeError::Invalid("frame without its CRC-16"))?;
-        if self.crc == CrcPolicy::Reject && crc16_a52(0, frame_bytes) != 0 {
-            return Err(DecodeError::CrcMismatch);
+        if self.crc != CrcPolicy::Ignore {
+            let crc_ok = crc16_a52(0, frame_bytes) == 0;
+            if !crc_ok && self.crc == CrcPolicy::Reject {
+                return Err(DecodeError::CrcMismatch);
+            }
+            frame.crc_ok = Some(crc_ok);
         }
         self.stream.accept(frame.bits_per_sample);
         Ok(frame)

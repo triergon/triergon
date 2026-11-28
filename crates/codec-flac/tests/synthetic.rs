@@ -240,9 +240,18 @@ fn crc_mismatches_decode_unless_rejected() {
     let mut au = frame(2, 0, S16, &|b| verbatim(b, 16, &[1, 2]));
     *au.last_mut().unwrap() ^= 1;
     assert_eq!(integers(&mut decoder(1, 16), &au).unwrap(), [vec![1, 2]]);
+    let mut reporting = decoder(1, 16).with_crc_policy(CrcPolicy::Report);
+    let mut out = reporting.integer_frame();
+    let info = reporting.decode_integer(&au, &mut out).unwrap();
+    assert_eq!(info.crc_ok, Some(false));
+    assert_eq!(out.plane(0), &[1, 2]);
     let mut strict = decoder(1, 16).with_crc_policy(CrcPolicy::Reject);
     assert_eq!(integers(&mut strict, &au), Err(DecodeError::CrcMismatch));
     *au.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        reporting.decode_integer(&au, &mut out).unwrap().crc_ok,
+        Some(true)
+    );
     assert!(integers(&mut strict, &au).is_ok());
 }
 

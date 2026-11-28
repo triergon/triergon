@@ -53,10 +53,11 @@ channel counts that change between frames.
 - LPC prediction accumulates in 32 bits when RFC 9639 section 9.2.5's bound
   (sample bits + coefficient precision + log2 order <= 32) allows it, else in 64 bits;
   fixed predictors always use 32-bit arithmetic, which is exact modulo 2^32.
-- Following FFmpeg 9.0.2's decoder: the frame CRC-16 is not checked by default
-  (`compat::ffmpeg::CrcPolicy::Ignore`; `with_crc_policy(CrcPolicy::Reject)` refuses mismatches with
-  `CrcMismatch`); a frame whose sample size differs from STREAMINFO's (or, without one,
-  from the first frame's) is refused as `Unsupported`. Negative LPC shifts (RFC 9639
+- The default CRC policy, `compat::ffmpeg::CrcPolicy::Ignore`, leaves
+  `FrameInfo::crc_ok` unset. `Report` checks the CRC-16 and sets that field on
+  decoded frames. `Reject` returns `DecodeError::CrcMismatch` when the check fails.
+- A frame whose sample size differs from STREAMINFO's (or, without one, from the
+  first frame's) is refused as `Unsupported`. Negative LPC shifts (RFC 9639
   section 9.2.6), a STREAMINFO maximum block size below 16, a block above it, a predictor order above the
   first residual partition, wasted bits not below the sample size and a frame missing
   any byte of its CRC-16 are `Invalid`.

@@ -96,6 +96,7 @@ impl Stream {
             _ => default_layout(channels)?,
         };
         Ok(FrameInfo {
+            crc_ok: None,
             sample_rate,
             bits_per_sample,
             layout,
