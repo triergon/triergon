@@ -35,6 +35,13 @@ impl SeekEvents {
 
 type OpenOwned<R> = fn(R, Limits, Option<&Budget>, PayloadOwnership) -> Result<BlockingReader<R>>;
 
+#[derive(Debug)]
+enum Access<R: Read> {
+    Sequential,
+    Seekable(Reposition<R>),
+    Owned(OpenOwned<R>),
+}
+
 /// Source access and payload ownership for a [BlockingReader].
 ///
 /// Seekable sources convert through [From]. Use [Self::stream] for forward-only
@@ -42,9 +49,7 @@ type OpenOwned<R> = fn(R, Limits, Option<&Budget>, PayloadOwnership) -> Result<B
 #[derive(Debug)]
 pub struct BlockingSource<R: Read> {
     source: R,
-    // A combined access enum adds up to 3.934% media instructions.
-    seek: Option<Reposition<R>>,
-    owned: Option<OpenOwned<R>>,
+    access: Access<R>,
     payload: PayloadOwnership,
 }
 
@@ -53,8 +58,7 @@ impl<R: Read> BlockingSource<R> {
     pub fn stream(source: R) -> Self {
         Self {
             source,
-            seek: None,
-            owned: None,
+            access: Access::Sequential,
             payload: PayloadOwnership::OwnedExact,
         }
     }
@@ -71,7 +75,7 @@ impl<R: Read> BlockingSource<R> {
 impl<R: Read + Seek> From<R> for BlockingSource<R> {
     fn from(source: R) -> Self {
         Self {
-            seek: Some(BlockingReader::<R>::SEEK),
+            access: Access::Seekable(BlockingReader::<R>::SEEK),
             ..Self::stream(source)
         }
     }
@@ -82,10 +86,10 @@ impl BlockingSource<Cursor<OwnedInputBytes>> {
     /// supplied pool must match the input's pool.
     pub fn owned(source: OwnedInputBytes) -> Self {
         Self {
-            owned: Some(|source, limits, pool, payload| {
+            access: Access::Owned(|source, limits, pool, payload| {
                 BlockingReader::open_owned(source, limits, pool, payload, false)
             }),
-            ..Self::from(Cursor::new(source))
+            ..Self::stream(Cursor::new(source))
         }
     }
 }
@@ -155,7 +159,7 @@ impl<R: Read> BlockingReader<R> {
     /// Owned input supplies its pool. Other sources use a new pool bounded by
     /// [Limits::live_storage_bytes].
     pub fn open(source: BlockingSource<R>, limits: Limits) -> Result<Self> {
-        if let Some(open) = source.owned {
+        if let Access::Owned(open) = source.access {
             return open(source.source, limits, None, source.payload);
         }
         let pool = Budget::new(limits.live_storage_bytes)?;
@@ -166,18 +170,20 @@ impl<R: Read> BlockingReader<R> {
     /// [Error::ForeignPool] if owned input is charged to a different pool.
     #[inline(always)]
     pub fn open_in(source: BlockingSource<R>, limits: Limits, pool: &Budget) -> Result<Self> {
-        if let Some(open) = source.owned {
-            return open(source.source, limits, Some(pool), source.payload);
-        }
+        let reposition = match source.access {
+            Access::Sequential => None,
+            Access::Seekable(seek) => Some(seek),
+            Access::Owned(open) => return open(source.source, limits, Some(pool), source.payload),
+        };
         let reader = Reader::new(
             pool,
             SOURCE,
-            capabilities(source.seek.is_some()),
+            capabilities(reposition.is_some()),
             limits,
             WINDOW,
         )?;
         let input = InputFeeder::new(source.source, WINDOW)?;
-        Self::construct(reader, input, source.seek, source.payload)
+        Self::construct(reader, input, reposition, source.payload)
     }
 
     /// The block-payload policy this reader was opened with.
@@ -632,10 +638,10 @@ impl BlockingReader<Cursor<OwnedInputBytes>> {
 /// Pass the source to [BlockingReader::open] to use the input's pool.
 pub fn owned_source(source: OwnedInputBytes) -> BlockingSource<Cursor<OwnedInputBytes>> {
     BlockingSource {
-        owned: Some(|source, limits, pool, payload| {
+        access: Access::Owned(|source, limits, pool, payload| {
             BlockingReader::open_owned(source, limits, pool, payload, true)
         }),
-        ..BlockingSource::from(Cursor::new(source))
+        ..BlockingSource::stream(Cursor::new(source))
     }
 }
 
