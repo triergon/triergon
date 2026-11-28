@@ -5,6 +5,7 @@ mod side_data;
 
 use std::{fs, path::Path};
 
+use crate::fixtures::{Row, Rows};
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -47,23 +48,22 @@ pub(crate) fn generate(root: &Path) -> Result<String, String> {
     let mut count = 0;
     for (name, bytes) in authored().into_iter().flatten() {
         let path = directory.join(format!("{name}.mkv"));
-        if fs::read(&path).ok().as_deref() != Some(&bytes) {
-            fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-        }
+        crate::files::write_if_changed(&path, &bytes)?;
         count += 1;
     }
     Ok(format!("Generated {count} Matroska view fixtures"))
 }
 
 fn case(id: &str, file: &str, digest: &str, args: &[&str]) -> Value {
-    Value::object([
-        ("id", Value::str(id)),
-        ("profile", Value::str(id)),
-        ("file", Value::str(file)),
-        ("sha256", Value::str(digest)),
-        ("rights", Value::str("authored-synthetic")),
-        ("arguments", Value::strings(args.iter().copied())),
-    ])
+    Row {
+        id,
+        profile: id,
+        file,
+        sha256: digest,
+        rights: "authored-synthetic",
+        required: None,
+    }
+    .to_value(args.iter().copied())
 }
 
 fn draft(root: &Path, output: &Path) -> Result<(), String> {
@@ -120,14 +120,7 @@ fn draft(root: &Path, output: &Path) -> Result<(), String> {
                 ));
             }
         }
-        json::write(
-            &path,
-            &Value::object([
-                ("schema", Value::int(1)),
-                ("directory", Value::str(".")),
-                ("cases", Value::Array(rows)),
-            ]),
-        )?;
+        Rows(rows).draft(&path, ".")?;
     }
     Ok(())
 }

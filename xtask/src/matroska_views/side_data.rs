@@ -101,25 +101,7 @@ fn fourcc(name: &[u8; 4]) -> u64 {
     u64::from(u32::from_be_bytes(*name))
 }
 
-#[derive(Default)]
-struct Bits {
-    data: Vec<u8>,
-    count: usize,
-}
-
-impl Bits {
-    fn put(&mut self, value: u32, width: usize) {
-        for pos in (0..width).rev() {
-            if self.count.is_multiple_of(8) {
-                self.data.push(0);
-            }
-            *self.data.last_mut().unwrap() |= ((value >> pos) as u8 & 1) << (7 - self.count % 8);
-            self.count += 1;
-        }
-    }
-}
-
-fn grid(bits: &mut Bits, dimensions: Option<(u32, u32)>, base: u32) {
+fn grid(bits: &mut crate::fixtures::BitWriter, dimensions: Option<(u32, u32)>, base: u32) {
     bits.put(u32::from(dimensions.is_some()), 1);
     if let Some((rows, columns)) = dimensions {
         bits.put(rows, 5);
@@ -131,7 +113,7 @@ fn grid(bits: &mut Bits, dimensions: Option<(u32, u32)>, base: u32) {
 }
 
 fn hdr(windows: u32, count: u32, tone_mapping: bool, peak_grids: bool) -> Vec<u8> {
-    let mut bits = Bits::default();
+    let mut bits = crate::fixtures::BitWriter::default();
     bits.put(1, 8);
     bits.put(windows, 2);
     for i in 1..windows {
