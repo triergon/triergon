@@ -91,11 +91,11 @@ impl Staging {
 
 /// A redundant CELT frame in a SILK or hybrid frame (RFC 6716 section 4.5.1).
 #[derive(Clone, Copy, Debug)]
-struct Redundancy {
-    /// The frame starts a CELT-to-SILK transition (else it ends a SILK-to-CELT one).
-    celt_to_silk: bool,
-    /// Where it starts in the frame, which it ends.
-    start: usize,
+enum Redundancy {
+    /// Byte offset of the frame that ends the CELT signal.
+    CeltToSilk(usize),
+    /// Byte offset of the frame that begins the CELT signal.
+    SilkToCelt(usize),
 }
 
 /// The previous frame's mode or a redundant CELT frame that starts the next signal.
@@ -279,9 +279,9 @@ impl StreamDecoder {
         released
     }
 
-    /// Decode one frame into `work.pcm[..][at..]` (`opus_decode_frame`), its CELT layer
-    /// de-emphasised as `emphasis` says, and return the samples per channel written. A frame with a SILK layer comes with what `check`
-    /// staged of it and its pulses.
+    /// Decode one frame into `work.pcm[..][start..]` and return the samples per channel
+    /// written. `emphasis` determines when to de-emphasise the CELT layer. A SILK frame
+    /// uses the layer and pulses staged by `check`.
     fn decode_frame(
         &mut self,
         toc: Toc,
@@ -310,11 +310,7 @@ impl StreamDecoder {
             None => toc.duration.samples(),
         };
         let mut redundant_range = 0;
-        if let Some(Redundancy {
-            celt_to_silk: true,
-            start,
-        }) = redundancy
-        {
+        if let Some(Redundancy::CeltToSilk(start)) = redundancy {
             // The CELT-to-SILK frame continues the CELT signal before the SILK one starts.
             redundant_range = self.decode_redundant(&data[start..], toc, work);
         }
@@ -327,18 +323,13 @@ impl StreamDecoder {
             }
         }
         match redundancy {
-            Some(Redundancy {
-                celt_to_silk: false,
-                start,
-            }) => {
+            Some(Redundancy::SilkToCelt(start)) => {
                 // The SILK-to-CELT frame starts the CELT signal the next frame continues.
                 self.celt.reset();
                 redundant_range = self.decode_redundant(&data[start..], toc, work);
                 self.fade_out_into_redundant(work, at + len);
             }
-            Some(Redundancy {
-                celt_to_silk: true, ..
-            }) => fade_in_from_redundant(work, at, self.channels),
+            Some(Redundancy::CeltToSilk(_)) => fade_in_from_redundant(work, at, self.channels),
             None => {}
         }
 
@@ -347,7 +338,7 @@ impl StreamDecoder {
         } else {
             rc.range() ^ redundant_range
         };
-        self.previous = if redundancy.is_some_and(|r| !r.celt_to_silk) {
+        self.previous = if matches!(redundancy, Some(Redundancy::SilkToCelt(_))) {
             Previous::BeginsCelt
         } else {
             Previous::Frame(mode)
@@ -490,9 +481,10 @@ fn parse_redundancy(
         .filter(|&kept| kept as i32 * 8 >= rc.tell())
         .ok_or(DecodeError::Invalid("redundant frame size"))?;
     rc.shrink(bytes);
-    Ok(Some(Redundancy {
-        celt_to_silk,
-        start: kept,
+    Ok(Some(if celt_to_silk {
+        Redundancy::CeltToSilk(kept)
+    } else {
+        Redundancy::SilkToCelt(kept)
     }))
 }
 
