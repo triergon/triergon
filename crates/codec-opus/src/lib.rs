@@ -131,7 +131,7 @@ impl Decoder {
         })
     }
 
-    /// Selects the SILK channel delay convention for every stream.
+    /// Selects the SILK delay and rate-change behavior for every stream.
     #[must_use]
     pub fn with_policy(mut self, policy: Policy) -> Self {
         self.policy = policy;

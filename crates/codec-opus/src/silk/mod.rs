@@ -338,14 +338,19 @@ impl SilkDecoder {
         produced
     }
 
-    /// Apply the state changes a new internal rate or channel count implies. A new rate
-    /// restarts the resamplers but, as in FFmpeg, keeps the channel state (RFC 6716's
-    /// reference decoder resets it); the caller flushes the resamplers first.
-    /// Returns whether the right resampler follows the mono input for one frame.
+    /// Update state for the current internal rate and coded channel count.
+    /// A new rate restarts the resamplers after the caller flushes them.
     fn configure(&mut self, bandwidth: Bandwidth, coded_channels: usize) -> bool {
         let same_rate = self.bandwidth == Some(bandwidth);
         let right_follows_mono = same_rate && coded_channels == 1 && self.coded_channels == 2;
         if !same_rate {
+            if self.bandwidth.is_some() && self.policy == Policy::Specification {
+                for channel in &mut self.channels {
+                    channel.reset();
+                }
+                self.stereo = StereoState::default();
+                self.prev_mid_only = false;
+            }
             for resampler in &mut self.resamplers {
                 resampler.set_bandwidth(bandwidth);
             }

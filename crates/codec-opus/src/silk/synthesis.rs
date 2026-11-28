@@ -42,9 +42,7 @@ impl ChannelState {
         }
     }
 
-    /// Return to silence: after a decoder reset, for a new side channel, or when the side
-    /// channel resumes after uncoded frames. (A change of internal rate keeps the state, as
-    /// FFmpeg does.)
+    /// Returns the channel to silence, clearing prediction and gain history.
     pub(super) fn reset(&mut self) {
         *self = ChannelState::new();
     }

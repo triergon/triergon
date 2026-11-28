@@ -89,7 +89,8 @@ the pre-skip or other container trims.
   `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` delays mono by two
   samples and clears the carried side sample.
 - SILK bandwidth expansion rounds filter coefficients without the RFC range-limiting
-  step. SILK preserves channel history across rate changes.
+  step. Changing the SILK rate resets prediction and stereo history by default.
+  Reference mode carries that history across the rate change.
 - No packet loss concealment or forward error correction: every access unit is a packet.
 - A multistream packet must give every stream the same coded duration. When SILK
   resampling delays one stream, the decoder holds back the same number of samples
