@@ -23,6 +23,8 @@ Every record job, packet job and incremental reader takes a core `Budget` pool, 
 `WorkBudget` and a cancel flag, and is driven by `step`. Record and packet jobs return
 `BuildStep::{Yield, Ready, Complete}`; incremental readers return core `Step::{NeedInput,
 Yield, Ready, End}` and are fed with `provide` and closed with `finish` or `fail`.
+`run_build` drives a packet or record job to its next output when blocking is
+appropriate.
 
 The AVC and HEVC record parsers, their compatibility wrappers and the packet job also
 offer `step_into`, which publishes the output into an empty caller-provided slot and

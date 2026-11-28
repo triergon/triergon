@@ -33,7 +33,7 @@ mod record_input;
 
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, Result, SourceFailure,
-    SourceId,
+    SourceId, WorkBudget,
 };
 
 /// Whether a job may be stepped again after `error`: the pool refused storage it
@@ -183,6 +183,20 @@ pub enum BuildStep<T> {
     Ready(T),
     /// The output was already returned.
     Complete,
+}
+
+/// Drives a framing job to its next output, supplying 1,048,576 work units per
+/// poll. Returns `None` on completion and propagates the job's errors.
+pub fn run_build<T>(
+    mut step: impl FnMut(&mut WorkBudget) -> Result<BuildStep<T>>,
+) -> Result<Option<T>> {
+    loop {
+        match step(&mut WorkBudget::new(1 << 20))? {
+            BuildStep::Yield => {}
+            BuildStep::Ready(value) => return Ok(Some(value)),
+            BuildStep::Complete => return Ok(None),
+        }
+    }
 }
 
 /// Progress of a job that publishes its output into a caller-provided slot
