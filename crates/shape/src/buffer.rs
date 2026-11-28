@@ -299,7 +299,8 @@ impl ShaperProps {
 /// The working record of one glyph.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Info {
-    /// The character, and once glyphs are mapped the glyph index.
+    /// The character before mapping and the glyph index after it, sharing
+    /// one word to keep each record 24 bytes.
     pub(crate) glyph: u32,
     pub(crate) cluster: u32,
     pub(crate) mask: u32,
@@ -442,6 +443,14 @@ impl Context {
     }
 }
 
+#[repr(u8)]
+#[derive(Debug, PartialEq, Eq)]
+enum Output {
+    None,
+    InPlace,
+    Separate,
+}
+
 /// Reusable storage for shaping one item: its characters on input, its glyphs and
 /// positions on output. Capacity is charged to the [`Budget`] it was created with
 /// and kept across items; the work of each shaping call is bounded by its
@@ -453,9 +462,7 @@ pub struct Buffer {
     pub(crate) pos: BudgetVec<Pos>,
     pub(crate) idx: usize,
     pub(crate) out_len: usize,
-    have_output: bool,
-    /// Whether the output lives in `out` rather than in place in `info`.
-    separate: bool,
+    output: Output,
     /// `[before, after]` the item.
     pub(crate) context: [Context; 2],
     pub(crate) scratch: Scratch,
@@ -484,8 +491,7 @@ impl Buffer {
             pos: BudgetVec::new(budget),
             idx: 0,
             out_len: 0,
-            have_output: false,
-            separate: false,
+            output: Output::None,
             context: [Context::default(); 2],
             scratch: Scratch::default(),
             serial: 0,
@@ -534,8 +540,7 @@ impl Buffer {
         self.pos.clear();
         self.idx = 0;
         self.out_len = 0;
-        self.have_output = false;
-        self.separate = false;
+        self.output = Output::None;
         self.scratch = Scratch::default();
         self.serial = 0;
         self.random_state = 1;
@@ -609,7 +614,7 @@ impl Buffer {
 
     /// The output glyph at `i`.
     pub(crate) fn out_info(&self, i: usize) -> &Info {
-        if self.separate {
+        if self.output == Output::Separate {
             &self.out.as_slice()[i]
         } else {
             &self.info.as_slice()[i]
@@ -617,7 +622,7 @@ impl Buffer {
     }
 
     pub(crate) fn out_info_mut(&mut self, i: usize) -> &mut Info {
-        if self.separate {
+        if self.output == Output::Separate {
             &mut self.out.as_mut_slice()[i]
         } else {
             &mut self.info.as_mut_slice()[i]
@@ -627,7 +632,7 @@ impl Buffer {
     /// The output glyphs so far.
     pub(crate) fn out_infos_mut(&mut self) -> &mut [Info] {
         let len = self.out_len;
-        if self.separate {
+        if self.output == Output::Separate {
             &mut self.out.as_mut_slice()[..len]
         } else {
             &mut self.info.as_mut_slice()[..len]
@@ -642,7 +647,7 @@ impl Buffer {
     /// Glyphs before the current one: the output so far, or the input before
     /// `idx` when no output is being written.
     pub(crate) fn backtrack_len(&self) -> usize {
-        if self.have_output {
+        if self.output != Output::None {
             self.out_len
         } else {
             self.idx
@@ -655,16 +660,11 @@ impl Buffer {
 
     /// The glyph `i` of the backtrack: the output when writing one, else the input.
     pub(crate) fn backtrack_info(&self, i: usize) -> &Info {
-        if self.have_output {
-            self.out_info(i)
-        } else {
-            &self.info.as_slice()[i]
-        }
+        self.out_info(i)
     }
 
     pub(crate) fn clear_output(&mut self) {
-        self.have_output = true;
-        self.separate = false;
+        self.output = Output::InPlace;
         self.idx = 0;
         self.out_len = 0;
         self.out.clear();
@@ -680,8 +680,7 @@ impl Buffer {
 
     /// Prepares positions for every glyph, all zero.
     pub(crate) fn clear_positions(&mut self) -> Result<()> {
-        self.have_output = false;
-        self.separate = false;
+        self.output = Output::None;
         self.out_len = 0;
         self.pos.clear();
         self.pos.try_resize(self.len(), Pos::default())
@@ -690,16 +689,15 @@ impl Buffer {
     /// Copies the rest of the input to the output and makes the output the
     /// content.
     pub(crate) fn sync(&mut self) -> Result<()> {
-        debug_assert!(self.have_output);
+        debug_assert!(self.output != Output::None);
         self.next_glyphs(self.len() - self.idx)?;
-        if self.separate {
+        if self.output == Output::Separate {
             std::mem::swap(&mut self.info, &mut self.out);
             self.out.clear();
         } else {
             self.info.try_resize(self.out_len, Info::default())?;
         }
-        self.have_output = false;
-        self.separate = false;
+        self.output = Output::None;
         self.out_len = 0;
         self.idx = 0;
         Ok(())
@@ -709,14 +707,14 @@ impl Buffer {
     /// in-place output once it would overtake the input.
     fn make_room_for(&mut self, num_in: usize, num_out: usize) -> Result<()> {
         self.check_glyphs(self.out_len + num_out)?;
-        if !self.separate && self.out_len + num_out > self.idx + num_in {
+        if self.output != Output::Separate && self.out_len + num_out > self.idx + num_in {
             self.out.clear();
             reserve(&mut self.out, self.out_len + num_out)?;
             self.out
                 .try_extend_from_slice(&self.info.as_slice()[..self.out_len])?;
-            self.separate = true;
+            self.output = Output::Separate;
         }
-        if self.separate {
+        if self.output == Output::Separate {
             reserve(&mut self.out, self.out_len + num_out)?;
         }
         Ok(())
@@ -724,7 +722,7 @@ impl Buffer {
 
     /// Writes `info` as the next output glyph; room must have been made.
     fn write_out(&mut self, info: Info) -> Result<()> {
-        if self.separate {
+        if self.output == Output::Separate {
             self.out.try_push(info).map_err(|e| e.error)?;
         } else {
             self.info.as_mut_slice()[self.out_len] = info;
@@ -735,9 +733,9 @@ impl Buffer {
 
     /// Moves the current glyph to the output.
     pub(crate) fn next_glyph(&mut self) -> Result<()> {
-        if self.have_output {
+        if self.output != Output::None {
             let info = self.info.as_slice()[self.idx];
-            if self.separate {
+            if self.output == Output::Separate {
                 self.out.try_push(info).map_err(|e| e.error)?;
             } else if self.out_len != self.idx {
                 self.info.as_mut_slice()[self.out_len] = info;
@@ -749,9 +747,9 @@ impl Buffer {
     }
 
     pub(crate) fn next_glyphs(&mut self, count: usize) -> Result<()> {
-        if self.have_output {
+        if self.output != Output::None {
             let range = self.idx..self.idx + count;
-            if self.separate {
+            if self.output == Output::Separate {
                 self.out
                     .try_extend_from_slice(&self.info.as_slice()[range])?;
             } else if self.out_len != self.idx {
@@ -766,7 +764,7 @@ impl Buffer {
     /// Drops the last output glyph.
     pub(crate) fn pop_out(&mut self) {
         self.out_len -= 1;
-        if self.separate {
+        if self.output == Output::Separate {
             self.out.pop();
         }
     }
@@ -803,7 +801,7 @@ impl Buffer {
     /// Moves the boundary between output and input so that the output holds `i`
     /// glyphs.
     pub(crate) fn move_to(&mut self, i: usize) -> Result<()> {
-        if !self.have_output {
+        if self.output == Output::None {
             self.idx = i;
             return Ok(());
         }
@@ -820,7 +818,7 @@ impl Buffer {
             }
             self.idx -= count;
             self.out_len -= count;
-            if self.separate {
+            if self.output == Output::Separate {
                 let start = self.idx;
                 let moved = &self.out.as_slice()[self.out_len..self.out_len + count];
                 self.info.as_mut_slice()[start..start + count].copy_from_slice(moved);
