@@ -70,7 +70,6 @@ pub(super) fn run(
                     let spans = match observation {
                         RecoveredPes::Accepted(packet) => packet.spans.as_slice(),
                         RecoveredPes::Faulted(packet) => packet.spans.as_slice(),
-                        RecoveredPes::PesFault(packet) => packet.spans.as_slice(),
                     };
                     for span in spans {
                         let source = span.source;
@@ -123,17 +122,6 @@ fn packet(
             (packet.pid, time.pts90, time.dts90, packet.position)
         }
         RecoveredPes::Faulted(packet) => {
-            let time = clock
-                .project_transport_fault(packet, &mut grant, cancel)?
-                .ok_or("transport clock yielded")?;
-            (
-                packet.pid,
-                Some(time.pts90),
-                Some(time.dts90),
-                packet.position,
-            )
-        }
-        RecoveredPes::PesFault(packet) => {
             let time = clock
                 .project_pes_fault(packet, &mut grant, cancel)?
                 .ok_or("PES clock yielded")?;

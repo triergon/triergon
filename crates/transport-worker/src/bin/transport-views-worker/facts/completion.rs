@@ -364,25 +364,6 @@ fn drain(
             }
             AssemblyStep::Output(RecoveredPes::Faulted(packet)) => {
                 let time = clock
-                    .project_transport_fault(&packet, &mut grant, cancel)?
-                    .ok_or("transport fault clock yielded")?;
-                let header = &packet.encoded_header;
-                out.header(
-                    header.as_bytes()[7] >> 6,
-                    Some(header.encoded_pts_raw33()),
-                    header.as_bytes(),
-                )?;
-                out.packet(
-                    packet.pid,
-                    Some(time.pts90),
-                    Some(time.dts90),
-                    packet.position,
-                    packet.flags,
-                    packet.payload(),
-                )?;
-            }
-            AssemblyStep::Output(RecoveredPes::PesFault(packet)) => {
-                let time = clock
                     .project_pes_fault(&packet, &mut grant, cancel)?
                     .ok_or("PES fault clock yielded")?;
                 let header = &packet.encoded_header;

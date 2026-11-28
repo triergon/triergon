@@ -498,27 +498,6 @@ impl Session {
                 AssemblyStep::Output(RecoveredPes::Faulted(packet)) => {
                     let time = self
                         .clock
-                        .project_transport_fault(&packet, &mut WorkBudget::new(1), cancel)?
-                        .ok_or("clock yielded on a fixed grant")?;
-                    fold_payload(
-                        &mut self.totals,
-                        [
-                            0,
-                            u64::from(packet.pid),
-                            signed(i64::try_from(time.pts90)?),
-                            signed(i64::try_from(time.dts90)?),
-                            signed(packet.duration90_raw),
-                            signed(position(packet.position)?),
-                            u64::from(packet.flags),
-                            packet.payload_len as u64,
-                        ],
-                        packet.stream_id,
-                        packet.payload(),
-                    )?;
-                }
-                AssemblyStep::Output(RecoveredPes::PesFault(packet)) => {
-                    let time = self
-                        .clock
                         .project_pes_fault(&packet, &mut WorkBudget::new(1), cancel)?
                         .ok_or("clock yielded on a fixed grant")?;
                     fold_payload(
@@ -528,9 +507,9 @@ impl Session {
                             u64::from(packet.pid),
                             signed(time64(time.pts90)?.unwrap_or(NO_TIME)),
                             signed(time64(time.dts90)?.unwrap_or(NO_TIME)),
-                            signed(packet.duration90_raw),
+                            0,
                             signed(position(packet.position)?),
-                            u64::from(packet.flags),
+                            0,
                             packet.payload_len as u64,
                         ],
                         packet.stream_id,

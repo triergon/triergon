@@ -291,6 +291,8 @@ and never reconstructing source clocks or validated PES:
   from TS188 carriers with one TEI or scrambling fault, isolated timing-header
   faults, checked PCR/OPCR rejections, a signalled PCR discontinuity
   (`confirm_source_timeline`) or a final partial carrier (`TransportTailConfirmation`).
+  `RecoveredPes::Faulted` carries the source fault, original carrier, encoded PES
+  header and charged payload ranges. `DemuxClock::project_pes_fault` places its encoded PTS.
 - `MalformedInputCompletion` reports AVC carriers with reserved adaptation control,
   an adaptation overrun, an invalid PES start code or an overlong PES header.
 - `PacketCompletion` confirms that an input held only control traffic: PAT, PMT,

@@ -26,15 +26,6 @@ pub use malformed::{
     MalformedSourceEvent, NoPacketsConfirmation,
 };
 
-/// The transport fault of a carrier [`TransportFaultRecovery`] extracts a packet from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransportFaultKind {
-    /// The carrier has its transport error indicator set.
-    TransportError,
-    /// The carrier's transport scrambling control is nonzero.
-    Scrambling,
-}
-
 /// Which further source faults [`TransportFaultRecovery`] extracts a finite PES across; the
 /// default extracts across a transport error or scrambling only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -187,8 +178,10 @@ pub struct PesFaultPacket {
     /// The demuxer's byte position of the packet.
     pub position: i64,
     /// The demuxer's packet flags, as in [`DemuxPacket::flags`]; 0 for these packets.
+    #[cfg(feature = "reference-trace")]
     pub flags: u32,
     /// The demuxer's duration in 90 kHz ticks; 0, its unknown sentinel.
+    #[cfg(feature = "reference-trace")]
     pub duration90_raw: i64,
     /// The PES stream ID of the observed scope.
     pub stream_id: u8,
@@ -217,87 +210,17 @@ impl PesFaultPacket {
         self.spans.as_slice().iter().map(AsRef::as_ref)
     }
 }
-/// The PES header bytes of a [`TransportFaultPacket`] as encoded in the faulted carrier, with
-/// the PTS the demuxer reads from them.
-#[derive(Debug)]
-pub struct TransportFaultHeader {
-    bytes: Bytes,
-    pts: u64,
-}
-impl TransportFaultHeader {
-    /// The raw PES header bytes, as encoded in the damaged carrier.
-    pub fn as_bytes(&self) -> &[u8] {
-        self.bytes.as_ref()
-    }
-    /// The charged byte range for the encoded header, sharing the original backing.
-    pub fn backing_bytes(&self) -> &Bytes {
-        &self.bytes
-    }
-    /// The encoded PTS in 90 kHz ticks, limited to its 33-bit wire width.
-    pub fn encoded_pts_raw33(&self) -> u64 {
-        self.pts
-    }
-    /// This policy admits only PTS-only encoding. It never creates source DTS.
-    pub fn encoded_dts_raw33(&self) -> Option<u64> {
-        None
-    }
-}
-
-/// A finite PES the demuxer cuts from a carrier with a transport error or scrambling, with the
-/// source's diagnostic and the carrier as it was; its payload may be damaged or scrambled.
-#[derive(Debug)]
-pub struct TransportFaultPacket {
-    /// The program number of the observed scope.
-    pub program: u16,
-    /// The 13-bit PID of the observed scope.
-    pub pid: u16,
-    /// Where the faulted carrier begins in the source.
-    pub source_origin: SourceLocation,
-    /// The clock and configuration epochs of the carrier's input.
-    pub source_epochs: SourceEpochs,
-    /// The demuxer's byte position of the packet.
-    pub position: i64,
-    /// The demuxer's packet flags, as in [`DemuxPacket::flags`]; 0 for these packets.
-    pub flags: u32,
-    /// The demuxer's duration in 90 kHz ticks; 0, its unknown sentinel.
-    pub duration90_raw: i64,
-    /// The PES stream ID of the observed scope.
-    pub stream_id: u8,
-    /// The transport fault the packet was extracted despite.
-    pub kind: TransportFaultKind,
-    /// The source's own diagnostic for the fault.
-    pub source_fault: TraceFault,
-    /// The unchanged carrier, with its fault flags.
-    pub carrier: TransportPacket,
-    /// The source context the carrier was pushed with.
-    pub input_context: SourceContext,
-    /// Event ordinal and epochs at the diagnostic that confirmed the fault.
-    pub diagnostic_context: SourceContext,
-    /// Original bytes from the PES start code through the declared optional-header extent.
-    pub encoded_header: TransportFaultHeader,
-    /// Where the header bytes lie in the source.
-    pub header_source_ranges: BudgetVec<SourceRange>,
-    /// Payload bytes after the header.
-    pub payload_len: usize,
-    /// Ordered spans aliasing the original carrier payload after the PES header.
-    pub spans: BudgetVec<DemuxSpan>,
-}
-impl TransportFaultPacket {
-    /// The payload bytes, one slice per span; they may be damaged or scrambled.
-    pub fn payload(&self) -> impl Iterator<Item = &[u8]> {
-        self.spans.as_slice().iter().map(AsRef::as_ref)
-    }
-}
-
 /// One output of [`TransportFaultRecovery::poll`].
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "return a recovered carrier and its diagnostic without a second allocation"
+)]
 pub enum RecoveredPes {
     /// A packet of ordinary input, from the wrapped observer.
     Accepted(DemuxPacket),
-    /// A finite PES extracted from a carrier with a transport error or scrambling.
-    Faulted(TransportFaultPacket),
-    /// A finite PES extracted despite a timing-header or clock-field fault.
-    PesFault(PesFaultPacket),
+    /// A finite PES recovered from a carrier qualified by its source diagnostic.
+    Faulted(PesFaultPacket),
 }
 
 /// A [`DemuxObserver`] that also cuts the demuxer's packet from a finite AVC PES in a TS188
@@ -516,16 +439,7 @@ impl TransportFaultRecovery {
                     .pending
                     .take()
                     .ok_or(Error::Invalid("transport fault input missing"))?;
-                AssemblyStep::Output(
-                    if matches!(
-                        job.kind,
-                        PesFaultKind::TransportError | PesFaultKind::Scrambling
-                    ) {
-                        RecoveredPes::Faulted(job.finish(&mut self.inner)?)
-                    } else {
-                        RecoveredPes::PesFault(job.finish_source(&mut self.inner)?)
-                    },
-                )
+                AssemblyStep::Output(RecoveredPes::Faulted(job.finish_source(&mut self.inner)?))
             }
             AssemblyStep::Yield => AssemblyStep::Yield,
             AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
@@ -1047,43 +961,6 @@ impl TransportFaultJob {
             };
         }
     }
-    // One packet type and recovered variant measured +0.234% on PES with a third carrier copy.
-    pub(crate) fn finish(self, inner: &mut DemuxObserver) -> Result<TransportFaultPacket> {
-        let packet = self.finish_source(inner)?;
-        let kind = match packet.kind {
-            PesFaultKind::TransportError => TransportFaultKind::TransportError,
-            PesFaultKind::Scrambling => TransportFaultKind::Scrambling,
-            _ => return Err(Error::Invalid("transport fault kind mismatch")),
-        };
-        let PesFaultCarrier::Transport(carrier) = packet.carrier else {
-            return Err(Error::Invalid("transport fault carrier mismatch"));
-        };
-        Ok(TransportFaultPacket {
-            program: packet.program,
-            pid: packet.pid,
-            source_origin: packet.source_origin,
-            source_epochs: packet.source_epochs,
-            position: packet.position,
-            flags: packet.flags,
-            duration90_raw: packet.duration90_raw,
-            stream_id: packet.stream_id,
-            kind,
-            source_fault: packet.source_fault,
-            carrier,
-            input_context: packet.input_context,
-            diagnostic_context: packet.diagnostic_context,
-            encoded_header: TransportFaultHeader {
-                bytes: packet.encoded_header.bytes,
-                pts: packet
-                    .encoded_header
-                    .pts
-                    .ok_or(Error::Invalid("transport fault encoded time missing"))?,
-            },
-            header_source_ranges: packet.header_source_ranges,
-            payload_len: packet.payload_len,
-            spans: packet.spans,
-        })
-    }
     fn finish_source(self, inner: &mut DemuxObserver) -> Result<PesFaultPacket> {
         let header = self
             .header
@@ -1107,7 +984,9 @@ impl TransportFaultJob {
             },
             source_epochs: self.input.epochs,
             position: self.position,
+            #[cfg(feature = "reference-trace")]
             flags: 0,
+            #[cfg(feature = "reference-trace")]
             duration90_raw: 0,
             stream_id: scope.stream_id,
             kind: self.kind,

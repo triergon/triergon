@@ -40,9 +40,9 @@ pub(crate) mod fault;
 mod feed;
 pub(crate) mod observer;
 
-pub use clock::{
-    ClockOrigin, DemuxClock, DemuxTimeView, DiagnosticTimeView, EncodedTimeView, TimestampOrigin,
-};
+#[cfg(feature = "reference-trace")]
+pub use clock::EncodedTimeView;
+pub use clock::{ClockOrigin, DemuxClock, DemuxTimeView, DiagnosticTimeView, TimestampOrigin};
 pub use completion::{NoMediaConfirmation, PacketCompletion};
 pub use cutter::{CutPes, PesCutter, pcr_bounded_pts};
 pub use fault::{
@@ -51,8 +51,7 @@ pub use fault::{
 };
 pub use fault::{
     PesFaultCarrier, PesFaultHeader, PesFaultKind, PesFaultPacket, PesFaultPolicy, RecoveredPes,
-    TransportFaultHeader, TransportFaultKind, TransportFaultPacket, TransportFaultRecovery,
-    TransportTailConfirmation,
+    TransportFaultRecovery, TransportTailConfirmation,
 };
 pub use feed::{Carriage, FeedPacket, PesFacts, PesInput, SpentLists};
 pub use observer::{

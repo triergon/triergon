@@ -57,6 +57,7 @@ pub struct DemuxTimeView {
 }
 
 /// Demux encoded-header time, without validated source timestamp fields.
+#[cfg(feature = "reference-trace")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncodedTimeView {
     /// The PTS as encoded in the faulted header, 33 bits.
@@ -153,32 +154,6 @@ impl DemuxClock {
             cancel,
         )
     }
-    /// Place encoded PTS from a faulted transport packet in this demux interval.
-    /// Raw DTS stays absent; `dts90` is only the compatibility PTS-only result.
-    /// `Ok(None)` is a work yield. Cancellation, a mismatched program or an invalid
-    /// PID or timestamp fail without committing a new interval.
-    pub fn project_transport_fault(
-        &mut self,
-        packet: &crate::compat::pes::fault::TransportFaultPacket,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<EncodedTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if work.remaining() == 0 {
-            return Ok(None);
-        }
-        if packet.program != self.program {
-            return Err(Error::Invalid("transport fault clock program mismatch"));
-        }
-        self.project_encoded_pts(
-            packet.pid,
-            packet.encoded_header.encoded_pts_raw33(),
-            work,
-            cancel,
-        )
-    }
     /// Explicit compatibility input from checked encoding in a rejected carrier.
     /// Shares the demux interval context, never creates a source PesHeader/time.
     #[cfg(feature = "reference-trace")]
@@ -191,6 +166,7 @@ impl DemuxClock {
     ) -> Result<Option<EncodedTimeView>> {
         self.project_encoded_pts(pid, header.encoded_pts_raw33(), work, cancel)
     }
+    #[cfg(feature = "reference-trace")]
     fn project_encoded_pts(
         &mut self,
         pid: u16,

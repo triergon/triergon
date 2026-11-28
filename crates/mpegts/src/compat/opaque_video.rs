@@ -127,7 +127,6 @@ fn spans(packet: &RecoveredPes) -> &[DemuxSpan] {
     match packet {
         RecoveredPes::Accepted(packet) => packet.spans.as_slice(),
         RecoveredPes::Faulted(packet) => packet.spans.as_slice(),
-        RecoveredPes::PesFault(packet) => packet.spans.as_slice(),
     }
 }
 
@@ -612,7 +611,6 @@ impl OpaqueRecovery {
     fn check_observation(&self, packet: &RecoveredPes) -> Result<()> {
         let fault = match packet {
             RecoveredPes::Faulted(packet) => Some(&packet.source_fault),
-            RecoveredPes::PesFault(packet) => Some(&packet.source_fault),
             RecoveredPes::Accepted(_) => None,
         };
         let admitted = match (self.trigger.proof, fault) {
