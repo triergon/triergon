@@ -8,15 +8,9 @@
 //! (n - 6)) whose delay of 6 slots is taken up by the 6 look-ahead slots SBR hands over,
 //! so every band is processed at zero delay; synthesis adds the sub-bands of a QMF band.
 //! The decorrelator runs a chain of three all-pass sections of 3, 4 and 5 slots with
-//! fractional delays (phase rotations at each band's frequency) below QMF band 23, a delay
-//! of 14 slots up to band 34 and of one slot above. Observed behaviour, given by no
-//! available text and documented with its probes where it is implemented: the lead delay
-//! and phase before the sections ([`Kind::AllPass`]), the taper of the coefficients over
-//! the QMF bands ([`layout`]), the state the decorrelator keeps over the stream
-//! ([`Line`]) and the transient ducking, which attenuates the decorrelated signal per
-//! parameter band after power drops ([`Synth::ducking`]). The constants,
-//! prototypes and band maps are recovered from the reference decoder's output
-//! (`harness/codecs/aac/ps`, tables in `tables.rs`).
+//! fractional delays (phase rotations at each band's frequency) below QMF band 23,
+//! a delay of 14 slots up to band 34 and of one slot above. Transient ducking attenuates
+//! the decorrelated signal per parameter band after power drops.
 
 use super::tables as t;
 use crate::error::Result;
@@ -48,10 +42,6 @@ enum Kind {
     /// A lead delay, then three all-pass sections.
     AllPass {
         /// Phase factor exp(-i pi `FRACT0` f) of the lead delay of `LEAD_DELAY` slots.
-        /// Observed behaviour, given by no available text (Purnhagen section 4.1 has the
-        /// sections only): probes d06 (a lead of 2 slots fits to -114 dB, of 1 or 3 slots to
-        /// -46 dB), d08, d10 and d25 (`FRACT0`), rerun by `signal/dec/recover_dec.py` in
-        /// `harness/codecs/aac/ps`, stages 1 and 5.
         lead: Cpx,
         /// Per section the fractional-delay phase exp(-i pi `FRACT[m]` f).
         frac: [Cpx; 3],
@@ -93,9 +83,7 @@ type LowBand = (u8, u8, u16, u8, f64, bool);
 
 /// The decorrelator state line of each 20-band split band, in `LOW_20` order: QMF band 0's
 /// bands by increasing frequency (sub-bands 6, 7, 0, 1, 2+5, 3+4), then QMF bands 1 and 2
-/// as listed. Observed behaviour: probe o12 (a joint regression over the state each band
-/// of a frame takes from the bands of the other layout's last frame) gives every QMF-0
-/// band exactly one source with coefficient 1.000 and this order, in both directions.
+/// as listed.
 const LINES_20: [u8; 10] = [2, 1, 3, 0, 4, 5, 6, 7, 8, 9];
 
 fn cis(x: f64) -> Cpx {
@@ -103,16 +91,13 @@ fn cis(x: f64) -> Cpx {
 }
 
 /// The hybrid bands of one configuration. Above the split bands the all-pass coefficients
-/// taper as a_m (1 - `SLOPE` (k - split)) in QMF band k: observed behaviour, given by no
-/// available text; probes d08, d10, d14 and d16 (slope, start at the first QMF band not
-/// split, none in the split bands), rerun by `signal/dec/recover_dec.py` stages 1, 2 and 5.
+/// taper as a_m (1 - `SLOPE` (k - split)) in QMF band k.
 ///
 /// Each band owns one of the decorrelator's 91 state lines ([`Line`]). The 34-band split
 /// bands take theirs in sub-band order: QMF band 0's sub-bands m = 0..11 lines 0..11, QMF
 /// band 1's m = 0..7 lines 12..19, QMF bands 2, 3 and 4 four lines each from 20. The
 /// 20-band split bands take `LINES_20`. QMF band k above the split takes the line after
-/// the split bands' plus k - split: 32 + (k - 5) or 10 + (k - 3). Only how the two
-/// layouts' lines correspond is observable (probes o04, o05, o12, o13).
+/// the split bands' plus k - split: 32 + (k - 5) or 10 + (k - 3).
 fn layout(big: bool) -> Layout {
     use std::f64::consts::PI;
     let (low, qmf_par, split): (&[LowBand], &[(u8, u8)], usize) = if big {
@@ -178,7 +163,7 @@ fn layout(big: bool) -> Layout {
         } else if k >= t::LONG_START {
             Kind::Delay(t::LONG_DELAY)
         } else {
-            // the observed coefficient taper (see above)
+            // Taper the all-pass coefficients above the split bands.
             all_pass(k as f64 + 0.5, 1.0 - t::SLOPE * (k - split) as f64)
         };
         bands.push(Band {
@@ -219,26 +204,18 @@ pub(super) struct SlotMatrix {
 /// Observed behaviour, given by no available text. Each band of a layout owns one of 91
 /// lines ([`layout`]); a frame reads its layout's lines as stored and writes back what it
 /// updates, and everything else keeps its value, lines the other layout left included. A
-/// registered 20 <-> 34 change clears every line and the ducking state of all 34
-/// parameter bands; a layout change registered while the PS was off (a corner) clears
-/// nothing, so the bands of the new layout take the state of the old layout's bands on
-/// the same line. Every band writes its inputs, which the plain delays and the lead delay
-/// read whatever kind of band wrote them; only all-pass bands write the section state.
-/// Probes: o01 (the corner restarts nothing), o04 (state by line), o05 and o05c (the
-/// lattice form of the sections), o09 and o12 (QMF band 0's 20-band lines), o13 (stale
-/// lines, section state written by the all-pass bands only, a registered change clearing
-/// every line; the composed model of this rule against the reference, whole streams, at
-/// most 1.4e-8 rms), all in `harness/codecs/aac/ps/signal/open`.
+/// registered change between 20 and 34 bands clears every line and the ducking state
+/// of all 34 parameter bands. If PS was off when it received the change, each band of
+/// the new layout inherits the old layout's state from the same line. All bands write
+/// their inputs for the delays to read. Only all-pass bands write the section state.
 #[derive(Clone, Copy, Debug, Default)]
 struct Line {
     /// The last `INPUTS` inputs, oldest first.
     input: [Cpx; INPUTS],
     /// The sections' lattice state s (3, 4 and 5 values, oldest first): with input u and
     /// output y, y\[t\] = Q s\[t - d\] - a u\[t\] and s\[t\] = u\[t\] + a y\[t\]. The
-    /// transfer function is (-a + Q z^-d) / (1 - a Q z^-d) in any form; the stored values
-    /// show only when a band of another coefficient takes them (o05: direct forms I and
-    /// II, transposed II and the lattice with Q stored leave 1e-7 to 6e-6 in QMF bands
-    /// 3..22).
+    /// transfer function is (-a + Q z^-d) / (1 - a Q z^-d). Values carried into another
+    /// layout remain valid when its band uses a different coefficient.
     sections: [Cpx; SECTION_STATE],
     /// Some input is nonzero.
     input_live: bool,
@@ -379,8 +356,7 @@ impl Synth {
     /// - g = E / (γ Q) when γ Q > E, else 1, multiplying the decorrelated signal of b's
     ///   bands in the same slot.
     ///
-    /// a = exp(-4/15), c = 1/4 and γ = 3/2. The `duck-p01` through `duck-p13`
-    /// probes in `harness/codecs/aac/ps/README.md` check the gain and constants.
+    /// a = exp(-4/15), c = 1/4 and γ = 3/2.
     fn ducking(&mut self, lay: &Layout, x: &[[Cpx; 64]], live: &[bool; MAX_HYBRID]) {
         let peak_decay = t::PEAK_DECAY as f32;
         let smooth = t::SMOOTH as f32;

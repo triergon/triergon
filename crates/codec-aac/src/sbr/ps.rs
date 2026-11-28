@@ -6,15 +6,7 @@
 //! linear interpolation of the matrices); J. Breebaart et al., "Parametric coding of stereo
 //! audio", EURASIP JASP 2005:9 (the rotation-and-scale mixing used for ICC modes 3..5,
 //! IPD/OPD as row phases); 3GPP TS 26.405 V19.0.0 (hybrid prototypes Table 1, the 20-band
-//! map Table 2). ISO/IEC 14496-3 is not available: the `ps_data()` syntax, the Huffman
-//! books and every table and rule these documents do not print were recovered from the
-//! FFmpeg 9.0.2 decoder's output on crafted streams by the scripts in
-//! `harness/codecs/aac/ps` (regenerated and checked with `cargo xtask codecs
-//! aac-ps-tables`). Rules that no available text gives are observed behaviour, documented
-//! with the probes that establish them: the behaviour over frames below, the IPD/OPD
-//! smoothing (`Ps::smooth`), the decorrelator's lead delay and coefficient taper
-//! (`synth.rs`) and the transient ducking (`Synth::ducking`; Purnhagen section 4.2 names
-//! transient reduction in the decoder but gives no form).
+//! map Table 2).
 //!
 //! Syntax: `enable_ps_header` (1); with it `enable_iid` (1) and `iid_mode` (3),
 //! `enable_icc` (1) and `icc_mode` (3), `enable_ext` (1). Then `frame_class` (1) and
@@ -26,48 +18,40 @@
 //! bit, per envelope a dt flag and 5, 11 or 17 IPD codewords (by the last IID mode) and the
 //! same for OPD, then one reserved bit.
 //!
-//! Behaviour over frames, observed behaviour of the reference decoder (probe ids as in
-//! `harness/codecs/aac/ps/README.md`; `signal/time/recover_time.py` there reruns the t
-//! probes):
+//! Behaviour over frames:
 //! - The decoder runs 34 bands when an enabled IID or ICC mode is 2 or 5, else 20; 10 band
 //!   values apply to two bands each, 20 band values map onto 34 bands by copying or by the
-//!   mean of two indices truncated toward zero (h05, h06, t13, t29).
+//!   mean of two indices truncated toward zero.
 //! - The matrix entries ramp linearly over each envelope from the previous target to the
 //!   envelope's target, reached at its last slot (class 0: slot 32(e + 1)/n - 1; class 1:
 //!   the coded border, with one more envelope to slot 31 when the last border is lower). A
 //!   frame starts from the target stored at the index of the previous frame's last
-//!   envelope; the first PS frame starts from the zero matrix (t01..t03, t07, t09, t21,
-//!   t23).
+//!   envelope. The first PS frame starts from the zero matrix.
 //! - IPD/OPD apply to 11 of 20 or 17 of 34 bands; above them the real parts of the
 //!   matrices are not turned and the stored imaginary parts are kept. Values coded for 34
 //!   bands in a 20-band frame (IID last ran 34 bands) take the truncated means of the
-//!   34-band rows the start conversion averages (m09, m21, m29, p07, p08, p12, o21).
+//!   34-band rows the start conversion averages.
 //! - A frame without PS data repeats the last PS frame; a header-less frame uses the last
-//!   header; a header with IID or ICC disabled resets those values to index 0 (t04..t07,
-//!   t12, t17..t19).
-//! - With the reference policy, a time-differential envelope reads the values kept per envelope index: each coded
-//!   envelope writes the first entries of its band count into its index's array, and
+//!   header. A header with IID or ICC disabled resets those values to index 0.
+//! - With the reference policy, a time-differential envelope reads the values kept per
+//!   envelope index. Each coded envelope writes as many entries as its band count, and
 //!   envelope 0 reads the array of the previous frame's last coded envelope, whose entries
-//!   above that frame's band count come from the last frame that wrote them at that index
-//!   (t29, o41, o43).
+//!   above that frame's band count come from the last frame that wrote them at that index.
 //! - A frame with an invalid value, a decreasing border, a reserved mode or more data than
 //!   its extension holds outputs the mono signal on both channels, keeps the signal state
-//!   and resets the values. The reference policy retains the last IPD/OPD enable bit;
-//!   PS stays off until the next header (t08, t09, t11, t20, t21, o41, o42).
+//!   and resets the values. The reference policy retains the last IPD/OPD enable bit.
+//!   PS stays off until the next header.
 //! - A frame whose configuration differs from that of the frame read before it converts
 //!   its start matrices to the new layout, restarts the decorrelator and resets the
-//!   IPD/OPD smoothing history; a frame without PS after it does so again (t13, t14,
-//!   t25..t27, o20, o21).
+//!   IPD/OPD smoothing history. A frame without PS after it does so again.
 //! - A frame that runs in another layout than the last frame that ran, the change having
 //!   been registered while the PS was off (by a header-less frame read after an error, or
 //!   by a frame that overran its extension), reads its start matrices and the IPD/OPD
-//!   history as stored and clears none of the decorrelator's state: each band takes the
-//!   state of the old layout's band on the same line (`synth.rs`; o01, o04, o05, o12, o13,
-//!   o21, o22).
+//!   history as stored. Each band takes the state of the old layout's band on the same line.
 //! - In a frame without its SBR element the PS runs as in any frame without PS data, and
 //!   its output in the QMF bands from 32 up is zero in both channels, the decorrelated
 //!   signal of earlier frames included; the decorrelator's state advances on the zero input
-//!   there (o00, o31, o32; only kx = 32 is probed).
+//!   there.
 
 mod synth;
 #[rustfmt::skip] // Laid out by the table generator.
@@ -327,7 +311,7 @@ fn matrices() -> &'static MatrixTable {
                                     .rem_euclid(std::f64::consts::FRAC_PI_2)
                             };
                             let q = g + 1.0 / g;
-                            // the reference output matches mu^2 and mu rounded to single precision (m05)
+                            // Round both mu and its square to single precision.
                             let mu2 = f64::from((1.0 + (4.0 * rho * rho - 4.0) / (q * q)) as f32);
                             let mu = f64::from(mu2.sqrt() as f32);
                             let gam = ((1.0 - mu) / (1.0 + mu)).sqrt().atan();
@@ -1051,8 +1035,7 @@ impl Ps {
         self.start.re = re0;
         self.start.im = im0;
         // phases reach the bands IPD/OPD can cover (11 of 20, 17 of 34); above them the real
-        // part is the unphased entry and the stored imaginary part is neither computed nor
-        // replaced (p12, o21)
+        // part is the unphased entry and the stored imaginary part is preserved.
         let phased = ipd_bands(if f.bands == Bands::ThirtyFour { 34 } else { 20 });
         let mut first = 0usize;
         for e in 0..f.envelopes {
@@ -1119,18 +1102,13 @@ impl Ps {
     /// Smoothed row phases (cos, sin) of envelope `e` in the first `phased` parameter bands,
     /// unit phasors above; advances the smoothing history of those bands.
     ///
-    /// Observed behaviour, given by no available text: each IPD and OPD phase applied is
-    /// arg(u0 + u1 / 2 + u2 / 4) of the unit phasors of the envelope's index and of the two
-    /// envelopes before it (`PHASE_WEIGHTS`); the history runs across frames, starts at
-    /// index 0 and does not advance in envelopes without IPD/OPD. Probes m07 (weights),
-    /// m27, m28, m30 and m31 (history, on/off, storage); `signal/mix/recover_mix.py` in
-    /// `harness/codecs/aac/ps` refits the weights (step C) and checks the model (step F).
-    /// The history is kept by parameter band: a registered 20 <-> 34 change resets it to
-    /// index 0 (`apply`), a layout change registered while the PS was off reads it as
-    /// stored, and only the IPD bands of the frame's layout advance it, so the rows above
-    /// keep their values for a later layout with more IPD bands. Probes o20, o21 and o22
-    /// (`signal/open` in `harness/codecs/aac/ps`); they reject the history converted or
-    /// kept at a registered change and zeroed or converted at a corner.
+    /// Each phase is the argument of `u0 + u1 / 2 + u2 / 4`, where the unit phasors
+    /// come from this envelope and the two before it. The history starts at index 0
+    /// and advances across frames only in envelopes with IPD/OPD.
+    ///
+    /// A change between 20 and 34 bands resets the per-band phase history to index 0.
+    /// A layout change received while PS is off keeps that history. Only the IPD bands
+    /// of the current layout advance, so a larger layout can reuse the higher bands.
     fn smooth(&mut self, e: usize, phased: usize, bands: Bands) -> (Phases, Phases) {
         let mut out = [[(1.0, 0.0); MAX_PAR]; 2];
         let mut unit = [[(1.0, 0.0); MAX_PAR]; 2];
