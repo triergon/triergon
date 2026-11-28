@@ -152,6 +152,10 @@ impl StreamDecoder {
         self.final_range
     }
 
+    pub(crate) fn set_policy(&mut self, policy: crate::compat::ffmpeg::Policy) {
+        self.silk.set_policy(policy);
+    }
+
     pub(crate) fn reset(&mut self) {
         self.silk.reset();
         self.celt.reset();

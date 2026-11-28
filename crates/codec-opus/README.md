@@ -84,9 +84,12 @@ the pre-skip or other container trims.
   - Anti-collapse noise is drawn for every band of the first channel, then the second
     (the reference alternates the channels per band; both are within the conformance
     tolerance).
+- The default SILK policy delays mono by one internal-rate sample and carries the delayed
+  side sample into a mid-only frame (RFC 6716 section 4.2.8). For reference PCM,
+  `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` delays mono by two
+  samples and clears the carried side sample.
 - SILK bandwidth expansion rounds filter coefficients without the RFC range-limiting
-  step. SILK also delays mono by two internal-rate samples, sets the side sample to
-  zero for mid-only coding, and preserves channel history across rate changes.
+  step. SILK preserves channel history across rate changes.
 - No packet loss concealment or forward error correction: every access unit is a packet.
 - Malformed packets return `DecodeError::Invalid`; streams of one
   multistream packet with different durations are `Invalid`. A packet is checked whole

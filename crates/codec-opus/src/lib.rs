@@ -11,6 +11,7 @@
 )]
 
 mod celt;
+pub mod compat;
 mod multistream;
 mod packet;
 mod range;
@@ -18,6 +19,7 @@ mod silk;
 mod stream;
 
 use celt::Emphasis;
+use compat::ffmpeg::Policy;
 use multistream::Mapping;
 use packet::Packet;
 use stream::{Staging, StreamDecoder, Workspace};
@@ -114,6 +116,15 @@ impl Decoder {
             work: Charged::boxed(budget, Workspace::new(budget)?)?,
             output_charge: Reservation::empty(budget),
         })
+    }
+
+    /// Selects the SILK channel delay convention for every stream.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        for stream in self.streams.iter_mut() {
+            stream.set_policy(policy);
+        }
+        self
     }
 
     /// The output channel layout.

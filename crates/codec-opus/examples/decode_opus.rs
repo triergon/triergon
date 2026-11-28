@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Decode an Opus file to interleaved f32le, planes in FFmpeg's channel order.
 //!
-//! usage: decode_opus INPUT OUTPUT.f32 [--channels N]
+//! usage: decode_opus INPUT OUTPUT.f32 [--channels N] [--specification]
 //!
 //! INPUT is an RFC 6716 test vector (`.bit`: per packet a 4-byte big-endian length, the
 //! 4-byte final range and the packet; `--channels` sets the output channels, default 2,
@@ -9,7 +9,8 @@
 //! `triergon` facade reads (Matroska/WebM, Ogg), whose first Opus track is decoded. The
 //! decoder's whole output is written, without the pre-skip or other container trims.
 //! Prints one JSON line to stderr: format, packet and sample counts, errors and the last
-//! error.
+//! error. The example selects reference PCM by default. Use `--specification`
+//! for the standard decoder policy.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -17,6 +18,7 @@ use std::process::ExitCode;
 use triergon::{Budget, CodecId, ContainerReader, MediaKind, PacketInfo};
 use triergon_codec::AudioFrame;
 use triergon_codec_opus::Decoder;
+use triergon_codec_opus::compat::ffmpeg::Policy;
 
 /// The packets and final ranges of an RFC 6716 test vector.
 fn read_vector(path: &str) -> std::io::Result<Vec<(u32, Vec<u8>)>> {
@@ -83,23 +85,27 @@ impl Output {
     fn write(&mut self, frame: &AudioFrame) -> std::io::Result<()> {
         self.frames += 1;
         self.samples += frame.samples_per_channel;
-        self.interleaved.clear();
-        for i in 0..frame.samples_per_channel {
-            for plane in &frame.planes {
-                self.interleaved.extend_from_slice(&plane[i].to_le_bytes());
-            }
-        }
-        self.out.write_all(&self.interleaved)
+        triergon_harness_protocol::pcm::write_f32le(
+            &frame.planes,
+            frame.samples_per_channel,
+            &mut self.interleaved,
+            &mut self.out,
+        )
     }
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let (Some(input), Some(output)) = (args.get(1), args.get(2)) else {
-        eprintln!("usage: decode_opus INPUT OUTPUT.f32 [--channels N]");
+        eprintln!("usage: decode_opus INPUT OUTPUT.f32 [--channels N] [--specification]");
         return ExitCode::from(2);
     };
     let options = &args[3..];
+    let policy = if options.iter().any(|arg| arg == "--specification") {
+        Policy::Specification
+    } else {
+        Policy::Reference
+    };
     let channels = options
         .iter()
         .position(|a| a == "--channels")
@@ -126,9 +132,9 @@ fn main() -> ExitCode {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("bit"));
     let decoded = if vector {
-        decode_vector(input, channels, &mut out)
+        decode_vector(input, channels, &mut out, policy)
     } else {
-        decode_container(input, &mut out)
+        decode_container(input, &mut out, policy)
     };
     let decoder = match decoded {
         Ok(decoder) => decoder,
@@ -171,12 +177,19 @@ fn main() -> ExitCode {
 }
 
 /// Decode a test vector with an `OpusHead` of `channels` at 48 kHz.
-fn decode_vector(path: &str, channels: u8, out: &mut Output) -> Result<Decoder, String> {
+fn decode_vector(
+    path: &str,
+    channels: u8,
+    out: &mut Output,
+    policy: Policy,
+) -> Result<Decoder, String> {
     let packets = read_vector(path).map_err(|e| format!("{path}: {e}"))?;
     let mut head = b"OpusHead\x01".to_vec();
     head.push(channels);
     head.extend_from_slice(&[0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]);
-    let mut decoder = Decoder::new(&head).map_err(|e| format!("configuration: {e}"))?;
+    let mut decoder = Decoder::new(&head)
+        .map_err(|e| format!("configuration: {e}"))?
+        .with_policy(policy);
     let mut frame = AudioFrame::default();
     for (range, packet) in &packets {
         out.decode(&mut decoder, &mut frame, packet, Some(*range))
@@ -187,7 +200,7 @@ fn decode_vector(path: &str, channels: u8, out: &mut Output) -> Result<Decoder, 
 }
 
 /// Decode the first Opus track of a container.
-fn decode_container(path: &str, out: &mut Output) -> Result<Decoder, String> {
+fn decode_container(path: &str, out: &mut Output, policy: Policy) -> Result<Decoder, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
     let pool = Budget::new(256 << 20).map_err(|e| e.to_string())?;
     let mut source = triergon::open_seekable(std::io::BufReader::new(file), &pool)
@@ -216,7 +229,9 @@ fn decode_container(path: &str, out: &mut Output) -> Result<Decoder, String> {
             let mut head = triergon_codec::BudgetVec::new(&pool);
             triergon_framing::opus::canonical_configuration(track.configuration(), &mut head)
                 .map_err(|e| format!("configuration: {e}"))?;
-            let built = Decoder::new(&head).map_err(|e| format!("configuration: {e}"))?;
+            let built = Decoder::new(&head)
+                .map_err(|e| format!("configuration: {e}"))?
+                .with_policy(policy);
             decoder = Some((track.id(), built));
         }
         let Some((track, decoder)) = decoder.as_mut() else {

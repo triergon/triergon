@@ -16,6 +16,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
+use crate::compat::ffmpeg::Policy;
 use crate::packet::{self, FrameDuration, Mode, Toc};
 use crate::range::RangeDecoder;
 use frame::{Coding, SideInfo};
@@ -226,6 +227,7 @@ pub(crate) struct SilkDecoder {
     /// The right output channel replays the left resampler's input for one frame after
     /// a stereo to mono switch, so its history stays continuous.
     right_follows_mono: bool,
+    policy: Policy,
     resamplers: [Resampler; 2],
     /// Scratch: reconstructed excitation of one SILK frame.
     excitation: [f32; MAX_FRAME],
@@ -247,12 +249,17 @@ impl SilkDecoder {
             stereo: StereoState::default(),
             prev_mid_only: false,
             right_follows_mono: false,
+            policy: Policy::Specification,
             resamplers: [Resampler::new(), Resampler::new()],
             excitation: [0.0; MAX_FRAME],
             decoded: [[0.0; MAX_FRAME]; 2],
             internal: [[0.0; MAX_PACKET]; 2],
             internal_len: 0,
         }
+    }
+
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
     }
 
     /// Drop all signal history (RFC 6716 section 4.5.2, with the stereo state reset of
@@ -398,11 +405,11 @@ impl SilkDecoder {
                     bandwidth,
                     &mid[..len],
                     side,
-                    &mut left[range.clone()],
-                    &mut right[range],
+                    [&mut left[range.clone()], &mut right[range]],
+                    self.policy,
                 );
             } else {
-                self.stereo.mono(&mid[..len], &mut left[range]);
+                self.stereo.mono(&mid[..len], &mut left[range], self.policy);
             }
             self.prev_mid_only = symbols.mid_only;
         }
