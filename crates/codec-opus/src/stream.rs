@@ -326,7 +326,13 @@ impl StreamDecoder {
 
         let len = match silk {
             Some((config, staged, pulses)) => {
-                let len = self.decode_silk(config, &staged.silk, pulses, work);
+                let len = if data.is_empty() && self.policy == Policy::Specification {
+                    let n = config.duration_48k();
+                    let [left, right] = &mut work.silk;
+                    self.silk.conceal(config, [&mut left[..n], &mut right[..n]])
+                } else {
+                    self.decode_silk(config, &staged.silk, pulses, work)
+                };
                 let active = self.silk_running.get_or_insert_with(|| RunningSilk {
                     rate: config.rate(),
                     held: 0,

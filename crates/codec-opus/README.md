@@ -79,9 +79,8 @@ the pre-skip or other container trims.
     follow (936 for a first 20 ms narrowband frame, 984 when the rate changes). A fade
     into a redundant frame that reaches into held-back samples is completed on their
     release.
-  - Frames of zero or one byte decode as CELT or SILK frames (a CELT silence frame for
-    zero bytes) rather than through the reference's packet loss concealment; mode
-    switches without a redundant frame cross-fade nothing in reference mode.
+  - In reference mode, a zero-length SILK frame runs the range decoder with zero
+    input bytes. Mode switches without a redundant frame cross-fade nothing.
   - Anti-collapse noise is drawn for every band of the first channel, then the second
     (the reference alternates the channels per band; both are within the conformance
     tolerance).
@@ -97,6 +96,9 @@ the pre-skip or other container trims.
 - With the default policy, wideband SILK after a hybrid frame includes the CELT
   overlap over the first 2.5 ms (RFC 6716 section 4.5). Reference mode omits this
   overlap.
+- A frame with no coded SILK data feeds silence through the resampler by default.
+  A zero-length CELT frame uses the silence path. One-byte coded frames are decoded
+  normally.
 - No packet loss concealment or forward error correction: every access unit is a packet.
 - A multistream packet must give every stream the same coded duration. When SILK
   resampling delays one stream, the decoder holds back the same number of samples

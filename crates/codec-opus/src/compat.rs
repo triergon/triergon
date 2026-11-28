@@ -13,7 +13,8 @@ pub mod ffmpeg {
         /// Convert SILK coefficients with wrapping arithmetic and round
         /// bandwidth-expansion products. Use the two-sample mono delay, clear
         /// the carried side sample, keep SILK history across rate changes and
-        /// omit the CELT overlap on a hybrid-to-wideband-SILK transition.
+        /// omit the CELT overlap on a hybrid-to-wideband-SILK transition. An empty
+        /// SILK frame uses the zero-input range decoder.
         Reference,
     }
 }
