@@ -274,9 +274,6 @@ fn derived_tables(h: &Header, master: &[usize], k2: usize) -> Result<FreqTables>
         high,
         low,
         noise,
-        n_high,
-        n_low,
-        n_q,
         ..FreqTables::default()
     })
 }
