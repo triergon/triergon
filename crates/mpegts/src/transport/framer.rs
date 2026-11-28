@@ -241,7 +241,9 @@ impl TransportFramer {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<TransportPacket>> {
-        if self.inspection.is_none() {
+        let inspection = if let Some(ref mut inspection) = self.inspection {
+            inspection
+        } else {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
@@ -268,13 +270,9 @@ impl TransportFramer {
                     .into_packet(source, self.format, start, self.entity)
                     .map(Some);
             }
-            self.inspect(source, start)?;
-        }
-        let result = self
-            .inspection
-            .as_mut()
-            .ok_or(Error::Invalid("missing carrier inspection"))?
-            .poll(work, cancel)?;
+            self.inspect(source, start)?
+        };
+        let result = inspection.poll(work, cancel)?;
         match result {
             AssemblyStep::Yield => Ok(None),
             AssemblyStep::Output(TransportInspection::Accepted(packet)) => {
@@ -290,14 +288,13 @@ impl TransportFramer {
             _ => Err(Error::Invalid("carrier inspection state")),
         }
     }
-    fn inspect(&mut self, source: Bytes, start: u64) -> Result<()> {
+    fn inspect(&mut self, source: Bytes, start: u64) -> Result<&mut TransportInspector> {
         self.last_packet_offset = Some(start);
-        self.inspection = Some(
+        Ok(self.inspection.insert(
             TransportInspector::detached(source, self.format, start, self.entity)
                 .map_err(|failure| failure.error)?
                 .pcr_policy(self.pcr_policy),
-        );
-        Ok(())
+        ))
     }
 
     fn share_buffered_owner(
@@ -574,10 +571,12 @@ impl TransportFramer {
                 let start = input.position();
                 // A separate copy helper added 0.691% to split PSI reads, or 0.505% to seek with inlining.
                 let source = if share {
-                    let Step::Ready(source) = input.read_span(missing, work, cancel)? else {
-                        return Err(Error::Invalid("buffered carrier span missing"));
-                    };
-                    Some(source)
+                    match input.read_span(missing, work, cancel)? {
+                        Step::Ready(source) => Some(source),
+                        Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                        Step::Yield => return Ok(Step::Yield),
+                        Step::End(location) => return Ok(Step::End(location)),
+                    }
                 } else {
                     // Keep a complete carrier tight when its source window
                     // cannot be shared. Reserve before advancing the cursor.
