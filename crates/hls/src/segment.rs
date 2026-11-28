@@ -233,6 +233,7 @@ pub enum HlsSegmentProgress {
     NeedInput(InputRequest),
     /// The pool is full of output the caller still holds: release some, then
     /// advance again.
+    // Carrying core Backpressure in both reader steps raises the HLS comparison total by 80 instructions.
     Backpressure {
         /// Bytes the step needed.
         requested: usize,
