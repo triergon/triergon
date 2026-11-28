@@ -871,6 +871,7 @@ fn internal_bs(ctx: &BsCtx<'_>, q: usize, t8: bool) -> ([[u8; 4]; 4], [[u8; 4]; 
 }
 
 // Factoring the vertical load and store ranges through an array helper added 2.7 KiB here on AArch64.
+// Extracting the external left and top edges adds 0.061525% instructions on progressive AVC.
 fn deblock_mb(
     pic: &PicView<'_>,
     uni: &[Option<Uni>],

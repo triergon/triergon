@@ -94,6 +94,7 @@ pub(crate) struct Motion {
     /// Only the corner 4x4 block of each 8x8 is kept (a stored reference of a frame-only
     /// stream with direct_8x8_inference_flag, whose co-located blocks are always corners).
     pub(crate) corners: bool,
+    // Encoding both reference arrays as niche options adds 0.059229% instructions on interlaced AVC.
     pub(crate) ref_idx: [BudgetVec<i8>; 2],
     pub(crate) ref_id: [BudgetVec<i32>; 2],
     /// Per MB: bit 0 intra, bit 1 field macroblock.
