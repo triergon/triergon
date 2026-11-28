@@ -1,4 +1,11 @@
-//! Rounding of floating-point values to integers.
+//! Floating-point rounding and ordered comparison.
+
+/// Returns `left` if it is strictly greater than `right`, and `right` on a
+/// tie (including signed zeros) or an unordered comparison.
+#[inline(always)]
+pub fn ordered_max(left: f64, right: f64) -> f64 {
+    if left > right { left } else { right }
+}
 
 /// The integer nearest to `x`, ties to even: C `lrint` in the default rounding
 /// mode, narrowed to `i32`. Values beyond the `i32` range saturate and NaN is 0,

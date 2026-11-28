@@ -1,3 +1,5 @@
+use crate::{Error, Result};
+
 /// The work one step may do, in units the operation defines: a byte read, a
 /// run decoded, a pixel written. Work is charged before it is done, and an
 /// operation that cannot charge returns [`Step::Yield`](crate::Step::Yield), so
@@ -39,5 +41,16 @@ impl WorkBudget {
         }
         self.remaining -= units;
         true
+    }
+
+    /// Charges `units` in full. An insufficient balance returns
+    /// [`Error::Policy`] with `name` and leaves the balance unchanged.
+    #[inline]
+    pub fn charge(&mut self, units: u64, name: &'static str) -> Result<()> {
+        if self.try_charge(units) {
+            Ok(())
+        } else {
+            Err(Error::Policy(name))
+        }
     }
 }
