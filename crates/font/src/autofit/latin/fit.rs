@@ -6,7 +6,8 @@
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point, SegmentSlice, balance_three_stems,
+    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, Point, SegmentSlice,
+    balance_three_stems,
 };
 use super::super::style::CoverageEntry;
 use super::super::tables::{SCRIPTS, STYLES};
@@ -120,14 +121,15 @@ fn stem_width(
     axis: &Axis,
     dim: Dimension,
     ppem: u16,
-    width: i64,
-    base_delta: i64,
+    width: PixelDelta,
+    base_delta: PixelDelta,
     base_flags: EdgeFlags,
     stem_flags: EdgeFlags,
-) -> i64 {
+) -> PixelDelta {
     if axis.extra_light {
         return width;
     }
+    let (width, base_delta) = (width.bits(), base_delta.bits());
     let vertical = dim == Dimension::Vertical;
     let mut dist = abs(width);
     if !(stem_flags.contains(EdgeFlags::SERIF) && vertical && dist < 3 * 64) {
@@ -171,7 +173,7 @@ fn stem_width(
             }
         }
     }
-    if width < 0 { wrap(-dist) } else { dist }
+    PixelDelta::from_bits(if width < 0 { -dist } else { dist })
 }
 
 /// The edges of one dimension and what fitting them reads.
@@ -188,8 +190,8 @@ impl Fitter<'_> {
     /// Places edge `stem` at its fitted stem width from edge `base`.
     fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
-        let dist = wrap(stem_edge.opos - base_edge.opos);
-        let base_delta = wrap(base_edge.pos - base_edge.opos);
+        let dist = PixelDelta::from_bits(stem_edge.opos - base_edge.opos);
+        let base_delta = PixelDelta::from_bits(base_edge.pos - base_edge.opos);
         let fitted = stem_width(
             self.axis,
             self.dim,
@@ -199,18 +201,18 @@ impl Fitter<'_> {
             base_edge.flags,
             stem_edge.flags,
         );
-        self.edges[stem].pos = wrap(base_edge.pos + fitted);
+        self.edges[stem].pos = fitted.apply_to(base_edge.pos);
     }
 
     /// The fitted stem width between two edges, taking the first as unmoved.
-    fn width(&self, from: EdgeId, to: EdgeId) -> i64 {
+    fn width(&self, from: EdgeId, to: EdgeId) -> PixelDelta {
         let (a, b) = (self.edges[from], self.edges[to]);
         stem_width(
             self.axis,
             self.dim,
             self.ppem,
-            wrap(b.opos - a.opos),
-            0,
+            PixelDelta::from_bits(b.opos - a.opos),
+            PixelDelta::ZERO,
             a.flags,
             b.flags,
         )
@@ -303,7 +305,7 @@ impl Fitter<'_> {
             }
             let (edge, other) = (self.edges[e], self.edges[link]);
             let org_len = wrap(other.opos - edge.opos);
-            let cur_len = self.width(e, link);
+            let cur_len = self.width(e, link).bits();
             // Stems up to a pixel wide centre between pixels; up to 1.5 pixels,
             // off centre.
             let (u_off, d_off) = if cur_len <= 64 { (32, 32) } else { (38, 26) };
@@ -474,9 +476,28 @@ fn hint_edges(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{Dimension, EdgeFlags, Width};
+    use super::super::super::hints::{Dimension, EdgeFlags, PixelDelta, Width};
     use super::super::Axis;
-    use super::stem_width;
+    fn stem_width(
+        axis: &Axis,
+        dim: Dimension,
+        ppem: u16,
+        width: i64,
+        base_delta: i64,
+        base: EdgeFlags,
+        stem: EdgeFlags,
+    ) -> i64 {
+        super::stem_width(
+            axis,
+            dim,
+            ppem,
+            PixelDelta::from_bits(width),
+            PixelDelta::from_bits(base_delta),
+            base,
+            stem,
+        )
+        .bits()
+    }
 
     fn axis(standard: Option<i64>, extra_light: bool) -> Axis {
         let mut axis = Axis::EMPTY;

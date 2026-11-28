@@ -415,15 +415,24 @@ impl Segment {
     };
 }
 
-/// A 26.6 pixel delta that wraps when applied to an edge position.
+/// A signed 26.6 displacement with two's-complement wrapping.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug)]
-struct PixelDelta(i32);
+pub(super) struct PixelDelta(i32);
 
 impl PixelDelta {
-    #[inline]
-    fn position_from(self, edge: &Edge) -> i64 {
-        i64::from((edge.pos as i32).wrapping_add(self.0))
+    pub(super) const ZERO: Self = Self(0);
+
+    pub(super) const fn from_bits(bits: i64) -> Self {
+        Self(bits as i32)
+    }
+
+    pub(super) const fn bits(self) -> i64 {
+        self.0 as i64
+    }
+
+    pub(super) fn apply_to(self, position: i64) -> i64 {
+        i64::from((position as i32).wrapping_add(self.0))
     }
 }
 
@@ -839,7 +848,7 @@ impl GlyphHints {
                         before
                             .scale
                             .apply(u - i64::from(before.fpos))
-                            .position_from(before)
+                            .apply_to(before.pos)
                     }
                 }
             };

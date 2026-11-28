@@ -4,7 +4,8 @@
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PointFlags, balance_three_stems,
+    Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PointFlags,
+    balance_three_stems,
 };
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, wrap};
@@ -44,7 +45,8 @@ pub(in super::super) fn apply(
 /// 10/64 or from 22/64 to 42/64, but a fraction up to 22/64 becomes 10/64
 /// and one up to 54/64 becomes 54/64. A width of -2^31 stays negative when
 /// made positive, wrapping in 32 bits.
-fn stem_width(axis: &Axis, width: i64) -> i64 {
+fn stem_width(axis: &Axis, width: PixelDelta) -> PixelDelta {
+    let width = width.bits();
     let mut dist = abs(width);
     if !axis.stems.widths.is_empty() && abs(dist) < 40 {
         dist = 48;
@@ -61,7 +63,7 @@ fn stem_width(axis: &Axis, width: i64) -> i64 {
         };
         dist = (dist & !63) + kept;
     }
-    if width < 0 { wrap(-dist) } else { dist }
+    PixelDelta::from_bits(if width < 0 { -dist } else { dist })
 }
 
 /// The edges of one dimension and the axis metrics fitting them reads.
@@ -74,8 +76,11 @@ impl Fitter<'_> {
     /// Places edge `stem` at its fitted stem width from edge `base`.
     fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
-        let fitted = stem_width(self.axis, wrap(stem_edge.opos - base_edge.opos));
-        self.edges[stem].pos = wrap(base_edge.pos + fitted);
+        let fitted = stem_width(
+            self.axis,
+            PixelDelta::from_bits(stem_edge.opos - base_edge.opos),
+        );
+        self.edges[stem].pos = fitted.apply_to(base_edge.pos);
     }
 
     /// Moves edge `serif` as edge `base` moved.
@@ -90,7 +95,7 @@ impl Fitter<'_> {
     /// [`stem_shift`] says. Returns the shift.
     fn normal_stem(&mut self, e: EdgeId, link: EdgeId, anchor: i64) -> i64 {
         let (edge1, edge2) = (self.edges[e], self.edges[link]);
-        let cur_len = stem_width(self.axis, wrap(edge2.opos - edge1.opos));
+        let cur_len = stem_width(self.axis, PixelDelta::from_bits(edge2.opos - edge1.opos)).bits();
         let org_center = wrap(wrap(edge1.opos + edge2.opos) / 2 + anchor);
         let start = wrap(org_center - cur_len / 2);
         let delta = stem_shift(start, cur_len);
@@ -324,7 +329,7 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
     let axis = &hints.axis[dim.index()];
     let points = hints.points.as_mut_slice();
     for edge in axis.edges.as_slice() {
-        let delta = wrap(edge.pos - edge.opos);
+        let delta = PixelDelta::from_bits(edge.pos - edge.opos);
         let mut s = edge.first;
         loop {
             let segment = axis.segments[s];
@@ -334,11 +339,11 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
                 let target = &mut points[p];
                 match dim {
                     Dimension::Horizontal => {
-                        target.x = wrap(target.x + delta);
+                        target.x = delta.apply_to(target.x);
                         target.flags.insert(PointFlags::TOUCH_X);
                     }
                     Dimension::Vertical => {
-                        target.y = wrap(target.y + delta);
+                        target.y = delta.apply_to(target.y);
                         target.flags.insert(PointFlags::TOUCH_Y);
                     }
                 }
@@ -358,10 +363,14 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{Dimension, Edge, GlyphHints};
+    use super::super::super::hints::{Dimension, Edge, GlyphHints, PixelDelta};
     use super::super::Axis;
-    use super::{hint_edges, stem_shift, stem_width};
+    use super::{hint_edges, stem_shift};
     use triergon_core::{Budget, WorkBudget};
+
+    fn stem_width(axis: &Axis, width: i64) -> i64 {
+        super::stem_width(axis, PixelDelta::from_bits(width)).bits()
+    }
 
     fn axis(with_widths: bool) -> Axis {
         let mut axis = Axis::EMPTY;
