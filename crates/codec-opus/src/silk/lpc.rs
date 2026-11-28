@@ -37,6 +37,11 @@ pub(super) fn from_nlsf(nlsf: &[i16], ordering: &[u8], policy: Policy) -> LpcQ12
     }
     let a32_q17 = &mut a32_q17[..order];
 
+    if policy == Policy::Specification
+        && a32_q17.iter().fold(0, |bits, &a| bits | (a.abs() + 16)) >= 1 << 20
+    {
+        limit_coefficients(a32_q17);
+    }
     let mut a_q12 = to_q12(a32_q17);
     for round in 0..16 {
         if is_stable(&a_q12[..order]) {
@@ -76,6 +81,29 @@ fn bandwidth_expand(a32_q17: &mut [i64], chirp_q16: i64, policy: Policy) {
     for a in a32_q17 {
         *a = (*a * chirp + rounding) >> 16;
         chirp = (chirp * chirp_q16 + 32768) >> 16;
+    }
+}
+
+/// Fits Q12 prediction coefficients in 16 bits (RFC 6716 section 4.2.7.5.7).
+#[inline(never)] // Leave the uncommon coefficient limiting outside the prediction kernel.
+fn limit_coefficients(coefficients: &mut [i64]) {
+    for _ in 0..10 {
+        let (mut position, mut maximum) = (0, 0);
+        for (index, &value) in coefficients.iter().enumerate() {
+            if value.abs() > maximum {
+                (position, maximum) = (index, value.abs());
+            }
+        }
+        let maximum = ((maximum + 16) >> 5).min(163_838);
+        if maximum <= 32_767 {
+            return;
+        }
+        let chirp =
+            65_470 - (((maximum - 32_767) << 14) / ((maximum * (position as i64 + 1)) >> 2));
+        bandwidth_expand(coefficients, chirp, Policy::Specification);
+    }
+    for value in coefficients {
+        *value = ((*value + 16) >> 5).clamp(-32_768, 32_767) << 5;
     }
 }
 
@@ -222,4 +250,15 @@ fn bandwidth_expansion_truncates_coefficient_products_in_the_default_policy() {
     bandwidth_expand(&mut reference, 32768, Policy::Reference);
     assert_eq!(specification, [3, 1]);
     assert_eq!(reference, [4, 2]);
+}
+
+#[test]
+fn fits_prediction_coefficients_before_converting_to_q12() {
+    let mut coefficients = [1 << 22, -(1 << 21), 1 << 20];
+    limit_coefficients(&mut coefficients);
+    assert!(
+        coefficients
+            .iter()
+            .all(|&value| i16::try_from((value + 16) >> 5).is_ok())
+    );
 }

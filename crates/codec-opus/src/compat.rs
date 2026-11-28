@@ -10,10 +10,10 @@ pub mod ffmpeg {
         /// Apply the channel delays and rate changes described in RFC 6716 sections 4.2.8 and 4.5.
         #[default]
         Specification,
-        /// Round bandwidth-expansion products, use the two-sample mono delay,
-        /// clear the carried side sample, keep SILK history across rate changes,
-        /// and omit the CELT overlap when
-        /// transitioning from hybrid to wideband SILK.
+        /// Convert SILK coefficients with wrapping arithmetic and round
+        /// bandwidth-expansion products. Use the two-sample mono delay, clear
+        /// the carried side sample, keep SILK history across rate changes and
+        /// omit the CELT overlap on a hybrid-to-wideband-SILK transition.
         Reference,
     }
 }
