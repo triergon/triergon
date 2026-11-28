@@ -11,11 +11,12 @@ does not scale, convert colour or conceal errors.
 ## Usage
 
 ```rust
-use triergon_codec_hevc::{AccessUnitSplitter, DecodeError, Decoder, Row};
+use triergon_codec_hevc::{DecodeError, Decoder, Row};
+use triergon_framing::{compat::nal::AccessUnitSplitter, nal::Codec};
 
 fn decode_stream(stream: &[u8]) -> Result<(), DecodeError> {
     let mut dec = Decoder::new();
-    for au in AccessUnitSplitter::new(stream) {
+    for au in AccessUnitSplitter::new(Codec::Hevc, stream) {
         dec.send(au, None)?;               // one Annex B access unit, opaque Option<i64> pts
         while let Some(pic) = dec.receive() {
             match pic.planes[0].row(0) {   // Row::U8 for 8-bit, Row::U16 for 10-bit
@@ -31,7 +32,8 @@ fn decode_stream(stream: &[u8]) -> Result<(), DecodeError> {
 ```
 
 `send_nal` takes one NAL unit without start code, with a timestamp for any picture it
-starts. `reset` drops the DPB and any partial picture. `Decoder::with_limits(Limits { live_storage_bytes })` sets the storage budget;
+starts. `reset` drops the DPB and any partial picture.
+`Decoder::with_limits(Limits { live_storage_bytes })` sets the storage budget;
 `Decoder::new_in` charges a caller's `Budget` instead. `Plane::raw()` gives zero-copy
 access to the backing plane and `write_raw` appends u8 or little-endian u16 samples.
 `examples/decode_hevc.rs IN.hevc OUT.yuv|-|null` writes planar YUV and one JSON line per
@@ -75,7 +77,7 @@ identical output.
   stream decodes. PPS extension bits are ignored for Main profiles. SEI is ignored
   (decoded picture hashes are not checked).
 - RASL pictures associated with an IRAP whose NoRaslOutputFlag is 1 are skipped
-  (8.1.3). This includes BLA and CRA at bitstream start or immediately after EOS.
+  (8.1.3). IDR and BLA set the flag, as do CRA pictures at bitstream start or immediately after EOS.
 - Limits: picture size capped at level 6.2 (35,651,584 luma samples, 16,888 per side)
   before allocation; DPB size from `sps_max_dec_pic_buffering` (at most 16).
 - Storage: pictures (also while a caller holds one), the decoded picture buffer, the
