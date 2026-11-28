@@ -180,10 +180,10 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// The budget's errors, `Policy` past a work limit, and `Unsupported`
-    /// for what the renderer does not draw: glyphs of `@` fonts and
-    /// libass's simple shaping. The previous frame is then kept for
-    /// comparison.
+    /// Returns budget errors for storage, `Policy` past a work limit, or
+    /// `Unsupported` when a selected font requires unsupported character
+    /// mapping, AAT layout, or default glyph hinting. The previous frame is
+    /// kept for comparison after an error.
     pub fn render(&mut self, script: &mut Script, now: i64) -> Result<Frame<'_>> {
         if script.events().is_empty() {
             #[cfg(feature = "work-probe")]
