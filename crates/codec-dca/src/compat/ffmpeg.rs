@@ -4,13 +4,13 @@
 #[rustfmt::skip]
 mod pr_table;
 
-/// Coefficients for the 32-band perfect-reconstruction bank (FILTS = 1).
+/// Synthesis and history conventions for DTS core and X96 frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Policy {
-    /// The normative Annex D.8 prototype.
+    /// Uses the Annex D.8 prototype and X96 LFE filter and preserves sample history.
     #[default]
     Specification,
-    /// The effective prototype measured from the reference decoder's output.
+    /// Selects the reference prototype, X96 LFE filter and history rules.
     Reference,
 }
 

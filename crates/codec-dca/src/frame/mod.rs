@@ -5,6 +5,7 @@
 mod synthesis;
 
 use crate::bits::BitReader;
+use crate::compat::ffmpeg::Policy;
 use crate::header::{FrameHeader, SetHeader};
 use crate::lfe::{Lfe2x, LfeFir, LfeState};
 use crate::qmf::{Qmf, QmfState};
@@ -60,6 +61,7 @@ pub(crate) struct FrameDecoder {
     prev: Option<Config>,
     prev_xch: bool,
     prev_x96: bool,
+    policy: Policy,
     max_blocks: usize,
     x96buf: Option<SubBuf>,
     x96side: Box<x96::X96Side>,
@@ -92,12 +94,12 @@ impl X96Bank {
 }
 
 impl FrameDecoder {
-    pub(crate) fn new(budget: &Budget, perfect: &[f64; 512]) -> Self {
+    pub(crate) fn new(budget: &Budget, policy: Policy) -> Self {
         Self {
             sub: SubBuf::new(budget, MAX_SLOTS, 32),
             side: Box::new(SideInfo::new()),
             qmf_np: Qmf::new(&tables::QMF_NONPERFECT, QMF_GAIN * OUT_SCALE),
-            qmf_pr: Qmf::new(perfect, QMF_GAIN * OUT_SCALE),
+            qmf_pr: Qmf::new(policy.prototype(), QMF_GAIN * OUT_SCALE),
             qstate: (0..MAX_SLOTS).map(|_| QmfState::new()).collect(),
             lfe_fir: LfeFir::new(OUT_SCALE),
             lfe_state: LfeState::default(),
@@ -106,6 +108,7 @@ impl FrameDecoder {
             prev: None,
             prev_xch: false,
             prev_x96: false,
+            policy,
             max_blocks: 0,
             x96buf: None,
             x96side: Box::new(x96::X96Side::new()),
@@ -114,6 +117,14 @@ impl FrameDecoder {
             lfe48: BudgetVec::new(budget),
             budget: budget.clone(),
             output_charge: Reservation::empty(budget),
+        }
+    }
+
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        if self.policy != policy {
+            self.policy = policy;
+            self.qmf_pr = Qmf::new(policy.prototype(), QMF_GAIN * OUT_SCALE);
+            self.reset();
         }
     }
 
@@ -248,7 +259,7 @@ impl FrameDecoder {
         // FFmpeg (reference) loses the ADPCM and LFE histories whenever a frame needs more
         // subband samples than any frame since the last reset (observed with the
         // `lfe_mixed` / `size_changes_adpcm` synthetic streams).
-        let grows = h.blocks > self.max_blocks;
+        let grows = h.blocks > self.max_blocks && self.policy == Policy::Reference;
         if grows {
             self.max_blocks = h.blocks;
             self.lfe_state.reset();

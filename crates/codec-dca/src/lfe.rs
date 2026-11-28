@@ -1,6 +1,7 @@
 //! LFE interpolation (ETSI TS 102 114 clause C.3.7, Annex D.8 FIRs) and the X96 2x LFE
 //! interpolator (clause 6.2.4.7, Table 6-11).
 
+use crate::compat::ffmpeg::Policy;
 use crate::tables::{LFE_FIR_64, LFE_FIR_128};
 
 /// Outputs computed together by the interpolator.
@@ -54,6 +55,7 @@ impl LfeState {
         factor: usize,
         input: &[f32],
         out: &mut [f32],
+        policy: Policy,
     ) {
         if factor == 128 {
             Self::run::<4>(&self.hist, &fir.c128, input, out);
@@ -67,10 +69,13 @@ impl LfeState {
         let len = input.len();
         if len >= 8 {
             self.hist.copy_from_slice(&input[len - 8..]);
-        } else if len > 0 {
+        } else if len > 0 && policy == Policy::Reference {
             for m in 0..8 {
                 self.hist[7 - m] = input[len - 1 - (m % len)];
             }
+        } else {
+            self.hist.copy_within(len.., 0);
+            self.hist[8 - len..].copy_from_slice(input);
         }
     }
 
@@ -100,16 +105,11 @@ impl LfeState {
     }
 }
 
-/// X96 2x LFE interpolator.
-///
-/// Clause 6.2.4.7 specifies the 5-tap filter of Table 6-11. FFmpeg's native decoder (the
-/// reference) instead produces `z[2n] = 0.75 x[n-1] + 0.25 x[n]` and
-/// `z[2n+1] = 0.25 x[n-1] + 0.75 x[n]` (least-squares fit of its output on the
-/// x96_51_24_96_1509 vector: residual 6e-8). This decoder follows the reference and
-/// deviates from Table 6-11.
+/// X96 2x LFE interpolator with two samples of filter history.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Lfe2x {
     x1: f32,
+    x2: f32,
 }
 
 impl Lfe2x {
@@ -118,13 +118,46 @@ impl Lfe2x {
     }
 
     /// `out.len() == 2 * input.len()`.
-    pub(crate) fn interpolate(&mut self, input: &[f32], out: &mut [f32]) {
+    pub(crate) fn interpolate(&mut self, input: &[f32], out: &mut [f32], policy: Policy) {
+        if policy == Policy::Specification {
+            self.interpolate_specification(input, out);
+            return;
+        }
         let mut x1 = self.x1;
-        for (n, &x) in input.iter().enumerate() {
-            out[2 * n] = 0.75 * x1 + 0.25 * x;
-            out[2 * n + 1] = 0.25 * x1 + 0.75 * x;
+        for ([even, odd], &x) in out.as_chunks_mut::<2>().0.iter_mut().zip(input) {
+            *even = 0.75 * x1 + 0.25 * x;
+            *odd = 0.25 * x1 + 0.75 * x;
             x1 = x;
         }
         self.x1 = x1;
+    }
+
+    fn interpolate_specification(&mut self, input: &[f32], out: &mut [f32]) {
+        // The three nonzero coefficients of the symmetric Table 6-11 FIR.
+        const OUTER: f32 = 0.125_536_78;
+        const INNER: f32 = 0.499_999_14;
+        const CENTER: f32 = 0.748_928_2;
+        for ([even, odd], &x) in out.as_chunks_mut::<2>().0.iter_mut().zip(input) {
+            *even = OUTER * (x + self.x2) + CENTER * self.x1;
+            *odd = INNER * (x + self.x1);
+            self.x2 = self.x1;
+            self.x1 = x;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x96_lfe_impulse_preserves_the_polyphase_history_across_frames() {
+        let mut filter = Lfe2x::default();
+        let mut first = [0.0; 2];
+        let mut rest = [0.0; 4];
+        filter.interpolate(&[1.0], &mut first, Policy::Specification);
+        filter.interpolate(&[0.0, 0.0], &mut rest, Policy::Specification);
+        assert_eq!(first, [0.125_536_78, 0.499_999_14]);
+        assert_eq!(rest, [0.748_928_2, 0.499_999_14, 0.125_536_78, 0.0]);
     }
 }

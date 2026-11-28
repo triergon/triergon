@@ -91,12 +91,19 @@ impl Decoder {
         Self::with_policy_in(Policy::default(), budget)
     }
 
-    /// A decoder with an explicit synthesis prototype, charging the caller's pool.
+    /// A decoder with explicit synthesis and history conventions, charging the caller's pool.
     pub fn with_policy_in(policy: Policy, budget: &Budget) -> Self {
         Self {
             scratch: BudgetVec::new(budget),
-            frames: FrameDecoder::new(budget, policy.prototype()),
+            frames: FrameDecoder::new(budget, policy),
         }
+    }
+
+    /// Selects synthesis and history conventions and clears history if they change.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.frames.set_policy(policy);
+        self
     }
 
     /// Drop all history (filter bank, LFE and ADPCM) after a seek or discontinuity.

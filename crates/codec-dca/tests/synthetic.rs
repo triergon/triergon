@@ -42,8 +42,15 @@ fn scenarios_match_ffmpeg_fingerprints() {
 }
 
 #[test]
-fn the_reference_policy_changes_only_perfect_reconstruction() {
-    for (name, changes) in [("basic", false), ("perfect", true)] {
+fn the_reference_policy_selects_synthesis_and_history_rules() {
+    for (name, changes) in [
+        ("basic", false),
+        ("perfect", true),
+        ("lfe_mixed", true),
+        ("size_changes_adpcm", true),
+        ("blocks256s", true),
+        ("lfe128_short", true),
+    ] {
         let bytes = scenario(name);
         let frames = harness::split(&bytes);
         let standard = harness::decode_all(&frames);

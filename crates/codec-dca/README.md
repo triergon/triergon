@@ -25,7 +25,7 @@ fn decode_frames<'a>(frames: impl IntoIterator<Item = &'a [u8]>) -> Result<(), D
 
 `examples/decode_dts.rs IN.dts [OUT.f32]` splits a stream by sync and FSIZE, skips
 extension substreams and writes interleaved f32le. `--reference-prototype` selects
-the compatibility bank for PCM comparisons.
+the reference policy for PCM comparisons.
 
 ## Supported
 
@@ -46,8 +46,7 @@ the compatibility bank for PCM comparisons.
 - Output layout: AMODE 0 → FC; 1–4 → FL FR; 5 → 3.0; 6 → 3.0(back); 7 → 4.0; 8 →
   quad(side); 9 → 5.0(side). The LFF field adds LFE; XCh adds BC. Planes follow the
   triergon-codec [channel order](../codec/README.md#channel-order), e.g. 5.1(side) is FL
-  FR FC LFE SL SR and 6.1 is FL FR FC LFE BC SL SR. `ChannelLayout::name` gives FFmpeg's
-  layout name.
+  FR FC LFE SL SR and 6.1 is FL FR FC LFE BC SL SR.
 - 14-bit packings are normalized to 16-bit big endian; FSIZE counts bytes of the 16-bit
   equivalent stream, as in FFmpeg.
 - Errors are `triergon_codec::DecodeError`: `Unsupported(&str)` names the feature,
@@ -68,15 +67,19 @@ the compatibility bank for PCM comparisons.
   `Budget`; a refused charge is `DecodeError::Budget` and drops the frame like any other
   error.
 
-The 32-band perfect-reconstruction bank (FILTS = 1) uses the Annex D.8 prototype.
-To reproduce the reference decoder's effective prototype, which differs by up to
-5.9e-6, pass `compat::ffmpeg::Policy::Reference` to `Decoder::with_policy_in`.
+The default uses the Annex D.8 prototype for 32-band perfect reconstruction (FILTS = 1)
+and the Table 6-11 interpolation filter for X96 LFE. It carries the predictor history
+across frame-size growth and retains decimated LFE samples across frames.
 
-### Behaviour taken from FFmpeg rather than the text
+Use `Decoder::new().with_policy(compat::ffmpeg::Policy::Reference)` for reference PCM.
+The policy selects the reference decoder's effective prototype (a difference of up to
+5.9e-6), a two-tap X96 LFE interpolator (0.75/0.25), a predictor history reset on
+frame-size growth, and periodic LFE history refill after short frames.
+
+### Decoder conventions
 
 - Synthesis gain: 0.25·2^7.5 for the 32-band bank and 0.25·2^8.5 for the 64-band bank,
   with PCM/2^23 as full scale (C.3.6 leaves the scale open).
-- X96 doubles the LFE with a two-tap interpolator (0.75/0.25), not the Table 6-11 filter.
 - Dequantized subband samples, ADPCM output, VQ samples, joint copies, decimated LFE and
   X96 residuals saturate to 24 bits.
 - In 8-block frames the LFE history is refilled by repeating the frame's samples.
@@ -93,7 +96,7 @@ V1.3.1).
 The Annex D.10 VQ codebooks (D.10.1 ADPCM, 4096×4; D.10.2 high-frequency VQ, 1024×32) are
 normative but not printed in any edition. They, and the perfect-reconstruction prototype
 in `src/pr_table.rs`, are recovered black-box from the reference decoder's output on
-synthetic probe streams; no decoder source was read. Running
+synthetic probe streams. Running
 `harness/codecs/dca/regenerate_tables.sh SPEC_V161_TXT` with FFmpeg 9.0.2 on `PATH`
 rebuilds `src/vq.rs` and `src/pr_table.rs` and checks that they are byte-identical to the
 committed files.

@@ -199,15 +199,17 @@ impl FrameDecoder {
                 factor,
                 &self.lfe_dec[..ndec],
                 &mut self.lfe48[..n48],
+                self.policy,
             );
             self.lfe2x
-                .interpolate(&self.lfe48[..n48], &mut plane[..nsamples]);
+                .interpolate(&self.lfe48[..n48], &mut plane[..nsamples], self.policy);
         } else {
             self.lfe_state.interpolate(
                 &self.lfe_fir,
                 factor,
                 &self.lfe_dec[..ndec],
                 &mut plane[..nsamples],
+                self.policy,
             );
         }
     }
