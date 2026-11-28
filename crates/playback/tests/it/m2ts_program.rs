@@ -14,7 +14,7 @@ use triergon_playback::{
     probe::SelectedInput,
 };
 
-const RAW: &[u8] = include_bytes!("../../../harness/fixtures/ts-program/replay-avc-aac-00.m2ts");
+const RAW: &[u8] = include_bytes!("../../../../harness/fixtures/ts-program/replay-avc-aac-00.m2ts");
 
 const SOURCE: SourceId = SourceId(42);
 
