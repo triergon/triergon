@@ -368,11 +368,7 @@ impl PesAssembler {
         if self.total != Some(self.seen) {
             return Ok(None);
         }
-        // Emitting into a caller-owned `Option<Pes>` measured +0.910% on split M2TS seeks.
-        let AssemblyStep::Output(pes) = self.emit::<true>()? else {
-            unreachable!("complete finite PES");
-        };
-        Ok(pes)
+        self.emit::<true>()
     }
 
     /// Capacity before a finite PES completes and needs ordinary publication.
@@ -493,7 +489,7 @@ impl PesAssembler {
     }
 
     // Selecting the emitted type through a trait added 0.425% to LATM seek instructions.
-    fn emit<const RETAIN: bool>(&mut self) -> Result<AssemblyStep<Option<Pes>>> {
+    fn emit<const RETAIN: bool>(&mut self) -> Result<Option<Pes>> {
         let next = self
             .elementary_offset
             .checked_add(self.payload_len as u64)
@@ -523,7 +519,7 @@ impl PesAssembler {
         self.total = None;
         self.seen = 0;
         self.payload_len = 0;
-        Ok(AssemblyStep::Output(result))
+        Ok(result)
     }
     fn complete_timed_header(
         &mut self,
@@ -730,7 +726,7 @@ impl PesAssembler {
                 // A completed finite PES consumes its current payload. Release the
                 // input slot before publishing, so the caller can supply the next.
                 self.payload = None;
-                return self.emit::<RETAIN>();
+                return self.emit::<RETAIN>().map(AssemblyStep::Output);
             }
             if self.active
                 && self.header.is_none()
@@ -817,7 +813,7 @@ impl PesAssembler {
                     if !self.active {
                         Ok(AssemblyStep::Finished)
                     } else if self.total.is_none() && self.header.is_some() {
-                        self.emit::<RETAIN>()
+                        self.emit::<RETAIN>().map(AssemblyStep::Output)
                     } else {
                         Err(Error::Truncated)
                     }
@@ -829,7 +825,7 @@ impl PesAssembler {
                 if pending.pusi {
                     if self.active {
                         if self.total.is_none() && self.header.is_some() {
-                            return self.emit::<RETAIN>();
+                            return self.emit::<RETAIN>().map(AssemblyStep::Output);
                         }
                         return Err(Error::Truncated);
                     }
