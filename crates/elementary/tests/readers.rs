@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{
     CodecId, ContainerReader, Event, PacketInfo, SeekMethod, SeekPolicy, SeekRequest, TrackInfo,
 };
-use triergon_core::{Budget, Error, Step, Time, WorkBudget};
+use triergon_core::{Budget, Error, Step, Time, TimeBase, WorkBudget};
 use triergon_elementary::{
     Ac3, Adts, BlockingReader, Flac, FlacBlockKind, Format, Kind, Limits, MpegAudio, Reader,
     ReaderEvent, SeekBasis, TagKind, probe,
@@ -327,7 +327,7 @@ fn adts_frames_drop_junk_and_keep_a_truncated_tail() {
 }
 
 #[test]
-fn an_adts_stream_that_changes_its_sampling_frequency_is_refused_there() {
+fn adts_announces_a_new_sequence_before_its_first_packet() {
     let mut file = Vec::new();
     for i in 0..4 {
         file.extend(adts_frame(i, 200));
@@ -343,20 +343,34 @@ fn an_adts_stream_that_changes_its_sampling_frequency_is_refused_there() {
         let mut reader = open::<Adts>(&pool, &file, true);
         let cancel = AtomicBool::new(false);
         let mut lens = Vec::new();
-        let error = loop {
-            match reader.step(&mut WorkBudget::new(work), &cancel) {
-                Ok(Step::Ready(Event::Packet(packet))) => lens.push(Seen::of(&packet).len),
-                Ok(Step::Ready(_) | Step::Yield) => {}
-                Ok(Step::NeedInput(request)) => supply(&mut reader, &pool, &file, &request, most),
-                Ok(Step::End(_)) => panic!("the frames after the change were dropped"),
-                Ok(Step::Backpressure(pressure)) => panic!("{pressure:?}"),
-                Err(error) => break error,
+        let mut rates = Vec::new();
+        let mut next_start = Time::from_ticks(0, TimeBase::new(1, 44100).unwrap()).unwrap();
+        loop {
+            match reader.step(&mut WorkBudget::new(work), &cancel).unwrap() {
+                Step::Ready(Event::Packet(packet)) => {
+                    assert_eq!(packet.pts_time(), Some(next_start));
+                    let duration = Time::from_ticks(
+                        i128::from(packet.duration().unwrap()),
+                        packet.time_base(),
+                    )
+                    .unwrap();
+                    next_start = next_start.checked_add(duration).unwrap();
+                    lens.push(packet.payload().len());
+                }
+                Step::Ready(Event::Other(_)) => {
+                    rates.push((lens.len(), reader.stream().unwrap().sample_rate()));
+                }
+                Step::Ready(Event::Seek(_)) | Step::Yield => {}
+                Step::NeedInput(request) => supply(&mut reader, &pool, &file, &request, most),
+                Step::End(_) => break,
+                Step::Backpressure(pressure) => panic!("{pressure:?}"),
             }
-        };
-        assert_eq!(lens, [200; 4]);
+        }
+        assert_eq!(lens, [200, 200, 200, 200, 180, 180, 180, 180]);
+        assert_eq!(rates, [(0, 44100), (4, 22050)]);
         assert_eq!(
-            error,
-            Error::Unsupported("ADTS sequence with another sampling frequency or ID")
+            next_start,
+            Time::from_ticks(12 * 1024, TimeBase::new(1, 44100).unwrap()).unwrap()
         );
     }
 }

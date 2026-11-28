@@ -43,10 +43,8 @@ impl Syntax for Adts {
     const CONFIRM: u8 = 1;
     /// The first frame of a decode overlaps with nothing.
     const PREROLL: u32 = 1;
-    /// The fixed header holds over a sequence (ISO/IEC 13818-7 section 6.2.1); a stream
-    /// that goes on with another sampling frequency or ID is a new one.
-    const NEW_SEQUENCE: Option<&'static str> =
-        Some("ADTS sequence with another sampling frequency or ID");
+    // The least common multiple of the indexed ADTS sampling frequencies.
+    const SEQUENCE_CLOCK_HZ: u64 = 28_224_000;
 
     fn new(_budget: &Budget, _limits: &Limits) -> Adts {
         Adts { first: None }
@@ -82,14 +80,24 @@ impl Syntax for Adts {
     fn continues(&self, reference: &FrameHeader, next: &FrameHeader) -> bool {
         reference.wire.frequency_index() == next.wire.frequency_index()
             && reference.wire.mpeg2_id() == next.wire.mpeg2_id()
+            && reference.wire.profile_code() == next.wire.profile_code()
+            && reference.wire.channel_configuration() == next.wire.channel_configuration()
     }
 
     fn samples(&self, header: &FrameHeader) -> u32 {
         1024 * (u32::from(header.wire.raw_blocks_minus_one()) + 1)
     }
 
+    fn ticks_per_sample(&self, header: &FrameHeader, clock_hz: u64) -> u32 {
+        if clock_hz == Self::SEQUENCE_CLOCK_HZ {
+            Self::SEQUENCE_CLOCK_HZ as u32 / header.sample_rate
+        } else {
+            1
+        }
+    }
+
     fn adopt(&mut self, header: &FrameHeader, budget: &Budget) -> Result<TrackFacts> {
-        self.first = Some(header.wire);
+        self.first.get_or_insert(header.wire);
         Ok(TrackFacts {
             codec_tag: b"adts",
             codec: CodecId::Aac,

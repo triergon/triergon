@@ -20,7 +20,7 @@ use triergon_core::container::{
     ContainerReader, Event, ReaderStep, SeekMethod, SeekPolicy, SeekRequest,
 };
 use triergon_core::{
-    Budget, BudgetVec, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
+    Budget, BudgetVec, Error, InputCursor, InputRequest, InputToken, InputWindow, Result, Rounding,
     SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, TimeBase, WorkBudget,
 };
 
@@ -229,7 +229,7 @@ pub struct Reader<F: Format> {
     format: F,
     limits: Limits,
     phase: Phase<F::Header>,
-    /// The track and the stream's first header, which later headers must continue.
+    /// The track and the active sequence's first header.
     opened: Option<(Track, F::Header)>,
     last: Option<F::Header>,
     tags: BudgetVec<Tag>,
@@ -240,9 +240,8 @@ pub struct Reader<F: Format> {
     audio_end: Option<u64>,
     seeking: Option<Seeking<F::FrameClock>>,
     last_seek: Option<SeekDetail>,
-    /// A new sequence ([`Syntax::NEW_SEQUENCE`]) follows the last unit: the reader
-    /// refuses it where the stream would end.
-    new_sequence: bool,
+    /// A confirmed new sequence follows the packet just delivered.
+    sequence_pending: bool,
 }
 
 impl<F: Format> Reader<F> {
@@ -278,7 +277,7 @@ impl<F: Format> Reader<F> {
             audio_end: None,
             seeking: None,
             last_seek: None,
-            new_sequence: false,
+            sequence_pending: false,
         })
     }
 
@@ -354,10 +353,11 @@ impl<F: Format> Reader<F> {
                 Phase::Trailing => self.trailing(work, cancel)?,
                 Phase::Failed(error) => return Err(error),
                 Phase::End => {
-                    if let Some(detail) = F::NEW_SEQUENCE
-                        && self.new_sequence
+                    if F::SEQUENCE_CLOCK_HZ != 0
+                        && self.sequence_pending
+                        && let Probe::Header(header) = self.format.probe(self.input.view())
                     {
-                        return Err(Error::Unsupported(detail));
+                        return self.change_sequence(header).map(Step::Ready);
                     }
                     return Ok(Step::End(SourceLocation {
                         source: self.input.cursor().source(),
@@ -564,7 +564,8 @@ impl<F: Format> Reader<F> {
         match self.format.probe(rest) {
             Probe::Header(following)
                 if self.format.continues(&header, &following)
-                    || self.format.joins(&header, &following) =>
+                    || self.format.joins(&header, &following)
+                    || (F::SEQUENCE_CLOCK_HZ != 0 && at == 0 && depth == 1) =>
             {
                 self.chain(view, next, following, depth - 1, at_end)
             }
@@ -656,7 +657,9 @@ impl<F: Format> Reader<F> {
                 }
             };
             let header = match self.format.probe(&view[candidate..]) {
-                Probe::Header(header) if self.continues(&header) => header,
+                Probe::Header(header) if F::SEQUENCE_CLOCK_HZ != 0 || self.continues(&header) => {
+                    header
+                }
                 Probe::Short if !at_end => {
                     at = candidate;
                     if let Flow::Wait(wait) = self.need(candidate + F::PROBE, work, cancel)? {
@@ -736,6 +739,11 @@ impl<F: Format> Reader<F> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Next> {
+        if F::SEQUENCE_CLOCK_HZ != 0 && !self.continues(&header) {
+            return self
+                .change_sequence(header)
+                .map(|event| Flow::Ready(Some(event)));
+        }
         if let Some(seeking) = self.seeking {
             return self.seek_found(seeking, header);
         }
@@ -776,6 +784,33 @@ impl<F: Format> Reader<F> {
             track.facts.duration = Some(duration);
         }
         Ok(Flow::Ready(Some(Event::Other(ReaderEvent::Opened))))
+    }
+
+    /// Install the track for a confirmed sequence before delivering its first packet.
+    #[cold]
+    fn change_sequence(&mut self, header: F::Header) -> Result<Event<Packet, ReaderEvent>> {
+        let Some(track) = self.stream() else {
+            return Err(Error::Closed);
+        };
+        let old_base = track.time_base();
+        let old_rate = track.sample_rate();
+        let facts = self.format.adopt(&header, self.input.cursor().budget())?;
+        let time_base = if old_rate == facts.sample_rate {
+            old_base
+        } else {
+            TimeBase::new(1, F::SEQUENCE_CLOCK_HZ)?
+        };
+        self.next_pts = old_base.rescale(self.next_pts, time_base, Rounding::Floor)?;
+        if let Some(seeking) = &mut self.seeking {
+            seeking.target = seeking
+                .requested
+                .to_i64_ticks(time_base, Rounding::Floor)?
+                .max(0) as u64;
+        }
+        self.opened = Some((Track { facts, time_base }, header));
+        self.sequence_pending = false;
+        self.phase = Phase::Frame(Cut::found(header));
+        Ok(Event::Other(ReaderEvent::SequenceChanged))
     }
 
     // --- Access units -------------------------------------------------------------
@@ -912,13 +947,13 @@ impl<F: Format> Reader<F> {
                     after: After::Frame { lead: 0 },
                 })));
             }
-            if F::NEW_SEQUENCE.is_some()
+            if F::SEQUENCE_CLOCK_HZ != 0
                 && let Probe::Header(next) = self.format.probe(&self.input.view()[end..])
             {
                 match self.confirmed_sequence(end, &next, work, cancel)? {
                     Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
                     Flow::Ready(true) => {
-                        self.new_sequence = true;
+                        self.sequence_pending = true;
                         return Ok(Flow::Ready(Some(Unit {
                             len: end,
                             header: unit,
@@ -957,8 +992,8 @@ impl<F: Format> Reader<F> {
     }
 
     /// Whether `next`, the header after the frame ending at `end`, which does not
-    /// continue the stream, starts a new sequence ([`Syntax::NEW_SEQUENCE`]): the frame
-    /// after it continues it, or the source ends with it. Otherwise it is a false sync
+    /// continue the stream, starts a new sequence: its declared end has another
+    /// header, a trailing tag or the source end. Otherwise it is a false sync
     /// to search past.
     #[cold]
     fn confirmed_sequence(
@@ -972,17 +1007,19 @@ impl<F: Format> Reader<F> {
             return Ok(Flow::Ready(false));
         };
         let after = end + len;
-        let at_end = match self.need(after + F::PROBE, work, cancel)? {
+        let at_end = match self.need(after + F::PROBE.max(TRAILING_PROBE), work, cancel)? {
             Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
             Flow::Ready(_) => self.input.ended(),
         };
         let view = self.input.view();
-        Ok(Flow::Ready(
-            match view.get(after..).map(|rest| self.format.probe(rest)) {
-                Some(Probe::Header(following)) => self.format.continues(next, &following),
-                _ => at_end && after == view.len(),
-            },
-        ))
+        Ok(Flow::Ready(view.get(after..).is_some_and(|rest| {
+            matches!(self.format.probe(rest), Probe::Header(_))
+                || at_end && rest.is_empty()
+                || matches!(
+                    trailing(rest, self.remaining_after(after), at_end),
+                    Trailing::Tag(_)
+                )
+        })))
     }
 
     /// Search for the end of a frame whose header gives no length: the next header of
@@ -1101,7 +1138,9 @@ impl<F: Format> Reader<F> {
                 }
             };
             let header = match self.format.probe(&view[candidate..]) {
-                Probe::Header(header) if self.continues(&header) => header,
+                Probe::Header(header) if F::SEQUENCE_CLOCK_HZ != 0 || self.continues(&header) => {
+                    header
+                }
                 Probe::Short if !at_end => {
                     q = candidate;
                     if let Flow::Wait(wait) = self.need(candidate + F::PROBE, work, cancel)? {
@@ -1143,7 +1182,14 @@ impl<F: Format> Reader<F> {
             .first_sample(&header)
             .map_or(Ok(self.next_pts), i64::try_from)
             .map_err(|_| Error::Overflow)?;
-        let duration = self.format.samples(&header);
+        let mut duration = self.format.samples(&header);
+        if F::SEQUENCE_CLOCK_HZ != 0
+            && let Some(track) = self.stream()
+        {
+            duration *= self
+                .format
+                .ticks_per_sample(&header, track.time_base().denominator());
+        }
         let (extra, then) = unit.after.then();
         if let Some(seeking) = self.seeking.as_mut()
             && matches!(
@@ -1157,7 +1203,10 @@ impl<F: Format> Reader<F> {
             };
             let reach = pts + i64::from(duration) * (1 + preroll);
             let target = i64::try_from(seeking.target).map_err(|_| Error::Overflow)?;
-            if reach <= target && !matches!(unit.after, After::End) {
+            if reach <= target
+                && (!matches!(unit.after, After::End)
+                    || F::SEQUENCE_CLOCK_HZ != 0 && self.sequence_pending)
+            {
                 // Before the target: read past the unit without delivering it.
                 self.next_pts = pts + i64::from(duration);
                 seeking.scanned += unit.len as u64;
@@ -1250,7 +1299,7 @@ impl<F: Format> ContainerReader for Reader<F> {
     /// Keeps nothing: the stream is found again from the source start.
     fn reset(&mut self) -> Result<InputRequest> {
         self.phase = Phase::Leading;
-        self.new_sequence = false;
+        self.sequence_pending = false;
         self.opened = None;
         self.last = None;
         self.tags.clear();

@@ -37,7 +37,7 @@ and retained metadata follow the format syntax.
 
 All four formats run one frame-stream engine: leading ID3v2 tags, the format's
 opening, a sync confirmed by the frames after it, then access units until a trailing
-ID3v1 or APEv2 tag or the end. Packet times are samples (`1/sample_rate`). The native
+ID3v1 or APEv2 tag or the end. Packet times normally count coded samples. The native
 view leaves DTS absent. Every frame is a random-access point. Tags are kept as bounded
 opaque bytes (`Reader::tags`).
 Tags above the retention limit are kept by offset and length. Every tag entry
@@ -52,9 +52,12 @@ uses the reader's pool, and a full pool pauses the reader until it can retain th
 
 A frame cut short by the end of the input is delivered with `Packet::is_complete`
 false, and so are MPEG audio bytes after the last frame, as FFmpeg 9.0.2 delivers them.
-An ADTS stream that goes on with another sampling frequency or ID, a new sequence
-(ISO/IEC 13818-7 section 6.2.1), is read up to its last frame before the change and
-then refused with `Unsupported`: the reader reads one sequence.
+ADTS can carry consecutive sequences (ISO/IEC 13818-7 section 6.2.1). A change
+in coded sampling frequency, MPEG ID, profile or channel configuration produces
+`ReaderEvent::SequenceChanged` before the first packet of the new sequence.
+The same track ID now describes the new coded configuration. After the first
+rate change, a 28,224,000 Hz packet clock preserves exact sample times at every
+coded rate. Use each packet's own time base when converting its timestamps.
 
 FLAC metadata blocks are kept up to the retention limit (PADDING by length only). A
 paused metadata read resumes at the same block when the pool has room for it.

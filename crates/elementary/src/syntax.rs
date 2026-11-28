@@ -133,10 +133,8 @@ pub(crate) mod sealed {
         const CONFIRM: u8;
         /// Frames delivered before a seek target for decoder warm-up.
         const PREROLL: u32;
-        /// The refusal detail for a confirmed frame sequence whose headers do not continue
-        /// the stream, where the format lets a stream change to a new sequence the reader
-        /// does not read; `None` where such headers are false syncs to search past.
-        const NEW_SEQUENCE: Option<&'static str> = None;
+        /// A clock divisible by every coded rate when consecutive sequences change rate.
+        const SEQUENCE_CLOCK_HZ: u64 = 0;
 
         /// A format with no stream adopted; `budget` charges what it retains.
         fn new(budget: &Budget, limits: &Limits) -> Self;
@@ -161,6 +159,10 @@ pub(crate) mod sealed {
         }
         /// Samples one access unit starting with `header` decodes to.
         fn samples(&self, header: &Self::Header) -> u32;
+        /// Ticks per coded sample on a stream's packet clock.
+        fn ticks_per_sample(&self, _header: &Self::Header, _clock_hz: u64) -> u32 {
+            1
+        }
         /// The first sample of a frame when its header states it.
         fn first_sample(&self, _header: &Self::Header) -> Option<u64> {
             None

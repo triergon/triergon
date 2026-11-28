@@ -15,7 +15,7 @@ const SOURCE: SourceId = SourceId(1);
 #[derive(Debug)]
 pub struct BlockingReader<F: Format, S> {
     driver: Blocking<Reader<F>, S>,
-    // The only format event is Opened, once per source.
+    // The latest track announcement encountered during a seek.
     pending: Option<ReaderEvent>,
 }
 
@@ -105,7 +105,7 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
     }
 
     /// Seek and return the receipt; packets from the landing point follow.
-    /// Format events stay available through [`Self::next_event`].
+    /// The latest track announcement stays available through [`Self::next_event`].
     /// A sequential source returns [`Error::Unsupported`]; an end before the receipt
     /// returns [`Error::Truncated`].
     pub fn seek(&mut self, request: SeekRequest, cancel: &AtomicBool) -> Result<SeekReceipt> {

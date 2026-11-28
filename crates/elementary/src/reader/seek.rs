@@ -213,7 +213,7 @@ impl<F: Format> Reader<F> {
         };
         let context = self.seek_context(audio_start);
         // A seek reads the first sequence again.
-        self.new_sequence = false;
+        self.sequence_pending = false;
         let target = request
             .target
             .to_i64_ticks(track.time_base(), Rounding::Floor)?

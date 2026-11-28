@@ -52,7 +52,7 @@ pub struct Track {
 }
 
 impl Track {
-    /// Samples per second of the first frame; the packet time base is its inverse.
+    /// Coded samples per second of the active sequence.
     pub fn sample_rate(&self) -> u32 {
         self.facts.sample_rate
     }
@@ -66,7 +66,8 @@ impl Track {
     pub fn duration(&self) -> Option<u64> {
         self.facts.duration
     }
-    /// The tick of the track's packet times: one sample.
+    /// The track's packet clock. One coded sample until an ADTS sample rate change,
+    /// then one tick of a clock that represents every ADTS sample period exactly.
     pub fn time_base(&self) -> TimeBase {
         self.time_base
     }
@@ -98,7 +99,7 @@ impl TrackInfo for Track {
 
 /// One access unit.
 ///
-/// Times are samples (`1/sample_rate`). Audio frames decode in presentation order, so
+/// Times are ticks of the packet's own time base. Audio frames decode in presentation order, so
 /// the decode time is the presentation time.
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -168,6 +169,9 @@ impl PacketInfo for Packet {
 pub enum ReaderEvent {
     /// The track is known; it comes before the first packet.
     Opened,
+    /// The ADTS track's coded configuration changed. The track now describes the
+    /// new sequence, whose packets follow this event.
+    SequenceChanged,
 }
 
 /// What the last seek did, beyond the neutral receipt.
