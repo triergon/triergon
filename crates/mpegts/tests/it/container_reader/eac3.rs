@@ -383,10 +383,7 @@ fn eight_dependents_count_as_one_access_unit() {
                 complete += 1;
             }
             Ok(Some(_)) => (),
-            Err(Error::Limit {
-                requested: 2,
-                maximum: 1,
-            }) => break,
+            Err(Error::Policy("MPEG-TS access unit count")) => break,
             other => panic!("unexpected AU count result {other:?}"),
         }
     }

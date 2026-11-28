@@ -660,7 +660,7 @@ fn dvb_real_header_span_limit_not_bypassed() {
     assert!(drain(&mut o).is_empty());
     o.push(packet(&b, &ts(&p[5..], false, 1), 564), context(9))
         .unwrap();
-    assert!(matches!(failure(&mut o), Error::Limit { .. }));
+    assert_eq!(failure(&mut o), Error::Policy("MPEG-TS source span count"));
 }
 #[test]
 fn dvb_wrong_sid_and_time_markers_are_bounded_errors() {

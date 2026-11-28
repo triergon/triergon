@@ -4,7 +4,7 @@ use super::{
     DemuxSpan, Emission, Growth, PES_CORRUPT,
 };
 use crate::pes::{HEADER_MAX, HeaderTarget};
-use crate::{AssemblyStep, SourceRange, limit};
+use crate::{AssemblyStep, SourceRange};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, SourceLocation, WorkBudget};
 
@@ -58,7 +58,7 @@ impl DemuxObserver {
             self.limits.source_spans.min(HEADER_MAX)
         };
         if len >= maximum {
-            return Err(limit(len.saturating_add(1), maximum));
+            return Err(Error::Policy("MPEG-TS source span count"));
         }
         if capacity > len {
             return Ok(true);

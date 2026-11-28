@@ -1,6 +1,6 @@
 //! Atomic, bounded complete-current-PAT assembly; no codec or I/O generation policy.
 use super::{PatSection, ProgramAssociation, SectionHeader, TableStep};
-use crate::{ParseLimits, SourceRange, limit};
+use crate::{ParseLimits, SourceRange};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Refused, Result, WorkBudget};
 
@@ -124,8 +124,8 @@ impl PatCollector {
     /// Returns a [`PatTable`] when the section completes the current version, `Yield` when `work`
     /// is spent, and `Done` when the section is consumed without completing a table: a non-current
     /// section, a repeat, or a section that leaves its version incomplete.
-    /// Fails with `Invalid` for conflicting sections of one version, `Limit` beyond the
-    /// program limit, `Policy` for a third concurrent version, `Cancelled` when `cancel`
+    /// Fails with `Invalid` for conflicting sections of one version, `Policy` beyond the
+    /// program count or for a third concurrent version, `Cancelled` when `cancel`
     /// is set, or when the budget refuses the table.
     pub fn poll(
         &mut self,
@@ -273,7 +273,7 @@ impl PatCollector {
                 .checked_add(section.programs.len())
                 .ok_or(Error::Overflow)?;
             if total > self.limits.programs {
-                return Err(limit(total, self.limits.programs));
+                return Err(Error::Policy("MPEG-TS program count"));
             }
             version.sections.try_reserve_exact(1)?;
             let section = self

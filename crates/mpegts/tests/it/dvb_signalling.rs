@@ -705,10 +705,7 @@ fn duplicate_descriptors_are_counted_against_the_same_source_limit() {
     let mut reader = PmtReader::new_with_namespace(&source, &pool, limits, DVB).unwrap();
     assert_eq!(
         finish(&mut reader).unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("MPEG-TS descriptor count")
     );
 }
 

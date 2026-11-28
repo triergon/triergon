@@ -936,7 +936,7 @@ impl PesAssembler {
             };
             if !merge {
                 if spans == self.limits.source_spans {
-                    return Err(limit(spans.saturating_add(1), self.limits.source_spans));
+                    return Err(Error::Policy("MPEG-TS source span count"));
                 }
                 if RETAIN
                     && (matches!(self.span_growth, SpanGrowth::Audit(_))

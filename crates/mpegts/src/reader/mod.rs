@@ -223,7 +223,7 @@ impl Reader {
     ) -> Result<Self> {
         let mut reader = Self::new(pool, source, caps, limits, input_window)?;
         if tracks.len() > limits.transport.streams {
-            return Err(crate::limit(tracks.len(), limits.transport.streams));
+            return Err(Error::Policy("MPEG-TS stream count"));
         }
         let mut selection = BudgetVec::new(pool);
         selection.try_reserve_exact(tracks.len())?;

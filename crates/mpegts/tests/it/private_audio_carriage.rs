@@ -579,10 +579,7 @@ fn audio_bad_tlv_and_real_descriptor_limits_remain_checked() {
             }
         )
         .unwrap_err(),
-        Error::Limit {
-            requested: 3,
-            maximum: 2
-        }
+        Error::Policy("MPEG-TS descriptor count")
     );
 }
 

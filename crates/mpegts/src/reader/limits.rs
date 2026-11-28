@@ -93,10 +93,10 @@ pub struct ReaderLimits {
     /// Reporting of an unframed AVC or HEVC byte run when the source ends it.
     pub unframed_video_policy: UnframedVideo,
     /// Nonzero cap on units a track can publish before its lane is reset. An additional
-    /// unit returns `Limit`. Codec-specific framing limits also apply.
+    /// unit returns `Policy`. Codec-specific framing limits also apply.
     pub maximum_access_units: usize,
-    /// Nonzero cap on retained PES packets contributing to one unit. A larger extent
-    /// returns `Limit`.
+    /// Nonzero cap on retained PES packets contributing to one unit. A larger count
+    /// returns `Policy`.
     pub maximum_pes_per_access_unit: usize,
     /// Input window, in bytes, of the elementary-stream framers; must be nonzero.
     pub elementary_input_window: usize,

@@ -2,7 +2,7 @@
 
 use super::{Descriptors, Section, descriptor_tag, fields, stream_type};
 use crate::transport::pid;
-use crate::{ParseLimits, SourceRange, limit};
+use crate::{ParseLimits, SourceRange};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -102,7 +102,7 @@ impl PatReader {
     /// A parser of `section`, charging its tables to `budget`.
     ///
     /// Fails with `Invalid` when the section uses another byte pool, is not a long-form PAT section
-    /// with a valid CRC, or has a partial program entry, and with `Limit` when it lists more
+    /// with a valid CRC, or has a partial program entry, and with `Policy` when it lists more
     /// programs than `limits` allows. Reserved bits are ignored.
     pub fn new(section: &Section, budget: &Budget, limits: ParseLimits) -> Result<Self> {
         limits.validate()?;
@@ -116,7 +116,7 @@ impl PatReader {
         }
         let count = (length - 12) / 4;
         if count > limits.programs {
-            return Err(limit(count, limits.programs));
+            return Err(Error::Policy("MPEG-TS program count"));
         }
         let mut source_ranges = BudgetVec::new(budget);
         source_ranges.try_extend_from_slice(section.source_ranges())?;
@@ -344,7 +344,7 @@ impl PmtReader {
     /// `Done`.
     ///
     /// Fails with `Invalid` for malformed entries or descriptors, a reserved or duplicate
-    /// elementary PID or an HEVC descriptor outside an HEVC stream, with `Limit` beyond the stream
+    /// elementary PID or an HEVC descriptor outside an HEVC stream, with `Policy` beyond the stream
     /// or descriptor limits, with `Cancelled` when `cancel` is set, and when the budget refuses
     /// the table.
     pub fn poll(
@@ -364,10 +364,7 @@ impl PmtReader {
                     return Ok(TableStep::Yield);
                 }
                 if self.descriptor_count == self.limits.descriptors {
-                    return Err(limit(
-                        self.descriptor_count.saturating_add(1),
-                        self.limits.descriptors,
-                    ));
+                    return Err(Error::Policy("MPEG-TS descriptor count"));
                 }
                 let descriptor =
                     Descriptors::new(&self.source.as_ref()[self.position..self.descriptor_end])
@@ -436,10 +433,7 @@ impl PmtReader {
                 return Ok(TableStep::Yield);
             }
             if self.streams.len() == self.limits.streams {
-                return Err(limit(
-                    self.streams.len().saturating_add(1),
-                    self.limits.streams,
-                ));
+                return Err(Error::Policy("MPEG-TS stream count"));
             }
             let end = self.source.len() - 4;
             if self.position + 5 > end {

@@ -1014,10 +1014,7 @@ fn audio_eof_reporting_preserves_frame_and_count_limits() {
                         let expected = match (ac3, tail.len()) {
                             (false, 7) => Error::Policy("ADTS frame count"),
                             (true, 7) => Error::Policy("AC-3 frame count"),
-                            _ => Error::Limit {
-                                requested: 2,
-                                maximum: 1,
-                            },
+                            _ => Error::Policy("MPEG-TS access unit count"),
                         };
                         assert_eq!(error, expected);
                         assert_eq!(drive.next().unwrap_err(), error);
@@ -1333,13 +1330,7 @@ fn retained_pes_and_au_limits_are_enforced_without_pes_fallback() {
             Ok(Some(Event::Packet(_)) | None) => panic!("limit bypass"),
             Ok(Some(_)) => (),
             Err(error) => {
-                assert_eq!(
-                    error,
-                    Error::Limit {
-                        requested: 2,
-                        maximum: 1
-                    }
-                );
+                assert_eq!(error, Error::Policy("MPEG-TS PES per access unit"));
                 break;
             }
         }

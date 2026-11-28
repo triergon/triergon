@@ -727,10 +727,7 @@ impl Lane {
             }
         }
         if self.pieces.len() == self.limits.maximum_pes_per_access_unit {
-            return Err(Error::Limit {
-                requested: self.pieces.len().saturating_add(1),
-                maximum: self.limits.maximum_pes_per_access_unit,
-            });
+            return Err(Error::Policy("MPEG-TS PES per access unit"));
         }
         if !work.try_charge(1) {
             return Ok(Prepared::Yield);
@@ -940,10 +937,7 @@ impl Lane {
                     };
                     let range = self.unpublished().ok_or(Error::Truncated)?;
                     if self.completed == self.limits.maximum_access_units {
-                        return Err(Error::Limit {
-                            requested: self.completed.saturating_add(1),
-                            maximum: self.limits.maximum_access_units,
-                        });
+                        return Err(Error::Policy("MPEG-TS access unit count"));
                     }
                     let size =
                         usize::try_from(range.end - range.start).map_err(|_| Error::Overflow)?;
@@ -1116,10 +1110,7 @@ impl Lane {
 
     fn check_output_limit(&self) -> Result<()> {
         if self.completed == self.limits.maximum_access_units {
-            return Err(Error::Limit {
-                requested: self.completed.saturating_add(1),
-                maximum: self.limits.maximum_access_units,
-            });
+            return Err(Error::Policy("MPEG-TS access unit count"));
         }
         Ok(())
     }

@@ -300,10 +300,7 @@ fn atsc_short_groups_count_access_units_instead_of_syncframes() {
                 count += 1;
             }
             Ok(Some(_)) => (),
-            Err(Error::Limit {
-                requested: 2,
-                maximum: 1,
-            }) => break,
+            Err(Error::Policy("MPEG-TS access unit count")) => break,
             other => panic!("unexpected AU limit result {other:?}"),
         }
     }

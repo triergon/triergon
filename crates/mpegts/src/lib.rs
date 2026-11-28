@@ -29,7 +29,7 @@ use triergon_core::{BudgetVec, Error, Result, SourceId};
 /// Format bounds on sections, PES packets and tables, independent from the shared
 /// live-capacity budget.
 ///
-/// Input beyond a bound fails with `Limit`. Building a parser fails with `Invalid` when
+/// Byte bounds fail with `Limit` and count bounds with `Policy`. Building a parser fails with `Invalid` when
 /// `section_bytes` is outside 3..=4096, `pes_bytes` is below 6 or any count is zero.
 #[derive(Clone, Copy, Debug)]
 pub struct ParseLimits {
@@ -198,7 +198,7 @@ pub(crate) fn prepare_range(
     }
     if !merge {
         if ranges.len() == maximum {
-            return Err(limit(maximum.saturating_add(1), maximum));
+            return Err(Error::Policy("MPEG-TS source span count"));
         }
         ranges.try_reserve_exact(1)?;
     }

@@ -60,7 +60,7 @@ fn preflight(
             let descriptor = entry?;
             count = count.checked_add(1).ok_or(Error::Overflow)?;
             if count > limits.descriptors {
-                return Err(limit(count, limits.descriptors));
+                return Err(Error::Policy("MPEG-TS descriptor count"));
             }
             descriptor.validate_selected_syntax()?;
             if descriptor.tag == descriptor_tag::DVB_SUBTITLING {

@@ -15,7 +15,7 @@ use crate::psi::{
     Descriptor, ElementaryStream, Section, SectionAssembler, descriptor_tag, fields, stream_type,
 };
 use crate::transport::{TransportPacket, pid};
-use crate::{AssemblyStep, ParseLimits, limit};
+use crate::{AssemblyStep, ParseLimits};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::CodecId;
 use triergon_core::{Budget, BudgetVec, Error, Result, SourceId, WorkBudget};
@@ -183,7 +183,7 @@ impl ProgramReader {
                 continue;
             }
             if pmts.len() == self.limits.programs {
-                return Err(limit(pmts.len() + 1, self.limits.programs));
+                return Err(Error::Policy("MPEG-TS program count"));
             }
             let last = self
                 .pmts
@@ -228,7 +228,7 @@ impl ProgramReader {
             let start = position + 5;
             let stop = (start + fields::length([entry[3], entry[4]])).min(end);
             if streams.len() == self.limits.streams {
-                return Err(limit(streams.len() + 1, self.limits.streams));
+                return Err(Error::Policy("MPEG-TS stream count"));
             }
             streams
                 .try_push(ElementaryStream::unchecked(
