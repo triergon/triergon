@@ -3,6 +3,37 @@ use crate::ebml_kit::element;
 use triergon_core::{InputWindow, SourceCapabilities};
 
 #[test]
+fn a_failed_range_requires_a_new_job() {
+    let pool = Budget::new(4096).unwrap();
+    let mut input = InputCursor::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: None,
+            random_access: true,
+        },
+        16,
+    )
+    .unwrap();
+    let mut job = RangeLeafJob::begin(&mut input, 0, crate::metadata::INFO, None, 16).unwrap();
+    let request = input.request();
+    let bytes = Bytes::copy_from_slice(&pool, &[0xec, 0x80]).unwrap();
+    input
+        .provide(&InputWindow::new(request.source, request.token, request.offset, bytes).unwrap())
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut work = WorkBudget::new(16);
+    assert_eq!(
+        job.step(&mut input, &mut work, &cancel).unwrap_err(),
+        Error::Invalid("SeekID disagrees with target")
+    );
+    assert_eq!(
+        job.step(&mut input, &mut work, &cancel).unwrap_err(),
+        Error::Closed
+    );
+}
+
+#[test]
 fn source_range_job_uses_the_existing_core_cursor_and_preserves_generation() {
     let raw = element(0x1c53bb6b, &element(0xbb, &[]));
     let pool = Budget::new(64 * 1024).unwrap();

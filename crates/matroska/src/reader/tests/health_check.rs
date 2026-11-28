@@ -20,6 +20,26 @@ fn no_cancel() -> AtomicBool {
 }
 
 #[test]
+fn a_failed_block_read_requires_seek_or_reset() {
+    use crate::ebml_kit::{cluster, simple, track};
+    let tracks = element(0x1654ae6b, &track(1, 1, &[]));
+    let cluster = cluster(0, simple(1, 0, 0x84, &[1, 1, 2, 3]));
+    let mut reader = BlockingReader::open(
+        std::io::Cursor::new(mkv(&[tracks, cluster].concat())),
+        Limits::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        reader.next_typed_packet(&no_cancel()),
+        Err(Error::Invalid("fixed lace remainder"))
+    ));
+    assert!(matches!(
+        reader.next_typed_packet(&no_cancel()),
+        Err(Error::Closed)
+    ));
+}
+
+#[test]
 fn health_check_cancel_is_sticky_releases_input_but_preserves_alias() {
     let pool = Budget::new(4096).unwrap();
     let base = pool.used();

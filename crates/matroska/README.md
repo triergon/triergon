@@ -89,6 +89,8 @@ loop {
 
 `Reader::seek_previous` / `seek_for_playback` return the first `InputRequest`;
 the seek completes with `Event::Seek(MatroskaSeekReceipt)` before any packet.
+After a parse failure, `Reader::step` returns `Error::Closed` until a seek or
+reset. Sticky source failures still report their original error.
 
 `Reader` also implements `triergon_core::container::ContainerReader`, so it works in
 generic code and inside `triergon::AnyReader`:

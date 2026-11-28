@@ -701,11 +701,7 @@ impl Reader {
                 }
                 return result;
             }
-            Gate::Failed => {
-                return Err(Error::Invalid(
-                    "reader requires explicit seek/reset after error",
-                ));
-            }
+            Gate::Failed => return Err(Error::Closed),
         }
         // The step is written into the place it is returned from: its common
         // outcomes, a packet or a yield, are inspected there and not moved.

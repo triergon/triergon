@@ -127,7 +127,7 @@ impl RangeLeafJob {
         self.identity(input)?;
         input.read_into(&mut [], work, cancel)?;
         if self.failed {
-            return Err(Error::Invalid("range requires replacement after error"));
+            return Err(Error::Closed);
         }
         let result = self.advance(input, work, cancel);
         match result {
