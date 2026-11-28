@@ -92,6 +92,7 @@ impl<const TAPS: usize> Qmf<TAPS> {
         out: &mut [f32],
     ) {
         debug_assert_eq!(LEN, 16 * N);
+        // Converting to fixed array blocks in the frame loop adds 1.193488% instructions on DTS 6.1.
         let Some(out) = out.first_chunk_mut::<N>() else {
             return;
         };

@@ -323,3 +323,24 @@ fn decoding_resumes_after_a_refused_charge() {
     fresh.decode(frames[0], &mut expected).unwrap();
     assert_eq!(out.planes, expected.planes);
 }
+
+#[test]
+fn x96_uncoded_bands_use_repeatable_noise_in_specification_mode() {
+    use triergon_codec_dca::compat::ffmpeg::Policy;
+
+    let bytes = scenario("x96_zero");
+    let packets = harness::split(&bytes);
+    let mut decoder = Decoder::new();
+    let mut compatibility = Decoder::new().with_policy(Policy::Reference);
+    let mut standard = AudioFrame::default();
+    let mut reference = AudioFrame::default();
+    decoder.decode(packets[0], &mut standard).unwrap();
+    compatibility.decode(packets[0], &mut reference).unwrap();
+    // The first plane excludes the policy's LFE interpolation difference.
+    assert_ne!(standard.planes[0], reference.planes[0]);
+    let first = standard.planes[0].clone();
+    decoder.decode(packets[1], &mut standard).unwrap();
+    decoder.reset();
+    decoder.decode(packets[0], &mut standard).unwrap();
+    assert_eq!(standard.planes[0], first);
+}
