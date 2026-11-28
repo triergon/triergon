@@ -403,18 +403,18 @@ enum Frame {
 /// The steps of reading a frame's bytes.
 enum BodyStep {
     Reserve,
-    /// Copying the header bytes into the frame, `copied` of them so far.
-    CopyPrefix {
-        copied: usize,
-    },
     ReadBody,
-    /// Copying `pending` into the frame, `copied` bytes of it so far.
-    CopyBody {
-        pending: Bytes,
+    Copy {
+        source: CopySource,
         copied: usize,
     },
     /// The frame's bytes are complete.
     Freeze,
+}
+
+enum CopySource {
+    Prefix,
+    Body(Bytes),
 }
 
 /// Reads the core frames of an aligned stream: canonical big-endian
@@ -599,31 +599,28 @@ impl DtsCoreFrameReader {
                             return Ok(Step::Yield);
                         }
                         buffer.try_reserve_exact(header.frame_bytes)?;
-                        *step = BodyStep::CopyPrefix { copied: 0 };
+                        *step = BodyStep::Copy {
+                            source: CopySource::Prefix,
+                            copied: 0,
+                        };
                     }
-                    BodyStep::CopyPrefix { copied } => {
-                        let remaining = self
-                            .prefix_len
-                            .checked_sub(*copied)
-                            .ok_or(Error::Overflow)?;
-                        let count = usize::try_from(
-                            work.take(u64::try_from(remaining).map_err(|_| Error::Overflow)?),
-                        )
-                        .map_err(|_| Error::Overflow)?;
+                    BodyStep::Copy { source, copied } => {
+                        let source = match &*source {
+                            CopySource::Prefix => &self.prefix[..self.prefix_len],
+                            CopySource::Body(bytes) => bytes.as_ref(),
+                        };
+                        let count = work.take((source.len() - *copied) as u64) as usize;
                         if count == 0 {
                             return Ok(Step::Yield);
                         }
-                        let end = copied.checked_add(count).ok_or(Error::Overflow)?;
-                        let target = buffer.len().checked_add(count).ok_or(Error::Overflow)?;
-                        if target > buffer.capacity() {
-                            return Err(Error::Invalid("DTS prefix exceeds reserved storage"));
-                        }
-                        buffer.try_extend_from_slice(&self.prefix[*copied..end])?;
-                        *step = if end == self.prefix_len {
-                            BodyStep::ReadBody
+                        let end = *copied + count;
+                        debug_assert!(buffer.capacity() - buffer.len() >= count);
+                        buffer.try_extend_from_slice(&source[*copied..end])?;
+                        if end == source.len() {
+                            *step = BodyStep::ReadBody;
                         } else {
-                            BodyStep::CopyPrefix { copied: end }
-                        };
+                            *copied = end;
+                        }
                     }
                     BodyStep::ReadBody => {
                         let remaining = header
@@ -643,36 +640,14 @@ impl DtsCoreFrameReader {
                                 if pending.is_empty() {
                                     return Err(Error::Invalid("empty DTS body span"));
                                 }
-                                *step = BodyStep::CopyBody { pending, copied: 0 };
+                                *step = BodyStep::Copy {
+                                    source: CopySource::Body(pending),
+                                    copied: 0,
+                                };
                             }
                             Step::NeedInput(needed) => return Ok(Step::NeedInput(needed)),
                             Step::Yield => return Ok(Step::Yield),
                             Step::End(_) => return Err(Error::Truncated),
-                        }
-                    }
-                    BodyStep::CopyBody { pending, copied } => {
-                        let length = pending.len();
-                        let remaining = length.checked_sub(*copied).ok_or(Error::Overflow)?;
-                        let count = usize::try_from(
-                            work.take(
-                                u64::try_from(remaining.min(MAXIMUM_COPY))
-                                    .map_err(|_| Error::Overflow)?,
-                            ),
-                        )
-                        .map_err(|_| Error::Overflow)?;
-                        if count == 0 {
-                            return Ok(Step::Yield);
-                        }
-                        let end = copied.checked_add(count).ok_or(Error::Overflow)?;
-                        let target = buffer.len().checked_add(count).ok_or(Error::Overflow)?;
-                        if target > buffer.capacity() {
-                            return Err(Error::Invalid("DTS body exceeds reserved storage"));
-                        }
-                        buffer.try_extend_from_slice(&pending[*copied..end])?;
-                        if end == length {
-                            *step = BodyStep::ReadBody;
-                        } else {
-                            *copied = end;
                         }
                     }
                     BodyStep::Freeze => {
