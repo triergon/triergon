@@ -73,7 +73,7 @@ pub(crate) fn parse_cce<const RAW: bool>(
     core: &mut Core,
     br: &mut CachedBitReader<'_>,
     cfg: &CoreCfg,
-) -> Result<usize> {
+) -> Result<()> {
     let tag = br.read(4) as u8;
     let ci = if let Some(i) = core.cce.iter().position(|c| c.tag == tag) {
         i
@@ -168,7 +168,7 @@ pub(crate) fn parse_cce<const RAW: bool>(
         }
     }
     c.point = Some(point);
-    Ok(ci)
+    Ok(())
 }
 
 /// For each target channel (element index ei, channel ch) find the gain list index.
