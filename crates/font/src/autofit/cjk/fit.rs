@@ -422,6 +422,7 @@ mod tests {
     fn stems_too_close_to_the_last_one_are_interpolated() {
         let budget = Budget::new(1 << 20).unwrap();
         let mut hints = GlyphHints::new(&budget);
+        let dim = Dimension::Horizontal;
         // Stems at 100..160, 200..260 and 400..460, and a single edge at 300
         // between them, in font units at a scale of one; each with the
         // index of the edge it links to.
@@ -444,11 +445,15 @@ mod tests {
                 last: crate::autofit::hints::SegmentId(index),
                 ..Edge::default()
             };
-            hints.axis[0].edges.try_push(edge).unwrap();
+            hints.axis[dim.index()].edges.try_push(edge).unwrap();
         }
         let mut work = WorkBudget::new(1 << 20);
-        hint_edges(&mut hints, Dimension::Horizontal, &axis(true), &mut work).unwrap();
-        let positions: Vec<i64> = hints.axis[0].edges.iter().map(|e| e.pos).collect();
+        hint_edges(&mut hints, dim, &axis(true), &mut work).unwrap();
+        let positions: Vec<i64> = hints.axis[dim.index()]
+            .edges
+            .iter()
+            .map(|e| e.pos)
+            .collect();
         // The first stem keeps its 60/64 width and moves 28 up, across a
         // boundary, to end at 188. The second starts less than a pixel
         // after that and is left; the third, moved 28 as the first was,

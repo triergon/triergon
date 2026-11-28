@@ -277,8 +277,9 @@ mod tests {
     fn linked(segments: &[(Direction, i16, i16, i16)]) -> Vec<(Option<usize>, Option<usize>)> {
         let budget = Budget::new(1 << 20).unwrap();
         let mut hints = GlyphHints::new(&budget);
+        let dim = Dimension::Horizontal;
         hints.x_scale = 0x1_0000;
-        let axis = &mut hints.axis[Dimension::Horizontal.index()];
+        let axis = &mut hints.axis[dim.index()];
         axis.major_dir = Direction::Up;
         for &(dir, pos, min_coord, max_coord) in segments {
             let segment = Segment {
@@ -291,8 +292,8 @@ mod tests {
             axis.segments.try_push(segment).unwrap();
         }
         let mut work = WorkBudget::new(1 << 20);
-        link_segments(&mut hints, Dimension::Horizontal, 1000, &mut work).unwrap();
-        let axis = &hints.axis[0];
+        link_segments(&mut hints, dim, 1000, &mut work).unwrap();
+        let axis = &hints.axis[dim.index()];
         axis.segments
             .iter()
             .map(|s| (s.link.map(|link| link.0), s.serif.map(|serif| serif.0)))
