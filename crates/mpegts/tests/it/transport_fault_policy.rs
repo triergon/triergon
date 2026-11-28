@@ -22,11 +22,7 @@ const EPOCHS: SourceEpochs = SourceEpochs {
 const ORIGINAL: &[u8] = b"lane-ts-original-payload\0\x47\xff";
 
 fn context(ordinal: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: ordinal,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(ordinal, EPOCHS)
 }
 fn observer(budget: &Budget, limits: ParseLimits) -> DemuxObserver {
     DemuxObserver::new(

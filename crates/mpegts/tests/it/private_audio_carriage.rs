@@ -80,11 +80,7 @@ fn scope(case: Case) -> DemuxScope {
     }
 }
 fn context(ordinal: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: ordinal,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(ordinal, EPOCHS)
 }
 fn observer(case: Case, budget: &Budget) -> DemuxObserver {
     DemuxObserver::new_private_audio(

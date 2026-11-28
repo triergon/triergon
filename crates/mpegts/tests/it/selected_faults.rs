@@ -61,12 +61,8 @@ fn scope() -> DemuxScope {
         epochs: EPOCHS,
     }
 }
-fn context(n: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: n,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+fn context(ordinal: u64) -> SourceContext {
+    super::support::context(ordinal, EPOCHS)
 }
 fn observer(b: &Budget) -> RecoveryObserver {
     RecoveryObserver::new_selected_avc_faults(scope(), b.clone(), ParseLimits::default())

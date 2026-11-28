@@ -20,11 +20,7 @@ const EPOCHS: SourceEpochs = SourceEpochs {
     configuration: 2,
 };
 fn context(ordinal: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: ordinal,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(ordinal, EPOCHS)
 }
 fn observer(budget: &Budget) -> RecoveryObserver {
     RecoveryObserver::new(
@@ -138,7 +134,7 @@ fn inspector_zero_work_cancel_and_one_unit_resume_keep_original_backing() {
                 assert!(rejected.fully_checked());
                 assert_eq!(rejected.secondary_error(), None);
                 assert_eq!(rejected.source_range().unwrap().offset, 376);
-                assert!(rejected.backing_bytes().shares_storage_with(&backing));
+                assert!(rejected.bytes().shares_storage_with(&backing));
                 break;
             }
             other => panic!("unexpected {other:?}"),
@@ -165,7 +161,7 @@ fn rejection_and_demux_outputs_keep_full_hidden_backing_until_last_alias_drops()
     let retained = backing.retained_storage_bytes();
     let rejection = inspect(backing.slice(376..564).unwrap(), &budget, SourceId(1));
     assert_eq!(
-        rejection.backing_bytes().retained_capacity(),
+        rejection.bytes().retained_capacity(),
         backing.retained_capacity()
     );
     assert_eq!(
@@ -177,12 +173,7 @@ fn rejection_and_demux_outputs_keep_full_hidden_backing_until_last_alias_drops()
     let mut parser = observer(&budget);
     parser.push_rejected(rejection, context(8)).unwrap();
     let packet = recovered(&mut parser);
-    assert!(
-        packet
-            .rejection
-            .backing_bytes()
-            .shares_storage_with(&backing)
-    );
+    assert!(packet.rejection.bytes().shares_storage_with(&backing));
     assert!(
         packet
             .encoded_header
@@ -364,7 +355,7 @@ fn rejected_header_flags_are_an_explicit_unproven_context() {
 fn demux_rejected_zero_work_cancel_and_resume_preserve_boundary() {
     let budget = Budget::new(16384).unwrap();
     let rejection = original(&budget);
-    let alias = rejection.backing_bytes().clone();
+    let alias = rejection.bytes().clone();
     let mut parser = observer(&budget);
     parser.push_rejected(rejection, context(8)).unwrap();
     assert!(matches!(
@@ -382,7 +373,7 @@ fn demux_rejected_zero_work_cancel_and_resume_preserve_boundary() {
         parser
             .pending_rejection()
             .unwrap()
-            .backing_bytes()
+            .bytes()
             .shares_storage_with(&alias)
     );
     cancel.store(false, Ordering::Relaxed);
@@ -446,12 +437,12 @@ fn wrong_pool_recovers_exact_rejection_and_hidden_backing() {
     let budget = Budget::new(16384).unwrap();
     let foreign = Budget::new(16384).unwrap();
     let rejection = original(&foreign);
-    let alias = rejection.backing_bytes().clone();
+    let alias = rejection.bytes().clone();
     let error = observer(&budget)
         .push_rejected(rejection, context(8))
         .unwrap_err();
     assert_eq!(error.error, Error::ForeignPool);
-    assert!(error.value.backing_bytes().shares_storage_with(&alias));
+    assert!(error.value.bytes().shares_storage_with(&alias));
     assert_eq!(error.value.error(), Error::Invalid("OPCR without PCR"));
 }
 
@@ -548,7 +539,7 @@ fn opaque_m2ts_rejection_is_not_automatically_admitted_by_188_policy() {
         .push_rejected(rejection, context(8))
         .unwrap_err();
     assert!(matches!(error.error, Error::Unsupported(_)));
-    assert!(error.value.backing_bytes().shares_storage_with(&backing));
+    assert!(error.value.bytes().shares_storage_with(&backing));
     assert_eq!(error.value.bytes().as_ref(), raw);
 }
 

@@ -46,12 +46,8 @@ fn desc(raw: &[u8]) -> DvbSubtitlesDescriptors<'_> {
         elementary: raw,
     }
 }
-fn context(n: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: n,
-        epochs: EPOCH,
-        byte_run_epoch: None,
-    }
+fn context(ordinal: u64) -> SourceContext {
+    super::support::context(ordinal, EPOCH)
 }
 fn make(b: &Budget, limits: ParseLimits) -> DemuxObserver {
     DemuxObserver::new_dvb_subtitles(scope(), NS, desc(DS), b.clone(), limits)

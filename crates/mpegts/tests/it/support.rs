@@ -14,3 +14,15 @@ pub fn crc(data: &[u8]) -> u32 {
     }
     value as u32
 }
+
+/// Context for an ordered carrier in a fixture with a fixed source epoch.
+pub fn context(
+    ordinal: u64,
+    epochs: triergon_mpegts::SourceEpochs,
+) -> triergon_mpegts::compat::pes::SourceContext {
+    triergon_mpegts::compat::pes::SourceContext {
+        source_event_ordinal: ordinal,
+        epochs,
+        byte_run_epoch: None,
+    }
+}

@@ -28,11 +28,7 @@ fn scope() -> DemuxScope {
 }
 
 fn context(ordinal: usize) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: ordinal as u64,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(ordinal as u64, EPOCHS)
 }
 
 fn input(source: &[u8], format: PacketFormat, budget: &Budget) -> Vec<TransportPacket> {
@@ -752,7 +748,7 @@ fn check_rejected_original(source: &[u8]) {
             }
         };
         assert_eq!(rejection.error(), Error::Invalid("OPCR without PCR"));
-        assert!(rejection.backing_bytes().shares_storage_with(&backing));
+        assert!(rejection.bytes().shares_storage_with(&backing));
         let ctx = SourceContext {
             source_event_ordinal: 8 + index as u64,
             epochs: EPOCHS,
