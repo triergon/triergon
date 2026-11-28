@@ -130,7 +130,7 @@ impl Life {
 /// [`Engine::Ts`](crate::Engine::Ts) and of the PES feed.
 #[derive(Debug)]
 // Fields in the order the compiler chose for them, held by `repr(C)`.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct TsEngine {
     pub(super) source_pes_clock: Option<DemuxClock>,
     pub(super) pes_clock: Option<DemuxClock>,

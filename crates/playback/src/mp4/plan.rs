@@ -129,7 +129,7 @@ pub struct Mp4Configuration {
 /// One track of a plan.
 #[derive(Debug)]
 // Putting identity in TrackMetadata raises gated counts by up to 0.46%.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PlanTrack {
     edits: Option<EditList>,
     pub(crate) descriptions: BudgetVec<SampleDescription>,
@@ -222,7 +222,7 @@ impl SourceRow {
 /// ```
 #[derive(Debug)]
 // Fields in the order the compiler chose for them, held by `repr(C)`.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PreparedMp4 {
     /// A single track's first sample declared at or beyond the end of the media
     /// read while indexing. Only the physical end of the source shows whether it

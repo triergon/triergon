@@ -413,7 +413,7 @@ fn widening_product(a: u64, b: u64) -> u128 {
 
 // The event stays at offset zero in the 768-byte pending slot on AArch64.
 #[derive(Debug)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct PendingEvent {
     event: Event,
     source: triergon_core::SourceId,

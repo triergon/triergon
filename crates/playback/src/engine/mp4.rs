@@ -63,7 +63,7 @@ pub(crate) enum SeekReplay {
 /// The MP4 demuxer over one plan: the engine of [`Engine::Mp4`](crate::Engine::Mp4).
 #[derive(Debug)]
 // Fields in the order the compiler chose for them, held by `repr(C)`.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct Mp4Engine {
     pub(crate) plan: PreparedMp4,
     /// The sample being read, as `(track index, reader)`.
