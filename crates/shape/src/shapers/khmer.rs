@@ -3,8 +3,10 @@
 //! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::Pause;
-use super::syllabic::{self, ANY, DottedCircle, Machine, for_each_syllable, syllable_type};
-use crate::buffer::{Buffer, Info, ShaperProps};
+use super::syllabic::{
+    self, ANY, DottedCircle, Machine, for_each_syllable, indic_category as category, syllable_type,
+};
+use crate::buffer::{Buffer, ShaperProps};
 use crate::metrics::Scaled;
 use crate::plan::{Builder, FeatureFlags, Plan};
 use crate::unicode::{self, IndicCategory as Cat, IndicPosition as Pos};
@@ -109,13 +111,6 @@ static MACHINE: Machine = Machine::new(&[
     (grammar::BROKEN, Syllable::Broken as u8),
     (ANY, Syllable::NonKhmer as u8),
 ]);
-
-fn category(info: &Info) -> Cat {
-    match info.shaper {
-        ShaperProps::Indic(category, _) => category,
-        _ => Cat::X,
-    }
-}
 
 pub(super) fn pause(
     step: Step,

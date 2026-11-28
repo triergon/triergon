@@ -6,7 +6,10 @@
 //! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::Pause;
-use super::syllabic::{self, ANY, DottedCircle, Machine, for_each_syllable, syllable_type};
+use super::syllabic::{
+    self, ANY, DottedCircle, Machine, for_each_syllable, indic_category as category,
+    indic_position as position, indic_set_position as set_position, syllable_type,
+};
 use crate::buffer::{Buffer, Info, ShaperProps};
 use crate::face::Face;
 use crate::metrics::Scaled;
@@ -259,24 +262,6 @@ static MACHINE: Machine = Machine::new(&[
     (grammar::BROKEN_CLUSTER, Syllable::Broken as u8),
     (ANY, Syllable::NonIndic as u8),
 ]);
-
-fn category(info: &Info) -> Cat {
-    match info.shaper {
-        ShaperProps::Indic(category, _) => category,
-        _ => Cat::X,
-    }
-}
-
-fn position(info: &Info) -> Pos {
-    match info.shaper {
-        ShaperProps::Indic(_, position) => position,
-        _ => Pos::Start,
-    }
-}
-
-fn set_position(info: &mut Info, position: Pos) {
-    info.shaper = ShaperProps::Indic(category(info), position);
-}
 
 /// Whether the glyph is of one of `categories` and has not ligated (after
 /// which its category says nothing).

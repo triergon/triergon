@@ -15,9 +15,27 @@
 use crate::buffer::{Buffer, CharFlag, Info, ShaperProps};
 use crate::metrics::Scaled;
 use crate::tag::Script;
-use crate::unicode::vowel_constraints;
+use crate::unicode::{IndicCategory as Cat, IndicPosition as Pos, vowel_constraints};
 use std::ops::Range;
 use triergon_core::Result;
+
+pub(super) fn indic_category(info: &Info) -> Cat {
+    match info.shaper {
+        ShaperProps::Indic(category, _) => category,
+        _ => Cat::X,
+    }
+}
+
+pub(super) fn indic_position(info: &Info) -> Pos {
+    match info.shaper {
+        ShaperProps::Indic(_, position) => position,
+        _ => Pos::Start,
+    }
+}
+
+pub(super) fn indic_set_position(info: &mut Info, position: Pos) {
+    info.shaper = ShaperProps::Indic(indic_category(info), position);
+}
 
 /// A regular expression over the categories a shaper stores in
 /// [`Info::shaper`]`[0]`.
