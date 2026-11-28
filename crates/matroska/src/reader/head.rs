@@ -6,6 +6,9 @@ use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, WorkBudget};
+
+const MAX_METADATA_SEEK_TARGETS: usize = 256;
+
 #[derive(Debug)]
 pub(crate) struct EbmlJob {
     source: SharedBytes,
@@ -172,7 +175,7 @@ impl SeekHeadJob {
                                 .old_count
                                 .checked_add(output.len())
                                 .ok_or(Error::Overflow)?
-                                >= 256
+                                >= MAX_METADATA_SEEK_TARGETS
                             {
                                 return Err(Error::Policy("metadata seek targets"));
                             }

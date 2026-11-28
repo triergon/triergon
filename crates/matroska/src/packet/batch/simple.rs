@@ -212,9 +212,7 @@ impl SimplePacketJob {
             self.number = parsed.number;
             self.offset = parsed.offset;
             self.flags = parsed.flags;
-            self.payload = 0_usize
-                .checked_add(parsed.payload_start)
-                .ok_or(Error::Overflow)?..self.source.len();
+            self.payload = parsed.payload_start..self.source.len();
             self.phase = SimplePhase::Track;
         }
         while matches!(self.phase, SimplePhase::Track) {

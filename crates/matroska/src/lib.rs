@@ -48,7 +48,8 @@ pub use track::extensions::{MappingExtension, MappingView, TrackExtensions, Trac
 pub use track::{LegacyAacProfile, Track};
 pub use triergon_core::{Error, Result};
 
-/// Explicit per-reader limits. Input and packets are streamed, never buffered as a file.
+/// Explicit per-reader limits. SeekHead resolution visits at most 256 metadata
+/// targets. Coalesced element-header reads request at most 4096 bytes.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Maximum live capacity in a pool created by a blocking opener, including
@@ -75,7 +76,8 @@ pub struct Limits {
     pub elements: u64,
     /// Maximum bytes consumed in one bounded input/seek scan phase.
     pub scan_bytes: u64,
-    /// CueTrackPositions entries kept from Cues.
+    /// CueTrackPositions entries kept from Cues. An index built from immutable
+    /// input also uses this limit, capped at 4096 entries.
     pub index_entries: usize,
     /// Most decoded bytes per compressed byte of one zlib-encoded value.
     pub decompression_ratio: usize,

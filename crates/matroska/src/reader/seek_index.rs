@@ -2,7 +2,7 @@
 use super::*;
 use triergon_core::{Bytes, Reservation};
 
-const MAX_ENTRIES: usize = 4096;
+const MAX_IMMUTABLE_INDEX_ENTRIES: usize = 4096;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct IndexedKeyframe {
@@ -27,7 +27,7 @@ impl ImmutableSeekIndex {
             root,
             entries: BudgetVec::new(pool),
             track: None,
-            limit: limit.min(MAX_ENTRIES),
+            limit: limit.min(MAX_IMMUTABLE_INDEX_ENTRIES),
             complete: false,
             charge,
         }))
@@ -53,7 +53,7 @@ impl ImmutableSeekIndex {
     pub(super) fn reset(&mut self, limit: usize) {
         self.entries = BudgetVec::new(self.entries.budget());
         self.track = None;
-        self.limit = limit.min(MAX_ENTRIES);
+        self.limit = limit.min(MAX_IMMUTABLE_INDEX_ENTRIES);
         self.complete = false;
     }
 

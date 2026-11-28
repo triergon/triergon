@@ -68,6 +68,10 @@ mod projection;
 use projection::{LegacyEvent, LegacyProjection, PacketProjection, TypedProjection};
 
 use crate::metadata::{CLUSTER, CUES, INFO, SEEK_HEAD, SEGMENT, TRACKS, is_segment_metadata};
+
+const DEFAULT_TIMESTAMP_SCALE: u64 = 1_000_000;
+const HEADER_READ_AHEAD: usize = 4096;
+
 fn document(id: u64) -> bool {
     matches!(
         id,
@@ -419,7 +423,7 @@ impl Reader {
                 cues: None,
                 pool: pool.clone(),
                 limits,
-                scale: 1_000_000,
+                scale: DEFAULT_TIMESTAMP_SCALE,
                 segment_data: 0,
                 revision: 0,
                 metadata_used: 0,
@@ -598,7 +602,7 @@ impl Reader {
         stream.configuration = None;
         stream.catalogue = Catalogue::new(&stream.pool);
         stream.cues = None;
-        stream.scale = 1_000_000;
+        stream.scale = DEFAULT_TIMESTAMP_SCALE;
         stream.cluster_time = None;
         stream.last_location = None;
         stream.segment_data = 0;
@@ -809,7 +813,9 @@ impl Reader {
         let Some(exact) = stream.envelope.exact_header_request() else {
             return Ok(None);
         };
-        stream.envelope.bounded_header_refill(&exact, 4096)
+        stream
+            .envelope
+            .bounded_header_refill(&exact, HEADER_READ_AHEAD)
     }
     /// Widens the request a step is about to return to the canonical refill: a
     /// header may be answered with up to 4096 bytes, and over an immutable source a
@@ -878,7 +884,7 @@ impl Reader {
         };
         self.stream
             .envelope
-            .bounded_header_refill(request, left.min(4096))
+            .bounded_header_refill(request, left.min(HEADER_READ_AHEAD))
     }
     // The same refill for a discarded body, bounded by the active stop, the parent
     // and source ends and the scan allowance.
@@ -1650,7 +1656,7 @@ impl Stream {
                 match job.step(&mut self.catalogue, work, cancel)? {
                     ParseStep::Event(commit) => {
                         let h = *header;
-                        let scale = commit.timestamp_scale.unwrap_or(1_000_000);
+                        let scale = commit.timestamp_scale.unwrap_or(DEFAULT_TIMESTAMP_SCALE);
                         if h.id == INFO && scale == 0 {
                             return Err(Error::Invalid("zero TimestampScale"));
                         }
