@@ -334,14 +334,14 @@ impl Receiver for mov_text::Decoder {
                     let output = self.take_output(cancel).map_err(drop)?;
                     // The decode call returns the packet size for a subtitle.
                     let returned = match &output.decoded {
-                        mov_text::Decoded::Subtitle(_) => {
+                        mov_text::Decoded::Ready(_) => {
                             i32::try_from(packet.payload.len()).map_err(drop)?
                         }
                         mov_text::Decoded::Nothing => 0,
                         mov_text::Decoded::Refused => INVALID_DATA,
                     };
                     work.data(&returned.to_le_bytes());
-                    let mov_text::Decoded::Subtitle(subtitle) = output.decoded else {
+                    let mov_text::Decoded::Ready(subtitle) = output.decoded else {
                         work.byte(0);
                         return Ok(());
                     };

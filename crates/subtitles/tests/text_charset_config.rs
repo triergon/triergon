@@ -230,7 +230,7 @@ fn charset_zero_work_and_cancellation_are_resumable() {
     let before = pool.used();
     assert_eq!(
         job.poll(&mut WorkBudget::new(0), &c).unwrap(),
-        CharsetStatus::Pending
+        CharsetStatus::Yield
     );
     assert_eq!(pool.used(), before);
     job.poll(&mut WorkBudget::new(3), &c).unwrap();
@@ -446,7 +446,7 @@ fn tx3g_config_zero_work_cancel_and_output_lifetime() {
     .unwrap();
     assert_eq!(
         job.poll(&mut WorkBudget::new(0), &c).unwrap(),
-        ConfigStatus::Pending
+        ConfigStatus::Yield
     );
     assert_eq!(pool.used(), before);
     job.poll(&mut WorkBudget::new(11), &c).unwrap();
@@ -477,11 +477,11 @@ fn tx3g_config_foreign_and_finite_limits_preserve_input() {
     ));
     for limits in [
         ConfigLimits {
-            maximum_fonts: 1,
+            max_fonts: 1,
             ..ConfigLimits::default()
         },
         ConfigLimits {
-            maximum_boxes: 0,
+            max_boxes: 0,
             ..ConfigLimits::default()
         },
     ] {
@@ -577,7 +577,7 @@ fn all_single_byte_mappings_match_independent_python_codecs() {
                     let c = AtomicBool::new(false);
                     loop {
                         match job.poll(&mut WorkBudget::new(q), &c) {
-                            Ok(CharsetStatus::Pending) => {}
+                            Ok(CharsetStatus::Yield) => {}
                             Err(Error::Invalid(_)) => break,
                             _ => panic!("undefined code point admitted"),
                         }
@@ -617,7 +617,7 @@ fn tx3g_config_backpressure_retry_keeps_exact_font_record_and_raw_owner() {
     let before = pool.used();
     assert_eq!(
         job.poll(&mut WorkBudget::new(0), &c).unwrap(),
-        ConfigStatus::Pending
+        ConfigStatus::Yield
     );
     assert_eq!(pool.used(), before);
     drop(held);

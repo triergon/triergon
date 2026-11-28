@@ -53,7 +53,7 @@ struct Resolution {
 #[derive(Debug)]
 struct Found {
     semantics: Semantics,
-    /// Records committed, against [`SemanticLimits::maximum_records`].
+    /// Records committed, against [`SemanticLimits::max_records`].
     records: usize,
     /// Where the next karaoke entry starts: the end of the one before it.
     next_tick: u32,
@@ -293,7 +293,7 @@ impl SemanticJob {
                 }) => return Ok(SemanticStatus::Ready),
                 State::Taken => return Err(Error::Invalid("tx3g semantics already taken")),
                 State::Failed(error) => return Err(*error),
-                _ if work.remaining() == 0 => return Ok(SemanticStatus::Pending),
+                _ if work.remaining() == 0 => return Ok(SemanticStatus::Yield),
                 State::Source {
                     input,
                     session,
@@ -303,7 +303,7 @@ impl SemanticJob {
                     let Some(cue) =
                         session.step(input, &self.pool, self.limits.text, work, cancel)?
                     else {
-                        return Ok(SemanticStatus::Pending);
+                        return Ok(SemanticStatus::Yield);
                     };
                     let phase = match description.take() {
                         Some(job) => Phase::Description(job),
@@ -360,8 +360,8 @@ impl Resolution {
         let found = &mut self.found;
         let flow = match &mut self.phase {
             Phase::Description(job) => {
-                if job.poll(work, cancel)? == ConfigStatus::Pending {
-                    return Ok(Some(SemanticStatus::Pending));
+                if job.poll(work, cancel)? == ConfigStatus::Yield {
+                    return Ok(Some(SemanticStatus::Yield));
                 }
                 let description = job.take_output(cancel)?;
                 let semantics = &mut found.semantics;
@@ -378,7 +378,7 @@ impl Resolution {
             Phase::Count(cursor) => {
                 let payload = found.semantics.source.input.payload.as_ref();
                 match cursor.poll(payload, work, cancel)? {
-                    Poll::Yield => Flow::Return(SemanticStatus::Pending),
+                    Poll::Yield => Flow::Return(SemanticStatus::Yield),
                     Poll::Ready(_) => {
                         let characters = &mut found.semantics.characters;
                         *characters = characters.checked_add(1).ok_or(Error::Overflow)?;
@@ -391,9 +391,9 @@ impl Resolution {
                 }
             }
             Phase::DescriptionBoxes(boxes) => boxes.step(found, work, cancel)?,
-            Phase::Boxes(boxes) => boxes.step(found, limits.maximum_records, work, cancel)?,
+            Phase::Boxes(boxes) => boxes.step(found, limits.max_records, work, cancel)?,
             Phase::Conflicts(conflicts) => match conflicts.step(found, work)? {
-                Scan::Pending => Flow::Return(SemanticStatus::Pending),
+                Scan::Pending => Flow::Return(SemanticStatus::Yield),
                 Scan::Stepped => Flow::Stay,
                 Scan::Done => {
                     let (text, encoding) = found.text()?;
@@ -408,7 +408,7 @@ impl Resolution {
                     }))
                 }
             },
-            Phase::Runs(runs) => runs.step(found, limits.maximum_runs, work, cancel)?,
+            Phase::Runs(runs) => runs.step(found, limits.max_runs, work, cancel)?,
             Phase::Ready => Flow::Return(SemanticStatus::Ready),
         };
         Ok(match flow {
@@ -447,7 +447,7 @@ impl Fonts {
         match &mut self.font {
             FontStep::Open => {
                 if !work.try_charge(1) {
-                    return Ok(Flow::Return(SemanticStatus::Pending));
+                    return Ok(Flow::Return(SemanticStatus::Yield));
                 }
                 let bytes = d.raw.slice(record.name_range.clone())?;
                 let charset = if bytes.as_ref().starts_with(&[0xfe, 0xff]) {
@@ -459,8 +459,8 @@ impl Fonts {
                     FontStep::Convert(CharsetJob::new(&bytes, None, charset, pool, limits)?);
             }
             FontStep::Convert(job) => {
-                if job.poll(work, cancel)? == CharsetStatus::Pending {
-                    return Ok(Flow::Return(SemanticStatus::Pending));
+                if job.poll(work, cancel)? == CharsetStatus::Yield {
+                    return Ok(Flow::Return(SemanticStatus::Yield));
                 }
                 let name = job.take_output(cancel)?;
                 self.font = FontStep::Commit {
@@ -509,7 +509,7 @@ impl DescriptionBoxes {
             reader
         } else {
             if !work.try_charge(1) {
-                return Ok(Flow::Return(SemanticStatus::Pending));
+                return Ok(Flow::Return(SemanticStatus::Yield));
             }
             let modifier = &d.boxes.as_slice()[self.at];
             // Of the description's boxes only `disp` is read.
@@ -525,7 +525,7 @@ impl DescriptionBoxes {
             self.open.insert(reader)
         };
         match reader.poll(d.raw.as_ref(), work, cancel)? {
-            Poll::Yield => return Ok(Flow::Return(SemanticStatus::Pending)),
+            Poll::Yield => return Ok(Flow::Return(SemanticStatus::Yield)),
             Poll::Ready(Item::Disparity(_, value)) => {
                 let disparity = &mut found.semantics.globals.description_disparity;
                 if disparity.is_some() {
@@ -550,21 +550,21 @@ impl Boxes {
     fn step(
         &mut self,
         found: &mut Found,
-        maximum_records: usize,
+        max_records: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Flow> {
         if let Some(pending) = &mut self.record {
             if !pending.paid {
                 if !work.try_charge(1) {
-                    return Ok(Flow::Return(SemanticStatus::Pending));
+                    return Ok(Flow::Return(SemanticStatus::Yield));
                 }
                 pending.paid = true;
             }
-            if found.records >= maximum_records {
+            if found.records >= max_records {
                 return Err(Error::Limit {
                     requested: found.records.checked_add(1).ok_or(Error::Overflow)?,
-                    maximum: maximum_records,
+                    maximum: max_records,
                 });
             }
             found.commit(&pending.item)?;
@@ -585,7 +585,7 @@ impl Boxes {
             reader
         } else {
             if !work.try_charge(1) {
-                return Ok(Flow::Return(SemanticStatus::Pending));
+                return Ok(Flow::Return(SemanticStatus::Yield));
             }
             // A box no record is read from has no effect.
             let Some(reader) = Reader::new(payload, modifier, self.at)? else {
@@ -595,7 +595,7 @@ impl Boxes {
             self.open.insert(reader)
         };
         match reader.poll(payload, work, cancel)? {
-            Poll::Yield => return Ok(Flow::Return(SemanticStatus::Pending)),
+            Poll::Yield => return Ok(Flow::Return(SemanticStatus::Yield)),
             Poll::Ready(item) => self.record = Some(Record { item, paid: false }),
             Poll::End => {
                 self.open = None;
@@ -962,7 +962,7 @@ impl Runs {
     fn step(
         &mut self,
         found: &mut Found,
-        maximum_runs: usize,
+        max_runs: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Flow> {
@@ -972,7 +972,7 @@ impl Runs {
                     return Ok(Flow::Next(Phase::Ready));
                 }
                 match self.prepare(found, work)? {
-                    Prepared::Pending => return Ok(Flow::Return(SemanticStatus::Pending)),
+                    Prepared::Pending => return Ok(Flow::Return(SemanticStatus::Yield)),
                     Prepared::Swept => {}
                     Prepared::Run(run) => self.run = RunStep::Text(run),
                 }
@@ -989,7 +989,7 @@ impl Runs {
                 }
                 let payload = found.semantics.source.input.payload.as_ref();
                 match self.cursor.poll(payload, work, cancel)? {
-                    Poll::Yield => return Ok(Flow::Return(SemanticStatus::Pending)),
+                    Poll::Yield => return Ok(Flow::Return(SemanticStatus::Yield)),
                     Poll::End => return Err(Error::Truncated),
                     Poll::Ready(scalar) => {
                         self.character += 1;
@@ -1001,15 +1001,15 @@ impl Runs {
             RunStep::Commit { run, paid } => {
                 if !*paid {
                     if !work.try_charge(1) {
-                        return Ok(Flow::Return(SemanticStatus::Pending));
+                        return Ok(Flow::Return(SemanticStatus::Yield));
                     }
                     *paid = true;
                 }
                 let resolved = &mut found.semantics.runs;
-                if resolved.len() >= maximum_runs {
+                if resolved.len() >= max_runs {
                     return Err(Error::Limit {
                         requested: resolved.len() + 1,
-                        maximum: maximum_runs,
+                        maximum: max_runs,
                     });
                 }
                 resolved.try_push(run.clone()).map_err(|e| e.error)?;

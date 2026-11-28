@@ -63,7 +63,7 @@ impl MultibyteCharset {
     }
 
     /// The profile of `label`, matched ASCII case-insensitively with no
-    /// trimming: gbk, cp936, windows-936, big5, big-5, shift_jis, shift-jis,
+    /// trimming: gbk, big5, big-5, shift_jis, shift-jis,
     /// sjis, euc-kr, euc_kr, cp932, windows-932, cp949, windows-949, cp950
     /// or windows-950. `Error::Limit` for a label over 256 bytes,
     /// `Error::Unsupported` for any other.
@@ -76,8 +76,6 @@ impl MultibyteCharset {
         }
         for (name, profile) in [
             ("gbk", Self::GBK),
-            ("cp936", Self::GBK),
-            ("windows-936", Self::GBK),
             ("big5", Self::BIG5),
             ("big-5", Self::BIG5),
             ("shift_jis", Self::SHIFT_JIS),

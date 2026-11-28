@@ -120,7 +120,7 @@ impl Decoder {
         }
         if let Some(converter) = self.converter.as_mut() {
             match converter.poll(work, cancel) {
-                Ok(CharsetStatus::Pending) => return Ok(Status::Yield),
+                Ok(CharsetStatus::Yield) => return Ok(Status::Yield),
                 Ok(CharsetStatus::Ready) => {
                     self.check = Some((converter.take_output(cancel)?.utf8, 0));
                     self.converter = None;

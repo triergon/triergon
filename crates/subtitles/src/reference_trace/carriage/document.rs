@@ -60,9 +60,9 @@ impl Document {
     ) -> Result<Self> {
         let syntax = syntax(file_name, payload.as_ref());
         let limits = ReaderLimits {
-            document_bytes: limits.total_packet_bytes,
-            cues: limits.packets,
-            text_bytes: limits.total_packet_bytes,
+            max_document_bytes: limits.total_packet_bytes,
+            max_cues: limits.packets,
+            max_text_bytes: limits.total_packet_bytes,
         };
         Ok(Self {
             pool: pool.clone(),

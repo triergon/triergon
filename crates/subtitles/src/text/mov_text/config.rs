@@ -75,10 +75,10 @@ impl Configuration {
             if !bytes.belongs_to(pool) {
                 return Err(Error::ForeignPool);
             }
-            if bytes.len() > limits.maximum_config_bytes {
+            if bytes.len() > limits.max_config_bytes {
                 return Err(Error::Limit {
                     requested: bytes.len(),
-                    maximum: limits.maximum_config_bytes,
+                    maximum: limits.max_config_bytes,
                 });
             }
         }
@@ -170,10 +170,10 @@ impl Configuration {
                         _ => 0,
                     };
                     self.count = usize::from(u16::from_be_bytes([bytes[38], bytes[39]]));
-                    if self.count > limits.maximum_fonts {
+                    if self.count > limits.max_fonts {
                         return Err(Error::Limit {
                             requested: self.count,
-                            maximum: limits.maximum_fonts,
+                            maximum: limits.max_fonts,
                         });
                     }
                     let enough = self

@@ -87,6 +87,8 @@ fn old_resolver_refusals_are_preserved_and_new_aliases_are_explicit() {
     }
     for name in [
         b"GB18030".as_slice(),
+        b"cp936",
+        b"windows-936",
         b"big5-hkscs",
         b"ms_kanji",
         b"ks_c_5601-1987",
@@ -838,7 +840,7 @@ fn complete_validation_refuses_malformed_tail_before_any_output() {
     let baseline = pool.used();
     let error = loop {
         match job.poll(&mut WorkBudget::new(1), &cancel) {
-            Ok(CharsetStatus::Pending) => assert!(job.take_output(&cancel).is_err()),
+            Ok(CharsetStatus::Yield) => assert!(job.take_output(&cancel).is_err()),
             Ok(CharsetStatus::Ready) => panic!("malformed tail published"),
             Err(error) => break error,
         }
@@ -950,7 +952,7 @@ fn zero_work_job_has_no_progress_or_allocation() {
         assert_eq!(
             job.poll(&mut WorkBudget::new(0), &AtomicBool::new(false))
                 .unwrap(),
-            CharsetStatus::Pending
+            CharsetStatus::Yield
         );
         assert_eq!(pool.used(), used);
     }
@@ -1018,10 +1020,7 @@ fn retained_output_pressure_retries_without_replaying_or_losing_source() {
     let used = pool.used();
     for _ in 0..3 {
         let mut work = WorkBudget::new(0);
-        assert_eq!(
-            job.poll(&mut work, &cancel).unwrap(),
-            CharsetStatus::Pending
-        );
+        assert_eq!(job.poll(&mut work, &cancel).unwrap(), CharsetStatus::Yield);
         assert_eq!(pool.used(), used);
     }
     drop(pressure);

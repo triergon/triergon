@@ -237,10 +237,10 @@ impl PacketJob {
                         self.validation();
                         continue;
                     }
-                    if self.box_count >= limits.maximum_boxes {
+                    if self.box_count >= limits.max_boxes {
                         return Err(Error::Limit {
                             requested: self.box_count.saturating_add(1),
-                            maximum: limits.maximum_boxes,
+                            maximum: limits.max_boxes,
                         });
                     }
                     let modifier = Modifier::of(&self.bytes()[self.at + 4..self.at + 8]);
@@ -265,10 +265,10 @@ impl PacketJob {
                         Modifier::Styles => {
                             let count = u16::from_be_bytes([bytes[0], bytes[1]]);
                             if 12 * usize::from(count) + 2 <= available {
-                                if usize::from(count) > limits.maximum_styles {
+                                if usize::from(count) > limits.max_styles {
                                     return Err(Error::Limit {
                                         requested: count.into(),
-                                        maximum: limits.maximum_styles,
+                                        maximum: limits.max_styles,
                                     });
                                 }
                                 self.styles.clear();
@@ -383,16 +383,13 @@ impl PacketJob {
                     // The prefix and the text, as most events are; tags and
                     // line breaks grow it further.
                     self.writer.reserve(
-                        64 + (self.visible_end - self.text_at).min(limits.maximum_ass_bytes),
+                        64 + (self.visible_end - self.text_at).min(limits.max_ass_bytes),
                     )?;
                     self.phase = Phase::Render;
                     funding.commit();
                 }
                 Phase::Render => {
-                    if !self
-                        .writer
-                        .drain(limits.maximum_ass_bytes, funding, caller)?
-                    {
+                    if !self.writer.drain(limits.max_ass_bytes, funding, caller)? {
                         return Ok(false);
                     }
                     let boundary = self.next_boundary();
@@ -475,7 +472,7 @@ impl PacketJob {
             if !funding.pay(7 * count + output.len(), caller)? {
                 return Ok(false);
             }
-            self.writer.push(output, limits.maximum_ass_bytes)?;
+            self.writer.push(output, limits.max_ass_bytes)?;
             funding.commit();
             self.text_at += length;
             self.character += count;
@@ -623,7 +620,7 @@ impl PacketJob {
                 self.phase = Phase::Refused(true);
                 return Ok(true);
             }
-            self.writer.push_parts(&parts, limits.maximum_ass_bytes)?;
+            self.writer.push_parts(&parts, limits.max_ass_bytes)?;
             self.stage = match self.stage {
                 Stage::Reset => {
                     if ends {
@@ -671,7 +668,7 @@ impl PacketJob {
     /// for an empty sample.
     pub(super) fn take_output(mut self, options: Options) -> Result<Output> {
         let decoded = match self.writer.frozen.take() {
-            Some(ass) => Decoded::Subtitle(Subtitle::at(ass, self.clock, options.packet_timebase)?),
+            Some(ass) => Decoded::Ready(Subtitle::at(ass, self.clock, options.packet_timebase)?),
             None if matches!(self.phase, Phase::Refused(_)) => Decoded::Refused,
             None => Decoded::Nothing,
         };

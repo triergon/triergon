@@ -113,7 +113,7 @@ fn stream_conversion(
     let convert = || -> triergon_core::Result<Bytes> {
         let source = Bytes::copy_from_slice(pool, input)?;
         let mut job = CharsetJob::new(&source, None, charset, pool, Limits::default())?;
-        while job.poll(&mut WorkBudget::new(1024), cancel)? == CharsetStatus::Pending {}
+        while job.poll(&mut WorkBudget::new(1024), cancel)? == CharsetStatus::Yield {}
         Ok(job.take_output(cancel)?.utf8)
     };
     match convert() {

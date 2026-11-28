@@ -259,7 +259,7 @@ fn reader_limits_cancellation_and_zero_work() {
     let source =
         Bytes::copy_from_slice(&pool, b"WEBVTT\n\n00:01.000 --> 00:02.000\nA\n\n").unwrap();
     let small = document::Limits {
-        document_bytes: 4,
+        max_document_bytes: 4,
         ..document::Limits::default()
     };
     assert!(matches!(
@@ -267,7 +267,7 @@ fn reader_limits_cancellation_and_zero_work() {
         Err(Error::Limit { .. })
     ));
     let none = document::Limits {
-        cues: 0,
+        max_cues: 0,
         ..document::Limits::default()
     };
     let mut reader =
@@ -448,7 +448,7 @@ fn recoded(source: &[u8], label: &[u8]) -> Vec<Option<Vec<u8>>> {
                         .unwrap();
                 texts.push(loop {
                     match job.poll(&mut WorkBudget::new(3), &cancel) {
-                        Ok(CharsetStatus::Pending) => {}
+                        Ok(CharsetStatus::Yield) => {}
                         Ok(CharsetStatus::Ready) => {
                             break Some(job.take_output(&cancel).unwrap().utf8.as_ref().to_vec());
                         }

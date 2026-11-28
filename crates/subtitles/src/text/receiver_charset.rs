@@ -292,7 +292,7 @@ impl Step {
                     )?);
                 }
                 Self::Convert(converter) => match converter.poll(work, cancel) {
-                    Ok(CharsetStatus::Pending) => return Ok(None),
+                    Ok(CharsetStatus::Yield) => return Ok(None),
                     Ok(CharsetStatus::Ready) => {
                         *self = Self::Scan {
                             converted: converter.take_output(cancel)?,

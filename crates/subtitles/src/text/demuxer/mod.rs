@@ -52,20 +52,20 @@ pub enum TimestampFieldWidth {
 pub struct Limits {
     /// Document bytes, and for a UTF-16 SubRip document its UTF-8
     /// conversion; 16 MiB by default.
-    pub document_bytes: usize,
+    pub max_document_bytes: usize,
     /// Cues read from the document; 65536 by default.
-    pub cues: usize,
+    pub max_cues: usize,
     /// Bytes of SubRip cue text, which the reader assembles from its lines;
     /// 16 MiB by default.
-    pub text_bytes: usize,
+    pub max_text_bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            document_bytes: 16 << 20,
-            cues: 1 << 16,
-            text_bytes: 16 << 20,
+            max_document_bytes: 16 << 20,
+            max_cues: 1 << 16,
+            max_text_bytes: 16 << 20,
         }
     }
 }
@@ -189,7 +189,7 @@ impl Reader {
     /// A reader of `document` that reads out-of-range time fields as FFmpeg
     /// on 32-bit ARMv7 does ([`TimestampFieldWidth::Bits32`]), on every
     /// target. `Error::Limit` when the document is longer than
-    /// `limits.document_bytes`.
+    /// `limits.max_document_bytes`.
     pub fn new(pool: &Budget, document: Bytes, syntax: Syntax, limits: Limits) -> Result<Self> {
         Self::with_timestamp_field_width(
             pool,
@@ -208,10 +208,10 @@ impl Reader {
         limits: Limits,
         timestamp_width: TimestampFieldWidth,
     ) -> Result<Self> {
-        if document.len() > limits.document_bytes {
+        if document.len() > limits.max_document_bytes {
             return Err(Error::Limit {
                 requested: document.len(),
-                maximum: limits.document_bytes,
+                maximum: limits.max_document_bytes,
             });
         }
         let phase = match utf16::Decoder::for_document(pool, &document, syntax, limits) {
@@ -227,7 +227,7 @@ impl Reader {
             phase,
             entries: Entries {
                 entries: BudgetVec::new(pool),
-                maximum: limits.cues,
+                maximum: limits.max_cues,
             },
             text: None,
             #[cfg(feature = "reference-trace")]
@@ -253,7 +253,7 @@ impl Reader {
         match syntax {
             Syntax::SubRip => Phase::SubRip(
                 Lines::new(source.as_ref()),
-                subrip::Parser::new(pool, limits.text_bytes),
+                subrip::Parser::new(pool, limits.max_text_bytes),
             ),
             Syntax::WebVtt => Phase::WebVtt(Blocks::new()),
         }

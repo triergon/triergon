@@ -313,7 +313,7 @@ pub enum Status<'a> {
 ///   if the packet had never been sent.
 #[derive(Debug)]
 pub struct Decoder {
-    settings: Options,
+    options: Options,
     limits: Limits,
     pending: BudgetVec<u8>,
     plane: BudgetVec<u8>,
@@ -382,7 +382,7 @@ impl Decoder {
     /// buffers to `pool`.
     pub fn new(pool: &Budget, options: Options, limits: Limits) -> Self {
         Self {
-            settings: options,
+            options,
             limits,
             pending: BudgetVec::new(pool),
             plane: BudgetVec::new(pool),
@@ -410,9 +410,9 @@ impl Decoder {
         Ok(())
     }
 
-    /// The settings the decoder was made with.
-    pub fn settings(&self) -> &Options {
-        &self.settings
+    /// The colour, canvas and selection options.
+    pub fn options(&self) -> &Options {
+        &self.options
     }
 
     /// Decode one packet. An empty packet presents nothing.
@@ -523,7 +523,7 @@ impl Decoder {
             Source::Held => self.held.as_slice(),
         };
         let outcome = Pass {
-            settings: &self.settings,
+            options: &self.options,
             limits: self.limits,
             palette: &mut self.palette,
             plane: &mut self.plane,
@@ -742,7 +742,7 @@ struct Fields {
 
 /// One slice of a unit's run through its control sequences.
 struct Pass<'d, 'w> {
-    settings: &'d Options,
+    options: &'d Options,
     limits: Limits,
     palette: &'d mut [u32; 256],
     plane: &'d mut BudgetVec<u8>,
@@ -796,7 +796,7 @@ impl Pass<'_, '_> {
         let drawn = (self.cursor.drawn)
             .filter(|_| !self.cursor.failed)
             .ok_or(Halt::Malformed)?;
-        if self.settings.forced_only && !drawn.forced {
+        if self.options.forced_only && !drawn.forced {
             return Err(Halt::Malformed);
         }
         let (width, stride) = (drawn.width, drawn.width + 16);
@@ -938,7 +938,7 @@ impl Pass<'_, '_> {
         } else {
             let contrast = std::array::from_fn(|i| self.cursor.colours.contrast[i]);
             let four = four_colours(
-                self.settings.palette.as_ref(),
+                self.options.palette.as_ref(),
                 self.cursor.colours.selectors,
                 contrast,
             );

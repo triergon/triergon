@@ -25,18 +25,18 @@ pub enum ConfigLayout {
 pub struct ConfigLimits {
     /// Description bytes; more is `Error::Limit` from [`ConfigJob::new`].
     /// Default 1 MiB.
-    pub maximum_bytes: usize,
+    pub max_bytes: usize,
     /// `ftab` entries; more is `Error::Limit`. Default 4096.
-    pub maximum_fonts: usize,
+    pub max_fonts: usize,
     /// Child boxes, `ftab` included; more is `Error::Limit`. Default 4096.
-    pub maximum_boxes: usize,
+    pub max_boxes: usize,
 }
 impl Default for ConfigLimits {
     fn default() -> Self {
         Self {
-            maximum_bytes: 1024 * 1024,
-            maximum_fonts: 4096,
-            maximum_boxes: 4096,
+            max_bytes: 1024 * 1024,
+            max_fonts: 4096,
+            max_boxes: 4096,
         }
     }
 }
@@ -102,7 +102,7 @@ pub struct Configuration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigStatus {
     /// The work budget ran out; poll again.
-    Pending,
+    Yield,
     /// The description is parsed; take it with [`ConfigJob::take_output`].
     Ready,
 }
@@ -201,7 +201,7 @@ impl ConfigJob {
     }
     /// Starts on `raw` in `layout`; font names must be UTF-8. Fails with
     /// `Error::ForeignPool` when `raw` is not charged to `budget` and
-    /// `Error::Limit` when it is longer than `limits.maximum_bytes`.
+    /// `Error::Limit` when it is longer than `limits.max_bytes`.
     pub fn new(
         raw: &Bytes,
         layout: ConfigLayout,
@@ -211,10 +211,10 @@ impl ConfigJob {
         if !raw.belongs_to(budget) {
             return Err(Error::ForeignPool);
         }
-        if raw.len() > limits.maximum_bytes {
+        if raw.len() > limits.max_bytes {
             return Err(Error::Limit {
                 requested: raw.len(),
-                maximum: limits.maximum_bytes,
+                maximum: limits.max_bytes,
             });
         }
         Ok(Self {
@@ -314,7 +314,7 @@ impl ConfigJob {
                 _ => {}
             }
             if work.remaining() == 0 {
-                return Ok(ConfigStatus::Pending);
+                return Ok(ConfigStatus::Yield);
             }
             let raw = self.raw.as_ref();
             match &mut self.phase {
@@ -360,10 +360,10 @@ impl ConfigJob {
                         continue;
                     }
                     let modifier = box_header(*bytes, *start, header, raw.len())?;
-                    if self.boxes.len() >= self.limits.maximum_boxes {
+                    if self.boxes.len() >= self.limits.max_boxes {
                         return Err(Error::Limit {
                             requested: self.boxes.len() + 1,
-                            maximum: self.limits.maximum_boxes,
+                            maximum: self.limits.max_boxes,
                         });
                     }
                     self.phase = Phase::BoxCommit {
@@ -415,10 +415,10 @@ impl ConfigJob {
                         self.at += 1;
                     } else {
                         let left = usize::from(u16::from_be_bytes(*bytes));
-                        if left > self.limits.maximum_fonts {
+                        if left > self.limits.max_fonts {
                             return Err(Error::Limit {
                                 requested: left,
-                                maximum: self.limits.maximum_fonts,
+                                maximum: self.limits.max_fonts,
                             });
                         }
                         self.phase = Phase::FontHeader {
@@ -484,12 +484,12 @@ impl ConfigJob {
                 } => match name {
                     Name::Probe(probe) => {
                         let Some((encoding, range)) = probe.poll(raw, work, cancel)? else {
-                            return Ok(ConfigStatus::Pending);
+                            return Ok(ConfigStatus::Yield);
                         };
                         *name = Name::Scalars(Cursor::new(range, encoding));
                     }
                     Name::Scalars(cursor) => match cursor.poll(raw, work, cancel)? {
-                        Poll::Yield => return Ok(ConfigStatus::Pending),
+                        Poll::Yield => return Ok(ConfigStatus::Yield),
                         Poll::Ready(_) => {}
                         Poll::End => {
                             self.phase = Phase::FontCommit {

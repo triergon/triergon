@@ -42,14 +42,14 @@ fn finish(decoder: &mut Decoder, quantum: u64) -> Output {
 /// The subtitle of `output`; `None` for nothing or a refusal.
 fn subtitle(output: Output) -> Option<Subtitle> {
     match output.decoded {
-        Decoded::Subtitle(subtitle) => Some(subtitle),
+        Decoded::Ready(subtitle) => Some(subtitle),
         Decoded::Nothing | Decoded::Refused => None,
     }
 }
 /// The ASS text of `output`'s subtitle.
 fn ass(output: &Output) -> &[u8] {
     match &output.decoded {
-        Decoded::Subtitle(subtitle) => subtitle.ass.as_ref(),
+        Decoded::Ready(subtitle) => subtitle.ass.as_ref(),
         decoded => panic!("no subtitle: {decoded:?}"),
     }
 }
@@ -276,7 +276,7 @@ fn pressure_resumes_without_recharging_a_fully_funded_allocation() {
     assert_eq!(d.work_spent(), spent);
     drop(block);
     let o = finish(&mut d, 1);
-    assert!(matches!(o.decoded, Decoded::Subtitle(_)));
+    assert!(matches!(o.decoded, Decoded::Ready(_)));
     let total = d.work_spent();
     let other = Budget::new(65536).unwrap();
     let mut fresh = context(&other);
@@ -331,7 +331,7 @@ fn take_cancel_reset_and_context_drop_preserve_retained_output_owners() {
 fn core_limits_are_distinct_from_data_refusal_and_remain_sticky() {
     let pool = Budget::new(65536).unwrap();
     let limits = Limits {
-        maximum_ass_bytes: 4,
+        max_ass_bytes: 4,
         ..Limits::default()
     };
     let mut d = Decoder::new(&pool, None, Options::default(), limits, 6).unwrap();
@@ -433,7 +433,7 @@ fn configuration_and_style_count_limits_are_explicit_core_errors() {
         .unwrap();
     let config = Bytes::copy_from_slice(&pool, c.config.unwrap()).unwrap();
     let limits = Limits {
-        maximum_fonts: 0,
+        max_fonts: 0,
         ..Limits::default()
     };
     let mut d = Decoder::new(&pool, Some(&config), Options::default(), limits, 6).unwrap();
@@ -442,7 +442,7 @@ fn configuration_and_style_count_limits_are_explicit_core_errors() {
         Err(Error::Limit { maximum: 0, .. })
     ));
     let limits = Limits {
-        maximum_styles: 0,
+        max_styles: 0,
         ..Limits::default()
     };
     let mut d = Decoder::new(&pool, None, Options::default(), limits, 6).unwrap();

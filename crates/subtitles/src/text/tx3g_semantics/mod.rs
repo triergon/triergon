@@ -25,17 +25,17 @@ pub struct SemanticLimits {
     pub config: ConfigLimits,
     /// Records read from the sample's modifier boxes, each `krok` header
     /// counting as one; more is `Error::Limit`. Default 65536.
-    pub maximum_records: usize,
+    pub max_records: usize,
     /// Resolved runs; more is `Error::Limit`. Default 65536.
-    pub maximum_runs: usize,
+    pub max_runs: usize,
 }
 impl Default for SemanticLimits {
     fn default() -> Self {
         Self {
             text: Limits::default(),
             config: ConfigLimits::default(),
-            maximum_records: 65536,
-            maximum_runs: 65536,
+            max_records: 65536,
+            max_runs: 65536,
         }
     }
 }
@@ -43,7 +43,7 @@ impl Default for SemanticLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticStatus {
     /// The work budget ran out; poll again.
-    Pending,
+    Yield,
     /// The memory budget could not hold the next allocation; poll again once
     /// memory is free.
     NeedOutput,

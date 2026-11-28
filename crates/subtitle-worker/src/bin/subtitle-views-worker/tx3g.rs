@@ -65,7 +65,7 @@ fn configuration(
         ConfigJob::new(&bytes, layout, &pool, limits)?
     };
     let cancel = AtomicBool::new(false);
-    while job.poll(&mut WorkBudget::new(SLICE), &cancel)? == ConfigStatus::Pending {}
+    while job.poll(&mut WorkBudget::new(SLICE), &cancel)? == ConfigStatus::Yield {}
     job.take_output(&cancel)
 }
 
@@ -236,7 +236,7 @@ fn semantics(
     let cancel = AtomicBool::new(false);
     loop {
         match job.poll(&mut WorkBudget::new(SLICE), &cancel)? {
-            SemanticStatus::Pending => {}
+            SemanticStatus::Yield => {}
             SemanticStatus::Ready => return job.take_output(&cancel),
             SemanticStatus::NeedOutput => {
                 return Err(triergon_core::Error::Invalid("semantic output budget"));

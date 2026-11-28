@@ -298,7 +298,7 @@ const RECEIVER_EUC_KR: M = Profile::EucKr.multibyte();
 fn whole_free_big5_charmap_is_checked_independently() {
     let p = Budget::new(1 << 20).unwrap();
     let mut count = 0;
-    for line in include_str!("receiver-mapping-data/BIG5").lines() {
+    for line in include_str!("../src/text/charset/mapping-data/RECEIVER-BIG5-DATA.txt").lines() {
         let line = line.strip_prefix("%IRREVERSIBLE%").unwrap_or(line);
         let Some(rest) = line.strip_prefix("<U") else {
             continue;

@@ -18,8 +18,7 @@ they advance. Cooperative text, DVB and PGS calls take a cancellation flag. Owne
 `Bytes` stay valid after the decoder is reset or dropped. Borrowed views stay
 tied to the decoder. `NeedInput`, `Yield` and `NeedOutput` request more input,
 more work or more room for output respectively. `Ready` reports a completed
-result and `End` reports that the operation has finished. The charset, tx3g
-configuration and tx3g semantics jobs use `Pending` for work exhaustion.
+result and `End` reports that the operation has finished.
 
 ```rust
 use std::sync::atomic::AtomicBool;
@@ -140,6 +139,12 @@ current definition of its charset does: `big5`, `shift_jis`, `euc-kr` and `gbk` 
 decoders of the WHATWG Encoding Standard (with the Hong Kong supplement, Windows-31J,
 UHC and the four-byte codes of GB18030), and a Windows code page (`cp932`, `cp949`,
 `cp950`) as Windows converts it, its user-defined areas included.
+The strict resolver accepts `gbk` for GBK. The labels `cp936` and
+`windows-936` are available through the compatibility resolver.
+Single-byte labels select their named tables directly. ASCII refuses bytes
+above 0x7F, ISO-8859-1 includes the C1 controls, and the Windows-1251 and
+Windows-1252 tables refuse their undefined bytes. This label policy preserves
+the declared subtitle encoding, including ISO-8859-1.
 `compat::charset::Profile` selects a receiver repertoire for explicit multibyte
 conversion. `compat::charset::receiver_charset` resolves labels as the C library of the reference build
 does (glibc 2.39 `iconv`), and whatever a comparison pins of the reference's conversion
@@ -181,6 +186,9 @@ fields have fixed 32-bit bounds across targets.
 | DVB teletext (EN 300 472, EN 300 706) | Data units, Hamming 8/4 and 24/18, parity, headers and rows, parallel and serial magazines, subpages, national option subsets and G0/G1/G2/G3 sets, X/26 enhancements and local objects (active, adaptive, passive), X/28 and M/29 designations and colour tables | Receiver: libzvbi's subtitle pages as FFmpeg's `libzvbi_teletextdec` presents them in its `text` and `ass` formats, with its page selection and options |
 
 ## Behaviour and limits
+
+Configurable counts and byte bounds use `max_*` names. The DVD decoder
+reports its colour, canvas and selection settings through `options()`.
 
 - **Input.** `text::Extractor` takes one demuxed sample per `provide`, and
   `compat::document::Reader` one whole document. Bitmap, caption and teletext decoders

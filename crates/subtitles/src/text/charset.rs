@@ -43,7 +43,9 @@ impl Charset {
     /// utf8, utf-16, utf-16be, utf-16le, us-ascii, ascii, iso-8859-1,
     /// windows-1251, cp1251, windows-1252 or cp1252. `Error::Limit` for a
     /// label over 256 bytes, `Error::Unsupported` for any other; multibyte
-    /// labels resolve with [`MultibyteCharset::from_label`].
+    /// labels resolve with [`MultibyteCharset::from_label`]. Single-byte
+    /// labels select ASCII, ISO-8859-1 or the Microsoft code-page tables
+    /// directly; undefined bytes are refused.
     pub fn from_label(label: &[u8]) -> Result<Self> {
         if label.len() > 256 {
             return Err(Error::Limit {
@@ -124,7 +126,7 @@ enum Reader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CharsetStatus {
     /// The work budget ran out; poll again.
-    Pending,
+    Yield,
     /// The conversion is complete; take it with
     /// [`take_output`](CharsetJob::take_output).
     Ready,
@@ -270,7 +272,7 @@ impl CharsetJob {
                 _ => {}
             }
             if work.remaining() == 0 {
-                return Ok(CharsetStatus::Pending);
+                return Ok(CharsetStatus::Yield);
             }
             match self.phase {
                 Phase::Count => match &mut self.reader {
@@ -294,14 +296,14 @@ impl CharsetJob {
                         let Some((encoding, range)) =
                             probe.poll(self.source.as_ref(), work, cancel)?
                         else {
-                            return Ok(CharsetStatus::Pending);
+                            return Ok(CharsetStatus::Yield);
                         };
                         self.reader = Reader::Scalars(Cursor::new(range.clone(), encoding));
                         self.range = range;
                     }
                     Reader::Scalars(cursor) => {
                         match cursor.step(self.source.as_ref(), work, cancel) {
-                            Ok(Poll::Yield) => return Ok(CharsetStatus::Pending),
+                            Ok(Poll::Yield) => return Ok(CharsetStatus::Yield),
                             Ok(Poll::Ready(scalar)) => {
                                 self.length = counted(self.length, scalar.value, &self.limits)?;
                             }
@@ -320,7 +322,7 @@ impl CharsetJob {
                 Phase::Allocate { paid } => {
                     if !paid {
                         if !work.try_charge(1) {
-                            return Ok(CharsetStatus::Pending);
+                            return Ok(CharsetStatus::Yield);
                         }
                         self.phase = Phase::Allocate { paid: true };
                     }
@@ -337,7 +339,7 @@ impl CharsetJob {
                 }
                 Phase::Encode if self.pending_at < self.pending_len => {
                     if !work.try_charge(1) {
-                        return Ok(CharsetStatus::Pending);
+                        return Ok(CharsetStatus::Yield);
                     }
                     self.output
                         .try_push(self.pending[self.pending_at])
@@ -370,7 +372,7 @@ impl CharsetJob {
                                 continue;
                             }
                             if !work.try_charge(1) {
-                                return Ok(CharsetStatus::Pending);
+                                return Ok(CharsetStatus::Yield);
                             }
                             let value = table.scalar(self.source.as_ref()[from])?;
                             *offset += 1;
@@ -382,7 +384,7 @@ impl CharsetJob {
                         }
                         Reader::Scalars(cursor) => {
                             match cursor.step(self.source.as_ref(), work, cancel) {
-                                Ok(Poll::Yield) => return Ok(CharsetStatus::Pending),
+                                Ok(Poll::Yield) => return Ok(CharsetStatus::Yield),
                                 Ok(Poll::Ready(scalar)) => scalar.value,
                                 Ok(Poll::End) => {
                                     self.phase = Phase::Freeze { paid: false };
@@ -403,7 +405,7 @@ impl CharsetJob {
                 Phase::Freeze { paid } => {
                     if !paid {
                         if !work.try_charge(1) {
-                            return Ok(CharsetStatus::Pending);
+                            return Ok(CharsetStatus::Yield);
                         }
                         self.phase = Phase::Freeze { paid: true };
                     }

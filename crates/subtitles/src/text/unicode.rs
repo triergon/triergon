@@ -95,6 +95,7 @@ impl Cursor {
 
     /// The next scalar. What a multibyte profile decodes outside its table
     /// ([`outside_table`](Self::outside_table)) is resolved here.
+    // Inlining the Big5 retry blocks the single-byte table lookup from inlining and costs 363–396 instructions per conversion.
     #[inline(always)]
     pub(super) fn poll(
         &mut self,

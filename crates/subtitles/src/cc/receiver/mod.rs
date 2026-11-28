@@ -281,7 +281,8 @@ impl Decoder {
     ///
     /// [`Error::Backpressure`] when `work` has less than
     /// [`packet_work`](Self::packet_work) left, before anything changes; else
-    /// only when the budget cannot hold the text.
+    /// only when the budget cannot hold the text. A storage error can leave
+    /// the screen and snapshots partially updated and `out` partially filled.
     pub fn decode(
         &mut self,
         packet: &[u8],

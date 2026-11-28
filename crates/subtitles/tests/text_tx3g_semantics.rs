@@ -1111,7 +1111,7 @@ fn zero_work_semantics_performs_no_progress_or_allocation() {
         assert_eq!(
             job.poll(&mut WorkBudget::new(0), &AtomicBool::new(false))
                 .unwrap(),
-            SemanticStatus::Pending
+            SemanticStatus::Yield
         );
         assert_eq!(pool.used(), baseline);
     }
@@ -1242,7 +1242,7 @@ fn record_limit_failure_is_sticky_frees_construction_and_publishes_nothing() {
     let input = source(&pool, &raw, Some(&defaults()));
     let baseline = pool.used();
     let limits = SemanticLimits {
-        maximum_records: 1,
+        max_records: 1,
         ..SemanticLimits::default()
     };
     let mut job = SemanticJob::new(
@@ -1257,7 +1257,7 @@ fn record_limit_failure_is_sticky_frees_construction_and_publishes_nothing() {
     let c = AtomicBool::new(false);
     let error = loop {
         match job.poll(&mut WorkBudget::new(1), &c) {
-            Ok(SemanticStatus::Pending) => {}
+            Ok(SemanticStatus::Yield) => {}
             Ok(_) => panic!("limited operation published"),
             Err(e) => break e,
         }
@@ -1281,7 +1281,7 @@ fn derived_run_limit_preserves_real_boundaries_and_never_coalesces_to_pass() {
         Some(90000),
         &pool,
         SemanticLimits {
-            maximum_runs: 1,
+            max_runs: 1,
             ..SemanticLimits::default()
         },
         7,
@@ -1289,7 +1289,7 @@ fn derived_run_limit_preserves_real_boundaries_and_never_coalesces_to_pass() {
     .unwrap();
     let error = loop {
         match job.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)) {
-            Ok(SemanticStatus::Pending) => {}
+            Ok(SemanticStatus::Yield) => {}
             Ok(_) => panic!("run limit was hidden"),
             Err(e) => break e,
         }
@@ -1317,7 +1317,7 @@ fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
     let c = AtomicBool::new(false);
     for _ in 0..200 {
         match job.poll(&mut WorkBudget::new(1), &c) {
-            Ok(SemanticStatus::Pending | SemanticStatus::NeedOutput)
+            Ok(SemanticStatus::Yield | SemanticStatus::NeedOutput)
             | Err(Error::Backpressure { .. }) => {}
             other => panic!("unexpected pressure result {other:?}"),
         }
@@ -1326,7 +1326,7 @@ fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
     for _ in 0..5 {
         assert_eq!(
             job.poll(&mut WorkBudget::new(0), &c).unwrap(),
-            SemanticStatus::Pending
+            SemanticStatus::Yield
         );
         assert_eq!(pool.used(), used);
     }
@@ -1360,7 +1360,7 @@ fn malformed_late_modifier_never_publishes_partial_semantic_output() {
     let c = AtomicBool::new(false);
     loop {
         match job.poll(&mut WorkBudget::new(1), &c) {
-            Ok(SemanticStatus::Pending) => assert!(job.take_output(&c).is_err()),
+            Ok(SemanticStatus::Yield) => assert!(job.take_output(&c).is_err()),
             Ok(_) => panic!("partial semantic result published"),
             Err(_) => break,
         }

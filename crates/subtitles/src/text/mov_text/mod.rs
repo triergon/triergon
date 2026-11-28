@@ -36,32 +36,32 @@ pub struct Options {
 pub struct Limits {
     /// Payload bytes, and block addition bytes, of one input; 4 MiB by
     /// default.
-    pub maximum_input_bytes: usize,
+    pub max_input_bytes: usize,
     /// Extradata bytes, and an input's `codec_private` bytes; 1 MiB by
     /// default.
-    pub maximum_config_bytes: usize,
+    pub max_config_bytes: usize,
     /// Font table entries in the extradata; 65535 by default.
-    pub maximum_fonts: usize,
+    pub max_fonts: usize,
     /// Style records in one `styl` box; 65535 by default.
-    pub maximum_styles: usize,
+    pub max_styles: usize,
     /// Modifier boxes read in one sample; 4096 by default.
-    pub maximum_boxes: usize,
+    pub max_boxes: usize,
     /// Bytes of one ASS event; 4 MiB by default.
-    pub maximum_ass_bytes: usize,
+    pub max_ass_bytes: usize,
     /// Work units spent from opening or the last reset, across packets;
     /// 64 × 1024 × 1024 by default.
-    pub maximum_work: usize,
+    pub max_work: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            maximum_input_bytes: 4 * 1024 * 1024,
-            maximum_config_bytes: 1024 * 1024,
-            maximum_fonts: 65535,
-            maximum_styles: 65535,
-            maximum_boxes: 4096,
-            maximum_ass_bytes: 4 * 1024 * 1024,
-            maximum_work: 64 * 1024 * 1024,
+            max_input_bytes: 4 * 1024 * 1024,
+            max_config_bytes: 1024 * 1024,
+            max_fonts: 65535,
+            max_styles: 65535,
+            max_boxes: 4096,
+            max_ass_bytes: 4 * 1024 * 1024,
+            max_work: 64 * 1024 * 1024,
         }
     }
 }
@@ -83,7 +83,7 @@ pub struct Output {
 #[derive(Debug)]
 pub enum Decoded {
     /// The packet's subtitle.
-    Subtitle(Subtitle),
+    Ready(Subtitle),
     /// No subtitle: an empty packet, or a zero text length and nothing after
     /// it.
     Nothing,
@@ -132,7 +132,7 @@ impl Decoder {
     /// Opens the decoder with `extradata`, accepting inputs of `generation`.
     /// `Error::Overflow` when a frame dimension or a time base term exceeds
     /// `i32::MAX`; `Error::ForeignPool` for extradata from another pool and
-    /// `Error::Limit` for more than `limits.maximum_config_bytes` of it.
+    /// `Error::Limit` for more than `limits.max_config_bytes` of it.
     pub fn new(
         pool: &Budget,
         extradata: Option<&Bytes>,
@@ -155,7 +155,7 @@ impl Decoder {
             generation,
             job: None,
             read_order: 0,
-            work: Funding::new(limits.maximum_work),
+            work: Funding::new(limits.max_work),
             finished: false,
             failed: None,
         })
@@ -171,7 +171,7 @@ impl Decoder {
         self.configuration.raw.as_ref()
     }
     /// Work units spent since opening or the last reset, at most
-    /// [`Limits::maximum_work`].
+    /// [`Limits::max_work`].
     pub fn work_spent(&self) -> usize {
         self.work.spent
     }
@@ -221,16 +221,13 @@ impl Decoder {
             });
         }
         for (owner, maximum) in [
-            (Some(&input.payload), self.limits.maximum_input_bytes),
-            (
-                input.codec_private.as_ref(),
-                self.limits.maximum_config_bytes,
-            ),
+            (Some(&input.payload), self.limits.max_input_bytes),
+            (input.codec_private.as_ref(), self.limits.max_config_bytes),
             (input.codec_id.as_ref(), 256),
             (input.charset_label.as_ref(), 256),
             (
                 input.addition.as_ref().map(|a| &a.bytes),
-                self.limits.maximum_input_bytes,
+                self.limits.max_input_bytes,
             ),
         ]
         .into_iter()
@@ -334,7 +331,7 @@ impl Decoder {
         self.read_order = 0;
         self.finished = false;
         self.failed = None;
-        self.work = Funding::new(self.limits.maximum_work);
+        self.work = Funding::new(self.limits.max_work);
         Ok(())
     }
 }
