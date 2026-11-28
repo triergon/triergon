@@ -32,6 +32,22 @@ const ITERATIONS: RangeInclusive<u64> = 1..=1_000_000;
 /// A worker result; errors end the process with their message.
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Newline-separated byte lines, including empty lines between newlines.
+/// A terminal newline ends the final line.
+#[inline]
+pub fn byte_lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = data;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.iter().position(|&b| b == b'\n');
+        let line = &rest[..end.unwrap_or(rest.len())];
+        rest = end.map_or(&[][..], |at| &rest[at + 1..]);
+        Some(line)
+    })
+}
+
 /// The running worker's file name, for usage lines.
 fn program() -> String {
     std::env::args()

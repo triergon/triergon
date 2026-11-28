@@ -17,7 +17,7 @@ use triergon_core::{Budget, Bytes, WorkBudget};
 use triergon_font::compat::libass;
 use triergon_font::{Font, Limits};
 use triergon_harness_runner::records::Dump;
-use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, measure};
+use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, byte_lines, measure};
 use triergon_shape::bidi::{self, BaseDirection, BidiClass, Bracket, Level, Resolver};
 use triergon_shape::compat::libass::SizedMetrics;
 use triergon_shape::{
@@ -177,20 +177,6 @@ fn base(field: &str) -> Option<BaseDirection> {
         "on" => Some(BaseDirection::Auto),
         _ => None,
     }
-}
-
-/// The lines of a text file, without their newlines.
-fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut rest = data;
-    std::iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
-        }
-        let end = rest.iter().position(|&b| b == b'\n');
-        let line = &rest[..end.unwrap_or(rest.len())];
-        rest = end.map_or(&[][..], |at| &rest[at + 1..]);
-        Some(line)
-    })
 }
 
 /// A text line, with `|` and comma-separated line starts in `1..len` when
@@ -380,7 +366,7 @@ fn shape_bidi(
     sink: &mut impl Records,
 ) -> Result<()> {
     let mut resolver = Resolver::new(budget);
-    for (index, line) in lines(data).enumerate() {
+    for (index, line) in byte_lines(data).enumerate() {
         let Some((text, starts)) = bidi_line(line, true) else {
             sink.record(Record::BidiLineError(index))?;
             continue;
@@ -408,7 +394,7 @@ fn shape_simple(
     sink: &mut impl Records,
 ) -> Result<()> {
     let mut resolver = Resolver::new(budget);
-    for (index, line) in lines(data).enumerate() {
+    for (index, line) in byte_lines(data).enumerate() {
         let Some((mut text, _)) = bidi_line(line, false) else {
             sink.record(Record::SimpleLineError(index))?;
             continue;
@@ -427,7 +413,7 @@ fn shape_simple(
 }
 
 fn shape_unicode(data: &[u8], sink: &mut impl Records) -> Result<()> {
-    for (index, line) in lines(data).enumerate() {
+    for (index, line) in byte_lines(data).enumerate() {
         let range = line.iter().position(|&b| b == b' ').and_then(|space| {
             let (first, last) = (scalar(&line[..space])?, scalar(&line[space + 1..])?);
             (first <= last).then_some((first, last))
