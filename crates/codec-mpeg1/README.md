@@ -48,7 +48,7 @@ charges a caller's `Budget`.
 | Slices | One slice per picture; DC and vector predictors run across row ends, and per-row quantiser changes travel in macroblock_quant fields |
 | Motion | Forward half-sample vectors, search window ±64 luma samples, f_code up to 4; skipped macroblocks; a P macroblock is intra coded when that is cheaper. A picture whose luma repeats the previous source picture's is predicted at the zero vector without a search |
 | Quantiser | quantizer_scale 2–31 |
-| Rate control | GOP bit allocation by the MPEG-2 Test Model 5 complexity rule (I/P only); one quantiser per picture from a per-type `bits ≈ α · activity / q` model, rows deviating by a bounded amount; VBV modelled as the variable-rate case of Annex C; vbv_delay 0xFFFF |
+| Rate control | GOP bit allocation by the MPEG-2 Test Model 5 complexity rule (I/P only); one quantiser per picture from `bits ≈ side + α · activity / q`, with quantiser-independent side bits for I pictures and a bounded row adjustment; VBV modelled as the variable-rate case of Annex C; vbv_delay 0xFFFF |
 
 ## Behaviour and limits
 

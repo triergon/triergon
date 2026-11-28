@@ -1,4 +1,4 @@
-//! CodedPicture analysis before coding: the motion vector and intra or inter decision of
+//! Picture analysis before coding: the motion vector and intra or inter decision of
 //! every macroblock of a P picture, the scene-change test that turns a P picture into
 //! an I picture, and the per-row activity the rate model plans with.
 
@@ -32,7 +32,7 @@ pub(crate) enum Repetition {
     /// The luma repeats and the chroma differs.
     Luma,
     /// Every plane repeats.
-    CodedPicture,
+    Whole,
 }
 
 impl Encoder {
@@ -43,7 +43,7 @@ impl Encoder {
         }
         let (previous_cb, previous_cr) = self.previous_chroma.split_at(input.cb().len());
         if input.cb() == previous_cb && input.cr() == previous_cr {
-            Repetition::CodedPicture
+            Repetition::Whole
         } else {
             Repetition::Luma
         }
@@ -54,7 +54,7 @@ impl Encoder {
         if repetition == Repetition::None {
             self.previous_luma.copy_from_slice(input.y());
         }
-        if repetition != Repetition::CodedPicture {
+        if repetition != Repetition::Whole {
             let (cb, cr) = self.previous_chroma.split_at_mut(input.cb().len());
             cb.copy_from_slice(input.cb());
             cr.copy_from_slice(input.cr());
@@ -266,7 +266,7 @@ fn variance256(block: &[u8], stride: usize) -> u32 {
     squares - (sum * sum) / 256
 }
 
-/// Mean absolute deviation of a 16×16 block from its mean (intra cost proxy).
+/// Sum of absolute deviations of a 16×16 block from its mean (intra cost proxy).
 fn intra_activity(block: &[u8], stride: usize) -> u32 {
     let mut sum = 0u32;
     for r in 0..16 {

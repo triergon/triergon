@@ -1,4 +1,4 @@
-//! CodedPicture plans against the headers already written and an I picture's side
+//! Picture plans against the headers already written and an I picture's side
 //! bits, and what a picture coded under the VBV guard (censored: its texture cost
 //! was not measured) may teach the model.
 

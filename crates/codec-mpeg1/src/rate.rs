@@ -78,7 +78,7 @@ pub(crate) struct RateControl {
     intra_q: Option<f64>,
 }
 
-/// TM5 K_p, expressed as FFmpeg's default I/P quantiser ratio 1/0.8.
+/// P-to-I quantiser ratio of 1/0.8 for the encoder's chosen I/P balance (TM5 uses 1.0).
 const KP: f64 = 1.25;
 /// Largest share of the current VBV occupancy one picture may plan for; the
 /// rest absorbs model error before the in-picture guard escalates.

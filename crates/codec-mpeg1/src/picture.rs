@@ -60,7 +60,7 @@ impl Encoder {
                 picture_type,
                 activity,
                 header_bits,
-                repetition == Repetition::CodedPicture,
+                repetition == Repetition::Whole,
             )
             .hard_limit;
         let g = self.cfg.geometry;
@@ -74,7 +74,7 @@ impl Encoder {
             f_code,
             edge: false,
             tight: false,
-            repeated: repetition == Repetition::CodedPicture,
+            repeated: repetition == Repetition::Whole,
         };
         let mut q_sum = 0u64;
         let mut slice = None;
