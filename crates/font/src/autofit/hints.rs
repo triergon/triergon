@@ -211,10 +211,12 @@ pub(super) struct Point {
     /// The current position.
     pub(super) x: i64,
     pub(super) y: i64,
-    /// Scratch values along the dimension being worked on: positions and
-    /// coordinates, or index distances to neighbouring points.
+    /// Coordinates along the current fitting dimension.
     pub(super) u: i64,
     pub(super) v: i64,
+    /// Indices of the next and previous strong points while loading hints.
+    pub(super) next_strong: u32,
+    pub(super) previous_strong: u32,
     pub(super) next: usize,
     pub(super) prev: usize,
 }
@@ -560,6 +562,8 @@ impl GlyphHints {
                     y: oy,
                     u: 0,
                     v: 0,
+                    next_strong: i as u32,
+                    previous_strong: i as u32,
                     next: if i + 1 == end { start } else { i + 1 },
                     prev: if i == start { end - 1 } else { i - 1 },
                 };
@@ -602,8 +606,7 @@ impl GlyphHints {
                 if out_x.abs() + out_y.abs() < near_limit {
                     points[next].flags.insert(PointFlags::WEAK);
                 } else {
-                    points[current].u = delta_of(next, current);
-                    points[next].v = -points[current].u;
+                    link_strong(points, current, next);
                     let out_dir = direction_of(out_x, out_y);
                     points[current].out_dir = out_dir;
                     current = points[current].next;
@@ -613,8 +616,7 @@ impl GlyphHints {
                         current = points[current].next;
                     }
                     points[next].in_dir = out_dir;
-                    points[current].u = delta_of(first, current);
-                    points[first].v = -points[current].u;
+                    link_strong(points, current, first);
                     out_x = 0;
                     out_y = 0;
                 }
@@ -623,7 +625,6 @@ impl GlyphHints {
                 }
             }
         }
-        let offset = |i: usize, by: i64| (i as i64 + by) as usize;
         // Vectors into one quadrant act as one long vector: the points
         // between are weak.
         for i in 0..points.len() {
@@ -634,7 +635,7 @@ impl GlyphHints {
             {
                 continue;
             }
-            let (next, prev) = (offset(i, p.u), offset(i, p.v));
+            let (next, prev) = (p.next_strong as usize, p.previous_strong as usize);
             let (in_x, in_y) = (
                 fx(points, i) - fx(points, prev),
                 fy(points, i) - fy(points, prev),
@@ -645,8 +646,7 @@ impl GlyphHints {
             );
             if (in_x ^ out_x) >= 0 && (in_y ^ out_y) >= 0 {
                 points[i].flags.insert(PointFlags::WEAK);
-                points[prev].u = delta_of(next, prev);
-                points[next].v = -points[prev].u;
+                link_strong(points, prev, next);
             }
         }
         // The remaining weak points; every other point is strong.
@@ -662,7 +662,7 @@ impl GlyphHints {
                     // Inside a horizontal or vertical segment.
                     true
                 } else {
-                    let (next, prev) = (offset(i, p.u), offset(i, p.v));
+                    let (next, prev) = (p.next_strong as usize, p.previous_strong as usize);
                     let flat = corner_is_flat(
                         fx(points, i) - fx(points, prev),
                         fy(points, i) - fy(points, prev),
@@ -670,8 +670,7 @@ impl GlyphHints {
                         fy(points, next) - fy(points, i),
                     );
                     if flat {
-                        points[prev].u = delta_of(next, prev);
-                        points[next].v = -points[prev].u;
+                        link_strong(points, prev, next);
                     }
                     flat
                 }
@@ -866,9 +865,10 @@ impl GlyphHints {
     }
 }
 
-/// The index distance from `from` to `to`.
-fn delta_of(to: usize, from: usize) -> i64 {
-    to as i64 - from as i64
+fn link_strong(points: &mut [Point], previous: usize, next: usize) {
+    // Outline contour ends bound both indices to u32.
+    points[previous].next_strong = next as u32;
+    points[next].previous_strong = previous as u32;
 }
 
 /// The edge at font-unit position `u` (`Ok`), or the index of the first
