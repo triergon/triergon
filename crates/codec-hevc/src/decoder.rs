@@ -898,11 +898,10 @@ fn ref_pic_lists(
             }
         }
         for r in 0..sh.num_ref_idx[l] as usize {
-            let (i, lt) = if sh.rpl_mod[l] {
-                temp[sh.list_entry[l][r] as usize]
-            } else {
-                temp[r]
-            };
+            let entry = sh.list_entry[l]
+                .as_ref()
+                .map_or(r, |entries| usize::from(entries[r]));
+            let (i, lt) = temp[entry];
             lists[l][r] = Some(i);
             info.ref_poc[l][r] = dpb[i].poc();
             info.ref_lt[l][r] = lt;

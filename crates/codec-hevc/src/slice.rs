@@ -60,8 +60,7 @@ pub(crate) struct SliceHeader {
     pub(crate) sao_luma: bool,
     pub(crate) sao_chroma: bool,
     pub(crate) num_ref_idx: [u32; 2],
-    pub(crate) rpl_mod: [bool; 2],
-    pub(crate) list_entry: [[u8; 16]; 2],
+    pub(crate) list_entry: [Option<[u8; 16]>; 2],
     pub(crate) mvd_l1_zero: bool,
     pub(crate) cabac_init: bool,
     pub(crate) collocated_from_l0: bool,
@@ -232,8 +231,7 @@ pub(crate) fn parse_slice_header(
             sao_luma: false,
             sao_chroma: false,
             num_ref_idx: [0, 0],
-            rpl_mod: [false, false],
-            list_entry: [[0; 16]; 2],
+            list_entry: [None; 2],
             mvd_l1_zero: false,
             cabac_init: false,
             collocated_from_l0: true,
@@ -423,26 +421,18 @@ fn parse_inter_slice(r: &mut BitCursor<'_>, pps: &Pps, sh: &mut SliceHeader) -> 
     }
     if pps.lists_modification_present && total > 1 {
         let bits = ceil_log2(total);
-        sh.rpl_mod[0] = r.flag()?;
-        if sh.rpl_mod[0] {
-            for i in 0..sh.num_ref_idx[0] as usize {
-                let v = r.read(bits)?;
-                if v >= total {
-                    return Err(DecodeError::Invalid("list_entry_l0"));
-                }
-                sh.list_entry[0][i] = v as u8;
-            }
-        }
-        if st == SliceType::B {
-            sh.rpl_mod[1] = r.flag()?;
-            if sh.rpl_mod[1] {
-                for i in 0..sh.num_ref_idx[1] as usize {
+        let count = if sh.slice_type == SliceType::B { 2 } else { 1 };
+        for l in 0..count {
+            if r.flag()? {
+                let mut entries = [0; 16];
+                for entry in entries.iter_mut().take(sh.num_ref_idx[l] as usize) {
                     let v = r.read(bits)?;
                     if v >= total {
-                        return Err(DecodeError::Invalid("list_entry_l1"));
+                        return Err(DecodeError::Invalid(["list_entry_l0", "list_entry_l1"][l]));
                     }
-                    sh.list_entry[1][i] = v as u8;
+                    *entry = v as u8;
                 }
+                sh.list_entry[l] = Some(entries);
             }
         }
     }
