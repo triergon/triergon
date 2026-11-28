@@ -251,6 +251,23 @@ fn malformed_packets_fail_without_disturbing_the_decoder() {
 }
 
 #[test]
+fn exhausted_floor_laps_a_silent_block_in_every_channel() {
+    let mut candidate = decoder(2, Limits::default()).unwrap();
+    let mut reference = decoder(2, Limits::default()).unwrap();
+    let mut actual = AudioFrame::default();
+    let mut expected = AudioFrame::default();
+    let full = audio(2, 0, 200, &[1; 96]);
+    candidate.decode(&full, &mut actual).unwrap();
+    reference.decode(&full, &mut expected).unwrap();
+
+    // The first floor fits. The second passes the packet end while reading its points.
+    candidate.decode(&full[..3], &mut actual).unwrap();
+    reference.decode(&[0], &mut expected).unwrap();
+    assert_eq!(actual.planes, expected.planes);
+    assert!(actual.planes[0].iter().any(|&sample| sample != 0.0));
+}
+
+#[test]
 fn reset_drops_the_overlap() {
     let mut decoder = decoder(1, Limits::default()).unwrap();
     let mut frame = AudioFrame::default();

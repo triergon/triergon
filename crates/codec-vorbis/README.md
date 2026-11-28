@@ -55,8 +55,10 @@ layout holds) at any sample rate.
 - Over- and underspecified Huffman trees are refused except a single-entry codebook of
   length 1, which reads one bit (errata 20150226), and a codebook without used entries,
   from which nothing decodes.
-- Following FFmpeg 9.0.2: reads past the end of a packet return zero bits, so floor and
-  residue decode run to their end. Floor 0 curves are evaluated in single precision.
+- An exhausted floor packet contributes a silent block in every channel (Vorbis I
+  section 4.3.2). Residue reads past the packet end yield zero bits.
+  `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` also uses implied zero
+  bits while decoding floors. Floor 0 curves are evaluated in single precision.
 - Inverse coupling takes the positive branch only for a positive magnitude (Vorbis I
   section 4.3.5). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` takes that
   branch for either sign of zero as well.

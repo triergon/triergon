@@ -264,7 +264,14 @@ impl Decoder {
             ..
         } = self;
         let mapping = &setup.mappings[usize::from(mode.mapping)];
-        decode_floors(setup, mapping, r, floors).inspect_err(|_| out.clear())?;
+        let floors_read = decode_floors(setup, mapping, r, floors);
+        if r.overrun() && self.policy == Policy::Specification {
+            for floor in floors.iter_mut() {
+                floor.curve = Curve::Unused;
+            }
+            return self.synthesize(block, out).inspect_err(|_| out.clear());
+        }
+        floors_read.inspect_err(|_| out.clear())?;
         // Spectral lines past `coded` are zero in every channel until the transform.
         let coded = decode_residues(setup, mapping, r, half, floors, spectra, scratch);
         for step in mapping.coupling.iter().rev() {
