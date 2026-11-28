@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::harness::{features, report};
+use crate::fixtures::required_pins;
+use crate::harness::report;
 use crate::{fetch, sha256};
 
 const CORPUS: &str = ".research/subtitle-corpus";
@@ -60,27 +61,12 @@ pgs.main()
 ";
 
 pub(super) fn prepare(root: &Path) -> Result<(), String> {
-    let mut files = BTreeMap::new();
-    for input in features::required_inputs(root)? {
-        let (Ok(path), Some(pin)) = (input.path.strip_prefix(root), input.sha256) else {
-            continue;
-        };
-        if !path.starts_with(CORPUS)
-            || path.starts_with(".research/subtitle-corpus/fate")
-            || private_input(path)
-        {
-            continue;
-        }
-        if !path.components().all(|p| matches!(p, Component::Normal(_))) {
-            return Err(format!("{} escapes its corpus", path.display()));
-        }
-        if files
-            .insert(path.to_path_buf(), pin.clone())
-            .is_some_and(|old| old != pin)
-        {
-            return Err(format!("{}: conflicting subtitle pins", path.display()));
-        }
-    }
+    let files = required_pins(root, |path| {
+        (path.starts_with(CORPUS)
+            && !path.starts_with(".research/subtitle-corpus/fate")
+            && !private_input(path))
+        .then_some(path)
+    })?;
     if files.keys().all(|path| root.join(path).is_file()) {
         return verify_and_publish(root, root, &files);
     }
