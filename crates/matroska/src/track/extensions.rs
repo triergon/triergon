@@ -455,10 +455,8 @@ impl TrackExtensionsJob {
                     let charge = self
                         .pool
                         .reserve(size_of::<Data>() + 2 * size_of::<usize>())?;
-                    let mappings =
-                        std::mem::replace(&mut self.mappings, CopyVec::new(&self.pool)).finish()?;
-                    let unknown =
-                        std::mem::replace(&mut self.unknown, CopyVec::new(&self.pool)).finish()?;
+                    let mappings = self.mappings.take()?;
+                    let unknown = self.unknown.take()?;
                     self.result = Some(TrackExtensions(Arc::new(Data {
                         raw: self.raw.clone(),
                         maximum: self.maximum,

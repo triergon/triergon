@@ -74,12 +74,6 @@ impl<T: Copy> CopyVec<T> {
         self.operation = Some(Operation::Push(value));
         Ok(())
     }
-    pub(crate) fn finish(self) -> Result<BudgetVec<T>> {
-        if self.operation.is_some() || self.growth.is_some() {
-            return Err(Error::Invalid("copy arena is incomplete"));
-        }
-        Ok(self.data)
-    }
     /// The completed elements; the arena is left empty, on the same pool.
     pub(crate) fn take(&mut self) -> Result<BudgetVec<T>> {
         if self.operation.is_some() || self.growth.is_some() {
