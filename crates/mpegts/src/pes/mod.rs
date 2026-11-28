@@ -7,7 +7,8 @@ pub mod stream_id;
 pub use assembler::PesAssembler;
 pub(crate) use assembler::{FINITE_SURPLUS, UNBOUNDED_NON_VIDEO};
 pub(crate) use header::{
-    FORBIDDEN_TIME_FLAGS, PacketPrefix, START_CODE, START_CODE_PREFIX, TIMESTAMP_MARKERS,
+    FORBIDDEN_TIME_FLAGS, HeaderStage, HeaderTarget, PacketPrefix, START_CODE, START_CODE_PREFIX,
+    TIMESTAMP_MARKERS,
 };
 pub(crate) use header::{parse_header, parse_timed_header, timestamp_bits, timestamp_markers};
 

@@ -3,7 +3,7 @@ use super::{
     Arena, CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver, DemuxPayloadKind,
     DemuxSpan, Emission, Growth, PES_CORRUPT,
 };
-use crate::pes::HEADER_MAX;
+use crate::pes::{HEADER_MAX, HeaderTarget};
 use crate::{AssemblyStep, SourceRange, limit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, SourceLocation, WorkBudget};
@@ -135,7 +135,7 @@ impl DemuxObserver {
         self.active = true;
         self.raw_header = [0; HEADER_MAX];
         self.header_used = 0;
-        self.header_target = 6;
+        self.header_target = HeaderTarget::PACKET_PREFIX;
         self.header = None;
         self.declared_total = None;
         self.body_limit = None;

@@ -25,6 +25,42 @@ impl<'a> PacketPrefix<'a> {
     }
 }
 
+/// The next complete grammar boundary in a staged PES header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct HeaderTarget(usize);
+
+pub(crate) enum HeaderStage {
+    PacketPrefix,
+    OptionalPrefix,
+    OptionalData,
+}
+
+impl HeaderTarget {
+    pub(crate) const PACKET_PREFIX: Self = Self(6);
+    pub(crate) const OPTIONAL_PREFIX: Self = Self(9);
+
+    pub(crate) fn from_complete(header: &PesHeader) -> Self {
+        Self(header.as_bytes().len())
+    }
+
+    pub(crate) fn with_optional_data(length: u8) -> Self {
+        Self(Self::OPTIONAL_PREFIX.bytes() + usize::from(length))
+    }
+
+    pub(crate) const fn bytes(self) -> usize {
+        self.0
+    }
+
+    pub(crate) const fn stage(self) -> HeaderStage {
+        match self {
+            Self::PACKET_PREFIX => HeaderStage::PacketPrefix,
+            Self::OPTIONAL_PREFIX => HeaderStage::OptionalPrefix,
+            _ => HeaderStage::OptionalData,
+        }
+    }
+}
+
 /// A PES that does not begin with the start code prefix.
 pub(crate) const START_CODE: &str = "PES start code";
 

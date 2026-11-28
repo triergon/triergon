@@ -1,7 +1,9 @@
 //! The PES header of the packet being cut.
 use super::body::CONTINUATION_WITHOUT_PACKET;
 use super::{Arena, DemuxObserver, Follow};
-use crate::pes::{HEADER_MAX, PacketPrefix, parse_header, parse_timed_header};
+use crate::pes::{
+    HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, parse_header, parse_timed_header,
+};
 use crate::{SourceRange, commit_range, limit, prepare_range};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
@@ -44,7 +46,7 @@ impl DemuxObserver {
         self.follow = Follow::SkipToStart;
         self.origin = None;
         self.header_used = 0;
-        self.header_target = 6;
+        self.header_target = HeaderTarget::PACKET_PREFIX;
         self.declared_total = None;
         self.header_ranges.clear();
         true
@@ -97,7 +99,7 @@ impl DemuxObserver {
             .try_push(extent)
             .map_err(|error| error.error)?;
         self.header_used = used;
-        self.header_target = used;
+        self.header_target = HeaderTarget::from_complete(&header);
         self.declared_total = declared;
         self.body_limit = declared.map(|total| total - used);
         self.header = Some(header);
@@ -123,12 +125,12 @@ impl DemuxObserver {
     /// hold whole or that the whole-header path refuses. Kept apart from that path.
     #[inline(never)]
     fn poll_staged_header(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        if self.header_used == self.header_target {
+        if self.header_used == self.header_target.bytes() {
             if !work.try_charge(1) {
                 return Ok(false);
             }
-            match self.header_used {
-                6 => {
+            match self.header_target.stage() {
+                HeaderStage::PacketPrefix => {
                     let prefix = PacketPrefix::read(&self.raw_header).ok_or(START_CODE)?;
                     if prefix.stream_id() != self.scope.stream_id {
                         return Err(Error::Unsupported(
@@ -152,24 +154,24 @@ impl DemuxObserver {
                         }
                         self.declared_total = Some(total);
                     }
-                    self.header_target = 9;
+                    self.header_target = HeaderTarget::OPTIONAL_PREFIX;
                 }
-                9 => {
-                    self.header_target = 9 + usize::from(self.raw_header[8]);
-                    if self.header_target > self.limits.pes_bytes {
-                        return Err(limit(self.header_target, self.limits.pes_bytes));
+                HeaderStage::OptionalPrefix => {
+                    self.header_target = HeaderTarget::with_optional_data(self.raw_header[8]);
+                    if self.header_target.bytes() > self.limits.pes_bytes {
+                        return Err(limit(self.header_target.bytes(), self.limits.pes_bytes));
                     }
                     if self
                         .declared_total
-                        .is_some_and(|total| self.header_target > total)
+                        .is_some_and(|total| self.header_target.bytes() > total)
                     {
                         return Err(EXCEEDS_LENGTH);
                     }
-                    if self.header_target == 9 {
+                    if self.header_target == HeaderTarget::OPTIONAL_PREFIX {
                         self.finish_header()?;
                     }
                 }
-                _ => self.finish_header()?,
+                HeaderStage::OptionalData => self.finish_header()?,
             }
             return Ok(true);
         }
@@ -212,7 +214,7 @@ impl DemuxObserver {
             .as_ref()
             .ok_or(Error::Invalid("PES observer payload missing"))?
             .as_ref();
-        let count = (self.header_target - self.header_used)
+        let count = (self.header_target.bytes() - self.header_used)
             .min(payload.len() - pending.position)
             .min(work.remaining().min(HEADER_MAX as u64) as usize + 1);
         let bytes = &payload[pending.position..pending.position + count];
