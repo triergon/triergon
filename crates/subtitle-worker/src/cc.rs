@@ -14,7 +14,7 @@ use crate::container::{self, Packet, Result, Selection, Track, ts};
 use crate::sink::{EventHead, RectHead, RectKind, Sink};
 use crate::{Args, At, Prepared};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::Path;
 use triergon::{Budget, CodecId, TimeBase, WorkBudget};
 use triergon_mpegts::PacketFormat;
@@ -92,10 +92,22 @@ fn scc_track(bytes: &[u8]) -> Result<Track> {
 /// stream and a transport stream are fed to the extractor as they are read,
 /// so preparation never holds the whole video stream.
 fn video_track(file: &Path, ordinal: usize) -> Result<Track> {
-    let head = container::head(file)?;
+    let mut input = File::open(file)?;
+    let mut prefix = [0; 1024];
+    let mut rest = &mut prefix[..];
+    while !rest.is_empty() {
+        match input.read(rest) {
+            Ok(0) => break,
+            Ok(read) => rest = &mut rest[read..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let read = 1024 - rest.len();
+    let head = &prefix[..read];
     if head.starts_with(&[0, 0, 1, 0xb3]) {
         let mut extraction = Extraction::new(VideoCoding::Mpeg2Raw, (1, 1))?;
-        let mut input = File::open(file)?;
+        input.rewind()?;
         let mut chunk = vec![0; 32 * 1024];
         loop {
             let got = input.read(&mut chunk)?;
@@ -110,7 +122,8 @@ fn video_track(file: &Path, ordinal: usize) -> Result<Track> {
             })?;
         }
     }
-    if let Some(format) = PacketFormat::detect(&head) {
+    drop(input);
+    if let Some(format) = PacketFormat::detect(head) {
         let start = |stream: &ts::Stream| {
             Extraction::new(coding(stream.codec, &stream.configuration)?, (1, 90_000))
         };
