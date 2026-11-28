@@ -236,14 +236,16 @@ impl PesCutter {
     }
 
     fn data(&self, header: &[u8], pts: Option<u64>, dts: Option<u64>) -> Result<State> {
-        let declared = usize::from(u16::from_be_bytes([header[4], header[5]]));
-        let remaining = (declared != 0).then(|| (6 + declared).saturating_sub(header.len()));
+        let prefix = PacketPrefix::read(header).ok_or(Error::Invalid("PES start code"))?;
+        let remaining = prefix
+            .declared_total()
+            .map(|total| total.saturating_sub(header.len()));
         if remaining == Some(0) {
             return Ok(State::Idle);
         }
         Ok(State::Data {
             head: Head {
-                stream_id: header[3],
+                stream_id: prefix.stream_id(),
                 pts_raw33: pts,
                 dts_raw33: dts,
                 pcr_base: self.pcr_base,

@@ -23,6 +23,11 @@ impl<'a> PacketPrefix<'a> {
     pub(crate) fn packet_length(self) -> u16 {
         u16::from_be_bytes([self.0[4], self.0[5]])
     }
+
+    pub(crate) fn declared_total(self) -> Option<usize> {
+        let length = usize::from(self.packet_length());
+        (length != 0).then_some(HeaderTarget::PACKET_PREFIX.bytes() + length)
+    }
 }
 
 /// The next complete grammar boundary in a staged PES header.
@@ -125,7 +130,7 @@ pub(crate) fn parse_timed_header(
         return None;
     }
     let length = usize::from(u16::from_be_bytes([prefix[4], prefix[5]]));
-    let declared = (length != 0).then_some(length + 6);
+    let declared = (length != 0).then_some(length + HeaderTarget::PACKET_PREFIX.bytes());
     if declared.is_some_and(|total| total < used || total > maximum) {
         return None;
     }

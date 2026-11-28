@@ -748,8 +748,15 @@ impl PesAssembler {
                         {
                             return Err(Error::Unsupported("PES stream-id syntax"));
                         }
-                        let length = usize::from(prefix.packet_length());
-                        if length == 0 {
+                        if let Some(total) = prefix.declared_total() {
+                            if total > self.limits.pes_bytes {
+                                return Err(limit(total, self.limits.pes_bytes));
+                            }
+                            if total < HeaderTarget::OPTIONAL_PREFIX.bytes() {
+                                return Err(Error::Invalid("PES optional-header length"));
+                            }
+                            self.total = Some(total);
+                        } else {
                             // H.222.0 §2.4.3.7 reserves this syntax for TS video.
                             let video = self.video && stream_id::VIDEO.contains(&id);
                             let recovered_adts =
@@ -757,15 +764,6 @@ impl PesAssembler {
                             if !video && !recovered_adts {
                                 return Err(UNBOUNDED_NON_VIDEO);
                             }
-                        } else {
-                            let total = 6 + length;
-                            if total > self.limits.pes_bytes {
-                                return Err(limit(total, self.limits.pes_bytes));
-                            }
-                            if total < 9 {
-                                return Err(Error::Invalid("PES optional-header length"));
-                            }
-                            self.total = Some(total);
                         }
                         self.header_target = HeaderTarget::OPTIONAL_PREFIX;
                     }

@@ -854,7 +854,10 @@ impl TransportFaultJob {
                 }
                 FaultPhase::CheckPrefix => {
                     let minimum = if OPCR_VIEW { 14 } else { 9 };
-                    if body.len() < minimum || body[..4] != [0, 0, 1, stream_id::VIDEO_FIRST] {
+                    if body.len() < minimum
+                        || crate::pes::PacketPrefix::read(body)
+                            .is_none_or(|prefix| prefix.stream_id() != stream_id::VIDEO_FIRST)
+                    {
                         return Err(Error::Unsupported(if OPCR_VIEW {
                             "rejected carrier lacks a complete AVC PES header"
                         } else {
@@ -864,8 +867,10 @@ impl TransportFaultJob {
                     FaultPhase::CheckLength
                 }
                 FaultPhase::CheckLength => {
-                    let declared = usize::from(u16::from_be_bytes([body[4], body[5]]));
-                    if declared == 0 || declared + 6 != body.len() {
+                    if crate::pes::PacketPrefix::read(body)
+                        .and_then(crate::pes::PacketPrefix::declared_total)
+                        != Some(body.len())
+                    {
                         return Err(Error::Unsupported(if OPCR_VIEW {
                             "rejected carrier does not contain one complete finite PES"
                         } else {
@@ -890,7 +895,7 @@ impl TransportFaultJob {
                             "selected diagnostic additional header fault/context"
                         }));
                     }
-                    self.header_len = 9 + usize::from(body[8]);
+                    self.header_len = crate::pes::HeaderTarget::with_optional_data(body[8]).bytes();
                     if !OPCR_VIEW && body.len() <= self.header_len {
                         return Err(Error::Unsupported(
                             "selected diagnostic empty/truncated PES unobserved",

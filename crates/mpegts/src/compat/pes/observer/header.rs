@@ -137,19 +137,18 @@ impl DemuxObserver {
                             "PES header stream ID disagrees with the selected carriage",
                         ));
                     }
-                    let length = usize::from(prefix.packet_length());
-                    if length == 0 && self.finite_private() {
+                    let declared = prefix.declared_total();
+                    if declared.is_none() && self.finite_private() {
                         return Err(self.finite_private_error(
                             "private audio PES requires a declared packet length",
                             "DVB subtitle PES requires a declared packet length",
                         ));
                     }
-                    if length != 0 {
-                        let total = length + 6;
+                    if let Some(total) = declared {
                         if total > self.limits.pes_bytes {
                             return Err(limit(total, self.limits.pes_bytes));
                         }
-                        if total < 9 {
+                        if total < HeaderTarget::OPTIONAL_PREFIX.bytes() {
                             return Err(Error::Invalid("PES optional-header length"));
                         }
                         self.declared_total = Some(total);
