@@ -27,7 +27,7 @@ static CANCEL: AtomicBool = AtomicBool::new(true);
 
 fn policy(pool: &Budget, options: PesFaultPolicy) -> TransportFaultRecovery {
     TransportFaultRecovery::with_policy(
-        DemuxObserver::new(
+        DemuxObserver::new_registered(
             DemuxScope {
                 program: 1,
                 pid: 256,
@@ -36,6 +36,7 @@ fn policy(pool: &Budget, options: PesFaultPolicy) -> TransportFaultRecovery {
                 entity: SourceId(1),
                 epochs: EPOCHS,
             },
+            triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
             pool.clone(),
             ParseLimits::default(),
         )
@@ -978,7 +979,7 @@ fn a_bare_observer_crosses_a_pcr_discontinuity_that_starts_a_pes() {
         for (window, grant) in [(1, 1), (4096, 4096)] {
             let pool = Budget::new(1 << 20).unwrap();
             let mut source = Source::new(data, &pool, window, grant);
-            let mut observer = DemuxObserver::new(
+            let mut observer = DemuxObserver::new_registered(
                 DemuxScope {
                     program: 1,
                     pid: 256,
@@ -987,6 +988,7 @@ fn a_bare_observer_crosses_a_pcr_discontinuity_that_starts_a_pes() {
                     entity: SourceId(1),
                     epochs: EPOCHS,
                 },
+                triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
                 pool.clone(),
                 ParseLimits::default(),
             )
@@ -1050,7 +1052,7 @@ fn a_pcr_discontinuity_inside_a_pes_stays_refused() {
     data[next..next + 188].copy_from_slice(&moved);
     let pool = Budget::new(1 << 20).unwrap();
     let mut source = Source::new(&data, &pool, 4096, 4096);
-    let mut observer = DemuxObserver::new(
+    let mut observer = DemuxObserver::new_registered(
         DemuxScope {
             program: 1,
             pid: 256,
@@ -1059,6 +1061,7 @@ fn a_pcr_discontinuity_inside_a_pes_stays_refused() {
             entity: SourceId(1),
             epochs: EPOCHS,
         },
+        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
         pool.clone(),
         ParseLimits::default(),
     )

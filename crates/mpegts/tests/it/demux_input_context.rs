@@ -47,8 +47,9 @@ fn complete(i: &InputCursor, w: &InputWindow, format: PacketFormat) -> InputCont
     }
 }
 fn observer(b: &Budget) -> DemuxObserver {
-    DemuxObserver::new(
+    DemuxObserver::new_registered(
         super::support::avc_scope(SourceEpochs::default()),
+        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
         b.clone(),
         ParseLimits::default(),
     )

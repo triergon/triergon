@@ -520,25 +520,6 @@ impl DemuxObserver {
         Self::admitted(scope, budget, limits)
     }
 
-    /// An observer of AVC video on the scope's PID: stream type 0x1B with stream ID 0xE0.
-    ///
-    /// Fails with `Invalid` for program 0, a PID above 0x1FFE or invalid `limits`, and with
-    /// `Unsupported` for another stream type or stream ID.
-    pub fn new(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Result<Self> {
-        if scope.program == 0 {
-            return Err(Error::Invalid(
-                "PES observer requires a nonzero program number",
-            ));
-        }
-        checked_pid(scope.pid)?;
-        if scope.stream_type != stream_type::H264 || scope.stream_id != stream_id::VIDEO_FIRST {
-            return Err(Error::Unsupported(
-                "AVC PES requires PMT stream type 0x1b and PES stream ID 0xe0",
-            ));
-        }
-        limits.validate()?;
-        Self::admitted(scope, budget, limits)
-    }
     fn admitted(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Result<Self> {
         Ok(Self {
             scope,
@@ -976,7 +957,7 @@ mod tests {
             configuration: 0,
             clock: 0,
         };
-        let observer = DemuxObserver::new(
+        let observer = DemuxObserver::new_registered(
             DemuxScope {
                 program: 1,
                 pid: 256,
@@ -985,6 +966,7 @@ mod tests {
                 entity: SourceId(1),
                 epochs,
             },
+            RegisteredCarriage::Avc,
             pool.clone(),
             ParseLimits::default(),
         )
@@ -1454,7 +1436,7 @@ mod tests {
             configuration: 0,
             clock: 0,
         };
-        let mut observer = DemuxObserver::new(
+        let mut observer = DemuxObserver::new_registered(
             DemuxScope {
                 program: 1,
                 pid: 256,
@@ -1463,6 +1445,7 @@ mod tests {
                 entity,
                 epochs,
             },
+            RegisteredCarriage::Avc,
             pool.clone(),
             ParseLimits::default(),
         )

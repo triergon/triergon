@@ -655,10 +655,18 @@ impl Observer {
         let budget = input.budget().clone();
         let limits = ParseLimits::default();
         let mut demux = match (form, registered) {
-            (ObserverForm::Unregistered, _) => match DemuxObserver::new(scope, budget, limits) {
-                Err(Error::Unsupported(_)) if request.scope_refusal => return Ok(None),
-                result => result,
-            },
+            (ObserverForm::Unregistered, _) => {
+                // The unregistered view admits only the AVC carriage.
+                if registered != Some(RegisteredCarriage::Avc) {
+                    if request.scope_refusal {
+                        return Ok(None);
+                    }
+                    return Err(Error::Unsupported(
+                        "AVC PES requires PMT stream type 0x1b and PES stream ID 0xe0",
+                    ));
+                }
+                DemuxObserver::new_registered(scope, RegisteredCarriage::Avc, budget, limits)
+            }
             (_, Some(carriage)) => DemuxObserver::new_registered(scope, carriage, budget, limits),
             (_, None) => {
                 let program = map.program_descriptors.as_ref();

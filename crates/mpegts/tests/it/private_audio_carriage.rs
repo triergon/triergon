@@ -340,13 +340,19 @@ fn audio_original_source_operation_retains_unspecified_namespace_unknown_dts_and
 }
 
 #[test]
-fn audio_legacy_new_remains_h264_only() {
+fn registered_avc_refuses_the_audio_scope() {
     for case in CASES {
         let budget = Budget::new(4096).unwrap();
         let used = budget.used();
         assert_eq!(
-            DemuxObserver::new(scope(case), budget.clone(), ParseLimits::default()).unwrap_err(),
-            Error::Unsupported("AVC PES requires PMT stream type 0x1b and PES stream ID 0xe0")
+            DemuxObserver::new_registered(
+                scope(case),
+                triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+                budget.clone(),
+                ParseLimits::default()
+            )
+            .unwrap_err(),
+            Error::Invalid("registered PES carriage disagrees with the PMT stream type")
         );
         assert_eq!(budget.used(), used);
     }

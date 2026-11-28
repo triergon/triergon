@@ -1083,7 +1083,7 @@ mod tests {
             epochs,
             byte_run_epoch: None,
         };
-        let mut observer = DemuxObserver::new(
+        let mut observer = DemuxObserver::new_registered(
             DemuxScope {
                 program: 1,
                 pid: 256,
@@ -1092,6 +1092,7 @@ mod tests {
                 entity,
                 epochs,
             },
+            crate::compat::pes::RegisteredCarriage::Avc,
             pool.clone(),
             ParseLimits::default(),
         )

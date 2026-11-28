@@ -37,7 +37,13 @@ fn input(source: &[u8], format: PacketFormat, budget: &Budget) -> Vec<TransportP
 }
 
 fn observer(budget: &Budget) -> DemuxObserver {
-    DemuxObserver::new(scope(), budget.clone(), ParseLimits::default()).unwrap()
+    DemuxObserver::new_registered(
+        scope(),
+        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+        budget.clone(),
+        ParseLimits::default(),
+    )
+    .unwrap()
 }
 
 fn drain(observer: &mut DemuxObserver, ended: bool) -> Vec<DemuxPacket> {
@@ -580,7 +586,13 @@ fn configured_payload_limit_is_not_bypassed_by_demux_view() {
         pes_bytes: 100,
         ..ParseLimits::default()
     };
-    let mut observer = DemuxObserver::new(scope(), budget.clone(), limits).unwrap();
+    let mut observer = DemuxObserver::new_registered(
+        scope(),
+        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+        budget.clone(),
+        limits,
+    )
+    .unwrap();
     observer.push(packets[2].clone(), context(2)).unwrap();
     let mut found = false;
     for _ in 0..1000 {
@@ -678,9 +690,14 @@ fn unproven_stream_profile_is_an_explicit_nonpass() {
     let mut unproven = scope();
     unproven.stream_type = 0x24;
     assert!(matches!(
-        DemuxObserver::new(unproven, budget, ParseLimits::default()),
-        Err(Error::Unsupported(
-            "AVC PES requires PMT stream type 0x1b and PES stream ID 0xe0"
+        DemuxObserver::new_registered(
+            unproven,
+            triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            budget,
+            ParseLimits::default()
+        ),
+        Err(Error::Invalid(
+            "registered PES carriage disagrees with the PMT stream type"
         ))
     ));
 }

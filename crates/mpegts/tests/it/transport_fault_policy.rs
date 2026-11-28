@@ -23,7 +23,13 @@ fn context(ordinal: u64) -> SourceContext {
     super::support::context(ordinal, EPOCHS)
 }
 fn observer(budget: &Budget, limits: ParseLimits) -> DemuxObserver {
-    DemuxObserver::new(super::support::avc_scope(EPOCHS), budget.clone(), limits).unwrap()
+    DemuxObserver::new_registered(
+        super::support::avc_scope(EPOCHS),
+        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+        budget.clone(),
+        limits,
+    )
+    .unwrap()
 }
 fn source(data: &[u8], budget: &Budget) -> Vec<(TraceEvent, SourceContext)> {
     let backing = Bytes::copy_from_slice(budget, data).unwrap();

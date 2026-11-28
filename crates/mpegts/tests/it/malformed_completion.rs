@@ -201,8 +201,13 @@ impl Run {
                                     epochs: context.epochs,
                                 };
                                 let mut observer = TransportFaultRecovery::new(
-                                    DemuxObserver::new(scope, pool.clone(), ParseLimits::default())
-                                        .unwrap(),
+                                    DemuxObserver::new_registered(
+                                        scope,
+                                        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+                                        pool.clone(),
+                                        ParseLimits::default(),
+                                    )
+                                    .unwrap(),
                                 )
                                 .unwrap();
                                 observer.bind_source_input(observed.input()).unwrap();
