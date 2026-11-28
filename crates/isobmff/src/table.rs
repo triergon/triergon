@@ -10,11 +10,13 @@ use crate::{
     policy,
     sample::SampleSpan,
 };
-use recovery::{InitialDescriptionDiagnostic, RunCoverage, RunKind, SyncDiagnostic};
+use diagnostics::{RunCoverage, RunKind, SyncDiagnostic};
+use recovery::InitialDescriptionDiagnostic;
 use rows::{Ctts, Offsets, Sizes, Words};
 use std::mem;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 
+pub(crate) mod diagnostics;
 #[path = "compat/mov/recovery/mod.rs"]
 pub(crate) mod recovery;
 pub(crate) mod rows;

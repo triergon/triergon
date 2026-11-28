@@ -138,6 +138,7 @@ pub mod mov {
             RecoverySampleRead, RecoveryTrackHeader, ShortSample,
         };
         pub use super::physical_read::{PhysicalPayload, PhysicalRead, PhysicalReader};
+        pub use crate::table::diagnostics::{RunCoverage, RunKind, SyncDiagnostic};
         pub use crate::table::recovery::{
             DescriptionAssociation, DescriptionContext, DescriptionEmission, DescriptionEvent,
             DescriptionIndexCursor, DescriptionIndexEntry, DescriptionIndexEvent,
@@ -145,8 +146,8 @@ pub mod mov {
             DescriptionRecoveryTable, DescriptionRowDiagnostic, DirectAssociation, DirectContext,
             DirectIndexCursor, DirectIndexEntry, DirectOccurrence, DirectPacketCursor, DirectRead,
             InitialDescriptionDiagnostic, RecoveryIndexCursor, RecoveryIndexEntry,
-            RecoveryOccurrence, RecoveryPacketCursor, RecoverySourceCursor, RunCoverage, RunKind,
-            RunRecoveryBuilder, RunRecoveryTable, SyncDiagnostic,
+            RecoveryOccurrence, RecoveryPacketCursor, RecoverySourceCursor, RunRecoveryBuilder,
+            RunRecoveryTable,
         };
     }
 
