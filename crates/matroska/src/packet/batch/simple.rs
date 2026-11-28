@@ -33,7 +33,6 @@ pub(crate) enum SimpleProgress {
 pub(crate) struct SimplePacketJob {
     source: SharedBytes,
     configuration: Option<Configuration>,
-    block_bytes: usize,
     phase: SimplePhase,
     cluster_ticks: u64,
     scale: u64,
@@ -60,7 +59,6 @@ impl SimplePacketJob {
             cluster_ticks,
             scale,
             Some(configuration),
-            limits,
         ))
     }
     /// The containing Reader retains the same immutable configuration while
@@ -74,19 +72,17 @@ impl SimplePacketJob {
         pool: &Budget,
     ) -> Result<Self> {
         validate_batch_input(&source, configuration, limits, scale, pool)?;
-        Ok(Self::prepared(source, cluster_ticks, scale, None, limits))
+        Ok(Self::prepared(source, cluster_ticks, scale, None))
     }
     fn prepared(
         source: SharedBytes,
         cluster_ticks: u64,
         scale: u64,
         configuration: Option<Configuration>,
-        limits: Limits,
     ) -> Self {
         Self {
             source,
             configuration,
-            block_bytes: limits.block_bytes,
             phase: SimplePhase::Header,
             cluster_ticks,
             scale,
@@ -265,7 +261,6 @@ impl SimplePacketJob {
                 return Ok(SimpleProgress::Yield);
             }
             let track = &self.configuration(borrowed)?.tracks()[self.track];
-            crate::step::check_byte_limit(0, self.block_bytes)?;
             let fields = FrameParameters {
                 cluster_ticks: self.cluster_ticks,
                 offset: self.offset,
