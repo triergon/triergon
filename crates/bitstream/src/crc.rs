@@ -30,20 +30,18 @@ const fn msb_table(width: u32, polynomial: u32) -> [u32; 256] {
 /// `k` zero bytes.
 const fn a52_tables() -> [[u16; 256]; 4] {
     let wide = msb_table(16, 0x8005);
-    let mut first = [0; 256];
+    let mut tables = [[0; 256]; 4];
     let mut byte = 0;
-    while byte < first.len() {
-        first[byte] = wide[byte] as u16;
+    while byte < 256 {
+        tables[0][byte] = wide[byte] as u16;
         byte += 1;
     }
-    let mut tables = [[0; 256]; 4];
-    tables[0] = first;
     let mut k = 1;
     while k < 4 {
         let mut byte = 0;
         while byte < 256 {
             let previous = tables[k - 1][byte];
-            tables[k][byte] = (previous << 8) ^ first[(previous >> 8) as usize];
+            tables[k][byte] = (previous << 8) ^ tables[0][(previous >> 8) as usize];
             byte += 1;
         }
         k += 1;
@@ -242,16 +240,11 @@ impl Crc32Mpeg {
 }
 
 static IEEE: [u32; 256] = {
+    let normal = msb_table(32, 0x04c1_1db7);
     let mut table = [0; 256];
     let mut byte = 0;
     while byte < 256 {
-        let mut register = byte as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            register = (register >> 1) ^ if register & 1 != 0 { 0xedb8_8320 } else { 0 };
-            bit += 1;
-        }
-        table[byte] = register;
+        table[byte] = normal[(byte as u8).reverse_bits() as usize].reverse_bits();
         byte += 1;
     }
     table
