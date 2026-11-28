@@ -90,7 +90,6 @@ pub(in super::super) fn compute_segments(
     for &contour in hints.contours.as_slice() {
         let mut point = contour;
         let mut last = points[point].prev;
-        let mut on_edge = false;
         let mut extent = Extent::EMPTY;
         let mut previous_extent = Extent::EMPTY;
         let mut previous: Option<usize> = None;
@@ -115,7 +114,7 @@ pub(in super::super) fn compute_segments(
         last = point;
         let mut passed = false;
         loop {
-            if on_edge && let Some(index) = current {
+            if let Some(index) = current {
                 let p = points[point];
                 extent.min_pos = extent.min_pos.min(p.u);
                 extent.max_pos = extent.max_pos.max(p.u);
@@ -160,7 +159,6 @@ pub(in super::super) fn compute_segments(
                             segments.pop();
                         }
                     }
-                    on_edge = false;
                     current = None;
                 }
             }
@@ -174,7 +172,7 @@ pub(in super::super) fn compute_segments(
             // A new segment where the out direction is the major one, or
             // at a one-point contour.
             if p.flags & point::IGNORE == 0
-                && !on_edge
+                && current.is_none()
                 && (p.out_dir.abs() == major_dir || point == p.prev)
             {
                 if segments.len() > 1000 {
@@ -211,7 +209,6 @@ pub(in super::super) fn compute_segments(
                         p.v
                     },
                 };
-                on_edge = true;
                 current = Some(index);
                 if point == p.prev {
                     // A one-point contour, without a direction.
@@ -223,7 +220,6 @@ pub(in super::super) fn compute_segments(
                     segment.min_coord = p.v as i16;
                     segment.max_coord = p.v as i16;
                     segment.height = 0;
-                    on_edge = false;
                     current = None;
                 }
             }
