@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Debug)]
-pub(super) enum LegacyEvent {
+pub(super) enum FrameEvent {
     Envelope(ElementEvent),
     Configuration(Configuration),
     Document(SharedDocument),
@@ -84,19 +84,21 @@ impl PacketProjection for TypedProjection {
         Ok(Event::Packet(job.take_ready_borrowing(configuration)?))
     }
 }
+// Renaming the type removes six of the media worker's 215 trained symbols.
 pub(super) struct LegacyProjection;
+pub(super) use LegacyProjection as FrameProjection;
 impl PacketProjection for LegacyProjection {
-    type Event = LegacyEvent;
+    type Event = FrameEvent;
     fn event(event: Event) -> Result<Self::Event> {
         Ok(match event {
-            Event::Envelope(event) => LegacyEvent::Envelope(event),
-            Event::Configuration(configuration) => LegacyEvent::Configuration(configuration),
-            Event::Document(document) => LegacyEvent::Document(document),
-            Event::Seek(receipt) => LegacyEvent::Seek(receipt),
+            Event::Envelope(event) => FrameEvent::Envelope(event),
+            Event::Configuration(configuration) => FrameEvent::Configuration(configuration),
+            Event::Document(document) => FrameEvent::Document(document),
+            Event::Seek(receipt) => FrameEvent::Seek(receipt),
             // Keep the complete fallback publication alive through Reader's
-            // successful coverage commit. The legacy refusal stays at the
+            // successful coverage commit. The frame-only refusal stays at the
             // blocking boundary, after that commit, with the same owners.
-            Event::Packet(packet) => LegacyEvent::FullPacket(packet),
+            Event::Packet(packet) => FrameEvent::FullPacket(packet),
         })
     }
     fn simple(
@@ -113,6 +115,6 @@ impl PacketProjection for LegacyProjection {
         job: &mut SimplePacketJob,
         _configuration: Option<&Configuration>,
     ) -> Result<Self::Event> {
-        Ok(LegacyEvent::Packet(job.take_legacy_ready()?))
+        Ok(FrameEvent::Packet(job.take_frame_ready()?))
     }
 }

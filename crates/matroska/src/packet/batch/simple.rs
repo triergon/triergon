@@ -386,7 +386,7 @@ impl SimplePacketJob {
     /// Plain SimpleBlocks have no group state or additions. The same staged
     /// packet already contains the validated timing/source facts and owner.
     #[inline(always)]
-    pub(crate) fn take_legacy_ready(&mut self) -> Result<Packet> {
+    pub(crate) fn take_frame_ready(&mut self) -> Result<Packet> {
         let packet = self.take_packet_ready()?;
         let configuration = self.configuration.take();
         drop(configuration);

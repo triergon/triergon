@@ -270,34 +270,34 @@ impl<R: Read> BlockingReader<R> {
                 let refill = match self.reader.header_refill_for_request(&request)? {
                     Some(plan) => Some(plan),
                     None if discard && self.input.owned_source().is_some() => {
-                        self.reader.blocking_seek_discard_refill(&request)?
+                        self.reader.seek_discard_refill(&request)?
                     }
-                    None => self.reader.blocking_seek_header_refill(&request)?,
+                    None => self.reader.seek_header_refill(&request)?,
                 };
                 let reposition = self.reposition();
                 let result = if let Some(plan) = refill.as_ref().filter(|_| discard) {
-                    self.input.feed_typed_discard_refill(
+                    self.input.feed_discard_refill(
                         self.reader.stream.envelope.range_input(),
                         plan,
                         cancel,
                         reposition,
                     )
                 } else if let Some(plan) = refill {
-                    self.input.feed_typed_header_refill(
+                    self.input.feed_header_refill(
                         self.reader.stream.envelope.range_input(),
                         &plan,
                         cancel,
                         reposition,
                     )
                 } else if discard {
-                    self.input.feed_typed_discard_request(
+                    self.input.feed_discard_request(
                         self.reader.stream.envelope.range_input(),
                         &request,
                         cancel,
                         reposition,
                     )
                 } else {
-                    self.input.feed_typed_request(
+                    self.input.feed_request(
                         self.reader.stream.envelope.range_input(),
                         &request,
                         header,
@@ -454,9 +454,9 @@ impl<R: Read> BlockingReader<R> {
         }
         self.skip_seek_events();
         loop {
-            match self.poll_projected::<LegacyProjection>(cancel, false)? {
-                Step::Ready(LegacyEvent::Packet(packet)) => return Ok(Some(packet)),
-                Step::Ready(LegacyEvent::FullPacket(packet)) => {
+            match self.poll_projected::<FrameProjection>(cancel, false)? {
+                Step::Ready(FrameEvent::Packet(packet)) => return Ok(Some(packet)),
+                Step::Ready(FrameEvent::FullPacket(packet)) => {
                     if packet.group.as_ref().is_some_and(|group| {
                         group.additions().len() != 0 || group.codec_state().is_some()
                     }) {
@@ -466,10 +466,10 @@ impl<R: Read> BlockingReader<R> {
                     }
                     return Ok(Some(packet.packet));
                 }
-                Step::Ready(LegacyEvent::Envelope(event)) => drop(event),
-                Step::Ready(LegacyEvent::Configuration(configuration)) => drop(configuration),
-                Step::Ready(LegacyEvent::Document(document)) => drop(document),
-                Step::Ready(LegacyEvent::Seek(receipt)) => {
+                Step::Ready(FrameEvent::Envelope(event)) => drop(event),
+                Step::Ready(FrameEvent::Configuration(configuration)) => drop(configuration),
+                Step::Ready(FrameEvent::Document(document)) => drop(document),
+                Step::Ready(FrameEvent::Seek(receipt)) => {
                     let _ = receipt;
                 }
                 Step::End(_) => return Ok(None),

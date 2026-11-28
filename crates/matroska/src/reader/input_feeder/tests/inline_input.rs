@@ -54,7 +54,7 @@ fn inline_header_supply_progresses_with_only_the_pool_control_charge() {
     let request = input.request();
     assert!(matches!(
         feeder
-            .feed_typed_request(&mut input, &request, true, &cancel, None)
+            .feed_request(&mut input, &request, true, &cancel, None)
             .unwrap(),
         FeedStep::Provided
     ));
@@ -90,7 +90,7 @@ fn inline_header_supply_progresses_with_only_the_pool_control_charge() {
     ));
     assert!(matches!(
         feeder
-            .feed_typed_request(&mut input, &request, true, &cancel, None)
+            .feed_request(&mut input, &request, true, &cancel, None)
             .unwrap(),
         FeedStep::End
     ));
@@ -147,7 +147,7 @@ fn tiny_typed_body_keeps_its_owned_freeze_retry_and_alias_lifetime() {
     for _ in 0..2 {
         assert!(matches!(
             feeder
-                .feed_typed_request(&mut input, &request, false, &cancel, None)
+                .feed_request(&mut input, &request, false, &cancel, None)
                 .unwrap(),
             FeedStep::Backpressure { .. }
         ));
@@ -159,7 +159,7 @@ fn tiny_typed_body_keeps_its_owned_freeze_retry_and_alias_lifetime() {
     drop(feeder.reader_mut().blocker.take());
     assert!(matches!(
         feeder
-            .feed_typed_request(&mut input, &request, false, &cancel, None)
+            .feed_request(&mut input, &request, false, &cancel, None)
             .unwrap(),
         FeedStep::Provided
     ));
@@ -237,7 +237,7 @@ fn inline_header_cancellation_after_read_is_sticky_without_publication() {
     .unwrap();
     let request = input.request();
     assert!(matches!(
-        feeder.feed_typed_request(&mut input, &request, true, &cancel, None),
+        feeder.feed_request(&mut input, &request, true, &cancel, None),
         Err(Error::Cancelled)
     ));
     assert_eq!(input.position(), 0);
@@ -246,7 +246,7 @@ fn inline_header_cancellation_after_read_is_sticky_without_publication() {
     assert_eq!(feeder.reader_mut().reads, 1);
     cancel.store(false, Ordering::Relaxed);
     assert!(matches!(
-        feeder.feed_typed_request(&mut input, &request, true, &cancel, None),
+        feeder.feed_request(&mut input, &request, true, &cancel, None),
         Err(Error::Cancelled)
     ));
     assert_eq!(feeder.reader_mut().reads, 1);
@@ -277,7 +277,7 @@ fn inline_header_transport_failure_never_becomes_eof() {
     let cancel = AtomicBool::new(false);
     let request = input.request();
     assert!(matches!(
-        feeder.feed_typed_request(&mut input, &request, true, &cancel, None),
+        feeder.feed_request(&mut input, &request, true, &cancel, None),
         Err(Error::Io(_))
     ));
     assert!(matches!(

@@ -483,7 +483,7 @@ impl Reader {
             stream.last_location = None;
             stream.replay_prefix = None;
             stream.scan_remaining = None;
-            stream.state_coverage_contiguous = false;
+            stream.codec_state_coverage_contiguous = false;
             if let Some(index) = &mut stream.seek_index
                 && index.is_collecting()
             {
@@ -666,7 +666,7 @@ impl Operation {
             // ALL tracks, including audio/subtitle state left by an earlier
             // read or a private seek scan. Cue state in this first Cluster was
             // checked by the forward validator; no prefix input is missing.
-            let changed = stream.state_seen
+            let changed = stream.codec_state_seen
                 || stream
                     .configuration
                     .as_ref()
@@ -688,11 +688,11 @@ impl Operation {
         } else {
             location.block_offset()
         };
-        let needs_epoch = stream.state_seen
+        let needs_epoch = stream.codec_state_seen
             || self.reference.is_some_and(|reference| {
-                reference.state != 0 || reference.block >= stream.state_coverage_end
+                reference.state != 0 || reference.block >= stream.codec_state_coverage_end
             })
-            || replay_offset > stream.state_coverage_end;
+            || replay_offset > stream.codec_state_coverage_end;
         if !needs_epoch {
             return Ok(SeekStage::Receipt(receipt));
         }
@@ -742,7 +742,9 @@ impl Operation {
         plan: SeekPlan,
         policy: ScanPlan,
     ) -> Result<Option<SeekReceipt>> {
-        if !policy.replay_whole_cluster || plan.subtitle_recovery_delay_ns != 0 || stream.state_seen
+        if !policy.replay_whole_cluster
+            || plan.subtitle_recovery_delay_ns != 0
+            || stream.codec_state_seen
         {
             return Ok(None);
         }

@@ -181,8 +181,8 @@ fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
     }
     assert_eq!(*old_io.borrow(), *new_io.borrow());
     assert_eq!(
-        old.reader.stream.state_coverage_end,
-        new.reader.stream.state_coverage_end
+        old.reader.stream.codec_state_coverage_end,
+        new.reader.stream.codec_state_coverage_end
     );
     assert_eq!(new.reader.failed(), old.reader.failed() && !refused_frame);
     assert_eq!(old.reader.position(), new.reader.position());
@@ -242,8 +242,8 @@ fn legacy_projection_refusal_keeps_following_seek_io_receipt_and_source_state() 
         ))
     ));
     assert_eq!(
-        old.reader.stream.state_coverage_end,
-        new.reader.stream.state_coverage_end
+        old.reader.stream.codec_state_coverage_end,
+        new.reader.stream.codec_state_coverage_end
     );
     assert!(!new.reader.failed());
     let a = old.seek_previous(0, 0, &cancel).unwrap();
@@ -370,14 +370,14 @@ fn quantum<D: PacketProjection>(
         let refill = reader.reader.header_refill_for_request(&request)?;
         let reposition = reader.reposition();
         let result = if let Some(plan) = refill {
-            reader.input.feed_typed_header_refill(
+            reader.input.feed_header_refill(
                 reader.reader.stream.envelope.range_input(),
                 &plan,
                 &AtomicBool::new(false),
                 reposition,
             )
         } else {
-            reader.input.feed_typed_request(
+            reader.input.feed_request(
                 reader.reader.stream.envelope.range_input(),
                 &request,
                 header,
@@ -408,7 +408,7 @@ fn paused_plain<D: PacketProjection>() -> BlockingReader<Recorded> {
 }
 #[test]
 fn legacy_projection_omits_only_unused_plain_snapshot_and_preserves_typed_owner_graph() {
-    let legacy = paused_plain::<LegacyProjection>();
+    let legacy = paused_plain::<FrameProjection>();
     let typed = paused_plain::<TypedProjection>();
     let State::Simple(a) = &legacy.reader.stream.state else {
         panic!("missing legacy simple")
@@ -424,7 +424,7 @@ fn legacy_projection_omits_only_unused_plain_snapshot_and_preserves_typed_owner_
 }
 #[test]
 fn legacy_projection_switch_during_real_pressure_does_not_change_walk_graph_before_ready() {
-    let mut reader = paused_plain::<LegacyProjection>();
+    let mut reader = paused_plain::<FrameProjection>();
     let pool = reader.budget().clone();
     let blocker = pool.reserve(pool.available()).unwrap();
     assert!(matches!(pool.reserve(1), Err(Error::Backpressure { .. })));
@@ -461,7 +461,7 @@ fn legacy_projection_borrowed_lace_promotion_restores_owned_full_snapshot() {
             assert!(job.storage_slots().unwrap() > 0);
             break;
         }
-        let _ = quantum::<LegacyProjection>(&mut reader, 1).unwrap();
+        let _ = quantum::<FrameProjection>(&mut reader, 1).unwrap();
     }
     assert!(matches!(reader.reader.stream.state, State::Packet(_)));
     let packet = reader
@@ -473,10 +473,10 @@ fn legacy_projection_borrowed_lace_promotion_restores_owned_full_snapshot() {
 }
 #[test]
 fn legacy_projection_zero_one_work_and_cancel_keep_pending_packet_unpublished() {
-    let mut reader = paused_plain::<LegacyProjection>();
+    let mut reader = paused_plain::<FrameProjection>();
     let position = reader.reader.position();
     assert!(matches!(
-        quantum::<LegacyProjection>(&mut reader, 0).unwrap(),
+        quantum::<FrameProjection>(&mut reader, 0).unwrap(),
         Step::Yield
     ));
     assert_eq!(reader.reader.position(), position);
@@ -577,11 +577,11 @@ fn legacy_projection_additions_refusal_preserves_noninitial_cue_zero_state_epoch
             "Block additions/CodecState require next_typed_packet"
         ))
     ));
-    assert!(!old.reader.stream.state_seen);
-    assert!(!new.reader.stream.state_seen);
+    assert!(!old.reader.stream.codec_state_seen);
+    assert!(!new.reader.stream.codec_state_seen);
     assert_eq!(
-        old.reader.stream.state_coverage_end,
-        new.reader.stream.state_coverage_end
+        old.reader.stream.codec_state_coverage_end,
+        new.reader.stream.codec_state_coverage_end
     );
     let a = old.seek_previous(0, 11_000_000, &cancel).unwrap();
     let b = new.seek_previous(0, 11_000_000, &cancel).unwrap();

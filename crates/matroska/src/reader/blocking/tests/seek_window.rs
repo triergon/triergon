@@ -104,7 +104,7 @@ fn seek_window_epoch_certificate_keeps_public_hint_and_stops_before_replay() {
                     && request.maximum == 1
                 {
                     let plan = reader
-                        .blocking_seek_header_refill(&request)
+                        .seek_header_refill(&request)
                         .unwrap()
                         .expect("new seek engine must offer a real bounded input response");
                     let stop = reader

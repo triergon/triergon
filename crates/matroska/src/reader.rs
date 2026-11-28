@@ -65,7 +65,7 @@ pub use blocking::{BlockingReader, BlockingSource};
 use resolving::{Opened, Opening, Resolver, begin_blocks};
 use seeking::{ReadAhead, ReplayPrefix, ScanContext, ScanSimple, Seek};
 mod projection;
-use projection::{LegacyEvent, LegacyProjection, PacketProjection, TypedProjection};
+use projection::{FrameEvent, FrameProjection, PacketProjection, TypedProjection};
 
 use crate::metadata::{CLUSTER, CUES, INFO, SEEK_HEAD, SEGMENT, TRACKS, is_segment_metadata};
 
@@ -273,8 +273,8 @@ impl Control {
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Stream {
     cluster_time: Option<u64>,
-    state_coverage_contiguous: bool,
-    state_seen: bool,
+    codec_state_coverage_contiguous: bool,
+    codec_state_seen: bool,
     webm_vp9_t35: bool,
     envelope: ElementReader,
     segment_end: Option<u64>,
@@ -298,7 +298,7 @@ struct Stream {
     adapter_storage: usize,
     // An allocation-free negative proof: normal sequential parsing has validated
     // every group through this offset. Range jumps never extend this prefix.
-    state_coverage_end: u64,
+    codec_state_coverage_end: u64,
     seek_index: Option<Box<seek_index::ImmutableSeekIndex>>,
     state: State,
 }
@@ -408,8 +408,8 @@ impl Reader {
         Ok(Self {
             stream: Stream {
                 cluster_time: None,
-                state_coverage_contiguous: true,
-                state_seen: false,
+                codec_state_coverage_contiguous: true,
+                codec_state_seen: false,
                 webm_vp9_t35: false,
                 envelope: ElementReader::new(pool, source, capabilities, limits, maximum_window)?,
                 segment_end: None,
@@ -429,7 +429,7 @@ impl Reader {
                 metadata_used: 0,
                 demux_read_bytes: 0,
                 adapter_storage: 0,
-                state_coverage_end: 0,
+                codec_state_coverage_end: 0,
                 seek_index: None,
                 state: State::Envelope,
             },
@@ -626,12 +626,12 @@ impl Reader {
         stream.segment_data = 0;
         stream.segment_end = None;
         stream.revision = 0;
-        stream.state_coverage_end = 0;
+        stream.codec_state_coverage_end = 0;
         if let Some(index) = &mut stream.seek_index {
             index.reset(stream.limits.index_entries);
         }
-        stream.state_coverage_contiguous = true;
-        stream.state_seen = false;
+        stream.codec_state_coverage_contiguous = true;
+        stream.codec_state_seen = false;
         stream.metadata_used = 0;
         stream.loaded = CopyVec::new(&stream.pool);
         stream.seek_targets = CopyVec::new(&stream.pool);
@@ -646,11 +646,12 @@ impl Reader {
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> ReaderStep<Event> {
         let result = self.step_projected::<TypedProjection>(work, cancel);
         let stream = &mut self.stream;
-        if stream.state_coverage_contiguous
+        if stream.codec_state_coverage_contiguous
             && let Some(index) = &mut stream.seek_index
             && index.is_collecting()
         {
-            if stream.state_seen || stream.cues.as_ref().is_some_and(|cues| !cues.is_empty()) {
+            if stream.codec_state_seen || stream.cues.as_ref().is_some_and(|cues| !cues.is_empty())
+            {
                 index.discard();
             } else {
                 match &result {
@@ -840,9 +841,9 @@ impl Reader {
             // These windows are checked against the immutable source. Read
             // ahead within the same scan/parent bounds as the blocking adapter.
             plan = if self.needs_header_input() {
-                self.blocking_seek_header_refill(request)?
+                self.seek_header_refill(request)?
             } else if self.needs_discard_input() {
-                self.blocking_seek_discard_refill(request)?
+                self.seek_discard_refill(request)?
             } else {
                 None
             };
@@ -889,7 +890,7 @@ impl Reader {
     // The refill a seek's header read may be answered with over an immutable source:
     // up to 4096 bytes within the seek's read-ahead. Only that source's adapter
     // answers it; the public request stays the exact one.
-    fn blocking_seek_header_refill(
+    fn seek_header_refill(
         &self,
         request: &InputRequest,
     ) -> Result<Option<crate::element::refill::HeaderRefillRequest>> {
@@ -902,7 +903,7 @@ impl Reader {
     }
     // The same refill for a discarded body, bounded by the active stop, the parent
     // and source ends and the scan allowance.
-    fn blocking_seek_discard_refill(
+    fn seek_discard_refill(
         &self,
         request: &InputRequest,
     ) -> Result<Option<crate::element::refill::HeaderRefillRequest>> {
@@ -979,8 +980,9 @@ impl Stream {
     /// position, after a step that returned an event.
     #[inline(always)]
     fn cover<T>(&mut self, result: &ReaderStep<T>) {
-        if self.state_coverage_contiguous && matches!(result, Ok(Step::Ready(_))) {
-            self.state_coverage_end = self.state_coverage_end.max(self.envelope.position());
+        if self.codec_state_coverage_contiguous && matches!(result, Ok(Step::Ready(_))) {
+            self.codec_state_coverage_end =
+                self.codec_state_coverage_end.max(self.envelope.position());
         }
     }
     /// Drops the keyframe index of an immutable source when storage runs short.
@@ -1511,7 +1513,7 @@ impl Stream {
                 }
                 State::Packet(job) => {
                     if let Some(configuration) = job.take_configuration_change() {
-                        self.state_seen |= configuration.has_codec_states();
+                        self.codec_state_seen |= configuration.has_codec_states();
                         self.revision = configuration.revision();
                         self.configuration = Some(configuration.clone());
                         return Ok(Step::Ready(D::configuration(configuration)?));

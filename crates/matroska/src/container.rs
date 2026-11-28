@@ -13,9 +13,8 @@ use crate::colour::{
 use crate::ebml::{ChildCursor, ChildStep};
 use crate::packet::batch::TypedPacket as Packet;
 use crate::reader::{Event, Reader};
-use crate::seek::SeekReceipt as MatroskaSeek;
 use crate::track::{LegacyAacProfile, Track, parse::VIDEO};
-use crate::{Configuration, ElementEvent, metadata::SharedDocument};
+use crate::{Configuration, ElementEvent, MatroskaSeekReceipt, metadata::SharedDocument};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{
     CodecId, ColourDescription, ColourRange, ContainerReader, ContentLight, Event as Neutral,
@@ -233,7 +232,7 @@ impl Colour {
     }
 }
 
-impl MatroskaSeek {
+impl MatroskaSeekReceipt {
     /// The neutral receipt; Cue and preroll detail stay on this type.
     pub fn neutral(&self) -> Result<SeekReceipt> {
         let ns = |value: i64| Time::from_ticks(i128::from(value), NANOSECONDS);

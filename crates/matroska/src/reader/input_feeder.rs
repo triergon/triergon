@@ -126,7 +126,7 @@ impl<R: Read> InputFeeder<R> {
         self.feed(input, cancel, None, Some(request), Mode::Body)
     }
     #[inline]
-    pub(crate) fn feed_typed_request(
+    pub(crate) fn feed_request(
         &mut self,
         input: &mut InputCursor,
         request: &InputRequest,
@@ -144,7 +144,7 @@ impl<R: Read> InputFeeder<R> {
     /// Bytes the parser discards cannot become a payload owner. An immutable
     /// source supplies them as a view of its charged root, with the exact same
     /// request; any other source takes the ordinary copied body path.
-    pub(crate) fn feed_typed_discard_request(
+    pub(crate) fn feed_discard_request(
         &mut self,
         input: &mut InputCursor,
         request: &InputRequest,
@@ -154,7 +154,7 @@ impl<R: Read> InputFeeder<R> {
         self.feed(input, cancel, reposition, Some(request), Mode::Discard)
     }
     /// A bounded widened discard (see `bounded_discard_refill`); immutable only.
-    pub(crate) fn feed_typed_discard_refill(
+    pub(crate) fn feed_discard_refill(
         &mut self,
         input: &mut InputCursor,
         plan: &crate::element::refill::HeaderRefillRequest,
@@ -166,9 +166,9 @@ impl<R: Read> InputFeeder<R> {
                 "widened discard requires an immutable source",
             ));
         }
-        self.feed_typed_discard_request(input, plan.expanded(), cancel, reposition)
+        self.feed_discard_request(input, plan.expanded(), cancel, reposition)
     }
-    pub(crate) fn feed_typed_header_refill(
+    pub(crate) fn feed_header_refill(
         &mut self,
         input: &mut InputCursor,
         plan: &crate::element::refill::HeaderRefillRequest,

@@ -44,7 +44,7 @@ fn supply(
 ) -> Result<FeedStep> {
     let mut request = input.request();
     request.maximum = count;
-    feeder.feed_typed_request(input, &request, header, &AtomicBool::new(false), Some(seek))
+    feeder.feed_request(input, &request, header, &AtomicBool::new(false), Some(seek))
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn cancellation_before_supply_does_not_move_source_or_publish_view() {
     let request = input.request();
     let cancelled = AtomicBool::new(true);
     assert!(matches!(
-        feeder.feed_typed_request(&mut input, &request, true, &cancelled, Some(seek)),
+        feeder.feed_request(&mut input, &request, true, &cancelled, Some(seek)),
         Err(Error::Cancelled)
     ));
     assert_eq!(feeder.reader_mut().position(), 0);
@@ -170,7 +170,7 @@ fn previous_transport_failure_wins_over_new_cancellation() {
         )
         .unwrap();
     assert!(matches!(
-        feeder.feed_typed_request(
+        feeder.feed_request(
             &mut input,
             &request,
             true,
@@ -207,7 +207,7 @@ fn stale_request_cannot_reposition_or_publish_an_old_owner() {
     let request = input.request();
     input.reset(17).unwrap();
     assert!(matches!(
-        feeder.feed_typed_request(
+        feeder.feed_request(
             &mut input,
             &request,
             true,
@@ -314,10 +314,10 @@ fn trace(raw: &[u8], owned: bool, quantum: u64, policy: PayloadOwnership) -> Vec
                         plan.expanded().offset,
                         plan.expanded().maximum
                     ));
-                    feed.feed_typed_header_refill(parser.range_input(), &plan, &cancel, None)
+                    feed.feed_header_refill(parser.range_input(), &plan, &cancel, None)
                 } else {
                     rows.push(format!("supply {} {}", request.offset, request.maximum));
-                    feed.feed_typed_request(parser.range_input(), &request, header, &cancel, None)
+                    feed.feed_request(parser.range_input(), &request, header, &cancel, None)
                 }
                 .unwrap();
                 assert!(matches!(supplied, FeedStep::Provided | FeedStep::End));
