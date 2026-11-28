@@ -162,6 +162,8 @@ impl Reader {
         {
             return Err(Error::Invalid("MPEG-TS access-unit reader limits"));
         }
+        limits.transport.validate()?;
+        let input = InputCursor::new(pool, source, caps, input_window)?;
         let mut stream = TransportStream::new_with_program(
             pool.clone(),
             limits.format,
@@ -174,7 +176,6 @@ impl Reader {
         if limits.adts_pes_policy == adts::PesPolicy::ReportUnbounded {
             stream.allow_unbounded_adts();
         }
-        let input = InputCursor::new(pool, source, caps, input_window)?;
         Ok(Self {
             pool: pool.clone(),
             source,
