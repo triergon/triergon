@@ -733,36 +733,7 @@ where
                 _ => {}
             },
             Event::PesCarriage(config) => self.configure(config)?,
-            Event::DemuxPes { packet, clock } => {
-                let tracks = self
-                    .tracks
-                    .ok_or(Error::Invalid("HLS packet precedes PMT"))?;
-                let lane = tracks.lane(packet.program, packet.pid);
-                let mut mailbox = Some(packet);
-                match lane {
-                    Some(Lane::Video) => {
-                        let reader = self
-                            .video_assembler
-                            .as_mut()
-                            .ok_or(Error::Invalid("HLS video packet precedes configuration"))?;
-                        if !reader.push(&mut mailbox, clock)? {
-                            return Err(Error::Invalid("HLS video mailbox still busy"));
-                        }
-                        self.phase = Phase::Video;
-                    }
-                    Some(Lane::Audio) => {
-                        let reader = self
-                            .audio_assembler
-                            .as_mut()
-                            .ok_or(Error::Invalid("HLS audio packet precedes configuration"))?;
-                        if !reader.push(&mut mailbox, clock)? {
-                            return Err(Error::Invalid("HLS audio mailbox still busy"));
-                        }
-                        self.phase = Phase::Audio;
-                    }
-                    None => {}
-                }
-            }
+            Event::DemuxPes { packet, clock } => self.on_pes(packet, clock)?,
             Event::PesRefusal { track, error, .. }
                 if self
                     .tracks
@@ -771,6 +742,43 @@ where
                 return Err(error);
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn on_pes(
+        &mut self,
+        packet: triergon_mpegts::compat::pes::DemuxPacket,
+        clock: triergon_mpegts::compat::pes::DemuxTimeView,
+    ) -> Result<()> {
+        let tracks = self
+            .tracks
+            .ok_or(Error::Invalid("HLS packet precedes PMT"))?;
+        let lane = tracks.lane(packet.program, packet.pid);
+        let mut mailbox = Some(packet);
+        match lane {
+            Some(Lane::Video) => {
+                let reader = self
+                    .video_assembler
+                    .as_mut()
+                    .ok_or(Error::Invalid("HLS video packet precedes configuration"))?;
+                if !reader.push(&mut mailbox, clock)? {
+                    return Err(Error::Invalid("HLS video mailbox still busy"));
+                }
+                self.phase = Phase::Video;
+            }
+            Some(Lane::Audio) => {
+                let reader = self
+                    .audio_assembler
+                    .as_mut()
+                    .ok_or(Error::Invalid("HLS audio packet precedes configuration"))?;
+                if !reader.push(&mut mailbox, clock)? {
+                    return Err(Error::Invalid("HLS audio mailbox still busy"));
+                }
+                self.phase = Phase::Audio;
+            }
+            None => {}
         }
         Ok(())
     }
