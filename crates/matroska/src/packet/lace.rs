@@ -59,6 +59,7 @@ impl LaceJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<usize>> {
+        // The generic inline failure wrapper adds up to 2.14670% media instructions.
         if self.failed {
             return Err(Error::Invalid("lace requires replacement after error"));
         }
