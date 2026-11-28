@@ -398,7 +398,6 @@ pub(crate) struct Sbr {
     payload: Payload,
     ps: ps::Ps,
     policy: Policy,
-    ps_seen: bool,
     // scratch
     x: BudgetVec<[Cpx; 64]>,
     #[cfg(feature = "reference-trace")]
@@ -425,7 +424,6 @@ impl Sbr {
             payload: Payload::Absent,
             ps: ps::Ps::new(),
             policy: Policy::default(),
-            ps_seen: false,
             x: BudgetVec::try_filled(budget, [Cpx::default(); 64], 38)?,
             #[cfg(feature = "reference-trace")]
             ps_input: Vec::new(),
@@ -457,7 +455,6 @@ impl Sbr {
             payload,
             ps,
             policy: _,
-            ps_seen,
             x,
             #[cfg(feature = "reference-trace")]
                 ps_input: _,
@@ -469,7 +466,6 @@ impl Sbr {
         }
         *payload = Payload::Absent;
         ps.renew();
-        *ps_seen = false;
         if let Channels::Single { right, stereo, .. } = channels {
             right.reset();
             stereo.renew();
@@ -707,7 +703,6 @@ impl Sbr {
                 if id == 2 {
                     // EXTENSION_ID_PS
                     left -= self.ps.parse(br, left as usize, self.policy) as isize;
-                    self.ps_seen = true;
                 } else {
                     br.skip(left.max(0) as usize);
                     left = 0;
@@ -789,7 +784,7 @@ impl Sbr {
                         .extend(self.x.iter().flatten().flat_map(|v| [v.re, v.im]));
                 }
                 // Parametric Stereo: the mono QMF matrix becomes the left and right matrices (ps.rs)
-                if self.ps_seen {
+                if self.ps.has_seen_extension() {
                     if self.ps.is_concealing() {
                         info.insert(DecodeInfo::STEREO_FALLBACK);
                     }
@@ -1650,7 +1645,7 @@ mod tests {
                 tables: freq::compute(&header, 48_000).unwrap(),
                 tables_changed: true,
             });
-            (s.coupling, s.payload, s.ps_seen) = (true, Payload::Accepted, true);
+            (s.coupling, s.payload) = (true, Payload::Accepted);
             for c in s.channels.analysed_mut() {
                 (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, 1, 9, 3);
                 c.g_hist[1][3] = 1.0;

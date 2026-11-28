@@ -255,6 +255,8 @@ enum Running {
     AwaitingFrame,
     /// The last accepted frame can be synthesized or repeated.
     On,
+    /// An extension without the initial header has been skipped.
+    AwaitingHeader,
 }
 
 impl Running {
@@ -548,8 +550,10 @@ impl Ps {
                 bits_left
             }
             Some(raw) if raw.header.is_none() && !self.running.accepts_headerless() => {
-                if self.running == Running::Off {
-                    self.read_only(&raw, used > bits_left, policy);
+                match self.running {
+                    Running::Never => self.running = Running::AwaitingHeader,
+                    Running::Off => self.read_only(&raw, used > bits_left, policy),
+                    _ => {}
                 }
                 // before any header the extension is skipped
                 bits_left
@@ -980,6 +984,10 @@ impl Ps {
         self.read_config(bands);
         self.running = Running::On;
         true
+    }
+
+    pub(super) fn has_seen_extension(&self) -> bool {
+        self.running != Running::Never
     }
 
     pub(crate) fn is_concealing(&self) -> bool {
