@@ -5,8 +5,8 @@
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    AxisHints, Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Segment, SegmentId,
-    SegmentSliceMut, Width, direction, point,
+    AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PointFlags,
+    Segment, SegmentId, SegmentSliceMut, Width,
 };
 use super::{Axis, Metrics, blue, constant};
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, wrap};
@@ -21,8 +21,8 @@ struct Extent {
     max_pos: i64,
     min_coord: i64,
     max_coord: i64,
-    min_flags: u16,
-    max_flags: u16,
+    min_flags: PointFlags,
+    max_flags: PointFlags,
     min_on_coord: i64,
     max_on_coord: i64,
 }
@@ -33,8 +33,8 @@ impl Extent {
         max_pos: -32000,
         min_coord: 32000,
         max_coord: -32000,
-        min_flags: 0,
-        max_flags: 0,
+        min_flags: PointFlags::EMPTY,
+        max_flags: PointFlags::EMPTY,
         min_on_coord: 32000,
         max_on_coord: -32000,
     };
@@ -42,7 +42,9 @@ impl Extent {
     /// Whether a segment spanning this extent is round: it starts or ends
     /// at a control point and its on points stay within the flat threshold.
     fn round(&self, flat_threshold: i64) -> bool {
-        (self.min_flags | self.max_flags) & point::CONTROL != 0
+        self.min_flags
+            .union(self.max_flags)
+            .intersects(PointFlags::CONTROL)
             && self.max_on_coord - self.min_on_coord < flat_threshold
     }
 
@@ -75,8 +77,8 @@ pub(in super::super) fn compute_segments(
     let flat_threshold = i64::from(units_per_em / 14);
     let axis = &mut hints.axis[dim.index()];
     let points = hints.points.as_mut_slice();
-    let major_dir = axis.major_dir.abs();
-    let mut segment_dir = major_dir;
+    let major_dir = axis.major_dir.axis();
+    let mut segment_dir = axis.major_dir;
     axis.segments.clear();
     charge(work, 2 * points.len())?;
     for p in points.iter_mut() {
@@ -95,14 +97,14 @@ pub(in super::super) fn compute_segments(
         let mut previous: Option<SegmentId> = None;
         let mut current: Option<SegmentId> = None;
         // Starting on an edge: go back to its start.
-        if points[point].flags & point::IGNORE == 0
-            && points[last].out_dir.abs() == major_dir
-            && points[point].out_dir.abs() == major_dir
+        if !points[point].flags.intersects(PointFlags::IGNORE)
+            && points[last].out_dir.axis() == major_dir
+            && points[point].out_dir.axis() == major_dir
         {
             last = point;
             loop {
                 point = points[point].prev;
-                if points[point].out_dir.abs() != major_dir {
+                if points[point].out_dir.axis() != major_dir {
                     point = points[point].next;
                     break;
                 }
@@ -126,15 +128,19 @@ pub(in super::super) fn compute_segments(
                     extent.max_coord = p.v;
                     extent.max_flags = p.flags;
                 }
-                if p.flags & point::CONTROL == 0 {
+                if !p.flags.intersects(PointFlags::CONTROL) {
                     extent.min_on_coord = extent.min_on_coord.min(p.v);
                     extent.max_on_coord = extent.max_on_coord.max(p.v);
                 }
-                if p.flags & point::IGNORE != 0 || p.out_dir != segment_dir || point == last {
+                if p.flags.intersects(PointFlags::IGNORE)
+                    || p.out_dir != segment_dir
+                    || point == last
+                {
                     // Leaving the edge. A segment starting where the
                     // previous one ended (a spike) merges with it.
                     let merge = previous.filter(|&prev| {
-                        p.flags & point::IGNORE == 0 && segments[index].first == segments[prev].last
+                        !p.flags.intersects(PointFlags::IGNORE)
+                            && segments[index].first == segments[prev].last
                     });
                     match merge {
                         None => {
@@ -171,9 +177,9 @@ pub(in super::super) fn compute_segments(
             let p = points[point];
             // A new segment where the out direction is the major one, or
             // at a one-point contour.
-            if p.flags & point::IGNORE == 0
+            if !p.flags.intersects(PointFlags::IGNORE)
                 && current.is_none()
-                && (p.out_dir.abs() == major_dir || point == p.prev)
+                && (p.out_dir.axis() == major_dir || point == p.prev)
             {
                 if segments.len() > 1000 {
                     // Too many to hint sensibly.
@@ -198,12 +204,12 @@ pub(in super::super) fn compute_segments(
                     max_coord: p.v,
                     min_flags: p.flags,
                     max_flags: p.flags,
-                    min_on_coord: if p.flags & point::CONTROL != 0 {
+                    min_on_coord: if p.flags.intersects(PointFlags::CONTROL) {
                         32000
                     } else {
                         p.v
                     },
-                    max_on_coord: if p.flags & point::CONTROL != 0 {
+                    max_on_coord: if p.flags.intersects(PointFlags::CONTROL) {
                         -32000
                     } else {
                         p.v
@@ -214,7 +220,7 @@ pub(in super::super) fn compute_segments(
                     // A one-point contour, without a direction.
                     let segment = &mut segments[index];
                     segment.pos = p.u as i16;
-                    if p.flags & point::CONTROL != 0 {
+                    if p.flags.intersects(PointFlags::CONTROL) {
                         segment.flags.insert(EdgeFlags::ROUND);
                     }
                     segment.min_coord = p.v as i16;
@@ -329,7 +335,7 @@ pub(super) fn link_segments(
         for j in (0..segments.len()).map(SegmentId) {
             let (first, second) = (segments[i], segments[j]);
             let (pos1, pos2) = (i64::from(first.pos), i64::from(second.pos));
-            if i32::from(first.dir) + i32::from(second.dir) != 0 || pos2 <= pos1 {
+            if !first.dir.opposite(second.dir) || pos2 <= pos1 {
                 continue;
             }
             // How much the two overlap along the axis.
@@ -411,7 +417,7 @@ pub(super) fn compute_edges(
         let height = i64::from(segment.height);
         if height < segment_length_threshold
             || i64::from(segment.delta) > segment_width_threshold
-            || segment.dir == direction::NONE
+            || segment.dir == Direction::None
         {
             continue;
         }
@@ -431,7 +437,7 @@ pub(super) fn compute_edges(
     // One-point segments without a direction join an edge near them.
     for s in (0..count).map(SegmentId) {
         let segment = axis.segments[s];
-        if segment.dir != direction::NONE {
+        if segment.dir != Direction::None {
             continue;
         }
         charge(work, axis.edges.len() + 1)?;

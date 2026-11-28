@@ -57,7 +57,7 @@ fn link_segments(
         }
         for j in (0..count).map(SegmentId) {
             let (first, second) = (segments[i], segments[j]);
-            if j == i || i32::from(first.dir) + i32::from(second.dir) != 0 {
+            if j == i || !first.dir.opposite(second.dir) {
                 continue;
             }
             let dist = i64::from(second.pos) - i64::from(first.pos);
@@ -268,18 +268,18 @@ pub(super) fn compute_blue_edges(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{Dimension, GlyphHints, Segment, direction};
+    use super::super::super::hints::{Dimension, Direction, GlyphHints, Segment};
     use super::link_segments;
     use triergon_core::{Budget, WorkBudget};
 
     /// The links and serifs `link_segments` leaves on vertical segments at
     /// a scale of one, each `(dir, pos, min_coord, max_coord)`.
-    fn linked(segments: &[(i8, i16, i16, i16)]) -> Vec<(Option<usize>, Option<usize>)> {
+    fn linked(segments: &[(Direction, i16, i16, i16)]) -> Vec<(Option<usize>, Option<usize>)> {
         let budget = Budget::new(1 << 20).unwrap();
         let mut hints = GlyphHints::new(&budget);
         hints.x_scale = 0x1_0000;
-        let axis = &mut hints.axis[0];
-        axis.major_dir = direction::UP;
+        let axis = &mut hints.axis[Dimension::Horizontal.index()];
+        axis.major_dir = Direction::Up;
         for &(dir, pos, min_coord, max_coord) in segments {
             let segment = Segment {
                 dir,
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn stems_ending_in_wider_strokes_become_serifs_or_unlink() {
-        let (up, down) = (direction::UP, direction::DOWN);
+        let (up, down) = (Direction::Up, Direction::Down);
         // A stem 200 wide over 0..100 around one 100 wide over 200..800,
         // which nothing else overlaps: two stems. The narrow one is under
         // the 3-pixel threshold, nearer than the wide one but by less than
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_segment_whose_partner_prefers_another_becomes_its_serif() {
-        let (up, down) = (direction::UP, direction::DOWN);
+        let (up, down) = (Direction::Up, Direction::Down);
         // Two up segments facing one down one, the second nearer: the
         // first loses its link and, its partner being nearer than 3 pixels
         // to the second, becomes a serif of the second.

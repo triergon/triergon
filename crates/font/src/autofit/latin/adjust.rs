@@ -11,7 +11,7 @@
 //!
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, EdgeFlags, GlyphHints, point};
+use super::super::hints::{Dimension, EdgeFlags, GlyphHints, PointFlags};
 use super::super::tables::ADJUSTMENTS;
 use super::{Blue, Metrics, analysis, blue};
 use crate::fixed::wrap32::{self, mul_fix, pix_round, wrap};
@@ -296,9 +296,9 @@ fn touch_contours(hints: &mut GlyphHints, tilde: usize, top: bool) {
             let mut p = first;
             loop {
                 p = points[p].next;
-                points[p].flags |= point::IGNORE;
-                if points[p].flags & point::CONTROL == 0 {
-                    points[p].flags |= point::TOUCH_Y;
+                points[p].flags.insert(PointFlags::IGNORE);
+                if !points[p].flags.intersects(PointFlags::CONTROL) {
+                    points[p].flags.insert(PointFlags::TOUCH_Y);
                 }
                 if p == first {
                     break;
@@ -325,7 +325,7 @@ fn stretch_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
     let extremum_threshold = height / 8;
     let first = hints.contours[tilde];
     let points = hints.points.as_slice();
-    let control = |p: usize| points[p].flags & point::CONTROL != 0;
+    let control = |p: usize| points[p].flags.intersects(PointFlags::CONTROL);
     let mut measurement: Option<i64> = None;
     let mut p = first;
     loop {

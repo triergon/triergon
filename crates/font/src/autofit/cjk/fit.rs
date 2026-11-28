@@ -3,7 +3,7 @@
 //! standard widths and without the light, monochrome and LCD modes'
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, point};
+use super::super::hints::{Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PointFlags};
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, wrap};
 use crate::work::charge;
@@ -336,11 +336,11 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
                 match dim {
                     Dimension::Horizontal => {
                         target.x = wrap(target.x + delta);
-                        target.flags |= point::TOUCH_X;
+                        target.flags.insert(PointFlags::TOUCH_X);
                     }
                     Dimension::Vertical => {
                         target.y = wrap(target.y + delta);
-                        target.flags |= point::TOUCH_Y;
+                        target.flags.insert(PointFlags::TOUCH_Y);
                     }
                 }
                 if p == segment.last {

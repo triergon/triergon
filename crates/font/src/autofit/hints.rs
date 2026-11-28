@@ -34,29 +34,57 @@ impl Dimension {
     }
 }
 
-/// Directions, chosen so that two are opposite exactly when they sum to
-/// zero.
-pub(super) mod direction {
-    pub(in super::super) const NONE: i8 = 4;
-    pub(in super::super) const RIGHT: i8 = 1;
-    pub(in super::super) const LEFT: i8 = -1;
-    pub(in super::super) const UP: i8 = 2;
-    pub(in super::super) const DOWN: i8 = -2;
+/// Principal directions, or no direction for a point off either axis.
+#[repr(i8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Direction {
+    #[default]
+    Unassigned = 0,
+    Right = 1,
+    Left = -1,
+    Up = 2,
+    Down = -2,
+    None = 4,
 }
 
-/// Point flags.
-pub(super) mod point {
-    /// A quadratic control point.
-    pub(in super::super) const CONIC: u16 = 1 << 0;
-    /// A cubic control point.
-    pub(in super::super) const CUBIC: u16 = 1 << 1;
-    pub(in super::super) const CONTROL: u16 = CONIC | CUBIC;
-    pub(in super::super) const TOUCH_X: u16 = 1 << 2;
-    pub(in super::super) const TOUCH_Y: u16 = 1 << 3;
+impl Direction {
+    pub(super) const fn axis(self) -> u8 {
+        (self as i8).unsigned_abs()
+    }
+
+    pub(super) const fn opposite(self, other: Self) -> bool {
+        self as i8 == -(other as i8)
+    }
+}
+
+/// The outline-point kind and its state during hinting.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct PointFlags(u16);
+
+impl PointFlags {
+    pub(super) const EMPTY: Self = Self(0);
+    const CONIC: Self = Self(1 << 0);
+    const CUBIC: Self = Self(1 << 1);
+    pub(super) const CONTROL: Self = Self::CONIC.union(Self::CUBIC);
+    pub(super) const TOUCH_X: Self = Self(1 << 2);
+    pub(super) const TOUCH_Y: Self = Self(1 << 3);
     /// A candidate for weak interpolation.
-    pub(in super::super) const WEAK: u16 = 1 << 4;
+    const WEAK: Self = Self(1 << 4);
     /// Kept out of segments.
-    pub(in super::super) const IGNORE: u16 = 1 << 6;
+    pub(super) const IGNORE: Self = Self(1 << 6);
+
+    pub(super) const fn intersects(self, mask: Self) -> bool {
+        self.0 & mask.0 != 0
+    }
+
+    pub(super) const fn union(self, mask: Self) -> Self {
+        Self(self.0 | mask.0)
+    }
+
+    pub(super) fn insert(&mut self, flag: Self) {
+        self.0 |= flag.0;
+    }
 }
 
 /// Properties shared by an edge and the segments that form it.
@@ -92,20 +120,20 @@ impl EdgeFlags {
 
 /// The direction of a vector, or none when its arms do not differ enough
 /// (by a factor of 14, about 4.1 degrees).
-pub(super) fn direction_of(dx: i64, dy: i64) -> i8 {
+pub(super) fn direction_of(dx: i64, dy: i64) -> Direction {
     let (direction, long, short) = if dy >= dx {
         if dy >= -dx {
-            (direction::UP, dy, dx)
+            (Direction::Up, dy, dx)
         } else {
-            (direction::LEFT, -dx, dy)
+            (Direction::Left, -dx, dy)
         }
     } else if dy >= -dx {
-        (direction::RIGHT, dx, dy)
+        (Direction::Right, dx, dy)
     } else {
-        (direction::DOWN, -dy, dx)
+        (Direction::Down, -dy, dx)
     };
     if long <= 14 * short.abs() {
-        direction::NONE
+        Direction::None
     } else {
         direction
     }
@@ -169,11 +197,11 @@ pub(super) fn sort_and_quantize_widths(
 /// An outline point under hinting.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Point {
-    pub(super) flags: u16,
+    pub(super) flags: PointFlags,
     /// The direction of the vector into the point.
-    pub(super) in_dir: i8,
+    pub(super) in_dir: Direction,
     /// The direction of the vector out of it.
-    pub(super) out_dir: i8,
+    pub(super) out_dir: Direction,
     /// The scaled position before hinting.
     pub(super) ox: i64,
     pub(super) oy: i64,
@@ -286,7 +314,7 @@ pub(super) type SegmentSliceMut<'a> = Records<&'a mut [Segment], SegmentId>;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Segment {
     pub(super) flags: EdgeFlags,
-    pub(super) dir: i8,
+    pub(super) dir: Direction,
     /// The position across the segment, in font units.
     pub(super) pos: i16,
     /// Half its spread in position.
@@ -313,7 +341,7 @@ impl Segment {
     /// A new segment: unlinked, with the score a link has to beat.
     pub(super) const NEW: Self = Self {
         flags: EdgeFlags::EMPTY,
-        dir: 0,
+        dir: Direction::Unassigned,
         pos: 0,
         delta: 0,
         min_coord: 0,
@@ -372,7 +400,7 @@ pub(super) struct Edge {
     /// The hinted position.
     pub(super) pos: i64,
     pub(super) flags: EdgeFlags,
-    pub(super) dir: i8,
+    pub(super) dir: Direction,
     /// The scale to the next edge, computed when first needed.
     pub(super) scale: EdgeScale,
     /// The fitted position of the blue zone edge it aligns to.
@@ -391,7 +419,7 @@ pub(super) struct AxisHints {
     /// scripts hinted top to bottom.
     pub(super) edges: Edges,
     /// The direction of the outline's outer contours along the dimension.
-    pub(super) major_dir: i8,
+    pub(super) major_dir: Direction,
 }
 
 impl AxisHints {
@@ -399,14 +427,19 @@ impl AxisHints {
         Self {
             segments: Segments::new(budget),
             edges: Edges::new(budget),
-            major_dir: direction::NONE,
+            major_dir: Direction::None,
         }
     }
 
     /// Makes room for a new edge at `fpos` in direction `dir`, keeping the
     /// edges in order; returns its index. An edge in the minor direction
     /// goes before edges at the same position in the major one.
-    pub(super) fn new_edge(&mut self, fpos: i16, dir: i8, top_to_bottom: bool) -> Result<EdgeId> {
+    pub(super) fn new_edge(
+        &mut self,
+        fpos: i16,
+        dir: Direction,
+        top_to_bottom: bool,
+    ) -> Result<EdgeId> {
         let mut at = self.edges.len();
         self.edges.try_push(Edge::default()).map_err(|e| e.error)?;
         let edges = self.edges.as_mut_slice();
@@ -482,15 +515,15 @@ impl GlyphHints {
             axis.edges.clear();
         }
         let postscript = outline.orientation() == Orientation::PostScript;
-        self.axis[0].major_dir = if postscript {
-            direction::DOWN
+        self.axis[Dimension::Horizontal.index()].major_dir = if postscript {
+            Direction::Down
         } else {
-            direction::UP
+            Direction::Up
         };
-        self.axis[1].major_dir = if postscript {
-            direction::RIGHT
+        self.axis[Dimension::Vertical.index()].major_dir = if postscript {
+            Direction::Right
         } else {
-            direction::LEFT
+            Direction::Left
         };
         if count == 0 {
             return Ok(());
@@ -509,16 +542,16 @@ impl GlyphHints {
                 let p = source[i];
                 let (x, y) = (i64::from(p.point.x), i64::from(p.point.y));
                 let flags = match p.kind {
-                    PointKind::On => 0,
-                    PointKind::Quadratic => point::CONIC,
-                    PointKind::Cubic => point::CUBIC,
+                    PointKind::On => PointFlags::EMPTY,
+                    PointKind::Quadratic => PointFlags::CONIC,
+                    PointKind::Cubic => PointFlags::CUBIC,
                 };
                 let ox = wrap(mul_fix(x, self.x_scale));
                 let oy = wrap(mul_fix(y, self.y_scale));
                 let point = Point {
                     flags,
-                    in_dir: direction::NONE,
-                    out_dir: direction::NONE,
+                    in_dir: Direction::None,
+                    out_dir: Direction::None,
                     ox,
                     oy,
                     fx: x as i16,
@@ -567,7 +600,7 @@ impl GlyphHints {
                 out_x += fx(points, next) - fx(points, point);
                 out_y += fy(points, next) - fy(points, point);
                 if out_x.abs() + out_y.abs() < near_limit {
-                    points[next].flags |= point::WEAK;
+                    points[next].flags.insert(PointFlags::WEAK);
                 } else {
                     points[current].u = delta_of(next, current);
                     points[next].v = -points[current].u;
@@ -595,9 +628,9 @@ impl GlyphHints {
         // between are weak.
         for i in 0..points.len() {
             let p = points[i];
-            if p.flags & point::WEAK != 0
-                || p.in_dir != direction::NONE
-                || p.out_dir != direction::NONE
+            if p.flags.intersects(PointFlags::WEAK)
+                || p.in_dir != Direction::None
+                || p.out_dir != Direction::None
             {
                 continue;
             }
@@ -611,7 +644,7 @@ impl GlyphHints {
                 fy(points, next) - fy(points, i),
             );
             if (in_x ^ out_x) >= 0 && (in_y ^ out_y) >= 0 {
-                points[i].flags |= point::WEAK;
+                points[i].flags.insert(PointFlags::WEAK);
                 points[prev].u = delta_of(next, prev);
                 points[next].v = -points[prev].u;
             }
@@ -619,13 +652,13 @@ impl GlyphHints {
         // The remaining weak points; every other point is strong.
         for i in 0..points.len() {
             let p = points[i];
-            if p.flags & point::WEAK != 0 {
+            if p.flags.intersects(PointFlags::WEAK) {
                 continue;
             }
-            let weak = if p.flags & point::CONTROL != 0 {
+            let weak = if p.flags.intersects(PointFlags::CONTROL) {
                 true
             } else if p.out_dir == p.in_dir {
-                if p.out_dir != direction::NONE {
+                if p.out_dir != Direction::None {
                     // Inside a horizontal or vertical segment.
                     true
                 } else {
@@ -644,10 +677,10 @@ impl GlyphHints {
                 }
             } else {
                 // A spike.
-                p.in_dir == -p.out_dir
+                p.in_dir.opposite(p.out_dir)
             };
             if weak {
-                points[i].flags |= point::WEAK;
+                points[i].flags.insert(PointFlags::WEAK);
             }
         }
         Ok(())
@@ -682,11 +715,11 @@ impl GlyphHints {
                 match dim {
                     Dimension::Horizontal => {
                         points[p].x = position;
-                        points[p].flags |= point::TOUCH_X;
+                        points[p].flags.insert(PointFlags::TOUCH_X);
                     }
                     Dimension::Vertical => {
                         points[p].y = position;
-                        points[p].flags |= point::TOUCH_Y;
+                        points[p].flags.insert(PointFlags::TOUCH_Y);
                     }
                 }
                 if p == segment.last {
@@ -707,8 +740,8 @@ impl GlyphHints {
         work: &mut WorkBudget,
     ) -> Result<()> {
         let touch = match dim {
-            Dimension::Horizontal => point::TOUCH_X,
-            Dimension::Vertical => point::TOUCH_Y,
+            Dimension::Horizontal => PointFlags::TOUCH_X,
+            Dimension::Vertical => PointFlags::TOUCH_Y,
         };
         let mut edges = self.axis[dim.index()].edges.view_mut();
         let Some(&last) = edges.last() else {
@@ -717,7 +750,7 @@ impl GlyphHints {
         let first = edges[EdgeId(0)];
         charge(work, 8 * self.points.len())?;
         for p in self.points.as_mut_slice() {
-            if p.flags & (touch | point::WEAK) != 0 {
+            if p.flags.intersects(touch.union(PointFlags::WEAK)) {
                 continue;
             }
             let (u, ou) = match dim {
@@ -750,7 +783,7 @@ impl GlyphHints {
                 Dimension::Horizontal => p.x = position,
                 Dimension::Vertical => p.y = position,
             }
-            p.flags |= touch;
+            p.flags.insert(touch);
         }
         Ok(())
     }
@@ -764,8 +797,8 @@ impl GlyphHints {
         work: &mut WorkBudget,
     ) -> Result<()> {
         let touch = match dim {
-            Dimension::Horizontal => point::TOUCH_X,
-            Dimension::Vertical => point::TOUCH_Y,
+            Dimension::Horizontal => PointFlags::TOUCH_X,
+            Dimension::Vertical => PointFlags::TOUCH_Y,
         };
         let points = self.points.as_mut_slice();
         charge(work, 2 * points.len())?;
@@ -777,7 +810,7 @@ impl GlyphHints {
         }
         for &first_point in self.contours.as_slice() {
             let end_point = points[first_point].prev;
-            let touched = |p: &Point| p.flags & touch != 0;
+            let touched = |p: &Point| p.flags.intersects(touch);
             let Some(first_touched) = (first_point..=end_point).find(|&p| touched(&points[p]))
             else {
                 continue;
@@ -935,21 +968,21 @@ fn corner_is_flat(in_x: i64, in_y: i64, out_x: i64, out_y: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        GlyphHints, Point as HintPoint, Width, corner_is_flat, direction, direction_of,
-        interpolate, point, sort_and_quantize_widths,
+        Dimension, Direction, GlyphHints, Point as HintPoint, PointFlags, Width, corner_is_flat,
+        direction_of, interpolate, sort_and_quantize_widths,
     };
     use crate::outline::{Outline, Point, PointKind};
     use triergon_core::{Budget, WorkBudget};
 
     #[test]
     fn directions_need_a_dominant_arm() {
-        assert_eq!(direction_of(0, 10), direction::UP);
-        assert_eq!(direction_of(-10, 0), direction::LEFT);
-        assert_eq!(direction_of(10, 0), direction::RIGHT);
-        assert_eq!(direction_of(0, -10), direction::DOWN);
+        assert_eq!(direction_of(0, 10), Direction::Up);
+        assert_eq!(direction_of(-10, 0), Direction::Left);
+        assert_eq!(direction_of(10, 0), Direction::Right);
+        assert_eq!(direction_of(0, -10), Direction::Down);
         // 14 × 1 is not less than 14.
-        assert_eq!(direction_of(14, 1), direction::NONE);
-        assert_eq!(direction_of(15, 1), direction::RIGHT);
+        assert_eq!(direction_of(14, 1), Direction::None);
+        assert_eq!(direction_of(15, 1), Direction::Right);
     }
 
     #[test]
@@ -1017,17 +1050,20 @@ mod tests {
         hints.y_scale = 0x1_0000;
         let mut work = WorkBudget::new(1 << 20);
         hints.reload(&outline, 2048, &mut work).unwrap();
-        assert_eq!(hints.axis[0].major_dir, direction::DOWN);
+        assert_eq!(
+            hints.axis[Dimension::Horizontal.index()].major_dir,
+            Direction::Down
+        );
         let points = hints.points.as_slice();
         assert_eq!((points[2].ox, points[2].oy), (2000, 0));
         assert_eq!(
             (points[0].in_dir, points[0].out_dir),
-            (direction::DOWN, direction::RIGHT)
+            (Direction::Down, Direction::Right)
         );
         // Inside the bottom segment, and a control point.
-        assert_ne!(points[1].flags & point::WEAK, 0);
-        assert_ne!(points[3].flags & point::WEAK, 0);
-        assert_eq!(points[0].flags & point::WEAK, 0);
+        assert!(points[1].flags.intersects(PointFlags::WEAK));
+        assert!(points[3].flags.intersects(PointFlags::WEAK));
+        assert!(!points[0].flags.intersects(PointFlags::WEAK));
         assert_eq!((points[5].prev, points[5].next), (4, 0));
     }
 }
