@@ -147,8 +147,7 @@ impl Engine {
     /// Takes a configured Matroska reader. A player refuses it once it has read
     /// or repositioned the input.
     pub fn matroska(reader: Reader) -> Self {
-        let source = reader.source();
-        Self::Matroska(MkvEngine { reader, source })
+        Self::Matroska(MkvEngine::new(reader))
     }
     /// Plays the indexed MP4 `plan` over `input`, with packets of at most `maximum_packet`
     /// bytes. Fails with `Unsupported` for a front demux plan, which

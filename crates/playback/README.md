@@ -119,6 +119,9 @@ command with `Player::apply_mp4_sync_seek` or `Player::apply_mp4_demux_seek`,
 respectively. `mp4::Mp4RangePlayer` plays and seeks a complete file by byte ranges.
 A seek starts a new generation: outputs from before it fail `may_deliver`, and
 packets before the target arrive as `Delivery::DecodeOnly`.
+After a Matroska seek, packet delivery for the seek's video track starts at the
+resolved keyframe. Audio preroll and configuration events from the replayed
+Clusters still reach the caller.
 
 **Names.** *Source* is what the container carries, unchanged. *Demux* is the
 packet view FFmpeg's demuxer gives of the same bytes, reproduced by the

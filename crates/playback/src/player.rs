@@ -419,6 +419,11 @@ struct PendingEvent {
     source: triergon_core::SourceId,
 }
 
+struct Admitted {
+    bytes: usize,
+    delivery: Option<Delivery>,
+}
+
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<PendingEvent>() <= 768);
 
@@ -1242,7 +1247,12 @@ impl<S: Source> Player<S> {
             Self::allocate_slots(&mut self.queue, self.policy.slots)?;
         }
         if let Some(pending) = self.pending.as_ref() {
-            let Some((bytes, delivery)) = self.admit(&pending.event, w, *events)? else {
+            let Some(Admitted { bytes, delivery }) = self.admit(&pending.event, w, *events)? else {
+                return Ok(Progress::Yield);
+            };
+            let Some(delivery) = delivery else {
+                self.pending = None;
+                *events += 1;
                 return Ok(Progress::Yield);
             };
             // Using take_if with disjoint admission fields raises gated Matroska counts by up to 1.018%.
@@ -1327,10 +1337,17 @@ impl<S: Source> Player<S> {
     ) -> Result<Progress> {
         let progress = if READY {
             match self.admit(&event, work, *events) {
-                Ok(Some((bytes, delivery))) => {
+                Ok(Some(Admitted {
+                    bytes,
+                    delivery: Some(delivery),
+                })) => {
                     return Ok(self.publish(source, event, bytes, delivery, slot, events));
                 }
                 Ok(None) => Ok(Progress::Yield),
+                Ok(Some(Admitted { delivery: None, .. })) => {
+                    *events += 1;
+                    return Ok(Progress::Yield);
+                }
                 Err(error @ Error::Backpressure { .. }) => Err(error),
                 Err(error) => return Err(error),
             }
@@ -1342,12 +1359,7 @@ impl<S: Source> Player<S> {
     }
 
     // Forcing this into the read loop raises gated progressive MP4 counts by up to 0.53%.
-    fn admit(
-        &self,
-        e: &Event,
-        w: &mut WorkBudget,
-        events: u64,
-    ) -> Result<Option<(usize, Delivery)>> {
+    fn admit(&self, e: &Event, w: &mut WorkBudget, events: u64) -> Result<Option<Admitted>> {
         let bytes = e.payload_bytes();
         if bytes > self.policy.queued_payload_bytes {
             return Err(Error::Limit {
@@ -1393,7 +1405,19 @@ impl<S: Source> Player<S> {
             match e.track() {
                 None => Delivery::Source,
                 Some(key) if !self.selection.includes(key) => Delivery::Unselected,
-                Some(_) => match (self.clock, self.seek, e) {
+                Some(_) => match (self.clock, self.seek.as_ref(), e) {
+                    (_, Some(seek), Event::Matroska(triergon_matroska::Event::Packet(packet)))
+                        if !seek.reached_target
+                            && let Some(Engine::Matroska(matroska)) = self.engine.as_ref()
+                            && matroska.skips_packet(&packet.packet) =>
+                    {
+                        let events = events.checked_add(1).ok_or(Error::Overflow)?;
+                        Self::check_event_limit(events, self.policy.maximum_events)?;
+                        return Ok(Some(Admitted {
+                            bytes,
+                            delivery: None,
+                        }));
+                    }
                     // Matroska already checked and rounded the source PTS.
                     // Before a seek, delivery needs only its knownness.
                     (
@@ -1424,7 +1448,7 @@ impl<S: Source> Player<S> {
                         Event::Matroska(triergon_matroska::Event::Packet(packet)),
                     ) if packet.packet.timing.frames == 1 => match packet.packet.pts_ns {
                         None => Delivery::UnknownTime,
-                        Some(pts) if pts < ceiling => Delivery::DecodeOnly {
+                        Some(pts) if pts < *ceiling => Delivery::DecodeOnly {
                             until: intent.target,
                         },
                         Some(_) => Delivery::Present,
@@ -1468,7 +1492,10 @@ impl<S: Source> Player<S> {
         };
         let events = events.checked_add(1).ok_or(Error::Overflow)?;
         Self::check_event_limit(events, self.policy.maximum_events)?;
-        Ok(Some((bytes, delivery)))
+        Ok(Some(Admitted {
+            bytes,
+            delivery: Some(delivery),
+        }))
     }
 
     fn check_event_limit(events: u64, maximum: u64) -> Result<()> {
@@ -1492,21 +1519,28 @@ impl<S: Source> Player<S> {
         slot: Option<&mut Option<Output>>,
         events: &mut u64,
     ) -> Progress {
-        if let Some(seek) = self.seek.as_mut().filter(|seek| !seek.reached_target)
-            && bytes != 0
-            && matches!(delivery, Delivery::Present | Delivery::Unselected)
-            && event.track() == Some(seek.intent.track)
-            && !matches!(&event, Event::Mp4(crate::mp4::Mp4Event::ShortPacket(_)))
-            && !matches!(&event, Event::DemuxPes { packet, .. } if packet.is_corrupt())
-        {
-            // Reordered packets still need the original presentation target.
-            // Only the preroll input accounting ends here.
-            seek.reached_target = delivery == Delivery::Present
-                || match seek.intent.clock {
-                    ClockChoice::Source => event.source_pts(),
-                    ClockChoice::Demux => event.demux_pts(),
-                }
-                .is_ok_and(|pts| pts.is_some_and(|pts| pts >= seek.intent.target));
+        if let Some(seek) = self.seek.as_mut().filter(|seek| !seek.reached_target) {
+            use triergon_matroska::Event as MkvEvent;
+            if let Event::Matroska(output @ (MkvEvent::Seek(_) | MkvEvent::Packet(_))) = &event
+                && let Some(Engine::Matroska(matroska)) = self.engine.as_mut()
+            {
+                matroska.observe_output(output);
+            }
+            if bytes != 0
+                && matches!(delivery, Delivery::Present | Delivery::Unselected)
+                && event.track() == Some(seek.intent.track)
+                && !matches!(&event, Event::Mp4(crate::mp4::Mp4Event::ShortPacket(_)))
+                && !matches!(&event, Event::DemuxPes { packet, .. } if packet.is_corrupt())
+            {
+                // Reordered packets still need the original presentation target.
+                // Only the preroll input accounting ends here.
+                seek.reached_target = delivery == Delivery::Present
+                    || match seek.intent.clock {
+                        ClockChoice::Source => event.source_pts(),
+                        ClockChoice::Demux => event.demux_pts(),
+                    }
+                    .is_ok_and(|pts| pts.is_some_and(|pts| pts >= seek.intent.target));
+            }
         }
         let destination = if let Some(slot) = slot {
             slot

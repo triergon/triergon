@@ -14,9 +14,25 @@ use triergon_matroska::{Event as MkvEvent, Reader};
 pub struct MkvEngine {
     pub(crate) reader: Reader,
     pub(crate) source: SourceId,
+    video_start: VideoStart,
+}
+
+#[derive(Debug)]
+enum VideoStart {
+    Sequential,
+    Seeking(usize),
+    AwaitingKeyframe { track: usize, pts_ns: i64 },
 }
 
 impl MkvEngine {
+    pub(crate) fn new(reader: Reader) -> Self {
+        Self {
+            source: reader.source(),
+            reader,
+            video_start: VideoStart::Sequential,
+        }
+    }
+
     pub(crate) fn step(
         &mut self,
         w: &mut WorkBudget,
@@ -41,7 +57,35 @@ impl MkvEngine {
                 .target
                 .to_nanoseconds(triergon_core::Rounding::Floor)?,
         )?;
+        self.video_start = VideoStart::Seeking(at);
         Ok(())
+    }
+
+    // Keep landing checks off the ordinary packet publication path.
+    #[inline(never)]
+    pub(crate) fn observe_output(&mut self, event: &MkvEvent) {
+        match (&self.video_start, event) {
+            (VideoStart::Seeking(track), MkvEvent::Seek(receipt)) => {
+                self.video_start = VideoStart::AwaitingKeyframe {
+                    track: *track,
+                    pts_ns: receipt.actual_ns,
+                };
+            }
+            (VideoStart::AwaitingKeyframe { track, .. }, MkvEvent::Packet(packet))
+                if packet.packet.track == *track =>
+            {
+                self.video_start = VideoStart::Sequential;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn skips_packet(&self, packet: &triergon_matroska::Packet) -> bool {
+        matches!(
+            self.video_start,
+            VideoStart::AwaitingKeyframe { track, pts_ns }
+                if packet.track == track && (!packet.keyframe || packet.pts_ns != Some(pts_ns))
+        )
     }
 }
 
