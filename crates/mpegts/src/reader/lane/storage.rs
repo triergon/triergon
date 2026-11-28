@@ -221,14 +221,22 @@ impl StorageCursor {
             }
             Self::Framer(lane) => {
                 *self = Self::FramerBacking(lane, 0);
-                let framer = reader.lanes.as_slice()[lane]
+                let framer = reader
+                    .lanes
+                    .as_slice()
+                    .get(lane)
+                    .ok_or(CHANGED)?
                     .framer
                     .as_ref()
                     .ok_or(CHANGED)?;
                 Some(StorageItem::Fixed(framer.retained_storage()?))
             }
             Self::FramerBacking(lane, index) => {
-                let framer = reader.lanes.as_slice()[lane]
+                let framer = reader
+                    .lanes
+                    .as_slice()
+                    .get(lane)
+                    .ok_or(CHANGED)?
                     .framer
                     .as_ref()
                     .ok_or(CHANGED)?;
@@ -241,7 +249,15 @@ impl StorageCursor {
                 }
             }
             Self::Piece { lane, piece } => {
-                if let Some(source) = reader.lanes.as_slice()[lane].pieces.as_slice().get(piece) {
+                if let Some(source) = reader
+                    .lanes
+                    .as_slice()
+                    .get(lane)
+                    .ok_or(CHANGED)?
+                    .pieces
+                    .as_slice()
+                    .get(piece)
+                {
                     // One completed PES event is admitted once to its PID's lane.
                     let bytes = source
                         .source
@@ -261,7 +277,15 @@ impl StorageCursor {
                 }
             }
             Self::Span { lane, piece, span } => {
-                let pes = reader.lanes.as_slice()[lane].pieces.as_slice()[piece]
+                let pes = reader
+                    .lanes
+                    .as_slice()
+                    .get(lane)
+                    .ok_or(CHANGED)?
+                    .pieces
+                    .as_slice()
+                    .get(piece)
+                    .ok_or(CHANGED)?
                     .source
                     .pes();
                 if let Some(source) = pes.spans().get(span) {

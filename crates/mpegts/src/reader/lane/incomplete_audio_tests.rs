@@ -362,3 +362,35 @@ fn seven_byte_adts_header_in_seven_validated_pes_terminates_across_tight_budgets
         tight_split_run(prefix_peak.max(minimum) + 1, false, true, selected);
     }
 }
+
+#[test]
+fn reset_discards_a_suspended_storage_audit() {
+    let raw = split_transport();
+    let pool = Budget::new(32 << 20).unwrap();
+    let mut reader = reader(&pool, false);
+    let cancel = AtomicBool::new(false);
+    for _ in 0..1_000_000 {
+        if reader.storage.is_some() {
+            let old = reader.request().unwrap().token;
+            let request = reader.reset().unwrap();
+            assert!(reader.storage.is_none());
+            assert_ne!(old, request.token);
+            assert_eq!(request.offset, 0);
+            assert_eq!(pool.used(), Budget::control_storage_bytes());
+            assert!(matches!(
+                reader.step(&mut WorkBudget::new(1), &cancel).unwrap(),
+                Step::NeedInput(next) if next.token == request.token
+            ));
+            return;
+        }
+        match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
+            Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request),
+            Step::Ready(Event::Other(ReaderEvent::IncompleteAudio(_))) | Step::End(_) => {
+                panic!("audit completed without suspending")
+            }
+            Step::Ready(_) | Step::Yield => (),
+            Step::Backpressure(pressure) => panic!("audit refused: {pressure:?}"),
+        }
+    }
+    panic!("audit did not start");
+}
