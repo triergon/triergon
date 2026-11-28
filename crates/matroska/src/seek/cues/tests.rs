@@ -171,9 +171,17 @@ fn a_repeated_cue_time_or_position_field_keeps_the_first() {
         &[
             uint(0xb3, 5),
             uint(0xb3, 9),
+            element(0xb3, &[0; 9]),
             element(
                 0xb7,
-                &[uint(0xf7, 1), uint(0xf1, 10), uint(0xf1, 20), uint(0xf7, 2)].concat(),
+                &[
+                    uint(0xf7, 1),
+                    uint(0xf1, 10),
+                    uint(0xf1, 20),
+                    uint(0xf7, 2),
+                    element(0xf1, &[0; 9]),
+                ]
+                .concat(),
             ),
         ]
         .concat(),

@@ -233,7 +233,8 @@ a BlockGroup (Block, BlockDuration, DiscardPadding, CodecState,
 BlockAdditions, and a BlockMore's BlockAddID and BlockAdditional), a CuePoint and its
 CueTrackPositions, a Seek entry, and an Info, Chapters, Tags or Attachments document
 (TimestampScale and every other single-occurrence field). A passed-over child of a
-document stays in its element tree. Distinct tracks must have distinct TrackNumbers
+document stays in its element tree. Repeated cue integers are passed over before
+their values are decoded. Distinct tracks must have distinct TrackNumbers
 and TrackUIDs. Additions in the same BlockGroup must have distinct BlockAddIDs, and
 ContentEncodings must have distinct orders. A second Cues or Attachments element is
 refused after it is read (`duplicate Cues` or `duplicate Attachments`). Additional Tracks

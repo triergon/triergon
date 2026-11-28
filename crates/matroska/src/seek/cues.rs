@@ -155,9 +155,8 @@ impl CuesJob {
                     }
                     ChildStep::Child(child) => match child.id {
                         // A repeated child is passed over (RFC 8794 §12).
-                        0xb3 => {
-                            let ticks = ebml::uint(&self.source[child.payload])?;
-                            self.ticks.get_or_insert(ticks);
+                        0xb3 if self.ticks.is_none() => {
+                            self.ticks = Some(ebml::uint(&self.source[child.payload])?);
                         }
                         0xb7 => {
                             if self
@@ -190,8 +189,9 @@ impl CuesJob {
                                 0xea => 4,
                                 _ => continue,
                             };
-                            let value = ebml::uint(&self.source[child.payload])?;
-                            self.fields[index].get_or_insert(value);
+                            if self.fields[index].is_none() {
+                                self.fields[index] = Some(ebml::uint(&self.source[child.payload])?);
+                            }
                         }
                         ChildStep::End => {
                             let track = self.fields[0]
