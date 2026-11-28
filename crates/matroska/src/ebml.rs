@@ -1,7 +1,7 @@
 //! EBML primitives from RFC 8794: variable-size integers, element headers,
 //! fixed-width integers and the children of a master element held in memory.
 //! Every reader of this crate decodes an element header through this module.
-use crate::step::{ParseStep, check};
+use crate::step::check;
 use crate::{Error, Result};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::WorkBudget;
@@ -166,6 +166,13 @@ pub(crate) struct Child {
     /// Range of the child's data in the source.
     pub payload: Range<usize>,
 }
+/// One visit to a bounded master element's children.
+pub(crate) enum ChildStep {
+    Child(Child),
+    End,
+    Yield,
+}
+
 /// Walks the children of one master element whose bytes are in memory, one
 /// child and one work unit per step. A child of unknown size is refused.
 #[derive(Clone, Copy, Debug)]
@@ -185,16 +192,16 @@ impl ChildCursor {
         raw: &[u8],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<ParseStep<Option<Child>>> {
+    ) -> Result<ChildStep> {
         check(cancel)?;
         if self.at > self.end || self.end > raw.len() {
             return Err(Error::Truncated);
         }
         if self.at == self.end {
-            return Ok(ParseStep::Event(None));
+            return Ok(ChildStep::End);
         }
         if !work.try_charge(1) {
-            return Ok(ParseStep::Yield);
+            return Ok(ChildStep::Yield);
         }
         // At most twelve VINT bytes.
         let header = self.at;
@@ -210,11 +217,11 @@ impl ChildCursor {
             return Err(Error::Truncated);
         }
         self.at = end;
-        Ok(ParseStep::Event(Some(Child {
+        Ok(ChildStep::Child(Child {
             id: head.id,
             header,
             payload: start..end,
-        })))
+        }))
     }
 }
 

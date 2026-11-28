@@ -1,6 +1,6 @@
 //! Source-preserving TrackEntry extension parsing, RFC9559 §5.1.4.1.16–17.
 //! Registered codec meanings are deliberately separate from these wire facts.
-use crate::ebml::{self, ChildCursor};
+use crate::ebml::{self, ChildCursor, ChildStep};
 use crate::packet::block_group::{Presence, Span};
 use crate::step::{ParseStep, Required, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec, text::TextJob};
@@ -301,9 +301,9 @@ impl TrackExtensionsJob {
             check(cancel)?;
             match self.phase {
                 Phase::Root => match self.root.step(&self.raw, work, cancel)? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => self.phase = Phase::Seal,
-                    ParseStep::Event(Some(child)) => {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => self.phase = Phase::Seal,
+                    ChildStep::Child(child) => {
                         let span = Span {
                             header: child.header,
                             data: child.payload.start,
@@ -335,7 +335,6 @@ impl TrackExtensionsJob {
                             _ => (), // The whole TrackEntry stays in the owner.
                         }
                     }
-                    _ => return Err(Error::Invalid("track extension root transition")),
                 },
                 Phase::Mapping => match self
                     .cursor
@@ -343,12 +342,12 @@ impl TrackExtensionsJob {
                     .required("missing mapping cursor")?
                     .step(&self.raw, work, cancel)?
                 {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => {
                         self.queued = false;
                         self.phase = Phase::Store;
                     }
-                    ParseStep::Event(Some(child)) => {
+                    ChildStep::Child(child) => {
                         let span = Span {
                             header: child.header,
                             data: child.payload.start,
@@ -398,7 +397,6 @@ impl TrackExtensionsJob {
                             }
                         }
                     }
-                    _ => return Err(Error::Invalid("track mapping transition")),
                 },
                 Phase::Name => match self
                     .text

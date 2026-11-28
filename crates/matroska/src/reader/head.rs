@@ -1,6 +1,6 @@
 //! Bounded EBML document and SeekHead syntax. No blocking parser calls.
 use crate::compat::block_additions::BlockAdditionContainer;
-use crate::ebml::{self, ChildCursor, once};
+use crate::ebml::{self, ChildCursor, ChildStep, once};
 use crate::step::{ParseStep, Required, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
@@ -48,13 +48,13 @@ impl EbmlJob {
         loop {
             check(cancel)?;
             match self.cursor.step(&self.source, work, cancel)? {
-                ParseStep::Yield => return Ok(ParseStep::Yield),
-                ParseStep::Event(None) => {
+                ChildStep::Yield => return Ok(ParseStep::Yield),
+                ChildStep::End => {
                     return Ok(ParseStep::Event(
                         self.doctype.ok_or(Error::Unsupported("document type"))?,
                     ));
                 }
-                ParseStep::Event(Some(child)) => {
+                ChildStep::Child(child) => {
                     let bytes = &self.source[child.payload];
                     match child.id {
                         0x4282 if once(seen, 0) => {
@@ -79,7 +79,6 @@ impl EbmlJob {
                         _ => (),
                     }
                 }
-                _ => return Err(Error::Invalid("invalid EBML document transition")),
             }
         }
     }
@@ -131,13 +130,13 @@ impl SeekHeadJob {
             check(cancel)?;
             match self.phase {
                 Phase::Root => match self.root.step(&self.source, work, cancel)? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => {
                         let output = self.output.take().required("missing SeekHead arena")?;
                         self.phase = Phase::Done;
                         return Ok(ParseStep::Event(output.finish()?));
                     }
-                    ParseStep::Event(Some(child)) => {
+                    ChildStep::Child(child) => {
                         if child.id == 0x4dbb {
                             self.identifier = None;
                             self.position = None;
@@ -145,15 +144,14 @@ impl SeekHeadJob {
                             self.phase = Phase::Entry;
                         }
                     }
-                    _ => return Err(Error::Invalid("invalid SeekHead transition")),
                 },
                 Phase::Entry => match self.entry.as_mut().required("missing Seek entry")?.step(
                     &self.source,
                     work,
                     cancel,
                 )? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(Some(child)) => match child.id {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::Child(child) => match child.id {
                         // A repeated SeekID or SeekPosition is passed over (RFC 8794 §12).
                         0x53ab if self.identifier.is_none() => {
                             self.identifier = Some(ebml::uint(&self.source[child.payload])?);
@@ -163,7 +161,7 @@ impl SeekHeadJob {
                         }
                         _ => (),
                     },
-                    ParseStep::Event(None) => {
+                    ChildStep::End => {
                         let (id, relative) = self
                             .identifier
                             .zip(self.position)
@@ -187,7 +185,6 @@ impl SeekHeadJob {
                             self.phase = Phase::Root;
                         }
                     }
-                    _ => return Err(Error::Invalid("invalid Seek entry transition")),
                 },
                 Phase::Push => match self
                     .output

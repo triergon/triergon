@@ -1,10 +1,9 @@
-//! Intended child of metadata. Builds the existing twelve-byte Node arena and
-//! opaque SharedDocument; every source/node/validation pass really resumes.
+//! Resumable parsing, validation and catalogue insertion for metadata documents.
 use super::{
     ATTACHMENTS, CHAPTERS, Catalogue, Document, INFO, Node, SharedDocument, TAGS, ascii, boolean,
     default_uint, master, unsigned, utf8,
 };
-use crate::ebml::ChildCursor;
+use crate::ebml::{ChildCursor, ChildStep};
 use crate::step::check;
 use crate::{
     Error, Result, ebml,
@@ -150,21 +149,37 @@ fn require(fields: Fields, ids: &[u64]) -> Result<()> {
 }
 #[derive(Debug, Clone, Copy)]
 enum Phase {
+    /// Reserve storage for the document owner.
     Owner,
+    /// Reserve or grow the node arena.
     NodeReserve,
+    /// Append the pending node to the arena.
     NodeAppend,
+    /// Dispatch the node by its schema type.
     NodeKind,
+    /// Validate a node's text payload.
     Text,
+    /// Walk the next child and record its source extent.
     Parse,
+    /// Select the next master to validate.
     ValidateStart,
+    /// Collect fields and child counts for the current master.
     ValidateChildren,
+    /// Enforce schema and value rules for the current master.
     ValidateRules,
+    /// Validate the chapter's position within its ancestors.
     ValidateContext,
+    /// Reserve scratch storage for UID validation.
     UidReserve,
+    /// Collect the UIDs of one element type.
     UidFill,
+    /// Sort collected UIDs for duplicate detection.
     UidSort,
+    /// Check adjacent UIDs for equality.
     UidCheck,
+    /// Publish the validated document.
     Finish,
+    /// Report completion.
     Done,
 }
 #[derive(Debug)]
@@ -206,8 +221,7 @@ pub(crate) struct DocumentJob {
     timestamp_scale: Option<u64>,
     failed: bool,
 }
-/// The four existing document resource policies travel as one explicit record.
-/// Source identity/location and retained storage still use the caller's pool.
+/// Bounds for metadata documents and attachment payloads.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DocumentLimits {
     pub node_limit: usize,
@@ -592,8 +606,8 @@ impl DocumentJob {
                                 return Err(Error::Invalid("unknown metadata child size"));
                             }
                             Err(error) => return Err(error),
-                            Ok(ParseStep::Yield) => return Ok(ParseStep::Yield),
-                            Ok(ParseStep::Event(None)) => {
+                            Ok(ChildStep::Yield) => return Ok(ParseStep::Yield),
+                            Ok(ChildStep::End) => {
                                 if !work.try_charge(1) {
                                     return Ok(ParseStep::Yield);
                                 }
@@ -607,7 +621,7 @@ impl DocumentJob {
                                     *phase = Phase::ValidateStart;
                                 }
                             }
-                            Ok(ParseStep::Event(Some(child))) => {
+                            Ok(ChildStep::Child(child)) => {
                                 self.pending = Node {
                                     id: child.id as u32,
                                     header: child.header as u32,
@@ -617,7 +631,6 @@ impl DocumentJob {
                                 self.pending_range = child.payload;
                                 *phase = Phase::NodeReserve;
                             }
-                            _ => return Err(Error::Invalid("invalid metadata parse transition")),
                         }
                     }
                     Phase::ValidateStart => {
@@ -872,9 +885,8 @@ impl DocumentJob {
     }
 }
 
-/// Own specification-level heapsort of scalar UID workspace. No sorted order is
-/// exported: it proves duplicate rejection only. At most one bounded heap move
-/// and two comparisons occur per work unit; no std whole-vector sort is hidden.
+/// Resumable heapsort for duplicate UID detection. Each work unit covers at
+/// most one heap move and two comparisons.
 #[derive(Debug, Clone, Copy)]
 enum HeapPhase {
     Build,

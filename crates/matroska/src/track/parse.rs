@@ -4,7 +4,7 @@ use super::{Track, static_metadata_text};
 use crate::colour::parse::ColourJob;
 use crate::configuration::{Configuration, ConfigurationJob};
 use crate::content_encoding::{Encodings, parse::EncodingsJob};
-use crate::ebml::{ChildCursor, once};
+use crate::ebml::{ChildCursor, ChildStep, once};
 use crate::step::check;
 use crate::zlib::restore::{RestoreJob, RestorePlan};
 use crate::{
@@ -285,9 +285,9 @@ impl TrackJob {
                 check(cancel)?;
                 match &mut self.phase {
                     TrackPhase::Fields => match self.root.step(&self.source, work, cancel)? {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(None) => self.phase = TrackPhase::PrivateStart,
-                        ParseStep::Event(Some(child)) => {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::End => self.phase = TrackPhase::PrivateStart,
+                        ChildStep::Child(child) => {
                             let t = &mut self.out;
                             let bytes = &self.source[child.payload.clone()];
                             match child.id {
@@ -431,15 +431,14 @@ impl TrackJob {
                                 _ => (),
                             }
                         }
-                        _ => return Err(Error::Invalid("invalid TrackEntry transition")),
                     },
                     TrackPhase::Video(inner) | TrackPhase::Audio(inner) => {
                         let step = inner.step(&self.source, work, cancel)?;
                         let video = matches!(self.phase, TrackPhase::Video(_));
                         match step {
-                            ParseStep::Yield => return Ok(ParseStep::Yield),
-                            ParseStep::Event(None) => self.phase = TrackPhase::Fields,
-                            ParseStep::Event(Some(child)) => {
+                            ChildStep::Yield => return Ok(ParseStep::Yield),
+                            ChildStep::End => self.phase = TrackPhase::Fields,
+                            ChildStep::Child(child) => {
                                 let t = &mut self.out;
                                 let bytes = &self.source[child.payload.clone()];
                                 if video {
@@ -483,7 +482,6 @@ impl TrackJob {
                                     }
                                 }
                             }
-                            _ => return Err(Error::Invalid("invalid audio/video transition")),
                         }
                     }
                     TrackPhase::PrivateStart => {
@@ -759,19 +757,18 @@ impl TracksJob {
                 check(cancel)?;
                 match self.phase {
                     Phase::Count => match self.counter.step(&self.source, work, cancel) {
-                        Ok(ParseStep::Yield) => return Ok(ParseStep::Yield),
-                        Ok(ParseStep::Event(Some(child))) => {
+                        Ok(ChildStep::Yield) => return Ok(ParseStep::Yield),
+                        Ok(ChildStep::Child(child)) => {
                             if child.id == 0xae {
                                 self.count = self.count.checked_add(1).ok_or(Error::Overflow)?;
                             }
                         }
-                        Ok(ParseStep::Event(None)) => self.phase = Phase::Reserve,
+                        Ok(ChildStep::End) => self.phase = Phase::Reserve,
                         // Admission scanning does not publish a later syntax error
                         // before an earlier TrackEntry semantic error. The real
                         // source-order cursor below will encounter it again.
                         Err(Error::Cancelled) => return Err(Error::Cancelled),
                         Err(_) => self.phase = Phase::Reserve,
-                        _ => return Err(Error::Invalid("invalid Tracks admission transition")),
                     },
                     Phase::Reserve => {
                         if !work.try_charge(1) {
@@ -802,8 +799,8 @@ impl TracksJob {
                         self.old += 1;
                     }
                     Phase::Root => match self.cursor.step(&self.source, work, cancel)? {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(None) => {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::End => {
                             let tracks =
                                 std::mem::replace(&mut self.tracks, BudgetVec::new(&self.pool));
                             self.side = TracksSide::Seal(
@@ -818,7 +815,7 @@ impl TracksJob {
                             );
                             continue 'tracks;
                         }
-                        ParseStep::Event(Some(child)) => {
+                        ChildStep::Child(child) => {
                             if child.id == 0xae {
                                 if self.tracks.len() >= self.limits.tracks {
                                     return Err(Error::Policy("track count"));
@@ -837,7 +834,6 @@ impl TracksJob {
                                 continue 'tracks;
                             }
                         }
-                        _ => return Err(Error::Invalid("invalid Tracks transition")),
                     },
                     Phase::Done => return Ok(ParseStep::Finished),
                 }

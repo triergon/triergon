@@ -1,7 +1,7 @@
 //! Child of content_encoding. Reuses Decoder/DecodeStep/Encodings.
 //! Eight entries are the fixed policy, not an unbounded recursive model.
 use super::{DecodeStep, Decoder, Encodings};
-use crate::ebml::ChildCursor;
+use crate::ebml::{ChildCursor, ChildStep};
 use crate::step::check;
 use crate::zlib::restore::CopyJob;
 use crate::{Error, Result, ebml, step::ParseStep, storage::SharedBytes};
@@ -158,14 +158,14 @@ impl EncodingsJob {
                 check(cancel)?;
                 match &mut self.phase {
                     Phase::Root => match self.root.step(&self.source, work, cancel)? {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(None) => {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::End => {
                             if self.count == 0 {
                                 return Err(Error::Invalid("empty ContentEncodings"));
                             }
                             self.phase = Phase::Sort;
                         }
-                        ParseStep::Event(Some(child)) => {
+                        ChildStep::Child(child) => {
                             if child.id == 0x6240 {
                                 if self.count == 8 {
                                     return Err(Error::Policy("content encoding count"));
@@ -177,11 +177,10 @@ impl EncodingsJob {
                                 self.phase = Phase::Entry(ChildCursor::new(child.payload));
                             }
                         }
-                        _ => return Err(Error::Invalid("invalid ContentEncodings transition")),
                     },
                     Phase::Entry(entry) => match entry.step(&self.source, work, cancel)? {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(Some(child)) => match child.id {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::Child(child) => match child.id {
                             0x5031 => self.order = ebml::uint(&self.source[child.payload])?,
                             0x5032 => self.scope = ebml::uint(&self.source[child.payload])?,
                             0x5033 => self.kind = ebml::uint(&self.source[child.payload])?,
@@ -192,7 +191,7 @@ impl EncodingsJob {
                             0x5035 => return Err(Error::Unsupported("encrypted track")),
                             _ => (),
                         },
-                        ParseStep::Event(None) => {
+                        ChildStep::End => {
                             if self.kind != 0 {
                                 return Err(Error::Unsupported("content encoding type"));
                             }
@@ -209,17 +208,16 @@ impl EncodingsJob {
                             self.settings = 0..0;
                             self.phase = Phase::Compression(ChildCursor::new(range));
                         }
-                        _ => return Err(Error::Invalid("invalid encoding entry transition")),
                     },
                     Phase::Compression(compression) => {
                         match compression.step(&self.source, work, cancel)? {
-                            ParseStep::Yield => return Ok(ParseStep::Yield),
-                            ParseStep::Event(Some(child)) => match child.id {
+                            ChildStep::Yield => return Ok(ParseStep::Yield),
+                            ChildStep::Child(child) => match child.id {
                                 0x4254 => self.algorithm = ebml::uint(&self.source[child.payload])?,
                                 0x4255 => self.settings = child.payload,
                                 _ => (),
                             },
-                            ParseStep::Event(None) => {
+                            ChildStep::End => {
                                 if !matches!(self.algorithm, 0 | 3) {
                                     return Err(Error::Unsupported(
                                         "content compression algorithm",
@@ -228,7 +226,6 @@ impl EncodingsJob {
                                 self.compare = 0;
                                 self.phase = Phase::CheckOrder;
                             }
-                            _ => return Err(Error::Invalid("invalid compression transition")),
                         }
                     }
                     Phase::CheckOrder => {

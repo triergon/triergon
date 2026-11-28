@@ -1,5 +1,5 @@
 //! Bounded Colour/MasteringMetadata fields over the original TrackEntry owner.
-use crate::ebml::ChildCursor;
+use crate::ebml::{ChildCursor, ChildStep};
 use crate::step::{Required, check};
 use crate::{
     Error, Result,
@@ -81,12 +81,12 @@ impl ColourJob {
             }
             if let Some(mastering) = &mut self.mastering {
                 match mastering.step(&self.source, work, cancel)? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => {
                         self.mastering = None;
                         continue;
                     }
-                    ParseStep::Event(Some(child)) => {
+                    ChildStep::Child(child) => {
                         if !(0x55d1..=0x55da).contains(&child.id) {
                             continue;
                         }
@@ -120,14 +120,13 @@ impl ColourJob {
                             _ => out.luminance_min = Some(value),
                         }
                     }
-                    _ => return Err(Error::Invalid("invalid mastering transition")),
                 }
                 continue;
             }
             match self.cursor.step(&self.source, work, cancel)? {
-                ParseStep::Yield => return Ok(ParseStep::Yield),
-                ParseStep::Event(None) => self.done = true,
-                ParseStep::Event(Some(child)) => {
+                ChildStep::Yield => return Ok(ParseStep::Yield),
+                ChildStep::End => self.done = true,
+                ChildStep::Child(child) => {
                     if child.id == 0x55d0 {
                         if !Self::first(&mut self.seen, 13) {
                             continue;
@@ -174,7 +173,6 @@ impl ColourJob {
                         _ => self.out.max_fall = Some(v),
                     }
                 }
-                _ => return Err(Error::Invalid("invalid Colour transition")),
             }
         }
     }

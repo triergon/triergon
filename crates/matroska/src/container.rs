@@ -10,11 +10,10 @@ use crate::colour::{
         TRANSFER_CHARACTERISTICS,
     },
 };
-use crate::ebml::ChildCursor;
+use crate::ebml::{ChildCursor, ChildStep};
 use crate::packet::batch::TypedPacket as Packet;
 use crate::reader::{Event, Reader};
 use crate::seek::SeekReceipt as MatroskaSeek;
-use crate::step::ParseStep;
 use crate::track::{LegacyAacProfile, Track, parse::VIDEO};
 use crate::{Configuration, ElementEvent, metadata::SharedDocument};
 use std::sync::atomic::AtomicBool;
@@ -167,7 +166,7 @@ fn colour_presence(entry: &[u8]) -> ColourPresence {
         let mut work = WorkBudget::new(bytes.len() as u64);
         let cancel = AtomicBool::new(false);
         std::iter::from_fn(move || {
-            let Ok(ParseStep::Event(Some(child))) = cursor.step(bytes, &mut work, &cancel) else {
+            let Ok(ChildStep::Child(child)) = cursor.step(bytes, &mut work, &cancel) else {
                 return None;
             };
             Some((child.id, &bytes[child.payload]))

@@ -1,7 +1,6 @@
-//! Real resumable CuePoint parsing/transaction assembly. Output is explicitly
-//! source-ordered; index normalization/tie policy is NOT declared complete here.
+//! Resumable CuePoint parsing in source order.
 use super::Cue;
-use crate::ebml::{self, ChildCursor};
+use crate::ebml::{self, ChildCursor, ChildStep};
 use crate::step::{ParseStep, Required, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
@@ -128,8 +127,8 @@ impl CuesJob {
             check(cancel)?;
             match &mut self.phase {
                 Phase::Root => match self.root.step(&self.source, work, cancel)? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => {
                         let entries = self.output.take()?;
                         self.phase = Phase::Done;
                         return Ok(ParseStep::Event(SourceOrderedCues {
@@ -137,25 +136,24 @@ impl CuesJob {
                             entries,
                         }));
                     }
-                    ParseStep::Event(Some(child)) => {
+                    ChildStep::Child(child) => {
                         if child.id == 0xbb {
                             self.positions.reset();
                             self.ticks = None;
                             self.phase = Phase::Point(ChildCursor::new(child.payload));
                         }
                     }
-                    _ => return Err(Error::Invalid("invalid Cues root transition")),
                 },
                 Phase::Point(point) => match point.step(&self.source, work, cancel)? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => {
                         let ticks = self.ticks.required("missing CueTime")?;
                         if self.positions.len() == 0 {
                             return Err(Error::Invalid("missing CueTrackPositions"));
                         }
                         self.phase = Phase::ReserveMerge { ticks };
                     }
-                    ParseStep::Event(Some(child)) => match child.id {
+                    ChildStep::Child(child) => match child.id {
                         // A repeated child is passed over (RFC 8794 §12).
                         0xb3 => {
                             let ticks = ebml::uint(&self.source[child.payload])?;
@@ -179,12 +177,11 @@ impl CuesJob {
                         }
                         _ => (),
                     },
-                    _ => return Err(Error::Invalid("invalid CuePoint transition")),
                 },
                 Phase::Position { point, cursor } => {
                     match cursor.step(&self.source, work, cancel)? {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(Some(child)) => {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::Child(child) => {
                             let index = match child.id {
                                 0xf7 => 0,
                                 0xf1 => 1,
@@ -196,7 +193,7 @@ impl CuesJob {
                             let value = ebml::uint(&self.source[child.payload])?;
                             self.fields[index].get_or_insert(value);
                         }
-                        ParseStep::Event(None) => {
+                        ChildStep::End => {
                             let track = self.fields[0]
                                 .filter(|n| *n != 0)
                                 .required("missing CueTrack")?;
@@ -219,7 +216,6 @@ impl CuesJob {
                             })?;
                             self.phase = Phase::PositionAppend(*point);
                         }
-                        _ => return Err(Error::Invalid("invalid cue position transition")),
                     }
                 }
                 Phase::PositionAppend(point) => match self.positions.step(work, cancel)? {

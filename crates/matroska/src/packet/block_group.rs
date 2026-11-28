@@ -1,6 +1,6 @@
 //! RFC9559 §§5.1.3.5.1–6, 16; RFC8794 §§6.1,7.2,11.3.1.
 //! Raw group metadata, never an inferred codec/native side-data interpretation.
-use crate::ebml::{self, Child, ChildCursor};
+use crate::ebml::{self, Child, ChildCursor, ChildStep};
 use crate::step::{ParseStep, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Limits, Result};
@@ -672,9 +672,9 @@ impl GroupJob {
                         .cursor
                         .step(&self.raw, work, cancel)?;
                     match step {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(Some(child)) => self.child(child)?,
-                        ParseStep::Event(None) => {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::Child(child) => self.child(child)?,
+                        ChildStep::End => {
                             let frame = &self.frames[self.depth - 1];
                             if let Some((skip, expected)) = frame.crc
                                 && !frame.checked
@@ -689,7 +689,6 @@ impl GroupJob {
                                 self.close()?;
                             }
                         }
-                        _ => return Err(Error::Invalid("group parse transition")),
                     }
                 }
                 Phase::Flush { pending, queued } => {
