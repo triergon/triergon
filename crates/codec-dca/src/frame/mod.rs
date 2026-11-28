@@ -4,6 +4,8 @@
 
 mod synthesis;
 
+use std::sync::LazyLock;
+
 use crate::bits::BitReader;
 use crate::compat::ffmpeg::Policy;
 use crate::header::{ArrangementMode, ExtensionAudio, FrameHeader, LfeInterpolation, SetHeader};
@@ -24,6 +26,23 @@ const QMF_GAIN: f64 = 0.25 * 128.0 * std::f64::consts::SQRT_2;
 /// X96 64-band synthesis gain (black-box calibration).
 const QMF64_GAIN: f64 = 0.25 * 256.0 * std::f64::consts::SQRT_2;
 
+static QMF_NONPERFECT: LazyLock<Qmf<512>> =
+    LazyLock::new(|| Qmf::new(&tables::QMF_NONPERFECT, QMF_GAIN * OUT_SCALE));
+static QMF_PERFECT: LazyLock<Qmf<512>> =
+    LazyLock::new(|| Qmf::new(Policy::Specification.prototype(), QMF_GAIN * OUT_SCALE));
+static QMF_REFERENCE: LazyLock<Qmf<512>> =
+    LazyLock::new(|| Qmf::new(Policy::Reference.prototype(), QMF_GAIN * OUT_SCALE));
+static QMF_X96: LazyLock<Qmf<1024>> =
+    LazyLock::new(|| Qmf::new(&tables::X96_FIR, QMF64_GAIN * OUT_SCALE));
+static LFE_FIR: LfeFir = LfeFir::new(OUT_SCALE);
+
+fn perfect_bank(policy: Policy) -> &'static Qmf<512> {
+    match policy {
+        Policy::Specification => &QMF_PERFECT,
+        Policy::Reference => &QMF_REFERENCE,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Config {
     audio_mode: ArrangementMode,
@@ -39,7 +58,7 @@ type History32 = QmfState<512>;
 /// The X96 64-band filter bank, created when a stream first carries X96.
 #[derive(Debug)]
 struct X96Bank {
-    qmf: Qmf<1024>,
+    qmf: &'static Qmf<1024>,
     /// One history per coded slot.
     state: BudgetVec<QmfState<1024>>,
 }
@@ -49,11 +68,10 @@ struct X96Bank {
 pub(crate) struct FrameDecoder {
     sub: SubBuf,
     side: Box<SideInfo>,
-    qmf_np: Qmf<512>,
-    qmf_pr: Qmf<512>,
+    qmf_np: &'static Qmf<512>,
+    qmf_pr: &'static Qmf<512>,
     /// One history per coded slot.
     qstate: Box<[History32]>,
-    lfe_fir: LfeFir,
     lfe_state: LfeState,
     lfe_dec: [f32; 128],
     /// Time-major synthesis input of one slot (blocks x bands).
@@ -81,7 +99,7 @@ impl X96Bank {
         Charged::boxed(
             budget,
             Self {
-                qmf: Qmf::new(&tables::X96_FIR, QMF64_GAIN * OUT_SCALE),
+                qmf: &QMF_X96,
                 state,
             },
         )
@@ -99,10 +117,9 @@ impl FrameDecoder {
         Self {
             sub: SubBuf::new(budget, MAX_SLOTS, 32),
             side: Box::new(SideInfo::new()),
-            qmf_np: Qmf::new(&tables::QMF_NONPERFECT, QMF_GAIN * OUT_SCALE),
-            qmf_pr: Qmf::new(policy.prototype(), QMF_GAIN * OUT_SCALE),
+            qmf_np: &QMF_NONPERFECT,
+            qmf_pr: perfect_bank(policy),
             qstate: (0..MAX_SLOTS).map(|_| QmfState::new()).collect(),
-            lfe_fir: LfeFir::new(OUT_SCALE),
             lfe_state: LfeState::default(),
             lfe_dec: [0.0; 128],
             tbuf: BudgetVec::new(budget),
@@ -125,7 +142,7 @@ impl FrameDecoder {
     pub(crate) fn set_policy(&mut self, policy: Policy) {
         if self.policy != policy {
             self.policy = policy;
-            self.qmf_pr = Qmf::new(policy.prototype(), QMF_GAIN * OUT_SCALE);
+            self.qmf_pr = perfect_bank(policy);
             self.reset();
         }
     }

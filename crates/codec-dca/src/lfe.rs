@@ -9,13 +9,13 @@ const GROUP: usize = 8;
 
 #[derive(Debug)]
 pub(crate) struct LfeFir {
-    c64: Vec<f32>,
-    c128: Vec<f32>,
+    c64: [f32; 512],
+    c128: [f32; 512],
 }
 
 impl LfeFir {
     /// `scale` is folded into the coefficients (output normalization).
-    pub(crate) fn new(scale: f64) -> Self {
+    pub(crate) const fn new(scale: f64) -> Self {
         Self {
             c64: Self::regroup(&LFE_FIR_64, 64, scale),
             c128: Self::regroup(&LFE_FIR_128, 128, scale),
@@ -24,15 +24,18 @@ impl LfeFir {
 
     /// Prototype `h[factor j + k]` (tap `j` of output phase `k`) in the order the
     /// interpolator reads it: for each group of `GROUP` phases, tap by tap.
-    fn regroup(proto: &[f64], factor: usize, scale: f64) -> Vec<f32> {
+    const fn regroup(proto: &[f64; 512], factor: usize, scale: f64) -> [f32; 512] {
         let taps = proto.len() / factor;
-        (0..factor / GROUP)
-            .flat_map(|g| {
-                (0..taps).flat_map(move |j| {
-                    (0..GROUP).map(move |i| (proto[factor * j + GROUP * g + i] * scale) as f32)
-                })
-            })
-            .collect()
+        let mut coef = [0.0; 512];
+        let mut index = 0;
+        while index < coef.len() {
+            let group = index / (taps * GROUP);
+            let tap = (index / GROUP) % taps;
+            let phase = group * GROUP + index % GROUP;
+            coef[index] = (proto[factor * tap + phase] * scale) as f32;
+            index += 1;
+        }
+        coef
     }
 }
 

@@ -2,7 +2,7 @@
 //! post-processing (X96 recombination, XCh down-mix removal, sum/difference), QMF
 //! synthesis and LFE interpolation.
 
-use super::{CoreFrame, FrameDecoder, MAX_SLOTS, X96Bank};
+use super::{CoreFrame, FrameDecoder, LFE_FIR, MAX_SLOTS, X96Bank};
 use crate::header::{ArrangementMode, LfeInterpolation};
 use crate::qmf::{Qmf, QmfState};
 use crate::subframe::{HIST, SubBuf};
@@ -150,9 +150,9 @@ impl FrameDecoder {
             None
         };
         let qmf = if h.perfect_reconstruction {
-            &self.qmf_pr
+            self.qmf_pr
         } else {
-            &self.qmf_np
+            self.qmf_np
         };
         for ch in 0..nslots {
             let (srcbuf, sb): (&SubBuf, usize) = match self.x96buf.as_ref() {
@@ -171,7 +171,7 @@ impl FrameDecoder {
             }
             let plane = &mut out.planes[plane_of[ch]];
             match &mut x96 {
-                Some(bank) => run_bank(&bank.qmf, &mut bank.state[ch], tb, plane, blocks),
+                Some(bank) => run_bank(bank.qmf, &mut bank.state[ch], tb, plane, blocks),
                 None => run_bank(qmf, &mut self.qstate[ch], tb, plane, blocks),
             }
         }
@@ -200,7 +200,7 @@ impl FrameDecoder {
         let plane = &mut out.planes[lp];
         if have_x96 {
             self.lfe_state.interpolate(
-                &self.lfe_fir,
+                &LFE_FIR,
                 factor,
                 &self.lfe_dec[..ndec],
                 &mut self.lfe48[..n48],
@@ -210,7 +210,7 @@ impl FrameDecoder {
                 .interpolate(&self.lfe48[..n48], &mut plane[..nsamples], self.policy);
         } else {
             self.lfe_state.interpolate(
-                &self.lfe_fir,
+                &LFE_FIR,
                 factor,
                 &self.lfe_dec[..ndec],
                 &mut plane[..nsamples],
