@@ -2,7 +2,7 @@
 //! (8.4.1.2), and the motion compensation / weighted prediction dispatch (8.4.2).
 
 use crate::SliceError;
-use crate::mbinfo::Kind;
+use crate::mbinfo::{DirectPartitions, Kind};
 use crate::mc::{
     NARROW_IN_SCRATCH, PlaneRef, chroma_mc, luma_mc, weight_bi, weight_bi_narrow, weight_uni,
 };
@@ -341,7 +341,7 @@ impl SliceDecoder<'_> {
             }
             _ => {}
         }
-        self.pic.mbs[cur].direct8 = direct8;
+        self.pic.mbs[cur].direct8 = DirectPartitions(direct8);
         self.motion_compensate(direct8)
     }
 

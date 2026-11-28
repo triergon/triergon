@@ -74,6 +74,69 @@ pub(crate) const CBF_ALL: u32 = 0x07FF_FFFF;
 pub(crate) const BLOCK_CB_DC: u32 = 1 << 29;
 pub(crate) const BLOCK_LUMA_DC: u32 = 1 << 31;
 
+/// Six coded-block pattern bits in the order used by the slice syntax.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(transparent)]
+pub(crate) struct BlockPattern(pub(crate) u8);
+
+impl BlockPattern {
+    #[inline(always)]
+    pub(crate) const fn chroma(self) -> u8 {
+        self.0 >> 4
+    }
+
+    #[inline(always)]
+    pub(crate) const fn has_luma(self, block: u8) -> bool {
+        self.0 & (1 << block) != 0
+    }
+}
+
+/// Direct prediction bits for the four raster-order 8×8 partitions.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(transparent)]
+pub(crate) struct DirectPartitions(pub(crate) u8);
+
+impl DirectPartitions {
+    #[inline(always)]
+    pub(crate) const fn contains(self, block: usize) -> bool {
+        self.0 & (1 << block) != 0
+    }
+}
+
+/// CABAC coded block flags in luma, Cb, Cr, then DC order.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(transparent)]
+pub(crate) struct CodedBlocks(pub(crate) u32);
+
+impl CodedBlocks {
+    #[inline(always)]
+    pub(crate) const fn intersects(self, mask: u32) -> bool {
+        self.0 & mask != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn insert(&mut self, mask: u32) {
+        self.0 |= mask;
+    }
+}
+
+/// Luma blocks with nonzero transform coefficients, in raster order.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(transparent)]
+pub(crate) struct NonzeroLuma(pub(crate) u16);
+
+impl NonzeroLuma {
+    #[inline(always)]
+    pub(crate) const fn contains(self, block: usize) -> bool {
+        (self.0 >> block) & 1 != 0
+    }
+
+    #[inline(always)]
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MbInfo {
     /// One-based slice number; `None` while this macroblock is undecoded.
@@ -82,21 +145,21 @@ pub(crate) struct MbInfo {
     pub(crate) field: bool,
     pub(crate) t8x8: bool,
     /// coded_block_pattern (luma bits 0..3, chroma in bits 4..5). I_PCM stores 0x2F.
-    pub(crate) cbp: u8,
+    pub(crate) cbp: BlockPattern,
     pub(crate) qp: i8,
     pub(crate) qpc: [i8; 2],
     pub(crate) chroma_mode: u8,
     /// Bit k set: 8x8 partition k is predicted in direct mode (B_Skip / B_Direct / B_Direct_8x8).
-    pub(crate) direct8: u8,
+    pub(crate) direct8: DirectPartitions,
     /// Intra 4x4 / 8x8 prediction modes per raster 4x4 block (2 = DC for other MB kinds).
     pub(crate) modes: [i8; 16],
     /// TotalCoeff per 4x4 block: luma raster 0..15, Cb 16..19, Cr 20..23.
     pub(crate) nz: [u8; 24],
-    pub(crate) cbf: u32,
+    pub(crate) cbf: CodedBlocks,
     /// |mvd| per raster 4x4 block, [list][blk][comp], saturated at 127.
     pub(crate) mvd: [[[u8; 2]; 16]; 2],
     /// Non-zero transform coefficient flags per luma 4x4 (for deblocking bS = 2).
-    pub(crate) nzmask: u16,
+    pub(crate) nzmask: NonzeroLuma,
 }
 
 impl Default for MbInfo {
@@ -106,16 +169,16 @@ impl Default for MbInfo {
             kind: Kind::None,
             field: false,
             t8x8: false,
-            cbp: 0,
+            cbp: BlockPattern::default(),
             qp: 0,
             qpc: [0; 2],
             chroma_mode: 0,
-            direct8: 0,
+            direct8: DirectPartitions::default(),
             modes: [2; 16],
             nz: [0; 24],
-            cbf: 0,
+            cbf: CodedBlocks::default(),
             mvd: [[[0; 2]; 16]; 2],
-            nzmask: 0,
+            nzmask: NonzeroLuma::default(),
         }
     }
 }

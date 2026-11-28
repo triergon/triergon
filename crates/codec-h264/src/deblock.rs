@@ -131,7 +131,7 @@ impl BsCtx<'_> {
         }
         let m = self.motion;
         let limy = if mq.field || self.field_pic { 2 } else { 4 };
-        let (np, nq) = (mp.nzmask as u32, mq.nzmask as u32);
+        let (np, nq) = (u32::from(mp.nzmask.0), u32::from(mq.nzmask.0));
         let (up, uq) = (self.uni[p], self.uni[q]);
         if up.rid[0] != i32::MIN && uq.rid[0] != i32::MIN {
             // Both MBs have uniform motion: one motion comparison serves the whole edge.
@@ -202,7 +202,7 @@ impl BsCtx<'_> {
             }
             return 3;
         }
-        if (mp.nzmask >> pb) & 1 != 0 || (mq.nzmask >> qb) & 1 != 0 {
+        if mp.nzmask.contains(pb) || mq.nzmask.contains(qb) {
             return 2;
         }
         if mixed {
@@ -835,7 +835,7 @@ fn motion_bs(rp: [i32; 2], mp: [[i16; 2]; 2], rq: [i32; 2], mq: [[i16; 2]; 2], l
 #[inline(never)]
 fn internal_bs(ctx: &BsCtx<'_>, q: usize, t8: bool) -> ([[u8; 4]; 4], [[u8; 4]; 4]) {
     let mq = &ctx.mbs[q];
-    let nz = mq.nzmask as u32;
+    let nz = u32::from(mq.nzmask.0);
     let m = ctx.motion;
     let r0: [i32; 4] = copied(&m.ref_id[0], q * 4);
     let r1: [i32; 4] = copied(&m.ref_id[1], q * 4);
@@ -910,7 +910,7 @@ fn deblock_mb(
     let qpc_q = [q.qpc[0] as i32, q.qpc[1] as i32];
     let t8 = q.t8x8;
     // Uniform motion and no coefficients: all internal edges have bS = 0.
-    let int_zero = !q_intra && q.nzmask == 0 && uni[addr].rid[0] != i32::MIN;
+    let int_zero = !q_intra && q.nzmask.is_empty() && uni[addr].rid[0] != i32::MIN;
     let (ibs_v, ibs_h) = if q_intra || int_zero {
         ([[3u8; 4]; 4], [[3u8; 4]; 4])
     } else {

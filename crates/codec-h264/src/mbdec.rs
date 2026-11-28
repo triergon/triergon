@@ -4,7 +4,10 @@
 use crate::SliceError;
 use crate::cabac::{CBF_CAT_OFF, Cabac, off};
 use crate::cavlc;
-use crate::mbinfo::{BLOCK_CB_DC, BLOCK_LUMA_DC, CBF_ALL, CBF_CB_DC, CBF_CR_DC, CBF_LUMA_DC, Kind};
+use crate::mbinfo::{
+    BLOCK_CB_DC, BLOCK_LUMA_DC, BlockPattern, CBF_ALL, CBF_CB_DC, CBF_CR_DC, CBF_LUMA_DC,
+    CodedBlocks, Kind, NonzeroLuma,
+};
 use crate::slice::SliceType;
 use crate::slicedec::SliceDecoder;
 use crate::tables::{
@@ -44,7 +47,7 @@ pub(crate) struct MbData {
     /// Luma 8x8 blocks with coefficients (transform 8x8).
     pub(crate) b8: u8,
     pub(crate) total: [u8; 24],
-    pub(crate) cbf: u32,
+    pub(crate) cbf: CodedBlocks,
     pub(crate) qp_delta: i32,
 }
 
@@ -73,7 +76,7 @@ impl MbData {
             blk: 0,
             b8: 0,
             total: [0; 24],
-            cbf: 0,
+            cbf: CodedBlocks::default(),
             qp_delta: 0,
         }
     }
@@ -431,7 +434,7 @@ impl SliceDecoder<'_> {
                             } else if m.kind.is_skip() {
                                 1
                             } else {
-                                ((m.cbp >> nb8) & 1 == 0) as usize
+                                (!m.cbp.has_luma(nb8)) as usize
                             }
                         }
                     }
@@ -455,7 +458,7 @@ impl SliceDecoder<'_> {
                         } else if m.kind.is_skip() {
                             0
                         } else {
-                            let c = m.cbp >> 4;
+                            let c = m.cbp.chroma();
                             (if bin == 0 { c != 0 } else { c == 2 }) as usize
                         }
                     }
@@ -481,7 +484,7 @@ impl SliceDecoder<'_> {
                 if m.kind == Kind::IPcm {
                     1
                 } else {
-                    ((m.cbf & bit) != 0) as usize
+                    m.cbf.intersects(bit) as usize
                 }
             }
         }
@@ -584,7 +587,7 @@ impl SliceDecoder<'_> {
         mb.blk = 0;
         mb.b8 = 0;
         mb.total = [0; 24];
-        mb.cbf = 0;
+        mb.cbf = CodedBlocks::default();
         mb.qp_delta = 0;
         mb.ref_idx = [[-1; 4]; 2];
         mb.mvd = [[[0; 2]; 16]; 2];
@@ -848,7 +851,7 @@ impl SliceDecoder<'_> {
                         let m = &self.pic.mbs[n];
                         (
                             self.pic.motion.ref_idx[list][n * 4 + b8] as i32,
-                            m.direct8 & (1 << b8) != 0,
+                            m.direct8.contains(b8),
                             m.kind.is_skip() || m.kind.is_intra(),
                             m.field,
                         )
@@ -937,7 +940,7 @@ impl SliceDecoder<'_> {
             levels[..16].fill(0);
             let inc = self.cbf_inc_mb(CBF_LUMA_DC, true);
             let n = if c.decision(off::CBF + CBF_CAT_OFF[0] + inc) == 1 {
-                self.mb.cbf |= CBF_LUMA_DC;
+                self.mb.cbf.insert(CBF_LUMA_DC);
                 c.residual(0, field, 16, &mut levels)
             } else {
                 0
@@ -968,7 +971,7 @@ impl SliceDecoder<'_> {
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let r = (by + dy) * 4 + bx + dx;
                     self.mb.total[r] = n as u8;
-                    self.mb.cbf |= 1 << r;
+                    self.mb.cbf.insert(1 << r);
                 }
                 continue;
             }
@@ -979,9 +982,9 @@ impl SliceDecoder<'_> {
                 levels[..16].fill(0);
                 let max = if kind == Kind::I16x16 { 15 } else { 16 };
                 let cat = if kind == Kind::I16x16 { 1 } else { 2 };
-                let inc = self.cbf_inc_luma(bx, by, self.mb.cbf, intra);
+                let inc = self.cbf_inc_luma(bx, by, self.mb.cbf.0, intra);
                 let n = if c.decision(off::CBF + CBF_CAT_OFF[cat] + inc) == 1 {
-                    self.mb.cbf |= 1 << r;
+                    self.mb.cbf.insert(1 << r);
                     c.residual(cat, field, max, &mut levels)
                 } else {
                     0
@@ -1009,7 +1012,7 @@ impl SliceDecoder<'_> {
                 let bit = if comp == 0 { CBF_CB_DC } else { CBF_CR_DC };
                 let inc = self.cbf_inc_mb(bit, intra);
                 let n = if c.decision(off::CBF + CBF_CAT_OFF[3] + inc) == 1 {
-                    self.mb.cbf |= bit;
+                    self.mb.cbf.insert(bit);
                     c.residual(3, field, 4, &mut levels)
                 } else {
                     0
@@ -1026,9 +1029,9 @@ impl SliceDecoder<'_> {
                         let by = (k >> 1) as i32;
                         let base = 256 + comp * 64 + k * 16;
                         levels[..16].fill(0);
-                        let inc = self.cbf_inc_chroma_ac(comp, bx, by, self.mb.cbf, intra);
+                        let inc = self.cbf_inc_chroma_ac(comp, bx, by, self.mb.cbf.0, intra);
                         let n = if c.decision(off::CBF + CBF_CAT_OFF[4] + inc) == 1 {
-                            self.mb.cbf |= 1 << (16 + comp * 4 + k);
+                            self.mb.cbf.insert(1 << (16 + comp * 4 + k));
                             c.residual(4, field, 15, &mut levels)
                         } else {
                             0
@@ -1217,13 +1220,13 @@ impl SliceDecoder<'_> {
         let qpc0 = [self.qpc_for(0, 0) as i8, self.qpc_for(0, 1) as i8];
         let info = &mut self.pic.mbs[cur];
         info.kind = Kind::IPcm;
-        info.cbp = 0x2F;
+        info.cbp = BlockPattern(0x2F);
         info.qp = 0;
         info.qpc = qpc0;
         info.nz = [16; 24];
-        info.cbf = CBF_ALL;
+        info.cbf = CodedBlocks(CBF_ALL);
         info.modes = [2; 16];
-        info.nzmask = 0xFFFF;
+        info.nzmask = NonzeroLuma(u16::MAX);
         info.chroma_mode = 0;
         self.mark_intra_motion();
     }
@@ -1256,7 +1259,7 @@ impl SliceDecoder<'_> {
             let info = &mut self.pic.mbs[cur];
             info.kind = kind;
             info.t8x8 = self.mb.t8x8;
-            info.cbp = self.mb.cbp;
+            info.cbp = BlockPattern(self.mb.cbp);
             info.qp = qp as i8;
             info.chroma_mode = self.mb.chroma_mode;
             info.nz = self.mb.total;
@@ -1312,7 +1315,7 @@ impl SliceDecoder<'_> {
                 }
             }
         }
-        self.pic.mbs[cur].nzmask = m;
+        self.pic.mbs[cur].nzmask = NonzeroLuma(m);
     }
 
     /// Decode a skipped macroblock (P_Skip / B_Skip).
@@ -1327,7 +1330,7 @@ impl SliceDecoder<'_> {
         mb.blk = 0;
         mb.b8 = 0;
         mb.total = [0; 24];
-        mb.cbf = 0;
+        mb.cbf = CodedBlocks::default();
         mb.ref_idx = [[-1; 4]; 2];
         mb.mvd = [[[0; 2]; 16]; 2];
         mb.part_pred = [PartPrediction::Direct; 4];
@@ -1342,7 +1345,7 @@ impl SliceDecoder<'_> {
         let qpc = [self.qpc_for(qp, 0), self.qpc_for(qp, 1)];
         self.pic.mbs[cur].qpc = [qpc[0] as i8, qpc[1] as i8];
         self.inter_mb()?;
-        self.pic.mbs[cur].nzmask = 0;
+        self.pic.mbs[cur].nzmask = NonzeroLuma::default();
         Ok(())
     }
 }
