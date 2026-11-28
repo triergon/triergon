@@ -1,4 +1,5 @@
 use crate::support::{SOURCE, cursor, window as response};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, InputWindow, SourceFailure, Step, WorkBudget};
 
@@ -51,6 +52,57 @@ fn owned_spans_keep_hidden_backing_and_work_bounds_until_the_last_output_drops()
     assert_eq!(pool.used(), Budget::control_storage_bytes() + charged);
     drop(last);
     assert_eq!(pool.used(), Budget::control_storage_bytes());
+}
+
+#[test]
+fn exact_shared_take_leaves_inline_and_incomplete_input_for_a_nonempty_read() {
+    let pool = Budget::new(4096).unwrap();
+    let mut input = cursor(&pool, Some(4), true);
+    let cancel = AtomicBool::new(false);
+    let mut work = WorkBudget::new(4);
+    input
+        .provide_inline(SOURCE, input.token(), 0, b"a")
+        .unwrap();
+    let two = NonZeroUsize::new(2).unwrap();
+    assert!(
+        input
+            .take_buffered(two, &mut work, &cancel)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(work.spent(), 0);
+    let mut out = [0; 1];
+    assert!(matches!(
+        input.read_nonempty(&mut out, &mut work, &cancel).unwrap(),
+        Step::Ready(n) if n.get() == 1
+    ));
+    assert_eq!(out, *b"a");
+    assert!(input.end_location().is_none());
+    let bytes = Bytes::copy_from_slice(&pool, b"bcd").unwrap();
+    input
+        .provide_owned(response(&input, bytes.clone()))
+        .unwrap();
+    input.finish(SOURCE, input.token()).unwrap();
+    assert!(input.end_location().is_none());
+    let prefix = input
+        .take_buffered(two, &mut work, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(prefix.as_ref(), b"bc");
+    assert!(prefix.shares_storage_with(&bytes));
+    assert!(
+        input
+            .take_buffered(two, &mut work, &cancel)
+            .unwrap()
+            .is_none()
+    );
+    let last = input
+        .take_buffered(NonZeroUsize::MIN, &mut work, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.as_ref(), b"d");
+    assert_eq!(work.spent(), 4);
+    assert_eq!(input.end_location().unwrap().offset, 4);
 }
 
 #[test]
