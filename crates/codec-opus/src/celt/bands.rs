@@ -197,20 +197,12 @@ pub(super) fn decode(
         let lo = m * EBANDS[i];
         let n = m * EBANDS[i + 1] - lo;
         let tell = state.rc.tell_frac();
-        // The bits this band may use.
         if i != start {
             balance -= tell;
         }
         state.remaining_bits = total_bits - tell - 1;
         state.band = i;
-        let b = if i < allocation.coded_bands {
-            let share = divide(balance, (allocation.coded_bands - i).min(3) as i32);
-            (state.remaining_bits + 1)
-                .min(allocation.pulses[i] + share)
-                .clamp(0, 16383)
-        } else {
-            0
-        };
+        let b = band_budget(allocation, i, state.remaining_bits, balance);
 
         // The folding source: the bins just below this band, or for the second band of a
         // hybrid frame a copy that repeats the first band (RFC 8251 section 9).
@@ -220,50 +212,18 @@ pub(super) fn decode(
             lowband_offset = i;
         }
         if i == start + 1 {
-            let n1 = m * (EBANDS[start + 1] - EBANDS[start]);
-            let n2 = m * (EBANDS[start + 2] - EBANDS[start + 1]);
-            let offset = m * EBANDS[start];
-            if n2 > n1 {
-                let from = offset + 2 * n1 - n2;
-                norm_x.copy_within(from..from + n2 - n1, offset + n1);
-                if stereo {
-                    norm_y.copy_within(from..from + n2 - n1, offset + n1);
-                }
-            }
+            repeat_first_band(norm_x, stereo.then_some(&mut *norm_y), m, start);
         }
         state.tf_change = tf_change[i];
 
         // Conservative collapse masks of the bands folded from.
-        let mut fold_from = None;
-        let (mut x_cm, mut y_cm);
-        if lowband_offset != 0
+        let (fold_from, [mut x_cm, mut y_cm]) = if lowband_offset != 0
             && (spread != Spread::Aggressive || blocks > 1 || state.tf_change < 0)
         {
-            let effective = (m * EBANDS[lowband_offset])
-                .saturating_sub(n)
-                .max(m * EBANDS[start]);
-            let mut fold_start = lowband_offset;
-            loop {
-                fold_start -= 1;
-                if m * EBANDS[fold_start] <= effective {
-                    break;
-                }
-            }
-            let mut fold_end = lowband_offset;
-            while fold_end < i && m * EBANDS[fold_end] < effective + n {
-                fold_end += 1;
-            }
-            x_cm = 0;
-            y_cm = 0;
-            for masks in &collapse[fold_start..fold_end.max(fold_start + 1)] {
-                x_cm |= u32::from(masks[0]);
-                y_cm |= u32::from(masks[1]);
-            }
-            fold_from = Some(effective);
+            fold_masks(collapse, m, start, i, lowband_offset, n)
         } else {
-            x_cm = (1 << blocks) - 1;
-            y_cm = x_cm;
-        }
+            (None, [(1 << blocks) - 1; 2])
+        };
 
         if dual_stereo && i == state.intensity {
             // Intensity stereo starts here: fold from the average of both channels.
@@ -342,6 +302,59 @@ pub(super) fn decode(
         update_lowband = b > (n << BITRES) as i32;
     }
     *seed = state.seed;
+}
+
+fn band_budget(allocation: &Allocation, band: usize, remaining: i32, balance: i32) -> i32 {
+    if band >= allocation.coded_bands {
+        return 0;
+    }
+    let share = divide(balance, (allocation.coded_bands - band).min(3) as i32);
+    (remaining + 1)
+        .min(allocation.pulses[band] + share)
+        .clamp(0, 16383)
+}
+
+fn repeat_first_band(norm_x: &mut [f32], norm_y: Option<&mut [f32]>, m: usize, start: usize) {
+    let n1 = m * (EBANDS[start + 1] - EBANDS[start]);
+    let n2 = m * (EBANDS[start + 2] - EBANDS[start + 1]);
+    let offset = m * EBANDS[start];
+    if n2 > n1 {
+        let from = offset + 2 * n1 - n2;
+        norm_x.copy_within(from..from + n2 - n1, offset + n1);
+        if let Some(norm_y) = norm_y {
+            norm_y.copy_within(from..from + n2 - n1, offset + n1);
+        }
+    }
+}
+
+fn fold_masks(
+    collapse: &[[u8; 2]; BANDS],
+    m: usize,
+    start: usize,
+    band: usize,
+    lowband_offset: usize,
+    n: usize,
+) -> (Option<usize>, [u32; 2]) {
+    let effective = (m * EBANDS[lowband_offset])
+        .saturating_sub(n)
+        .max(m * EBANDS[start]);
+    let mut fold_start = lowband_offset;
+    loop {
+        fold_start -= 1;
+        if m * EBANDS[fold_start] <= effective {
+            break;
+        }
+    }
+    let mut fold_end = lowband_offset;
+    while fold_end < band && m * EBANDS[fold_end] < effective + n {
+        fold_end += 1;
+    }
+    let mut combined = [0, 0];
+    for masks in &collapse[fold_start..fold_end.max(fold_start + 1)] {
+        combined[0] |= u32::from(masks[0]);
+        combined[1] |= u32::from(masks[1]);
+    }
+    (Some(effective), combined)
 }
 
 /// A private copy of the `n` folding source bins at `from`, which band decoding may
