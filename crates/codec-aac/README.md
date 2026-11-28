@@ -75,6 +75,8 @@ unit follows IEEE 754 (AArch64); ARMv7 NEON flushes subnormals to zero.
 
 ## Behaviour and limits
 
+- `Decoder::sample_rate()` returns the output rate in Hz after the decoder has
+  an ADTS configuration and `None` before then.
 - `Decoder::decode` takes exactly one ADTS frame including its header. It clears and
   refills `out`, reusing capacity, because rate and layout can change between frames
   (implicit SBR/PS, a new PCE). A frame yields 1024 samples per raw data block, 2048 with

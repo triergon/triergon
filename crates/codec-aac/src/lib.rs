@@ -120,7 +120,7 @@ impl Decoder {
         }
     }
 
-    /// Selects layout, priming and extension policies before decoding an ADTS stream.
+    /// Select layout, priming and extension policies before decoding an ADTS stream.
     #[must_use]
     pub fn with_policy(mut self, policy: Policy) -> Self {
         use compat::ffmpeg::{extensions, priming};
@@ -145,7 +145,7 @@ impl Decoder {
         self
     }
 
-    /// Selects recovery for damaged SBR and Parametric Stereo extensions.
+    /// Select recovery for damaged SBR and Parametric Stereo extensions.
     #[must_use]
     pub fn with_extension_policy(mut self, policy: compat::ffmpeg::extensions::Policy) -> Self {
         self.core.extension_policy = policy;
@@ -157,7 +157,7 @@ impl Decoder {
         self
     }
 
-    /// Decodes one ADTS frame including its header, yielding 1024 samples per raw data
+    /// Decode one ADTS frame including its header, yielding 1024 samples per raw data
     /// block or 2048 with spectral band replication.
     /// Replaces `out`, leaving `samples_per_channel == 0` on refusal.
     ///
@@ -180,13 +180,9 @@ impl Decoder {
         self.core.reset_history();
     }
 
-    /// Current output sample rate (0 before the first frame).
-    pub fn sample_rate(&self) -> u32 {
-        if self.core.is_configured() {
-            self.core.output_rate()
-        } else {
-            0
-        }
+    /// Output sample rate in Hz once the decoder has an ADTS configuration.
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.core.is_configured().then(|| self.core.output_rate())
     }
 }
 
@@ -296,7 +292,7 @@ impl RawLcDecoder {
         Ok(Self { core })
     }
 
-    /// Sets up an explicit program layout from the byte-aligned PCE in an
+    /// Set up an explicit program layout from the byte-aligned PCE in an
     /// AudioSpecificConfig with channel configuration zero. Pass the complete
     /// `program_config_element()` field through its comment, starting at its tag.
     ///

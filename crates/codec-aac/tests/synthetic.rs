@@ -445,10 +445,12 @@ fn a_truncated_raw_coupling_element_releases_its_charge() {
 #[test]
 fn silent_mono_frame() {
     let mut d = Decoder::new();
+    assert_eq!(d.sample_rate(), None);
     let mut f = AudioFrame::default();
     d.decode(&adts(1, 4, 1, &[block(false)], false), &mut f)
         .unwrap();
     assert_eq!(f.sample_rate, 44100);
+    assert_eq!(d.sample_rate(), Some(f.sample_rate));
     assert_eq!(f.samples_per_channel, 1024);
     assert_eq!(f.layout.speakers(), &[Speaker::FrontCenter]);
     assert!(f.planes[0].iter().all(|&s| s == 0.0));
