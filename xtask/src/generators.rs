@@ -539,6 +539,80 @@ impl Generator {
         Ok(())
     }
 
+    /// Records the candidate's side of listed comparisons against existing reference pins.
+    fn record_candidate(&self, root: &Path, feature: &str, target: &str, worker: &Path) -> R<()> {
+        if !self.features(root)?.iter().any(|id| id == feature)
+            || self.sources(root, feature)? != [feature]
+        {
+            return Err(format!("{feature}: no independent pins for this generator"));
+        }
+        let contract = contract(root, feature)?;
+        if !targets(&contract, "required_targets").contains(&target) {
+            return Err(format!("{feature}: {target} is not a required target"));
+        }
+        (self.write_inputs)(root)?;
+        let rows = (self.rows)(root, feature)?;
+        let listing = Value::object([("cases", Value::Array(rows.clone()))]);
+        let open = crate::harness::report::open_cases(&contract, &listing, target)?;
+        if open.is_empty() {
+            return Err(format!("{feature}: no listed cases on {target}"));
+        }
+        let per_target = pinned_per_target(&contract).then_some(target);
+        let reference = pins(root, feature)?;
+        for case in &open {
+            let pin = reference.iter().find(|(id, _)| id == case);
+            if pin
+                .and_then(|(_, pin)| per_target.map_or(Some(pin), |t| pin.get(t)))
+                .is_none()
+            {
+                return Err(format!(
+                    "{feature}: {case} has no reference pin on {target}"
+                ));
+            }
+        }
+        let listed: Vec<Value> = rows
+            .into_iter()
+            .filter(|row| {
+                row.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| open.iter().any(|case| case == id))
+            })
+            .collect();
+        let prefix = contract
+            .get("worker_operation")
+            .and_then(Value::as_str)
+            .ok_or("no worker_operation")?;
+        let observed = fold_all(
+            worker,
+            &format!("{prefix}fold"),
+            &root.join((self.directory)(feature)),
+            &listed,
+        )?;
+        let earlier = candidate_pins(root, feature)?;
+        let recorded = candidate_folds(
+            &listed,
+            (&reference, per_target),
+            (&listed, &observed, true),
+            earlier.clone(),
+        )?;
+        let mut candidates: std::collections::BTreeMap<_, _> = earlier.into_iter().collect();
+        candidates.extend(recorded);
+        json::write(
+            &pins_path(root, feature),
+            &self.pin_file(
+                reference_name(&contract, feature)?,
+                &contract,
+                reference,
+                candidates.into_iter().collect(),
+            ),
+        )?;
+        println!(
+            "{feature}: {} candidate pins recorded for {target}",
+            listed.len()
+        );
+        Ok(())
+    }
+
     /// Writes the generated inputs and every manifest to
     /// `directory/<id>/corpus.json` for reading.
     pub fn write(&self, root: &Path, directory: &Path) -> R<()> {
@@ -561,6 +635,13 @@ impl Generator {
     /// [--output DIR]`. With a target and a worker, only the features pinned per
     /// target are recorded, on a target where `build-workers` cannot run.
     pub fn manifest_command(&self, root: &Path, args: &[String], usage: &str) -> R<()> {
+        if let [mode, feature, target_flag, target, worker_flag, worker] = args
+            && mode == "--record-candidate"
+            && target_flag == "--target"
+            && worker_flag == "--candidate-worker"
+        {
+            return self.record_candidate(root, feature, target, Path::new(worker));
+        }
         let (mut record, mut output) = (false, root.join(self.manifest_directory));
         let (mut target, mut worker, mut candidate) = (None, None, None);
         let mut rest = args.iter();

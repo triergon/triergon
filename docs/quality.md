@@ -65,6 +65,9 @@ compares another reference with these pins names them in `cases_from`. `cargo xt
 subtitle-fixtures verify|record FEATURE REFERENCE` checks or writes a subtitle manifest
 against the independent FFmpeg worker (see the [subtitle worker
 guide](../crates/subtitle-worker/README.md#recording-and-verifying-subtitle-fixtures)).
+`COMMAND manifest --record-candidate FEATURE --target TRIPLE --candidate-worker PATH`
+records the listed candidate folds from that target's executable against existing
+reference pins. The parity report still checks both workers against their pins.
 
 **Views contracts.** Set `worker_operation` to the operation's prefix. The
 candidate and reference use the same prefix, arguments and numbered records
