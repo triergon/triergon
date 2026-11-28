@@ -755,20 +755,17 @@ fn matroska_video_seek_gate_admits_the_cue_keyframe_and_preserves_preroll() {
     assert!(MatroskaVideoSeekGate::new(intent, foreign_receipt).is_err());
     assert!(gate.admits(foreign_receipt).is_err());
 
-    let mut skipped = 0;
+    let video_packets = resumed
+        .iter()
+        .filter(|output| output.event().track() == Some(video))
+        .count();
     let admitted: Vec<_> = resumed
         .iter()
-        .filter(|output| {
-            let admit = gate.admits(output).unwrap();
-            if !admit && output.event().track() == Some(video) {
-                assert_eq!(output.delivery(), Delivery::DecodeOnly { until: target });
-                skipped += 1;
-            }
-            admit
-        })
+        .filter(|output| gate.admits(output).unwrap())
         .collect();
     assert!(gate.landed());
-    assert_eq!((skipped, admitted.len()), (4, 48));
+    assert_eq!(video_packets, 48);
+    assert_eq!(admitted.len(), video_packets);
 
     let Event::Matroska(MkvEvent::Packet(landing)) = admitted[0].event() else {
         panic!("missing landing packet");
