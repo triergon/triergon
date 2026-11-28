@@ -288,8 +288,8 @@ impl Reader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if self.current.is_some() {
-                self.process()?;
+            if let Some(current) = self.current.take() {
+                self.process(current)?;
                 continue;
             }
             self.pending.reserve(PAGE_EVENTS)?;
@@ -394,10 +394,7 @@ impl Reader {
 
     /// Handle the current page. A failure keeps it, so a step after backpressure
     /// resumes where it stopped.
-    fn process(&mut self) -> Result<()> {
-        let Some(mut current) = self.current.take() else {
-            return Ok(());
-        };
+    fn process(&mut self, mut current: Current) -> Result<()> {
         let page = &current.page;
         let events = page.header.completed_packets(&page.bytes) + PAGE_EVENTS;
         let result = self
