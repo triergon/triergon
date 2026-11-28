@@ -121,6 +121,14 @@ struct PhaseData {
 }
 /// Mixing matrices per (procedure, grid, IID index + 15, ICC index).
 type MatrixTable = [[[[[f32; 4]; 8]; 31]; 2]; 2];
+type Matrix = [[f32; 4]; MAX_PAR];
+
+#[derive(Clone, Copy, Debug)]
+struct MatrixParts<T> {
+    re: T,
+    im: T,
+}
+
 /// Row phases (cos, sin) per parameter band.
 type Phases = [(f64, f64); MAX_PAR];
 
@@ -437,10 +445,8 @@ pub(crate) struct Ps {
     frame: Frame,
     /// Target matrices per envelope index, real and imaginary parts, and the start
     /// matrix of the last frame that ran (read when the frame before counted no envelope).
-    store_re: [[[f32; 4]; MAX_PAR]; MAX_ENV],
-    store_im: [[[f32; 4]; MAX_PAR]; MAX_ENV],
-    start_re: [[f32; 4]; MAX_PAR],
-    start_im: [[f32; 4]; MAX_PAR],
+    stored: MatrixParts<[Matrix; MAX_ENV]>,
+    start: MatrixParts<Matrix>,
     pub(crate) policy: Policy,
 }
 
@@ -494,10 +500,14 @@ impl Ps {
             bands: Some(Bands::Twenty),
             previous_bands: None,
             frame: Frame::new(),
-            store_re: [[[0.0; 4]; MAX_PAR]; MAX_ENV],
-            store_im: [[[0.0; 4]; MAX_PAR]; MAX_ENV],
-            start_re: [[0.0; 4]; MAX_PAR],
-            start_im: [[0.0; 4]; MAX_PAR],
+            stored: MatrixParts {
+                re: [[[0.0; 4]; MAX_PAR]; MAX_ENV],
+                im: [[[0.0; 4]; MAX_PAR]; MAX_ENV],
+            },
+            start: MatrixParts {
+                re: [[0.0; 4]; MAX_PAR],
+                im: [[0.0; 4]; MAX_PAR],
+            },
             policy: Policy::default(),
         }
     }
@@ -505,10 +515,10 @@ impl Ps {
     /// Drop the signal history and the stored matrices (after a discontinuity); the next
     /// PS frame starts as the first one of a stream.
     pub(crate) fn reset(&mut self) {
-        self.store_re = [[[0.0; 4]; MAX_PAR]; MAX_ENV];
-        self.store_im = [[[0.0; 4]; MAX_PAR]; MAX_ENV];
-        self.start_re = [[0.0; 4]; MAX_PAR];
-        self.start_im = [[0.0; 4]; MAX_PAR];
+        self.stored.re = [[[0.0; 4]; MAX_PAR]; MAX_ENV];
+        self.stored.im = [[[0.0; 4]; MAX_PAR]; MAX_ENV];
+        self.start.re = [[0.0; 4]; MAX_PAR];
+        self.start.im = [[0.0; 4]; MAX_PAR];
         self.phase_history = [[[0; MAX_PAR]; 2]; 2];
         self.count = 0;
         self.count_before = 0;
@@ -1021,16 +1031,16 @@ impl Ps {
         // start of the first envelope: the target stored at the previous frame's last index,
         // or the last start when that frame counted no envelope (zero before any frame ran)
         let (mut re0, mut im0) = match self.count_before.checked_sub(1) {
-            Some(s) => (self.store_re[s], self.store_im[s]),
-            None => (self.start_re, self.start_im),
+            Some(s) => (self.stored.re[s], self.stored.im[s]),
+            None => (self.start.re, self.start.im),
         };
         if self.changed() {
             let old = self.previous_bands == Some(Bands::ThirtyFour);
             convert(&mut re0, old);
             convert(&mut im0, old);
         }
-        self.start_re = re0;
-        self.start_im = im0;
+        self.start.re = re0;
+        self.start.im = im0;
         // phases reach the bands IPD/OPD can cover (11 of 20, 17 of 34); above them the real
         // part is the unphased entry and the stored imaginary part is neither computed nor
         // replaced (p12, o21)
@@ -1038,8 +1048,8 @@ impl Ps {
         let mut first = 0usize;
         for e in 0..f.envelopes {
             if e > 0 {
-                re0 = self.store_re[e - 1];
-                im0 = self.store_im[e - 1];
+                re0 = self.stored.re[e - 1];
+                im0 = self.stored.im[e - 1];
             }
             let mut re1 = [[0f32; 4]; MAX_PAR];
             let mut im1 = [[0f32; 4]; MAX_PAR];
@@ -1058,13 +1068,13 @@ impl Ps {
                     im1[b][i] = if b < phased {
                         (f64::from(v) * s) as f32
                     } else {
-                        self.store_im[e][b][i]
+                        self.stored.im[e][b][i]
                     };
                 }
             }
-            self.store_re[e][..pars].copy_from_slice(&re1[..pars]);
+            self.stored.re[e][..pars].copy_from_slice(&re1[..pars]);
             if has_phase {
-                self.store_im[e][..phased].copy_from_slice(&im1[..phased]);
+                self.stored.im[e][..phased].copy_from_slice(&im1[..phased]);
             }
             let last = usize::from(f.last_slot[e]);
             if last + 1 > first {
