@@ -513,20 +513,32 @@ pub struct AacAdtsWriter {
     source: AacSource,
     header: [u8; 7],
     total: usize,
-    copied: usize,
-    reserved: bool,
     state: WriteState,
 }
 
 #[derive(Debug)]
 enum WriteState {
     Writing {
-        /// Released after the last byte is copied, before freezing the frame.
-        input: Option<Bytes>,
         output: BudgetVec<u8>,
+        phase: WritePhase,
     },
     Complete,
     Failed(Error),
+}
+
+#[derive(Debug)]
+enum WritePhase {
+    Payload {
+        input: Bytes,
+        progress: CopyProgress,
+    },
+    Freeze,
+}
+
+#[derive(Debug)]
+enum CopyProgress {
+    Reserve,
+    Copy,
 }
 
 impl AacAdtsWriter {
@@ -574,11 +586,12 @@ impl AacAdtsWriter {
             source,
             header,
             total,
-            copied: 0,
-            reserved: false,
             state: WriteState::Writing {
-                input: Some(payload),
                 output: BudgetVec::new(pool),
+                phase: WritePhase::Payload {
+                    input: payload,
+                    progress: CopyProgress::Reserve,
+                },
             },
         })
     }
@@ -610,30 +623,31 @@ impl AacAdtsWriter {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<AacAdtsOutput>> {
-        let (input, output) = match &mut self.state {
-            WriteState::Writing { input, output } => (input, output),
+        let (output, phase) = match &mut self.state {
+            WriteState::Writing { output, phase } => (output, phase),
             WriteState::Complete => return Ok(BuildStep::Complete),
             WriteState::Failed(error) => return Err(*error),
         };
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if let Some(payload) = input.as_ref() {
-            if !self.reserved {
+        if let WritePhase::Payload { input, progress } = phase {
+            if matches!(progress, CopyProgress::Reserve) {
                 if !work.try_charge(1) {
                     return Ok(BuildStep::Yield);
                 }
                 output.try_reserve_exact(self.total)?;
-                self.reserved = true;
+                *progress = CopyProgress::Copy;
             }
-            while self.copied < self.total {
+            while output.len() < self.total {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                let available = if self.copied < 7 {
-                    7 - self.copied
+                let copied = output.len();
+                let available = if copied < 7 {
+                    7 - copied
                 } else {
-                    (self.total - self.copied).min(4096)
+                    (self.total - copied).min(4096)
                 };
                 let count = usize::try_from(
                     work.take(u64::try_from(available).map_err(|_| Error::Overflow)?),
@@ -642,15 +656,15 @@ impl AacAdtsWriter {
                 if count == 0 {
                     return Ok(BuildStep::Yield);
                 }
-                if self.copied < 7 {
-                    output.try_extend_from_slice(&self.header[self.copied..self.copied + count])?;
+                let bytes = if copied < 7 {
+                    &self.header[copied..copied + count]
                 } else {
-                    let start = self.copied - 7;
-                    output.try_extend_from_slice(&payload[start..start + count])?;
-                }
-                self.copied += count;
+                    let start = copied - 7;
+                    &input[start..start + count]
+                };
+                output.try_extend_from_slice(bytes)?;
             }
-            *input = None;
+            *phase = WritePhase::Freeze;
         }
         if !work.try_charge(1) {
             return Ok(BuildStep::Yield);
