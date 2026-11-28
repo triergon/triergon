@@ -6,8 +6,7 @@
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point, SegmentSlice,
-    balance_three_stems,
+    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point, SegmentSlice, balance_three_stems,
 };
 use super::super::style::CoverageEntry;
 use super::super::tables::{SCRIPTS, STYLES};

@@ -634,7 +634,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
             | Op::Roll
                 if CFF2 =>
             {
-                s.stack.clear()
+                s.stack.clear();
             }
             Op::DotSection => arithmetic(ArithmeticOp::DotSection, s)?,
             Op::And => arithmetic(ArithmeticOp::And, s)?,
