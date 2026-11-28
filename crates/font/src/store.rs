@@ -33,8 +33,9 @@ pub struct Built<V> {
 /// A value someone else still holds is never dropped.
 /// A value that still does not fit is returned without being kept.
 ///
-/// The store is `Send + Sync`. Building happens outside its lock, so two threads
-/// may build one key at once; the first to finish is kept.
+/// The store is `Send + Sync`. Building happens outside its lock. Concurrent
+/// calls may return separately built values, and later lookups use the first
+/// value the store inserted for that key.
 #[derive(Debug)]
 pub struct Store {
     budget: Budget,
