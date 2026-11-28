@@ -131,8 +131,8 @@ playlist or transport parser decides whether it is also the logical end). `B` is
 the backpressure payload. Operations that retain no output storage, such as cursor
 reads and most framers, keep the uninhabited default, so callers match without a
 backpressure arm. Readers that own output storage return `Step<T, Backpressure>`;
-`Backpressure { requested, available }` says how much retained output must be
-released before stepping again.
+`Backpressure { requested, available }` reports the requested bytes and the pool's
+current free capacity. A retry may succeed when enough charges are released.
 
 ## Container model
 

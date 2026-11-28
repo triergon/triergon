@@ -176,7 +176,7 @@ impl std::error::Error for Error {}
 
 impl Error {
     /// The step a reader returns for this error: backpressure becomes
-    /// [`Step::Backpressure`], which the caller lifts by releasing output;
+    /// [`Step::Backpressure`], which can clear when enough charges are released;
     /// every other error stays an error.
     #[inline]
     pub fn into_step<T>(self) -> Result<Step<T, Backpressure>> {

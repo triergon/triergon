@@ -96,8 +96,8 @@ impl Budget {
     pub(crate) fn next_generation(&self) -> Result<u64> {
         u64::try_from(next_serial(&self.0.generation)?).map_err(|_| Error::Overflow)
     }
-    /// Charges `bytes`. [`Error::Limit`] means the request exceeds the pool's
-    /// capacity. [`Error::Backpressure`] means too little room is free now.
+    /// Charges `bytes`. [`Error::Limit`] means the request exceeds what an empty
+    /// pool can grant. [`Error::Backpressure`] means too little room is free now.
     /// The pool tracks charges together, so the request may succeed if enough
     /// room becomes free. A refused charge leaves the pool unchanged.
     pub fn reserve(&self, bytes: usize) -> Result<Reservation> {
