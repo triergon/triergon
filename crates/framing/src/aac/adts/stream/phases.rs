@@ -401,13 +401,10 @@ impl AacAdtsStreamReader {
         }
         self.check_minimum(Bytes::owner_overhead_bytes())?;
         let cursor = self.input.cursor()?;
-        let end = self
-            .frame_start
-            .checked_add(u64::try_from(self.frame_bytes).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        if cursor.position() != end {
-            return Err(Error::Invalid("ADTS physical source extent"));
-        }
+        debug_assert_eq!(
+            Some(cursor.position()),
+            self.frame_start.checked_add(self.frame_bytes as u64),
+        );
         let source = AacSource {
             source: cursor.source(),
             generation: cursor.generation(),
@@ -417,9 +414,7 @@ impl AacAdtsStreamReader {
             .buffer
             .take()
             .unwrap_or_else(|| BudgetVec::new(&self.pool));
-        if b.len() != self.frame_bytes {
-            return Err(Error::Invalid("ADTS complete output extent"));
-        }
+        debug_assert_eq!(b.len(), self.frame_bytes);
         let raw = match b.freeze() {
             Ok(b) => b,
             Err(e) => {

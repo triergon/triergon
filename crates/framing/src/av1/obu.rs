@@ -478,9 +478,7 @@ impl Av1ObuReader {
                     let mut byte = [0];
                     match self.input.cursor()?.read_into(&mut byte, work, cancel)? {
                         Step::Ready(_) => {
-                            if self.prefix_len >= self.prefix.len() {
-                                return Err(Error::Invalid("AV1 prefix too long"));
-                            }
+                            debug_assert!(self.prefix_len < self.prefix.len());
                             self.prefix[self.prefix_len] = byte[0];
                             self.prefix_len += 1;
                             if self.phase == Phase::Extension {

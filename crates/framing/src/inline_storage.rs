@@ -47,9 +47,8 @@ impl<T, const N: usize> InlineStorage<T, N> {
     pub(crate) fn try_push(&mut self, value: T) -> Result<()> {
         match self {
             Self::Inline { data, len } => {
-                *data
-                    .get_mut(usize::from(*len))
-                    .ok_or(Error::Invalid("inline descriptor count"))? = value;
+                debug_assert!(usize::from(*len) < N);
+                data[usize::from(*len)] = value;
                 *len += 1;
                 Ok(())
             }

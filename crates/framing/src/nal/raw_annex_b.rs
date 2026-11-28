@@ -112,21 +112,17 @@ struct Role {
 }
 
 fn hevc_role(nal: &NalUnit<AnnexBPrefix>, reader: &AnnexBNalReader) -> Result<Role> {
-    let NalHeader::Hevc {
-        nal_unit_type,
-        layer_id,
-        ..
-    } = nal.facts().header
-    else {
-        return Err(Error::Invalid("raw HEVC NAL header"));
-    };
+    let header = nal.facts().header;
+    debug_assert_eq!(header.codec(), Codec::Hevc);
+    let nal_unit_type = header.nal_unit_type();
+    let base_layer = matches!(header, NalHeader::Hevc { layer_id: 0, .. });
     // H.265 7.4.2.4.4. Only base-layer NALs choose the access-unit
     // boundary. Every other NAL retains its source bytes in order.
-    let vcl = layer_id == 0 && hevc::is_slice(nal_unit_type);
+    let vcl = base_layer && hevc::is_slice(nal_unit_type);
     let first_slice = vcl && nal.bytes().get(2).ok_or(Error::Truncated)? & 0x80 != 0;
     // FFmpeg's parser looks at a NAL unit once a byte after its two-byte
     // header is in, so a header-only unit that ends the stream begins nothing.
-    let leading = layer_id == 0
+    let leading = base_layer
         && hevc::begins_access_unit(nal_unit_type)
         && (nal.bytes().len() > 2 || nal.facts().trailing_zero_bytes > 0 || !reader.ended());
     Ok(Role {
@@ -399,9 +395,7 @@ impl RawAnnexBReader {
                     Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                     Step::Yield => return Ok(Step::Yield),
                     Step::End(location) => {
-                        if self.next_offset != location.offset {
-                            return Err(Error::Invalid("raw Annex B final extent"));
-                        }
+                        debug_assert_eq!(self.next_offset, location.offset);
                         self.end = Some(location);
                         continue;
                     }
@@ -437,9 +431,7 @@ impl RawAnnexBReader {
                 .offset
                 .checked_sub(facts.framing.leading_zero_bytes as u64)
                 .ok_or(Error::Overflow)?;
-            if start != self.next_offset {
-                return Err(Error::Invalid("raw Annex B discontinuous extent"));
-            }
+            debug_assert_eq!(start, self.next_offset);
             let end = facts
                 .payload_offset
                 .checked_add(facts.payload_length as u64)

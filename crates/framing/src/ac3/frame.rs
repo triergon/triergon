@@ -319,9 +319,7 @@ struct PrefixBits<'a> {
 
 impl PrefixBits<'_> {
     fn take(&mut self, count: usize) -> Result<u16> {
-        if count > 16 {
-            return Err(Error::Invalid("audio probe bit width"));
-        }
+        debug_assert!(count <= 16);
         let end = self.position.checked_add(count).ok_or(Error::Overflow)?;
         if end > self.limit {
             return Err(Error::Invalid("audio BSI probe overlaps final CRC word"));
