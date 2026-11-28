@@ -243,9 +243,7 @@ impl Synthesis {
 #[inline(always)]
 fn accumulate(sums: &mut Taps, taps: &Taps, values: &[f32; 17], base: usize) {
     // Two array-typed four-lane views add 5.766221% instructions on Layer II.
-    let Some(values) = values[base..].first_chunk::<{ LANES + 1 }>() else {
-        return;
-    };
+    let values = &values[base..base + LANES + 1];
     for l in 0..LANES {
         sums.low[l] += taps.low[l] * values[l];
         sums.high[l] += taps.high[l] * values[l + 1];
