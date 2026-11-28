@@ -10,7 +10,7 @@ use crate::SessionState;
 use crate::discard::decode_discarding;
 use crate::lane::{OnRefusal, Phase, Refusals};
 use crate::mix::Downmix;
-use crate::queue::{FeedError, QueueLimits, UnitQueue, packet_pts};
+use crate::queue::{QueueLimits, UnitQueue, packet_pts};
 use triergon_codec::{
     AudioFrame, ChannelLayout, Concealment, Decoded, DownmixLevels, DynAudioDecoder, Error,
 };
@@ -197,18 +197,18 @@ impl<F: PcmForm> AudioSession<F> {
     }
     /// Queue one access unit with its PTS in nanoseconds on the caller's clock (`None`
     /// when unknown), the clock [`pull`](Self::pull) is given. Refused without a
-    /// decoder or after a failure ([`FeedError::Idle`]), after
-    /// [`end_of_stream`](Self::end_of_stream) or for an empty or oversized unit
-    /// ([`FeedError::Invalid`]), and while the queue is full ([`FeedError::Backpressure`]:
-    /// keep the unit and retry).
-    pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), FeedError> {
+    /// decoder or after a failure ([`Error::Closed`]), after
+    /// [`end_of_stream`](Self::end_of_stream) or for empty input ([`Error::Invalid`]),
+    /// and beyond permanent byte or unit bounds ([`Error::Limit`] or [`Error::Policy`]).
+    /// On [`Error::Backpressure`], keep the unit and retry after output progresses.
+    pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), Error> {
         self.feed_discarding(au, pts, Discard::default())
     }
     /// Queue a decoder-ready packet and apply its container trim to the decoded
     /// samples. Its PTS is rounded down to nanoseconds, with no timestamp queued
-    /// when none is supplied. A PTS outside `i64` nanoseconds is [`FeedError::Invalid`].
+    /// when none is supplied. A PTS outside `i64` nanoseconds is [`Error::Overflow`].
     /// Other refusals follow [`Self::feed`].
-    pub fn feed_packet(&mut self, packet: &impl PacketInfo) -> Result<(), FeedError> {
+    pub fn feed_packet(&mut self, packet: &impl PacketInfo) -> Result<(), Error> {
         self.feed_discarding(packet.payload(), packet_pts(packet)?, Discard::of(packet))
     }
     /// [`feed`](Self::feed) a container packet's payload, whose decoded output then drops
@@ -218,7 +218,7 @@ impl<F: PcmForm> AudioSession<F> {
         au: &[u8],
         pts: Option<i64>,
         discard: Discard,
-    ) -> Result<(), FeedError> {
+    ) -> Result<(), Error> {
         self.phase.admit(self.decoder.is_some())?;
         self.queue.push_discarding(au, pts, discard)
     }

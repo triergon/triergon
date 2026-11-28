@@ -6,7 +6,7 @@
 //! the clock and publishes it once the clock reaches its PTS.
 use crate::SessionState;
 use crate::lane::{OnRefusal, Phase, Refusals};
-use crate::queue::{FeedError, QueueLimits, UnitQueue, packet_pts};
+use crate::queue::{QueueLimits, UnitQueue, packet_pts};
 use std::sync::Arc;
 use triergon_codec::{DynVideoDecoder, Error};
 use triergon_core::container::PacketInfo;
@@ -124,14 +124,14 @@ impl VideoSession {
     /// Queue one Annex-B access unit with its PTS in nanoseconds on the caller's clock
     /// (`None` when unknown), the clock [`step`](Self::step) is given. Refused as
     /// [`AudioSession::feed`](crate::AudioSession::feed) refuses.
-    pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), FeedError> {
+    pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), Error> {
         self.phase.admit(self.decoder.is_some())?;
         self.queue.push(au, pts)
     }
     /// Queue an Annex B packet, rounding its PTS down to nanoseconds and preserving
-    /// an absent PTS. A PTS outside `i64` nanoseconds is [`FeedError::Invalid`].
+    /// an absent PTS. A PTS outside `i64` nanoseconds is [`Error::Overflow`].
     /// Other refusals follow [`Self::feed`].
-    pub fn feed_packet(&mut self, packet: &impl PacketInfo) -> Result<(), FeedError> {
+    pub fn feed_packet(&mut self, packet: &impl PacketInfo) -> Result<(), Error> {
         self.feed(packet.payload(), packet_pts(packet)?)
     }
     /// No more input for this generation: the decoder drains and the lane

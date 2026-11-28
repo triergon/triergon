@@ -6,7 +6,7 @@ use triergon::{Error, PacketInfo, RandomAccess, TimeBase, TrackId, Trim};
 use triergon_codec::{AudioDecoder, AudioFrame, ChannelLayout, Concealment, Decoded, SampleFormat};
 use triergon_harness_protocol::digest::signed;
 use triergon_session::{
-    AudioCodec, AudioSession, FeedError, OnRefusal, PcmBlock, Planar, Planes, QueueLimits,
+    AudioCodec, AudioSession, Error, OnRefusal, PcmBlock, Planar, Planes, QueueLimits,
     SessionState, StreamSelection, VideoCodec, VideoSession,
 };
 
@@ -167,7 +167,7 @@ fn lifecycle(
         },
         Planar,
     );
-    if session.feed(&input[..5], None) != Err(FeedError::Idle) {
+    if session.feed(&input[..5], None) != Err(Error::Closed) {
         return Err("an unloaded audio lane accepts a unit".into());
     }
     session.load(Some(
@@ -202,7 +202,7 @@ fn lifecycle(
             .map_err(|error| error.to_string())?;
     }
     let after = &input[10..];
-    if session.feed(after, None) != Err(FeedError::Backpressure) {
+    if !matches!(session.feed(after, None), Err(Error::Backpressure(_))) {
         return Err("an occupied audio queue accepted another unit".into());
     }
     let mut pcm = PcmBlock::default();
@@ -221,7 +221,7 @@ fn lifecycle(
     let consumed = session.pull(None, 0, &mut later);
     block(work, &mut trace, 2, consumed, &later)?;
     session.end_of_stream();
-    if session.feed(after, None) != Err(FeedError::Invalid)
+    if session.feed(after, None) != Err(Error::Invalid("decode lane has ended"))
         || session.pull(None, 0, &mut later) != 0
         || later.samples.samples_per_channel() != 4
     {
@@ -243,7 +243,7 @@ fn lifecycle(
         return Err("stop retained prior drain state".into());
     }
     session.load(None);
-    if session.state() != SessionState::Idle || session.feed(after, None) != Err(FeedError::Idle) {
+    if session.state() != SessionState::Idle || session.feed(after, None) != Err(Error::Closed) {
         return Err("unload retained queued audio".into());
     }
     work.record_trace(&mut trace, 4, &[session.generation()], &[])

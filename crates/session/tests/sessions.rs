@@ -5,8 +5,7 @@ use triergon_codec::{
     Plane, SampleAspectRatio, Speaker, VideoDecoder,
 };
 use triergon_session::{
-    AudioSession, Canvas, FeedError, OnRefusal, PcmBlock, Planar, QueueLimits, SessionState,
-    VideoSession,
+    AudioSession, Canvas, OnRefusal, PcmBlock, Planar, QueueLimits, SessionState, VideoSession,
 };
 
 /// A reordering decoder: access unit `[luma, display_order]`, delay of two.
@@ -86,7 +85,7 @@ fn centre(rgba: &[u8]) -> u8 {
 fn pictures_keep_their_own_timestamps_through_reordering_and_wait_for_the_clock() {
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     assert_eq!(video.state(), SessionState::Idle);
-    assert_eq!(video.feed(&[1, 0], Some(0)), Err(FeedError::Idle));
+    assert_eq!(video.feed(&[1, 0], Some(0)), Err(Error::Closed));
     video.load(Some(Box::<Script>::default()));
     // Decode order I0 P3 B1 B2 with display PTS 0, 30, 10, 20.
     for (luma, order, pts) in [(10, 0, 0), (40, 3, 30), (20, 1, 10), (30, 2, 20)] {
@@ -118,7 +117,7 @@ fn pictures_keep_their_own_timestamps_through_reordering_and_wait_for_the_clock(
     );
     assert_eq!(
         video.feed(&[1, 4], Some(40)),
-        Err(FeedError::Invalid),
+        Err(Error::Invalid("decode lane has ended")),
         "no input after end of stream"
     );
 }
@@ -161,7 +160,10 @@ fn decoder_failure_is_explicit_and_backpressure_bounds_input() {
     for i in 0..3 {
         video.feed(&[1, i], None).unwrap();
     }
-    assert_eq!(video.feed(&[1, 9], None), Err(FeedError::Backpressure));
+    assert!(matches!(
+        video.feed(&[1, 9], None),
+        Err(Error::Backpressure(_))
+    ));
     video.flush();
     video.feed(&[0xff, 0], None).unwrap();
     assert!(!video.step(None));
@@ -169,7 +171,7 @@ fn decoder_failure_is_explicit_and_backpressure_bounds_input() {
         video.state(),
         SessionState::Failed(Error::Invalid("not an H.264 Annex-B access unit"))
     );
-    assert_eq!(video.feed(&[1, 0], None), Err(FeedError::Idle));
+    assert_eq!(video.feed(&[1, 0], None), Err(Error::Closed));
     assert_eq!(video.refusals(), 1);
     video.flush();
     assert_eq!((video.refusals(), video.last_refusal()), (0, None));
@@ -420,7 +422,7 @@ fn a_selection_starts_the_lanes_it_names() {
     silent.load(&mut video, &mut audio, &[]).unwrap();
     assert_eq!(video.state(), SessionState::Starved);
     assert_eq!(audio.state(), SessionState::Idle);
-    assert_eq!(audio.feed(&[1], None), Err(FeedError::Idle));
+    assert_eq!(audio.feed(&[1], None), Err(Error::Closed));
 }
 
 #[test]
@@ -459,7 +461,7 @@ fn a_sample_rate_change_starts_a_new_block_and_surround_is_downmixed() {
     audio.load(None);
     assert_eq!(
         audio.feed(&[48, 1], None),
-        Err(FeedError::Idle),
+        Err(Error::Closed),
         "no audio lane for unknown codecs"
     );
 }

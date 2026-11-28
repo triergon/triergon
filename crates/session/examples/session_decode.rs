@@ -11,7 +11,7 @@ use triergon_core::blocking::{Blocking, seekable_capabilities};
 use triergon_core::{BudgetVec, Rounding};
 use triergon_session::mix::Downmix;
 use triergon_session::{
-    AudioCodec, AudioDecoder, AudioSession, Canvas, Discard, DynAudioDecoder, FeedError, OnRefusal,
+    AudioCodec, AudioDecoder, AudioSession, Canvas, Discard, DynAudioDecoder, Error, OnRefusal,
     PcmBlock, PcmForm, Planar, Planes, QueueLimits, SessionState, StreamSelection, VideoCodec,
     VideoSession, audio_codec, audio_configuration, audio_decoder,
 };
@@ -252,7 +252,7 @@ impl<F: OutputForm> AudioRun<'_, F> {
         loop {
             match self.session.feed_discarding(bytes, pts, discard) {
                 Ok(()) => break,
-                Err(FeedError::Backpressure)
+                Err(Error::Backpressure(_))
                     if self.output.pull(&mut self.session, self.sink)? => {}
                 Err(error) => return Err(error.into()),
             }
@@ -439,7 +439,7 @@ fn video(
             loop {
                 match session.feed(bytes, pts) {
                     Ok(()) => break,
-                    Err(FeedError::Backpressure) => {
+                    Err(Error::Backpressure(_)) => {
                         // A compressed unit can be consumed without a picture being ready yet.
                         publish(&mut session)?;
                     }

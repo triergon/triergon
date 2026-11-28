@@ -6,8 +6,8 @@ use triergon::{Budget, CodecId, ContainerReader, PacketInfo, RandomAccess, open}
 use triergon_harness_protocol::digest::{fold, fold_bytes, fold_framed};
 use triergon_harness_runner::{Invocation, Mode, Result, Totals, measure_with};
 use triergon_session::{
-    AudioCodec, AudioSession, FeedError, PcmBlock, QueueLimits, SessionState, VideoCodec,
-    VideoSession, audio_decoder, video_decoder,
+    AudioCodec, AudioSession, Error, PcmBlock, QueueLimits, SessionState, VideoCodec, VideoSession,
+    audio_decoder, video_decoder,
 };
 
 #[derive(Clone, Copy)]
@@ -139,7 +139,7 @@ impl Session {
         }
     }
 
-    fn feed(&mut self, bytes: &[u8], pts: i64) -> std::result::Result<(), FeedError> {
+    fn feed(&mut self, bytes: &[u8], pts: i64) -> std::result::Result<(), Error> {
         match self {
             Self::Audio(s, _) => s.feed(bytes, Some(pts)),
             Self::Video(s) => s.feed(bytes, Some(pts)),
@@ -212,7 +212,10 @@ fn run(input: &Input, stage: &str, held: &mut Option<Session>) -> Result<Totals>
         for (i, unit) in input.units().enumerate() {
             feed(session, unit, (start + i) as i64)?;
         }
-        if session.feed(&input.payloads[0], (start + n) as i64) != Err(FeedError::Backpressure) {
+        if !matches!(
+            session.feed(&input.payloads[0], (start + n) as i64),
+            Err(Error::Backpressure(_))
+        ) {
             return Err("queue admitted a payload beyond the total byte limit".into());
         }
         Ok(())

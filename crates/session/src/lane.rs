@@ -1,7 +1,6 @@
 //! The stream lifecycle the audio and video lanes share.
 use crate::SessionState;
-use crate::queue::FeedError;
-use triergon_core::Error;
+use triergon_core::{Error, Result};
 
 /// Where a loaded lane is in its stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,11 +19,13 @@ pub(crate) enum Phase {
 impl Phase {
     /// Whether a lane in this phase takes another access unit; `loaded` is whether it has
     /// a decoder.
-    pub(crate) fn admit(self, loaded: bool) -> Result<(), FeedError> {
+    pub(crate) fn admit(self, loaded: bool) -> Result<()> {
         match self {
             Phase::Open if loaded => Ok(()),
-            Phase::Ending | Phase::Drained if loaded => Err(FeedError::Invalid),
-            _ => Err(FeedError::Idle),
+            Phase::Ending | Phase::Drained if loaded => {
+                Err(Error::Invalid("decode lane has ended"))
+            }
+            _ => Err(Error::Closed),
         }
     }
 

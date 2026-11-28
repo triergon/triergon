@@ -3,9 +3,9 @@
 use crate::Discard;
 use std::collections::VecDeque;
 use triergon_core::container::PacketInfo;
-use triergon_core::{Rounding, TimeBase};
+use triergon_core::{Backpressure, Error, Result, Rounding, TimeBase};
 
-pub(crate) fn packet_pts(packet: &impl PacketInfo) -> Result<Option<i64>, FeedError> {
+pub(crate) fn packet_pts(packet: &impl PacketInfo) -> Result<Option<i64>> {
     packet
         .pts()
         .map(|pts| {
@@ -14,17 +14,16 @@ pub(crate) fn packet_pts(packet: &impl PacketInfo) -> Result<Option<i64>, FeedEr
                 .rescale(pts, TimeBase::NANOSECONDS, Rounding::Floor)
         })
         .transpose()
-        .map_err(|_| FeedError::Invalid)
 }
 
 /// Capacity of one lane's pending input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueLimits {
-    /// Access units queued at most. Zero refuses every access unit.
+    /// Access units queued at most. Zero refuses input with a policy error.
     pub units: usize,
     /// Bytes of access units queued at most. Each unit must fit this bound.
     pub bytes: usize,
-    /// A single access unit larger than this is refused as invalid.
+    /// A byte limit for a single access unit.
     pub unit_bytes: usize,
 }
 
@@ -42,30 +41,6 @@ impl QueueLimits {
         unit_bytes: 1 << 20,
     };
 }
-
-/// Why a lane refused an access unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FeedError {
-    /// The queue is full; retry the same access unit after output progresses.
-    Backpressure,
-    /// The lane has ended, the access unit cannot fit an empty queue, the unit
-    /// is empty, or its timestamp does not fit the session clock.
-    Invalid,
-    /// No session accepts input (nothing loaded or the lane has no codec).
-    Idle,
-}
-
-impl std::fmt::Display for FeedError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Backpressure => "decode queue is full",
-            Self::Invalid => "access unit cannot be queued",
-            Self::Idle => "decode session is idle",
-        })
-    }
-}
-
-impl std::error::Error for FeedError {}
 
 #[derive(Debug)]
 struct Unit {
@@ -89,7 +64,7 @@ impl UnitQueue {
             bytes: VecDeque::new(),
         }
     }
-    pub(crate) fn push(&mut self, data: &[u8], pts: Option<i64>) -> Result<(), FeedError> {
+    pub(crate) fn push(&mut self, data: &[u8], pts: Option<i64>) -> Result<()> {
         self.push_discarding(data, pts, Discard::default())
     }
     pub(crate) fn push_discarding(
@@ -97,19 +72,32 @@ impl UnitQueue {
         data: &[u8],
         pts: Option<i64>,
         discard: Discard,
-    ) -> Result<(), FeedError> {
-        if data.is_empty() || data.len() > self.limits.unit_bytes {
-            return Err(FeedError::Invalid);
+    ) -> Result<()> {
+        let requested = data.len();
+        let maximum = self.limits.unit_bytes.min(self.limits.bytes);
+        if requested == 0 {
+            return Err(Error::Invalid("empty access unit"));
         }
-        if self.limits.units == 0 || data.len() > self.limits.bytes {
-            return Err(FeedError::Invalid);
+        if requested > maximum {
+            return Err(Error::Limit { requested, maximum });
         }
-        if self.units.len() == self.limits.units
-            || data.len() > self.limits.bytes - self.bytes.len()
-        {
-            return Err(FeedError::Backpressure);
+        if self.limits.units == 0 {
+            return Err(Error::Policy("decode queue unit count"));
         }
-        let needed = self.bytes.len() + data.len();
+        let available = if self.units.len() == self.limits.units {
+            0
+        } else {
+            self.limits.bytes - self.bytes.len()
+        };
+        if requested > available {
+            return Err(Backpressure {
+                requested,
+                available,
+            }
+            .into());
+        }
+        self.units.try_reserve(1).map_err(|_| Error::Allocation)?;
+        let needed = self.bytes.len() + requested;
         if needed > self.bytes.capacity() {
             let capacity = needed.max(
                 self.bytes
@@ -117,10 +105,12 @@ impl UnitQueue {
                     .saturating_mul(2)
                     .min(self.limits.bytes),
             );
-            self.bytes.reserve_exact(capacity - self.bytes.len());
+            self.bytes
+                .try_reserve_exact(capacity - self.bytes.len())
+                .map_err(|_| Error::Allocation)?;
         }
         self.units.push_back(Unit {
-            len: data.len(),
+            len: requested,
             pts,
             discard,
         });
@@ -181,15 +171,35 @@ mod tests {
             bytes: 10,
             unit_bytes: 8,
         });
-        assert_eq!(queue.push(&[], None), Err(FeedError::Invalid));
-        assert_eq!(queue.push(&[0; 9], None), Err(FeedError::Invalid));
+        assert_eq!(
+            queue.push(&[], None),
+            Err(Error::Invalid("empty access unit"))
+        );
+        assert_eq!(
+            queue.push(&[0; 9], None),
+            Err(Error::Limit {
+                requested: 9,
+                maximum: 8
+            })
+        );
         queue.push(&[1; 4], Some(1)).unwrap();
         queue.push(&[2; 4], Some(2)).unwrap();
-        assert_eq!(queue.push(&[3], Some(3)), Err(FeedError::Backpressure));
+        assert_eq!(
+            queue.push(&[3], Some(3)),
+            Err(Backpressure {
+                requested: 1,
+                available: 0
+            }
+            .into())
+        );
         assert_eq!(queue.pop_if(|_| true, |_, pts, _| pts), Some(Some(1)));
         assert_eq!(
             queue.push(&[3; 7], Some(3)),
-            Err(FeedError::Backpressure),
+            Err(Backpressure {
+                requested: 7,
+                available: 6
+            }
+            .into()),
             "byte bound"
         );
         queue.push(&[3; 6], Some(3)).unwrap();
@@ -200,14 +210,22 @@ mod tests {
     }
 
     #[test]
-    fn units_that_cannot_fit_an_empty_queue_are_invalid() {
+    fn permanent_queue_bounds_report_their_units() {
         for (units, bytes) in [(0, 2), (1, 1), (1, 0)] {
             let mut queue = UnitQueue::new(QueueLimits {
                 units,
                 bytes,
                 unit_bytes: 2,
             });
-            assert_eq!(queue.push(&[1, 2], None), Err(FeedError::Invalid));
+            let expected = if units == 0 {
+                Error::Policy("decode queue unit count")
+            } else {
+                Error::Limit {
+                    requested: 2,
+                    maximum: bytes,
+                }
+            };
+            assert_eq!(queue.push(&[1, 2], None), Err(expected));
             assert!(queue.is_empty());
         }
     }

@@ -13,7 +13,7 @@ native library.
 
 ```rust
 use triergon_session::{
-    AudioSession, DEFAULT_LEAD_NS, DynAudioDecoder, DynVideoDecoder, FeedError,
+    AudioSession, DEFAULT_LEAD_NS, DynAudioDecoder, DynVideoDecoder, Error,
     PcmBlock, QueueLimits, VideoSession,
 };
 
@@ -26,7 +26,7 @@ fn play(
     access_unit: &[u8],
     pts_ns: i64,
     clock_ns: i64,
-) -> Result<(), FeedError> {
+) -> Result<(), Error> {
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     video.load(Some(video_decoder));
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
@@ -124,10 +124,11 @@ The `mix` module holds the stereo downmix and the s16 conversion.
 - **Queues.** `QueueLimits::VIDEO` holds 120 units / 32 MiB (16 MiB per unit);
   `QueueLimits::AUDIO` 256 units / 4 MiB (1 MiB per unit). Queued payloads share
   a byte buffer that releases capacity as the queue drains. A full queue
-  returns `FeedError::Backpressure` and the caller keeps the unit. Empty or
-  oversized units, units too large for an empty queue, units fed to a queue of
-  zero slots, and units fed after `end_of_stream`, are `FeedError::Invalid`.
-  Feeding with no decoder or after a failure is `FeedError::Idle`.
+  returns `Error::Backpressure` and the caller keeps the unit. Available bytes
+  are zero if there is no slot. An oversized unit returns `Error::Limit`, and
+  a queue with zero slots returns `Error::Policy`. Empty input and input after
+  `end_of_stream` return `Error::Invalid`. Feeding with no decoder or after a
+  failure returns `Error::Closed`. An allocation refusal leaves the unit unqueued.
 - **Video timing.** Each picture keeps the PTS its access unit carried through
   decoder reordering. The session holds at most one converted picture ahead
   of the clock and publishes it when `clock_ns >= pts` (or immediately when

@@ -39,7 +39,7 @@ mod video;
 pub use audio::{AudioSession, DEFAULT_LEAD_NS, PcmBlock, PcmForm, Planar, Planes};
 pub use discard::Discard;
 pub use lane::OnRefusal;
-pub use queue::{FeedError, QueueLimits};
+pub use queue::QueueLimits;
 #[cfg(feature = "codecs")]
 pub use track::{AacAccessUnitConfig, TrackDecoder};
 pub use triergon_codec::{AudioDecoder, DynAudioDecoder, DynVideoDecoder, VideoDecoder};

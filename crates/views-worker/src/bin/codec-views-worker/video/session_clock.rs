@@ -6,8 +6,8 @@ use triergon::framing::nal::Codec;
 use triergon::{Budget, Error};
 use triergon_harness_protocol::digest::signed;
 use triergon_session::{
-    Canvas, FeedError, OnRefusal, QueueLimits, SessionState, VideoCodec, VideoSession,
-    video_decoder, video_decoder_in,
+    Canvas, OnRefusal, QueueLimits, SessionState, VideoCodec, VideoSession, video_decoder,
+    video_decoder_in,
 };
 
 use triergon_harness_runner::{Operation, Totals};
@@ -53,11 +53,16 @@ fn enqueue(
             .feed(data, Some(pts + reset))
             .map_err(|e| e.to_string())?;
     }
-    if bounded && session.feed(units[0].1, Some(units[0].0)) != Err(FeedError::Backpressure) {
+    if bounded
+        && !matches!(
+            session.feed(units[0].1, Some(units[0].0)),
+            Err(Error::Backpressure(_))
+        )
+    {
         return Err("a full video queue accepted another access unit".into());
     }
     session.end_of_stream();
-    if session.feed(units[0].1, Some(units[0].0)) != Err(FeedError::Invalid) {
+    if session.feed(units[0].1, Some(units[0].0)) != Err(Error::Invalid("decode lane has ended")) {
         return Err("new input entered after end of stream".into());
     }
     Ok(())
@@ -96,7 +101,7 @@ fn produce(
         ..QueueLimits::VIDEO
     };
     let mut clocked = VideoSession::with_canvas(limits, canvas);
-    if clocked.state() != SessionState::Idle || clocked.feed(&[0], None) != Err(FeedError::Idle) {
+    if clocked.state() != SessionState::Idle || clocked.feed(&[0], None) != Err(Error::Closed) {
         return Err("an unloaded lane accepted a packet".into());
     }
     clocked.load(Some(video_decoder_in(video, &pool)));
@@ -177,7 +182,7 @@ fn produce(
     clocked.load(None);
     if clocked.state() != SessionState::Idle
         || clocked.latest().is_some()
-        || clocked.feed(units[0].1, Some(next)) != Err(FeedError::Idle)
+        || clocked.feed(units[0].1, Some(next)) != Err(Error::Closed)
     {
         return Err("stop kept the previous timeline or picture".into());
     }
@@ -208,7 +213,9 @@ fn refusal(
     };
     let mut failed = VideoSession::new(QueueLimits::VIDEO);
     failed.load(Some(video_decoder(video)));
-    if failed.canvas() != Canvas::default() || failed.feed(&[], None) != Err(FeedError::Invalid) {
+    if failed.canvas() != Canvas::default()
+        || failed.feed(&[], None) != Err(Error::Invalid("empty access unit"))
+    {
         return Err("invalid default canvas or empty access-unit admission".into());
     }
     failed.feed(invalid, None).map_err(|e| e.to_string())?;
