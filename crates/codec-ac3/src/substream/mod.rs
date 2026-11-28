@@ -457,7 +457,7 @@ mod noise_tests {
             0,
             &mut rng,
             NoiseMode::Normal,
-            &GroupTables::new(),
+            &crate::quant::GROUP_TABLES,
         )
         .unwrap();
         assert_eq!(reader.position(), 0);
