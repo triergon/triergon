@@ -10,6 +10,7 @@ use crate::compat::pes::observer::{
 };
 use crate::pes::{FORBIDDEN_TIME_FLAGS, TIMESTAMP_MARKERS, stream_id};
 use crate::stream::{FaultKind, TraceFault};
+use crate::transport::carrier::TS188_BYTES;
 use crate::transport::{
     CarrierHeader, OPCR_WITHOUT_PCR, PCR_ENCODING, SCRAMBLED_PAYLOAD, TRANSPORT_ERROR_INDICATOR,
     TransportPacket,
@@ -480,7 +481,7 @@ fn diagnostic_header(raw: &[u8], pid: u16, start: usize) -> Option<CarrierHeader
         && header.pid == pid
         && header.afc == 3
         && start == payload_start
-        && (6..=188).contains(&start))
+        && (6..=TS188_BYTES).contains(&start))
     .then_some(header)
 }
 
@@ -555,7 +556,10 @@ impl TransportFaultJob {
     ) -> std::result::Result<Self, Refused<TransportPacket>> {
         let admission = (|| {
             let budget = inner.transport_fault_input(&packet, input, cursor)?;
-            if packet.source.len() != 188 || packet.prefix.is_some() || !packet.payload_unit_start {
+            if packet.source.len() != TS188_BYTES
+                || packet.prefix.is_some()
+                || !packet.payload_unit_start
+            {
                 return Err(Error::Unsupported(
                     "selected diagnostic envelope unobserved",
                 ));
@@ -571,7 +575,7 @@ impl TransportFaultJob {
                     .ok_or(Error::Overflow)?,
             )
             .map_err(|_| Error::Overflow)?;
-            if start.checked_add(body.len()) != Some(188) {
+            if start.checked_add(body.len()) != Some(TS188_BYTES) {
                 return Err(Error::Invalid("selected diagnostic payload extent"));
             }
             let kind = match (packet.transport_error, packet.scrambling, header_fault) {
@@ -654,7 +658,7 @@ impl TransportFaultJob {
                 || !rejected.fully_checked()
                 || rejected.secondary_error().is_some()
                 || rejected.format() != crate::PacketFormat::Ts188
-                || rejected.bytes().len() != 188
+                || rejected.bytes().len() != TS188_BYTES
                 || envelope.header.pid != inner.scope().pid
                 || !envelope.header.pusi
                 || envelope.header.tei
@@ -963,7 +967,7 @@ impl TransportFaultJob {
                             bytes: self
                                 .carrier
                                 .backing_bytes()
-                                .slice(self.start + self.header_len..188)?,
+                                .slice(self.start + self.header_len..TS188_BYTES)?,
                             source: SourceRange {
                                 entity: inner.scope().entity,
                                 offset: self.carrier.source_offset()
@@ -973,7 +977,7 @@ impl TransportFaultJob {
                             transport: SourceRange {
                                 entity: inner.scope().entity,
                                 offset: self.carrier.source_offset(),
-                                bytes: 188,
+                                bytes: TS188_BYTES,
                             },
                             context: self.input,
                         })

@@ -11,7 +11,8 @@ use crate::SourceEpochs;
 use crate::pes::stream_id;
 use crate::psi::stream_type;
 use crate::reader::{AccessUnit, Packet, SourceEvent};
-use crate::stream::TraceEvent;
+use crate::stream::{FIRST_MAP_CONFIGURATION_EPOCH, TraceEvent};
+use crate::transport::carrier::{M2TS_PREFIX_BYTES, M2TS192_BYTES, TS188_BYTES};
 use crate::transport::{ContinuityOutcome, TransportPacket, pid};
 use triergon_core::container::{Event, PacketInfo, ReaderStep};
 use triergon_core::{
@@ -19,7 +20,6 @@ use triergon_core::{
 };
 use triergon_framing::mpeg_audio::MpegLayer;
 
-const WIDTH: usize = 188;
 // Video publication can look ahead into the next PES. Keep two bounded PES
 // extents and their tables; anything older or larger simply loses direct proof.
 const PES_CARRIERS: usize = 32;
@@ -27,10 +27,10 @@ const HISTORY: usize = 2 * (PES_CARRIERS + 2);
 
 // Keep fixed-divisor indexing for the common TS188 path.
 fn carrier_slot(offset: u64, width: usize) -> usize {
-    let ordinal = if width == WIDTH {
-        offset / WIDTH as u64
+    let ordinal = if width == TS188_BYTES {
+        offset / TS188_BYTES as u64
     } else {
-        offset / 192
+        offset / M2TS192_BYTES as u64
     };
     (ordinal % HISTORY as u64) as usize
 }
@@ -41,7 +41,7 @@ struct Carrier {
     pid: u16,
     payload: u8,
     pusi: bool,
-    bytes: [u8; 192],
+    bytes: [u8; M2TS192_BYTES],
     width: u8,
 }
 
@@ -49,10 +49,10 @@ impl Carrier {
     fn from_packet(packet: &TransportPacket) -> Option<Self> {
         let width = packet.source.len();
         let prefix = packet.prefix.as_ref().map_or(0, triergon_core::Bytes::len);
-        if width != WIDTH + prefix || !matches!(prefix, 0 | 4) {
+        if width != TS188_BYTES + prefix || !matches!(prefix, 0 | M2TS_PREFIX_BYTES) {
             return None;
         }
-        let mut bytes = [0; 192];
+        let mut bytes = [0; M2TS192_BYTES];
         bytes[..width].copy_from_slice(packet.source.as_ref());
         if packet.transport_error || packet.scrambling != 0 || packet.discontinuity_indicator() {
             return None;
@@ -132,8 +132,8 @@ impl Capture {
         length: u64,
         maximum: usize,
     ) -> Result<Charged<Box<Self>>> {
-        let capacity =
-            maximum.min(usize::try_from(length / (3 * WIDTH) as u64).map_err(|_| Error::Overflow)?);
+        let capacity = maximum
+            .min(usize::try_from(length / (3 * TS188_BYTES) as u64).map_err(|_| Error::Overflow)?);
         Charged::boxed(
             pool,
             Self {
@@ -199,7 +199,7 @@ impl Capture {
                 TraceEvent::ProgramMap {
                     map,
                     active: true,
-                    configuration_epoch: 2,
+                    configuration_epoch: FIRST_MAP_CONFIGURATION_EPOCH,
                 } if self.map.is_none()
                     && map.streams.len() == 1
                     && matches!(
@@ -498,7 +498,7 @@ impl Direct {
                 TraceEvent::ProgramMap {
                     map,
                     active: true,
-                    configuration_epoch: 2,
+                    configuration_epoch: FIRST_MAP_CONFIGURATION_EPOCH,
                 } => {
                     if self.carriers != 2
                         || map.source.as_ref() != self.index.map.map().source.as_ref()

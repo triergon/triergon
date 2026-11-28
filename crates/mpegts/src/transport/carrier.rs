@@ -22,6 +22,8 @@ struct AlignedStuffing([u8; 182]);
 // A 16-byte-aligned operand avoids extra memcmp instructions on split TS headers.
 static STUFFING: AlignedStuffing = AlignedStuffing([0xff; 182]);
 pub(crate) const TS188_BYTES: usize = 188;
+pub(crate) const M2TS_PREFIX_BYTES: usize = 4;
+pub(crate) const M2TS192_BYTES: usize = TS188_BYTES + M2TS_PREFIX_BYTES;
 pub(crate) const TS_PAYLOAD_START: usize = 4;
 pub(crate) const PLAIN_PAYLOAD_BYTES: usize = TS188_BYTES - TS_PAYLOAD_START;
 

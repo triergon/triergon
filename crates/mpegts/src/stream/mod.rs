@@ -79,6 +79,9 @@ enum PcrSamples {
     Two = 2,
 }
 
+/// Initial PAT selection and installation of its first PMT each advance the configuration.
+pub(crate) const FIRST_MAP_CONFIGURATION_EPOCH: u64 = 2;
+
 /// The source view of one transport stream: frames packets, checks continuity, reads
 /// PAT and PMT and assembles the PES of one program, reporting every packet, section,
 /// table, PES and fault as a `TraceEvent` in source order. The program is given or
@@ -314,7 +317,7 @@ impl TransportStream {
             )
             || route.epochs
                 != (SourceEpochs {
-                    configuration: 2,
+                    configuration: FIRST_MAP_CONFIGURATION_EPOCH,
                     clock: 0,
                 })
             || self.clock_flag == DiscontinuityFlag::Pending

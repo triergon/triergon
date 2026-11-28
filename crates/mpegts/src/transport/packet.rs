@@ -1,5 +1,6 @@
 //! Transport packets and their adaptation fields (H.222.0 (08/2023) §§2.4.3.1 to 2.4.3.5).
 use super::SYNC;
+use super::carrier::{M2TS192_BYTES, TS188_BYTES};
 use crate::compat::pes::PcrPolicy;
 use std::ops::Range;
 use triergon_core::{Bytes, Error, Result, SourceId, Time};
@@ -25,13 +26,13 @@ impl PacketFormat {
     /// Bytes per packet on the wire, prefix included: 188 or 192.
     pub fn bytes(self) -> usize {
         match self {
-            Self::Ts188 => 188,
-            Self::M2ts192 => 192,
+            Self::Ts188 => TS188_BYTES,
+            Self::M2ts192 => M2TS192_BYTES,
         }
     }
     /// Bytes before the sync byte of each packet: 0 for TS, 4 for M2TS.
     pub fn prefix_bytes(self) -> usize {
-        self.bytes() - 188
+        self.bytes() - TS188_BYTES
     }
     /// The format whose sync bytes the start of an input repeats at
     /// three successive packets, as far as `head` reaches: 188-byte packets
@@ -145,7 +146,7 @@ impl TransportPacket {
         self.pid == super::pid::NULL
     }
     pub(crate) fn ts_bytes(&self) -> &[u8] {
-        &self.source.as_ref()[self.sync..self.sync + 188]
+        &self.source.as_ref()[self.sync..self.sync + TS188_BYTES]
     }
 }
 
