@@ -1208,199 +1208,216 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
     v
 }
 
-/// Speaker assignment for a PCE. Returns the slots and whether an ambiguous layout
-/// keeps PCE order instead of native speaker order.
-fn pce_slots(p: &Pce, adts: bool) -> (Vec<Slot>, bool) {
-    use Speaker::{
-        BackCenter, BackLeft, BackRight, BottomFrontCenter, BottomFrontLeft, BottomFrontRight,
-        FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight, FrontRightOfCenter, LowFrequency,
-        LowFrequency2, SideLeft, SideRight, TopBackCenter, TopBackLeft, TopBackRight, TopCenter,
-        TopFrontCenter, TopFrontLeft, TopFrontRight, TopSideLeft, TopSideRight,
-    };
-    let mut slots = Vec::new();
-    let mut unordered = false;
-    let normal = |v: &[crate::pce::PceElement]| -> Vec<crate::pce::PceElement> {
-        v.iter().filter(|e| e.height == 0).copied().collect()
-    };
-    let front = normal(&p.front);
-    let side = normal(&p.side);
-    let back = normal(&p.back);
-    let sce = |t, s| Slot {
+/// A pair can be coded by one channel-pair element or two adjacent singles.
+enum SpeakerGroup {
+    Pair(u8),
+    TwoSingles(u8, u8),
+    Single(u8),
+}
+
+impl SpeakerGroup {
+    fn slots(self, slots: &mut Vec<Slot>, pair: (Speaker, Speaker), single: Speaker) {
+        match self {
+            Self::Pair(tag) => slots.push(cpe_slot(tag, pair.0, pair.1)),
+            Self::TwoSingles(left, right) => {
+                slots.push(sce_slot(left, pair.0));
+                slots.push(sce_slot(right, pair.1));
+            }
+            Self::Single(tag) => slots.push(sce_slot(tag, single)),
+        }
+    }
+}
+
+fn speaker_groups(
+    elements: impl Iterator<Item = crate::pce::PceElement>,
+) -> impl Iterator<Item = SpeakerGroup> {
+    let mut elements = elements.peekable();
+    std::iter::from_fn(move || {
+        let first = elements.next()?;
+        Some(if first.is_cpe {
+            SpeakerGroup::Pair(first.tag)
+        } else if let Some(second) = elements.next_if(|element| !element.is_cpe) {
+            SpeakerGroup::TwoSingles(first.tag, second.tag)
+        } else {
+            SpeakerGroup::Single(first.tag)
+        })
+    })
+}
+
+fn sce_slot(tag: u8, speaker: Speaker) -> Slot {
+    Slot {
         kind: ElementId::Sce,
-        tag: t,
-        speakers: [Some(s), None],
+        tag,
+        speakers: [Some(speaker), None],
         planes: [None; 2],
-    };
-    let cpe = |t, a, b| Slot {
+    }
+}
+
+fn cpe_slot(tag: u8, left: Speaker, right: Speaker) -> Slot {
+    Slot {
         kind: ElementId::Cpe,
-        tag: t,
-        speakers: [Some(a), Some(b)],
+        tag,
+        speakers: [Some(left), Some(right)],
         planes: [None; 2],
-    };
-    // front
-    let nfch: usize = front.iter().map(|e| if e.is_cpe { 2 } else { 1 }).sum();
-    let mut rest: &[crate::pce::PceElement] = &front;
-    if nfch % 2 == 1
-        && let Some(e) = front.first()
+    }
+}
+
+fn front_slots(front: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool {
+    use Speaker::{FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight, FrontRightOfCenter};
+    let front = front.iter().copied().filter(|e| e.height == 0);
+    let channels: usize = front.clone().map(|e| 1 + usize::from(e.is_cpe)).sum();
+    let mut front = front.peekable();
+    let mut unordered = false;
+    if channels % 2 != 0 {
+        if let Some(center) = front.next_if(|e| !e.is_cpe) {
+            slots.push(sce_slot(center.tag, FrontCenter));
+        } else {
+            unordered = true;
+        }
+    }
+
+    // A front-of-center pair precedes the normal front pair when both are coded.
+    let pairs = speaker_groups(front.clone())
+        .filter(|g| !matches!(g, SpeakerGroup::Single(_)))
+        .count();
+    unordered |= pairs > 2;
+    for group in speaker_groups(front.clone()) {
+        if let SpeakerGroup::Single(tag) = group {
+            unordered = true;
+            slots.push(sce_slot(tag, FrontCenter));
+        }
+    }
+    for (index, group) in speaker_groups(front)
+        .filter(|group| !matches!(group, SpeakerGroup::Single(_)))
+        .enumerate()
     {
-        if !e.is_cpe {
-            slots.push(sce(e.tag, FrontCenter));
-            rest = &front[1..];
-        } else {
-            unordered = true;
-        }
-    }
-    // group into pairs (CPE, or two consecutive SCEs)
-    enum Pair {
-        Cpe(u8),
-        Sces(u8, u8),
-    }
-    let mut pairs: Vec<Pair> = Vec::new();
-    let mut k = 0;
-    while k < rest.len() {
-        if rest[k].is_cpe {
-            pairs.push(Pair::Cpe(rest[k].tag));
-            k += 1;
-        } else if k + 1 < rest.len() && !rest[k + 1].is_cpe {
-            pairs.push(Pair::Sces(rest[k].tag, rest[k + 1].tag));
-            k += 2;
-        } else {
-            unordered = true;
-            slots.push(sce(rest[k].tag, FrontCenter));
-            k += 1;
-        }
-    }
-    if pairs.len() > 2 {
-        unordered = true;
-    }
-    for (pi, pr) in pairs.iter().enumerate() {
-        let (a, b) = if pairs.len() >= 2 && pi == 0 {
+        let pair = if index == 0 && pairs >= 2 {
             (FrontLeftOfCenter, FrontRightOfCenter)
         } else {
             (FrontLeft, FrontRight)
         };
-        match *pr {
-            Pair::Cpe(t) => slots.push(cpe(t, a, b)),
-            Pair::Sces(t0, t1) => {
-                slots.push(sce(t0, a));
-                slots.push(sce(t1, b));
-            }
-        }
+        group.slots(slots, pair, FrontCenter);
     }
-    // side
-    let mut k = 0;
-    while k < side.len() {
-        if side[k].is_cpe {
-            slots.push(cpe(side[k].tag, SideLeft, SideRight));
-            k += 1;
-        } else if k + 1 < side.len() && !side[k + 1].is_cpe {
-            slots.push(sce(side[k].tag, SideLeft));
-            slots.push(sce(side[k + 1].tag, SideRight));
-            k += 2;
-        } else {
-            unordered = true;
-            slots.push(sce(side[k].tag, SideLeft));
-            k += 1;
-        }
+    unordered
+}
+
+fn side_slots(side: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool {
+    use Speaker::{SideLeft, SideRight};
+    let mut unordered = false;
+    for group in speaker_groups(side.iter().copied().filter(|e| e.height == 0)) {
+        unordered |= matches!(group, SpeakerGroup::Single(_));
+        group.slots(slots, (SideLeft, SideRight), SideLeft);
     }
-    // back
-    let mut back_pairs = back.iter().filter(|e| e.is_cpe).count();
-    if !adts {
-        back_pairs += back
-            .split(|e| e.is_cpe)
-            .map(|singles| singles.len() / 2)
-            .sum::<usize>();
-    }
-    let mut first_back_pair_to_side = side.is_empty() && back_pairs >= 2;
-    let mut back_speakers = |can_use_side| {
-        if first_back_pair_to_side && can_use_side {
-            first_back_pair_to_side = false;
+    unordered
+}
+
+fn back_slots(back: &[crate::pce::PceElement], slots: &mut Vec<Slot>, has_side: bool, adts: bool) {
+    use Speaker::{BackCenter, BackLeft, BackRight, SideLeft, SideRight};
+    let back = back.iter().copied().filter(|e| e.height == 0);
+    let can_be_side = |group: &SpeakerGroup| match group {
+        SpeakerGroup::Pair(_) => true,
+        SpeakerGroup::TwoSingles(..) => !adts,
+        SpeakerGroup::Single(_) => false,
+    };
+    let mut side = !has_side
+        && speaker_groups(back.clone())
+            .filter(can_be_side)
+            .nth(1)
+            .is_some();
+    for group in speaker_groups(back) {
+        let pair = if side && can_be_side(&group) {
+            side = false;
             (SideLeft, SideRight)
         } else {
             (BackLeft, BackRight)
-        }
+        };
+        group.slots(slots, pair, BackCenter);
+    }
+}
+
+fn height_slots(p: &Pce, slots: &mut Vec<Slot>) {
+    use Speaker::{
+        BottomFrontCenter, BottomFrontLeft, BottomFrontRight, TopBackCenter, TopBackLeft,
+        TopBackRight, TopCenter, TopFrontCenter, TopFrontLeft, TopFrontRight, TopSideLeft,
+        TopSideRight,
     };
-    let mut k = 0;
-    while k < back.len() {
-        if back[k].is_cpe {
-            let (left, right) = back_speakers(true);
-            slots.push(cpe(back[k].tag, left, right));
-            k += 1;
-        } else if k + 1 < back.len() && !back[k + 1].is_cpe {
-            let (left, right) = back_speakers(!adts);
-            slots.push(sce(back[k].tag, left));
-            slots.push(sce(back[k + 1].tag, right));
-            k += 2;
-        } else {
-            slots.push(sce(back[k].tag, BackCenter));
-            k += 1;
+    for (layer, left, right, center) in [
+        (&p.front, TopFrontLeft, TopFrontRight, TopFrontCenter),
+        (&p.side, TopSideLeft, TopSideRight, TopCenter),
+        (&p.back, TopBackLeft, TopBackRight, TopBackCenter),
+    ] {
+        for e in layer.iter().filter(|e| e.height == 1) {
+            slots.push(if e.is_cpe {
+                cpe_slot(e.tag, left, right)
+            } else {
+                sce_slot(e.tag, center)
+            });
         }
     }
-    for (k, &t) in p.lfe.iter().enumerate() {
+    for e in p
+        .front
+        .iter()
+        .chain(p.side.iter())
+        .chain(p.back.iter())
+        .filter(|e| e.height == 2)
+    {
+        slots.push(if e.is_cpe {
+            cpe_slot(e.tag, BottomFrontLeft, BottomFrontRight)
+        } else {
+            sce_slot(e.tag, BottomFrontCenter)
+        });
+    }
+}
+
+/// Speaker assignment for a PCE. Returns the slots and whether an ambiguous layout
+/// keeps PCE order instead of native speaker order.
+fn pce_slots(p: &Pce, adts: bool) -> (Vec<Slot>, bool) {
+    let mut slots = Vec::new();
+    let unordered_front = front_slots(&p.front, &mut slots);
+    let unordered_side = side_slots(&p.side, &mut slots);
+    let unordered = unordered_front || unordered_side;
+    back_slots(
+        &p.back,
+        &mut slots,
+        p.side.iter().any(|e| e.height == 0),
+        adts,
+    );
+    for (index, &tag) in p.lfe.iter().enumerate() {
         slots.push(Slot {
             kind: ElementId::Lfe,
-            tag: t,
+            tag,
             speakers: [
-                Some(if k == 0 { LowFrequency } else { LowFrequency2 }),
+                Some(if index == 0 {
+                    Speaker::LowFrequency
+                } else {
+                    Speaker::LowFrequency2
+                }),
                 None,
             ],
             planes: [None; 2],
         });
     }
-    // height layers
-    for e in p.front.iter().filter(|e| e.height == 1) {
-        slots.push(if e.is_cpe {
-            cpe(e.tag, TopFrontLeft, TopFrontRight)
-        } else {
-            sce(e.tag, TopFrontCenter)
-        });
-    }
-    for e in p.side.iter().filter(|e| e.height == 1) {
-        slots.push(if e.is_cpe {
-            cpe(e.tag, TopSideLeft, TopSideRight)
-        } else {
-            sce(e.tag, TopCenter)
-        });
-    }
-    for e in p.back.iter().filter(|e| e.height == 1) {
-        slots.push(if e.is_cpe {
-            cpe(e.tag, TopBackLeft, TopBackRight)
-        } else {
-            sce(e.tag, TopBackCenter)
-        });
-    }
-    for e in p
-        .front
-        .iter()
-        .chain(&p.side)
-        .chain(&p.back)
-        .filter(|e| e.height == 2)
-    {
-        slots.push(if e.is_cpe {
-            cpe(e.tag, BottomFrontLeft, BottomFrontRight)
-        } else {
-            sce(e.tag, BottomFrontCenter)
-        });
-    }
+    height_slots(p, &mut slots);
     if unordered {
-        // FFmpeg falls back to an unspecified layout in PCE element order
-        let mut ordered = Vec::new();
-        for e in p.front.iter().chain(&p.side).chain(&p.back) {
-            let kind = if e.is_cpe {
-                ElementId::Cpe
-            } else {
-                ElementId::Sce
-            };
-            if let Some(s) = slots.iter().find(|s| s.kind == kind && s.tag == e.tag) {
-                ordered.push(s.clone());
-            }
-        }
-        for s in &slots {
-            if s.kind == ElementId::Lfe {
-                ordered.push(s.clone());
-            }
-        }
-        slots = ordered;
+        let ordered = p
+            .front
+            .iter()
+            .chain(p.side.iter())
+            .chain(p.back.iter())
+            .filter_map(|element| {
+                let kind = if element.is_cpe {
+                    ElementId::Cpe
+                } else {
+                    ElementId::Sce
+                };
+                slots
+                    .iter()
+                    .find(|s| s.kind == kind && s.tag == element.tag)
+            });
+        slots = ordered
+            .chain(slots.iter().filter(|s| s.kind == ElementId::Lfe))
+            .cloned()
+            .collect();
     }
     (slots, unordered)
 }
