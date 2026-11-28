@@ -49,7 +49,7 @@ mod tests {
     use triergon_codec::Budget;
 
     #[test]
-    fn split_and_unescape() {
+    fn annex_b_units_split_before_rbsp_unescaping() {
         let s = [
             0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 0, 0, 3, 1, 0, 0, 0, 0, 1, 0x65, 9,
         ];

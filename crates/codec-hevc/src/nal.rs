@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unescape() {
+    fn rbsp_unescaping_removes_prevention_bytes() {
         let budget = triergon_codec::Budget::new(1 << 12).unwrap();
         let src = [0x40, 0x01, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00, 0x03];
         let mut d = BudgetVec::new(&budget);
