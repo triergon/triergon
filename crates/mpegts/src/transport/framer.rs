@@ -136,24 +136,30 @@ enum BufferedCarrier {
 /// Frames 188- or 192-byte transport packets from contiguous input, fed by slices or by an input
 /// cursor.
 #[derive(Debug)]
+// Preserve the 64-bit carry offset and the surrounding stream layout.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct TransportFramer {
-    budget: Budget,
-    format: PacketFormat,
-    pcr_policy: crate::compat::pes::PcrPolicy,
-    buffered_carrier: BufferedCarrier,
     shared_owner: Option<ByteStorageAddress>,
-    progressive_windows: [Option<Bytes>; MAX_PROGRESSIVE_SHARED_WINDOWS],
-    carry: Option<BudgetVec<u8>>,
     start: Option<u64>,
     next: Option<u64>,
     token: Option<InputToken>,
     entity: Option<SourceId>,
-    entity_end_seen: bool,
     last_packet_offset: Option<u64>,
+    push_ack: Option<(u64, usize)>,
     inspection: Option<TransportInspector>,
     rejection: Option<RejectedTransport>,
-    push_ack: Option<(u64, usize)>,
+    carry: Option<BudgetVec<u8>>,
+    budget: Budget,
+    progressive_windows: [Option<Bytes>; MAX_PROGRESSIVE_SHARED_WINDOWS],
+    format: PacketFormat,
+    pcr_policy: crate::compat::pes::PcrPolicy,
+    entity_end_seen: bool,
+    buffered_carrier: BufferedCarrier,
 }
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(
+    size_of::<TransportFramer>() == 808 && std::mem::offset_of!(TransportFramer, carry) == 656
+);
 
 impl TransportFramer {
     /// A framer for `format` that charges its partial-packet carry to `budget`.
