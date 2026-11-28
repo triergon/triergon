@@ -1,7 +1,7 @@
 # triergon-hls
 
 Access units from complete HLS TS188 media segments and forward-only TS188
-input, read through the [`triergon-playback`](../playback/README.md) PES feed.
+input, read through the [`triergon-playback`](../playback/README.md) PES feeds.
 
 | Area | Entry points |
 |---|---|
@@ -96,7 +96,8 @@ fn progressive(
 ## Behaviour and limits
 
 **HLS segments.** One independent TS188 segment with in-band PAT and PMT.
-The feed preserves PES event positions. `HlsMediaVideoUnit::feed_spans`
+The segment reader drives the owned PES feed directly and preserves its event
+positions. `HlsMediaVideoUnit::feed_spans`
 borrows the complete AVC or HEVC Annex B feed, including inserted parameter sets,
 for the lifetime of the unit. The reader releases units after EOF and after both
 assemblers drain. Defaults are 64 MiB source, 64 MiB feed and 8,192 access units.

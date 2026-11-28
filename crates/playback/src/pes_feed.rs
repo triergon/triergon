@@ -5,14 +5,14 @@
 //! completed PES packets with their demux clock; it delivers only the rare
 //! table, clock and fault events of the source whole.
 
+use crate::Result;
 use crate::engine::ts::{Delivery, TsEngine};
-use crate::{Engine, Result};
 use std::sync::atomic::AtomicBool;
 use triergon_core::source::SourceReply;
 use triergon_core::{InputCursor, WorkBudget};
 use triergon_mpegts::{ParseLimits, clock::SourceTimePolicy, psi::DescriptorNamespace};
 
-pub use crate::engine::ts::feed::FeedStep;
+pub use crate::engine::ts::feed::{FeedStep, SegmentSignal};
 pub use triergon_mpegts::compat::pes::{FeedPacket, PesFacts, PesInput, SpentLists};
 
 /// The progressive PES feed of a single-program TS188 source: the PES of the tracks
@@ -42,7 +42,7 @@ impl ProgressiveFeed {
 
     /// The next step of the feed.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<FeedStep> {
-        self.0.poll::<FeedStep>(work, cancel)
+        self.0.poll::<FeedStep>(work, cancel, &mut ())
     }
 
     /// Source events the feed consumed without delivering since the last call.
@@ -67,22 +67,55 @@ pub enum SegmentProfile {
     Media,
 }
 
-/// A player engine over one independent TS188 segment with an in-band PAT and
-/// PMT, delivering demux PES of the tracks allowed by `profile`.
-pub fn open_segment_feed(
-    input: InputCursor,
-    limits: ParseLimits,
-    profile: SegmentProfile,
-) -> Result<Engine> {
-    TsEngine::segment(
-        input,
-        limits,
-        SourceTimePolicy::Unanchored,
-        DescriptorNamespace::Unspecified,
-        match profile {
-            SegmentProfile::AvcAac => Delivery::AvcAacFeed,
-            SegmentProfile::Media => Delivery::MediaFeed,
-        },
-    )
-    .map(Engine::Ts)
+/// PES of one independent TS188 segment, with owned payload spans and the
+/// in-band PAT and PMT. Polling stages a completed PES before projecting its clock.
+#[derive(Debug)]
+pub struct SegmentFeed(TsEngine);
+
+impl SegmentFeed {
+    /// Opens the segment at the supplied input cursor.
+    pub fn new(input: InputCursor, limits: ParseLimits, profile: SegmentProfile) -> Result<Self> {
+        TsEngine::segment(
+            input,
+            limits,
+            SourceTimePolicy::Unanchored,
+            DescriptorNamespace::Unspecified,
+            match profile {
+                SegmentProfile::AvcAac => Delivery::AvcAacFeed,
+                SegmentProfile::Media => Delivery::MediaFeed,
+            },
+        )
+        .map(Self)
+    }
+
+    /// Applies the source reply and reports whether the cursor accepted it.
+    pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
+        self.0.provide(reply)
+    }
+
+    /// Advances within the caller's work budget. An event is written directly
+    /// to the empty output slot. `Invalid` reports an occupied slot.
+    pub fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        event: &mut Option<FeedStep>,
+    ) -> Result<SegmentSignal> {
+        if event.is_some() {
+            return Err(triergon_core::Error::Invalid(
+                "HLS feed event slot occupied",
+            ));
+        }
+        self.0.poll::<SegmentSignal>(work, cancel, event)
+    }
+
+    /// Source events consumed without delivery since this counter was last taken.
+    pub fn take_suppressed_events(&mut self) -> u64 {
+        self.0.take_suppressed_events()
+    }
+
+    /// Returns the consumed PES's lists for the observer of `pid` to reuse.
+    pub fn reuse_pes_lists(&mut self, pid: u16, lists: SpentLists) {
+        self.0.reuse_pes_lists(pid, lists);
+    }
 }

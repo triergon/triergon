@@ -383,7 +383,7 @@ impl Engine {
                 if r.delivery == TsDelivery::Progressive {
                     return Err(Error::Invalid("compact TS payload polling required"));
                 }
-                r.poll::<EngineStep>(w, c)
+                r.poll::<EngineStep>(w, c, &mut ())
             }
         }
     }

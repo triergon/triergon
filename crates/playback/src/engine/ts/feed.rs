@@ -75,15 +75,27 @@ pub(crate) trait TsStepProjection: Sized {
     /// [`ProgressiveFeed`](crate::pes_feed::ProgressiveFeed), the one poller of a
     /// progressive engine.
     const PROGRESSIVE: bool;
+    const SEGMENT: bool = false;
+    type Storage;
 
-    fn project(step: FeedStep) -> Result<Self>;
+    fn project(storage: &mut Self::Storage, step: FeedStep) -> Result<Self>;
+
+    #[inline(always)]
+    fn packet(
+        storage: &mut Self::Storage,
+        packet: FeedPacket,
+        clock: DemuxTimeView,
+    ) -> Result<Self> {
+        Self::project(storage, FeedStep::Packet { packet, clock })
+    }
 }
 
 impl TsStepProjection for EngineStep {
     const PROGRESSIVE: bool = false;
+    type Storage = ();
 
     #[inline(always)]
-    fn project(step: FeedStep) -> Result<Self> {
+    fn project(_storage: &mut (), step: FeedStep) -> Result<Self> {
         Ok(match step {
             FeedStep::Event(event) => Self::Event(Event::Ts(event)),
             FeedStep::Configuration(config) => Self::Event(Event::PesCarriage(config)),
@@ -116,9 +128,55 @@ impl TsStepProjection for EngineStep {
 impl TsStepProjection for FeedStep {
     // Only a `ProgressiveFeed` polls through this projection.
     const PROGRESSIVE: bool = true;
+    type Storage = ();
 
     #[inline]
-    fn project(step: Self) -> Result<Self> {
+    fn project(_storage: &mut (), step: Self) -> Result<Self> {
         Ok(step)
+    }
+}
+
+/// One advance of an owned-payload segment feed.
+#[derive(Debug)]
+pub enum SegmentSignal {
+    /// A source or PES event is ready in the caller's event slot.
+    Event,
+    /// The cursor needs this source reply.
+    NeedInput(InputRequest),
+    /// The work budget ran out or the feed paused before delivery.
+    Yield,
+    /// The feed finished draining at source EOF.
+    End,
+}
+
+impl TsStepProjection for SegmentSignal {
+    const PROGRESSIVE: bool = false;
+    const SEGMENT: bool = true;
+    type Storage = Option<FeedStep>;
+
+    #[inline(always)]
+    fn project(storage: &mut Self::Storage, step: FeedStep) -> Result<Self> {
+        Ok(match step {
+            FeedStep::NeedInput(request) => Self::NeedInput(request),
+            FeedStep::Yield => Self::Yield,
+            FeedStep::End => Self::End,
+            FeedStep::AwaitEntity | FeedStep::EntityEnd(_) => {
+                return Err(Error::Invalid("unexpected HLS player state"));
+            }
+            event => {
+                *storage = Some(event);
+                Self::Event
+            }
+        })
+    }
+
+    #[inline(always)]
+    fn packet(
+        storage: &mut Self::Storage,
+        packet: FeedPacket,
+        clock: DemuxTimeView,
+    ) -> Result<Self> {
+        *storage = Some(FeedStep::Packet { packet, clock });
+        Ok(Self::Event)
     }
 }

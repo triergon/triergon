@@ -573,6 +573,7 @@ impl TsEngine {
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
+        storage: &mut T::Storage,
     ) -> Result<T> {
         let mut clock = Err(Error::Invalid("pending PES packet missing"));
         let packet = self.pes_pending.take_if(|packet| {
@@ -595,8 +596,8 @@ impl TsEngine {
             matches!(clock, Ok(Some(_)))
         });
         match (packet, clock?) {
-            (Some(packet), Some(clock)) => T::project(FeedStep::Packet { packet, clock }),
-            _ => T::project(FeedStep::Yield),
+            (Some(packet), Some(clock)) => T::packet(storage, packet, clock),
+            _ => T::project(storage, FeedStep::Yield),
         }
     }
 
@@ -629,16 +630,21 @@ impl TsEngine {
     /// Ends the current entity: a segment reports its end, and the source's
     /// end starts draining the stream and every selected track.
     #[cold]
-    fn end_entity<T: TsStepProjection>(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<T> {
+    fn end_entity<T: TsStepProjection>(
+        &mut self,
+        w: &mut WorkBudget,
+        c: &AtomicBool,
+        storage: &mut T::Storage,
+    ) -> Result<T> {
         if self.life.drains() {
             return Err(Error::Invalid("TS repeated undrained entity End"));
         }
         if !matches!(self.entities, Entities::One) {
             if let Some(end) = self.stream.media_entity_end(&mut self.input, w, c)? {
                 self.entities = Entities::AtEnd(end.clone());
-                return T::project(FeedStep::EntityEnd(end));
+                return T::project(storage, FeedStep::EntityEnd(end));
             }
-            return T::project(FeedStep::Yield);
+            return T::project(storage, FeedStep::Yield);
         }
         if self.delivery.discovers_tracks() && self.pcr_pid.is_none() {
             return Err(Error::Invalid("TS segment ended without an active PMT"));
@@ -651,7 +657,7 @@ impl TsEngine {
             }
         }
         self.pes_active = Some(0);
-        T::project(FeedStep::Yield)
+        T::project(storage, FeedStep::Yield)
     }
 
     /// Refuses every selected track once an M2TS input loses its carrier grid.
@@ -674,6 +680,7 @@ impl TsEngine {
         &mut self,
         w: &mut WorkBudget,
         c: &AtomicBool,
+        storage: &mut T::Storage,
     ) -> Result<T> {
         if let Some(at) = self.pes_updates_from.take()
             && self
@@ -683,10 +690,10 @@ impl TsEngine {
                 .is_some_and(|tracks| tracks.iter().any(|track| track.update.is_some()))
             && let Some(event) = self.next_track_update(at)
         {
-            return T::project(event);
+            return T::project(storage, event);
         }
         if self.pes_pending.is_some() {
-            return self.project_pending_packet(w, c);
+            return self.project_pending_packet(w, c, storage);
         }
         while let Some(index) = self.pes_active {
             let Some(track) = self.pes_tracks.as_mut_slice().get_mut(index) else {
@@ -713,14 +720,15 @@ impl TsEngine {
                     Ok(ts::AssemblyStep::Output(packet)) => {
                         self.pes_pending = Some(packet);
                         if T::PROGRESSIVE
-                            || self.delivery == Delivery::Program
-                            || self.delivery.is_progressive()
+                            || (!T::SEGMENT
+                                && (self.delivery == Delivery::Program
+                                    || self.delivery.is_progressive()))
                         {
-                            return self.project_pending_packet(w, c);
+                            return self.project_pending_packet(w, c, storage);
                         }
-                        return T::project(FeedStep::Yield);
+                        return T::project(storage, FeedStep::Yield);
                     }
-                    Ok(ts::AssemblyStep::Yield) => return T::project(FeedStep::Yield),
+                    Ok(ts::AssemblyStep::Yield) => return T::project(storage, FeedStep::Yield),
                     Ok(ts::AssemblyStep::NeedPayload | ts::AssemblyStep::Finished) => {}
                     Err(error @ (Error::Backpressure { .. } | Error::Cancelled)) => {
                         return Err(error);
@@ -729,19 +737,19 @@ impl TsEngine {
                         track.refuse(error);
                         self.pes_updates_from = Some(index);
                         self.pes_active = self.life.drains().then_some(index + 1);
-                        return T::project(FeedStep::Yield);
+                        return T::project(storage, FeedStep::Yield);
                     }
                 }
             }
             self.pes_active = self.life.drains().then_some(index + 1);
         }
-        let progressive = T::PROGRESSIVE || self.delivery.is_progressive();
-        let feed_only = progressive || self.delivery.is_feed();
+        let progressive = T::PROGRESSIVE || (!T::SEGMENT && self.delivery.is_progressive());
+        let feed_only = T::SEGMENT || progressive || self.delivery.is_feed();
         if self.life.ended() {
-            return T::project(FeedStep::End);
+            return T::project(storage, FeedStep::End);
         }
         if matches!(self.entities, Entities::AtEnd(_)) {
-            return T::project(FeedStep::AwaitEntity);
+            return T::project(storage, FeedStep::AwaitEntity);
         }
         loop {
             if self.pending.is_none() {
@@ -760,14 +768,14 @@ impl TsEngine {
                 }
                 match step? {
                     Step::Ready(e) => self.pending = Some(e),
-                    Step::NeedInput(r) => return T::project(FeedStep::NeedInput(r)),
-                    Step::Yield => return T::project(FeedStep::Yield),
-                    Step::End(_) => return self.end_entity(w, c),
+                    Step::NeedInput(r) => return T::project(storage, FeedStep::NeedInput(r)),
+                    Step::Yield => return T::project(storage, FeedStep::Yield),
+                    Step::End(_) => return self.end_entity(w, c, storage),
                 }
             }
             if (feed_only || !matches!(self.pending, Some(TraceEvent::Pes(_)))) && !w.try_charge(1)
             {
-                return T::project(FeedStep::Yield);
+                return T::project(storage, FeedStep::Yield);
             }
             if let Some(TraceEvent::Diagnostic(fault)) = &self.pending
                 && fault.breaks_packet_grid()
@@ -781,7 +789,7 @@ impl TsEngine {
                 Some(TraceEvent::ProgramMap { active: true, .. } | TraceEvent::Pat(_))
             ) && self.adopt_table(feed_only)?
             {
-                return T::project(FeedStep::Yield);
+                return T::project(storage, FeedStep::Yield);
             }
             // Selecting and taking a feed-only event with take_if raises gated progressive counts by 0.379%.
             let event = self
@@ -830,15 +838,15 @@ impl TsEngine {
                     || w.remaining() == 0
                     || self.suppressed_events >= Self::FEED_EVENT_QUANTUM
                 {
-                    return T::project(FeedStep::Yield);
+                    return T::project(storage, FeedStep::Yield);
                 }
                 continue;
             }
             // A feed delivers only its rare table, clock and fault events whole.
             return if feed_only {
-                self.deliver_feed_event(w, c)
+                self.deliver_feed_event(w, c, storage)
             } else {
-                self.deliver_event(w, c)
+                self.deliver_event(w, c, storage)
             };
         }
     }
@@ -946,6 +954,7 @@ impl TsEngine {
         &mut self,
         w: &mut WorkBudget,
         c: &AtomicBool,
+        storage: &mut T::Storage,
     ) -> Result<T> {
         // Projecting clocks inside take_if increases gated TS program counts by up to 25.175%.
         let event = self
@@ -980,7 +989,7 @@ impl TsEngine {
                 .ok_or(Error::Invalid("TS PES before program discovery"))?;
             demux_clock = projector.project(pes, w, c)?;
             if demux_clock.is_none() {
-                return T::project(FeedStep::Yield);
+                return T::project(storage, FeedStep::Yield);
             }
         }
         // Taking the source event follows completion of its clock projection.
@@ -1027,13 +1036,16 @@ impl TsEngine {
         if matches!(event, TraceEvent::Finished) {
             self.life.finish();
         }
-        T::project(FeedStep::Event(TsEvent {
-            source: event,
-            source_pts,
-            source_dts,
-            demux_clock,
-            clock_key: key,
-        }))
+        T::project(
+            storage,
+            FeedStep::Event(TsEvent {
+                source: event,
+                source_pts,
+                source_dts,
+                demux_clock,
+                clock_key: key,
+            }),
+        )
     }
 
     /// [`Self::deliver_event`] for a feed, which consumes its payload events and
@@ -1043,8 +1055,9 @@ impl TsEngine {
         &mut self,
         w: &mut WorkBudget,
         c: &AtomicBool,
+        storage: &mut T::Storage,
     ) -> Result<T> {
-        self.deliver_event(w, c)
+        self.deliver_event(w, c, storage)
     }
 }
 
@@ -1097,9 +1110,10 @@ mod projection_tests {
             clock_key: Some(key),
         };
         let expected = format!("{event:?}");
-        let step = FeedStep::project(FeedStep::Event(event)).unwrap();
+        let step = FeedStep::project(&mut (), FeedStep::Event(event)).unwrap();
         assert_eq!(step.payload_bytes(), Some(0));
-        let EngineStep::Event(Event::Ts(event)) = EngineStep::project(step).unwrap() else {
+        let EngineStep::Event(Event::Ts(event)) = EngineStep::project(&mut (), step).unwrap()
+        else {
             panic!("source event was not delivered");
         };
         assert_eq!(format!("{event:?}"), expected);
@@ -1109,15 +1123,18 @@ mod projection_tests {
             pid: 257,
         };
         let error = Error::Unsupported("test carriage");
-        let step = FeedStep::project(FeedStep::Refusal {
-            track,
-            error,
-            source_event_ordinal: 109,
-        })
+        let step = FeedStep::project(
+            &mut (),
+            FeedStep::Refusal {
+                track,
+                error,
+                source_event_ordinal: 109,
+            },
+        )
         .unwrap();
         assert_eq!(step.payload_bytes(), Some(0));
         assert!(
-            matches!(EngineStep::project(step), Ok(EngineStep::Event(Event::PesRefusal {
+            matches!(EngineStep::project(&mut (), step), Ok(EngineStep::Event(Event::PesRefusal {
             track: actual_track, error: actual_error, source_event_ordinal: 109,
         })) if actual_track == track && actual_error == error)
         );

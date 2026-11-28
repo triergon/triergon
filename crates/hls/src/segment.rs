@@ -14,12 +14,12 @@ use triergon_mpegts::psi::{ElementaryStream, ProgramMap, stream_type};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::{
     AssemblyStep, PacketFormat, ParseLimits,
-    compat::pes::{PrivateAudioCarriage, PrivateAudioDescriptors, SpentLists},
+    compat::pes::{FeedPacket, PrivateAudioCarriage, PrivateAudioDescriptors, SpentLists},
 };
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
-    ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, State, TrackKey,
-    pes_feed::SegmentProfile,
+    TrackKey,
+    pes_feed::{FeedStep, SegmentFeed, SegmentProfile, SegmentSignal},
 };
 
 mod lanes;
@@ -317,8 +317,7 @@ impl TrackSelection {
 
 struct SegmentReader<S: Source, V: LaneAssembler, A: LaneAssembler> {
     pool: Budget,
-    // Returning the shared feed step by value raises gated segment counts by 0.236% and one-byte push views by 2.35%.
-    player: Option<Player<LimitedSource<S>>>,
+    transport: Option<SegmentTransport<S>>,
     limits: HlsSegmentLimits,
     selection: TrackSelection,
     // Grouping the PMT tracks and assemblers under one optional value raises gated segment counts by 0.414%.
@@ -447,10 +446,7 @@ where
         selection: TrackSelection,
         limits: HlsSegmentLimits,
     ) -> Result<Self> {
-        let owner = SourceOwner::new(LimitedSource {
-            source,
-            maximum: limits.maximum_source_bytes,
-        });
+        let source = SourceOwner::new(source);
         if limits.maximum_source_bytes < PacketFormat::Ts188.bytes()
             || limits.maximum_feed_bytes == 0
             || limits.maximum_access_units == 0
@@ -461,7 +457,7 @@ where
             check_extent(length, 0, limits.maximum_source_bytes)?;
         }
         let pool = input.budget().clone();
-        let engine = triergon_playback::pes_feed::open_segment_feed(
+        let feed = SegmentFeed::new(
             input,
             limits.transport,
             match selection {
@@ -469,19 +465,12 @@ where
                 TrackSelection::Media(_) => SegmentProfile::Media,
             },
         )?;
-        let mut player = Player::new_direct(
-            engine,
-            owner,
-            Selection::All,
-            PlayerPolicy {
-                slots: 1,
-                queued_payload_bytes: limits.maximum_source_bytes,
-                ..PlayerPolicy::default()
-            },
-        )?;
-        player.set_clock_view(ClockChoice::Demux)?;
         Ok(Self {
-            player: Some(player),
+            transport: Some(SegmentTransport::new(
+                source,
+                feed,
+                limits.maximum_source_bytes,
+            )),
             pool: pool.clone(),
             limits,
             selection,
@@ -502,7 +491,7 @@ where
     /// provide it. Stale replies leave the active attempt intact.
     fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         validate_reply(reply, self.limits.maximum_source_bytes)?;
-        let result = self.player.as_mut().ok_or(Error::Closed)?.provide(reply);
+        let result = self.transport.as_mut().ok_or(Error::Closed)?.provide(reply);
         if matches!(
             result,
             Err(Error::Transport | Error::Truncated | Error::Cancelled)
@@ -529,14 +518,7 @@ where
                 requested,
                 available,
             }),
-            Err(Error::Allocation)
-                if !self
-                    .player
-                    .as_ref()
-                    .is_some_and(|player| player.state() == State::Failed) =>
-            {
-                Err(Error::Allocation)
-            }
+            Err(Error::Allocation) if self.phase != Phase::Failed => Err(Error::Allocation),
             Err(error) => {
                 self.fail();
                 Err(error)
@@ -600,30 +582,34 @@ where
         }
         match self.phase {
             Phase::Read => {
-                let player = self.player.as_mut().ok_or(Error::Closed)?;
-                let mut slot = None;
-                match player.read_output(&mut slot, work, cancel)? {
-                    Progress::Yield => {}
-                    Progress::Queued => {
-                        // Queued means the player filled the caller-provided slot.
-                        let output = slot.ok_or(Error::Invalid("HLS player output"))?;
-                        self.on_event(output.into_event())?;
+                let transport = self.transport.as_mut().ok_or(Error::Closed)?;
+                let progress = match transport.poll(work, cancel) {
+                    Ok(progress) => progress,
+                    Err(error) => {
+                        if !matches!(error, Error::Backpressure(_)) {
+                            self.fail();
+                        }
+                        return Err(error);
                     }
-                    Progress::NeedInput(mut request) => {
-                        limit_request(&mut request, self.limits.maximum_source_bytes)?;
+                };
+                match progress {
+                    SegmentPoll::Yield => {}
+                    SegmentPoll::Event => {
+                        let event = transport
+                            .event
+                            .take()
+                            .ok_or(Error::Invalid("HLS feed event"))?;
+                        self.on_event(event)?;
+                    }
+                    SegmentPoll::NeedInput => {
+                        let request = transport
+                            .request
+                            .clone()
+                            .ok_or(Error::Invalid("HLS source request"))?;
                         return Ok(HlsSegmentProgress::NeedInput(request));
                     }
-                    Progress::Backpressure {
-                        requested,
-                        available,
-                    } => {
-                        return Ok(HlsSegmentProgress::Backpressure {
-                            requested,
-                            available,
-                        });
-                    }
-                    Progress::Ended => {
-                        self.player = None;
+                    SegmentPoll::End => {
+                        self.transport = None;
                         let video = self
                             .video_assembler
                             .as_mut()
@@ -634,8 +620,6 @@ where
                         }
                         self.phase = Phase::EndVideo;
                     }
-                    // This private player only reads the segment from start to end.
-                    _ => return Err(Error::Invalid("unexpected HLS player state")),
                 }
             }
             Phase::Video | Phase::EndVideo => {
@@ -694,14 +678,14 @@ where
     /// The observer of a track allocates nothing for its next PES when it gets
     /// back the lists of the one a reader has just consumed.
     fn reuse_pes_lists(&mut self, pid: Option<u16>, lists: SpentLists) {
-        if let (Some(player), Some(pid)) = (self.player.as_mut(), pid) {
-            player.reuse_pes_lists(pid, lists);
+        if let (Some(transport), Some(pid)) = (self.transport.as_mut(), pid) {
+            transport.feed.reuse_pes_lists(pid, lists);
         }
     }
 
-    fn on_event(&mut self, event: Event) -> Result<()> {
+    fn on_event(&mut self, event: FeedStep) -> Result<()> {
         match event {
-            Event::Ts(event) => match event.source {
+            FeedStep::Event(event) => match event.source {
                 TraceEvent::ProgramMap {
                     map,
                     active: true,
@@ -715,9 +699,12 @@ where
                 }
                 _ => {}
             },
-            Event::PesCarriage(config) => self.configure(config)?,
-            Event::DemuxPes { packet, clock } => self.on_pes(packet, clock)?,
-            Event::PesRefusal { track, error, .. }
+            FeedStep::Configuration(config) => self.configure(config)?,
+            FeedStep::Packet {
+                packet: FeedPacket::Owned(packet),
+                clock,
+            } => self.on_pes(packet, clock)?,
+            FeedStep::Refusal { track, error, .. }
                 if self
                     .tracks
                     .is_some_and(|tracks| tracks.lane_of(track).is_some()) =>
@@ -874,7 +861,7 @@ where
     }
 
     fn fail(&mut self) {
-        self.player = None;
+        self.transport = None;
         self.video_assembler = None;
         self.audio_assembler = None;
         self.pending = None;
@@ -1023,42 +1010,131 @@ fn access_unit_count_limit() -> Error {
     Error::Policy("HLS access unit count")
 }
 
-struct LimitedSource<S> {
-    source: S,
-    maximum: usize,
+#[derive(Clone, Copy, Debug)]
+enum SegmentPoll {
+    Event,
+    NeedInput,
+    Yield,
+    End,
 }
 
-impl<S: Source> Source for LimitedSource<S> {
-    fn poll(
-        &mut self,
-        request: &InputRequest,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<SourceReply> {
-        check_extent(request.offset, 0, self.maximum)?;
-        let mut bounded;
-        let request = if request.maximum > (self.maximum - request.offset as usize).max(1) {
-            bounded = request.clone();
-            limit_request(&mut bounded, self.maximum)?;
-            &bounded
-        } else {
-            request
-        };
-        let reply = self.source.poll(request, work, cancel)?;
-        validate_reply(&reply, self.maximum)?;
-        Ok(reply)
+struct SegmentTransport<S: Source> {
+    feed: SegmentFeed,
+    source: SourceOwner<S>,
+    request: Option<InputRequest>,
+    event: Option<FeedStep>,
+    events: u64,
+    maximum_bytes: usize,
+    maximum_events: u64,
+}
+
+impl<S: Source> SegmentTransport<S> {
+    fn new(source: SourceOwner<S>, feed: SegmentFeed, maximum_bytes: usize) -> Self {
+        Self {
+            feed,
+            source,
+            request: None,
+            event: None,
+            events: 0,
+            maximum_bytes,
+            maximum_events: 10_000_000,
+        }
     }
 
-    fn invalidate(&mut self) {
-        self.source.invalidate();
+    fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
+        let request = self
+            .request
+            .as_ref()
+            .ok_or(Error::Invalid("unsolicited completion"))?;
+        if let SourceReply::Data(window) = reply
+            && window.bytes().len() > request.maximum
+        {
+            return Err(Error::Limit {
+                requested: window.bytes().len(),
+                maximum: request.maximum,
+            });
+        }
+        let accepted = self.feed.provide(reply)?;
+        if accepted {
+            self.request = None;
+        }
+        Ok(accepted)
     }
 
-    fn abort(&mut self) {
-        self.source.abort();
+    #[inline(never)]
+    fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<SegmentPoll> {
+        while work.remaining() != 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if self.event.is_some() {
+                work.try_charge(1);
+                self.count_events(1)?;
+                return Ok(SegmentPoll::Event);
+            }
+            let before = work.remaining();
+            if let Some(request) = &self.request {
+                let reply = self.source.poll(request, work, cancel)?;
+                validate_reply(&reply, self.maximum_bytes)?;
+                let accepted = self.provide(&reply)?;
+                if work.remaining() == 0 {
+                    return Ok(SegmentPoll::Yield);
+                }
+                if !accepted {
+                    return Ok(SegmentPoll::NeedInput);
+                }
+                if work.remaining() == before {
+                    return Ok(SegmentPoll::Yield);
+                }
+                continue;
+            }
+            let step = self.feed.poll(work, cancel, &mut self.event);
+            let skipped = self.feed.take_suppressed_events();
+            self.count_events(skipped)?;
+            match step? {
+                SegmentSignal::Event => {
+                    let bytes = self
+                        .event
+                        .as_ref()
+                        .and_then(FeedStep::payload_bytes)
+                        .unwrap_or(0);
+                    if bytes > self.maximum_bytes {
+                        return Err(Error::Limit {
+                            requested: bytes,
+                            maximum: self.maximum_bytes,
+                        });
+                    }
+                    if work.try_charge(1) {
+                        self.count_events(1)?;
+                        return Ok(SegmentPoll::Event);
+                    }
+                    return Ok(SegmentPoll::Yield);
+                }
+                SegmentSignal::NeedInput(mut request) => {
+                    limit_request(&mut request, self.maximum_bytes)?;
+                    self.request = Some(request);
+                    if work.remaining() == 0 {
+                        return Ok(SegmentPoll::NeedInput);
+                    }
+                }
+                SegmentSignal::Yield if work.remaining() < before => {}
+                SegmentSignal::Yield => return Ok(SegmentPoll::Yield),
+                SegmentSignal::End => return Ok(SegmentPoll::End),
+            }
+        }
+        Ok(SegmentPoll::Yield)
     }
 
-    fn close(&mut self) {
-        self.source.close();
+    #[inline]
+    fn count_events(&mut self, count: u64) -> Result<()> {
+        self.events = self.events.checked_add(count).ok_or(Error::Overflow)?;
+        if self.events > self.maximum_events {
+            return Err(Error::Limit {
+                requested: usize::try_from(self.maximum_events + 1).map_err(|_| Error::Overflow)?,
+                maximum: usize::try_from(self.maximum_events).map_err(|_| Error::Overflow)?,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -1151,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn suppressed_source_events_still_charge_the_player_event_limit() {
+    fn suppressed_source_events_charge_the_segment_event_limit() {
         let fixture = include_bytes!("../../playback/tests/fixtures/hls/baseline-stereo.ts");
         let pool = Budget::new(1024 * 1024).unwrap();
         let source = SourceId(1);
@@ -1166,34 +1242,18 @@ mod tests {
         )
         .unwrap();
         let bytes = Bytes::copy_from_slice(&pool, fixture).unwrap();
-        let engine = triergon_playback::pes_feed::open_segment_feed(
-            cursor,
-            ParseLimits::default(),
-            SegmentProfile::AvcAac,
-        )
-        .unwrap();
-        let mut player = Player::new(
-            engine,
-            SourceOwner::new(ByteSource::new(source, bytes, 4096).unwrap()),
-            Selection::All,
-            PlayerPolicy {
-                maximum_events: 1,
-                ..PlayerPolicy::default()
-            },
-        )
-        .unwrap();
-        let mut slot = None;
+        let feed =
+            SegmentFeed::new(cursor, ParseLimits::default(), SegmentProfile::AvcAac).unwrap();
+        let source = SourceOwner::new(ByteSource::new(source, bytes, 4096).unwrap());
+        let mut transport = SegmentTransport::new(source, feed, fixture.len());
+        transport.maximum_events = 1;
         assert!(matches!(
-            player.read_output(
-                &mut slot,
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            ),
+            transport.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
             Err(Error::Limit {
                 requested: 2,
                 maximum: 1
             })
         ));
-        assert!(slot.is_none());
+        assert!(transport.event.is_none());
     }
 }

@@ -157,6 +157,10 @@ handoffs replay the prefix and continue from the original source.
 Matroska feeds, packet bridges and subtitle receivers over these outputs are in
 [`triergon-bridge`](../bridge/README.md).
 
+`pes_feed::SegmentFeed` reads an independent TS188 segment over an input
+cursor. Its event slot receives owned PES payloads and source events.
+`pes_feed::ProgressiveFeed` can retain a compact payload over carrier runs.
+
 ## Behaviour and limits
 
 **Source protocol.** `Source::poll` returns promptly with data, pending,
