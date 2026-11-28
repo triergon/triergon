@@ -577,7 +577,8 @@ impl<'f> SizedFont<'f> {
 
     /// The `kern` value for the pair in 26.6 pixels, as FreeType's default
     /// kerning mode gives it: scaled, reduced in proportion below 25 pixels
-    /// per em, and rounded to a whole pixel.
+    /// per em, rounded to a whole pixel, and narrowed to a signed 32-bit
+    /// glyph position.
     pub fn kerning(&self, left: GlyphId, right: GlyphId) -> i32 {
         let mut x = mul_fix(
             i64::from(self.font.kerning(left, right)),
