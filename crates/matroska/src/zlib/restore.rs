@@ -416,9 +416,6 @@ impl RestoreJob {
         if !source.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        if plan.decoder.count > plan.decoder.steps.len() {
-            return Err(Error::Policy("content encoding count"));
-        }
         Ok(Self {
             current: source,
             plan,
@@ -473,16 +470,13 @@ impl RestoreJob {
                 }
                 continue;
             }
-            if self.at == self.plan.decoder.count {
+            let Some(step) = self.plan.decoder.step(self.at) else {
                 return Ok(ParseStep::Event(self.current.clone()));
-            }
+            };
             if !work.try_charge(1) {
                 return Ok(ParseStep::Yield);
             }
-            match self.plan.decoder.steps[self.at]
-                .as_ref()
-                .required("empty decoder step")?
-            {
+            match step {
                 DecodeStep::Header(prefix) => {
                     self.job = Some(Transform::Copy(CopyJob::new(
                         prefix.clone(),

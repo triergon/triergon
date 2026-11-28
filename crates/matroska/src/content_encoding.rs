@@ -10,9 +10,9 @@ pub(crate) enum DecodeStep {
 /// uncharged recursive Vec clones in retained tracks.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Decoder {
-    pub(crate) steps: [Option<DecodeStep>; 8],
+    steps: [Option<DecodeStep>; 8],
     // Scanning for the first empty step with an explicit presence tag costs up to 0.638% more instructions.
-    pub(crate) count: usize,
+    count: usize,
 }
 impl Decoder {
     pub(crate) fn single(step: DecodeStep) -> Self {
@@ -29,6 +29,9 @@ impl Decoder {
     }
     pub(crate) fn is_zlib_only(&self) -> bool {
         self.count == 1 && matches!(self.steps[0], Some(DecodeStep::Zlib))
+    }
+    pub(crate) fn step(&self, index: usize) -> Option<&DecodeStep> {
+        self.steps.get(index).and_then(Option::as_ref)
     }
     fn append(slot: &mut Option<Self>, step: DecodeStep) -> Result<()> {
         let decoder = slot.get_or_insert_with(Self::default);
