@@ -116,6 +116,13 @@ impl Tracks {
     }
 }
 
+#[derive(Debug)]
+struct ProgramLanes {
+    tracks: Tracks,
+    video: Option<AvcTsReader>,
+    audio: Option<HlsAac>,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum NextAudioTime {
     Ticks90(i64),
@@ -271,9 +278,7 @@ pub struct TsProgressiveReader<S: Source> {
     limits: TsProgressiveLimits,
     phase: Phase,
     pat: Option<PatBinding>,
-    tracks: Option<Tracks>,
-    video: Option<AvcTsReader>,
-    audio: Option<HlsAac>,
+    lanes: Option<ProgramLanes>,
     saw_video: bool,
     audio_times: Option<(Time, NextAudioTime)>,
 }
@@ -299,9 +304,7 @@ impl<S: Source> TsProgressiveReader<S> {
             limits,
             phase: Phase::Read,
             pat: None,
-            tracks: None,
-            video: None,
-            audio: None,
+            lanes: None,
             saw_video: false,
             audio_times: None,
         })
@@ -391,7 +394,11 @@ impl<S: Source> TsProgressiveReader<S> {
                 }
             }
             Phase::Video | Phase::DrainVideo => {
-                let video = self.video.as_mut().ok_or(Error::Closed)?;
+                let video = self
+                    .lanes
+                    .as_mut()
+                    .and_then(|lanes| lanes.video.as_mut())
+                    .ok_or(Error::Closed)?;
                 match video.step(work, cancel)? {
                     AssemblyStep::Output(unit) => {
                         if unit.clock.and_then(|clock| clock.pts90).is_none() {
@@ -411,7 +418,11 @@ impl<S: Source> TsProgressiveReader<S> {
                 }
             }
             Phase::Audio | Phase::DrainAudio => {
-                let audio = self.audio.as_mut().ok_or(Error::Closed)?;
+                let audio = self
+                    .lanes
+                    .as_mut()
+                    .and_then(|lanes| lanes.audio.as_mut())
+                    .ok_or(Error::Closed)?;
                 match audio.poll(work, cancel)? {
                     AssemblyStep::Output(frame) => {
                         let presentation = audio_presentation(
@@ -451,10 +462,9 @@ impl<S: Source> TsProgressiveReader<S> {
                 FeedPacket::Compact(packet) => self.on_packet(packet, &clock)?,
             },
             FeedStep::Refusal { track, error, .. }
-                if self
-                    .tracks
-                    .as_ref()
-                    .is_some_and(|tracks| tracks.is_video(track) || tracks.is_audio(track)) =>
+                if self.lanes.as_ref().is_some_and(|lanes| {
+                    lanes.tracks.is_video(track) || lanes.tracks.is_audio(track)
+                }) =>
             {
                 return Err(error);
             }
@@ -468,11 +478,11 @@ impl<S: Source> TsProgressiveReader<S> {
     #[cold]
     fn configure(&mut self, config: AdmittedCarriage) -> Result<()> {
         // The feed delivers the PMT before its track configuration.
-        let tracks = self
-            .tracks
-            .as_ref()
+        let lanes = self
+            .lanes
+            .as_mut()
             .ok_or(Error::Invalid("missing TS PMT"))?;
-        if config.configuration_epoch != tracks.epoch {
+        if config.configuration_epoch != lanes.tracks.epoch {
             return Err(Error::Invalid("progressive TS configuration epoch"));
         }
         let pool = self
@@ -482,10 +492,10 @@ impl<S: Source> TsProgressiveReader<S> {
             .engine
             .input()
             .budget();
-        if tracks.is_video(config.track) {
-            self.video = Some(AvcTsReader::new_progressive(pool, config, self.limits.avc)?);
-        } else if tracks.is_audio(config.track) {
-            self.audio = Some(HlsAac::new(pool, config, MAXIMUM_ADTS_BYTES)?);
+        if lanes.tracks.is_video(config.track) {
+            lanes.video = Some(AvcTsReader::new_progressive(pool, config, self.limits.avc)?);
+        } else if lanes.tracks.is_audio(config.track) {
+            lanes.audio = Some(HlsAac::new(pool, config, MAXIMUM_ADTS_BYTES)?);
         }
         Ok(())
     }
@@ -521,9 +531,9 @@ impl<S: Source> TsProgressiveReader<S> {
         clock: &triergon_mpegts::compat::pes::DemuxTimeView,
     ) -> Result<()> {
         // The active PMT determines which assembler owns the packet.
-        let tracks = self
-            .tracks
-            .as_ref()
+        let lanes = self
+            .lanes
+            .as_mut()
             .ok_or(Error::Invalid("missing TS PMT"))?;
         let facts = mailbox
             .as_ref()
@@ -533,8 +543,8 @@ impl<S: Source> TsProgressiveReader<S> {
             program: facts.program,
             pid: facts.pid,
         };
-        if tracks.is_video(track) {
-            let video = self
+        if lanes.tracks.is_video(track) {
+            let video = lanes
                 .video
                 .as_mut()
                 .ok_or(Error::Invalid("missing AVC configuration"))?;
@@ -542,8 +552,8 @@ impl<S: Source> TsProgressiveReader<S> {
                 return Err(Error::Invalid("progressive AVC mailbox is busy"));
             }
             self.phase = Phase::Video;
-        } else if tracks.is_audio(track) {
-            let audio = self
+        } else if lanes.tracks.is_audio(track) {
+            let audio = lanes
                 .audio
                 .as_mut()
                 .ok_or(Error::Invalid("missing AAC configuration"))?;
@@ -572,15 +582,19 @@ impl<S: Source> TsProgressiveReader<S> {
                 active: true,
                 configuration_epoch,
             } => {
-                if self.tracks.is_some() {
+                if self.lanes.is_some() {
                     return Err(Error::Unsupported("progressive TS changes active PMT"));
                 }
-                self.tracks = Some(Tracks {
-                    program: map.header.extension,
-                    video: select_track(&map, stream_type::H264)?,
-                    audio: select_track(&map, stream_type::AAC_ADTS)?,
-                    pcr_pid: map.pcr_pid,
-                    epoch: configuration_epoch,
+                self.lanes = Some(ProgramLanes {
+                    tracks: Tracks {
+                        program: map.header.extension,
+                        video: select_track(&map, stream_type::H264)?,
+                        audio: select_track(&map, stream_type::AAC_ADTS)?,
+                        pcr_pid: map.pcr_pid,
+                        epoch: configuration_epoch,
+                    },
+                    video: None,
+                    audio: None,
                 });
             }
             TraceEvent::Diagnostic(fault)
@@ -609,10 +623,11 @@ impl<S: Source> TsProgressiveReader<S> {
     /// presentation clock for audio. Fails with `Invalid` before tracks are known
     /// or `Overflow` when a timestamp cannot fit its packet clock.
     pub fn packet<'a>(&self, unit: &'a TsProgressiveUnit) -> Result<UnitPacket<'a>> {
-        let tracks = self
-            .tracks
+        let tracks = &self
+            .lanes
             .as_ref()
-            .ok_or(Error::Invalid("missing TS PMT"))?;
+            .ok_or(Error::Invalid("missing TS PMT"))?
+            .tracks;
         match unit {
             TsProgressiveUnit::Video(unit) => UnitPacket::video(tracks.video, unit),
             TsProgressiveUnit::Audio {
@@ -625,7 +640,9 @@ impl<S: Source> TsProgressiveReader<S> {
     /// Takes a finished video unit back when the next one arrives so its unshared
     /// buffer can be reused. An audio unit releases its storage when dropped.
     pub fn reuse_unit(&mut self, unit: TsProgressiveUnit) {
-        if let (TsProgressiveUnit::Video(unit), Some(video)) = (unit, self.video.as_mut()) {
+        if let TsProgressiveUnit::Video(unit) = unit
+            && let Some(video) = self.lanes.as_mut().and_then(|lanes| lanes.video.as_mut())
+        {
             video.reuse_unit(unit);
         }
     }
@@ -633,15 +650,16 @@ impl<S: Source> TsProgressiveReader<S> {
     /// The observer of a track allocates nothing for its next PES when it gets
     /// back the lists of the one a reader has just consumed.
     fn reuse_pes_lists(&mut self, pid: impl Fn(&Tracks) -> u16, lists: SpentLists) {
-        if let (Some(transport), Some(tracks)) = (self.transport.as_mut(), self.tracks.as_ref()) {
-            transport.engine.reuse_pes_lists(pid(tracks), lists);
+        if let (Some(transport), Some(lanes)) = (self.transport.as_mut(), self.lanes.as_ref()) {
+            transport.engine.reuse_pes_lists(pid(&lanes.tracks), lists);
         }
     }
 
     fn required_pid(&self, pid: u16) -> bool {
         pid == 0
             || self.pat.is_some_and(|pat| pat.pmt_pid == pid)
-            || self.tracks.as_ref().is_some_and(|tracks| {
+            || self.lanes.as_ref().is_some_and(|lanes| {
+                let tracks = &lanes.tracks;
                 tracks.pcr_pid == pid || tracks.video == pid || tracks.audio == pid
             })
     }
@@ -650,8 +668,9 @@ impl<S: Source> TsProgressiveReader<S> {
     #[cold]
     fn end_transport(&mut self) -> Result<()> {
         self.transport = None;
-        self.video.as_mut().ok_or(Error::Truncated)?.finish();
-        self.audio.as_mut().ok_or(Error::Truncated)?.finish();
+        let lanes = self.lanes.as_mut().ok_or(Error::Truncated)?;
+        lanes.video.as_mut().ok_or(Error::Truncated)?.finish();
+        lanes.audio.as_mut().ok_or(Error::Truncated)?.finish();
         self.phase = Phase::DrainVideo;
         Ok(())
     }
@@ -659,7 +678,9 @@ impl<S: Source> TsProgressiveReader<S> {
     /// Retires the drained video reader.
     #[cold]
     fn end_video(&mut self) {
-        self.video = None;
+        if let Some(lanes) = &mut self.lanes {
+            lanes.video = None;
+        }
         self.phase = Phase::DrainAudio;
     }
 
@@ -669,7 +690,9 @@ impl<S: Source> TsProgressiveReader<S> {
         if !self.saw_video || self.audio_times.is_none() {
             return Err(Error::Invalid("progressive TS lacks a complete A/V feed"));
         }
-        self.audio = None;
+        if let Some(lanes) = &mut self.lanes {
+            lanes.audio = None;
+        }
         self.phase = Phase::End;
         Ok(TsProgressiveStep::End)
     }
@@ -679,8 +702,10 @@ impl<S: Source> TsProgressiveReader<S> {
     fn fail(&mut self) {
         self.phase = Phase::Failed;
         self.transport = None;
-        self.video = None;
-        self.audio = None;
+        if let Some(lanes) = &mut self.lanes {
+            lanes.video = None;
+            lanes.audio = None;
+        }
     }
 }
 
