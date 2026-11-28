@@ -66,12 +66,18 @@ impl Output<'_, '_> {
 
     fn refusal(&mut self, words: &[u64], error: Error) -> Result<(), String> {
         match error {
-            Error::Invalid("completed before output") => Err(message(error)),
             Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated | Error::Limit { .. } => {
                 self.detail(error)?;
                 self.record(8, words, &[])
             }
             _ => Err(message(error)),
+        }
+    }
+
+    fn build_refusal(&mut self, error: BuildError) -> Result<(), String> {
+        match error {
+            BuildError::Job(error) => self.refusal(&[], error),
+            BuildError::Complete => Err(error.message()),
         }
     }
 
@@ -84,14 +90,28 @@ fn message(error: impl std::fmt::Debug) -> String {
     format!("{error:?}")
 }
 
+enum BuildError {
+    Job(Error),
+    Complete,
+}
+
+impl BuildError {
+    fn message(self) -> String {
+        match self {
+            Self::Job(error) => message(error),
+            Self::Complete => message(Error::Invalid("completed before output")),
+        }
+    }
+}
+
 fn ready<T>(
     mut step: impl FnMut(&mut WorkBudget, &AtomicBool) -> triergon_core::Result<BuildStep<T>>,
-) -> triergon_core::Result<T> {
+) -> Result<T, BuildError> {
     loop {
-        match step(&mut WorkBudget::new(65_536), &NO)? {
+        match step(&mut WorkBudget::new(65_536), &NO).map_err(BuildError::Job)? {
             BuildStep::Ready(value) => return Ok(value),
             BuildStep::Yield => {}
-            BuildStep::Complete => return Err(Error::Invalid("completed before output")),
+            BuildStep::Complete => return Err(BuildError::Complete),
         }
     }
 }
@@ -281,10 +301,11 @@ fn annexb_config(input: &[u8], codec: Codec, output: &mut Output<'_, '_>) -> Res
     let bytes = Bytes::copy_from_slice(&pool, input).map_err(message)?;
     let config =
         AnnexBConfigParser::new(&pool, codec, SOURCE, bytes, Framing::AnnexB, CONFIG_LIMITS)
+            .map_err(BuildError::Job)
             .and_then(|mut parser| ready(|work, cancel| parser.step(work, cancel)));
     let config = match config {
         Ok(config) => config,
-        Err(error) => return output.refusal(&[], error),
+        Err(error) => return output.build_refusal(error),
     };
     output.detail((
         config.encoding(),
@@ -294,7 +315,8 @@ fn annexb_config(input: &[u8], codec: Codec, output: &mut Output<'_, '_>) -> Res
     for parameter in config.parameter_sets() {
         let mut writer = AnnexBWriter::new(&pool, parameter.unit().clone(), CONFIG_BYTES + 4)
             .map_err(message)?;
-        let framed = ready(|work, cancel| writer.step(work, cancel)).map_err(message)?;
+        let framed =
+            ready(|work, cancel| writer.step(work, cancel)).map_err(BuildError::message)?;
         let nal = framed
             .bytes()
             .strip_prefix(START_CODE)
@@ -409,10 +431,11 @@ fn declared_config(
             maximum_nal_bytes: NAL_BYTES,
         },
     )
+    .map_err(BuildError::Job)
     .and_then(|mut parser| ready(|work, cancel| parser.step(work, cancel)));
     let config = match config {
         Ok(config) => config,
-        Err(error) => return output.refusal(&[], error),
+        Err(error) => return output.build_refusal(error),
     };
     if config.source_bytes().as_ref() != raw.source_bytes().as_ref() {
         return Err("declared parser changed the source record".into());
@@ -470,10 +493,11 @@ fn hvcc(input: &[u8], decoder: bool, output: &mut Output<'_, '_>) -> Result<(), 
         bytes,
         HVC_LIMITS,
     )
+    .map_err(BuildError::Job)
     .and_then(|mut parser| ready(|work, cancel| parser.step(work, cancel)));
     let config = match config {
         Ok(config) => config,
-        Err(error) => return output.refusal(&[], error),
+        Err(error) => return output.build_refusal(error),
     };
     if decoder {
         let mut writer =
@@ -492,7 +516,7 @@ fn hvcc(input: &[u8], decoder: bool, output: &mut Output<'_, '_>) -> Result<(), 
                 }
                 output.record(8, &[u64::from(reason.declared_nal_type)], &[])
             }
-            Err(error) => output.refusal(&[], error),
+            Err(error) => output.build_refusal(error),
         }
     } else {
         let mut writer = HvcAnnexBWriter::new(&pool, config, CONFIG_BYTES).map_err(message)?;
@@ -500,7 +524,7 @@ fn hvcc(input: &[u8], decoder: bool, output: &mut Output<'_, '_>) -> Result<(), 
             Ok(converted) => {
                 hvcc_units(converted.bytes(), converted.configuration(), output, false)
             }
-            Err(error) => output.refusal(&[], error),
+            Err(error) => output.build_refusal(error),
         }
     }
 }
