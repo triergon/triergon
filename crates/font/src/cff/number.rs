@@ -28,7 +28,7 @@ fn ten(n: i64) -> i64 {
 /// The integer that `byte` introduces: 28 is a 16-bit integer, 32 to 246 one byte,
 /// 247 to 254 two bytes. `None` for the bytes whose meaning differs between DICT
 /// data and charstrings.
-pub(super) fn shared_integer(byte: u8, r: &mut Reader<'_>) -> Result<Option<i32>> {
+pub(crate) fn shared_integer(byte: u8, r: &mut Reader<'_>) -> Result<Option<i32>> {
     Ok(Some(match byte {
         28 => i32::from(r.i16()?),
         32..=246 => i32::from(byte) - 139,

@@ -11,6 +11,7 @@ mod hint;
 mod index;
 mod matrix;
 mod number;
+pub(crate) use number::shared_integer;
 mod path;
 
 use std::num::NonZeroU16;

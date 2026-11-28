@@ -12,6 +12,7 @@
 
 pub mod compat;
 pub mod read;
+pub mod type2;
 
 /// What only a comparison of this crate with a reference build needs: which
 /// charstring operators the glyphs of a corpus execute.

@@ -44,7 +44,6 @@
 //! Bytes decode into [`Token`]s first; each operator family has its own handler.
 
 use super::dict::{CFF_OPERANDS, CFF2_OPERANDS, Stack};
-use super::number::shared_integer;
 use super::path::{Builder, Contours, Fixed, Path, Scaling};
 use super::{Cff, Private, Version};
 use crate::Limits;
@@ -52,6 +51,7 @@ use crate::fixed::{div_fix, mul_fix, sqrt_fixed};
 use crate::outline::Outline;
 use crate::postscript::STANDARD_ENCODING;
 use crate::read::Reader;
+use crate::type2::{Operator as CharstringOperator, Token, decode};
 use crate::work::charge;
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -63,6 +63,7 @@ const TRANSIENT_SLOTS: usize = 32;
 const ONE: Fixed = 0x1_0000;
 
 /// An integer as a charstring number.
+#[cfg(test)]
 const fn int(v: i32) -> Fixed {
     v.wrapping_shl(16)
 }
@@ -79,62 +80,6 @@ fn index(v: Fixed) -> Result<usize> {
 
 const fn truth(b: bool) -> Fixed {
     if b { ONE } else { 0 }
-}
-
-/// A charstring operator (TN 5177 Appendix A; CFF2 adds `vsindex` and `blend`
-/// and drops `return` and `endchar`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum CharstringOperator {
-    HStem,
-    VStem,
-    HStemHm,
-    VStemHm,
-    HintMask,
-    CntrMask,
-    RMoveTo,
-    HMoveTo,
-    VMoveTo,
-    RLineTo,
-    HLineTo,
-    VLineTo,
-    RRCurveTo,
-    RCurveLine,
-    RLineCurve,
-    VVCurveTo,
-    HHCurveTo,
-    VHCurveTo,
-    HVCurveTo,
-    CallSubr,
-    CallGSubr,
-    Return,
-    EndChar,
-    VsIndex,
-    Blend,
-    Flex,
-    HFlex,
-    Flex1,
-    HFlex1,
-    DotSection,
-    And,
-    Or,
-    Not,
-    Abs,
-    Add,
-    Sub,
-    Div,
-    Neg,
-    Eq,
-    Drop,
-    Put,
-    Get,
-    IfElse,
-    Random,
-    Mul,
-    Sqrt,
-    Dup,
-    Exch,
-    Index,
-    Roll,
 }
 
 #[cfg(feature = "reference-trace")]
@@ -254,74 +199,6 @@ impl CharstringOperator {
     }
 }
 
-impl CharstringOperator {
-    /// The one-byte operator `byte`, or `None` for numbers, the escape byte and
-    /// reserved values.
-    const fn one_byte(byte: u8, version: Version) -> Option<Self> {
-        let cff2 = matches!(version, Version::Cff2);
-        Some(match byte {
-            1 => Self::HStem,
-            3 => Self::VStem,
-            4 => Self::VMoveTo,
-            5 => Self::RLineTo,
-            6 => Self::HLineTo,
-            7 => Self::VLineTo,
-            8 => Self::RRCurveTo,
-            10 => Self::CallSubr,
-            11 if !cff2 => Self::Return,
-            14 if !cff2 => Self::EndChar,
-            15 if cff2 => Self::VsIndex,
-            16 if cff2 => Self::Blend,
-            18 => Self::HStemHm,
-            19 => Self::HintMask,
-            20 => Self::CntrMask,
-            21 => Self::RMoveTo,
-            22 => Self::HMoveTo,
-            23 => Self::VStemHm,
-            24 => Self::RCurveLine,
-            25 => Self::RLineCurve,
-            26 => Self::VVCurveTo,
-            27 => Self::HHCurveTo,
-            29 => Self::CallGSubr,
-            30 => Self::VHCurveTo,
-            31 => Self::HVCurveTo,
-            _ => return None,
-        })
-    }
-
-    /// The escaped operator `12 code`, or `None` for a reserved code.
-    const fn escaped(code: u8) -> Option<Self> {
-        Some(match code {
-            0 => Self::DotSection,
-            3 => Self::And,
-            4 => Self::Or,
-            5 => Self::Not,
-            9 => Self::Abs,
-            10 => Self::Add,
-            11 => Self::Sub,
-            12 => Self::Div,
-            14 => Self::Neg,
-            15 => Self::Eq,
-            18 => Self::Drop,
-            20 => Self::Put,
-            21 => Self::Get,
-            22 => Self::IfElse,
-            23 => Self::Random,
-            24 => Self::Mul,
-            26 => Self::Sqrt,
-            27 => Self::Dup,
-            28 => Self::Exch,
-            29 => Self::Index,
-            30 => Self::Roll,
-            34 => Self::HFlex,
-            35 => Self::Flex,
-            36 => Self::HFlex1,
-            37 => Self::Flex1,
-            _ => return None,
-        })
-    }
-}
-
 /// A set of charstring operators, such as those one glyph's program executes
 /// ([`Font::charstring_operators`](crate::Font::charstring_operators)).
 #[cfg(feature = "reference-trace")]
@@ -429,34 +306,6 @@ impl Observe for Bounds {
             self.add(p);
         }
     }
-}
-
-/// One decoded charstring element.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Token {
-    Number(Fixed),
-    Operator(CharstringOperator),
-    /// A reserved escape, which FreeType's CFF2 interpreter skips.
-    ReservedEscape,
-}
-
-/// The next element of a charstring.
-fn token(r: &mut Reader<'_>, version: Version) -> Result<Token> {
-    let byte = r.u8()?;
-    if byte == 255 {
-        return Ok(Token::Number(r.i32()?));
-    }
-    if let Some(v) = shared_integer(byte, r)? {
-        return Ok(Token::Number(int(v)));
-    }
-    if byte == 12 {
-        return Ok(
-            CharstringOperator::escaped(r.u8()?).map_or(Token::ReservedEscape, Token::Operator)
-        );
-    }
-    CharstringOperator::one_byte(byte, version)
-        .map(Token::Operator)
-        .ok_or(Error::Invalid("reserved charstring operator"))
 }
 
 /// Loads `glyph`'s charstring into `outline` at `scaling`: whole font units
@@ -659,12 +508,15 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         let mut r = Reader::new(charstring);
         while !r.at_end() {
             charge(self.work, 1)?;
-            let op = match token(&mut r, if CFF2 { Version::Cff2 } else { Version::Cff1 })? {
+            let op = match decode::<false>(&mut r, CFF2)? {
                 Token::Number(v) => {
                     s.stack.push(v)?;
                     continue;
                 }
                 Token::Operator(op) => op,
+                Token::Reserved | Token::ShortInteger | Token::ShortFixed | Token::ShortEscape => {
+                    return Err(crate::read::TRUNCATED);
+                }
                 Token::ReservedEscape if CFF2 => {
                     s.stack.clear();
                     continue;
