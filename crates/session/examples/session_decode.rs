@@ -12,8 +12,8 @@ use triergon_core::{BudgetVec, Rounding};
 use triergon_session::mix::Downmix;
 use triergon_session::{
     AudioCodec, AudioDecoder, AudioSession, Canvas, Discard, DynAudioDecoder, Error, OnRefusal,
-    PcmBlock, PcmForm, Planar, Planes, QueueLimits, SessionState, StreamSelection, VideoCodec,
-    VideoSession, audio_codec, audio_configuration, audio_decoder,
+    PcmBlock, PcmForm, Planar, Planes, QueueLimits, SessionState, VideoCodec, VideoSession,
+    audio_codec, audio_configuration, audio_decoder, video_decoder,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -113,17 +113,24 @@ fn reference_audio_decoder(
     })
 }
 
+fn load_audio<F: PcmForm>(
+    session: &mut AudioSession<F>,
+    codec: AudioCodec,
+    configuration: &[u8],
+    reference: bool,
+) -> Result<()> {
+    let decoder = if reference {
+        reference_audio_decoder(codec, configuration)?
+    } else {
+        audio_decoder(codec, configuration)?
+    };
+    session.load(Some(decoder));
+    Ok(())
+}
+
 trait OutputForm: PcmForm {
     fn emit(samples: &Self::Samples, sink: &mut dyn Write) -> std::io::Result<usize>;
     fn layout(samples: &Self::Samples) -> (usize, String);
-    fn load(
-        session: &mut AudioSession<Self>,
-        codec: AudioCodec,
-        configuration: &[u8],
-        reference: bool,
-    ) -> Result<()>
-    where
-        Self: Sized;
 }
 
 impl OutputForm for Planar {
@@ -136,21 +143,6 @@ impl OutputForm for Planar {
 
     fn layout(samples: &Planes) -> (usize, String) {
         (samples.layout.channels(), samples.layout.name())
-    }
-
-    fn load(
-        session: &mut AudioSession<Self>,
-        codec: AudioCodec,
-        configuration: &[u8],
-        reference: bool,
-    ) -> Result<()> {
-        let decoder = if reference {
-            reference_audio_decoder(codec, configuration)?
-        } else {
-            audio_decoder(codec, configuration)?
-        };
-        session.load(Some(decoder));
-        Ok(())
     }
 }
 
@@ -166,28 +158,6 @@ impl OutputForm for Downmix {
 
     fn layout(_: &Vec<i16>) -> (usize, String) {
         (2, "stereo".into())
-    }
-
-    fn load(
-        session: &mut AudioSession<Self>,
-        codec: AudioCodec,
-        configuration: &[u8],
-        reference: bool,
-    ) -> Result<()> {
-        if reference {
-            session.load(Some(reference_audio_decoder(codec, configuration)?));
-            return Ok(());
-        }
-        StreamSelection {
-            video: VideoCodec::H264,
-            audio: Some(codec),
-        }
-        .load(
-            &mut VideoSession::new(QueueLimits::VIDEO),
-            session,
-            configuration,
-        )?;
-        Ok(())
     }
 }
 
@@ -242,7 +212,7 @@ impl<F: OutputForm> AudioRun<'_, F> {
             while self.output.pull(&mut self.session, self.sink)? {}
             self.refusals += self.session.refusals();
             self.session.flush();
-            F::load(
+            load_audio(
                 &mut self.session,
                 self.codec,
                 &self.configuration,
@@ -292,7 +262,7 @@ fn audio<F: OutputForm>(
     let mut configuration = BudgetVec::new(&pool);
     if let Some(packets) = options.packets {
         let codec = AudioCodec::Dts;
-        F::load(&mut session, codec, &configuration, options.reference_audio)?;
+        load_audio(&mut session, codec, &configuration, options.reference_audio)?;
         let mut run = AudioRun {
             session,
             codec,
@@ -344,7 +314,7 @@ fn audio<F: OutputForm>(
     let id = track.id();
     let codec = audio_codec(track.codec()).ok_or("unsupported audio codec")?;
     audio_configuration(codec, track.configuration(), &mut configuration)?;
-    F::load(&mut session, codec, &configuration, options.reference_audio)?;
+    load_audio(&mut session, codec, &configuration, options.reference_audio)?;
     let mut run = AudioRun {
         session,
         codec,
@@ -403,15 +373,7 @@ fn video(
 ) -> Result<()> {
     let mut session = VideoSession::with_canvas(limits(QueueLimits::VIDEO), Canvas::default())
         .on_refusal(options.refusal);
-    StreamSelection {
-        video: codec,
-        audio: None,
-    }
-    .load(
-        &mut session,
-        &mut AudioSession::new(QueueLimits::AUDIO),
-        &[],
-    )?;
+    session.load(Some(video_decoder(codec)));
     let mut publish = |session: &mut VideoSession| -> Result<bool> {
         if session.step(None) {
             let picture = session.latest().ok_or("video session did not publish")?;
