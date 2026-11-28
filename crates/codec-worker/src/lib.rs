@@ -28,7 +28,7 @@ pub mod packets;
 
 use std::io::Write;
 use triergon::framing::{compat::nal::AccessUnitSplitter, nal::Codec};
-use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open_sequential};
+use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open};
 use triergon_codec::{AudioDecoder, AudioFrame, DownmixLevels, VideoDecoder};
 use triergon_harness_protocol::interleaved::InterleavedDigest;
 use triergon_harness_runner::{BenchLine, Boundary, Timer};
@@ -202,7 +202,7 @@ fn decode_audio_units(
 /// reference reads its piped input.
 fn file_audio(data: &[u8], out: &mut Output) {
     let pool = Budget::new(256 << 20).expect("pool");
-    let mut source = open_sequential(data, &pool).expect("open");
+    let mut source = open(data, &pool).expect("open");
     let mut decoder: Option<(triergon::TrackId, TrackDecoder)> = None;
     let mut frame = AudioFrame::default();
     let mut downmix = Downmix::default();

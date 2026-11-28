@@ -5,7 +5,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use triergon::isobmff::ReaderEvent;
 use triergon::{
     AnyOther, AnyPacket, AnyReader, Budget, Error, Event, PacketInfo, Probed, SourceFormat,
-    open_blocking, open_sequential,
+    open, open_seekable,
 };
 use triergon_harness_protocol::digest::signed;
 
@@ -127,7 +127,7 @@ fn run(
             let (verdict, width) = format(probed);
             (verdict, width, None)
         }
-        Mode::Blocking => match open_blocking(source, pool) {
+        Mode::Blocking => match open_seekable(source, pool) {
             Ok(opened) => {
                 let verdict = reader_format(opened.reader());
                 check_replay(
@@ -140,7 +140,7 @@ fn run(
             }
             Err(error) => refusal(error, trace.is_some())?,
         },
-        Mode::Sequential => match open_sequential(source, pool) {
+        Mode::Sequential => match open(source, pool) {
             Ok(opened) => {
                 let verdict = reader_format(opened.reader());
                 check_replay(
@@ -189,7 +189,7 @@ fn read_movie(
     work: &mut Outcome,
     trace: &mut Option<&mut dyn Write>,
 ) -> Result<Option<Error>, String> {
-    let mut movie = open_sequential(source, pool).map_err(|error| error.to_string())?;
+    let mut movie = open(source, pool).map_err(|error| error.to_string())?;
     let ended = loop {
         match movie.next_event() {
             Ok(Some(Event::Packet(packet))) => {

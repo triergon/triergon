@@ -80,7 +80,7 @@ cargo run -p triergon --features codecs,render --example play -- \
 
 For caller-driven input, use `AnyReader::open` with the source prefix and
 capabilities, or `AnyReader::of` with a format already selected by `probe`.
-Supply the ranges requested by `ContainerReader::step`. After
+Use `source::Provide` to answer the ranges requested by `ContainerReader::step`. After
 `reader.request_seek(SeekRequest { track, target, policy })`, the reader delivers
 `Event::Seek(SeekReceipt)` before the next packet.
 
@@ -232,6 +232,8 @@ MPEG-TS access units and transport events through `AnyOther::MpegTs`
 [facade-mpegts-controls](../../harness/features/facade-mpegts-controls/contract.json)),
 and seeking ([facade-seek](../../harness/features/facade-seek/contract.json)).
 The [play corpus](../../harness/codecs/play-manifest.json) compares decoded
-pictures, PCM and rendered subtitle images through `playback::Player`.
+pictures and PCM through the playback engine for Matroska and MP4 and through
+the facade's source access-unit reader for MPEG-TS. It also compares rendered
+subtitle images for an authored ASS script.
 The facade's play example has a separate [integration test](tests/play.rs).
 The gates are in [docs/quality.md](../../docs/quality.md).

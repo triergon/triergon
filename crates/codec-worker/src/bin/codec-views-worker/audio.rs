@@ -4,7 +4,7 @@ use triergon::framing::BuildStep;
 use triergon::framing::ac3 as framing;
 use triergon::{
     Budget, Bytes, ContainerReader, InputWindow, MediaKind, PacketInfo, SourceCapabilities,
-    SourceId, Step, WorkBudget, open_sequential,
+    SourceId, Step, WorkBudget, open,
 };
 use triergon_codec::{AudioFrame, DownmixLevels, SurroundEncoding, native_order, vorbis_order};
 use triergon_codec_ac3::{self as ac3, DownmixInfo, DownmixType, FrameInfo, Syntax};
@@ -239,7 +239,7 @@ fn file_layouts(
     trace: &mut Option<&mut dyn Write>,
 ) -> Result<bool, String> {
     let pool = Budget::new(256 << 20).map_err(|error| error.to_string())?;
-    let Ok(mut input) = open_sequential(input, &pool) else {
+    let Ok(mut input) = open(input, &pool) else {
         return Ok(true);
     };
     let mut decoder = None;
