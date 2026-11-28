@@ -47,6 +47,9 @@ the reference's. The trace mode prints the folded values as lines, identical to 
 reference's trace; the input mode prints the prepared packets. The features are
 `harness/features/subtitle-{pgs,dvb,dvd,cc,teletext}/`.
 
+SUP preparation recognizes a canvas when both dimensions are positive and
+`(width + 128) * (height + 128)` is below 2²⁸.
+
 ## Text subtitles
 
 The `subtitle-text-` modes take TEXT `packets`, `srt` or `vtt` and fold their own

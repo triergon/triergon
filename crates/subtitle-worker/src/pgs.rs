@@ -299,6 +299,6 @@ mod sup {
         };
         let w = u64::from(u16::from_be_bytes([w0, w1]));
         let h = u64::from(u16::from_be_bytes([h0, h1]));
-        w > 0 && h > 0 && (w + 128) * (h + 128) < u64::from(i32::MAX.unsigned_abs()) / 8
+        w > 0 && h > 0 && (w + 128) * (h + 128) < (1 << 28)
     }
 }
