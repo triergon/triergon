@@ -18,7 +18,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             if cn == cur_ctb {
                 return true;
             }
-            if s.st.ctb_slice_addr[cn] != s.sh.slice_addr_rs && !s.sh.loop_filter_across_slices {
+            if s.st.ctb_slice_addr[cn] != core::num::NonZeroU32::new(!s.sh.slice_addr_rs)
+                && !s.sh.loop_filter_across_slices
+            {
                 return false;
             }
             if !pps.loop_filter_across_tiles

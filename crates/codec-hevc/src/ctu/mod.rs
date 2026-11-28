@@ -344,7 +344,8 @@ impl<'a, P: Pixel> SliceDecoder<'a, P> {
             let x_ctb = ctb_x << self.log2_ctb;
             let y_ctb = (rs / pic_w_ctb) << self.log2_ctb;
             // Record the slice before any availability lookup inside this CTB.
-            self.st.ctb_slice_addr[rs as usize] = self.sh.slice_addr_rs;
+            self.st.ctb_slice_addr[rs as usize] =
+                core::num::NonZeroU32::new(!self.sh.slice_addr_rs);
             self.st.ctb_slice_idx[rs as usize] = self.slice_idx;
             self.ctb_xi = ctb_x as i32;
             self.ctb_yi = (rs / pic_w_ctb) as i32;

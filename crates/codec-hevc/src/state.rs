@@ -1,5 +1,7 @@
 //! Per-picture decoding state shared by the slices of a picture and the in-loop filters.
 
+use core::num::NonZeroU32;
+
 use crate::cabac::ctx;
 use crate::picture::PuMotion;
 use triergon_codec::{Budget, BudgetVec, Error};
@@ -80,8 +82,8 @@ pub(crate) struct PicState {
     pub(crate) bs_h: BudgetVec<u8>,
     pub(crate) bs_v_stride: usize,
     pub(crate) bs_h_stride: usize,
-    // u32::MAX marks an undecoded CTB. Option<u32> doubles each entry from four to eight bytes.
-    pub(crate) ctb_slice_addr: BudgetVec<u32>,
+    /// Each decoded CTB keeps the complement of its slice address. Zero is unoccupied.
+    pub(crate) ctb_slice_addr: BudgetVec<Option<NonZeroU32>>,
     pub(crate) ctb_slice_idx: BudgetVec<u16>,
     pub(crate) sao: BudgetVec<SaoParams>,
     pub(crate) slices: BudgetVec<SliceInfo>,
@@ -145,7 +147,7 @@ impl PicState {
         let motion = resized(&self.motion, w4 * h4, PuMotion::default())?;
         let bs_v = resized(&self.bs_v, bs_v_stride * h4, 0)?;
         let bs_h = resized(&self.bs_h, bs_h_stride * (height / 8 + 1), 0)?;
-        let ctb_slice_addr = resized(&self.ctb_slice_addr, num_ctb, u32::MAX)?;
+        let ctb_slice_addr = resized(&self.ctb_slice_addr, num_ctb, None)?;
         let ctb_slice_idx = resized(&self.ctb_slice_idx, num_ctb, 0)?;
         let sao = resized(&self.sao, num_ctb, SaoParams::default())?;
         let row_done = resized(&self.row_done, ctb_rows, 0)?;
@@ -162,7 +164,7 @@ impl PicState {
         // read only decoded CTBs. The edge marks and CTB maps are cleared.
         refill(&mut self.bs_v, bs_v, 0);
         refill(&mut self.bs_h, bs_h, 0);
-        refill(&mut self.ctb_slice_addr, ctb_slice_addr, u32::MAX);
+        refill(&mut self.ctb_slice_addr, ctb_slice_addr, None);
         refill(&mut self.ctb_slice_idx, ctb_slice_idx, 0);
         refill(&mut self.sao, sao, SaoParams::default());
         refill(&mut self.row_done, row_done, 0);

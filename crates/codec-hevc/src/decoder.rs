@@ -745,7 +745,7 @@ impl Context {
             for (cx, blocks) in row.chunks_mut(ctb_blocks).enumerate() {
                 let ctb = ctb_row + cx;
                 // A CTB no slice of this picture decoded holds an earlier picture's motion.
-                if st.ctb_slice_addr[ctb] == u32::MAX {
+                if st.ctb_slice_addr[ctb].is_none() {
                     continue;
                 }
                 let Some(si) = st.slices.get(st.ctb_slice_idx[ctb] as usize) else {
