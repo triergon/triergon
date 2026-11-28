@@ -26,9 +26,5 @@ reference-trace = []
 name = "framing_worker"
 required-features = ["reference-trace"]
 
-[[example]]
-name = "framing_views_worker"
-required-features = ["reference-trace"]
-
 [lints]
 workspace = true

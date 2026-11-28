@@ -504,9 +504,9 @@ const ADDITIONAL_CANDIDATES: [Candidate; 23] = [
     },
     Candidate {
         name: "framing-views-worker",
-        package: "triergon-framing",
-        example: Some("framing_views_worker"),
-        features: &["reference-trace"],
+        package: "framing-views-worker",
+        example: None,
+        features: &[],
         nightly: false,
     },
     Candidate {
