@@ -65,7 +65,7 @@ pub struct Decoder {
     policy: Policy,
     alignment: Option<Alignment>,
     pre_skip: u16,
-    missing_frame: bool,
+    concealment: Concealment,
     streams: BudgetVec<StreamDecoder>,
     /// What checking a packet reads of every stream, for decoding it.
     staging: Staging,
@@ -125,7 +125,7 @@ impl Decoder {
             policy: Policy::default(),
             alignment,
             pre_skip: head.pre_skip,
-            missing_frame: false,
+            concealment: Concealment::default(),
             staging: Staging::new(streams.len(), budget)?,
             streams,
             work: Charged::boxed(budget, Workspace::new(budget)?)?,
@@ -214,14 +214,13 @@ impl Decoder {
     /// Refuses malformed or inconsistent packets and storage charges the pool cannot
     /// cover. A refusal leaves each stream's signal history intact.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        self.missing_frame = false;
+        self.concealment = Concealment::default();
         let (samples, emphasis, next_held) = self.check(au).inspect_err(|_| out.clear())?;
         out.try_resize(self.mapping.channels(), samples, &mut self.output_charge)
             .inspect_err(|_| out.clear())?;
         let packets = self.staging.packets(au);
-        let mut missing_frame = false;
+        self.concealment = self.staging.concealment();
         for (index, (stream, packet)) in self.streams.iter_mut().zip(packets).enumerate() {
-            missing_frame |= packet.frames().any(<[u8]>::is_empty);
             let staged = self.staging.stream(index);
             let produced = stream.decode(&packet, staged, &mut self.work, emphasis);
             if let (Some(alignment), Some(_)) = (&mut self.alignment, next_held) {
@@ -238,7 +237,6 @@ impl Decoder {
         if emphasis == Emphasis::Defer {
             self.deemphasise(samples, &mut out.planes);
         }
-        self.missing_frame = missing_frame;
         self.finish(samples, out);
         Ok(())
     }
@@ -246,12 +244,12 @@ impl Decoder {
     /// Whether the last successful packet contained a frame with no coded payload
     /// (RFC 6716 section 3.2.1). Refusal and reset clear this flag.
     pub fn missing_frame(&self) -> bool {
-        self.missing_frame
+        self.concealment.contains(Concealment::DATA_MISSING)
     }
 
     /// Drops the signal history of every stream after a discontinuity.
     pub fn reset(&mut self) {
-        self.missing_frame = false;
+        self.concealment = Concealment::default();
         if let Some(alignment) = &mut self.alignment {
             alignment.held = 0;
             for tail in alignment.tails.iter_mut() {
@@ -384,11 +382,7 @@ impl AudioDecoder for Decoder {
         Decoder::decode(self, au, out)?;
         Ok(Decoded {
             downmix: None,
-            concealment: if self.missing_frame {
-                Concealment::DATA_MISSING
-            } else {
-                Concealment::default()
-            },
+            concealment: self.concealment,
         })
     }
 

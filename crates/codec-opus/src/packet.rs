@@ -197,6 +197,10 @@ impl<'a> Packet<'a> {
 }
 
 impl PacketLayout {
+    pub(crate) fn has_empty_frame(&self) -> bool {
+        self.sizes[..usize::from(self.count)].contains(&0)
+    }
+
     pub(crate) fn packet<'a>(&'a self, data: &'a [u8]) -> Packet<'a> {
         Packet {
             toc: self.toc,

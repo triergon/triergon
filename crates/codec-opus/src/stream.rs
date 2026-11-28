@@ -7,7 +7,7 @@ use crate::compat::ffmpeg::Policy;
 use crate::packet::{Bandwidth, Mode, Packet, PacketLayout, Toc};
 use crate::range::{Position, RangeDecoder};
 use crate::silk::{MAX_PACKET_PULSES, Scratch, SilkConfig, SilkDecoder, SilkLayer};
-use triergon_codec::{Budget, BudgetVec, Error};
+use triergon_codec::{Budget, BudgetVec, Concealment, Error};
 
 /// Samples per channel of the longest packet (120 ms) plus what the SILK resampler may
 /// release with it.
@@ -68,6 +68,14 @@ pub(crate) struct Staging {
 }
 
 impl Staging {
+    pub(crate) fn concealment(&self) -> Concealment {
+        if self.layouts.iter().any(PacketLayout::has_empty_frame) {
+            Concealment::DATA_MISSING
+        } else {
+            Concealment::default()
+        }
+    }
+
     pub(crate) fn new(streams: usize, budget: &Budget) -> Result<Staging, Error> {
         let room = |per_stream: usize| streams.checked_mul(per_stream).ok_or(Error::Overflow);
         Ok(Staging {
