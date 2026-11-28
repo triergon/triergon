@@ -1,7 +1,7 @@
 //! The PES header of the packet being cut.
 use super::body::CONTINUATION_WITHOUT_PACKET;
 use super::{Arena, DemuxObserver, Follow};
-use crate::pes::{HEADER_MAX, START_CODE_PREFIX, parse_header, parse_timed_header};
+use crate::pes::{HEADER_MAX, PacketPrefix, parse_header, parse_timed_header};
 use crate::{SourceRange, commit_range, limit, prepare_range};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
@@ -129,16 +129,13 @@ impl DemuxObserver {
             }
             match self.header_used {
                 6 => {
-                    if self.raw_header[..3] != START_CODE_PREFIX {
-                        return Err(START_CODE);
-                    }
-                    if self.raw_header[3] != self.scope.stream_id {
+                    let prefix = PacketPrefix::read(&self.raw_header).ok_or(START_CODE)?;
+                    if prefix.stream_id() != self.scope.stream_id {
                         return Err(Error::Unsupported(
                             "PES header stream ID disagrees with the selected carriage",
                         ));
                     }
-                    let length =
-                        usize::from(u16::from_be_bytes([self.raw_header[4], self.raw_header[5]]));
+                    let length = usize::from(prefix.packet_length());
                     if length == 0 && self.finite_private() {
                         return Err(self.finite_private_error(
                             "private audio PES requires a declared packet length",

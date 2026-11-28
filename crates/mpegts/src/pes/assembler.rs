@@ -8,7 +8,7 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Refused, Result, SourceId, SourceLocation, WorkBudget,
 };
 
-use super::header::{START_CODE, START_CODE_PREFIX, parse_header, parse_timed_header};
+use super::header::{START_CODE, parse_header, parse_timed_header};
 use super::{HEADER_MAX, Pes, PesHeader, PesSpan, stream_id};
 
 #[derive(Debug)]
@@ -747,20 +747,15 @@ impl PesAssembler {
                 work.take(u64::from(!retry));
                 match self.header_used {
                     6 => {
-                        // Shared prefix views raised playback instructions by up to 0.0018%.
-                        if self.raw_header[..3] != START_CODE_PREFIX {
-                            return Err(Error::Invalid(START_CODE));
-                        }
-                        let id = self.raw_header[3];
+                        let prefix = super::PacketPrefix::read(&self.raw_header)
+                            .ok_or(Error::Invalid(START_CODE))?;
+                        let id = prefix.stream_id();
                         if !(id == stream_id::PRIVATE_STREAM_1
                             || (stream_id::AUDIO_FIRST..=stream_id::VIDEO_LAST).contains(&id))
                         {
                             return Err(Error::Unsupported("PES stream-id syntax"));
                         }
-                        let length = usize::from(u16::from_be_bytes([
-                            self.raw_header[4],
-                            self.raw_header[5],
-                        ]));
+                        let length = usize::from(prefix.packet_length());
                         if length == 0 {
                             // H.222.0 §2.4.3.7 reserves this syntax for TS video.
                             let video = self.video && stream_id::VIDEO.contains(&id);
