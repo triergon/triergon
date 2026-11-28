@@ -202,7 +202,7 @@ fn later_malformed_source_header_wins_over_earlier_demux_rejection() {
     let d = entry(&pool, &raw, 0);
     assert_eq!(
         finish(job(&d, Limits::default()), 1).unwrap_err(),
-        Error::Truncated
+        Error::Invalid("child box exceeds parent")
     );
 }
 #[test]

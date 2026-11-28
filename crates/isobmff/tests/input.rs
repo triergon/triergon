@@ -541,3 +541,39 @@ fn source_continuation_keeps_logical_generation_and_old_metadata_bytes() {
     );
     assert!(retained.bytes().belongs_to(&budget));
 }
+
+#[test]
+fn a_complete_parent_with_an_incomplete_child_is_invalid() {
+    use triergon_isobmff::boxes::{BoxHeader, BoxView};
+
+    let pool = Budget::new(4096).unwrap();
+    for child in [
+        &b"\x00\x00\x00"[..],
+        &b"\x00\x00\x00\x01free"[..],
+        &b"\x00\x00\x00\x09free"[..],
+    ] {
+        let size = u32::try_from(8 + child.len()).unwrap();
+        let bytes = [size.to_be_bytes().as_slice(), b"moov", child].concat();
+        let raw = BoxView::new(common::bytes(&pool, &bytes), 0).unwrap();
+        let mut children = raw
+            .children(0, triergon_isobmff::Limits::default())
+            .unwrap();
+        let mut work = WorkBudget::new(1);
+        assert!(matches!(
+            children.poll(&mut work),
+            Err(Error::Invalid("child box exceeds parent"))
+        ));
+        assert_eq!(
+            BoxHeader::parse(child, 8, Some(u64::from(size)), false),
+            Err(Error::Invalid("child box exceeds parent")),
+        );
+        assert_eq!(
+            BoxHeader::parse(child, 8, Some(u64::from(size)), true),
+            Err(Error::Truncated),
+        );
+        assert!(matches!(
+            raw.children(child.len() + 1, triergon_isobmff::Limits::default()),
+            Err(Error::Invalid("child boxes start beyond parent"))
+        ));
+    }
+}

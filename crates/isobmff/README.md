@@ -344,6 +344,8 @@ media header time and the creation tag the metadata view reports.
 - **Refusals.** Unknown box versions, unknown flags, `stz2` widths other than 4, 8
   and 16, non-unit edits and inputs the FFmpeg-compatible views do not reproduce
   return `Error::Unsupported`. Structural damage returns `Invalid` or `Truncated`.
+  A child that crosses a complete parent's boundary is `Invalid`. A root box
+  that crosses the source boundary is `Truncated` under the strict media policy.
   Readers keep a failure sticky; build a new reader to continue.
 - **Not handled.** External data references (`dref` URLs), encryption,
   metadata (`udta`/`meta`) interpretation, decoder recovery and muxing.

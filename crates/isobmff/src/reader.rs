@@ -395,8 +395,9 @@ type Output = Step<Neutral<Packet, ReaderEvent>, Backpressure>;
 ///   indexed when the cursor reaches it. A sample that starts before the read position,
 ///   as when one track's chunks go back in the file or a fragment's samples precede its
 ///   `moof`, is `Error::Unsupported("sample before the read position needs random
-///   access")`. A `moof` is held until its samples are delivered, so memory does not grow
-///   with the source. There is no seek.
+///   access")`. Discarded extent boundaries make this refusal apply to ranges in earlier
+///   non-media bytes too. A `moof` is held until its samples are delivered, so memory does
+///   not grow with the source. There is no seek.
 #[derive(Debug)]
 pub struct Reader {
     input: InputCursor,

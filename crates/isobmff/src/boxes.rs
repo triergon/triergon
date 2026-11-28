@@ -35,10 +35,23 @@ pub enum HeaderRead {
 
 impl BoxHeader {
     /// Reads bytes at absolute offset `start`, bounded by the exclusive `parent_end`
-    /// when present. A box that crosses the bound is truncated. A start beyond the
-    /// bound or a declared size smaller than the header is invalid. Size zero is
-    /// supported only for a top-level `mdat` and extends to the bound when known.
+    /// when present. Crossing the bound is truncation at the root and invalid at a
+    /// child. A start beyond the bound or a declared size smaller than the header
+    /// is invalid. Size zero is supported only for a top-level `mdat` and extends
+    /// to the bound when known.
     pub fn parse(
+        prefix: &[u8],
+        start: u64,
+        parent_end: Option<u64>,
+        top_level: bool,
+    ) -> Result<HeaderRead> {
+        match Self::parse_frame(prefix, start, parent_end, top_level) {
+            Err(Error::Truncated) if !top_level => Err(Error::Invalid("child box exceeds parent")),
+            result => result,
+        }
+    }
+
+    fn parse_frame(
         prefix: &[u8],
         start: u64,
         parent_end: Option<u64>,
@@ -130,7 +143,8 @@ impl BoxView {
         let end = start
             .checked_add(u64::try_from(bytes.len()).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
-        let HeaderRead::Ready(header) = BoxHeader::parse(bytes.as_ref(), start, Some(end), true)?
+        let HeaderRead::Ready(header) =
+            BoxHeader::parse_frame(bytes.as_ref(), start, Some(end), true)?
         else {
             return Err(Error::Truncated);
         };
@@ -156,13 +170,13 @@ impl BoxView {
     }
     /// Walks the child boxes that follow the header and `skip` more bytes (the fixed
     /// fields of a full box or sample entry), up to `limits.max_boxes` of them.
-    /// `Error::Truncated` when `skip` passes the end of the box.
+    /// `Error::Invalid` when `skip` passes the end of the box.
     pub fn children(&self, skip: usize, limits: Limits) -> Result<BoxChildren> {
         let position = usize::from(self.header.header_size)
             .checked_add(skip)
             .ok_or(Error::Overflow)?;
         if position > self.bytes.len() {
-            return Err(Error::Truncated);
+            return Err(Error::Invalid("child boxes start beyond parent"));
         }
         Ok(BoxChildren {
             parent: self.clone(),
@@ -188,7 +202,7 @@ impl BoxChildren {
     }
 
     /// The next child, for one work unit. `Error::Limit` past `max_boxes` children and
-    /// `Error::Truncated` for a child crossing the parent's end; a failed poll leaves the
+    /// `Error::Invalid` for a child crossing the parent's end; a failed poll leaves the
     /// walk where it was.
     pub fn poll(&mut self, work: &mut WorkBudget) -> Result<Next<BoxView>> {
         if self.position == self.parent.bytes.len() {
@@ -205,14 +219,18 @@ impl BoxChildren {
             .start
             .checked_add(u64::try_from(self.position).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
-        let HeaderRead::Ready(header) = BoxHeader::parse(
+        let result = BoxHeader::parse_frame(
             &self.parent.bytes[self.position..],
             start,
             self.parent.header.end()?,
             false,
-        )?
-        else {
-            return Err(Error::Truncated);
+        );
+        let header = match result {
+            Err(Error::Truncated) | Ok(HeaderRead::Need(_)) => {
+                return Err(Error::Invalid("child box exceeds parent"));
+            }
+            Err(error) => return Err(error),
+            Ok(HeaderRead::Ready(header)) => header,
         };
         let size =
             usize::try_from(header.size.ok_or(Error::Truncated)?).map_err(|_| Error::Overflow)?;
