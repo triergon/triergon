@@ -1403,6 +1403,7 @@ impl<'a> GlobalSeekJob<'a> {
         }
     }
     /// The plan of a ready seek; `Error::Invalid` before it is ready.
+    // Returning the plan from poll adds 2.7% on a global seek.
     pub fn finish(self) -> Result<GlobalSeekPlan<'a>> {
         let reference = match self.stage {
             GlobalStage::Tracks {

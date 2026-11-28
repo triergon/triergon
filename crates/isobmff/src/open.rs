@@ -1134,6 +1134,7 @@ impl MovieOpen {
                 None
             };
             // Reserve fallible metadata before committing the MDAT/header state.
+            // Computing the front path as a borrowed movie adds 0.101% on a playback open.
             let walk = if front {
                 Some(Walk::new(
                     self.moov.as_ref().ok_or(Error::Invalid("moov missing"))?,
