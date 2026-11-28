@@ -14,6 +14,7 @@ use triergon_core::container::{
     ContainerReader, Event, PacketInfo, RandomAccess, ReaderStep, SeekRequest, TrackId, TrackInfo,
     Trim,
 };
+use triergon_core::source::Provide;
 use triergon_core::{
     Budget, Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities,
     SourceFailure, SourceId, Step, TimeBase, WorkBudget,
@@ -319,11 +320,7 @@ impl PacketInfo for AnyPacket {
     }
 }
 
-impl ContainerReader for AnyReader {
-    type Packet = AnyPacket;
-    type Track = dyn TrackInfo;
-    type Other = AnyOther;
-
+impl Provide for AnyReader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         each!(self, r => r.provide(window))
     }
@@ -333,6 +330,13 @@ impl ContainerReader for AnyReader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         each!(self, r => r.fail(source, token, failure))
     }
+}
+
+impl ContainerReader for AnyReader {
+    type Packet = AnyPacket;
+    type Track = dyn TrackInfo;
+    type Other = AnyOther;
+
     fn reset(&mut self) -> Result<InputRequest> {
         each!(self, r => r.reset())
     }

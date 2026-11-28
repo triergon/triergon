@@ -974,12 +974,7 @@ impl Reader {
     }
 }
 
-impl ContainerReader for Reader {
-    type Packet = Packet;
-    type Track = Track;
-    /// Track configuration, chain links, resynchronisation and lost pages.
-    type Other = ReaderEvent;
-
+impl triergon_core::source::Provide for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.input.provide(window)
     }
@@ -989,6 +984,14 @@ impl ContainerReader for Reader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         self.input.fail(source, token, failure)
     }
+}
+
+impl ContainerReader for Reader {
+    type Packet = Packet;
+    type Track = Track;
+    /// Track configuration, chain links, resynchronisation and lost pages.
+    type Other = ReaderEvent;
+
     /// Keeps nothing: tracks are found again from the source start.
     fn reset(&mut self) -> Result<InputRequest> {
         let request = self.restart()?;

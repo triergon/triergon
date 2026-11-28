@@ -1,5 +1,6 @@
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, PacketInfo};
+use triergon_core::source::Provide;
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputToken, InputWindow, SourceCapabilities, SourceFailure,
     SourceId, Step, WorkBudget,

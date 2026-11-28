@@ -3,6 +3,7 @@
 use std::sync::atomic::AtomicBool;
 use triergon_bitstream::crc::{crc8, crc16_a52};
 use triergon_core::container::{ContainerReader, Event, PacketInfo, SeekReceipt};
+use triergon_core::source::Provide;
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };

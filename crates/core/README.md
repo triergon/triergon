@@ -143,7 +143,7 @@ type.
 
 | Item | Meaning |
 |---|---|
-| `ContainerReader` | The resumable reader interface: `provide`, `finish`, `fail`, `reset`, `step`, `request_seek`, `track_count`, `track`, `capabilities`. Associated types `Packet: PacketInfo`, `Track: TrackInfo + ?Sized`, `Other` |
+| `ContainerReader` | The resumable reader interface: `reset`, `step`, `request_seek`, `track_count`, `track`, `capabilities`. Associated types `Packet: PacketInfo`, `Track: TrackInfo + ?Sized`, `Other` |
 | `ReaderStep<R>` | What `step` returns: `Step<Event<R::Packet, R::Other>, Backpressure>` |
 | `Event<P, X>` | `Packet(P)`, `Seek(SeekReceipt)` or `Other(X)` (configuration, documents, structure) |
 | `PacketInfo` | `track`, `payload`, `time_base`, `pts`, `dts`, `duration` (ticks in `time_base`), `random_access`, `trim`, and `pts_time` as exact `Time` |
@@ -154,6 +154,10 @@ type.
 | `SeekReceipt`, `SeekMethod` | `requested`, `landing`, `discard_until`, `scanned_bytes`, `replays_from_start`; `Index`, `BoundedScan` or `Restart` |
 | `ColourDescription` | ITU-T H.273 primaries, transfer, matrix and `ColourRange`, chroma siting, `MasteringDisplay` (SMPTE ST 2086), `ContentLight` (CTA-861.3) |
 | `Sourced<T>`, `Origin` | a value with its provenance: `Container`, `Bitstream` or `SpecificationDefault` |
+
+A `ContainerReader` implements `source::Provide`. Import that trait to call
+`provide`, `finish` or `fail` directly on a concrete reader. A `SourceReply`
+can answer any reader through `provide_to`.
 
 Every implementation follows the same rules: no fabricated values (`None` or
 `RandomAccess::Unknown` unless the source or a documented rule supplies them), no

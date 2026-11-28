@@ -837,12 +837,7 @@ impl Seeking {
     }
 }
 
-impl ContainerReader for Reader {
-    type Packet = Packet;
-    type Track = Track;
-    /// Root boxes and the end of opening.
-    type Other = ReaderEvent;
-
+impl triergon_core::source::Provide for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.input.provide(window)
     }
@@ -852,6 +847,14 @@ impl ContainerReader for Reader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         self.input.fail(source, token, failure)
     }
+}
+
+impl ContainerReader for Reader {
+    type Packet = Packet;
+    type Track = Track;
+    /// Root boxes and the end of opening.
+    type Other = ReaderEvent;
+
     /// Keeps nothing: the source is read and indexed again from its start, which a
     /// source without random access has to be able to supply again.
     fn reset(&mut self) -> Result<InputRequest> {

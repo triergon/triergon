@@ -83,21 +83,6 @@ impl Provide for InputCursor {
     }
 }
 
-impl<R: ContainerReader + ?Sized> Provide for R {
-    #[inline]
-    fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        ContainerReader::provide(self, window)
-    }
-    #[inline]
-    fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        ContainerReader::finish(self, source, token)
-    }
-    #[inline]
-    fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
-        ContainerReader::fail(self, source, token, failure)
-    }
-}
-
 impl SourceReply {
     /// Hands the reply to `input`, and returns whether it made progress: `false` for
     /// `Pending` or empty data. A failure reply fails with `Transport` or `Cancelled`.

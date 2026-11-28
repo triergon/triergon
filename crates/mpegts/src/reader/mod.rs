@@ -502,10 +502,7 @@ impl Reader {
     }
 }
 
-impl ContainerReader for Reader {
-    type Packet = Packet;
-    type Track = Track;
-    type Other = ReaderEvent;
+impl triergon_core::source::Provide for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         Self::provide(self, window)
     }
@@ -515,6 +512,13 @@ impl ContainerReader for Reader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         Self::fail(self, source, token, failure)
     }
+}
+
+impl ContainerReader for Reader {
+    type Packet = Packet;
+    type Track = Track;
+    type Other = ReaderEvent;
+
     fn reset(&mut self) -> Result<InputRequest> {
         Self::reset(self)
     }

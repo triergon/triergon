@@ -1229,12 +1229,7 @@ impl<F: Format> Reader<F> {
     }
 }
 
-impl<F: Format> ContainerReader for Reader<F> {
-    type Packet = Packet;
-    type Track = Track;
-    /// The track is known.
-    type Other = ReaderEvent;
-
+impl<F: Format> triergon_core::source::Provide for Reader<F> {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.input.cursor_mut().provide(window)
     }
@@ -1244,6 +1239,14 @@ impl<F: Format> ContainerReader for Reader<F> {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         self.input.cursor_mut().fail(source, token, failure)
     }
+}
+
+impl<F: Format> ContainerReader for Reader<F> {
+    type Packet = Packet;
+    type Track = Track;
+    /// The track is known.
+    type Other = ReaderEvent;
+
     /// Keeps nothing: the stream is found again from the source start.
     fn reset(&mut self) -> Result<InputRequest> {
         self.phase = Phase::Leading;

@@ -281,11 +281,7 @@ impl ContinuityReader {
     }
 }
 
-impl ContainerReader for ContinuityReader {
-    type Packet = Packet;
-    type Track = Track;
-    type Other = ContinuityEvent;
-
+impl triergon_core::source::Provide for ContinuityReader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.reader.provide(window)
     }
@@ -298,6 +294,13 @@ impl ContainerReader for ContinuityReader {
         self.discard();
         Ok(())
     }
+}
+
+impl ContainerReader for ContinuityReader {
+    type Packet = Packet;
+    type Track = Track;
+    type Other = ContinuityEvent;
+
     fn reset(&mut self) -> Result<InputRequest> {
         let request = self.reader.reset()?;
         self.discard();

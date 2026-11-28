@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use triergon::isobmff::CursorStatus;
 use triergon::isobmff::compat::mov::edits::{EditCursor, EditLimits};
+use triergon::source::Provide;
 use triergon::{
     AnyReader, Budget, Bytes, CodecId, ContainerReader, Event, InputWindow, MediaKind, PacketInfo,
     SourceCapabilities, SourceId, Step, TimeBase, TrackId, TrackInfo, WorkBudget,

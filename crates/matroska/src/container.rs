@@ -255,12 +255,7 @@ pub enum ReaderEvent {
     Document(SharedDocument),
 }
 
-impl ContainerReader for Reader {
-    type Packet = Packet;
-    type Track = Track;
-    /// Configuration, documents and envelope structure.
-    type Other = ReaderEvent;
-
+impl triergon_core::source::Provide for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         Reader::provide(self, window)
     }
@@ -270,6 +265,14 @@ impl ContainerReader for Reader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         Reader::fail(self, source, token, failure)
     }
+}
+
+impl ContainerReader for Reader {
+    type Packet = Packet;
+    type Track = Track;
+    /// Configuration, documents and envelope structure.
+    type Other = ReaderEvent;
+
     fn reset(&mut self) -> Result<InputRequest> {
         Reader::reset(self)
     }

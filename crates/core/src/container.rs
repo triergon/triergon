@@ -7,9 +7,9 @@
 //! [`RandomAccess::Unknown`] unless the source or a documented rule supplies
 //! it. No value is a sentinel. A specification default is marked as one by its
 //! [`Origin`].
+use crate::source::Provide;
 use crate::{
-    Backpressure, InputRequest, InputToken, InputWindow, Result, SourceCapabilities, SourceFailure,
-    SourceId, Step, Time, TimeBase, WorkBudget,
+    Backpressure, InputRequest, Result, SourceCapabilities, Step, Time, TimeBase, WorkBudget,
 };
 use std::sync::atomic::AtomicBool;
 
@@ -340,7 +340,7 @@ pub type ReaderStep<R> =
 /// The one resumable reader interface. Readers are concrete types used through
 /// generics or one closed enum at the consumer boundary; there is no registry
 /// and no dynamic dispatch on the packet path.
-pub trait ContainerReader {
+pub trait ContainerReader: Provide {
     /// The reader's packet.
     type Packet: PacketInfo;
     /// The reader's track. `dyn TrackInfo` for a closed enum over several
@@ -350,12 +350,6 @@ pub trait ContainerReader {
     /// The reader's other events; see [`Event::Other`].
     type Other;
 
-    /// Answers the request of the last [`Step::NeedInput`] with bytes.
-    fn provide(&mut self, window: &InputWindow) -> Result<()>;
-    /// Answers it with the end of the source.
-    fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()>;
-    /// Answers it with a failure; every later step returns that failure.
-    fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()>;
     /// Restart from the source start, keeping only what the reader documents.
     fn reset(&mut self) -> Result<InputRequest>;
     /// Does at most `work` units of parsing and returns the next event, or why
