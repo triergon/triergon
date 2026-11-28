@@ -1,7 +1,9 @@
 //! Frames container packets for decoders using [`TrackInfo`] and [`PacketInfo`].
-//! AVC and HEVC become Annex B, AAC with a configuration record becomes ADTS (the
-//! first frame carrying the record's program config element when it has one), and
-//! other codecs pass through. Work and storage use the caller's budgets.
+//! AVC and HEVC use the parameter-set insertion policy in [`NalPacketSession`].
+//! AAC with a configuration record becomes ADTS, with any program config element
+//! carried by the first frame. Other codecs and empty records pass through.
+//! Work and storage use the caller's budgets.
+use super::{NalPacket, NalPacketConfiguration, NalPacketJob, NalPacketLimits, NalPacketSession};
 use crate::{
     BuildStep,
     aac::{
@@ -9,9 +11,6 @@ use crate::{
         AacSource,
     },
     avc::{AvcConfigLimits, AvcConfigParser, AvcConfigSource},
-    compat::nal::{
-        NalPacket, NalPacketConfiguration, NalPacketJob, NalPacketLimits, NalPacketSession,
-    },
     hevc::{HvcConfigLimits, HvcConfigParser, HvcConfigSource},
 };
 use std::sync::atomic::AtomicBool;
@@ -34,6 +33,10 @@ pub struct AccessUnitLimits {
     pub configuration_bytes: usize,
     /// Most parameter sets, or HEVC parameter-set arrays, in one record (256).
     pub configuration_nals: usize,
+    /// Most entries in an AAC program config element (64).
+    pub pce_elements: usize,
+    /// Most comment bytes in an AAC program config element (255).
+    pub pce_comment_bytes: usize,
     /// Largest packet, in bytes (1 MiB).
     pub packet_bytes: usize,
     /// Largest access unit in bytes, including inserted sets and headers (2 MiB).
@@ -47,6 +50,8 @@ impl Default for AccessUnitLimits {
         Self {
             configuration_bytes: 1 << 20,
             configuration_nals: 256,
+            pce_elements: 64,
+            pce_comment_bytes: 255,
             packet_bytes: 1 << 20,
             unit_bytes: 2 << 20,
             packet_nals: 1024,
@@ -110,13 +115,12 @@ pub struct AccessUnitsSetup {
 
 impl AccessUnits {
     /// Uses the track's configuration record and charges buffers to `pool`.
-    /// Fails with `Limit` if the record exceeds `limits`, and with `Unsupported`
-    /// for Matroska AAC without a record. Use [`Self::from_adts_parameters`] when
-    /// the parameters come from the track's audio fields. Annex B and ADTS tracks
-    /// can pass through with an empty record.
+    /// Fails with `Limit` if the record exceeds `limits`. Packets pass through
+    /// when the record is empty. Use [`Self::from_adts_parameters`] for raw AAC
+    /// when header parameters are available separately.
     pub fn for_track(
         pool: &Budget,
-        track: &dyn TrackInfo,
+        track: &(impl TrackInfo + ?Sized),
         limits: AccessUnitLimits,
     ) -> Result<AccessUnitsSetup> {
         Self::with_record(pool, track, track.configuration(), limits)
@@ -135,10 +139,10 @@ impl AccessUnits {
         }
     }
 
-    /// Overrides the track's record. Empty Matroska AAC records give `Unsupported`.
+    /// Overrides the track's record. An empty record passes packets through.
     pub fn with_record(
         pool: &Budget,
-        track: &dyn TrackInfo,
+        track: &(impl TrackInfo + ?Sized),
         record: &[u8],
         limits: AccessUnitLimits,
     ) -> Result<AccessUnitsSetup> {
@@ -187,17 +191,10 @@ impl AccessUnits {
                 owned()?,
                 AacConfigLimits {
                     maximum_record_bytes: limits.configuration_bytes,
-                    maximum_pce_elements: 64,
-                    maximum_comment_bytes: 255,
+                    maximum_pce_elements: limits.pce_elements,
+                    maximum_comment_bytes: limits.pce_comment_bytes,
                 },
             )?),
-            // Matroska stores AAC frames raw under every one of its AAC codec
-            // identifiers, so without a record they cannot pass as ADTS.
-            CodecId::Aac if track.codec_tag().starts_with(b"A_AAC") => {
-                return Err(Error::Unsupported(
-                    "Matroska AAC track without an initialization record",
-                ));
-            }
             _ => Setup::Ready(Some(Framing::Packet)),
         };
         Ok(AccessUnitsSetup {

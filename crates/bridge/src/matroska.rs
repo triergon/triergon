@@ -21,6 +21,7 @@ pub use probe_clock::{
     MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe, MatroskaPacketTiming,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::container::{CodecId, TrackInfo};
 use triergon_core::{Budget, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
     BuildStep,
@@ -40,11 +41,11 @@ pub use video_seek::MatroskaVideoSeekGate;
 pub(crate) use probe_clock::{DemuxPacketTiming, PacketClock, ProbeTimeline, Timeline};
 use superseded_aac::superseded_aac_lc_parameters;
 use superseded_aac::superseded_aac_lc_track_parameters;
-use triergon_framing::access::{AccessUnitLimits, AccessUnits, AccessUnitsSetup};
+use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits, AccessUnitsSetup};
 
 /// Creates a framer from a Matroska track's configuration. For the superseded
 /// AAC-LC codec IDs, uses the Audio element's sample rate and channel count.
-/// Refuses an unsupported layout or an invalid configuration record.
+/// Refuses raw AAC without an initialization record or usable track parameters.
 pub fn access_units(
     pool: &Budget,
     track: &triergon_matroska::Track,
@@ -52,6 +53,9 @@ pub fn access_units(
 ) -> Result<AccessUnitsSetup> {
     match superseded_aac_lc_track_parameters(track)? {
         Some(parameters) => Ok(AccessUnits::from_adts_parameters(pool, parameters, limits)),
+        None if track.codec() == CodecId::Aac && track.configuration().is_empty() => Err(
+            Error::Unsupported("Matroska AAC track without an initialization record"),
+        ),
         None => AccessUnits::for_track(pool, track, limits),
     }
 }

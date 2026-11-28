@@ -6,7 +6,7 @@ use crate::support::{View, byte_input, collect, index_job, off, packets, run_ind
 use triergon_bridge::aac::AacBridge;
 use triergon_core::container::{CodecId, MediaKind, PacketInfo, RandomAccess, TrackId, TrackInfo};
 use triergon_core::{Budget, Error, SourceCapabilities, SourceId, TimeBase, WorkBudget};
-use triergon_framing::access::{AccessUnitLimits, AccessUnits};
+use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits};
 use triergon_framing::{
     BuildStep,
     aac::{AacAscParser, AacConfigLimits, AacSource},

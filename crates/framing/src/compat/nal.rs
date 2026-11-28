@@ -20,6 +20,7 @@
 //!
 //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
+pub mod access;
 mod packet;
 mod packet_config;
 mod split;

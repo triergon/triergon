@@ -64,8 +64,8 @@ pub use triergon_elementary as elementary;
 /// Codec configuration readers and packet framing adapters.
 pub use triergon_framing as framing;
 #[cfg(feature = "framing")]
-/// Frame container packets for decoders using neutral packet and track information.
-pub use triergon_framing::access;
+/// Frame container packets with compatibility insertion of AVC and HEVC parameter sets.
+pub use triergon_framing::compat::nal::access;
 
 /// Run a framing job to its next output, supplying a fresh work budget on each
 /// yield. Returns `None` when the job completes without another output. The job's

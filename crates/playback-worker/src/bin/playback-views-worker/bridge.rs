@@ -18,7 +18,7 @@ use triergon_core::container::{CodecId, MediaKind, PacketInfo, RandomAccess, Tra
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, Rounding, SourceCapabilities, SourceId, Time, WorkBudget,
 };
-use triergon_framing::access::{AccessUnitLimits, AccessUnits};
+use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits};
 use triergon_framing::{
     BuildStep,
     aac::{AacAscParser, AacConfigLimits, AacSource},

@@ -6,7 +6,7 @@ subtitle receivers.
 
 | Area | Entry points |
 |---|---|
-| Access units | `triergon_framing::access::AccessUnits` from a container track's `TrackInfo` and its packets' `PacketInfo`: AVC and HEVC as Annex B, AAC with an AudioSpecificConfig as ADTS, other codecs and tracks without a record as they are; `matroska::access_units` for a Matroska track entry, `with_record` for a record that comes from elsewhere |
+| Access units | `triergon_framing::compat::nal::access::AccessUnits` from a container track's `TrackInfo` and its packets' `PacketInfo`: AVC and HEVC as Annex B, AAC with an AudioSpecificConfig as ADTS, other codecs and tracks without a record as they are; `matroska::access_units` for a Matroska track entry, `with_record` for a record that comes from elsewhere |
 | MP4 packets | `aac::AacBridge` (MP4 AAC as ADTS, bound to one plan's track and configuration revision), `av1::Av1Bridge` (MP4 `av01` and `dav1`, Matroska `V_AV1`, as low-overhead temporal units) |
 | Matroska feeds | `matroska::MatroskaFeedSetup` (AVC Annex B, AAC ADTS), `MatroskaHevcDolbySetup` (HEVC Annex B, AC-3 and E-AC-3), `MatroskaDiscovery`, `MatroskaCompactDiscovery`, `MatroskaVideoSeekGate` |
 | Matroska clocks | feed methods `demux_avc_clock`, `demux_aac_clock_probe` (`MatroskaTrackFeed`), `demux_hevc_clock`, `demux_dolby_clock_probe` (`MatroskaHevcDolbyFeed`); the audio probes are `MatroskaClockProbe`s |
@@ -18,9 +18,9 @@ Feed `Output::packet` from Matroska or MP4 into `AccessUnits`. The access-unit
 readers in `triergon-hls`, `triergon-raw-video` and `triergon-mpegts` already
 frame Annex B and ADTS. For a decoder that takes contiguous input, join a sliced
 unit through `contiguous_feed` or `segments`. `Event::DemuxPes` and PES carried
-in `Event::Ts` have no packet view. `AccessUnits::for_track` refuses Matroska
-AAC without CodecPrivate; `matroska::access_units` frames it from the
-Matroska track entry.
+in `Event::Ts` have no packet view. Use `matroska::access_units` for raw AAC
+in a Matroska track. It requires CodecPrivate or usable Audio parameters
+from a superseded AAC-LC track entry.
 
 An AVC High-profile configuration that ends before its profile fields is
 truncated. A fragmented MP4 sample that extends beyond the source fails
@@ -28,7 +28,7 @@ sample-plan validation before the bridge publishes access units.
 
 ```rust
 use std::sync::atomic::AtomicBool;
-use triergon_framing::access::AccessUnits;
+use triergon_framing::compat::nal::access::AccessUnits;
 use triergon_core::container::{PacketInfo, TrackInfo};
 use triergon_core::{Budget, Error, Result, WorkBudget};
 use triergon_framing::BuildStep;

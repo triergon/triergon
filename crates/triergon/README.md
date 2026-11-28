@@ -29,7 +29,8 @@ opening events, `source.reader().track_count()` can be zero. ISO BMFF publishes
 its tracks with `ReaderEvent::Movie`. `next_event` lets you inspect the opening
 events before pulling packets.
 
-Use `triergon::access::AccessUnits` with `framing` or `codecs` when you have
+Use `triergon::access::AccessUnits` with `framing` or `codecs` when you want
+compatibility insertion of AVC and HEVC parameter sets and have
 track metadata and packets from a container reader.
 
 With `codecs,render`, use the same reader to decode packets and render subtitles.

@@ -7,9 +7,11 @@ samples; it returns source-preserving views, decoder-ready Annex-B/ADTS/temporal
 output and typed refusals. It depends on `triergon-core` and `triergon-bitstream`, does
 no I/O and does not decode audio or video.
 
-`access::AccessUnits` frames a container track's packets using its `TrackInfo`
-and their `PacketInfo`. It emits AVC and HEVC as Annex B and wraps raw AAC in
-ADTS when the configuration is known. Other packets retain their original payload.
+`compat::nal::access::AccessUnits` frames a container track's packets using
+`TrackInfo` and `PacketInfo`. It applies the compatibility parameter-set insertion
+rules to AVC and HEVC and wraps configured raw AAC in ADTS. Other packets retain their
+original payload. `AccessUnitLimits` bounds configuration bytes, NAL units and AAC
+program config elements, including the element's comment.
 
 ## Usage
 
@@ -97,13 +99,15 @@ that parse configurations or assemble decoder input. Comparison projections requ
 | `avc` | `AvcConfigParser`, `AvcAnnexBJob`, `read_sps`, `read_pps`, `read_slice_header` | avcC records, Annex B samples and validated SPS, PPS and slice syntax |
 | `hevc` | `HvcConfigParser`, `HevcAnnexBJob`, `HvcAnnexBWriter`, `HvcDecoderConfigWriter`, `read_sps_prefix` | hvcC records, Annex B samples and parameter-set prefixes |
 | `compat::nal` | `NalPacketSession`, `NalPacketConfigWriter`, `AvcRecordParser`, `HevcRecordParser` | Annex B packets and configuration as FFmpeg's `mp4toannexb` filters frame them, with in-band parameter sets |
+| `compat::nal::access` | `AccessUnits`, `AccessUnitLimits` | Decoder access units from container packets, with compatibility parameter-set insertion |
 | `picture_output` | `DecodedPictures`, `order::{AvcOrder, HevcOrder}`, `levels::{max_dpb_mbs, max_dpb_frames}` | Picture order, marking and bounded output for H.264 and H.265 |
 | `av1` | `Av1ObuReader`, `Av1ConfigParser`, `Av1TemporalUnitJob` | Low-overhead or externally sized OBUs, av1C and temporal units |
 | `vp9` | `Vp9ConfigParser` | vpcC profile, level, bit depth, range and CICP |
-| `aac` | `AacAscParser`, `AacAscScopeParser`, `AacAdtsParser`, `AacAdtsWriter`, `AacAdtsStreamReader`, `AacAdtsCarrierReader` | AudioSpecificConfig and bounded single-block ADTS framing |
+| `aac` | `AacAscParser`, `AacAscScopeParser`, `AacAdtsParser`, `AacAdtsWriter`, `AacAdtsStreamReader`, `AacAdtsCarrierReader`, `decoder_configuration_view` | AudioSpecificConfig, the decoder's view of it, and bounded single-block ADTS framing |
+| `compat::adts` | `for_parser_packets` | ADTS carrier packets with AAC parser boundary rules |
 | `ac3` | `probe_header`, `Ac3FrameReader`, `Ac3ConfigParser`, `Eac3BsiParser` | Aligned AC-3 and E-AC-3 frames, dac3/dec3 records and E-AC-3 BSI |
 | `dts` | `probe_core_header`, `probe_frame_extent`, `probe_extension_substream_extent`, `DtsCoreFrameReader`, `DtsHeaderInspector` | Core headers, complete core acquisition and declared core and extension extents |
-| `dts` packed | `DtsPackedPayloadJob`, `Dts14CarrierReader`, `DtsNormalSourceReader` | Canonical header and payload from packed DTS words |
+| `dts` packed | `DtsPackedPayloadJob`, `Dts14CarrierReader`, `Dts14SyncReader`, `DtsNormalSourceReader` | Canonical header and payload from packed DTS words |
 | `flac` | `stream_info`, `metadata_blocks`, `FlacFrameHeader`, `canonical_configuration` | STREAMINFO, metadata, frame headers and canonical FLAC configuration |
 | `opus` | `OpusHead`, `packet_samples`, `canonical_configuration` | Identification, TOC duration and canonical Opus configuration |
 | `vorbis` | `VorbisHeaders`, `VorbisIdentification`, `VorbisModes`, `canonical_configuration` | Xiph-laced headers, modes and canonical Vorbis configuration |

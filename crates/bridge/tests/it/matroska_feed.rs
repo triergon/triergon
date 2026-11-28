@@ -264,7 +264,7 @@ fn superseded_aac_lc_tracks_discover_and_frame_every_packet() {
 #[test]
 fn access_units_frame_superseded_aac_lc_from_the_matroska_track_or_a_supplied_record() {
     use triergon_core::container::PacketInfo;
-    use triergon_framing::access::{AccessUnitLimits, AccessUnits};
+    use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits};
 
     // The neutral track view has no Audio element; the Matroska configuration has.
     let cancel = AtomicBool::new(false);
@@ -281,13 +281,8 @@ fn access_units_frame_superseded_aac_lc_from_the_matroska_track_or_a_supplied_re
         for output in &events {
             if let Event::Matroska(MkvEvent::Configuration(configuration)) = output.event() {
                 let track = &configuration.tracks()[0];
-                assert!(matches!(
-                    AccessUnits::for_track(&pool, track, AccessUnitLimits::default()),
-                    Err(Error::Unsupported(
-                        "Matroska AAC track without an initialization record"
-                    ))
-                ));
                 let limits = AccessUnitLimits::default();
+                assert!(AccessUnits::for_track(&pool, track, limits).is_ok());
                 let mut setup = if record {
                     // AAC-LC, 48000 Hz, stereo
                     AccessUnits::with_record(&pool, track, &[0x11, 0x90], limits)
@@ -315,8 +310,40 @@ fn access_units_frame_superseded_aac_lc_from_the_matroska_track_or_a_supplied_re
 }
 
 #[test]
+fn matroska_access_units_require_a_configuration_for_raw_aac() {
+    use triergon_core::container::{CodecId, TrackInfo};
+    use triergon_framing::compat::nal::access::AccessUnitLimits;
+
+    let bytes = include_bytes!("../../../playback/tests/fixtures/mkv-feed/three-tracks.mkv");
+    let (mut player, pool) = player_with_input(bytes, 7);
+    let events = collect(&mut player);
+    let mut track = events
+        .iter()
+        .find_map(|output| {
+            if let Event::Matroska(MkvEvent::Configuration(configuration)) = output.event() {
+                configuration
+                    .tracks()
+                    .iter()
+                    .find(|track| track.codec() == CodecId::Aac)
+            } else {
+                None
+            }
+        })
+        .unwrap()
+        .clone();
+    assert!(!track.configuration().is_empty());
+    track.codec_private = triergon_matroska::SharedBytes::default();
+    assert!(matches!(
+        triergon_bridge::matroska::access_units(&pool, &track, AccessUnitLimits::default()),
+        Err(Error::Unsupported(
+            "Matroska AAC track without an initialization record"
+        ))
+    ));
+}
+
+#[test]
 fn superseded_aac_lc_refuses_a_channel_count_without_an_adts_layout() {
-    use triergon_framing::access::AccessUnitLimits;
+    use triergon_framing::compat::nal::access::AccessUnitLimits;
 
     let input = include_bytes!(
         "../../../playback/tests/fixtures/mkv-feed/aac-mpeg4-lc-ambiguous-layout.mkv"
