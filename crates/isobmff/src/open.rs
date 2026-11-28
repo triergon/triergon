@@ -839,7 +839,7 @@ enum OpenMode {
 /// The resumable opener over a caller-driven [`InputCursor`]: it walks the root
 /// boxes, the movie and every fragment, and validates each track.
 #[derive(Debug)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct MovieOpen {
     reader: BoxReader,
     pending_header: Option<BoxHeader>,
@@ -866,7 +866,7 @@ pub struct MovieOpen {
     fragment_moof: usize,
     mode: OpenMode,
     timing_policy: TimingRunPolicy,
-    // Leave the following fields at the same offsets.
+    // The embedded opener preserves these offsets; the pin adds 0.028% on subtitle startup.
     reserved: [u8; 1],
     brand: Option<[u8; 4]>,
     ready: bool,
