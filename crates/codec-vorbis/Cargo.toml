@@ -17,6 +17,7 @@ triergon-framing = { path = "../framing" }
 [dev-dependencies]
 triergon-codec = { path = "../codec", features = ["reference-trace"] }
 triergon = { path = "../triergon", features = ["ogg"] }
+triergon-harness-protocol = { path = "../harness-protocol" }
 
 [lints]
 workspace = true
