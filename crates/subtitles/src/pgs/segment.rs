@@ -1,5 +1,11 @@
 use triergon_core::{Error, Result};
 
+pub(super) const PALETTE: u8 = 0x14;
+pub(super) const OBJECT: u8 = 0x15;
+pub(super) const COMPOSITION: u8 = 0x16;
+const WINDOW: u8 = 0x17;
+pub(super) const END: u8 = 0x80;
+
 /// How the segments of a byte stream are framed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Envelope {
@@ -183,7 +189,7 @@ impl<'a> Palette<'a> {
     /// entries are not whole 5-byte records; `Error::Truncated` without the
     /// id and version.
     pub fn parse(segment: Segment<'a>) -> Result<Self> {
-        let mut c = body(segment, 0x14)?;
+        let mut c = body(segment, PALETTE)?;
         let id = c.u8()?;
         let version = c.u8()?;
         let entries = c.take(c.input.len() - c.at)?;
@@ -252,16 +258,7 @@ impl<'a> ObjectFragment<'a> {
     /// fragment's data length is below 4; `Error::Truncated` when a field is
     /// cut short.
     pub fn parse(segment: Segment<'a>) -> Result<Self> {
-        Self::parse_payload(body(segment, 0x15)?.input)
-    }
-
-    /// Reads an ODS body given without its segment header, failing as
-    /// [`parse`](Self::parse) does apart from the type check.
-    pub(crate) fn parse_payload(payload: &'a [u8]) -> Result<Self> {
-        let mut c = Cursor {
-            input: payload,
-            at: 0,
-        };
+        let mut c = body(segment, OBJECT)?;
         let id = c.u16()?;
         let version = c.u8()?;
         let flags = c.u8()?;
@@ -392,7 +389,7 @@ impl<'a> Composition<'a> {
     /// follow its last composition object; `Error::Truncated` when a field
     /// or an object is cut short.
     pub fn parse(segment: Segment<'a>) -> Result<Self> {
-        let mut c = body(segment, 0x16)?;
+        let mut c = body(segment, COMPOSITION)?;
         let width = c.u16()?;
         let height = c.u16()?;
         let frame_rate = c.u8()?;
@@ -486,7 +483,7 @@ impl<'a> Windows<'a> {
     /// follow its last window; `Error::Truncated` when its count or the
     /// windows it declares are cut short.
     pub fn parse(segment: Segment<'a>) -> Result<Self> {
-        let mut c = body(segment, 0x17)?;
+        let mut c = body(segment, WINDOW)?;
         let count = usize::from(c.u8()?);
         let entries = c.take(count * 9)?;
         c.finish()?;

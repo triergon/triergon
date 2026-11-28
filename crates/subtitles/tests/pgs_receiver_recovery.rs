@@ -456,20 +456,25 @@ fn hard_reset_keeps_old_outputs() {
     }
 }
 #[test]
-fn unknown_and_sentinel_clocks_are_never_relabelled_known_zero() {
+fn receiver_uses_its_unknown_timestamp_for_the_clock_sentinel() {
     for pts in [None, Some(i64::MIN), Some(-90_000)] {
         let b = Budget::new(4 * 1024 * 1024).unwrap();
         let c = AtomicBool::new(false);
         let mut d = Decoder::new(&b, Options::default(), Limits::default()).unwrap();
         let bytes =
             Bytes::copy_from_slice(&b, &packet_with(&[1, 2, 0, 0], 0xc0, 8, &[], false)).unwrap();
-        let clock = Clock { pts, ..stamp() };
+        let clock = Clock {
+            pts,
+            timebase: TimeBase::MICROSECONDS,
+            ..stamp()
+        };
         d.push(bytes, &clock, &c).unwrap();
         let out = ready(&mut d, 1);
         assert_eq!(out.clock, clock);
-        if pts == Some(i64::MIN) {
-            assert_eq!(out.subtitle().unwrap().pts_microseconds, None);
-        }
+        assert_eq!(
+            out.subtitle().unwrap().pts_microseconds,
+            pts.filter(|&pts| pts != i64::MIN)
+        );
     }
 }
 #[test]

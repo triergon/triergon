@@ -25,7 +25,7 @@ fn word(raw: &[u8], at: usize) -> u16 {
 }
 
 /// A packet's PTS in microseconds, as the receiver rescales it: `None` when
-/// unknown (absent or the unknown sentinel) or not representable.
+/// unknown, not representable, or the receiver's no-timestamp value.
 pub(super) fn microseconds(clock: Clock) -> Option<i64> {
     let pts = clock.pts.filter(|&pts| pts != i64::MIN)?;
     // `pts * num / den` seconds, rounded to the nearest microsecond with ties
@@ -42,7 +42,7 @@ pub(super) fn microseconds(clock: Clock) -> Option<i64> {
         let away = rest >= den.unsigned_abs() - rest;
         Some(n / den + i64::from(away) * n.signum())
     };
-    let value = fits().or_else(|| clock.receiver_microseconds().ok().flatten());
+    let value = fits().or_else(|| clock.exact_microseconds().ok().flatten());
     value.filter(|&value| value != i64::MIN)
 }
 
@@ -621,6 +621,7 @@ mod tests {
             -45,
             4_294_967_295,
             i64::MAX,
+            i64::MIN,
             i64::MIN + 1,
             -8_589_934_591,
             // Either side of the products that fit in 64 bits.
@@ -637,12 +638,12 @@ mod tests {
                     dts: None,
                     timebase: TimeBase::new(num, den).unwrap(),
                 };
-                let exact = clock.receiver_microseconds().ok().flatten();
-                assert_eq!(
-                    microseconds(clock),
-                    exact.filter(|&v| v != i64::MIN),
-                    "{pts} {num}/{den}"
-                );
+                let exact = clock
+                    .pts
+                    .filter(|&pts| pts != i64::MIN)
+                    .and_then(|_| clock.exact_microseconds().ok().flatten())
+                    .filter(|&pts| pts != i64::MIN);
+                assert_eq!(microseconds(clock), exact, "{pts} {num}/{den}");
             }
         }
     }
