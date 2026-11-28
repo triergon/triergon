@@ -129,8 +129,7 @@ struct Grid {
     t_env: [usize; 6],
     num_noise: usize,
     t_q: [usize; 3],
-    /// Transient envelope index l_A (-1 when absent).
-    l_a: i32,
+    transient: Option<u8>,
     freq_res: [bool; 6],
     amp_res: bool,
 }
@@ -142,7 +141,7 @@ impl Default for Grid {
             t_env: [0; 6],
             num_noise: 0,
             t_q: [0; 3],
-            l_a: -1,
+            transient: None,
             freq_res: [false; 6],
             amp_res: false,
         }
@@ -256,7 +255,7 @@ impl Chan {
             t_env: self.t_env,
             num_noise: self.num_noise,
             t_q: self.t_q,
-            l_a: self.l_a,
+            transient: u8::try_from(self.l_a).ok(),
             freq_res: self.freq_res,
             amp_res: self.amp_res,
         }
@@ -267,7 +266,7 @@ impl Chan {
         self.t_env = grid.t_env;
         self.num_noise = grid.num_noise;
         self.t_q = grid.t_q;
-        self.l_a = grid.l_a;
+        self.l_a = grid.transient.map_or(-1, i32::from);
         self.freq_res = grid.freq_res;
         self.amp_res = grid.amp_res;
     }
@@ -535,7 +534,7 @@ impl Sbr {
         if result.is_ok() {
             self.data_ok = true;
             for (channel, grid) in self.ch[..1 + usize::from(is_cpe)].iter_mut().zip(previous) {
-                channel.l_a_prev = if grid.l_a >= 0 && grid.l_a as usize == grid.num_env {
+                channel.l_a_prev = if grid.transient == Some(grid.num_env as u8) {
                     0
                 } else {
                     -1
@@ -958,22 +957,12 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
         grid.t_q[1] = grid.t_env[mid];
         grid.t_q[2] = grid.t_env[num_env];
     }
-    grid.l_a = match class {
-        FrameClass::FixFix => -1,
-        FrameClass::VarFix => {
-            if pointer > 1 {
-                pointer as i32 - 1
-            } else {
-                -1
-            }
+    grid.transient = match class {
+        FrameClass::VarFix if pointer > 1 => Some((pointer - 1) as u8),
+        FrameClass::FixVar | FrameClass::VarVar if pointer > 0 => {
+            Some((num_env + 1 - pointer) as u8)
         }
-        FrameClass::FixVar | FrameClass::VarVar => {
-            if pointer > 0 {
-                num_env as i32 + 1 - pointer as i32
-            } else {
-                -1
-            }
-        }
+        _ => None,
     };
     // FIXFIX with a single envelope uses 1.5 dB resolution regardless of bs_amp_res
     grid.amp_res = !(class == FrameClass::FixFix && num_env == 1);
@@ -1518,7 +1507,7 @@ mod tests {
         let grid = Grid {
             num_env: 1,
             t_env: [0, 19, 0, 0, 0, 0],
-            l_a: 1,
+            transient: Some(1),
             ..Grid::default()
         };
         sbr.ch[0].set_grid(grid);
