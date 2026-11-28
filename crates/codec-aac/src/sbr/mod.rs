@@ -477,34 +477,36 @@ impl Sbr {
         x.fill([Cpx::default(); 64]);
     }
 
-    /// sbr_extension_data(): returns true when a PS extension was found.
+    /// Reads one bounded SBR payload and reports an extension skipped before its first header.
     pub(crate) fn parse(
         &mut self,
         br: &mut CachedBitReader<'_>,
         crc: bool,
         bits: usize,
-    ) -> Result<bool> {
+    ) -> Result<DecodeInfo> {
         let end = br.position() + bits;
         self.payload = Payload::Skipped;
         if crc {
             br.skip(10); // bs_sbr_crc_bits
         }
         if br.bit() {
-            return self.parse_with_header(br, end);
+            self.parse_with_header(br, end)?;
+            return Ok(DecodeInfo::default());
         }
         if self.running.is_none() {
             if br.position() > end {
                 return Err(DecodeError::Invalid("SBR data overrun"));
             }
             br.seek(end);
-            return Ok(false);
+            return Ok(DecodeInfo::EXTENSION_SKIPPED);
         }
-        self.parse_body(br, end)
+        self.parse_body(br, end)?;
+        Ok(DecodeInfo::default())
     }
 
     // Keeps the frequency table update's stack frame out of headerless payloads.
     #[inline(never)]
-    fn parse_with_header(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
+    fn parse_with_header(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<()> {
         let hdr = Self::read_header(br);
         let previous = self.running.as_ref().map(|running| running.header);
         let needs_reset = previous.is_none_or(|header| hdr.changes_bands(header));
@@ -544,7 +546,7 @@ impl Sbr {
         result
     }
 
-    fn parse_body(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
+    fn parse_body(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<()> {
         let previous = match &self.channels {
             Channels::Single { channel, .. } => [
                 channel.save_grid(),
@@ -570,11 +572,11 @@ impl Sbr {
             ),
         };
         let result = result.and_then(|()| self.parse_extended(br, end));
-        let result = result.and_then(|ps| {
+        let result = result.and_then(|()| {
             if br.position() > end {
                 Err(DecodeError::Invalid("SBR data overrun"))
             } else {
-                Ok(ps)
+                Ok(())
             }
         });
         if result.is_ok() {
@@ -688,8 +690,7 @@ impl Sbr {
         Ok(())
     }
 
-    fn parse_extended(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
-        let mut ps = false;
+    fn parse_extended(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<()> {
         let ext = br.bit();
         if ext {
             let mut cnt = br.read(4) as usize;
@@ -706,7 +707,6 @@ impl Sbr {
                 if id == 2 {
                     // EXTENSION_ID_PS
                     left -= self.ps.parse(br, left as usize, self.policy) as isize;
-                    ps = true;
                     self.ps_seen = true;
                 } else {
                     br.skip(left.max(0) as usize);
@@ -717,10 +717,10 @@ impl Sbr {
                 br.skip(left as usize);
             }
         }
-        Ok(ps)
+        Ok(())
     }
 
-    pub(crate) fn accepted_payload(&self) -> bool {
+    fn accepted_payload(&self) -> bool {
         self.payload == Payload::Accepted
     }
 

@@ -970,8 +970,7 @@ impl Core {
         }
         let start = br.position();
         match sbr.parse(br, crc, bits) {
-            Ok(_) if sbr.accepted_payload() => {}
-            Ok(_) => self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED),
+            Ok(info) => self.decode_info.insert(info),
             // The fill element bounds the damaged extension, so the core still decodes.
             Err(DecodeError::Invalid(_)) => {
                 self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
