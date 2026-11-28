@@ -376,8 +376,8 @@ impl Font {
     ///
     /// `Unsupported` for files that are not sfnt fonts or collections (WOFF, Type 1,
     /// bare CFF) and for CFF features outside this reader; `Invalid` for malformed
-    /// required tables; `Policy` when `limits.work` runs out; and the budget's
-    /// errors.
+    /// required tables; `Policy` when either the directory scan or subsequent
+    /// table parsing uses more than `limits.work` units; and the budget's errors.
     pub fn new(data: Bytes, index: u32, budget: &Budget, limits: Limits) -> Result<Self> {
         let mut work = WorkBudget::new(limits.work);
         let bytes = data.as_ref();
@@ -403,7 +403,7 @@ impl Font {
             .name
             .and_then(|t| Names::new(bytes, t.offset, t.len).ok())
             .unwrap_or_default();
-        // Tables already on core's work budget share it.
+        // Directory scanning and parsing use separate work budgets.
         let mut work = WorkBudget::new(limits.work);
         let cmap = match tables.cmap {
             Some(t) => cmap::parse(bytes, t, budget, &mut work)?,

@@ -9,13 +9,18 @@ use triergon_core::{Error, Result};
 /// The `head` fields a face needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Head {
-    /// Bit 3: scale by integer pixels per em.
-    pub(crate) flags: u16,
+    flags: u16,
     pub(crate) units_per_em: u16,
     pub(crate) bounds: Bounds,
     pub(crate) mac_style: MacStyle,
     /// `indexToLocFormat` is not 0: 32-bit `loca` offsets.
     pub(crate) long_offsets: bool,
+}
+
+impl Head {
+    pub(crate) const fn integer_ppem(self) -> bool {
+        self.flags & (1 << 3) != 0
+    }
 }
 
 pub(crate) fn head(data: &[u8]) -> Result<Head> {

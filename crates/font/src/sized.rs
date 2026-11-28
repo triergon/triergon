@@ -157,7 +157,7 @@ impl Font {
                 hinted_scale: Scale::UNITS,
             });
         }
-        let integer_ppem = matches!(self.outlines, Outlines::Glyf(..)) && self.head.flags & 8 != 0;
+        let integer_ppem = matches!(self.outlines, Outlines::Glyf(..)) && self.head.integer_ppem();
         let hinted_scale = if integer_ppem {
             div_fix(i64::from(ppem) << 6, upem)
         } else {
