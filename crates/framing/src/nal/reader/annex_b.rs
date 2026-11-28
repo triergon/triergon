@@ -330,6 +330,7 @@ impl AnnexBNalReader {
         })
     }
 
+    // One loop over every phase keeps the transport, playback and raw video per-byte path together.
     fn step_inner(
         &mut self,
         work: &mut WorkBudget,

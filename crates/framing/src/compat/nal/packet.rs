@@ -921,7 +921,7 @@ fn empty_packet_segments() -> PacketSegmentStorage {
 /// charged for as long as the output lives, also after its job and session are
 /// dropped. Borrowed segment bytes cannot outlive that output:
 /// ```compile_fail
-/// use triergon_framing::nal::NalPacketOutput;
+/// use triergon_framing::compat::nal::NalPacketOutput;
 /// fn invalid(output: NalPacketOutput) -> &'static [u8] {
 ///     output.segment_bytes(0).unwrap()
 /// }
