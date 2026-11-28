@@ -72,8 +72,9 @@ Not supported: free-format frames (bit rate index 0), refused as
   ignored. The reserved emphasis value is accepted, and the forbidden Layer I
   allocation 15 reads as 16 bits. The mixed-block flag of a start or stop block gives
   its two lowest subbands the normal window. In the intensity stereo of the low
-  sampling frequencies every position is intensity coded, the largest value of its
-  field included.
+  sampling frequencies, the largest value of a coded position disables intensity
+  coding for that band. `Decoder::with_policy(compat::ffmpeg::Policy::Reference)`
+  decodes that value as intensity coded.
 - The decoder charges its `Budget` (`Limits::live_storage_bytes`, 1 MiB by default)
   for its state, fixed in size and built with the first frame (about 22 KiB: synthesis
   history, overlap, the reservoir and scratch), and for the output frame before it

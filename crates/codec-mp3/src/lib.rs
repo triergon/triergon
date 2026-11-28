@@ -10,6 +10,7 @@
     clippy::expect_used
 )]
 
+pub mod compat;
 mod layer1;
 mod layer2;
 mod layer3;
@@ -21,6 +22,7 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, 
 use triergon_codec::{AudioDecoder, Charged, DownmixLevels, Reservation};
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegLayer};
 
+use compat::ffmpeg::Policy;
 use layer3::Layer3;
 use synthesis::Synthesis;
 
@@ -49,6 +51,7 @@ pub struct Decoder {
     output_charge: Reservation,
     /// Built and charged with the first frame.
     state: Option<Charged<Box<State>>>,
+    policy: Policy,
 }
 
 /// Signal state, fixed in size.
@@ -86,7 +89,15 @@ impl Decoder {
             budget: budget.clone(),
             output_charge: Reservation::empty(budget),
             state: None,
+            policy: Policy::Specification,
         }
+    }
+
+    /// Selects the intensity stereo convention for subsequently decoded frames.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Decodes one MPEG audio frame. The output holds the rate, layout and sample count;
@@ -151,7 +162,7 @@ impl Decoder {
             MpegLayer::III => {
                 state
                     .layer3
-                    .decode(header, frame, &mut state.synthesis, planes)?;
+                    .decode(header, frame, &mut state.synthesis, planes, self.policy)?;
             }
         }
         Ok(())

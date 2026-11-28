@@ -101,25 +101,53 @@ impl Scalefactors {
     ) -> bool {
         let (slen, table) = lsf_slen(u32::from(g.scalefac_compress), intensity_right);
         g.preflag = table == 2;
-        let (shape, long_bands, short_bands) = match (g.block_type, g.mixed) {
-            (BlockType::Short, false) => (1, 0..0, 0..12),
-            (BlockType::Short, true) => (2, 0..6, 3..12),
-            _ => (0, 0..21, 0..0),
-        };
-        let mut slots = long_bands.map(Slot::Long).chain(
-            short_bands.flat_map(|band| (0..3).map(move |window| Slot::Short(band, window))),
-        );
+        let (shape, mut slots) = lsf_slots(g);
         for (&count, slen) in LSF_GROUP_SIZES[table][shape].iter().zip(slen) {
             for slot in slots.by_ref().take(usize::from(count)) {
-                let value = read(reader, slen);
-                match slot {
-                    Slot::Long(band) => self.long[band] = value,
-                    Slot::Short(band, window) => self.short[band][window] = value,
-                }
+                self.set(slot, read(reader, slen));
             }
         }
         g.scalefac_compress & 1 == 1
     }
+
+    /// The position that disables intensity coding in each band, when transmitted.
+    pub(super) fn lsf_intensity_limits(g: &GranuleChannel) -> Scalefactors {
+        let (widths, table) = lsf_slen(u32::from(g.scalefac_compress), true);
+        let (shape, mut slots) = lsf_slots(g);
+        let mut limits = Scalefactors {
+            long: [u8::MAX; 22],
+            short: [[u8::MAX; 3]; 13],
+        };
+        for (&count, width) in LSF_GROUP_SIZES[table][shape].iter().zip(widths) {
+            for slot in slots.by_ref().take(usize::from(count)) {
+                // An omitted field has position zero and does not signal the reserved code.
+                if width != 0 {
+                    limits.set(slot, (1 << width) - 1);
+                }
+            }
+        }
+        limits
+    }
+
+    fn set(&mut self, slot: Slot, value: u8) {
+        match slot {
+            Slot::Long(band) => self.long[band] = value,
+            Slot::Short(band, window) => self.short[band][window] = value,
+        }
+    }
+}
+
+fn lsf_slots(g: &GranuleChannel) -> (usize, impl Iterator<Item = Slot> + use<>) {
+    let (shape, long, short) = match (g.block_type, g.mixed) {
+        (BlockType::Short, false) => (1, 0..0, 0..12),
+        (BlockType::Short, true) => (2, 0..6, 3..12),
+        _ => (0, 0..21, 0..0),
+    };
+    (
+        shape,
+        long.map(Slot::Long)
+            .chain(short.flat_map(|band| (0..3).map(move |window| Slot::Short(band, window)))),
+    )
 }
 
 /// The four `slen` widths and the `nr_of_sfb` table of a `scalefac_compress` value

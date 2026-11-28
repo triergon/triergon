@@ -3,10 +3,10 @@
 //! own channels. The file (a raw MPEG audio stream, or a container) is read through the
 //! `triergon` facade; the decoder's whole output is written, without container trims.
 //!
-//! usage: decode_mp3 INPUT OUTPUT.f32 [--reset-at N]
+//! usage: decode_mp3 INPUT OUTPUT.f32 [--reset-at N] [--specification]
 //!
 //! `--reset-at N` resets the decoder before access unit `N` (counted from 0), as a
-//! seek would.
+//! seek would. `--specification` selects the specification decoder policy.
 //!
 //! Prints one JSON line to stderr: sample rate, channels and layout of the first frame,
 //! frames and samples decoded, errors and the last error.
@@ -16,20 +16,27 @@ use std::io::Write;
 use triergon::{Budget, CodecId, ContainerReader, MediaKind, PacketInfo, TrackInfo};
 use triergon_codec::AudioFrame;
 use triergon_codec_mp3::Decoder;
+use triergon_codec_mp3::compat::ffmpeg::Policy;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let policy = if args.last().is_some_and(|arg| arg == "--specification") {
+        args.pop();
+        Policy::Specification
+    } else {
+        Policy::Reference
+    };
     let reset_at = match args.as_slice() {
         [_, _, _] => None,
         [_, _, _, flag, n] if flag == "--reset-at" => n.parse::<usize>().ok(),
         _ => {
-            eprintln!("usage: decode_mp3 INPUT OUTPUT.f32 [--reset-at N]");
+            eprintln!("usage: decode_mp3 INPUT OUTPUT.f32 [--reset-at N] [--specification]");
             std::process::exit(2);
         }
     };
     let mut output =
         std::io::BufWriter::new(std::fs::File::create(&args[2]).expect("create output"));
-    let mut decoder = Decoder::new();
+    let mut decoder = Decoder::new().with_policy(policy);
     let mut track = None;
     let mut frame = AudioFrame::default();
     let (mut index, mut frames, mut samples, mut errors) = (0usize, 0usize, 0usize, 0usize);
@@ -77,13 +84,7 @@ fn main() {
                 frames += 1;
                 samples += frame.samples_per_channel;
                 first.get_or_insert((frame.sample_rate, frame.planes.len()));
-                bytes.clear();
-                for i in 0..frame.samples_per_channel {
-                    for plane in &frame.planes {
-                        bytes.extend_from_slice(&plane[i].to_le_bytes());
-                    }
-                }
-                output.write_all(&bytes).expect("write output");
+                write_pcm(&frame, &mut bytes, &mut output).expect("write output");
             }
             Err(error) => {
                 errors += 1;
@@ -102,4 +103,30 @@ fn main() {
         "{{\"sample_rate\":{rate},\"channels\":{channels},\"layout\":\"{layout}\",\"frames\":{frames},\"samples_per_channel\":{samples},\"errors\":{errors},\"last_error\":\"{}\"}}",
         last_error.replace('"', "'")
     );
+}
+
+/// Writes one MPEG audio frame, whose layout always has one or two planes.
+fn write_pcm(
+    frame: &AudioFrame,
+    bytes: &mut Vec<u8>,
+    output: &mut impl Write,
+) -> std::io::Result<()> {
+    let samples = frame.samples_per_channel;
+    bytes.clear();
+    match frame.planes.as_slice() {
+        [mono] => bytes.extend(
+            mono[..samples]
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes()),
+        ),
+        [left, right] => {
+            bytes.reserve(2 * size_of::<f32>() * samples);
+            for (left, right) in left[..samples].iter().zip(&right[..samples]) {
+                bytes.extend_from_slice(&left.to_le_bytes());
+                bytes.extend_from_slice(&right.to_le_bytes());
+            }
+        }
+        _ => unreachable!("MPEG audio has one or two channels"),
+    }
+    output.write_all(bytes)
 }

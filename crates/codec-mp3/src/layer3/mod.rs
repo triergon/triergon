@@ -116,6 +116,7 @@ impl Layer3 {
         frame: &[u8],
         synthesis: &mut [Synthesis; 2],
         planes: &mut [Vec<f32>],
+        policy: crate::compat::ffmpeg::Policy,
     ) -> Result<(), DecodeError> {
         let lsf = header.version != MpegVersion::Mpeg1;
         let channels = usize::from(header.channels());
@@ -178,6 +179,7 @@ impl Layer3 {
                     &side.granules[gr][1],
                     &right.scalefactors,
                     bands,
+                    policy,
                 );
                 let lines = left.lines.max(right.lines);
                 (left.lines, right.lines) = (lines, lines);
