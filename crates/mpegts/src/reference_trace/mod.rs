@@ -18,5 +18,5 @@ pub mod dvb {
     //! exactly one service in one descriptor.
     //!
     //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
-    pub use crate::psi::dvb::{DvbSingleServiceView, DvbViewProfile};
+    pub use crate::psi::dvb::DvbSingleServiceView;
 }

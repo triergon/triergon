@@ -143,19 +143,10 @@ pub struct DvbSubtitlingSignalling {
     pub audio_conflict: bool,
 }
 
-/// Which streams [`ElementaryStream::dvb_single_service_view`] projects: only one that signals a
-/// single subtitling service.
-#[cfg(feature = "reference-trace")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DvbViewProfile {
-    /// The view of a stream that signals a single subtitling service.
-    SingleService,
-}
 /// The single-service view of a DVB subtitling descriptor, as the reference demuxer exports it.
 #[cfg(feature = "reference-trace")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DvbSingleServiceView<'a> {
-    profile: DvbViewProfile,
     /// The service entry the view is taken from.
     pub source: DvbSubtitlingService<'a>,
     /// The composition and ancillary page IDs, big endian, then the subtitling type; the
@@ -228,10 +219,7 @@ impl ElementaryStream {
     /// loop consists of one subtitling descriptor with one service. Other signalling
     /// returns `Unsupported`.
     #[cfg(feature = "reference-trace")]
-    pub fn dvb_single_service_view(
-        &self,
-        profile: DvbViewProfile,
-    ) -> Result<DvbSingleServiceView<'_>> {
+    pub fn dvb_single_service_view(&self) -> Result<DvbSingleServiceView<'_>> {
         if self.codec_identification() != CodecIdentification::DvbSubtitles
             || self.dvb.descriptors != 1
             || self.dvb.services != 1
@@ -253,7 +241,6 @@ impl ElementaryStream {
             .ok_or(Error::Invalid("DVB service extent"))?;
         let source = DvbSubtitlingService::read(raw).ok_or(Error::Invalid("DVB service extent"))?;
         Ok(DvbSingleServiceView {
-            profile,
             source,
             bytes: [raw[4], raw[5], raw[6], raw[7], raw[3]],
         })
