@@ -5,11 +5,11 @@ use crate::probe::{
     probe_whole,
 };
 use std::io::{ErrorKind, Read, Seek};
-use triergon_core::blocking::Blocking;
+use triergon_core::blocking::{Blocking, SINGLE_SOURCE};
 use triergon_core::signature::{
     CAPTURE_SIGNATURE_BYTES, Selection, TransportSync::M2ts192, select,
 };
-use triergon_core::{Budget, Error, Reservation, Result, SourceCapabilities, SourceId};
+use triergon_core::{Budget, Error, Reservation, Result, SourceCapabilities};
 
 /// Probe up to 64 KiB of a seekable source, then feed its reader from the start. The
 /// reader reads it as `SourceId(1)`.
@@ -23,7 +23,7 @@ pub fn open_blocking<S: Read + Seek>(
     let capabilities = triergon_core::blocking::seekable_capabilities(&mut source)?;
     let format = ProbeBuffer::new(pool).identify(&mut source, capabilities.length);
     source.rewind()?;
-    let reader = AnyReader::of_probed(format?, pool, SourceId(1), capabilities)?;
+    let reader = AnyReader::of_probed(format?, pool, SINGLE_SOURCE, capabilities)?;
     Ok(Blocking::seekable(reader, source, pool))
 }
 
@@ -44,7 +44,7 @@ pub fn open_sequential<S: Read>(
         length: None,
         random_access: false,
     };
-    let reader = AnyReader::of_probed(format, pool, SourceId(1), capabilities)?;
+    let reader = AnyReader::of_probed(format, pool, SINGLE_SOURCE, capabilities)?;
     let source = Replayed {
         prefix: Some(prefix.into_replay()?),
         at: 0,

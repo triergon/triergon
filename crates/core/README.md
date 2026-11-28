@@ -63,7 +63,7 @@ assert_eq!(base.rescale(183_003, TimeBase::MILLISECONDS, Rounding::Floor)?, 2033
 | Sources | module `source`: `Source` (a caller's transport, polled without blocking), `SourceReader` (drives a container reader), `SourceReply` and `provide_to`, `Provide` (what takes replies: `InputCursor` or a reader), `SourceOwner`, `ByteSource` |
 | Source signatures | Module `signature` exposes the EBML and Ogg markers, the opening box type and the three sync bytes for each transport packet spacing. Each caller chooses its accepted boxes, how to resolve ambiguous transport and whether four-byte audio markers request a fifth byte. |
 | Steps | `Step<T, B>`, `Backpressure` |
-| Blocking I/O | module `blocking`: `Blocking` drives a `ContainerReader` from a `std::io::Read` (and `Seek`) source, `Feed` supplies an `InputCursor`, `seekable_capabilities` |
+| Blocking I/O | module `blocking`: `Blocking` drives a `ContainerReader` from a `std::io::Read` (and `Seek`) source, `Feed` supplies an `InputCursor`, `SINGLE_SOURCE` identifies the source in a single-source opener, `seekable_capabilities` finds the length |
 | Work | `WorkBudget` |
 | Container model | module `container`: `ContainerReader`, `ReaderStep`, `Event`, `PacketInfo`, `TrackInfo`, `TrackId`, `MediaKind`, `CodecId`, `RandomAccess`, `Trim`, seek and colour types |
 | Errors | `Error`, `Result`, `Refused<T>` retains a value whose operation failed |

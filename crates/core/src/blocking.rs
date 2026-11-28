@@ -8,7 +8,7 @@
 use crate::container::{ContainerReader, Event, SeekReceipt, SeekRequest};
 use crate::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Result,
-    SourceCapabilities, SourceFailure, Step, WorkBudget,
+    SourceCapabilities, SourceFailure, SourceId, Step, WorkBudget,
 };
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::sync::atomic::AtomicBool;
@@ -18,6 +18,9 @@ const WORK: u64 = 1 << 20;
 
 /// The flag of the calls that take none: never set.
 static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// The source identifier used by a format's single-source blocking opener.
+pub const SINGLE_SOURCE: SourceId = SourceId(1);
 
 type Reposition<S> = fn(&mut S, u64) -> std::io::Result<u64>;
 
