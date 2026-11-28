@@ -12,11 +12,21 @@ enum Phase {
     PrepareRanges,
     Done,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Lacing {
+    None = 0,
+    Xiph = 1,
+    Fixed = 2,
+    Ebml = 3,
+}
+
 #[derive(Debug)]
 pub(crate) struct LaceJob {
     source: SharedBytes,
     range: Range<usize>,
-    mode: u8,
+    mode: Lacing,
     phase: Phase,
     at: usize,
     count: usize,
@@ -35,6 +45,13 @@ impl LaceJob {
         if range.start > range.end || range.end > source.len() {
             return Err(Error::Truncated);
         }
+        let mode = match mode {
+            0 => Lacing::None,
+            1 => Lacing::Xiph,
+            2 => Lacing::Fixed,
+            3 => Lacing::Ebml,
+            _ => return Err(Error::Invalid("lace mode")),
+        };
         let at = range.start;
         Ok(Self {
             source,
@@ -125,7 +142,7 @@ impl LaceJob {
                     .end
                     .checked_sub(self.payload_at)
                     .ok_or(Error::Overflow)?
-            } else if self.mode == 2 {
+            } else if self.mode == Lacing::Fixed {
                 self.fixed_size
             } else {
                 let Some(size) = self.read_size(self.data_start)? else {
@@ -150,7 +167,7 @@ impl LaceJob {
     }
 
     fn read_size(&mut self, end: usize) -> Result<Option<usize>> {
-        let size = if self.mode == 1 {
+        let size = if self.mode == Lacing::Xiph {
             let byte = *self
                 .source
                 .get(self.at)
@@ -186,7 +203,7 @@ impl LaceJob {
                 Phase::Done => return Ok(ParseStep::Event(())),
                 _ if !work.try_charge(1) => return Ok(ParseStep::Yield),
                 Phase::Count => {
-                    if self.mode == 0 {
+                    if self.mode == Lacing::None {
                         self.count = 1;
                         self.finish_descriptors();
                         continue;
@@ -203,17 +220,15 @@ impl LaceJob {
                     }
                     self.at += 1;
                     self.count = count;
-                    if self.mode == 2 {
+                    if self.mode == Lacing::Fixed {
                         let bytes = self.range.end - self.at;
                         if !bytes.is_multiple_of(count) {
                             return Err(Error::Invalid("fixed lace remainder"));
                         }
                         self.fixed_size = bytes / count;
                         self.finish_descriptors();
-                    } else if matches!(self.mode, 1 | 3) {
-                        self.phase = Phase::Sizes;
                     } else {
-                        return Err(Error::Invalid("lace mode"));
+                        self.phase = Phase::Sizes;
                     }
                 }
                 Phase::Sizes => {
@@ -236,7 +251,7 @@ impl LaceJob {
                     self.finish_descriptors();
                 }
                 Phase::PrepareRanges => {
-                    self.at = self.range.start + usize::from(self.mode != 0);
+                    self.at = self.range.start + usize::from(self.mode != Lacing::None);
                     self.frame = 0;
                     self.xiph = 0;
                     self.payload_at = self.data_start;
