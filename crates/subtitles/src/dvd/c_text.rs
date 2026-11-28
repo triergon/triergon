@@ -1,12 +1,9 @@
 //! Numbers in DVD configuration and index text. Each reader implements a C string-to-integer
 //! conversion (C17 7.22.1.4) with 32-bit ARM's widths (AAPCS, ILP32: `long` has 32 bits), so
 //! the decoder gives the values observed in FFmpeg built for 32-bit ARMv7, which it follows where
-//! the targets differ (probes in evidence set `subtitles-armv7-arm64-f2634911`, `clean-room/`).
+//! the targets differ.
 
-/// C's `isspace` in the C locale.
-pub(super) fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t'..=b'\r')
-}
+use crate::is_space;
 
 /// C's `strtoul(text + start, &end, 16)` (C17 7.22.1.4) with a 32-bit
 /// `unsigned long`: the value and `end`, which stays at `start` without digits. Out of range (above

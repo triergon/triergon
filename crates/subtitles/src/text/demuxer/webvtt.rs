@@ -27,18 +27,15 @@
 //!
 //! An empty block, the end of the document, ends it too.
 
+use super::BYTE_ORDER_MARK;
+use super::is_break;
 use super::lines::Span;
-use super::timestamp::is_space;
 use super::{Entries, Entry, TimestampFieldWidth};
+use crate::is_space;
 use std::ops::Range;
 use triergon_core::Result;
 
 const ARROW: &[u8] = b"-->";
-const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
-
-fn is_break(byte: u8) -> bool {
-    byte == b'\r' || byte == b'\n'
-}
 
 fn is_blank(byte: u8) -> bool {
     byte == b' ' || byte == b'\t'

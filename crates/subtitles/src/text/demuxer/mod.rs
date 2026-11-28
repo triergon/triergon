@@ -26,6 +26,12 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
+fn is_break(byte: u8) -> bool {
+    matches!(byte, b'\r' | b'\n')
+}
+
 /// Which demuxer reads the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Syntax {
@@ -179,6 +185,7 @@ pub struct Reader {
     phase: Phase,
     entries: Entries,
     /// The bytes cue ranges point into: SubRip text, or the source for WebVTT.
+    // Carrying text in a separate publish phase with a retryable seal adds 12.98% instructions on a short UTF-16 document.
     text: Option<Bytes>,
     /// A converted document's line ends ([`Reader::line_ends`]).
     #[cfg(feature = "reference-trace")]

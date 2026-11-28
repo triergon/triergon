@@ -16,6 +16,7 @@
 //! byte where a block would start, so such a NUL byte ends the document. A
 //! UTF-8 byte-order mark gets no special treatment here.
 
+use super::is_break;
 use super::lines::Span;
 use triergon_core::WorkBudget;
 
@@ -39,11 +40,6 @@ pub(super) struct Blocks {
 }
 
 const CR: u8 = b'\r';
-const LF: u8 = b'\n';
-
-fn is_break(byte: u8) -> bool {
-    byte == CR || byte == LF
-}
 
 /// The run of line-break bytes starting at `source[at]`, as its length if
 /// the run leaves the block open, or `None` when it ends the block.

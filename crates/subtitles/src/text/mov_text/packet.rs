@@ -713,7 +713,7 @@ fn decimal(tags: &mut Fixed<64>, value: u8) -> Result<()> {
 }
 /// Whether text the reference writes is accepted: UTF-8 without U+FFFE.
 fn is_valid_text(bytes: &[u8]) -> bool {
-    bytes.is_ascii() || std::str::from_utf8(bytes).is_ok_and(|text| !text.contains('\u{fffe}'))
+    bytes.is_ascii() || crate::text::is_ass_utf8!(bytes)
 }
 /// What a line break writes: `\N` for a line feed and nothing for a carriage
 /// return; `None` for any other byte.

@@ -23,6 +23,14 @@ mod model;
 mod sample;
 mod session;
 mod unicode;
+// ASS text the subtitle receivers accept.
+macro_rules! is_ass_utf8 {
+    ($bytes:expr) => {
+        std::str::from_utf8($bytes).is_ok_and(|text| !text.contains('\u{fffe}'))
+    };
+}
+use is_ass_utf8;
+
 pub use self::model::{
     Addition, Cue, Encoding, Field, FieldOwner, Format, Input, Limits, Modifier, RawClock, Timing,
 };

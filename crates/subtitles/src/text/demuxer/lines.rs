@@ -4,6 +4,7 @@
 //! start is skipped. A NUL byte ends the document, and the line it interrupts
 //! is lost. A last line without a terminator is a line.
 
+use super::BYTE_ORDER_MARK;
 use triergon_core::WorkBudget;
 
 /// The byte range of one line or block, without its terminator.
@@ -34,8 +35,6 @@ pub(super) struct Lines {
     cursor: usize,
     ended: bool,
 }
-
-const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
 impl Lines {
     pub(super) fn new(source: &[u8]) -> Self {

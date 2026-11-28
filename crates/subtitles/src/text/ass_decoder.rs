@@ -99,10 +99,10 @@ impl Decoder {
             _ if packet.is_empty() => self.nothing = true,
             Some((label, charset)) => {
                 self.converter = Some(CharsetJob::new(
-                    &self.pool,
                     packet,
                     Some(label),
                     *charset,
+                    &self.pool,
                     self.limits,
                 )?);
             }
@@ -152,8 +152,7 @@ impl Decoder {
             .iter()
             .position(|&byte| byte == 0)
             .unwrap_or(text.len());
-        let valid =
-            std::str::from_utf8(&text.as_ref()[..end]).is_ok_and(|text| !text.contains('\u{fffe}'));
+        let valid = super::is_ass_utf8!(&text.as_ref()[..end]);
         Ok(Status::Ready(if valid {
             Some(Subtitle::at(
                 text.slice(0..end)?,
