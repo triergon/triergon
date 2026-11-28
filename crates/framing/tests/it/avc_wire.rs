@@ -382,7 +382,15 @@ fn caller_size_count_and_nal_limits_remain_hard() {
             small,
         )
         .unwrap();
-        assert!(matches!(drive(&mut p, 1), Err(Error::Limit { .. })));
+        let outcome = drive(&mut p, 1);
+        if small.maximum_nals == 1 {
+            assert!(matches!(
+                outcome,
+                Err(Error::Policy("AVC configuration NAL unit count"))
+            ));
+        } else {
+            assert!(matches!(outcome, Err(Error::Limit { .. })));
+        }
     }
 }
 

@@ -904,10 +904,7 @@ impl Ac3FrameReader {
                         return Ok(Step::Yield);
                     }
                     if self.completed >= self.limits.maximum_frames {
-                        return Err(Error::Limit {
-                            requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                            maximum: self.limits.maximum_frames,
-                        });
+                        return Err(Error::Policy("AC-3 frame count"));
                     }
                     let info = layout(&self.prefix[..6])?;
                     self.check_layout(info)?;

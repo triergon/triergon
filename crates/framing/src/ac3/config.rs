@@ -509,10 +509,7 @@ impl Ac3ConfigParser {
                     self.data_rate = word >> 3;
                     self.count = ((word & 7) as u8).checked_add(1).ok_or(Error::Overflow)?;
                     if self.count > self.limits.maximum_independent_substreams {
-                        return Err(Error::Limit {
-                            requested: usize::from(self.count),
-                            maximum: usize::from(self.limits.maximum_independent_substreams),
-                        });
+                        return Err(Error::Policy("E-AC-3 independent substream count"));
                     }
                     self.scratch = [0; 4];
                     self.used = 0;

@@ -241,7 +241,11 @@ impl<'a> AvcAnnexBJob<'a> {
                 return Ok(BuildStep::Yield);
             }
             self.nals = self.nals.checked_add(1).ok_or(Error::Overflow)?;
-            check_limit(self.nals, self.limits.maximum_nals)?;
+            crate::check_count(
+                self.nals,
+                self.limits.maximum_nals,
+                "AVC sample NAL unit count",
+            )?;
             let (nal, tail) = next_nal(rest, width)?;
             self.idr |= NalHeader::parse(Codec::Avc, nal)?.nal_unit_type() == IDR;
             self.bytes = add_nal_bytes(self.bytes, nal.len())?;

@@ -269,10 +269,7 @@ impl PacketPlan {
             return Err(Error::Invalid("HEVC NAL length of zero"));
         }
         if self.look_nals == state.session.limits.maximum_nals {
-            return Err(Error::Limit {
-                requested: self.look_nals.saturating_add(1),
-                maximum: state.session.limits.maximum_nals,
-            });
+            return Err(Error::Policy("NAL packet unit count"));
         }
         let end = self
             .offset
@@ -365,10 +362,7 @@ impl PacketPlan {
                 return Ok(NEXT);
             }
             if self.nals == state.session.limits.maximum_nals {
-                return Err(Error::Limit {
-                    requested: self.nals.saturating_add(1),
-                    maximum: state.session.limits.maximum_nals,
-                });
+                return Err(Error::Policy("NAL packet unit count"));
             }
             end
         };

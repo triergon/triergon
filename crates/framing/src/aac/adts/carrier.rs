@@ -111,8 +111,8 @@ pub struct AacAdtsCarrierLimits {
     /// more bytes than this with neither a header nor the end of the source, is
     /// [`Error::Limit`].
     pub maximum_packet_bytes: usize,
-    /// Most units the reader produces between resets; a further one is
-    /// [`Error::Limit`].
+    /// Most units the reader produces between resets. A further one returns
+    /// [`Error::Policy`].
     pub maximum_packets: usize,
     /// Most bytes one input window may carry.
     pub maximum_input_window: usize,

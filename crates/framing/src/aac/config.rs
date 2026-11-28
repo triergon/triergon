@@ -20,8 +20,8 @@ pub struct AacSource {
     pub offset: u64,
 }
 
-/// Bounds on one AudioSpecificConfig record. A record beyond one of them is refused
-/// with [`Error::Limit`].
+/// Bounds on one AudioSpecificConfig record. A byte bound returns [`Error::Limit`].
+/// An excess of program config elements returns [`Error::Policy`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AacConfigLimits {
     /// Most bytes the record may hold. Zero is refused as [`Error::Invalid`].
@@ -978,7 +978,11 @@ impl PceBuild {
                     *count = bits.read(raw.as_ref(), width)? as u8;
                 }
                 let total: usize = self.facts.counts.iter().map(|n| usize::from(*n)).sum();
-                check_limit(total, limits.maximum_pce_elements)?;
+                crate::check_count(
+                    total,
+                    limits.maximum_pce_elements,
+                    "AAC program config element count",
+                )?;
                 let bytes = total
                     .checked_mul(size_of::<AacPceElement>())
                     .ok_or(Error::Overflow)?;

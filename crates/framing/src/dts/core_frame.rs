@@ -727,10 +727,7 @@ impl DtsCoreFrameReader {
             HeaderPart::Sync => {
                 check_sync(&self.prefix[..4])?;
                 if self.completed >= self.limits.maximum_frames {
-                    return Err(Error::Limit {
-                        requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                        maximum: self.limits.maximum_frames,
-                    });
+                    return Err(Error::Policy("DTS core frame count"));
                 }
                 Frame::Header(HeaderPart::Kind)
             }

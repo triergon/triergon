@@ -119,6 +119,12 @@ that parse configurations or assemble decoder input. Comparison projections requ
 A refused HEVC picture store returns the picture and leaves the waiting pictures'
 latency counts intact for a retry.
 
+Byte capacity refusals report `Error::Limit`. Configured frame, packet,
+descriptor and segment counts report `Error::Policy`. The Annex B and
+length-prefixed NAL readers report their unit counts through `Error::Limit`,
+as do the raw Annex B access-unit NAL count and the normal-source DTS frame
+count.
+
 **Reference compatibility.** The format modules follow the specifications.
 `compat::nal` reproduces FFmpeg's `mp4toannexb` packet receiver where a consumer needs
 its result, and names the FFmpeg revision it reproduces.

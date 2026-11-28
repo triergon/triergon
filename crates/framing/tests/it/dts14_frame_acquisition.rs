@@ -307,10 +307,7 @@ fn frame_limit_remains_a_real_source_limit() {
     assert!(next(&mut j, &p, FIXED, 13, 31).unwrap().is_some());
     assert!(matches!(
         next(&mut j, &p, FIXED, 13, 31),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("DTS sync frame count"))
     ));
 }
 #[test]

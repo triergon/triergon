@@ -501,7 +501,11 @@ impl HvcConfigParser {
                         return Err(Error::Unsupported("hvcC three-byte sample length"));
                     }
                     let count = fields.array_count();
-                    check_limit(usize::from(count), self.limits.maximum_arrays)?;
+                    crate::check_count(
+                        usize::from(count),
+                        self.limits.maximum_arrays,
+                        "HEVC configuration array count",
+                    )?;
                     self.scan = Scan::new(count);
                     self.phase = Phase::Count(fields);
                 }
@@ -520,7 +524,11 @@ impl HvcConfigParser {
                             } else {
                                 let first = self.total;
                                 let total = first.checked_add(count).ok_or(Error::Overflow)?;
-                                check_limit(total, self.limits.maximum_nals)?;
+                                crate::check_count(
+                                    total,
+                                    self.limits.maximum_nals,
+                                    "HEVC configuration NAL unit count",
+                                )?;
                                 self.total = total;
                                 if !matches!(next.declared_type, 32 | 33 | 34 | 39 | 40)
                                     && self.first_unsupported_array.is_none()

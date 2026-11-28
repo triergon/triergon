@@ -198,7 +198,8 @@ impl Output<'_, '_> {
                 reason @ (Error::Invalid(_)
                 | Error::Truncated
                 | Error::Unsupported(_)
-                | Error::Limit { .. }),
+                | Error::Limit { .. }
+                | Error::Policy(_)),
             ) => self.row(&format!("8 {reason:?}"), 8, &[], &[]),
             Err(reason) => Err(error(reason)),
         }

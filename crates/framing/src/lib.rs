@@ -53,6 +53,16 @@ pub(crate) fn check_limit(requested: usize, maximum: usize) -> Result<()> {
     }
 }
 
+/// A named count bound, distinguished from a byte capacity.
+#[inline]
+pub(crate) fn check_count(requested: usize, maximum: usize, name: &'static str) -> Result<()> {
+    if requested > maximum {
+        Err(Error::Policy(name))
+    } else {
+        Ok(())
+    }
+}
+
 /// Freezes `output`, leaving an empty vector on its pool; a refused freeze leaves the
 /// charged bytes in `output` for retry.
 pub(crate) fn freeze_whole(output: &mut BudgetVec<u8>) -> Result<Bytes> {

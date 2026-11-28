@@ -1011,13 +1011,15 @@ fn audio_eof_reporting_preserves_frame_and_count_limits() {
                     }
                     Ok(_) => (),
                     Err(error) => {
-                        assert_eq!(
-                            error,
-                            Error::Limit {
+                        let expected = match (ac3, tail.len()) {
+                            (false, 7) => Error::Policy("ADTS frame count"),
+                            (true, 7) => Error::Policy("AC-3 frame count"),
+                            _ => Error::Limit {
                                 requested: 2,
-                                maximum: 1
-                            }
-                        );
+                                maximum: 1,
+                            },
+                        };
+                        assert_eq!(error, expected);
                         assert_eq!(drive.next().unwrap_err(), error);
                         break;
                     }

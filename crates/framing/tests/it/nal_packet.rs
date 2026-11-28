@@ -606,14 +606,14 @@ fn nal_and_segment_limits_are_distinct_and_do_not_drop_source() {
     let mut s = NalPacketSession::new(&p, NalPacketConfiguration::Avc(avc(&p, 128)), l).unwrap();
     assert!(matches!(
         run(&mut s, packet(&p, &[NON, NON]), None, 1),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("NAL packet unit count"))
     ));
     let mut l = limits();
     l.maximum_segments = 1;
     let mut s = NalPacketSession::new(&p, NalPacketConfiguration::Avc(avc(&p, 128)), l).unwrap();
     assert!(matches!(
         run(&mut s, packet(&p, &[IDR]), None, 1),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("NAL packet segment count"))
     ));
 }
 #[test]
@@ -713,8 +713,7 @@ fn inline_capacity_does_not_relax_logical_segment_or_output_limits() {
         let blocker = p.reserve(p.available()).unwrap();
         assert!(matches!(
             run(&mut s, source, None, 1),
-            Err(Error::Limit { requested, maximum })
-                if requested == maximum_segments + 1 && maximum == maximum_segments
+            Err(Error::Policy("NAL packet segment count"))
         ));
         drop(blocker);
     }
@@ -868,9 +867,17 @@ fn refused_hevc_hint_keeps_inline_progress_and_retries_the_same_packet() {
 
 #[test]
 fn a_large_hint_does_not_preempt_logical_segment_or_output_refusal() {
-    for (maximum_segments, maximum_output_bytes, requested, maximum) in
-        [(4, 131072, 5, 4), (256, 34, 35, 34)]
-    {
+    for (maximum_segments, maximum_output_bytes, expected) in [
+        (4, 131072, Error::Policy("NAL packet segment count")),
+        (
+            256,
+            34,
+            Error::Limit {
+                requested: 35,
+                maximum: 34,
+            },
+        ),
+    ] {
         for under_pressure in [false, true] {
             let p = pool();
             let mut l = limits();
@@ -880,11 +887,7 @@ fn a_large_hint_does_not_preempt_logical_segment_or_output_refusal() {
                 NalPacketSession::new(&p, NalPacketConfiguration::Hevc(hevc(&p)), l).unwrap();
             let source = packet(&p, &[&hn(19), &hn(1)]);
             let blocker = under_pressure.then(|| p.reserve(p.available()).unwrap());
-            assert!(matches!(
-                run(&mut s, source, None, 1),
-                Err(Error::Limit { requested: r, maximum: m })
-                    if r == requested && m == maximum
-            ));
+            assert_eq!(run(&mut s, source, None, 1).err(), Some(expected));
             assert_eq!(s.configuration_updates(), 0);
             drop(blocker);
             drop(s);
@@ -1428,7 +1431,10 @@ fn hevc_lookahead_honors_nal_limit_before_reserving_output() {
     let mut s = NalPacketSession::new(&p, NalPacketConfiguration::Hevc(hevc(&p)), l).unwrap();
     let before = p.used();
     let result = run(&mut s, packet(&p, &[&hn(32), &hn(19)]), None, 1);
-    assert!(matches!(result, Err(Error::Limit { maximum: 1, .. })));
+    assert!(matches!(
+        result,
+        Err(Error::Policy("NAL packet unit count"))
+    ));
     assert_eq!(p.used(), before);
 }
 

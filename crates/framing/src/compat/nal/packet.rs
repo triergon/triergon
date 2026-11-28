@@ -1382,10 +1382,7 @@ impl PacketPlan {
         let parts = state.session.segments.len();
         let maximum_parts = state.session.limits.maximum_segments;
         if parts >= maximum_parts {
-            return Err(Error::Limit {
-                requested: parts.saturating_add(1),
-                maximum: maximum_parts,
-            });
+            return Err(Error::Policy("NAL packet segment count"));
         }
         let count = parts + 1;
         let total = state
@@ -1472,7 +1469,8 @@ impl<M> NalPacketJob<'_, M> {
     /// [`Error::Invalid`] for an empty AVC packet, an HEVC NAL length of zero and
     /// update side data that differs from its parsed record; [`Error::Unsupported`] for
     /// an HEVC record that declares an array of a NAL unit type other than 32 to 34, 39
-    /// and 40; [`Error::Limit`] past a limit of the session or of the pool;
+    /// and 40; [`Error::Limit`] past a byte limit of the session or pool;
+    /// [`Error::Policy`] past the NAL unit or segment count;
     /// [`Error::Cancelled`] when `cancel` is set. A job of [`NalPacketSession::packet`]
     /// also fails with the error of [`NalHeader::parse`](crate::nal::NalHeader::parse)
     /// for a NAL header it refuses, and with [`Error::Truncated`] for an AVC IDR NAL

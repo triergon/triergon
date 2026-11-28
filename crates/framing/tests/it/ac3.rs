@@ -29,6 +29,7 @@ fn class(error: Error) -> &'static str {
         Error::Invalid(_) => "invalid",
         Error::Unsupported(_) => "unsupported",
         Error::Limit { .. } => "limit",
+        Error::Policy("AC-3 frame count") => "policy",
         _ => panic!("unexpected fixture error {error:?}"),
     }
 }
@@ -719,17 +720,11 @@ fn config_limits_pool_and_cancel_have_no_hidden_allocations_or_partial_results()
         Ac3ConfigParser::new(&pool, SourceId(1), two, Ac3ConfigKind::Dec3, policy).unwrap();
     assert!(matches!(
         bounded.step(&mut WorkBudget::new(3), &AtomicBool::new(false)),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("E-AC-3 independent substream count"))
     ));
     assert!(matches!(
         bounded.step(&mut WorkBudget::new(3), &AtomicBool::new(false)),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("E-AC-3 independent substream count"))
     ));
     policy = config_limits();
     policy.maximum_independent_substreams = 9;
@@ -827,10 +822,7 @@ fn audio_count_limit_preserves_previously_emitted_frame() {
     };
     assert!(matches!(
         reader.step(&mut WorkBudget::new(10000), &AtomicBool::new(false)),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("AC-3 frame count"))
     ));
     drop(reader);
     assert_eq!(first.bytes().as_ref(), one.as_slice());

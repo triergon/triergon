@@ -241,7 +241,8 @@ impl<'a> DeclaredConfigParser<'a> {
     /// declares. `source` and `sample_width` are kept as declared. Fails with
     /// [`Error::ForeignPool`] when `raw` is charged to another pool; [`Error::Invalid`]
     /// when it is empty or a byte limit is zero; [`Error::Limit`] when the record
-    /// exceeds `maximum_record_bytes` or the arrays `maximum_arrays`.
+    /// exceeds `maximum_record_bytes`, and [`Error::Policy`] when there are more than
+    /// `maximum_arrays` arrays.
     pub fn new(
         pool: &Budget,
         codec: Codec,
@@ -258,7 +259,11 @@ impl<'a> DeclaredConfigParser<'a> {
             return Err(Error::Invalid("empty declared configuration policy/source"));
         }
         check_limit(raw.len(), limits.maximum_record_bytes)?;
-        check_limit(arrays.len(), limits.maximum_arrays)?;
+        crate::check_count(
+            arrays.len(),
+            limits.maximum_arrays,
+            "declared configuration array count",
+        )?;
         Ok(Self {
             source,
             codec,
@@ -289,8 +294,8 @@ impl<'a> DeclaredConfigParser<'a> {
     /// array or the record, a length field that is not 1 to 4 bytes directly before its
     /// NAL unit or whose value is not the unit's length, an array type above the
     /// codec's largest `nal_unit_type` and a refused NAL header; [`Error::Truncated`]
-    /// for a NAL unit shorter than its header; [`Error::Limit`] past `maximum_nals` or
-    /// `maximum_nal_bytes`; [`Error::Cancelled`] when `cancel` is set.
+    /// for a NAL unit shorter than its header; [`Error::Policy`] past `maximum_nals`;
+    /// [`Error::Limit`] past `maximum_nal_bytes`; [`Error::Cancelled`] when `cancel` is set.
     /// [`Error::Backpressure`] and [`Error::Allocation`] are retryable: the parser
     /// keeps its progress. Every other error is final and returned again by each later
     /// call.
@@ -349,7 +354,11 @@ impl<'a> DeclaredConfigParser<'a> {
                         .total_nals
                         .checked_add(array.nals.len())
                         .ok_or(Error::Overflow)?;
-                    check_limit(self.total_nals, self.limits.maximum_nals)?;
+                    crate::check_count(
+                        self.total_nals,
+                        self.limits.maximum_nals,
+                        "declared configuration NAL unit count",
+                    )?;
                     self.previous_array_end = array.raw_range.end;
                     self.count_index += 1;
                 }

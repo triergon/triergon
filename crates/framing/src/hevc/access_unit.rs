@@ -196,7 +196,11 @@ impl<'a> HevcAnnexBJob<'a> {
                 return Ok(BuildStep::Yield);
             }
             self.nals = self.nals.checked_add(1).ok_or(Error::Overflow)?;
-            check_limit(self.nals, self.limits.maximum_nals)?;
+            crate::check_count(
+                self.nals,
+                self.limits.maximum_nals,
+                "HEVC sample NAL unit count",
+            )?;
             let (nal, tail) = next_nal(rest, width)?;
             let nal_type = NalHeader::parse(Codec::Hevc, nal)?.nal_unit_type();
             self.random_access |= is_irap(nal_type);

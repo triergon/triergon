@@ -431,10 +431,7 @@ impl Eac3BsiParser {
         }
         let prefix_bits = position.checked_sub(16).ok_or(Error::Overflow)?;
         if prefix_bits > limits.maximum_bsi_bits {
-            return Err(Error::Limit {
-                requested: prefix_bits,
-                maximum: limits.maximum_bsi_bits,
-            });
+            return Err(Error::Policy("E-AC-3 bitstream information bits"));
         }
         let facts = Eac3BsiFacts {
             end_bit: 0,
@@ -584,10 +581,7 @@ impl FieldReader {
                 .and_then(|value| value.checked_add(1))
                 .ok_or(Error::Overflow)?;
             if used > self.maximum_bsi_bits {
-                return Err(Error::Limit {
-                    requested: used,
-                    maximum: self.maximum_bsi_bits,
-                });
+                return Err(Error::Policy("E-AC-3 bitstream information bits"));
             }
             let value = (input.bytes[self.position / 8] >> (7 - self.position % 8)) & 1;
             self.partial_value = (self.partial_value << 1) | u16::from(value);

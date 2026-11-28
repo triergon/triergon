@@ -392,13 +392,7 @@ fn frame_count_limit_keeps_all_preceding_owned_packets() {
     )
     .unwrap();
     let out = drive(&pool, &mut r, &data, 12, true, 1);
-    assert!(matches!(
-        out.end,
-        Err(Error::Limit {
-            requested: 3,
-            maximum: 2
-        })
-    ));
+    assert!(matches!(out.end, Err(Error::Policy("ADTS frame count"))));
     assert_eq!(out.frames.len(), 2);
     assert_eq!(out.frames[0].source_bytes().as_ref(), a);
     assert_eq!(out.frames[1].source_bytes().as_ref(), b);

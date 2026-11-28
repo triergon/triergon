@@ -318,7 +318,8 @@ impl AvcRecordParser {
     /// Fails with [`Error::Unsupported`] for a `configurationVersion` other than 1;
     /// [`Error::Truncated`] for a record that ends inside its fixed bytes, its SPS and
     /// PPS arrays or an SPS extension entry; [`Error::Invalid`] for a NAL length of
-    /// zero and a refused NAL header; [`Error::Limit`] past `maximum_nals` or
+    /// zero and a refused NAL header; [`Error::Policy`] past `maximum_nals`;
+    /// [`Error::Limit`] past
     /// `maximum_nal_bytes`; [`Error::Cancelled`] when `cancel` is set.
     /// [`Error::Backpressure`] and [`Error::Allocation`] are retryable: the parser
     /// keeps its progress. Every other error is final and returned again by each later
@@ -404,7 +405,8 @@ impl HevcRecordParser {
     /// Fails with [`Error::Unsupported`] for a `configurationVersion` other than 1;
     /// [`Error::Truncated`] for a record that ends inside its fixed bytes, an array
     /// header or a NAL unit; [`Error::Invalid`] for a NAL length of zero and a refused
-    /// NAL header; [`Error::Limit`] past `maximum_arrays`, `maximum_nals` or
+    /// NAL header; [`Error::Policy`] past `maximum_arrays` or `maximum_nals`;
+    /// [`Error::Limit`] past
     /// `maximum_nal_bytes`; [`Error::Cancelled`] when `cancel` is set.
     /// [`Error::Backpressure`] and [`Error::Allocation`] are retryable: the parser
     /// keeps its progress. Every other error is final and returned again by each later

@@ -729,13 +729,7 @@ fn byte_frame_count_and_zero_policy_limits_preserve_prior_owned_outputs() {
     policy.maximum_frames = 1;
     let multiple = fixture(STREAMS, "two-frames");
     let observed = drive(&multiple, 1, 1, false, policy);
-    assert_eq!(
-        observed.error,
-        Some(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
-    );
+    assert_eq!(observed.error, Some(Error::Policy("DTS core frame count")));
     assert_eq!(observed.frames.len(), 1);
     assert_eq!(observed.frames[0].bytes().as_ref(), &multiple[..96]);
 }

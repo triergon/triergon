@@ -81,9 +81,11 @@ fn error(value: Error) -> String {
 
 fn refusal(value: Error) -> Result<(), String> {
     match value {
-        Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated | Error::Limit { .. } => {
-            Ok(())
-        }
+        Error::Invalid(_)
+        | Error::Unsupported(_)
+        | Error::Truncated
+        | Error::Limit { .. }
+        | Error::Policy(_) => Ok(()),
         other => Err(error(other)),
     }
 }

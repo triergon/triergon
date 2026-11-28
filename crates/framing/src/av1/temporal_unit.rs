@@ -270,7 +270,11 @@ impl<'a> Av1TemporalUnitJob<'a> {
             }
             let start = self.offset;
             self.obus = self.obus.checked_add(1).ok_or(Error::Overflow)?;
-            check_limit(self.obus, self.limits.maximum_obus)?;
+            crate::check_count(
+                self.obus,
+                self.limits.maximum_obus,
+                "AV1 temporal unit OBU count",
+            )?;
             let header = read_header(source, start)?;
             let mut payload = start + 1 + usize::from(header.extension_present());
             let end = if header.has_size_field() {

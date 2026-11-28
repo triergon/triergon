@@ -308,14 +308,7 @@ impl AnnexBConfigParser {
                         "configuration NAL is outside the bounded parameter-set types",
                     ))?;
                 if read.parameters.len() >= self.limits.maximum_parameter_sets {
-                    return Err(Error::Limit {
-                        requested: read
-                            .parameters
-                            .len()
-                            .checked_add(1)
-                            .ok_or(Error::Overflow)?,
-                        maximum: self.limits.maximum_parameter_sets,
-                    });
+                    return Err(Error::Policy("Annex B parameter set count"));
                 }
                 let unit = unit.configuration_view(&self.pool, &read.source)?;
                 if let Err(rejected) = read.parameters.try_push(ParameterSet { kind, unit }) {

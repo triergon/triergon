@@ -445,13 +445,7 @@ impl Av1ObuReader {
                     match self.input.cursor()?.read_into(&mut byte, work, cancel)? {
                         Step::Ready(_) => {
                             if self.completed >= self.limits.maximum_obus {
-                                return Err(Error::Limit {
-                                    requested: self
-                                        .completed
-                                        .checked_add(1)
-                                        .ok_or(Error::Overflow)?,
-                                    maximum: self.limits.maximum_obus,
-                                });
+                                return Err(Error::Policy("AV1 OBU count"));
                             }
                             self.prefix[0] = byte[0];
                             self.prefix_len = 1;

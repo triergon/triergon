@@ -546,10 +546,10 @@ fn independent_source_limits_and_pool_impossibility_are_explicit_without_growth(
         }
         let mut job = reader(&pool, None, DtsWordOrder::LittleEndian, limits);
         let (_, error) = collect(&mut job, &pool, &raw, 4096, 1);
-        if selector == 3 {
-            assert!(error.is_none());
-        } else {
-            assert!(matches!(error, Some(Error::Limit { .. })));
+        match selector {
+            2 => assert_eq!(error, Some(Error::Policy("DTS sync frame count"))),
+            3 => assert_eq!(error, None),
+            _ => assert!(matches!(error, Some(Error::Limit { .. }))),
         }
     }
     let pool = Budget::new(256).unwrap();

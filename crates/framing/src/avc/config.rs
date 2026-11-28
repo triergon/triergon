@@ -617,7 +617,11 @@ impl AvcConfigParser {
                         } => {
                             if counting {
                                 let count = self.total.checked_add(1).ok_or(Error::Overflow)?;
-                                check_limit(count, self.limits.maximum_nals)?;
+                                crate::check_count(
+                                    count,
+                                    self.limits.maximum_nals,
+                                    "AVC configuration NAL unit count",
+                                )?;
                                 if let AvcNalStorage::Inline { data, len } = nals
                                     && let Some(slot) = data.get_mut(self.total)
                                 {

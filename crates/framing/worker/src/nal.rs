@@ -66,7 +66,11 @@ impl Output<'_, '_> {
 
     fn refusal(&mut self, words: &[u64], error: Error) -> Result<(), String> {
         match error {
-            Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated | Error::Limit { .. } => {
+            Error::Invalid(_)
+            | Error::Unsupported(_)
+            | Error::Truncated
+            | Error::Limit { .. }
+            | Error::Policy(_) => {
                 self.detail(error)?;
                 self.record(8, words, &[])
             }

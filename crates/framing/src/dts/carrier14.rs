@@ -346,7 +346,8 @@ impl Dts14CarrierReader {
     /// later calls: [`Error::Cancelled`] when `cancel` is set, [`Error::Unsupported`]
     /// for a sync pattern that follows opaque bytes, that follows a packet whose header
     /// gives no length of whole words, or that first comes after the frame's end, and
-    /// [`Error::Limit`] when a packet, the number of packets or the pool's size is
+    /// [`Error::Policy`] when the packet count is too high; [`Error::Limit`] when a
+    /// packet or the pool's size is
     /// exceeded.
     pub fn step(
         &mut self,
@@ -560,10 +561,7 @@ impl Dts14CarrierReader {
                             continue;
                         }
                         if self.packets >= self.limits.maximum_packets {
-                            return Err(Error::Limit {
-                                requested: self.packets.checked_add(1).ok_or(Error::Overflow)?,
-                                maximum: self.limits.maximum_packets,
-                            });
+                            return Err(Error::Policy("DTS carrier packet count"));
                         }
                         let raw = freeze_whole(buffer)?;
                         if raw.len() < 6 || !conventional_sync(raw.as_ref(), self.order) {

@@ -970,10 +970,7 @@ fn parser_packet_count_limit_preserves_the_published_prefix() {
                 prefix = Some(o);
             }
             Ok(Step::Yield) => {}
-            Err(Error::Limit {
-                requested: 2,
-                maximum: 1,
-            }) => {
+            Err(Error::Policy("ADTS frame count")) => {
                 assert!(prefix.is_some());
                 assert_eq!(r.completed_packets(), 1);
                 return;

@@ -122,10 +122,7 @@ impl AacAdtsStreamReader {
             return Ok(YIELD);
         }
         if self.completed >= self.limits.maximum_frames {
-            return Err(Error::Limit {
-                requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                maximum: self.limits.maximum_frames,
-            });
+            return Err(Error::Policy("ADTS frame count"));
         }
         let h = inspect_adts_header(&self.prefix)?;
         if self.mode.carrier() {
@@ -191,10 +188,7 @@ impl AacAdtsStreamReader {
             return Ok(YIELD);
         }
         if self.mode.carrier() && self.completed >= self.limits.maximum_frames {
-            return Err(Error::Limit {
-                requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                maximum: self.limits.maximum_frames,
-            });
+            return Err(Error::Policy("ADTS frame count"));
         }
         self.check_minimum(self.used)?;
         started(&mut self.buffer, &self.pool).try_reserve_exact(self.used)?;

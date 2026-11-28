@@ -617,7 +617,7 @@ fn size_padding_count_and_configuration_limits_are_hard() {
     policy.maximum_parameter_sets = 1;
     assert!(matches!(
         parse_config(&pool, Codec::Avc, data.clone(), policy),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("Annex B parameter set count"))
     ));
     policy = config_limits();
     policy.maximum_source_bytes = data.len() - 1;

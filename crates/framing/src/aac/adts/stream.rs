@@ -367,10 +367,7 @@ impl AacAdtsStreamReader {
     }
     fn fragment_prefix(&mut self) -> Result<()> {
         if self.completed >= self.limits.maximum_frames {
-            return Err(Error::Limit {
-                requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                maximum: self.limits.maximum_frames,
-            });
+            return Err(Error::Policy("ADTS frame count"));
         }
         self.eof_fragment = true;
         self.selected_error = Some(Error::Truncated);

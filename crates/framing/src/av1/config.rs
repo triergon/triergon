@@ -344,10 +344,7 @@ impl Av1ConfigParser {
                             ));
                         }
                         if read.obus.len() >= self.limits.obu.maximum_obus {
-                            return Err(Error::Limit {
-                                requested: read.obus.len().checked_add(1).ok_or(Error::Overflow)?,
-                                maximum: self.limits.obu.maximum_obus,
-                            });
+                            return Err(Error::Policy("AV1 configuration OBU count"));
                         }
                         let obu = obu.configuration_view(&self.pool, &read.source)?;
                         if let Err(rejected) = read.obus.try_push(obu) {

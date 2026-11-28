@@ -382,11 +382,11 @@ fn bsi_limits_foreign_pool_and_cancel_are_sticky_without_partial_output() {
     let mut bounded = Eac3BsiParser::new(&pool, frame.clone(), limit).unwrap();
     assert!(matches!(
         bounded.step(&mut WorkBudget::new(100), &AtomicBool::new(false)),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("E-AC-3 bitstream information bits"))
     ));
     assert!(matches!(
         bounded.step(&mut WorkBudget::new(0), &AtomicBool::new(false)),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("E-AC-3 bitstream information bits"))
     ));
     drop(bounded);
     drop(frame);

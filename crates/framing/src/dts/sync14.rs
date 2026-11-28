@@ -347,7 +347,8 @@ impl Dts14SyncReader {
     /// a multiple of seven bytes, that does not hold `FSIZE` + 1 bytes when the source
     /// ends, or whose length a reader from [`new`](Self::new) does not accept,
     /// [`Error::Truncated`] when the source ends inside a header or a word, and
-    /// [`Error::Limit`] when a frame or the number of frames exceeds its limit. A frame
+    /// [`Error::Limit`] when a frame exceeds its byte limit and [`Error::Policy`] when
+    /// the frame count exceeds its limit. A frame
     /// whose whole words hold exactly its `FSIZE` + 1 bytes is returned before the byte
     /// of a word after it is refused.
     pub fn step(
@@ -670,13 +671,7 @@ impl Dts14SyncReader {
     }
     /// The error for a frame past `maximum_frames`.
     fn frame_limit(&self) -> Error {
-        match self.completed.checked_add(1) {
-            Some(requested) => Error::Limit {
-                requested,
-                maximum: self.limits.maximum_frames,
-            },
-            None => Error::Overflow,
-        }
+        Error::Policy("DTS sync frame count")
     }
     fn publish(&mut self, ready: Dts14SyncFrame) -> Result<Step<Dts14SyncFrame>> {
         self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
