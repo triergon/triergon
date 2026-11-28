@@ -5,7 +5,6 @@
 //! usage: decode_audio INPUT OUTPUT.f32 [--native-frames] [--crc reject] [--reset-at N,...]
 //!
 //! Prints one JSON line to stderr: sample rate, channels, layout, frames, samples.
-mod support;
 
 use std::io::Write;
 use triergon::{
@@ -225,8 +224,13 @@ impl Summary {
                         frame.samples_per_channel
                     );
                 }
-                support::write_f32le(&frame.planes, frame.samples_per_channel, bytes, out)
-                    .map_err(|e| e.to_string())?;
+                triergon_harness_protocol::pcm::write_f32le(
+                    &frame.planes,
+                    frame.samples_per_channel,
+                    bytes,
+                    out,
+                )
+                .map_err(|e| e.to_string())?;
             }
             Err(error) => {
                 self.errors += 1;

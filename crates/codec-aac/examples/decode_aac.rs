@@ -80,13 +80,8 @@ fn main() {
                 }
                 let n = frame.samples_per_channel;
                 samples += n as u64;
-                buf.clear();
-                for i in 0..n {
-                    for p in &frame.planes {
-                        buf.extend_from_slice(&p[i].to_le_bytes());
-                    }
-                }
-                out.write_all(&buf).expect("write");
+                triergon_harness_protocol::pcm::write_f32le(&frame.planes, n, &mut buf, &mut out)
+                    .expect("write");
             }
             Err(e) => {
                 errors += 1;

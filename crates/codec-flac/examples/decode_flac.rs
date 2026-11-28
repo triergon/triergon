@@ -112,13 +112,12 @@ fn main() -> ExitCode {
                 first.get_or_insert((info.sample_rate, info.layout));
                 decoded += 1;
                 samples += frame.samples_per_channel;
-                interleaved.clear();
-                for i in 0..frame.samples_per_channel {
-                    for plane in &frame.planes {
-                        interleaved.extend_from_slice(&plane[i].to_le_bytes());
-                    }
-                }
-                if let Err(error) = out.write_all(&interleaved) {
+                if let Err(error) = triergon_harness_protocol::pcm::write_f32le(
+                    &frame.planes,
+                    frame.samples_per_channel,
+                    &mut interleaved,
+                    &mut out,
+                ) {
                     eprintln!("{output}: {error}");
                     return ExitCode::FAILURE;
                 }

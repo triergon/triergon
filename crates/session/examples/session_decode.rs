@@ -1,6 +1,5 @@
 //! Drive bounded audio and video sessions on a stream and write their device output.
 //! The packet list supplies ranges for elementary formats without a file reader.
-mod support;
 
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -106,7 +105,7 @@ impl OutputForm for Planar {
     fn emit(samples: &Planes, sink: &mut dyn Write) -> std::io::Result<usize> {
         let count = samples.samples_per_channel();
         let mut bytes = Vec::with_capacity(count * samples.planes.len() * size_of::<f32>());
-        support::write_f32le(&samples.planes, count, &mut bytes, sink)?;
+        triergon_harness_protocol::pcm::write_f32le(&samples.planes, count, &mut bytes, sink)?;
         Ok(count)
     }
 

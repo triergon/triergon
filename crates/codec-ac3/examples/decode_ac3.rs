@@ -88,15 +88,15 @@ fn main() {
                     ));
                 }
                 let n = frame.samples_per_channel;
-                let ch = frame.planes.len();
                 interleaved.clear();
-                interleaved.reserve(n * ch * 4);
-                for i in 0..n {
-                    for p in &frame.planes {
-                        interleaved.extend_from_slice(&p[i].to_le_bytes());
-                    }
-                }
-                out.write_all(&interleaved).expect("write");
+                interleaved.reserve(n * frame.planes.len() * 4);
+                triergon_harness_protocol::pcm::write_f32le(
+                    &frame.planes,
+                    n,
+                    &mut interleaved,
+                    &mut out,
+                )
+                .expect("write");
             }
             Err(e) => {
                 errors += 1;
