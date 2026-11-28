@@ -160,6 +160,10 @@ next `{` into one drawing glyph. The `Banner` and `Scroll up/down` effects are
 read with VSFilter's delay rescaling. `Syllables` gives libass's karaoke
 syllables from laid-out positions.
 
+A seven-argument fade with both outer times set to `-1` is `Fade::Relative`.
+It uses the supplied alpha values and measures its two ramp durations from
+opposite ends of the event.
+
 **Drawings.** `Drawing::parse` reads `m n l b s p c` into a
 `triergon_raster::Outline` of lines and cubic splines in 26.6 fixed point (y
 down), as libass reads drawings. A coordinate beyond ±(2^28 − 1) in 26.6 makes

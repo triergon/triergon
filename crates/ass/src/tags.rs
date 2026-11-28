@@ -59,8 +59,7 @@ pub enum Fade {
     },
     /// `\fade(a1,a2,a3,t1,t2,t3,t4)`: alpha `a1` until `t1`, to `a2` by `t2`,
     /// held until `t3` and to `a3` by `t4`, in milliseconds from the event
-    /// start. As in libass, `t1` and `t4` both -1 read `t2` and `t3` as
-    /// `\fad` does, with the given alphas.
+    /// start.
     Full {
         /// The alpha before `t1`.
         a1: i32,
@@ -76,6 +75,20 @@ pub enum Fade {
         t3: i32,
         /// Fading to `a3` ends.
         t4: i32,
+    },
+    /// A seven-argument fade whose first and last times are both -1. The
+    /// inner times are durations measured from opposite ends of the event.
+    Relative {
+        /// The alpha at the start of the event.
+        a1: i32,
+        /// The alpha between the two ramps.
+        a2: i32,
+        /// The alpha at the end of the event.
+        a3: i32,
+        /// Milliseconds of fading in.
+        fade_in: i32,
+        /// Milliseconds of fading out.
+        fade_out: i32,
     },
 }
 
@@ -601,15 +614,28 @@ fn fade<'a>(args: &Args<'a>) -> Option<Tag<'a>> {
             fade_in: args.int(0),
             fade_out: args.int(1),
         },
-        7 => Fade::Full {
-            a1: args.int(0),
-            a2: args.int(1),
-            a3: args.int(2),
-            t1: args.int(3),
-            t2: args.int(4),
-            t3: args.int(5),
-            t4: args.int(6),
-        },
+        7 => {
+            let [a1, a2, a3, t1, t2, t3, t4] = std::array::from_fn(|i| args.int(i));
+            if t1 == -1 && t4 == -1 {
+                Fade::Relative {
+                    a1,
+                    a2,
+                    a3,
+                    fade_in: t2,
+                    fade_out: t3,
+                }
+            } else {
+                Fade::Full {
+                    a1,
+                    a2,
+                    a3,
+                    t1,
+                    t2,
+                    t3,
+                    t4,
+                }
+            }
+        }
         _ => return None,
     }))
 }

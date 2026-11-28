@@ -712,14 +712,22 @@ fn fade_alpha(fade: Fade, now: i64, duration: i32) -> i32 {
             t2,
             t3,
             t4,
-        } => {
-            // Explicit -1 at both ends also makes the inner times durations.
-            if t1 == -1 && t4 == -1 {
-                (a1, a2, a3, 0, t2, duration.wrapping_sub(t3), duration)
-            } else {
-                (a1, a2, a3, t1, t2, t3, t4)
-            }
-        }
+        } => (a1, a2, a3, t1, t2, t3, t4),
+        Fade::Relative {
+            a1,
+            a2,
+            a3,
+            fade_in,
+            fade_out,
+        } => (
+            a1,
+            a2,
+            a3,
+            0,
+            fade_in,
+            duration.wrapping_sub(fade_out),
+            duration,
+        ),
     };
     let fraction = |from: i32, to: i32| {
         f64::from((now as u32).wrapping_sub(from as u32) as i32)
@@ -765,7 +773,9 @@ fn has_hard_overrides(text: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fade, Rgba, change_alpha, change_colour, fade_alpha, has_hard_overrides};
+    use super::{
+        Fade, Rgba, Tag, Tags, change_alpha, change_colour, fade_alpha, has_hard_overrides,
+    };
 
     #[test]
     fn colours_animate_per_channel() {
@@ -792,21 +802,17 @@ mod tests {
             a1: 255,
             a2: 0,
             a3: 255,
-            t1: -1,
+            t1: 0,
             t2: 100,
-            t3: 100,
-            t4: -1,
+            t3: 900,
+            t4: 1000,
         };
         assert_eq!(fade_alpha(full, 50, 1000), 127);
 
-        let relative = Fade::Full {
-            a1: 180,
-            a2: 80,
-            a3: 160,
-            t1: -1,
-            t2: 100,
-            t3: 100,
-            t4: -1,
+        let tag = br"\fade(180,80,160,-1,100,100,-1)";
+        let Some(Tag::Fade(relative @ Fade::Relative { .. })) = Tags::new(tag, 0..tag.len()).next()
+        else {
+            panic!("seven-argument relative fade");
         };
         assert_eq!(fade_alpha(relative, 50, 1000), 130);
         assert_eq!(fade_alpha(relative, 950, 1000), 120);
