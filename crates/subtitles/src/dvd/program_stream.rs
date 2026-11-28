@@ -2,6 +2,7 @@
 //! packs of PES packets, the subpictures in `private_stream_1` with a leading
 //! substream number `0x20 + n`.
 use std::ops::Range;
+use triergon_framing::nal::start_code;
 
 /// `private_stream_1`, which carries subpictures, AC-3, DTS and LPCM.
 pub(crate) const PRIVATE_STREAM_1: u8 = 0xbd;
@@ -73,12 +74,17 @@ impl<'a> Units<'a> {
 
     /// The offset of the next start code at or after `from` whose code is a
     /// system start code (`0xb9` to `0xff`).
-    fn resync(&self, from: usize) -> Option<usize> {
-        self.input
-            .get(from..)?
-            .windows(4)
-            .position(|w| w[..3] == [0, 0, 1] && w[3] >= 0xb9)
-            .map(|offset| from + offset)
+    fn resync(&self, mut from: usize) -> Option<usize> {
+        if matches!(self.input.get(from..), Some([0, 0, 1, 0xb9..=0xff, ..])) {
+            return Some(from);
+        }
+        while let Some(at) = start_code(self.input, from) {
+            from = at + 3;
+            if *self.input.get(from)? >= 0xb9 {
+                return Some(at);
+            }
+        }
+        None
     }
 
     fn unit(&self, at: usize) -> Option<(Unit<'a>, usize)> {
