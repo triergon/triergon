@@ -32,10 +32,13 @@ pub mod ffmpeg {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         #[repr(u8)]
         pub enum Policy {
-            /// Uses the last coded envelope and fills missing differential references with zero.
+            /// Use the last coded envelope and fill missing differential references with zero.
+            /// Disable phase rotation after an invalid PS payload, and reset the carried
+            /// high-band limits and envelope border on a frame without SBR.
             #[default]
             Conceal,
-            /// Reproduces the reference decoder's recovery of damaged extensions.
+            /// Read differential references by envelope index. Retain the phase enable bit
+            /// after damaged PS and the carried high-band limits and border without SBR.
             Reference,
         }
     }
