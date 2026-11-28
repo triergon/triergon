@@ -118,7 +118,9 @@ impl Reader {
         if self.incomplete {
             return await_logical_end(self.input.input(), work, cancel);
         }
-        if self.validation.is_none() {
+        let validation = if let Some(validation) = &mut self.validation {
+            validation
+        } else {
             let size = self.pes_bytes;
             let frame = match self.input.step(work, cancel, |prefix| {
                 Ok((dts::probe_core_header(prefix)?, size))
@@ -129,17 +131,13 @@ impl Reader {
                 Step::End(end) => return Ok(Step::End(end)),
                 Step::Backpressure(never) => match never {},
             };
-            self.validation = Some(Validation {
+            self.validation.insert(Validation {
                 offset: frame.header.frame_bytes,
                 frame,
                 remaining: self.extensions,
                 crc: None,
-            });
-        }
-        let validation = self
-            .validation
-            .as_mut()
-            .ok_or(Error::Invalid("complete DTS-HD PES bytes"))?;
+            })
+        };
         match validation.check(self.input.maximum(), work, cancel) {
             Ok(false) => return Ok(Step::Yield),
             Err(Error::Truncated) => {
@@ -303,7 +301,9 @@ impl ExtensionReader {
         if self.incomplete {
             return await_logical_end(self.input.input(), work, cancel);
         }
-        if self.batch.is_none() {
+        let batch = if let Some(batch) = &mut self.batch {
+            batch
+        } else {
             let size = self.pes_bytes;
             let frame = match self.input.step(work, cancel, |_| Ok(((), size)))? {
                 Step::Ready(frame) => frame,
@@ -312,18 +312,16 @@ impl ExtensionReader {
                 Step::End(end) => return Ok(Step::End(end)),
                 Step::Backpressure(never) => match never {},
             };
-            self.batch = Some(Batch {
+            self.batch.insert(Batch {
                 frame,
                 cursor: 0,
                 current: None,
-            });
-        }
-        let batch = self
-            .batch
-            .as_mut()
-            .ok_or(Error::Invalid("complete DTS-HD PES"))?;
+            })
+        };
         let bytes = batch.frame.bytes.as_ref();
-        if batch.current.is_none() {
+        let pending = if let Some(pending) = &mut batch.current {
+            pending
+        } else {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
@@ -331,7 +329,7 @@ impl ExtensionReader {
                 return Ok(Step::Yield);
             }
             match next_extension(bytes, batch.cursor, self.input.maximum(), self.extensions) {
-                Ok(pending) => batch.current = Some(pending),
+                Ok(pending) => batch.current.insert(pending),
                 Err(Error::Truncated) => {
                     self.batch = None;
                     self.incomplete = true;
@@ -339,11 +337,7 @@ impl ExtensionReader {
                 }
                 Err(error) => return Err(error),
             }
-        }
-        let pending = batch
-            .current
-            .as_mut()
-            .ok_or(Error::Invalid("extension header"))?;
+        };
         match pending.check(bytes, self.input.maximum(), work, cancel) {
             Ok(false) => return Ok(Step::Yield),
             Err(Error::Truncated) => {
