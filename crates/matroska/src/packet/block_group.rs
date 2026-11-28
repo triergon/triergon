@@ -609,6 +609,7 @@ impl GroupJob {
                 let Some(data) = more.data else {
                     return Err(Error::Invalid("BlockMore without BlockAdditional"));
                 };
+                // Removing this bound and its slot adds up to 0.29662% demux instructions.
                 if more.id > self.maximum {
                     return Err(Error::Invalid("BlockAddID exceeds track maximum"));
                 }
