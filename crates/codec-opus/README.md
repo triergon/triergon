@@ -49,7 +49,7 @@ the pre-skip or other container trims.
   de-emphasis; 2.5 to 20 ms frames, bandwidths narrowband to fullband, the hybrid start
   band, mono and stereo frames into mono or stereo streams, and the intensity-stereo
   phase inversion.
-- SILK (section 4.2) in `src/silk`, resampled to 48 kHz as FFmpeg does.
+- SILK (section 4.2) in `src/silk`, resampled to 48 kHz.
 - Mode switching (section 4.5): redundant CELT frames in both directions with their
   cross-fades, layer resets on mode changes, and bandwidth and channel-count changes
   between packets.
@@ -72,18 +72,13 @@ the pre-skip or other container trims.
   consumer discards together with the container's trims (Ogg's granule positions,
   Matroska's CodecDelay and DiscardPadding), as FFmpeg does unless asked not to;
   `triergon-session`'s `TrackDecoder` does both.
-- Following FFmpeg 9.0.2:
-  - SILK output passes through FFmpeg's resampler, which holds back the last 24
-    samples of the first narrowband frame after a start and releases them before the
-    next frame once SILK stops or changes rate, or at `Decoder::flush`. Packet sizes
-    follow (936 for a first 20 ms narrowband frame, 984 when the rate changes). A fade
-    into a redundant frame that reaches into held-back samples is completed on their
-    release.
-  - In reference mode, a zero-length SILK frame runs the range decoder with zero
-    input bytes. Mode switches without a redundant frame cross-fade nothing.
-  - Anti-collapse noise is drawn for every band of the first channel, then the second
-    (the reference alternates the channels per band; both are within the conformance
-    tolerance).
+- The SILK resampler holds back 24 samples of the first narrowband frame and
+  releases them when SILK stops or changes rate, or at `Decoder::flush`. A first
+  20 ms narrowband frame produces 936 samples. A subsequent rate change releases
+  the held samples and produces 984. A fade into a redundant frame that reaches
+  those samples finishes when they are released.
+- Anti-collapse noise is drawn for every band of the first channel, then for every
+  band of the second. Both channel draw orders are within the conformance tolerance.
 - The default SILK policy delays mono by one internal-rate sample and carries the delayed
   side sample into a mid-only frame (RFC 6716 section 4.2.8). For reference PCM,
   `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` delays mono by two
@@ -97,8 +92,8 @@ the pre-skip or other container trims.
   overlap over the first 2.5 ms (RFC 6716 section 4.5). Reference mode omits this
   overlap.
 - A frame with no coded SILK data feeds silence through the resampler by default.
-  A zero-length CELT frame uses the silence path. One-byte coded frames are decoded
-  normally.
+  Reference mode runs the range decoder with zero input bytes. An empty CELT frame
+  uses the silence path. One-byte coded frames are decoded normally.
 - No packet loss concealment or forward error correction: every access unit is a packet.
 - A multistream packet must give every stream the same coded duration. When SILK
   resampling delays one stream, the decoder holds back the same number of samples

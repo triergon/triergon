@@ -18,11 +18,10 @@ pub(super) struct Pitch {
 }
 
 impl Pitch {
-    /// Decode the post-filter parameters of a frame header, `None` when the frame
-    /// disables the filter.
-    pub(super) fn decode(rc: &mut RangeDecoder<'_>, total_bits: i32) -> Option<Pitch> {
+    /// Decode the post-filter parameters or return zero gain when the frame disables it.
+    pub(super) fn decode(rc: &mut RangeDecoder<'_>, total_bits: i32) -> Pitch {
         if !rc.bit_logp(1) {
-            return None;
+            return Self::default();
         }
         let octave = rc.uint(6);
         let period = (16 << octave) + rc.bits(4 + octave) as usize - 1;
@@ -32,11 +31,11 @@ impl Pitch {
         } else {
             0
         };
-        Some(Pitch {
+        Pitch {
             period,
             gain: 0.093_75 * (gain + 1.0),
             tapset,
-        })
+        }
     }
 
     /// The parameters as the filter runs them: periods below the minimum are raised.
@@ -48,7 +47,8 @@ impl Pitch {
     }
 
     fn taps(self) -> [f32; 3] {
-        let taps = COMB_TAPS[self.tapset.min(2)];
+        // The coded index comes from the three-symbol TAPSET_ICDF.
+        let taps = COMB_TAPS[self.tapset];
         [
             self.gain * taps[0],
             self.gain * taps[1],
@@ -111,5 +111,42 @@ pub(super) fn comb(buf: &mut [f32], start: usize, len: usize, from: Pitch, to: P
             *y = *y + t0 * c0[k] + t1 * c1[k] + t1 * d1[k] + t2 * c2[k] + t2 * d2[k];
         }
         i = end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comb_matches_a_sample_at_a_time_across_the_fade() {
+        let pitch = |period, tapset, gain| Pitch {
+            period,
+            gain,
+            tapset,
+        };
+        let from = pitch(15, 1, 0.25);
+        let to = pitch(23, 2, 0.5);
+        let len = 240;
+        let mut expected: [f32; MAX_REACH + 240] =
+            core::array::from_fn(|i| ((17 * i % 31) as f32 - 15.0) / 16.0);
+        let mut actual = expected;
+        for i in MAX_REACH..expected.len() {
+            let w = WINDOW.get(i - MAX_REACH).map_or(1.0, |w| w * w);
+            let taps = |pitch: Pitch| {
+                (-2isize..=2)
+                    .map(|delay| {
+                        let sample = (i - pitch.period).checked_add_signed(delay).unwrap();
+                        COMB_TAPS[pitch.tapset][delay.unsigned_abs()] * expected[sample]
+                    })
+                    .sum::<f32>()
+                    * pitch.gain
+            };
+            expected[i] += (1.0 - w) * taps(from) + w * taps(to);
+        }
+        comb(&mut actual, MAX_REACH, len, from, to);
+        for (sample, (actual, expected)) in actual.into_iter().zip(expected).enumerate() {
+            assert!((actual - expected).abs() < 1e-6, "sample {sample}");
+        }
     }
 }

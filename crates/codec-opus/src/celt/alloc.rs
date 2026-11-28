@@ -80,6 +80,7 @@ impl SplitDepth {
 /// entry 0 is the largest pulse index, entry `q` the bits for index `q`, minus one.
 #[inline]
 fn pulse_cache(band: usize, depth: SplitDepth) -> &'static [u8] {
+    // A missing row (-1) uses the cache at offset zero.
     let index = CACHE_INDEX[depth.band_index(band)];
     &CACHE_BITS[index.max(0) as usize..]
 }
@@ -185,24 +186,6 @@ pub(super) fn bits_to_pulses(band: usize, depth: SplitDepth, bits: i32) -> usize
     let row = usize::from(PULSE_LOOKUP.rows[depth.band_index(band)]);
     let budget = bits.clamp(0, PULSE_BUDGETS as i32 - 1) as usize;
     usize::from(PULSE_LOOKUP.pulses[row][budget])
-}
-
-#[cfg(test)]
-#[test]
-fn pulse_lookup_matches_the_search_at_every_cost() {
-    for lm in -1..=3 {
-        let depth = SplitDepth((lm + 1) as u32);
-        for band in 0..BANDS {
-            let start = CACHE_INDEX[depth.band_index(band)].max(0) as usize;
-            for budget in (-1..=PULSE_BUDGETS as i32).chain([512, 16_383]) {
-                assert_eq!(
-                    bits_to_pulses(band, depth, budget),
-                    usize::from(closest_pulse(start, budget)),
-                    "band {band}, block size {lm}, budget {budget}"
-                );
-            }
-        }
-    }
 }
 
 /// Bits used by pulse index `q` in `band` (`pulses2bits`).
@@ -579,5 +562,27 @@ fn split_fine_energy(p: &Interpolation<'_>, mut left: i32, out: &mut Allocation)
         out.fine_bits[j] = bits[j] >> stereo >> BITRES;
         bits[j] = 0;
         out.fine_priority[j] = out.fine_bits[j] < 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pulse_lookup_matches_the_search_at_every_cost() {
+        for lm in -1..=3 {
+            let depth = SplitDepth((lm + 1) as u32);
+            for band in 0..BANDS {
+                let start = CACHE_INDEX[depth.band_index(band)].max(0) as usize;
+                for budget in (-1..=PULSE_BUDGETS as i32).chain([512, 16_383]) {
+                    assert_eq!(
+                        bits_to_pulses(band, depth, budget),
+                        usize::from(closest_pulse(start, budget)),
+                        "band {band}, block size {lm}, budget {budget}"
+                    );
+                }
+            }
+        }
     }
 }

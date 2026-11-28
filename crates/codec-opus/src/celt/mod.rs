@@ -244,8 +244,7 @@ impl CeltDecoder {
             }
         }
         self.denormalise(layout, header.silence, work);
-        let pitch = header.pitch.unwrap_or_default();
-        self.synthesize(layout, blocks, pitch, work, out, emphasis);
+        self.synthesize(layout, blocks, header.pitch, work, out, emphasis);
         self.update_history(layout, header.transient);
         self.seed = rc.range();
     }
@@ -472,7 +471,7 @@ fn deemphasise_lanes<const N: usize>(memory: &mut [f32], samples: &mut [&mut [f3
 struct Header {
     /// The frame codes silence; its remaining bits count as read.
     silence: bool,
-    pitch: Option<Pitch>,
+    pitch: Pitch,
     transient: bool,
     /// Coarse energy without inter-frame prediction.
     intra: bool,
@@ -486,7 +485,7 @@ impl Header {
             rc.exhaust();
             tell = total_bits;
         }
-        let mut pitch = None;
+        let mut pitch = Pitch::default();
         if layout.start == 0 && tell + 16 <= total_bits {
             pitch = Pitch::decode(rc, total_bits);
             tell = rc.tell();

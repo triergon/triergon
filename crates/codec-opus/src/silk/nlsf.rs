@@ -2,7 +2,12 @@
 //! two-stage vector quantizer, reconstruction, stabilization and interpolation.
 
 use super::frame::FrameType;
-use super::tables::*;
+use super::tables::{
+    NLSF_EXTENSION, NLSF_MIN_SPACING_NB_MB, NLSF_MIN_SPACING_WB, NLSF_ORDERING_NB_MB,
+    NLSF_ORDERING_WB, NLSF_PREDICTION_NB_MB, NLSF_PREDICTION_WB, NLSF_SELECT_NB_MB, NLSF_SELECT_WB,
+    NLSF_STAGE1_NB_MB, NLSF_STAGE1_WB, NLSF_STAGE2_NB_MB, NLSF_STAGE2_WB, NLSF_VECTORS_NB_MB,
+    NLSF_VECTORS_WB,
+};
 use super::{Bandwidth, MAX_ORDER};
 use crate::range::RangeDecoder;
 

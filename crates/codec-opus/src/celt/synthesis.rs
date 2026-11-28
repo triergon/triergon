@@ -6,15 +6,15 @@ use triergon_codec::mdct::Imdct;
 use triergon_codec::{Budget, Error};
 
 /// Window overlap between consecutive blocks.
-pub(crate) const OVERLAP: usize = WINDOW.len();
+pub(super) const OVERLAP: usize = WINDOW.len();
 /// Coefficients of a short block.
 const SHORT: usize = 120;
 /// Coefficients of the longest (20 ms) frame.
-pub(crate) const MAX_FRAME: usize = SHORT << 3;
+pub(super) const MAX_FRAME: usize = SHORT << 3;
 
 /// The transforms of every frame size, shared by all channels and streams.
 #[derive(Debug)]
-pub(crate) struct Synthesis {
+pub(super) struct Synthesis {
     /// IMDCTs producing `2 * 120 << lm` samples.
     imdct: [Imdct; 4],
     coefficients: [f32; MAX_FRAME],
@@ -25,7 +25,7 @@ pub(crate) struct Synthesis {
 impl Synthesis {
     /// The transforms, with their tables charged to `budget`. Every size is a product
     /// of 2, 3 and 5, which the shared transform supports.
-    pub(crate) fn new(budget: &Budget) -> Result<Synthesis, Error> {
+    pub(super) fn new(budget: &Budget) -> Result<Synthesis, Error> {
         let imdct = |lm: usize| Imdct::new((2 * SHORT) << lm, 1.0, budget);
         Ok(Synthesis {
             imdct: [imdct(0)?, imdct(1)?, imdct(2)?, imdct(3)?],
@@ -102,6 +102,47 @@ impl Synthesis {
             }
             for ((o, &w), &v) in tail2.iter_mut().zip(rising.iter().rev()).zip(&d[..HALF]) {
                 *o = w * -v;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inverse_and_overlap_match_a_single_coefficient_at_each_scale() {
+        let mut synthesis = Synthesis::new(&Budget::new(1 << 20).unwrap()).unwrap();
+        for lm in 0..=3 {
+            let n = SHORT << lm;
+            let mut freq = vec![0.0; n];
+            freq[0] = 1.0;
+            let mut out = vec![0.0; n];
+            let mut overlap = [0.0; OVERLAP];
+            let sample = |t: usize| {
+                let index = t + n - OVERLAP / 2;
+                let angle = core::f64::consts::PI * (index as f64 + 0.5) / (2 * n) as f64;
+                angle.cos() as f32
+            };
+            for repeat in 0..2 {
+                synthesis.inverse(&freq, 1, lm, &mut out, &mut overlap);
+                for (t, &actual) in out.iter().enumerate() {
+                    let windowed = WINDOW.get(t).map_or(1.0, |&w| w) * sample(t);
+                    let carry = if repeat > 0 && t < OVERLAP {
+                        WINDOW[OVERLAP - 1 - t] * sample(n + t)
+                    } else {
+                        0.0
+                    };
+                    assert!(
+                        (actual - (windowed + carry)).abs() < 2e-6,
+                        "scale {lm}, sample {t}"
+                    );
+                }
+                for (t, &actual) in overlap.iter().enumerate() {
+                    let expected = WINDOW[OVERLAP - 1 - t] * sample(n + t);
+                    assert!((actual - expected).abs() < 2e-6, "scale {lm}, tail {t}");
+                }
             }
         }
     }

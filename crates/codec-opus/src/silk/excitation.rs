@@ -4,7 +4,10 @@
 
 use super::MAX_FRAME;
 use super::frame::FrameType;
-use super::tables::*;
+use super::tables::{
+    EXCITATION_LSB, PULSE_COUNT, QUANTIZATION_OFFSETS_Q23, RATE_LEVEL, SHELL_SPLIT_2,
+    SHELL_SPLIT_4, SHELL_SPLIT_8, SHELL_SPLIT_16, SIGN,
+};
 use crate::range::RangeDecoder;
 
 /// Samples per shell block.

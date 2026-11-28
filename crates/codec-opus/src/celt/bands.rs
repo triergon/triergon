@@ -9,15 +9,14 @@ use super::block_len;
 use super::pvq::{self, MAX_BAND, Spread};
 use super::tables::{BANDS, EBANDS, LOG_N};
 use crate::range::{RangeDecoder, ilog};
+use core::f32::consts::FRAC_1_SQRT_2;
 use core::ops::Range;
 use triergon_codec::divide;
 
 /// Normalised folding source of both channels: bins up to the last band's start.
 pub(super) const NORM_LEN: usize = 8 * 100;
 
-use core::f32::consts::FRAC_1_SQRT_2 as FRAC_SQRT_2;
-
-/// The reference's linear congruential generator.
+/// Advance the folding and anti-collapse noise generator.
 #[inline]
 pub(super) fn lcg(seed: u32) -> u32 {
     seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
@@ -52,7 +51,7 @@ fn haar(x: &mut [f32], n0: usize, stride: usize) {
     for p in 0..n0 / 2 {
         let (a, b) = x[2 * p * stride..][..2 * stride].split_at_mut(stride);
         for (a, b) in a.iter_mut().zip(b) {
-            let (t1, t2) = (FRAC_SQRT_2 * *a, FRAC_SQRT_2 * *b);
+            let (t1, t2) = (FRAC_1_SQRT_2 * *a, FRAC_1_SQRT_2 * *b);
             *a = t1 + t2;
             *b = t1 - t2;
         }
