@@ -12,65 +12,6 @@ use triergon_core::{Error, Result};
 pub struct Opcode(u16);
 
 impl Opcode {
-    /// The `hstem` operator.
-    pub const HSTEM: Self = Self(1);
-    /// The `vstem` operator.
-    pub const VSTEM: Self = Self(3);
-    /// The `vmoveto` operator.
-    pub const VMOVETO: Self = Self(4);
-    /// The `rlineto` operator.
-    pub const RLINETO: Self = Self(5);
-    /// The `hlineto` operator.
-    pub const HLINETO: Self = Self(6);
-    /// The `vlineto` operator.
-    pub const VLINETO: Self = Self(7);
-    /// The `rrcurveto` operator.
-    pub const RRCURVETO: Self = Self(8);
-    /// The `callsubr` operator.
-    pub const CALLSUBR: Self = Self(10);
-    /// The `return` operator.
-    pub const RETURN: Self = Self(11);
-    /// The `endchar` operator.
-    pub const ENDCHAR: Self = Self(14);
-    /// The `vsindex` operator.
-    pub const VSINDEX: Self = Self(15);
-    /// The `blend` operator.
-    pub const BLEND: Self = Self(16);
-    /// The `hstemhm` operator.
-    pub const HSTEMHM: Self = Self(18);
-    /// The `hintmask` operator.
-    pub const HINTMASK: Self = Self(19);
-    /// The `cntrmask` operator.
-    pub const CNTRMASK: Self = Self(20);
-    /// The `rmoveto` operator.
-    pub const RMOVETO: Self = Self(21);
-    /// The `hmoveto` operator.
-    pub const HMOVETO: Self = Self(22);
-    /// The `vstemhm` operator.
-    pub const VSTEMHM: Self = Self(23);
-    /// The `rcurveline` operator.
-    pub const RCURVELINE: Self = Self(24);
-    /// The `rlinecurve` operator.
-    pub const RLINECURVE: Self = Self(25);
-    /// The `vvcurveto` operator.
-    pub const VVCURVETO: Self = Self(26);
-    /// The `hhcurveto` operator.
-    pub const HHCURVETO: Self = Self(27);
-    /// The `callgsubr` operator.
-    pub const CALLGSUBR: Self = Self(29);
-    /// The `vhcurveto` operator.
-    pub const VHCURVETO: Self = Self(30);
-    /// The `hvcurveto` operator.
-    pub const HVCURVETO: Self = Self(31);
-    /// The `hflex` operator.
-    pub const HFLEX: Self = Self(3106);
-    /// The `flex` operator.
-    pub const FLEX: Self = Self(3107);
-    /// The `hflex1` operator.
-    pub const HFLEX1: Self = Self(3108);
-    /// The `flex1` operator.
-    pub const FLEX1: Self = Self(3109);
-
     /// An operator encoded in a single byte.
     #[inline]
     pub const fn single(byte: u8) -> Self {
@@ -84,128 +25,109 @@ impl Opcode {
     }
 }
 
-/// A charstring operator (TN 5177 Appendix A; CFF2 adds `vsindex` and `blend`
-/// and drops `return` and `endchar`).
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Operator {
-    HStem,
-    VStem,
-    HStemHm,
-    VStemHm,
-    HintMask,
-    CntrMask,
-    RMoveTo,
-    HMoveTo,
-    VMoveTo,
-    RLineTo,
-    HLineTo,
-    VLineTo,
-    RRCurveTo,
-    RCurveLine,
-    RLineCurve,
-    VVCurveTo,
-    HHCurveTo,
-    VHCurveTo,
-    HVCurveTo,
-    CallSubr,
-    CallGSubr,
-    Return,
-    EndChar,
-    VsIndex,
-    Blend,
-    Flex,
-    HFlex,
-    Flex1,
-    HFlex1,
-    DotSection,
-    And,
-    Or,
-    Not,
-    Abs,
-    Add,
-    Sub,
-    Div,
-    Neg,
-    Eq,
-    Drop,
-    Put,
-    Get,
-    IfElse,
-    Random,
-    Mul,
-    Sqrt,
-    Dup,
-    Exch,
-    Index,
-    Roll,
+// One table supplies wire decoding and the spellings in comparison output.
+macro_rules! operators {
+    (
+        |$cff2:ident|
+        $( $plain:ident($byte:literal, $name:literal) => $public:ident $(if $allowed:expr)? ),+ ;
+        $( $escape:ident($suffix:literal, $escaped_name:literal) $(=> $public_escape:ident)? ),+ $(,)?
+    ) => {
+        impl Opcode {
+            $(
+                #[doc = concat!("The one-byte encoding of `", $name, "`.")]
+                pub const $public: Self = Self($byte);
+            )+
+            $($(
+                #[doc = concat!("The two-byte escape encoding of `", $escaped_name, "`.")]
+                pub const $public_escape: Self = Self(0x0c00 | $suffix);
+            )?)+
+        }
+
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub(crate) enum Operator { $($plain,)+ $($escape,)+ }
+
+        impl Operator {
+            const fn one_byte(byte: u8, $cff2: bool) -> Option<Self> {
+                Some(match byte {
+                    $($byte $(if $allowed)? => Self::$plain,)+
+                    _ => return None,
+                })
+            }
+
+            const fn escaped(byte: u8) -> Option<Self> {
+                Some(match byte {
+                    $($suffix => Self::$escape,)+
+                    _ => return None,
+                })
+            }
+
+            #[cfg(feature = "reference-trace")]
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$plain,)+ $(Self::$escape,)+];
+
+            #[cfg(feature = "reference-trace")]
+            pub(crate) const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$plain => $name,)+
+                    $(Self::$escape => $escaped_name,)+
+                }
+            }
+        }
+    };
 }
 
-impl Operator {
-    /// The one-byte operator `byte`, or `None` for numbers, the escape byte and
-    /// reserved values.
-    const fn one_byte(byte: u8, cff2: bool) -> Option<Self> {
-        Some(match Opcode::single(byte) {
-            Opcode::HSTEM => Self::HStem,
-            Opcode::VSTEM => Self::VStem,
-            Opcode::VMOVETO => Self::VMoveTo,
-            Opcode::RLINETO => Self::RLineTo,
-            Opcode::HLINETO => Self::HLineTo,
-            Opcode::VLINETO => Self::VLineTo,
-            Opcode::RRCURVETO => Self::RRCurveTo,
-            Opcode::CALLSUBR => Self::CallSubr,
-            Opcode::RETURN if !cff2 => Self::Return,
-            Opcode::ENDCHAR if !cff2 => Self::EndChar,
-            Opcode::VSINDEX if cff2 => Self::VsIndex,
-            Opcode::BLEND if cff2 => Self::Blend,
-            Opcode::HSTEMHM => Self::HStemHm,
-            Opcode::HINTMASK => Self::HintMask,
-            Opcode::CNTRMASK => Self::CntrMask,
-            Opcode::RMOVETO => Self::RMoveTo,
-            Opcode::HMOVETO => Self::HMoveTo,
-            Opcode::VSTEMHM => Self::VStemHm,
-            Opcode::RCURVELINE => Self::RCurveLine,
-            Opcode::RLINECURVE => Self::RLineCurve,
-            Opcode::VVCURVETO => Self::VVCurveTo,
-            Opcode::HHCURVETO => Self::HHCurveTo,
-            Opcode::CALLGSUBR => Self::CallGSubr,
-            Opcode::VHCURVETO => Self::VHCurveTo,
-            Opcode::HVCURVETO => Self::HVCurveTo,
-            _ => return None,
-        })
-    }
-
-    /// The escaped operator `12 code`, or `None` for a reserved code.
-    const fn escaped(code: u8) -> Option<Self> {
-        Some(match code {
-            0 => Self::DotSection,
-            3 => Self::And,
-            4 => Self::Or,
-            5 => Self::Not,
-            9 => Self::Abs,
-            10 => Self::Add,
-            11 => Self::Sub,
-            12 => Self::Div,
-            14 => Self::Neg,
-            15 => Self::Eq,
-            18 => Self::Drop,
-            20 => Self::Put,
-            21 => Self::Get,
-            22 => Self::IfElse,
-            23 => Self::Random,
-            24 => Self::Mul,
-            26 => Self::Sqrt,
-            27 => Self::Dup,
-            28 => Self::Exch,
-            29 => Self::Index,
-            30 => Self::Roll,
-            34 => Self::HFlex,
-            35 => Self::Flex,
-            36 => Self::HFlex1,
-            37 => Self::Flex1,
-            _ => return None,
-        })
-    }
+operators! {
+    |cff2|
+    HStem(1, "hstem") => HSTEM,
+    VStem(3, "vstem") => VSTEM,
+    HStemHm(18, "hstemhm") => HSTEMHM,
+    VStemHm(23, "vstemhm") => VSTEMHM,
+    HintMask(19, "hintmask") => HINTMASK,
+    CntrMask(20, "cntrmask") => CNTRMASK,
+    RMoveTo(21, "rmoveto") => RMOVETO,
+    HMoveTo(22, "hmoveto") => HMOVETO,
+    VMoveTo(4, "vmoveto") => VMOVETO,
+    RLineTo(5, "rlineto") => RLINETO,
+    HLineTo(6, "hlineto") => HLINETO,
+    VLineTo(7, "vlineto") => VLINETO,
+    RRCurveTo(8, "rrcurveto") => RRCURVETO,
+    RCurveLine(24, "rcurveline") => RCURVELINE,
+    RLineCurve(25, "rlinecurve") => RLINECURVE,
+    VVCurveTo(26, "vvcurveto") => VVCURVETO,
+    HHCurveTo(27, "hhcurveto") => HHCURVETO,
+    VHCurveTo(30, "vhcurveto") => VHCURVETO,
+    HVCurveTo(31, "hvcurveto") => HVCURVETO,
+    CallSubr(10, "callsubr") => CALLSUBR,
+    CallGSubr(29, "callgsubr") => CALLGSUBR,
+    Return(11, "return") => RETURN if !cff2,
+    EndChar(14, "endchar") => ENDCHAR if !cff2,
+    VsIndex(15, "vsindex") => VSINDEX if cff2,
+    Blend(16, "blend") => BLEND if cff2;
+    Flex(35, "flex") => FLEX,
+    HFlex(34, "hflex") => HFLEX,
+    Flex1(37, "flex1") => FLEX1,
+    HFlex1(36, "hflex1") => HFLEX1,
+    DotSection(0, "dotsection"),
+    And(3, "and"),
+    Or(4, "or"),
+    Not(5, "not"),
+    Abs(9, "abs"),
+    Add(10, "add"),
+    Sub(11, "sub"),
+    Div(12, "div"),
+    Neg(14, "neg"),
+    Eq(15, "eq"),
+    Drop(18, "drop"),
+    Put(20, "put"),
+    Get(21, "get"),
+    IfElse(22, "ifelse"),
+    Random(23, "random"),
+    Mul(24, "mul"),
+    Sqrt(26, "sqrt"),
+    Dup(27, "dup"),
+    Exch(28, "exch"),
+    Index(29, "index"),
+    Roll(30, "roll"),
 }
 
 /// The result of reading an operand after its first byte.

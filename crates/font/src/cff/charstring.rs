@@ -84,116 +84,6 @@ const fn truth(b: bool) -> Fixed {
 
 #[cfg(feature = "reference-trace")]
 impl CharstringOperator {
-    /// Every operator, in the order of the specification's tables.
-    const ALL: [Self; 50] = [
-        Self::HStem,
-        Self::VStem,
-        Self::HStemHm,
-        Self::VStemHm,
-        Self::HintMask,
-        Self::CntrMask,
-        Self::RMoveTo,
-        Self::HMoveTo,
-        Self::VMoveTo,
-        Self::RLineTo,
-        Self::HLineTo,
-        Self::VLineTo,
-        Self::RRCurveTo,
-        Self::RCurveLine,
-        Self::RLineCurve,
-        Self::VVCurveTo,
-        Self::HHCurveTo,
-        Self::VHCurveTo,
-        Self::HVCurveTo,
-        Self::CallSubr,
-        Self::CallGSubr,
-        Self::Return,
-        Self::EndChar,
-        Self::VsIndex,
-        Self::Blend,
-        Self::Flex,
-        Self::HFlex,
-        Self::Flex1,
-        Self::HFlex1,
-        Self::DotSection,
-        Self::And,
-        Self::Or,
-        Self::Not,
-        Self::Abs,
-        Self::Add,
-        Self::Sub,
-        Self::Div,
-        Self::Neg,
-        Self::Eq,
-        Self::Drop,
-        Self::Put,
-        Self::Get,
-        Self::IfElse,
-        Self::Random,
-        Self::Mul,
-        Self::Sqrt,
-        Self::Dup,
-        Self::Exch,
-        Self::Index,
-        Self::Roll,
-    ];
-
-    /// The operator's name in TN 5177.
-    const fn name(self) -> &'static str {
-        match self {
-            Self::HStem => "hstem",
-            Self::VStem => "vstem",
-            Self::HStemHm => "hstemhm",
-            Self::VStemHm => "vstemhm",
-            Self::HintMask => "hintmask",
-            Self::CntrMask => "cntrmask",
-            Self::RMoveTo => "rmoveto",
-            Self::HMoveTo => "hmoveto",
-            Self::VMoveTo => "vmoveto",
-            Self::RLineTo => "rlineto",
-            Self::HLineTo => "hlineto",
-            Self::VLineTo => "vlineto",
-            Self::RRCurveTo => "rrcurveto",
-            Self::RCurveLine => "rcurveline",
-            Self::RLineCurve => "rlinecurve",
-            Self::VVCurveTo => "vvcurveto",
-            Self::HHCurveTo => "hhcurveto",
-            Self::VHCurveTo => "vhcurveto",
-            Self::HVCurveTo => "hvcurveto",
-            Self::CallSubr => "callsubr",
-            Self::CallGSubr => "callgsubr",
-            Self::Return => "return",
-            Self::EndChar => "endchar",
-            Self::VsIndex => "vsindex",
-            Self::Blend => "blend",
-            Self::Flex => "flex",
-            Self::HFlex => "hflex",
-            Self::Flex1 => "flex1",
-            Self::HFlex1 => "hflex1",
-            Self::DotSection => "dotsection",
-            Self::And => "and",
-            Self::Or => "or",
-            Self::Not => "not",
-            Self::Abs => "abs",
-            Self::Add => "add",
-            Self::Sub => "sub",
-            Self::Div => "div",
-            Self::Neg => "neg",
-            Self::Eq => "eq",
-            Self::Drop => "drop",
-            Self::Put => "put",
-            Self::Get => "get",
-            Self::IfElse => "ifelse",
-            Self::Random => "random",
-            Self::Mul => "mul",
-            Self::Sqrt => "sqrt",
-            Self::Dup => "dup",
-            Self::Exch => "exch",
-            Self::Index => "index",
-            Self::Roll => "roll",
-        }
-    }
-
     const fn bit(self) -> u64 {
         1 << self as u8
     }
@@ -223,7 +113,8 @@ impl OperatorSet {
     /// them, in the order of their tables.
     pub fn names(self) -> impl Iterator<Item = &'static str> {
         CharstringOperator::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .filter(move |op| self.0 & op.bit() != 0)
             .map(CharstringOperator::name)
     }
