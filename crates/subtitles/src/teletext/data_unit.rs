@@ -40,12 +40,6 @@ impl DataUnitKind {
 /// One EBU teletext data unit with its packet in transmission bit order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TeletextUnit {
-    pub kind: DataUnitKind,
-    /// `true` for the first field.
-    pub field_parity: bool,
-    /// VBI line within the field, `0` when undefined.
-    pub line_offset: u8,
-    pub framing_code: u8,
     /// Magazine and row address followed by the 40 data bytes, bit b1 in the
     /// least significant position of each byte.
     pub packet: [u8; 42],
@@ -65,13 +59,7 @@ impl TeletextUnit {
             // EN 300 472 puts the first transmitted bit in the most significant position.
             *out = byte.reverse_bits();
         }
-        Some(Self {
-            kind,
-            field_parity: unit[2] & 0x20 != 0,
-            line_offset: unit[2] & 0x1F,
-            framing_code: unit[3],
-            packet,
-        })
+        Some(Self { packet })
     }
 }
 
@@ -85,9 +73,6 @@ mod tests {
         unit[..4].copy_from_slice(&[0x03, 0x2C, 0xE7, 0xE4]);
         unit[4] = 0xA8;
         let parsed = TeletextUnit::parse(&unit).expect("teletext unit");
-        assert_eq!(parsed.kind, DataUnitKind::Subtitle);
-        assert!(parsed.field_parity);
-        assert_eq!(parsed.line_offset, 7);
         assert_eq!(parsed.packet[0], 0x15);
         unit[1] = 0x2B;
         assert_eq!(TeletextUnit::parse(&unit), None);
