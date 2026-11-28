@@ -122,31 +122,16 @@ impl Default for Header {
     }
 }
 
-/// Time grid and quantizer resolution of one SBR channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Grid {
-    num_env: usize,
-    t_env: [usize; 6],
-    num_noise: usize,
-    t_q: [usize; 3],
-    transient: Option<u8>,
-    freq_res: [bool; 6],
-    amp_res: bool,
-}
-
-impl Default for Grid {
-    fn default() -> Self {
-        Self {
-            num_env: 0,
-            t_env: [0; 6],
-            num_noise: 0,
-            t_q: [0; 3],
-            transient: None,
-            freq_res: [false; 6],
-            amp_res: false,
-        }
-    }
-}
+/// Fields saved while reading a payload that can be refused.
+type SavedGrid = (
+    usize,
+    [usize; 6],
+    usize,
+    [usize; 3],
+    Option<u8>,
+    [bool; 6],
+    bool,
+);
 
 /// Per-channel SBR data and state.
 #[derive(Debug)]
@@ -247,26 +232,39 @@ impl Chan {
         })
     }
 
-    fn grid(&self) -> Grid {
-        Grid {
-            num_env: self.num_env,
-            t_env: self.t_env,
-            num_noise: self.num_noise,
-            t_q: self.t_q,
-            transient: u8::try_from(self.l_a).ok(),
-            freq_res: self.freq_res,
-            amp_res: self.amp_res,
-        }
+    fn save_grid(&self) -> SavedGrid {
+        (
+            self.num_env,
+            self.t_env,
+            self.num_noise,
+            self.t_q,
+            u8::try_from(self.l_a).ok(),
+            self.freq_res,
+            self.amp_res,
+        )
     }
 
-    fn set_grid(&mut self, grid: Grid) {
-        self.num_env = grid.num_env;
-        self.t_env = grid.t_env;
-        self.num_noise = grid.num_noise;
-        self.t_q = grid.t_q;
-        self.l_a = grid.transient.map_or(-1, i32::from);
-        self.freq_res = grid.freq_res;
-        self.amp_res = grid.amp_res;
+    fn restore_grid(
+        &mut self,
+        (num_env, t_env, num_noise, t_q, transient, freq_res, amp_res): SavedGrid,
+    ) {
+        (
+            self.num_env,
+            self.t_env,
+            self.num_noise,
+            self.t_q,
+            self.l_a,
+            self.freq_res,
+            self.amp_res,
+        ) = (
+            num_env,
+            t_env,
+            num_noise,
+            t_q,
+            transient.map_or(-1, i32::from),
+            freq_res,
+            amp_res,
+        );
     }
 
     fn reset_signal(&mut self) {
@@ -537,8 +535,11 @@ impl Sbr {
 
     fn parse_body(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
         let previous = match &self.channels {
-            Channels::Single { channel, .. } => [channel.grid(), Grid::default()],
-            Channels::Pair(pair) => pair.each_ref().map(Chan::grid),
+            Channels::Single { channel, .. } => [
+                channel.save_grid(),
+                (0, [0; 6], 0, [0; 3], None, [false; 6], false),
+            ],
+            Channels::Pair(pair) => pair.each_ref().map(Chan::save_grid),
         };
         let coupling = self.coupling;
         let Some(running) = &self.running else {
@@ -568,16 +569,12 @@ impl Sbr {
         if result.is_ok() {
             self.data_ok = true;
             for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
-                channel.l_a_prev = if grid.transient == Some(grid.num_env as u8) {
-                    0
-                } else {
-                    -1
-                };
+                channel.l_a_prev = if grid.4 == Some(grid.0 as u8) { 0 } else { -1 };
             }
         } else {
             self.coupling = coupling;
             for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
-                channel.set_grid(grid);
+                channel.restore_grid(grid);
             }
         }
         result
@@ -617,7 +614,7 @@ impl Sbr {
         if br.bit() {
             br.skip(4);
         }
-        c.set_grid(parse_grid(br)?);
+        parse_grid(br, c)?;
         parse_dtdf(br, c);
         parse_invf(br, c, ft.n_q);
         parse_envelope(br, c, ft, amp, false)?;
@@ -645,9 +642,8 @@ impl Sbr {
         }
         *coupling = br.bit();
         if *coupling {
-            let grid = parse_grid(br)?;
-            c0.set_grid(grid);
-            c1.set_grid(grid);
+            parse_grid(br, c0)?;
+            c1.restore_grid(c0.save_grid());
             parse_dtdf(br, c0);
             parse_dtdf(br, c1);
             parse_invf(br, c0, ft.n_q);
@@ -657,8 +653,8 @@ impl Sbr {
             parse_envelope(br, c1, ft, amp, true)?;
             parse_noise(br, c1, ft, true)?;
         } else {
-            c0.set_grid(parse_grid(br)?);
-            c1.set_grid(parse_grid(br)?);
+            parse_grid(br, c0)?;
+            parse_grid(br, c1)?;
             parse_dtdf(br, c0);
             parse_dtdf(br, c1);
             parse_invf(br, c0, ft.n_q);
@@ -876,8 +872,10 @@ fn prepare_synthesis(ch: &mut Chan, x: &mut [[Cpx; 64]], (kx, m): (usize, usize)
 }
 
 /// sbr_grid() and the derived time borders (4.6.18.3.3).
-fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
-    let mut grid = Grid::default();
+fn parse_grid(br: &mut CachedBitReader<'_>, channel: &mut Chan) -> Result<()> {
+    channel.freq_res.fill(false);
+    channel.t_env.fill(0);
+    channel.t_q.fill(0);
     let class = FrameClass::read(br);
     let mut rel0 = [0usize; 4];
     let mut rel1 = [0usize; 4];
@@ -893,7 +891,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
                 return Err(DecodeError::Invalid("SBR FIXFIX envelopes"));
             }
             let fr = br.bit();
-            grid.freq_res[..num_env].fill(fr);
+            channel.freq_res[..num_env].fill(fr);
             abs0 = 0;
             abs1 = NUM_TIME_SLOTS;
             nrel0 = num_env - 1;
@@ -911,7 +909,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
             }
             pointer = br.read(ptr_bits(num_env)) as usize;
             for e in 0..num_env {
-                grid.freq_res[num_env - 1 - e] = br.bit();
+                channel.freq_res[num_env - 1 - e] = br.bit();
             }
             abs0 = 0;
         }
@@ -923,7 +921,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
                 *r = 2 * br.read(2) as usize + 2;
             }
             pointer = br.read(ptr_bits(num_env)) as usize;
-            for f in &mut grid.freq_res[..num_env] {
+            for f in &mut channel.freq_res[..num_env] {
                 *f = br.bit();
             }
             abs1 = NUM_TIME_SLOTS;
@@ -944,7 +942,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
                 *r = 2 * br.read(2) as usize + 2;
             }
             pointer = br.read(ptr_bits(num_env)) as usize;
-            for f in &mut grid.freq_res[..num_env] {
+            for f in &mut channel.freq_res[..num_env] {
                 *f = br.bit();
             }
         }
@@ -952,26 +950,26 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
     if pointer > num_env {
         return Err(DecodeError::Invalid("SBR bs_pointer"));
     }
-    grid.num_env = num_env;
-    grid.t_env[0] = abs0;
-    grid.t_env[num_env] = abs1;
+    channel.num_env = num_env;
+    channel.t_env[0] = abs0;
+    channel.t_env[num_env] = abs1;
     for l in 1..=nrel0 {
-        grid.t_env[l] = grid.t_env[l - 1] + rel0[l - 1];
+        channel.t_env[l] = channel.t_env[l - 1] + rel0[l - 1];
     }
     let mut l = num_env;
     for &r in &rel1[..nrel1] {
         l -= 1;
-        grid.t_env[l] = grid.t_env[l + 1] - r.min(grid.t_env[l + 1]);
+        channel.t_env[l] = channel.t_env[l + 1] - r.min(channel.t_env[l + 1]);
     }
     for l in 0..num_env {
-        if grid.t_env[l] >= grid.t_env[l + 1] {
+        if channel.t_env[l] >= channel.t_env[l + 1] {
             return Err(DecodeError::Invalid("SBR time borders"));
         }
     }
-    grid.num_noise = if num_env > 1 { 2 } else { 1 };
-    grid.t_q[0] = grid.t_env[0];
+    channel.num_noise = if num_env > 1 { 2 } else { 1 };
+    channel.t_q[0] = channel.t_env[0];
     if num_env == 1 {
-        grid.t_q[1] = grid.t_env[1];
+        channel.t_q[1] = channel.t_env[1];
     } else {
         let mid = match class {
             FrameClass::FixFix => num_env / 2,
@@ -992,19 +990,20 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
                 }
             }
         };
-        grid.t_q[1] = grid.t_env[mid];
-        grid.t_q[2] = grid.t_env[num_env];
+        channel.t_q[1] = channel.t_env[mid];
+        channel.t_q[2] = channel.t_env[num_env];
     }
-    grid.transient = match class {
+    let transient = match class {
         FrameClass::VarFix if pointer > 1 => Some((pointer - 1) as u8),
         FrameClass::FixVar | FrameClass::VarVar if pointer > 0 => {
             Some((num_env + 1 - pointer) as u8)
         }
         _ => None,
     };
+    channel.l_a = transient.map_or(-1, i32::from);
     // FIXFIX with a single envelope uses 1.5 dB resolution regardless of bs_amp_res
-    grid.amp_res = !(class == FrameClass::FixFix && num_env == 1);
-    Ok(grid)
+    channel.amp_res = !(class == FrameClass::FixFix && num_env == 1);
+    Ok(())
 }
 
 fn ptr_bits(num_env: usize) -> u32 {
@@ -1546,13 +1545,16 @@ mod tests {
             tables,
             tables_changed: false,
         });
-        let grid = Grid {
-            num_env: 1,
-            t_env: [0, 19, 0, 0, 0, 0],
-            transient: Some(1),
-            ..Grid::default()
-        };
-        sbr.channels.analysed_mut()[0].set_grid(grid);
+        let grid = (
+            1,
+            [0, 19, 0, 0, 0, 0],
+            0,
+            [0; 3],
+            Some(1),
+            [false; 6],
+            false,
+        );
+        sbr.channels.analysed_mut()[0].restore_grid(grid);
         let no_header = [0; 8]; // FIXFIX, one envelope, absolute deltas
         let new_header = [0x8b, 0x81, 0x04, 0, 0, 0, 0, 0]; // new start frequency
         for (data, bits) in [
@@ -1566,7 +1568,7 @@ mod tests {
                 sbr.parse(&mut reader, false, bits),
                 Err(DecodeError::Invalid(_))
             ));
-            assert_eq!(sbr.channels.analysed_mut()[0].grid(), grid);
+            assert_eq!(sbr.channels.analysed_mut()[0].save_grid(), grid);
             assert_eq!(sbr.channels.analysed_mut()[0].l_a_prev, -1);
             let running = sbr.running.as_ref().unwrap();
             assert_eq!(running.header, previous);
