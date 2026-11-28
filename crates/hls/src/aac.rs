@@ -1,7 +1,10 @@
 //! Access units for explicitly selected TS AAC ADTS carriage (PMT stream type
 //! 0x0f). PES boundaries are transport boundaries, even inside an ADTS header.
 use crate::pes::{clock_describes, lane_track, pes_time};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    num::NonZeroU32,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, Time, WorkBudget};
 use triergon_framing::aac::{self, AacAdtsHeader};
 use triergon_mpegts::compat::pes::Carriage;
@@ -42,6 +45,12 @@ pub struct HlsAacFrame {
 struct Clock {
     pts: Option<Time>,
     dts: Option<Time>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FrameHeader {
+    rate: NonZeroU32,
+    length: u16,
 }
 
 #[derive(Debug)]
@@ -165,7 +174,7 @@ pub struct HlsAac {
     frame_clock: Clock,
     prefix: [u8; PREFIX_BYTES],
     prefix_used: usize,
-    header: Option<AacAdtsHeader>,
+    header: Option<FrameHeader>,
     duration: Option<(u32, Time)>,
     frame: BudgetVec<u8>,
     // Combining the AVC and AAC EOF flags with their errors raises gated progressive counts by 0.144%.
@@ -354,7 +363,7 @@ impl HlsAac {
                 return Err(Error::Cancelled);
             }
             if let Some(header) = self.header {
-                if self.frame.len() == usize::from(header.frame_length()) {
+                if self.frame.len() == usize::from(header.length) {
                     if !work.try_charge(1) {
                         return Ok(AssemblyStep::Yield);
                     }
@@ -379,7 +388,7 @@ impl HlsAac {
                 && input.try_coalesce(
                     &self.pool,
                     self.maximum_frame_bytes,
-                    usize::from(header.frame_length()),
+                    usize::from(header.length),
                     work,
                     cancel,
                 )?
@@ -428,7 +437,7 @@ impl HlsAac {
             }
 
             let needed = if let Some(header) = self.header {
-                let length = usize::from(header.frame_length());
+                let length = usize::from(header.length);
                 if self.frame.is_empty() {
                     let body = length - PREFIX_BYTES;
                     // A split prefix consumes at most six bytes of its last
@@ -475,14 +484,15 @@ impl HlsAac {
         }
     }
 
-    fn inspect_prefix(&self) -> Result<AacAdtsHeader> {
+    fn inspect_prefix(&self) -> Result<FrameHeader> {
         let header = aac::inspect_adts_header(&self.prefix)?;
         if header.syncword() != 0xfff || header.layer() != 0 {
             return Err(Error::Invalid("ADTS sync/layer"));
         }
-        if header.coded_frequency_hz().is_none() {
-            return Err(Error::Invalid("ADTS sampling index"));
-        }
+        let rate = header
+            .coded_frequency_hz()
+            .and_then(NonZeroU32::new)
+            .ok_or(Error::Invalid("ADTS sampling index"))?;
         if header.profile_code() != 1 {
             return Err(Error::Unsupported("ADTS non-LC profile"));
         }
@@ -499,17 +509,19 @@ impl HlsAac {
                 maximum: self.maximum_frame_bytes,
             });
         }
-        Ok(header)
+        Ok(FrameHeader {
+            rate,
+            length: header.frame_length(),
+        })
     }
 
     fn publish(
         &mut self,
-        header: AacAdtsHeader,
+        header: FrameHeader,
         shared: Option<Bytes>,
     ) -> Result<AssemblyStep<HlsAacFrame>> {
-        let rate = header
-            .coded_frequency_hz()
-            .ok_or(Error::Invalid("ADTS sampling index"))?;
+        let rate = header.rate.get();
+        let header = aac::inspect_adts_header(&self.prefix)?;
         let duration = match self.duration {
             Some((cached_rate, duration)) if cached_rate == rate => duration,
             _ => {
