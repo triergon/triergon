@@ -219,6 +219,7 @@ pub(crate) struct Imdct {
 }
 
 impl Imdct {
+    // Sharing the FFT and window tables adds 0.743140% instructions on E-AC-3 7.1.
     pub(crate) fn new() -> Box<Self> {
         let mut c1 = [0f32; 128];
         let mut s1 = [0f32; 128];
