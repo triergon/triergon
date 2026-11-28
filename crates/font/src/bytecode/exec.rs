@@ -980,23 +980,7 @@ impl Machine<'_> {
                 0x71 => 16,
                 _ => 32,
             })?,
-            0x73..=0x75 => {
-                let range = i32::from(op - 0x73) * 16;
-                let n = self.pop();
-                for _ in 0..n.max(0) {
-                    if self.stack.len() < 2 {
-                        break;
-                    }
-                    let c = self.pop();
-                    let arg = self.pop();
-                    let amount = self.delta(arg, range);
-                    let slot = usize::try_from(c).ok().and_then(|c| self.cvt.get_mut(c));
-                    if let (Some(amount), Some(slot)) = (amount, slot) {
-                        *slot = slot.wrapping_add(amount);
-                    }
-                    self.charge(1)?;
-                }
-            }
+            0x73..=0x75 => self.delta_control_values(op)?,
             // Observed: the delta base keeps the low 16 bits of SDB's value,
             // and an SDS outside 0 to 6 is an error (`delta-base-extremes`,
             // `delta-base-wide`, `delta-shift`).
@@ -1036,32 +1020,8 @@ impl Machine<'_> {
             0x7A => self.state.round = Round::Off,
             0x7C => self.state.round = Round::UpToGrid,
             0x7D => self.state.round = Round::DownToGrid,
-            0x80 => {
-                let count = self.looped(0)?.unwrap_or(0);
-                for _ in 0..count {
-                    if let Some(p) = self.pop_point(0) {
-                        self.zone_mut(0).flags.as_mut_slice()[p] ^= ON_CURVE;
-                    }
-                }
-            }
-            0x81 | 0x82 => {
-                let high = self.pop();
-                let low = self.pop();
-                let len = self.zone(0).len();
-                let (Ok(low), Ok(high)) = (usize::try_from(low), usize::try_from(high)) else {
-                    return Ok(());
-                };
-                if low <= high && high < len {
-                    self.charge(high - low + 1)?;
-                    for f in &mut self.zone_mut(0).flags.as_mut_slice()[low..=high] {
-                        if op == 0x81 {
-                            *f |= ON_CURVE;
-                        } else {
-                            *f &= !ON_CURVE;
-                        }
-                    }
-                }
-            }
+            0x80 => self.flip_points()?,
+            0x81 | 0x82 => self.set_point_flags(op)?,
             0x88 => {
                 let selector = self.pop();
                 self.push_value(get_info(selector, self.size.symmetric))?;
@@ -1081,6 +1041,55 @@ impl Machine<'_> {
             0xC0..=0xDF => self.move_direct_relative(op),
             0xE0..=0xFF => self.move_indirect_relative(op),
             _ => return Err(Stop::Program),
+        }
+        Ok(())
+    }
+
+    fn delta_control_values(&mut self, op: u8) -> Run {
+        let range = i32::from(op - 0x73) * 16;
+        let n = self.pop();
+        for _ in 0..n.max(0) {
+            if self.stack.len() < 2 {
+                break;
+            }
+            let c = self.pop();
+            let arg = self.pop();
+            let amount = self.delta(arg, range);
+            let slot = usize::try_from(c).ok().and_then(|c| self.cvt.get_mut(c));
+            if let (Some(amount), Some(slot)) = (amount, slot) {
+                *slot = slot.wrapping_add(amount);
+            }
+            self.charge(1)?;
+        }
+        Ok(())
+    }
+
+    fn flip_points(&mut self) -> Run {
+        let count = self.looped(0)?.unwrap_or(0);
+        for _ in 0..count {
+            if let Some(p) = self.pop_point(0) {
+                self.zone_mut(0).flags.as_mut_slice()[p] ^= ON_CURVE;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_point_flags(&mut self, op: u8) -> Run {
+        let high = self.pop();
+        let low = self.pop();
+        let len = self.zone(0).len();
+        let (Ok(low), Ok(high)) = (usize::try_from(low), usize::try_from(high)) else {
+            return Ok(());
+        };
+        if low <= high && high < len {
+            self.charge(high - low + 1)?;
+            for f in &mut self.zone_mut(0).flags.as_mut_slice()[low..=high] {
+                if op == 0x81 {
+                    *f |= ON_CURVE;
+                } else {
+                    *f &= !ON_CURVE;
+                }
+            }
         }
         Ok(())
     }
