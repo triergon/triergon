@@ -160,12 +160,16 @@ impl Configuration {
     }
 }
 #[derive(Debug)]
+enum Seal {
+    Pending(BudgetVec<Track>),
+    Sealed(Configuration),
+}
+#[derive(Debug)]
 pub(crate) struct ConfigurationJob {
     pool: Budget,
-    tracks: Option<BudgetVec<Track>>,
+    seal: Seal,
     generation: u64,
     revision: u64,
-    result: Option<Configuration>,
     failed: bool,
     states: Option<CodecStates>,
     webm_vp9_t35: bool,
@@ -180,10 +184,9 @@ impl ConfigurationJob {
     ) -> Self {
         Self {
             pool: pool.clone(),
-            tracks: Some(tracks),
+            seal: Seal::Pending(tracks),
             generation,
             revision,
-            result: None,
             failed: false,
             states: None,
             webm_vp9_t35: false,
@@ -213,9 +216,10 @@ impl ConfigurationJob {
             self.failed = true;
             return Err(error);
         }
-        if let Some(result) = &self.result {
-            return Ok(ParseStep::Event(result.clone()));
-        }
+        let tracks = match &mut self.seal {
+            Seal::Pending(tracks) => tracks,
+            Seal::Sealed(result) => return Ok(ParseStep::Event(result.clone())),
+        };
         if !work.try_charge(1) {
             return Ok(ParseStep::Yield);
         }
@@ -238,7 +242,7 @@ impl ConfigurationJob {
                 return Err(error);
             }
         };
-        let tracks = self.tracks.take().required("missing validated tracks")?;
+        let tracks = std::mem::replace(tracks, BudgetVec::new(&self.pool));
         let data = Arc::new(Data {
             tracks,
             pool: self.pool.clone(),
@@ -251,7 +255,7 @@ impl ConfigurationJob {
             revision: self.revision,
             states: self.states.clone(),
         };
-        self.result = Some(result.clone());
+        self.seal = Seal::Sealed(result.clone());
         Ok(ParseStep::Event(result))
     }
 }
@@ -290,12 +294,23 @@ impl crate::storage::usage::Storage for Configuration {
         }
     }
 }
-crate::storage::usage::storage!(ConfigurationJob, |s| [
-    s.tracks,
-    crate::storage::usage::Tracks(s.tracks.as_ref().map_or(&[][..], BudgetVec::as_slice)),
-    s.result,
-    s.states
-]);
+crate::storage::usage::storage!(ConfigurationJob, |s| [s.seal, s.states]);
+impl crate::storage::usage::Storage for Seal {
+    fn storage_slots(&self) -> Result<usize> {
+        use crate::storage::usage::{Tracks, slots};
+        match self {
+            Self::Pending(tracks) => slots(&[tracks, &Tracks(tracks.as_slice())]),
+            Self::Sealed(configuration) => configuration.storage_slots(),
+        }
+    }
+    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
+        use crate::storage::usage::{Tracks, owner};
+        match self {
+            Self::Pending(tracks) => owner(&[tracks, &Tracks(tracks.as_slice())], index),
+            Self::Sealed(configuration) => configuration.storage_owner(index),
+        }
+    }
+}
 
 /// Where a track's effective initialization record comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
