@@ -799,10 +799,10 @@ impl Lane {
             }
             // Outlining the fragment-copy arm added 0.290% to H.262 frame reads.
             if let Some(incomplete) = self.incomplete.as_mut() {
-                if incomplete.reader_storage.is_none() {
+                let Some(reader_storage) = incomplete.reader_storage else {
                     return Ok(LaneStep::DeferredFragment);
-                }
-                if !incomplete.copy(self.pieces.as_slice(), work, cancel)? {
+                };
+                if !incomplete.copy(reader_storage, self.pieces.as_slice(), work, cancel)? {
                     return Ok(LaneStep::Yield);
                 }
                 let count = incomplete.origins;

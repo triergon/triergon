@@ -88,16 +88,26 @@ impl FragmentKind {
 pub(super) struct Incomplete {
     pub(super) kind: FragmentKind,
     pub(super) range: Range<u64>,
-    pub(super) buffer: Option<BudgetVec<u8>>,
+    buffer: BudgetVec<u8>,
     pub(super) bytes: Option<Bytes>,
-    pub(super) prepared: bool,
-    pub(super) piece: usize,
-    pub(super) span: Option<usize>,
-    pub(super) span_start: usize,
-    pub(super) copied: usize,
-    pub(super) covered: usize,
+    stage: FragmentStage,
+    piece: usize,
+    span_start: usize,
+    copied: usize,
+    covered: usize,
     pub(super) origins: usize,
+    /// The reader's other storage, once the reader has audited it.
     pub(super) reader_storage: Option<usize>,
+}
+
+/// How far the copy of an unfinished tail has come.
+#[derive(Clone, Copy)]
+enum FragmentStage {
+    /// Measuring the tail's coverage and origins; `span` is the span of the current piece, or
+    /// `None` before its first.
+    Scan { span: Option<usize> },
+    /// The buffer is reserved; copying from span `span` of the current piece.
+    Copy { span: usize },
 }
 
 impl Incomplete {
@@ -105,11 +115,10 @@ impl Incomplete {
         Self {
             kind,
             range,
-            buffer: Some(BudgetVec::new(pool)),
+            buffer: BudgetVec::new(pool),
             bytes: None,
-            prepared: false,
+            stage: FragmentStage::Scan { span: None },
             piece: 0,
-            span: None,
             span_start: 0,
             copied: 0,
             covered: 0,
@@ -118,8 +127,19 @@ impl Incomplete {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn scan_complete(&self, pieces: usize) -> bool {
+        matches!(self.stage, FragmentStage::Scan { .. }) && self.piece == pieces
+    }
+
+    #[cfg(test)]
+    pub(super) fn copy_complete(&self, pieces: usize) -> bool {
+        matches!(self.stage, FragmentStage::Copy { .. }) && self.piece == pieces
+    }
+
     fn scan(
         &mut self,
+        mut span: Option<usize>,
         pieces: &[Piece],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -129,12 +149,13 @@ impl Incomplete {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
+                self.stage = FragmentStage::Scan { span };
                 return Ok(false);
             }
             let pes = piece.source.pes();
-            if let Some(index) = self.span {
-                if let Some(span) = pes.spans().get(index) {
-                    let length = span.as_ref().len();
+            if let Some(index) = span {
+                if let Some(payload) = pes.spans().get(index) {
+                    let length = payload.as_ref().len();
                     let begin = piece
                         .range
                         .start
@@ -151,38 +172,33 @@ impl Incomplete {
                         .checked_add(usize::try_from(count).map_err(|_| Error::Overflow)?)
                         .ok_or(Error::Overflow)?;
                     self.span_start = self.span_start.checked_add(length).ok_or(Error::Overflow)?;
-                    self.span = Some(index + 1);
+                    span = Some(index + 1);
                 } else {
                     self.piece += 1;
-                    self.span = None;
+                    span = None;
                     self.span_start = 0;
                 }
             } else {
                 if piece.range.start < self.range.end && self.range.start < piece.range.end {
                     self.origins += 1;
                 }
-                self.span = Some(0);
+                span = Some(0);
             }
+            self.stage = FragmentStage::Scan { span };
         }
         Ok(true)
     }
 
-    // Cold refusals here and in `copy` measured +0.215% on MPEG-2 video: both inline into
-    // `Lane::step`.
-    #[expect(
-        clippy::expect_used,
-        reason = "typing the fragment copy +0.04 to +0.26%, cold refusals +0.215%"
-    )]
+    /// Reserves the buffer once the scan is complete; `false` when the work grant is spent.
     fn prepare(
         &mut self,
+        span: Option<usize>,
+        reader_storage: usize,
         pieces: &[Piece],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if self.prepared {
-            return Ok(true);
-        }
-        if !self.scan(pieces, work, cancel)? || !work.try_charge(1) {
+        if !self.scan(span, pieces, work, cancel)? || !work.try_charge(1) {
             return Ok(false);
         }
         let size =
@@ -196,33 +212,29 @@ impl Incomplete {
         let minimum = self
             .origins
             .checked_mul(size_of::<PayloadSource>())
-            .and_then(|n| n.checked_add(self.reader_storage.expect("audited reader storage")))
+            .and_then(|n| n.checked_add(reader_storage))
             .and_then(|n| n.checked_add(size))
             .and_then(|n| n.checked_add(Bytes::owner_overhead_bytes()))
             .and_then(|n| n.checked_add(publication))
             .ok_or(Error::Overflow)?;
-        let buffer = self.buffer.as_mut().expect("incomplete fragment buffer");
-        if minimum > buffer.budget().limit() {
+        let limit = self.buffer.budget().limit();
+        if minimum > limit {
             return Err(Error::Limit {
                 requested: minimum,
-                maximum: buffer.budget().limit(),
+                maximum: limit,
             });
         }
-        buffer.try_reserve_exact(size)?;
-        self.prepared = true;
+        self.buffer.try_reserve_exact(size)?;
+        self.stage = FragmentStage::Copy { span: 0 };
         self.piece = 0;
-        self.span = Some(0);
         self.span_start = 0;
         Ok(true)
     }
 
-    // Keeping the cursors and buffer live across the copy measured +0.137%, cold refusals +0.215%.
-    #[expect(
-        clippy::expect_used,
-        reason = "typing the fragment copy +0.04 to +0.26%, cold refusals +0.215%"
-    )]
+    /// Copies the validated tail after the reader's audit of `reader_storage` bytes.
     pub(super) fn copy(
         &mut self,
+        reader_storage: usize,
         pieces: &[Piece],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -230,20 +242,26 @@ impl Incomplete {
         if self.bytes.is_some() {
             return Ok(true);
         }
-        if !self.prepare(pieces, work, cancel)? {
-            return Ok(false);
-        }
+        let mut index = match self.stage {
+            FragmentStage::Scan { span } => {
+                if !self.prepare(span, reader_storage, pieces, work, cancel)? {
+                    return Ok(false);
+                }
+                0
+            }
+            FragmentStage::Copy { span } => span,
+        };
         while let Some(piece) = pieces.get(self.piece) {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let index = self.span.expect("prepared span cursor");
             let Some(span) = piece.source.pes().spans().get(index) else {
                 if !work.try_charge(1) {
                     return Ok(false);
                 }
                 self.piece += 1;
-                self.span = Some(0);
+                index = 0;
+                self.stage = FragmentStage::Copy { span: 0 };
                 self.span_start = 0;
                 continue;
             };
@@ -263,7 +281,8 @@ impl Incomplete {
                 if !work.try_charge(1) {
                     return Ok(false);
                 }
-                self.span = Some(index + 1);
+                index += 1;
+                self.stage = FragmentStage::Copy { span: index };
                 self.span_start = self
                     .span_start
                     .checked_add(bytes.len())
@@ -277,22 +296,22 @@ impl Incomplete {
                 return Ok(false);
             }
             let at = usize::try_from(start - begin).map_err(|_| Error::Overflow)? + self.copied;
-            self.buffer
-                .as_mut()
-                .expect("incomplete buffer")
-                .try_extend_from_slice(&bytes[at..at + count])?;
+            self.buffer.try_extend_from_slice(&bytes[at..at + count])?;
             self.copied += count;
         }
         if !work.try_charge(1) {
             return Ok(false);
         }
-        match self.buffer.take().expect("incomplete freeze").freeze() {
-            Ok(bytes) => self.bytes = Some(bytes),
+        let empty = BudgetVec::new(self.buffer.budget());
+        match std::mem::replace(&mut self.buffer, empty).freeze() {
+            Ok(bytes) => {
+                self.bytes = Some(bytes);
+                Ok(true)
+            }
             Err(error) => {
-                self.buffer = Some(error.value);
-                return Err(error.error);
+                self.buffer = error.value;
+                Err(error.error)
             }
         }
-        Ok(true)
     }
 }

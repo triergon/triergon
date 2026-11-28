@@ -62,13 +62,13 @@ fn checkpoint(reader: &Reader) -> Option<usize> {
     }
     reader.lanes.as_slice().iter().find_map(|lane| {
         if let Some(copy) = &lane.incomplete {
-            if !copy.prepared && copy.piece == lane.pieces.len() {
+            if copy.scan_complete(lane.pieces.len()) {
                 return Some(0);
             }
             if copy.bytes.is_some() {
                 return Some(2);
             }
-            if copy.prepared && copy.piece == lane.pieces.len() {
+            if copy.copy_complete(lane.pieces.len()) {
                 return Some(1);
             }
         }
