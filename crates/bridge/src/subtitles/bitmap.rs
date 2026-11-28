@@ -1,5 +1,8 @@
 //! Owned packet handoff to the PGS and DVD receivers. Each output keeps its
 //! packet's owner, and unknown clocks stay unknown.
+use super::{
+    BitmapQueueAction, MAXIMUM_QUEUE_RECTANGLES, MAXIMUM_QUEUE_SIDE, queue_canvas_dimensions,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -86,25 +89,18 @@ fn check<M>(pool: &Budget, scope: BitmapScope, input: &BitmapInput<M>) -> Result
     Ok(())
 }
 
-fn packet_queue_start_ns(clock: pgs::Clock) -> Result<i64> {
-    // A packet clock marks a missing time with the signed minimum.
+fn packet_queue_start_ns(clock: pgs::Clock) -> i64 {
     let known = |tick: &i64| *tick != i64::MIN;
-    let start = match clock.pts.filter(known).or_else(|| clock.dts.filter(known)) {
-        Some(tick) => clock
-            .timebase
-            .rescale(
-                tick,
-                TimeBase::new(1, 1_000_000_000)?,
-                Rounding::NearestAway,
-            )
-            .unwrap_or(i64::MIN),
-        None => 0,
-    };
-    Ok(start)
-}
-
-fn queue_canvas_dimensions(width: u32, height: u32) -> bool {
-    (160..=8192).contains(&width) && (160..=8192).contains(&height)
+    clock
+        .pts
+        .filter(known)
+        .or_else(|| clock.dts.filter(known))
+        .map_or(0, |tick| {
+            clock
+                .timebase
+                .rescale(tick, TimeBase::NANOSECONDS, Rounding::NearestAway)
+                .unwrap_or(i64::MIN)
+        })
 }
 #[expect(
     clippy::result_large_err,
@@ -173,16 +169,7 @@ pub struct PgsOutput<M> {
 }
 
 /// What a packet-clock bitmap queue does for one PGS output.
-#[derive(Clone, Copy, Debug)]
-pub enum PgsQueueAction<'a> {
-    /// An event without rectangles clears the track.
-    Clear {
-        /// The packet-clock time of the clear, in nanoseconds.
-        at_ns: i64,
-    },
-    /// Show a picture.
-    Show(PgsQueuePicture<'a>),
-}
+pub type PgsQueueAction<'a> = BitmapQueueAction<PgsQueuePicture<'a>>;
 
 /// A PGS picture for a packet-clock bitmap queue.
 #[derive(Clone, Copy, Debug)]
@@ -201,8 +188,8 @@ impl<'a> PgsQueuePicture<'a> {
         self.rectangles.iter().filter(|r| {
             r.width > 0
                 && r.height > 0
-                && r.width <= 8192
-                && r.height <= 8192
+                && u32::from(r.width) <= MAXIMUM_QUEUE_SIDE
+                && u32::from(r.height) <= MAXIMUM_QUEUE_SIDE
                 && r.stride >= r.width
                 && r.pixels().len()
                     >= usize::from(r.stride) * (usize::from(r.height) - 1) + usize::from(r.width)
@@ -214,14 +201,12 @@ impl<M> PgsOutput<M> {
     /// Project the receiver's first event to the packet-clock bitmap
     /// queue. A zero-rectangle event clears the track. An absent event or an
     /// event whose rectangles cannot be displayed leaves the queue unchanged.
-    pub fn packet_clock_action(&self) -> Result<Option<PgsQueueAction<'_>>> {
-        let Some(event) = self.decoded.subtitle() else {
-            return Ok(None);
-        };
-        let start_ns = packet_queue_start_ns(self.packet.input().clock)?;
+    pub fn packet_clock_action(&self) -> Option<PgsQueueAction<'_>> {
+        let event = self.decoded.subtitle()?;
+        let start_ns = packet_queue_start_ns(self.packet.input().clock);
         let rectangles = event.rectangles();
         if rectangles.is_empty() {
-            return Ok(Some(PgsQueueAction::Clear { at_ns: start_ns }));
+            return Some(PgsQueueAction::Clear { at_ns: start_ns });
         }
         let [width, height] = self.decoded.canvas;
         let canvas =
@@ -229,12 +214,12 @@ impl<M> PgsOutput<M> {
         let picture = PgsQueuePicture {
             start_ns,
             canvas,
-            rectangles: &rectangles[..rectangles.len().min(8)],
+            rectangles: &rectangles[..rectangles.len().min(MAXIMUM_QUEUE_RECTANGLES)],
         };
-        Ok(picture
+        picture
             .rectangles()
             .next()
-            .map(|_| PgsQueueAction::Show(picture)))
+            .map(|_| PgsQueueAction::Show(picture))
     }
 }
 
@@ -524,15 +509,13 @@ impl<M> DvdOutput<M> {
     /// then zero. The queue ends a picture when its track is superseded or
     /// cleared. Use `presentation` for DVD's explicit display offsets. The
     /// canvas is the configuration's, when the queue can place pictures on it.
-    pub fn packet_clock_picture(&self) -> Result<Option<DvdQueuePicture<'_>>> {
-        let Some(picture) = &self.picture else {
-            return Ok(None);
-        };
-        Ok(Some(DvdQueuePicture {
-            start_ns: packet_queue_start_ns(self.packet.input().clock)?,
+    pub fn packet_clock_picture(&self) -> Option<DvdQueuePicture<'_>> {
+        let picture = self.picture.as_ref()?;
+        Some(DvdQueuePicture {
+            start_ns: packet_queue_start_ns(self.packet.input().clock),
             canvas: self.canvas.filter(|&[w, h]| queue_canvas_dimensions(w, h)),
             picture,
-        }))
+        })
     }
 }
 
@@ -709,11 +692,7 @@ fn packet_milliseconds<M>(input: &BitmapInput<M>) -> Option<u32> {
     let ms = input
         .clock
         .timebase
-        .rescale(
-            duration,
-            TimeBase::new(1, 1_000).ok()?,
-            Rounding::NearestAway,
-        )
+        .rescale(duration, TimeBase::MILLISECONDS, Rounding::NearestAway)
         .ok()?;
     Some(u32::try_from(ms).unwrap_or(u32::MAX))
 }

@@ -132,7 +132,7 @@ fn vobsub_track_without_codec_private_decodes_with_the_receiver_defaults() {
         .provide(input)
         .unwrap_or_else(|e| panic!("{:?}", e.error));
     let output = dvd_next(&mut receiver, 1).unwrap();
-    let picture = output.packet_clock_picture().unwrap().unwrap();
+    let picture = output.packet_clock_picture().unwrap();
     assert_eq!(picture.start_ns, 9_000_000);
     assert_eq!(picture.canvas, None);
     assert_eq!(picture.picture.row(1).unwrap(), &[1]);
@@ -288,9 +288,7 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
             match pgs.step(&mut WorkBudget::new(1), &off()).unwrap() {
                 PgsStep::Yield => {}
                 PgsStep::Output(output) => {
-                    if let Some(PgsQueueAction::Show(picture)) =
-                        output.packet_clock_action().unwrap()
-                    {
+                    if let Some(PgsQueueAction::Show(picture)) = output.packet_clock_action() {
                         assert_eq!(picture.start_ns, 0);
                         assert_eq!(output.packet.input().duration, Some(25_000_000));
                         assert_eq!(pgs_count, pgs_segments.len());
@@ -320,7 +318,7 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
     dvd.provide(dvd_input)
         .unwrap_or_else(|e| panic!("{:?}", e.error));
     let dvd_output = dvd_next(&mut dvd, 1).unwrap();
-    let queued = dvd_output.packet_clock_picture().unwrap().unwrap();
+    let queued = dvd_output.packet_clock_picture().unwrap();
     assert_eq!(queued.start_ns, 9_000_000);
     assert_eq!(queued.canvas, Some([720, 480]));
     assert_eq!(queued.picture.row(1).unwrap(), &[1]);
@@ -637,7 +635,7 @@ fn matroska_bitmap_probe_matches_ffmpeg_startup_clocks() {
                             PgsStep::Yield => {}
                             PgsStep::Output(event) => {
                                 if let Some(PgsQueueAction::Show(picture)) =
-                                    event.packet_clock_action().unwrap()
+                                    event.packet_clock_action()
                                 {
                                     shown_at.push(picture.start_ns);
                                 }

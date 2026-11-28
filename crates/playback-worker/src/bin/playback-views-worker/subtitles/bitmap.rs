@@ -244,7 +244,7 @@ fn drain_pgs<M>(bridge: &mut PgsBridge<M>, records: &mut Records) -> Result<()> 
 }
 
 fn checked_pgs_queue<M>(output: &PgsOutput<M>) -> Result<Option<i64>> {
-    let action = output.packet_clock_action()?;
+    let action = output.packet_clock_action();
     let Some(event) = output.decoded.subtitle() else {
         return if action.is_none() {
             Ok(None)

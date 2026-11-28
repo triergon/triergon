@@ -233,7 +233,7 @@ fn ts_pgs_reaches_the_pgs_bridge() {
             match pgs.step(&mut WorkBudget::new(64), &off()).unwrap() {
                 PgsStep::Yield => {}
                 PgsStep::NeedPacket => break,
-                PgsStep::Output(output) => match output.packet_clock_action().unwrap() {
+                PgsStep::Output(output) => match output.packet_clock_action() {
                     Some(PgsQueueAction::Show(picture)) => {
                         let rect = picture.rectangles().next().unwrap();
                         actions.push((

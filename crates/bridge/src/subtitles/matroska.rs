@@ -16,8 +16,6 @@ use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{Decoder, Options, Status};
 use triergon_subtitles::{compat, dvb, pgs::Clock};
 
-const NS_PER_SECOND: u64 = 1_000_000_000;
-
 /// The bitmap subtitle codec of a Matroska track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatroskaBitmapCodec {
@@ -160,7 +158,7 @@ impl MatroskaBitmapTrack {
                 Codec::Dvb(dvb::SourceConfiguration::from_matroska_private(
                     output.pool(),
                     &raw,
-                    TimeBase::new(1, NS_PER_SECOND)?,
+                    TimeBase::NANOSECONDS,
                 )?)
             }
             _ => return Err(Error::Unsupported("Matroska bitmap subtitle codec")),
@@ -359,7 +357,7 @@ impl MatroskaBitmapTrack {
             clock: Clock {
                 pts: timing.pts,
                 dts: timing.dts,
-                timebase: TimeBase::new(1, NS_PER_SECOND)?,
+                timebase: TimeBase::NANOSECONDS,
             },
             duration: timing
                 .duration_ns

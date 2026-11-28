@@ -19,3 +19,24 @@ fn copy_prefix(output: &mut BudgetVec<u8>, bytes: &[u8], work: &mut WorkBudget) 
     }
     Ok(count)
 }
+
+/// A packet-clock bitmap queue's action. A clear removes the current picture.
+/// The bitmap adapters accept canvases from 160 to 8,192 pixels per side and
+/// inspect at most eight rectangles in decoder order.
+#[derive(Clone, Copy, Debug)]
+pub enum BitmapQueueAction<P> {
+    /// Clear the current picture.
+    Clear {
+        /// Time of the clear in nanoseconds.
+        at_ns: i64,
+    },
+    /// Display the picture.
+    Show(P),
+}
+
+const MAXIMUM_QUEUE_RECTANGLES: usize = 8;
+const MAXIMUM_QUEUE_SIDE: u32 = 8192;
+
+fn queue_canvas_dimensions(width: u32, height: u32) -> bool {
+    (160..=MAXIMUM_QUEUE_SIDE).contains(&width) && (160..=MAXIMUM_QUEUE_SIDE).contains(&height)
+}

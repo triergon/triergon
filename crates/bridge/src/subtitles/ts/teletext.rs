@@ -153,11 +153,7 @@ impl TeletextTsBridge {
             .bounded(&pes, pts)
             .map(|ticks| {
                 let ticks = i64::try_from(ticks).map_err(|_| Error::Overflow)?;
-                TimeBase::HZ_90000.rescale(
-                    ticks,
-                    TimeBase::new(1, 1_000_000)?,
-                    Rounding::NearestAway,
-                )
+                TimeBase::HZ_90000.rescale(ticks, TimeBase::MICROSECONDS, Rounding::NearestAway)
             })
             .transpose()?;
         self.pending = Some(Pending::Pes(PesData::new(pes, self.binding.pool()), pts));

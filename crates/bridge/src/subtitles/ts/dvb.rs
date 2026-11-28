@@ -6,6 +6,7 @@
 //! ([`PesParser`]) and decodes it. Matroska tracks feed the same decoder
 //! through [`MatroskaDvbPacket`](crate::subtitles::matroska::MatroskaDvbPacket).
 use crate::subtitles::ts::{PesBinding, PesData, Taken, TakenPes};
+use crate::subtitles::{BitmapQueueAction, MAXIMUM_QUEUE_RECTANGLES, queue_canvas_dimensions};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, Rounding, TimeBase, WorkBudget};
 use triergon_mpegts::psi::{CodecIdentification, ElementaryStream, descriptor_tag};
@@ -15,9 +16,6 @@ use triergon_subtitles::compat::dvb::{
     Decoder, Options, PesPacket, PesParser, PesProgress, Rect, Status, Subtitle,
 };
 use triergon_subtitles::dvb::{PacketEnvelope, Size, SourceConfiguration};
-
-/// The most rectangles a queued picture carries.
-const MAX_RECTANGLES: usize = 8;
 
 /// One selected service from one active PMT. A new playback generation, PMT
 /// epoch or TS clock discontinuity needs a new bridge.
@@ -68,16 +66,7 @@ pub struct DvbServiceSelection {
 }
 
 /// What a decoded subtitle asks of the bitmap queue.
-#[derive(Clone, Copy, Debug)]
-pub enum DvbQueueAction<'a> {
-    /// A subtitle without rectangles clears the screen.
-    Clear {
-        /// The packet-clock time of the clear, in nanoseconds.
-        at_ns: i64,
-    },
-    /// Show a subtitle.
-    Show(DvbQueuePicture<'a>),
-}
+pub type DvbQueueAction<'a> = BitmapQueueAction<DvbQueuePicture<'a>>;
 
 /// A subtitle with rectangles, borrowed from the decoder until its next call.
 #[derive(Clone, Copy, Debug)]
@@ -92,11 +81,11 @@ pub struct DvbQueuePicture<'a> {
 impl<'a> DvbQueuePicture<'a> {
     /// Indexed rectangles and their ARGB palettes, in the decoder's order.
     pub fn rectangles(self) -> impl Iterator<Item = Rect<'a>> {
-        self.subtitle.rects().take(MAX_RECTANGLES)
+        self.subtitle.rects().take(MAXIMUM_QUEUE_RECTANGLES)
     }
 }
 
-impl<'a> DvbQueueAction<'a> {
+impl<'a> BitmapQueueAction<DvbQueuePicture<'a>> {
     pub(crate) fn from_subtitle(subtitle: Subtitle<'a>) -> Self {
         let start_ns = subtitle.pts.map_or(0, |us| us.saturating_mul(1000));
         if subtitle.rects().len() == 0 {
@@ -104,9 +93,9 @@ impl<'a> DvbQueueAction<'a> {
         }
         Self::Show(DvbQueuePicture {
             start_ns,
-            canvas: subtitle.display_size.filter(|size| {
-                (160..=8192).contains(&size.width) && (160..=8192).contains(&size.height)
-            }),
+            canvas: subtitle
+                .display_size
+                .filter(|size| queue_canvas_dimensions(size.width, size.height)),
             subtitle,
         })
     }
@@ -115,7 +104,7 @@ impl<'a> DvbQueueAction<'a> {
 /// `ticks` of `clock` in microseconds, the decoder's clock.
 pub(crate) fn microseconds(ticks: i128, clock: TimeBase) -> Result<i64> {
     let ticks = i64::try_from(ticks).map_err(|_| Error::Overflow)?;
-    clock.rescale(ticks, TimeBase::new(1, 1_000_000)?, Rounding::NearestAway)
+    clock.rescale(ticks, TimeBase::MICROSECONDS, Rounding::NearestAway)
 }
 
 /// What a poll did.

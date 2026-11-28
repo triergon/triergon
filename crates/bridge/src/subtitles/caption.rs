@@ -266,16 +266,17 @@ impl CaptionBridge {
         let Some(frame) = self.extractor.pop() else {
             return Ok(Decoding::Idle);
         };
-        let rescale = |ticks: i64, to: u64| {
-            self.frame_clock
-                .rescale(ticks, TimeBase::new(1, to)?, Rounding::NearestAway)
-        };
+        let rescale =
+            |ticks: i64, to: TimeBase| self.frame_clock.rescale(ticks, to, Rounding::NearestAway);
         let clock = Clock {
-            pts: frame.pts.map(|pts| rescale(pts, 1_000_000)).transpose()?,
+            pts: frame
+                .pts
+                .map(|pts| rescale(pts, TimeBase::MICROSECONDS))
+                .transpose()?,
             // Kept to 32 bits as FFmpeg's display time is; 0 when unknown.
             duration_ms: frame
                 .duration
-                .map(|d| rescale(d, 1_000))
+                .map(|d| rescale(d, TimeBase::MILLISECONDS))
                 .transpose()?
                 .and_then(|ms| u32::try_from(ms).ok())
                 .unwrap_or(0),

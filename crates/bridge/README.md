@@ -167,8 +167,11 @@ fn submit_teletext(
 }
 ```
 
-**Bitmaps.** The DVB queue exposes up to eight rectangles per picture in decoder
-order and uses zero before it has a presentation clock. `Mp4DvdSetup` reads the
+**Bitmaps.** The packet-clock queue adapters expose up to eight rectangles
+in decoder order with a canvas from 160 to 8,192 pixels per side. A missing
+presentation and decode clock gives a packet-clock time of zero.
+`PgsOutput::packet_clock_action` and `DvdOutput::packet_clock_picture` return
+an optional action or picture directly. `Mp4DvdSetup` reads the
 colour table of an `mp4s` entry, and its `Mp4DvdTrack` hands each sample to
 `DvdReceiver`; a subpicture without a stop ends with its packet's duration. A
 Matroska VobSub track's `vobsub_settings` reads its palette and canvas, or gives
