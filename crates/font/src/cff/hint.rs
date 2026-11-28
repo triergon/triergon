@@ -82,7 +82,7 @@ impl EdgeFlags {
 }
 
 /// A hint edge: a character space coordinate, its device space position and
-/// the scale from it to the next edge. No flags marks an edge that is absent.
+/// the scale from it to the next edge.
 #[derive(Clone, Copy, Debug, Default)]
 struct Edge {
     flags: EdgeFlags,
@@ -97,28 +97,16 @@ impl Edge {
     /// The bottom or top edge of horizontal stem `index`, moved by the accent
     /// offset `origin`. A stem placed by an earlier hint map keeps its place,
     /// locked.
-    fn new(stem: Stem, index: usize, origin: Fixed, scale: Fixed, bottom: bool) -> Self {
-        let width = stem.max.wrapping_sub(stem.min);
-        // Widths of -21 and -20 mark ghost edges (TN 5177 4.3); other negative
-        // widths are inverted pairs, which are turned round.
-        let (flags, cs) = match (width, bottom) {
-            (-0x15_0000, true) => (EdgeFlags::GHOST_BOTTOM, stem.max),
-            (-0x15_0000, false) | (-0x14_0000, true) => (EdgeFlags::EMPTY, 0),
-            (-0x14_0000, false) => (EdgeFlags::GHOST_TOP, stem.min),
-            (..0, true) => (EdgeFlags::PAIR_BOTTOM, stem.max),
-            (..0, false) => (EdgeFlags::PAIR_TOP, stem.min),
-            (_, true) => (EdgeFlags::PAIR_BOTTOM, stem.min),
-            (_, false) => (EdgeFlags::PAIR_TOP, stem.max),
-        };
+    fn new(stem: Stem, index: usize, cs: Fixed, scale: Fixed, flags: EdgeFlags) -> Self {
         let mut edge = Self {
             flags,
             // Stems beyond 96 never reach a hint map.
             index: index as u8,
-            cs: cs.wrapping_add(origin),
+            cs,
             ds: 0,
             scale,
         };
-        if edge.is_valid() && stem.used {
+        if stem.used {
             edge.ds = if edge.is_top() {
                 stem.max_ds
             } else {
@@ -129,10 +117,6 @@ impl Edge {
             edge.ds = mul(edge.cs, scale);
         }
         edge
-    }
-
-    const fn is_valid(self) -> bool {
-        self.flags.0 != 0
     }
 
     const fn is_pair(self) -> bool {
@@ -471,46 +455,34 @@ impl Blues {
     /// searched in one pass; a captured stem moves onto the zone's flat edge
     /// (overshoot suppressed), at least a pixel past it (BlueShift), or onto
     /// the nearest pixel, and both its edges lock.
-    fn capture(&self, bottom: &mut Edge, top: &mut Edge) -> bool {
+    fn capture(&self, stem: &mut StemEdges) -> bool {
         let fuzz = self.fuzz;
-        let within = |zone: &Zone, cs: Fixed| {
-            zone.bottom.wrapping_sub(fuzz) <= cs && cs <= zone.top.wrapping_add(fuzz)
-        };
-        let mut moved = None;
         for zone in &self.zones[..self.count] {
-            if zone.is_bottom && bottom.is_bottom() && within(zone, bottom.cs) {
-                let ds = if self.suppress_overshoot {
-                    zone.device_flat
-                } else if zone.top.wrapping_sub(bottom.cs) >= self.shift {
-                    round(bottom.ds).min(zone.device_flat.wrapping_sub(ONE))
-                } else {
-                    round(bottom.ds)
-                };
-                moved = Some(ds.wrapping_sub(bottom.ds));
-                break;
-            }
-            if !zone.is_bottom && top.is_top() && within(zone, top.cs) {
-                let ds = if self.suppress_overshoot {
-                    zone.device_flat
-                } else if top.cs.wrapping_sub(zone.bottom) >= self.shift {
-                    round(top.ds).max(zone.device_flat.wrapping_add(ONE))
-                } else {
-                    round(top.ds)
-                };
-                moved = Some(ds.wrapping_sub(top.ds));
-                break;
-            }
-        }
-        let Some(moved) = moved else {
-            return false;
-        };
-        for edge in [bottom, top] {
-            if edge.is_valid() {
+            let Some(edge) = stem.as_slice().iter().find(|edge| {
+                zone.is_bottom == edge.is_bottom()
+                    && zone.bottom.wrapping_sub(fuzz) <= edge.cs
+                    && edge.cs <= zone.top.wrapping_add(fuzz)
+            }) else {
+                continue;
+            };
+            let rounded = round(edge.ds);
+            let fitted = if self.suppress_overshoot {
+                zone.device_flat
+            } else if zone.is_bottom && zone.top.wrapping_sub(edge.cs) >= self.shift {
+                rounded.min(zone.device_flat.wrapping_sub(ONE))
+            } else if !zone.is_bottom && edge.cs.wrapping_sub(zone.bottom) >= self.shift {
+                rounded.max(zone.device_flat.wrapping_add(ONE))
+            } else {
+                rounded
+            };
+            let moved = fitted.wrapping_sub(edge.ds);
+            for edge in stem.as_mut_slice() {
                 edge.ds = edge.ds.wrapping_add(moved);
                 edge.flags = edge.flags.with(EdgeFlags::LOCKED);
             }
+            return true;
         }
-        true
+        false
     }
 }
 
@@ -565,19 +537,17 @@ impl HintMap {
     /// map, in device space.
     fn insert(
         &mut self,
-        bottom: Edge,
-        top: Edge,
+        stem: StemEdges,
         initial: Option<&Self>,
         scale: Fixed,
         work: &mut WorkBudget,
     ) -> Result<()> {
         charge(work, self.count + 1)?;
-        let (mut first, mut second, pair) = match (bottom.is_valid(), top.is_valid()) {
-            (false, _) => (top, top, false),
-            (true, false) => (bottom, top, false),
-            (true, true) => (bottom, top, true),
+        let (mut first, mut second, pair) = match stem {
+            StemEdges::Bottom(edge) | StemEdges::Top(edge) => (edge, edge, false),
+            StemEdges::Pair([bottom, top]) => (bottom, top, true),
         };
-        if pair && top.cs < bottom.cs {
+        if pair && second.cs < first.cs {
             return Ok(());
         }
         let edges = &self.edges[..self.count];
@@ -694,12 +664,49 @@ impl HintMap {
 type Stems = [Stem; MAX_HINTS];
 
 /// The bottom and top edges of horizontal stem `i`.
-fn edges(stems: &Stems, i: usize, origin: Fixed, scale: Fixed) -> (Edge, Edge) {
-    let stem = stems[i];
-    (
-        Edge::new(stem, i, origin, scale, true),
-        Edge::new(stem, i, origin, scale, false),
-    )
+enum StemEdges {
+    Bottom(Edge),
+    Top(Edge),
+    Pair([Edge; 2]),
+}
+
+impl StemEdges {
+    fn as_slice(&self) -> &[Edge] {
+        match self {
+            Self::Bottom(edge) | Self::Top(edge) => std::slice::from_ref(edge),
+            Self::Pair(edges) => edges,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Edge] {
+        match self {
+            Self::Bottom(edge) | Self::Top(edge) => std::slice::from_mut(edge),
+            Self::Pair(edges) => edges,
+        }
+    }
+
+    fn edges(stems: &Stems, i: usize, origin: Fixed, scale: Fixed) -> Self {
+        let stem = stems[i];
+        let edge = |position: Fixed, flags| {
+            Edge::new(stem, i, position.wrapping_add(origin), scale, flags)
+        };
+        let width = stem.max.wrapping_sub(stem.min);
+        match width {
+            -0x15_0000 => Self::Bottom(edge(stem.max, EdgeFlags::GHOST_BOTTOM)),
+            -0x14_0000 => Self::Top(edge(stem.min, EdgeFlags::GHOST_TOP)),
+            width => {
+                let (bottom, top) = if width < 0 {
+                    (stem.max, stem.min)
+                } else {
+                    (stem.min, stem.max)
+                };
+                Self::Pair([
+                    edge(bottom, EdgeFlags::PAIR_BOTTOM),
+                    edge(top, EdgeFlags::PAIR_TOP),
+                ])
+            }
+        }
+    }
 }
 
 /// What only hinting keeps: the horizontal stems' edges and the glyph path's
@@ -750,29 +757,29 @@ impl Hinted<'_> {
         map.count = 0;
         let scale = blues.scale;
         if let Some([bottom, top]) = blues.em_box {
-            map.insert(bottom, Edge::default(), initial, scale, work)?;
-            map.insert(Edge::default(), top, initial, scale, work)?;
+            map.insert(StemEdges::Bottom(bottom), initial, scale, work)?;
+            map.insert(StemEdges::Top(top), initial, scale, work)?;
         }
         // The mask covers the horizontal stems, so there are at most 96.
         let mut pending = *mask;
         for i in 0..horizontal {
             if pending.bit(i) {
-                let (mut bottom, mut top) = edges(stems, i, origin, scale);
-                if bottom.is_locked() || top.is_locked() || blues.capture(&mut bottom, &mut top) {
-                    map.insert(bottom, top, initial, scale, work)?;
+                let mut stem = StemEdges::edges(stems, i, origin, scale);
+                if stem.as_slice().iter().any(|edge| edge.is_locked()) || blues.capture(&mut stem) {
+                    map.insert(stem, initial, scale, work)?;
                     pending.clear(i);
                 }
             }
         }
         if initial.is_some() {
             for i in (0..horizontal).filter(|&i| pending.bit(i)) {
-                let (bottom, top) = edges(stems, i, origin, scale);
-                map.insert(bottom, top, initial, scale, work)?;
+                let stem = StemEdges::edges(stems, i, origin, scale);
+                map.insert(stem, initial, scale, work)?;
             }
         } else if map.count == 0 || map.edges[0].cs > 0 || map.edges[map.count - 1].cs < 0 {
             // Locks the baseline of glyphs without hints there.
             let zero = Edge::synthetic(EdgeFlags::GHOST_BOTTOM, 0, 0, scale);
-            map.insert(zero, Edge::default(), initial, scale, work)?;
+            map.insert(StemEdges::Bottom(zero), initial, scale, work)?;
         }
         map.adjust(work)?;
         if initial.is_some() {
