@@ -19,6 +19,10 @@ pub struct Builder {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one context is assembled inline without an uncharged allocation"
+)]
 enum Phase {
     Empty,
     Collecting(Records),
