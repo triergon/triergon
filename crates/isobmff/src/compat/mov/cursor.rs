@@ -2152,11 +2152,14 @@ fn record_duration(
     Ok(())
 }
 
+#[cfg(feature = "reference-trace")]
 impl<'a> PacketCursor<'a> {
-    #[cfg(feature = "reference-trace")]
     pub(super) fn checked_index_inputs(&self) -> (&Budget, &'a [Range<u64>], PacketLimits) {
         (self.slots.budget(), self.media, self.limits)
     }
+}
+
+impl PacketCursor<'_> {
     pub(super) fn failed_range_validation(&self) -> bool {
         matches!(self.phase, Phase::Validate | Phase::Bounds)
             && matches!(
