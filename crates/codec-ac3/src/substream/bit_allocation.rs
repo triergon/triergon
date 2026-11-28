@@ -1,6 +1,6 @@
 //! Bit allocation side information (5.4.3) and the per-channel allocation run (7.2).
 
-use super::{CPL, E, LFE, NCH, Substream, bad};
+use super::{CPL, E, LFE, NCH, SnrOffsets, Substream, bad};
 use crate::bitalloc::{self, BaParams, BaRerun, MaskParams};
 use crate::header::StreamType;
 use crate::tables::FASTGAIN;
@@ -96,7 +96,7 @@ impl Substream {
                 return Err(bad("SNR offsets missing in block 0"));
             }
         } else {
-            if self.snroffststr == 0 {
+            if self.snr_offsets == SnrOffsets::Frame {
                 if blk == 0 || self.allocation.coarse_offset != self.frmcsnroffst {
                     rerun_all = rerun_all.max(BaRerun::Bap);
                 }
@@ -112,7 +112,7 @@ impl Substream {
                 let snroffste = blk == 0 || br.bit();
                 if snroffste {
                     self.allocation.coarse_offset = br.read(6) as u8;
-                    if self.snroffststr == 1 {
+                    if self.snr_offsets == SnrOffsets::Block {
                         let f = br.read(4) as u8;
                         self.allocation.fine_offset = [f; NCH];
                     } else {

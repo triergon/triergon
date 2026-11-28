@@ -150,6 +150,15 @@ struct BitAllocation {
     slow_leak: u8,
 }
 
+/// Placement of E-AC-3 fine SNR offsets (Annex E, snroffststr).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum SnrOffsets {
+    Frame,
+    Block,
+    Channel,
+}
+
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct AudioFrameFields {
@@ -234,7 +243,7 @@ pub(crate) struct Substream {
     pub fscod: u8,
     pub bsid: u8,
     pub dialnorm: u8,
-    snroffststr: u8,
+    snr_offsets: SnrOffsets,
     frmcsnroffst: u8,
     frmfsnroffst: u8,
     spxattencod: [u8; 5],
@@ -292,7 +301,7 @@ impl Substream {
                 delta_allocation: false,
                 skip_fields: false,
             },
-            snroffststr: 0,
+            snr_offsets: SnrOffsets::Frame,
             cplstre_blk: [false; 6],
             cplinu_blk: [false; 6],
             expstr: [[ExpStrategy::Reuse; 6]; NCH],

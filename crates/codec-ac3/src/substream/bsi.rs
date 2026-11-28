@@ -1,7 +1,7 @@
 //! Bit stream information (5.3.2, Annex E 2.3.1) and the E-AC-3 audio frame element
 //! (Annex E 2.3.2).
 
-use super::{CPL, DownmixCodes, E, ExpStrategy, FrameConfig, LFE, NCH, Substream, bad};
+use super::{CPL, DownmixCodes, E, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets, Substream, bad};
 use crate::error::{DecodeError, Feature};
 use crate::header::AudioCodingMode;
 use crate::header::StreamType;
@@ -277,10 +277,12 @@ impl Substream {
             (true, false)
         };
         self.audio_frame.aht_enabled = ahte;
-        self.snroffststr = br.read(2) as u8;
-        if self.snroffststr == 3 {
-            return Err(bad("reserved snroffststr"));
-        }
+        self.snr_offsets = match br.read(2) {
+            0 => SnrOffsets::Frame,
+            1 => SnrOffsets::Block,
+            2 => SnrOffsets::Channel,
+            _ => return Err(bad("reserved snroffststr")),
+        };
         if let Some(t) = trace.cur() {
             t.transproce_bit = Some(br.position());
         }
@@ -308,7 +310,7 @@ impl Substream {
             }
         }
         self.read_hybrid_transform_flags(br, ahte, nfch, ncplblks);
-        if self.snroffststr == 0 {
+        if self.snr_offsets == SnrOffsets::Frame {
             self.frmcsnroffst = br.read(6) as u8;
             self.frmfsnroffst = br.read(4) as u8;
         }
