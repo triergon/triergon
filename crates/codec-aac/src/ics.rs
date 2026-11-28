@@ -140,6 +140,10 @@ impl WindowBands {
         self.begin..self.end
     }
 
+    pub(crate) fn indices(&self) -> core::ops::Range<usize> {
+        self.index..self.index + self.edges.len() - 1
+    }
+
     pub(crate) fn bands(&self) -> impl Iterator<Item = Band> {
         self.edges.windows(2).enumerate().map(|(band, edge)| Band {
             index: self.index + band,

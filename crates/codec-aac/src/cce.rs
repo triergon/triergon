@@ -140,9 +140,8 @@ pub(crate) fn parse_cce<F: Framing>(
         } else {
             let mut acc = 0i32;
             let mut cur = 1.0f32;
-            for g in 0..info.num_window_groups {
-                for sfb in 0..info.max_sfb {
-                    let i = g * MAX_SFB + sfb;
+            for group in info.groups() {
+                for i in group.indices() {
                     if c.cd.band_type[i] == ZERO_HCB {
                         continue;
                     }
