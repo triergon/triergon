@@ -116,7 +116,7 @@ fn at(seconds: i64, parts: &[Vec<[u8; 3]>]) -> (Option<i64>, Vec<[u8; 3]>) {
 
 const REAL_TIME: Options = Options {
     real_time: true,
-    real_time_latency_ms: 200,
+    real_time_latency: ReportLatency::DEFAULT,
     data_field: DataField::Auto,
 };
 
@@ -330,7 +330,7 @@ fn real_time_reports_the_screen_as_it_is() {
 fn a_real_time_report_moves_the_latency_clock_to_its_start() {
     let ms = |ms: i64| Some(ms * 1000);
     let options = Options {
-        real_time_latency_ms: 500,
+        real_time_latency: ReportLatency::new(500).unwrap(),
         ..REAL_TIME
     };
     let events = run(
@@ -423,4 +423,9 @@ fn a_report_at_an_unknown_time() {
         painted,
         [(1, event(Some(0), 1_511_828_488, &[(0, &row(15, "AB"))]))]
     );
+}
+
+#[test]
+fn latency_above_the_receiver_range_is_refused() {
+    assert!(matches!(ReportLatency::new(501), Err(Error::Invalid(_))));
 }

@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use triergon_core::{Budget, WorkBudget};
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{
-    CaptionExtractor, Clock, Decoder, Options, SccPackets, Subtitle, VideoCoding, VideoPacket,
+    CaptionExtractor, Clock, Decoder, Options, ReportLatency, SccPackets, Subtitle, VideoCoding,
+    VideoPacket,
 };
 
 /// A small deterministic generator (xorshift64*).
@@ -33,7 +34,7 @@ fn the_receiver_takes_any_bytes() {
         Options::default(),
         Options {
             real_time: true,
-            real_time_latency_ms: 0,
+            real_time_latency: ReportLatency::new(0).unwrap(),
             ..Options::default()
         },
     ] {

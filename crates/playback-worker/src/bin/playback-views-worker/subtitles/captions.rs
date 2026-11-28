@@ -156,10 +156,11 @@ impl Captions {
             configuration,
             cc::Options {
                 real_time: case.option("real_time") == Some("1"),
-                real_time_latency_ms: case
-                    .option("real_time_latency_msec")
-                    .unwrap_or("200")
-                    .parse()?,
+                real_time_latency: cc::ReportLatency::new(
+                    case.option("real_time_latency_msec")
+                        .unwrap_or("200")
+                        .parse()?,
+                )?,
                 data_field: match case.option("data_field") {
                     Some("first") => cc::DataField::First,
                     Some("second") => cc::DataField::Second,

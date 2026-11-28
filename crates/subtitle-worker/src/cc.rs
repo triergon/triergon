@@ -20,8 +20,8 @@ use triergon::{Budget, CodecId, TimeBase, WorkBudget};
 use triergon_mpegts::PacketFormat;
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{
-    CaptionExtractor, Clock, DataField, Decoder, Options, SccPackets, Subtitle, VideoCoding,
-    VideoPacket,
+    CaptionExtractor, Clock, DataField, Decoder, Options, ReportLatency, SccPackets, Subtitle,
+    VideoCoding, VideoPacket,
 };
 
 /// The reference drains with at most this many empty packets.
@@ -52,11 +52,8 @@ fn options(args: &Args) -> Result<Options> {
         };
     }
     if let Some(value) = args.option("real_time_latency_msec") {
-        let ms: u16 = value.parse()?;
-        if ms > 500 {
-            return Err("cc: real_time_latency_msec above 500".into());
-        }
-        options.real_time_latency_ms = ms;
+        options.real_time_latency = ReportLatency::new(value.parse()?)
+            .map_err(|_| "cc: real_time_latency_msec above 500")?;
     }
     if let Some(value) = args.option("data_field") {
         options.data_field = match value {

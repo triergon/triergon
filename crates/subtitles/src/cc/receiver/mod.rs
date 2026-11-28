@@ -103,15 +103,40 @@ pub enum DataField {
     Second,
 }
 
-/// The receiver's options, under the reference decoder's names for them. The
-/// reference refuses to open with a latency outside 0 to 500 ms.
+/// The minimum interval between reports of new characters in real-time mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct ReportLatency(u16);
+
+impl ReportLatency {
+    /// The default interval, 200 milliseconds.
+    pub const DEFAULT: Self = Self(200);
+
+    /// An interval in milliseconds. Returns `Error::Invalid` above 500.
+    pub const fn new(milliseconds: u16) -> Result<Self> {
+        if milliseconds <= 500 {
+            Ok(Self(milliseconds))
+        } else {
+            Err(Error::Invalid(
+                "CEA-608 report latency above 500 milliseconds",
+            ))
+        }
+    }
+
+    /// The interval in milliseconds.
+    pub const fn milliseconds(self) -> u16 {
+        self.0
+    }
+}
+
+/// The receiver's options, under the reference decoder's names for them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// `real_time`: report the screen as it changes.
     pub real_time: bool,
     /// `real_time_latency_msec`: the least time between two real-time reports of
     /// written characters, 0 to 500 ms.
-    pub real_time_latency_ms: u16,
+    pub real_time_latency: ReportLatency,
     /// `data_field`.
     pub data_field: DataField,
 }
@@ -120,7 +145,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             real_time: false,
-            real_time_latency_ms: 200,
+            real_time_latency: ReportLatency::DEFAULT,
             data_field: DataField::Auto,
         }
     }
@@ -235,9 +260,7 @@ pub struct Decoder {
 
 impl Decoder {
     /// A decoder with the screen empty and `options` applied; its text is
-    /// charged to `pool`. Use a latency at most 500 milliseconds to
-    /// reproduce the reference receiver's admitted configuration.
-    // Checking the range in this constructor adds 150 instructions on a short H.264 transport stream.
+    /// charged to `pool`.
     #[must_use]
     pub fn new(pool: &Budget, options: Options) -> Self {
         Self {
@@ -344,7 +367,7 @@ impl Decoder {
             && at
                 >= self
                     .last_real_time
-                    .saturating_add(i64::from(self.options.real_time_latency_ms) * 1000)
+                    .saturating_add(i64::from(self.options.real_time_latency.milliseconds()) * 1000)
         {
             self.last_real_time = at;
             self.touched = false;

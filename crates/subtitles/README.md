@@ -58,7 +58,9 @@ DVB and teletext accept `PacketClock` and round its presentation timestamp
 to microseconds before decoding. A teletext call needs
 `Decoder::MAX_PACKET_WORK` units available and a caption call
 `Decoder::packet_work(len)`; with less, either refuses with `Error::Backpressure` and
-changes nothing. A DVB receiver rectangle carries its region depth's `palette`, as
+changes nothing. For real-time captions, `ReportLatency::new` accepts
+intervals from 0 to 500 milliseconds between reports of new characters.
+A DVB receiver rectangle carries its region depth's `palette`, as
 FFmpeg reports it, and `colours`, the colour of every pixel value. With
 `AutomaticPalette::WithoutClutOnce` (FFmpeg's `compute_clut` −2) a region's automatic
 palette is computed when the region is first presented and kept until a new epoch. The
