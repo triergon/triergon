@@ -921,7 +921,7 @@ mod tests {
         let rejected = framer.take_rejection().unwrap();
         assert_eq!(rejected.source_offset(), 188);
         assert_eq!(rejected.bytes().as_ref(), &wire[188..]);
-        assert!(rejected.backing_bytes().shares_storage_with(&window));
+        assert!(rejected.bytes().shares_storage_with(&window));
     }
 
     #[test]

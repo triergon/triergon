@@ -83,7 +83,7 @@ impl TransportStorageCursor {
                     PsiWork::Fault(fault) => fault
                         .rejected
                         .as_ref()
-                        .map(|rejected| StorageItem::Bytes(rejected.backing_bytes())),
+                        .map(|rejected| StorageItem::Bytes(rejected.bytes())),
                     _ => None,
                 }
             }

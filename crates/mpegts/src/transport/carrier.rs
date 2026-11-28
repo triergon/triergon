@@ -330,10 +330,6 @@ impl RejectedTransport {
     pub fn bytes(&self) -> &Bytes {
         &self.bytes
     }
-    /// The storage that holds the rejected carrier; the same bytes as [`bytes`](Self::bytes).
-    pub fn backing_bytes(&self) -> &Bytes {
-        &self.bytes
-    }
     /// The packet format the carrier was inspected as.
     pub fn format(&self) -> PacketFormat {
         self.format
@@ -355,8 +351,7 @@ impl RejectedTransport {
         self.secondary
     }
     /// Whether inspection checked every header, adaptation and stuffing field despite the first
-    /// fault,
-    /// so no further fault can be hidden.
+    /// fault, so no further fault can be hidden.
     pub fn fully_checked(&self) -> bool {
         self.complete_check
     }
@@ -426,10 +421,8 @@ impl TransportInspector {
     /// An inspector for the single carrier `bytes` at `location`, in `format`.
     ///
     /// Refuses `bytes` with `ForeignPool` when they are not charged to `budget`, with `Invalid`
-    /// when
-    /// their length is not one packet of `format`, and with `Overflow` when the carrier's end
-    /// offset
-    /// does not fit in a `u64`.
+    /// when their length is not one packet of `format`, and with `Overflow` when the carrier's
+    /// end offset does not fit in a `u64`.
     pub fn new(
         bytes: Bytes,
         format: PacketFormat,

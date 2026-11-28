@@ -176,7 +176,7 @@ impl StorageCursor {
                         crate::stream::TraceEvent::Diagnostic(fault) => fault
                             .rejected
                             .as_ref()
-                            .map(|rejected| StorageItem::Bytes(rejected.backing_bytes())),
+                            .map(|rejected| StorageItem::Bytes(rejected.bytes())),
                         _ => None,
                     })
             }
@@ -294,7 +294,7 @@ fn event_backing(event: &crate::stream::TraceEvent, index: usize) -> Option<&Byt
             .rejected
             .as_ref()
             .filter(|_| index == 0)
-            .map(crate::transport::RejectedTransport::backing_bytes),
+            .map(crate::transport::RejectedTransport::bytes),
         TraceEvent::Pes(pes)
         | TraceEvent::UnboundedAdtsPes(crate::compat::adts::UnboundedPes(pes)) => pes
             .spans()
