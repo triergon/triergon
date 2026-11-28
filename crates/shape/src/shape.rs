@@ -9,7 +9,7 @@ use crate::normalize::{self, normalize};
 use crate::ot::apply::{Apply, Stage};
 use crate::ot::digest::Digest;
 use crate::ot::layout::{LayoutTable, Lookup};
-use crate::plan::{Kerning, Plan, StageMap};
+use crate::plan::{FractionMasks, Kerning, MarkZeroing, Plan, StageMap};
 use crate::shapers::{Shaper, ZeroMarks};
 use crate::tag::Direction;
 use crate::unicode::{GeneralCategory, code_point};
@@ -157,25 +157,22 @@ impl Run<'_, '_> {
     }
 
     fn setup_masks(&self, buffer: &mut Buffer) {
-        if buffer.scratch.fraction_slash && self.plan.has_frac {
-            self.setup_fraction_masks(buffer);
+        if buffer.scratch.fraction_slash
+            && let Some(masks) = self.plan.fraction_masks
+        {
+            self.setup_fraction_masks(buffer, masks);
         }
         self.plan.shaper.setup_masks(self.plan, buffer);
     }
 
     /// Digits around a fraction slash get `numr`, `frac` and `dnom`.
-    fn setup_fraction_masks(&self, buffer: &mut Buffer) {
-        let plan = self.plan;
+    fn setup_fraction_masks(&self, buffer: &mut Buffer, masks: FractionMasks) {
+        let numr = masks.fraction | masks.numerator;
+        let dnom = masks.fraction | masks.denominator;
         let (pre, post) = if self.direction.is_backward() {
-            (
-                plan.frac_mask | plan.dnom_mask,
-                plan.numr_mask | plan.frac_mask,
-            )
+            (dnom, numr)
         } else {
-            (
-                plan.numr_mask | plan.frac_mask,
-                plan.frac_mask | plan.dnom_mask,
-            )
+            (numr, dnom)
         };
         let infos = buffer.infos_mut();
         let digit = |info: &Info| info.category() == GeneralCategory::DecimalNumber;
@@ -200,7 +197,7 @@ impl Run<'_, '_> {
             for info in &mut infos[start..i] {
                 info.mask |= pre;
             }
-            infos[i].mask |= plan.frac_mask;
+            infos[i].mask |= masks.fraction;
             for info in &mut infos[i + 1..end] {
                 info.mask |= post;
             }
@@ -252,15 +249,13 @@ impl Run<'_, '_> {
             self.fallback_spaces(buffer);
         }
         let plan = self.plan;
-        let adjust_offsets =
-            plan.adjust_mark_positioning_when_zeroing && !self.direction.is_backward();
         crate::ot::gpos::start(buffer);
-        let zero = plan
-            .zero_marks
-            .then(|| plan.shaper.zero_width_marks())
-            .flatten();
-        if zero == Some(ZeroMarks::Early) {
-            zero_mark_widths(buffer, adjust_offsets);
+        if let MarkZeroing::At {
+            phase: ZeroMarks::Early,
+            adjust_offsets,
+        } = plan.mark_zeroing
+        {
+            zero_mark_widths(buffer, adjust_offsets && !self.direction.is_backward());
         }
         if plan.apply_gpos {
             self.apply_stages(Stage::Position, buffer)?;
@@ -300,8 +295,12 @@ impl Run<'_, '_> {
             }
             Kerning::FontFunctions | Kerning::None => {}
         }
-        if zero == Some(ZeroMarks::Late) {
-            zero_mark_widths(buffer, adjust_offsets);
+        if let MarkZeroing::At {
+            phase: ZeroMarks::Late,
+            adjust_offsets,
+        } = plan.mark_zeroing
+        {
+            zero_mark_widths(buffer, adjust_offsets && !self.direction.is_backward());
         }
         if buffer.scratch.default_ignorables {
             for (info, pos) in buffer.info.as_slice().iter().zip(buffer.pos.as_mut_slice()) {
@@ -319,7 +318,7 @@ impl Run<'_, '_> {
                 self.font,
                 self.direction,
                 plan.direction,
-                adjust_offsets,
+                !self.direction.is_backward(),
             );
         }
         if self.direction.is_backward() {

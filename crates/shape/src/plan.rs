@@ -7,7 +7,7 @@ use crate::Language;
 use crate::face::Face;
 use crate::ot::digest::Digest;
 use crate::ot::layout::{FeatureSubstitutions, LayoutTable};
-use crate::shapers::{Pause, Shaper};
+use crate::shapers::{Pause, Shaper, ZeroMarks};
 use crate::tag::{Direction, Script, Tag};
 use crate::work;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
@@ -282,6 +282,22 @@ pub(crate) struct StageMap {
     pub(crate) pause: Option<Pause>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MarkZeroing {
+    None,
+    At {
+        phase: ZeroMarks,
+        adjust_offsets: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FractionMasks {
+    pub(crate) fraction: u32,
+    pub(crate) numerator: u32,
+    pub(crate) denominator: u32,
+}
+
 /// Everything decided before shaping a run of one face, direction, script,
 /// language and feature set. Build it once and reuse it for every item.
 #[derive(Debug)]
@@ -297,16 +313,12 @@ pub struct Plan {
     pub(crate) fallback_glyph_classes: bool,
     pub(crate) apply_gpos: bool,
     pub(crate) kerning: Kerning,
-    pub(crate) zero_marks: bool,
+    pub(crate) mark_zeroing: MarkZeroing,
     pub(crate) has_gpos_mark: bool,
-    pub(crate) adjust_mark_positioning_when_zeroing: bool,
     pub(crate) fallback_mark_positioning: bool,
     pub(crate) kern_mask: u32,
     pub(crate) rtlm_mask: u32,
-    pub(crate) frac_mask: u32,
-    pub(crate) numr_mask: u32,
-    pub(crate) dnom_mask: u32,
-    pub(crate) has_frac: bool,
+    pub(crate) fraction_masks: Option<FractionMasks>,
 }
 
 const GLOBAL_BIT_SHIFT: u32 = 31;
@@ -432,10 +444,15 @@ impl Plan {
 
     /// Chooses glyph classes, substitution and positioning as HarfBuzz's planner.
     fn decide(&mut self, face: &Face<'_>) {
-        self.frac_mask = self.one_mask(b"frac");
-        self.numr_mask = self.one_mask(b"numr");
-        self.dnom_mask = self.one_mask(b"dnom");
-        self.has_frac = self.frac_mask != 0 || (self.numr_mask != 0 && self.dnom_mask != 0);
+        let fraction = self.one_mask(b"frac");
+        let numerator = self.one_mask(b"numr");
+        let denominator = self.one_mask(b"dnom");
+        self.fraction_masks =
+            (fraction != 0 || (numerator != 0 && denominator != 0)).then_some(FractionMasks {
+                fraction,
+                numerator,
+                denominator,
+            });
         self.rtlm_mask = self.one_mask(b"rtlm");
         self.kern_mask = self.mask(b"kern").0;
         let has_gpos_kern = self.feature_index(1, b"kern").is_some();
@@ -453,13 +470,16 @@ impl Plan {
             _ => Kerning::None,
         };
         let applies_kern = self.kerning == Kerning::Table;
-        self.zero_marks = self.shaper.zero_width_marks().is_some()
-            && (!applies_kern || !face.kern.has_state_machine());
         self.has_gpos_mark = self.one_mask(b"mark") != 0;
-        self.adjust_mark_positioning_when_zeroing =
-            !self.apply_gpos && (!applies_kern || !face.kern.has_cross_stream());
-        self.fallback_mark_positioning =
-            self.adjust_mark_positioning_when_zeroing && fallback_position;
+        let adjust_offsets = !self.apply_gpos && (!applies_kern || !face.kern.has_cross_stream());
+        self.mark_zeroing = match self.shaper.zero_width_marks() {
+            Some(phase) if !applies_kern || !face.kern.has_state_machine() => MarkZeroing::At {
+                phase,
+                adjust_offsets,
+            },
+            _ => MarkZeroing::None,
+        };
+        self.fallback_mark_positioning = adjust_offsets && fallback_position;
     }
 }
 
@@ -511,16 +531,12 @@ impl Builder<'_> {
             fallback_glyph_classes: false,
             apply_gpos: false,
             kerning: Kerning::None,
-            zero_marks: false,
+            mark_zeroing: MarkZeroing::None,
             has_gpos_mark: false,
-            adjust_mark_positioning_when_zeroing: false,
             fallback_mark_positioning: false,
             kern_mask: 0,
             rtlm_mask: 0,
-            frac_mask: 0,
-            numr_mask: 0,
-            dnom_mask: 0,
-            has_frac: false,
+            fraction_masks: None,
         })
     }
 
