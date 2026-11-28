@@ -89,7 +89,11 @@ impl EbmlJob {
 #[derive(Debug)]
 enum Phase {
     Root,
-    Entry,
+    Entry {
+        cursor: ChildCursor,
+        identifier: Option<u64>,
+        position: Option<u64>,
+    },
     Push,
     Done,
 }
@@ -97,12 +101,9 @@ enum Phase {
 pub(crate) struct SeekHeadJob {
     source: SharedBytes,
     root: ChildCursor,
-    entry: Option<ChildCursor>,
-    identifier: Option<u64>,
-    position: Option<u64>,
     segment: u64,
     old_count: usize,
-    output: Option<CopyVec<(u64, u64)>>,
+    output: CopyVec<(u64, u64)>,
     phase: Phase,
 }
 impl SeekHeadJob {
@@ -115,12 +116,9 @@ impl SeekHeadJob {
         Self {
             source,
             root: ChildCursor::new(0..end),
-            entry: None,
-            identifier: None,
-            position: None,
             segment,
             old_count,
-            output: Some(CopyVec::new(pool)),
+            output: CopyVec::new(pool),
             phase: Phase::Root,
         }
     }
@@ -131,55 +129,54 @@ impl SeekHeadJob {
     ) -> Result<ParseStep<BudgetVec<(u64, u64)>>> {
         loop {
             check(cancel)?;
-            match self.phase {
+            match &mut self.phase {
                 Phase::Root => match self.root.step(&self.source, work, cancel)? {
                     ChildStep::Yield => return Ok(ParseStep::Yield),
                     ChildStep::End => {
-                        let output = self.output.take().required("missing SeekHead arena")?;
+                        let output = self.output.take()?;
                         self.phase = Phase::Done;
-                        return Ok(ParseStep::Event(output.finish()?));
+                        return Ok(ParseStep::Event(output));
                     }
                     ChildStep::Child(child) => {
                         if child.id == 0x4dbb {
-                            self.identifier = None;
-                            self.position = None;
-                            self.entry = Some(ChildCursor::new(child.payload));
-                            self.phase = Phase::Entry;
+                            self.phase = Phase::Entry {
+                                cursor: ChildCursor::new(child.payload),
+                                identifier: None,
+                                position: None,
+                            };
                         }
                     }
                 },
-                Phase::Entry => match self.entry.as_mut().required("missing Seek entry")?.step(
-                    &self.source,
-                    work,
-                    cancel,
-                )? {
+                Phase::Entry {
+                    cursor,
+                    identifier,
+                    position,
+                } => match cursor.step(&self.source, work, cancel)? {
                     ChildStep::Yield => return Ok(ParseStep::Yield),
                     ChildStep::Child(child) => match child.id {
                         // A repeated SeekID or SeekPosition is passed over (RFC 8794 §12).
-                        0x53ab if self.identifier.is_none() => {
-                            self.identifier = Some(ebml::uint(&self.source[child.payload])?);
+                        0x53ab if identifier.is_none() => {
+                            *identifier = Some(ebml::uint(&self.source[child.payload])?);
                         }
-                        0x53ac if self.position.is_none() => {
-                            self.position = Some(ebml::uint(&self.source[child.payload])?);
+                        0x53ac if position.is_none() => {
+                            *position = Some(ebml::uint(&self.source[child.payload])?);
                         }
                         _ => (),
                     },
                     ChildStep::End => {
-                        let (id, relative) = self
-                            .identifier
-                            .zip(self.position)
+                        let (id, relative) = identifier
+                            .zip(*position)
                             .required("incomplete Seek entry")?;
                         if crate::metadata::is_segment_metadata(id) {
-                            let output = self.output.as_mut().required("missing SeekHead arena")?;
                             if self
                                 .old_count
-                                .checked_add(output.len())
+                                .checked_add(self.output.len())
                                 .ok_or(Error::Overflow)?
                                 >= MAX_METADATA_SEEK_TARGETS
                             {
                                 return Err(Error::Policy("metadata seek targets"));
                             }
-                            output.push((
+                            self.output.push((
                                 id,
                                 self.segment.checked_add(relative).ok_or(Error::Overflow)?,
                             ))?;
@@ -189,12 +186,7 @@ impl SeekHeadJob {
                         }
                     }
                 },
-                Phase::Push => match self
-                    .output
-                    .as_mut()
-                    .required("missing SeekHead arena")?
-                    .step(work, cancel)?
-                {
+                Phase::Push => match self.output.step(work, cancel)? {
                     ParseStep::Event(()) => self.phase = Phase::Root,
                     other => return crate::step::pending(other),
                 },
