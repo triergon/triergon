@@ -872,7 +872,7 @@ impl Core {
         chan: usize,
     ) -> Result<()> {
         let e: &mut ElementState = &mut self.elements[ei];
-        parse_ics(br, cfg, false, false, &mut e.cd[chan], &mut self.random)?;
+        parse_ics(br, cfg, false, &mut e.cd[chan], &mut self.random)?;
         if let Prediction::Main(p) = &mut e.ch[chan].prediction {
             pred::apply(p, &mut e.cd[chan], cfg);
         }
@@ -898,8 +898,8 @@ impl Core {
             MsMask::None
         };
         let (a, b) = e.cd.split_at_mut(1);
-        parse_ics(br, cfg, common, false, &mut a[0], &mut self.random)?;
-        parse_ics(br, cfg, common, false, &mut b[0], &mut self.random)?;
+        parse_ics(br, cfg, common, &mut a[0], &mut self.random)?;
+        parse_ics(br, cfg, common, &mut b[0], &mut self.random)?;
         if ms_mode != MsMask::None {
             apply_ms(&mut a[0], &mut b[0], &ms_mask);
         }

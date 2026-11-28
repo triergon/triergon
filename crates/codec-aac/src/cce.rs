@@ -116,7 +116,7 @@ pub(crate) fn parse_cce<F: Framing>(
     };
     let sign = br.bit();
     let scale = CC_SCALE[br.read(2) as usize];
-    parse_ics(br, cfg, false, false, &mut c.cd, &mut core.random)?;
+    parse_ics(br, cfg, false, &mut c.cd, &mut core.random)?;
     let vlc = &books().scalefactor;
     let info = c.cd.info;
     for list in 0..lists {

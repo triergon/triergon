@@ -370,13 +370,11 @@ fn parse_ltp(br: &mut CachedBitReader<'_>, max_sfb: usize, ltp: &mut Ltp) {
     rest.fill(false);
 }
 
-/// individual_channel_stream(common_window, scale_flag) after ics_info.
-// Removing the constant scale flag adds 0.219% instructions on configured AAC layout 4.
+/// Reads an individual channel stream, with shared window information for a channel pair.
 pub(crate) fn parse_ics(
     br: &mut CachedBitReader<'_>,
     cfg: &CoreCfg,
     common_window: bool,
-    scale_flag: bool,
     ch: &mut ChannelData,
     random: &mut u32,
 ) -> Result<()> {
@@ -391,31 +389,29 @@ pub(crate) fn parse_ics(
     let mut pulse = [(0usize, 0i32); 4];
     let mut npulse = 0;
     ch.tns.present = false;
-    if !scale_flag {
-        if br.bit() {
-            if ch.info.window_sequence == WindowSequence::EightShort {
-                return Err(DecodeError::Invalid("pulse data in short window"));
-            }
-            npulse = br.read(2) as usize + 1;
-            let start = br.read(6) as usize;
-            if start >= ch.info.num_swb {
-                return Err(DecodeError::Invalid("pulse_start_sfb"));
-            }
-            let mut k = ch.info.swb[start] as usize;
-            for p in pulse.iter_mut().take(npulse) {
-                k += br.read(5) as usize;
-                if k >= 1024 {
-                    return Err(DecodeError::Invalid("pulse offset"));
-                }
-                *p = (k, br.read(4) as i32);
-            }
+    if br.bit() {
+        if ch.info.window_sequence == WindowSequence::EightShort {
+            return Err(DecodeError::Invalid("pulse data in short window"));
         }
-        if br.bit() {
-            parse_tns(br, cfg, ch)?;
+        npulse = br.read(2) as usize + 1;
+        let start = br.read(6) as usize;
+        if start >= ch.info.num_swb {
+            return Err(DecodeError::Invalid("pulse_start_sfb"));
         }
-        if br.bit() {
-            return Err(DecodeError::Unsupported(Feature::SsrGainControl));
+        let mut k = ch.info.swb[start] as usize;
+        for p in pulse.iter_mut().take(npulse) {
+            k += br.read(5) as usize;
+            if k >= 1024 {
+                return Err(DecodeError::Invalid("pulse offset"));
+            }
+            *p = (k, br.read(4) as i32);
         }
+    }
+    if br.bit() {
+        parse_tns(br, cfg, ch)?;
+    }
+    if br.bit() {
+        return Err(DecodeError::Unsupported(Feature::SsrGainControl));
     }
     ch.pulse_used = npulse > 0;
     decode_spectrum(br, ch, &pulse[..npulse], random)?;
