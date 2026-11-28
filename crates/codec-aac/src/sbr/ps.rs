@@ -97,8 +97,28 @@ const fn ipd_bands(nb: usize) -> usize {
 }
 /// Values of up to four coded envelopes.
 type Values = [[i8; MAX_PAR]; 4];
-/// The IPD/OPD extension as read: enable bit, per envelope (dt, values) for IPD and OPD.
-type PhaseData = (bool, [[(bool, [u8; 17]); 2]; 4]);
+/// One envelope of coded differences across time or frequency.
+#[derive(Clone, Copy, Debug)]
+struct Coded<T> {
+    time_differential: bool,
+    values: T,
+}
+
+impl<T> Coded<T> {
+    const fn frequency(values: T) -> Self {
+        Self {
+            time_differential: false,
+            values,
+        }
+    }
+}
+
+/// The IPD/OPD extension as read.
+#[derive(Debug)]
+struct PhaseData {
+    enabled: bool,
+    envelopes: [[Coded<[u8; 17]>; 2]; 4],
+}
 /// Mixing matrices per (procedure, grid, IID index + 15, ICC index).
 type MatrixTable = [[[[[f32; 4]; 8]; 31]; 2]; 2];
 /// Row phases (cos, sin) per parameter band.
@@ -225,8 +245,8 @@ struct Raw {
     class1: bool,
     coded_env: usize,
     borders: [u8; 4],
-    iid: [(bool, [i8; MAX_PAR]); 4],
-    icc: [(bool, [i8; MAX_PAR]); 4],
+    iid: [Coded<[i8; MAX_PAR]>; 4],
+    icc: [Coded<[i8; MAX_PAR]>; 4],
     /// IPD/OPD extension: enable bit and per envelope (dt, values) for IPD and OPD.
     ipd: Option<PhaseData>,
 }
@@ -571,8 +591,8 @@ impl Ps {
             class1,
             coded_env,
             borders: [0; 4],
-            iid: [(false, [0; MAX_PAR]); 4],
-            icc: [(false, [0; MAX_PAR]); 4],
+            iid: [Coded::frequency([0; MAX_PAR]); 4],
+            icc: [Coded::frequency([0; MAX_PAR]); 4],
             ipd: None,
         };
         if class1 {
@@ -618,20 +638,30 @@ impl Ps {
                 if id == 0 {
                     let nb = ipd_bands(iid_bands);
                     let on = br.bit();
-                    let mut env = [[(false, [0u8; 17]); 2]; 4];
+                    let mut env = [[Coded::frequency([0u8; 17]); 2]; 4];
                     if on {
                         for e in env.iter_mut().take(coded_env) {
-                            for (k, (dt, vals)) in e.iter_mut().enumerate() {
-                                *dt = br.bit();
-                                let vlc = &b[6 + 2 * k + usize::from(*dt)];
-                                for v in &mut vals[..nb] {
+                            for (
+                                k,
+                                Coded {
+                                    time_differential,
+                                    values,
+                                },
+                            ) in e.iter_mut().enumerate()
+                            {
+                                *time_differential = br.bit();
+                                let vlc = &b[6 + 2 * k + usize::from(*time_differential)];
+                                for v in &mut values[..nb] {
                                     *v = vlc.decode(br).unwrap_or(0) as u8;
                                 }
                             }
                         }
                     }
                     br.skip(1);
-                    raw.ipd = Some((on, env));
+                    raw.ipd = Some(PhaseData {
+                        enabled: on,
+                        envelopes: env,
+                    });
                     left -= (br.position() - before) as isize;
                 } else {
                     br.skip(left as usize);
@@ -648,15 +678,19 @@ impl Ps {
     /// Per envelope a dt flag and `nb` codewords of the df or dt book.
     fn read_values(
         br: &mut CachedBitReader<'_>,
-        out: &mut [(bool, [i8; MAX_PAR])],
+        out: &mut [Coded<[i8; MAX_PAR]>],
         nb: usize,
         book: [&crate::huffman::Vlc; 2],
         offset: i32,
     ) {
-        for (dt, vals) in out {
-            *dt = br.bit();
-            let vlc = book[usize::from(*dt)];
-            for v in &mut vals[..nb] {
+        for Coded {
+            time_differential,
+            values,
+        } in out
+        {
+            *time_differential = br.bit();
+            let vlc = book[usize::from(*time_differential)];
+            for v in &mut values[..nb] {
                 // complete prefix codes: decoding fails only past the end of the data
                 *v = (vlc.decode(br).map_or(0, |s| s as i32 - offset)) as i8;
             }
@@ -691,7 +725,7 @@ impl Ps {
 
     /// Resolve dt/df coded values against `last`; `None` when a value leaves `lo..=hi`.
     fn resolve(
-        coded: &[(bool, [i8; MAX_PAR]); 4],
+        coded: &[Coded<[i8; MAX_PAR]>; 4],
         n: usize,
         nb: usize,
         last: &[i8; MAX_PAR],
@@ -700,15 +734,18 @@ impl Ps {
     ) -> Option<Values> {
         let mut out = [[0i8; MAX_PAR]; 4];
         for e in 0..n {
-            let (dt, d) = &coded[e];
+            let Coded {
+                time_differential,
+                values,
+            } = &coded[e];
             let mut prev = 0i16;
             for b in 0..nb {
-                let base = if *dt {
+                let base = if *time_differential {
                     i16::from(if e == 0 { last[b] } else { out[e - 1][b] })
                 } else {
                     prev
                 };
-                let v = base + i16::from(d[b]);
+                let v = base + i16::from(values[b]);
                 if v < i16::from(lo) || v > i16::from(hi) {
                     return None;
                 }
@@ -899,22 +936,29 @@ impl Ps {
         if n > 0 {
             self.keep(h, &iid, &icc, n);
         }
-        if let Some((on, env)) = &raw.ipd {
-            self.phase_on = *on;
-            if *on {
+        if let Some(PhaseData {
+            enabled,
+            envelopes: coded,
+        }) = &raw.ipd
+        {
+            self.phase_on = *enabled;
+            if *enabled {
                 let nb = ipd_bands(self.iid_bands);
                 let mut vals = [[[0u8; 17]; 2]; 4];
                 for e in 0..n {
                     for k in 0..2 {
-                        let (dt, d) = &env[e][k];
+                        let Coded {
+                            time_differential,
+                            values,
+                        } = &coded[e][k];
                         let mut prev = 0u8;
                         for b in 0..nb {
-                            let base = match (*dt, e) {
+                            let base = match (*time_differential, e) {
                                 (false, _) => prev,
                                 (true, 0) => self.last_ipd[k][b],
                                 (true, _) => vals[e - 1][k][b],
                             };
-                            vals[e][k][b] = (base + d[b]) & 7;
+                            vals[e][k][b] = (base + values[b]) & 7;
                             prev = vals[e][k][b];
                         }
                         let mut full = [0u8; MAX_PAR];

@@ -94,8 +94,8 @@ fn class_one_borders_get_an_envelope_to_the_end() {
         class1,
         coded_env,
         borders,
-        iid: [(false, [0; MAX_PAR]); 4],
-        icc: [(false, [0; MAX_PAR]); 4],
+        iid: [Coded::frequency([0; MAX_PAR]); 4],
+        icc: [Coded::frequency([0; MAX_PAR]); 4],
         ipd: None,
     };
     let (b, n) = Ps::borders(&raw(true, 2, [4, 20, 0, 0])).unwrap();
@@ -115,8 +115,8 @@ fn frame_with(header: Option<Header>, coded_env: usize, ipd: Option<PhaseData>) 
         class1: false,
         coded_env,
         borders: [0; 4],
-        iid: [(false, [0; MAX_PAR]); 4],
-        icc: [(false, [0; MAX_PAR]); 4],
+        iid: [Coded::frequency([0; MAX_PAR]); 4],
+        icc: [Coded::frequency([0; MAX_PAR]); 4],
         ipd,
     }
 }
@@ -131,8 +131,8 @@ fn an_error_frame_resets_the_phases_and_concealment_disables_them() {
     // frequency-differential: the first band's index, then steps of 0
     let mut ipd = [0u8; 17];
     ipd[0] = 3;
-    let mut env = [[(false, [0u8; 17]); 2]; 4];
-    env[0] = [(false, ipd), (false, ipd)];
+    let mut env = [[Coded::frequency([0u8; 17]); 2]; 4];
+    env[0] = [Coded::frequency(ipd); 2];
     let without_ext = Header {
         ext: false,
         ..header
@@ -140,7 +140,17 @@ fn an_error_frame_resets_the_phases_and_concealment_disables_them() {
     for policy in [Policy::Conceal, Policy::Reference] {
         let mut ps = Ps::new();
         ps.policy = policy;
-        assert!(ps.apply_raw(&frame_with(Some(header), 1, Some((true, env))), false));
+        assert!(ps.apply_raw(
+            &frame_with(
+                Some(header),
+                1,
+                Some(PhaseData {
+                    enabled: true,
+                    envelopes: env
+                })
+            ),
+            false
+        ));
         assert_eq!(ps.phase[0][0][..17], [3; 17]);
         ps.fault(Some(Fault::Read(1)));
         assert!(ps.apply_raw(&frame_with(Some(without_ext), 1, None), false));
@@ -158,8 +168,8 @@ fn a_time_differential_mode_change_uses_only_the_last_coded_parameters() {
             ..Header::default()
         };
         let mut raw = frame_with(Some(header), 1, None);
-        raw.iid[0].0 = dt;
-        raw.iid[0].1[0] = first;
+        raw.iid[0].time_differential = dt;
+        raw.iid[0].values[0] = first;
         raw
     };
     for (policy, uncoded) in [(Policy::Conceal, 0), (Policy::Reference, 3)] {
@@ -186,7 +196,10 @@ fn a_time_differential_envelope_reads_the_values_of_its_envelope_index() {
     let coded = |dt: bool, first: i8| {
         let mut steps = [0i8; MAX_PAR];
         steps[0] = first;
-        (dt, steps)
+        Coded {
+            time_differential: dt,
+            values: steps,
+        }
     };
     let mut ps = Ps::new();
     ps.policy = Policy::Reference;
