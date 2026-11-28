@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use triergon::isobmff::ReaderEvent;
 use triergon::{
-    AnyOther, AnyPacket, AnyReader, Budget, Error, Event, PacketInfo, Probed, SourceFormat,
-    open, open_seekable,
+    AnyOther, AnyPacket, AnyReader, Budget, Error, Event, PacketInfo, Probed, SourceFormat, open,
+    open_seekable,
 };
 use triergon_harness_protocol::digest::signed;
 
