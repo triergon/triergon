@@ -4,7 +4,8 @@ use std::{fs, path::Path};
 
 use crate::{
     corpus::Paths,
-    harness::linux::file_sha,
+    files,
+    fixtures::{Row, Rows, bmff::atom},
     json::{self, Value},
 };
 
@@ -21,7 +22,7 @@ const FRAGMENTED: &str = "crates/isobmff/tests/fixtures/f-tfra-mfra.mp4";
 struct Corpus<'a> {
     paths: &'a Paths,
     directory: &'a Path,
-    cases: Vec<Value>,
+    cases: Rows,
 }
 
 impl Corpus<'_> {
@@ -31,20 +32,23 @@ impl Corpus<'_> {
         } else {
             self.paths.root.join(file)
         };
-        self.cases.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(file_sha(&path)?)),
-            ("rights", Value::str("authored-synthetic")),
-            ("arguments", Value::strings(arguments)),
-        ]));
+        self.cases.push(
+            Row {
+                id,
+                profile,
+                file,
+                sha256: &files::sha256(&path)?,
+                rights: "authored-synthetic",
+                required: None,
+            },
+            arguments,
+        );
         Ok(())
     }
 
     fn write(&mut self, id: &str, bytes: &[u8]) -> R<String> {
         let name = format!("{id}.bin");
-        fs::write(self.directory.join(&name), bytes).map_err(|err| err.to_string())?;
+        files::write_if_changed(&self.directory.join(&name), bytes)?;
         Ok(format!(".research/{DIRECTORY}/{name}"))
     }
 
@@ -64,14 +68,8 @@ impl Corpus<'_> {
 
     fn finish(self, id: &str, manifest: bool) -> R<()> {
         if manifest {
-            json::write(
-                &self.directory.join(format!("{id}-draft.json")),
-                &Value::object([
-                    ("schema", Value::int(1)),
-                    ("directory", Value::str(".")),
-                    ("cases", Value::Array(self.cases)),
-                ]),
-            )?;
+            self.cases
+                .draft(&self.directory.join(format!("{id}-draft.json")), ".")?;
         }
         Ok(())
     }
@@ -87,7 +85,7 @@ pub(crate) fn fixtures(paths: &Paths, manifest: bool) -> R<String> {
         let mut corpus = Corpus {
             paths,
             directory: &dir,
-            cases: Vec::new(),
+            cases: Rows::default(),
         };
         author(&mut corpus)?;
         corpus.finish(id, manifest)?;
@@ -96,18 +94,6 @@ pub(crate) fn fixtures(paths: &Paths, manifest: bool) -> R<String> {
         "ISO BMFF index and model fixtures at {}",
         dir.display()
     ))
-}
-
-fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend(
-        u32::try_from(8 + body.len())
-            .expect("fixture box length")
-            .to_be_bytes(),
-    );
-    bytes.extend(kind);
-    bytes.extend(body);
-    bytes
 }
 
 fn sidx(

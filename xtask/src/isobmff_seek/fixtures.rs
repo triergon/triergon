@@ -9,6 +9,8 @@
 //! offsets and edit lists. The committed files are these bytes; the suite's test
 //! regenerates them.
 
+use crate::fixtures::bmff::atom as boxed;
+
 /// One sample in decode order.
 #[derive(Clone, Copy)]
 struct Sample {
@@ -166,14 +168,6 @@ fn reordered_track(id: u32, count: usize) -> Track {
 
 fn payload(track: u32, ordinal: usize) -> [u8; SAMPLE_BYTES as usize] {
     std::array::from_fn(|i| (ordinal as u32 * 13 + i as u32 + track * 101) as u8)
-}
-
-fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(body.len() + 8);
-    out.extend_from_slice(&(body.len() as u32 + 8).to_be_bytes());
-    out.extend_from_slice(kind);
-    out.extend_from_slice(body);
-    out
 }
 
 fn full(kind: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {

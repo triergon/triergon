@@ -14,13 +14,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
     {
         println!(
             "{}",
-            index::fixtures(
-                &crate::corpus::Paths {
-                    root: root.into(),
-                    out: root.into(),
-                },
-                author_indexes,
-            )?
+            index::fixtures(&crate::corpus::Paths::at(root), author_indexes,)?
         );
         if author_indexes {
             return Ok(());

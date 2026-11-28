@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::ops::Range;
 use std::path::Path;
 
+use crate::fixtures::bmff::{atom, locate_ranges, number, replace};
 use crate::json::{self, Value};
 
 const FIXTURES: &str = "crates/isobmff/tests/fixtures";
@@ -39,7 +39,11 @@ pub(super) fn author(root: &Path, out: &Path) -> Result<()> {
             let offset = data.len() - relative;
             let mut path = STSD.to_vec();
             *path.last_mut().ok_or("empty sample-table path")? = *b"stco";
-            let field = locate(&data, &path)?.last().ok_or("missing stco")?.start + 16;
+            let field = locate_ranges(&data, &path)?
+                .last()
+                .ok_or("missing stco")?
+                .start
+                + 16;
             data[field..field + 4].copy_from_slice(&(offset as u32).to_be_bytes());
         }
         variants.push((RECOVERY, name.into(), data));
@@ -47,7 +51,11 @@ pub(super) fn author(root: &Path, out: &Path) -> Result<()> {
     for (version, seconds) in [(0, (1_u64 << 31) - 1), (0, 1 << 31), (1, 1 << 32)] {
         let mut data = read(&format!("encoded-metadata/creation-v{version}-0.mov"))?;
         let path = [*b"moov", *b"trak", *b"mdia", *b"mdhd"];
-        let field = locate(&data, &path)?.pop().ok_or("missing mdhd")?.start + 12;
+        let field = locate_ranges(&data, &path)?
+            .pop()
+            .ok_or("missing mdhd")?
+            .start
+            + 12;
         if version == 0 {
             data[field..field + 4].copy_from_slice(&(seconds as u32).to_be_bytes());
         } else {
@@ -58,7 +66,7 @@ pub(super) fn author(root: &Path, out: &Path) -> Result<()> {
     for (directory, name, bytes) in variants {
         let directory = out.join(directory);
         fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        fs::write(directory.join(format!("{name}.mov")), bytes).map_err(|e| e.to_string())?;
+        crate::files::write_if_changed(&directory.join(format!("{name}.mov")), &bytes)?;
     }
     recovery_corpus(root, out)
 }
@@ -68,7 +76,7 @@ fn recovery_corpus(root: &Path, out: &Path) -> Result<()> {
     let mut seen = BTreeSet::new();
     let mut add = |prefix: &str, name: &str, mode: &str, base: &Path| -> Result<()> {
         let file = format!("{prefix}/{name}");
-        let hash = crate::harness::linux::file_sha(&base.join(&file))?;
+        let hash = crate::files::sha256(&base.join(&file))?;
         let stem = name.trim_end_matches(".mov");
         for (schedule, window, quantum) in [("ordinary", "65536", "4096"), ("tiny", "1", "3")] {
             if seen.insert((hash.clone(), mode.to_owned(), schedule)) {
@@ -154,8 +162,12 @@ fn pcm_variants(template: &[u8], variants: &mut Variants) -> Result<()> {
     let mut adjacent = pcm_movie(template, *b"twos", &sound(0, 1, 8, 48_000 << 16), 1, false)?;
     let mut path = STSD.to_vec();
     *path.last_mut().ok_or("empty sample-table path")? = *b"stco";
-    let field = locate(&adjacent, &path)?.pop().ok_or("missing stco")?.start + 16;
-    let second = word(&adjacent, field) + 8;
+    let field = locate_ranges(&adjacent, &path)?
+        .pop()
+        .ok_or("missing stco")?
+        .start
+        + 16;
+    let second = number(&adjacent, field)? + 8;
     adjacent[field + 4..field + 8].copy_from_slice(&second.to_be_bytes());
     variants.push((PCM, "twos-8bit-1ch-adjacent".into(), adjacent));
     let mut fractional = sound(0, 1, 16, (48_000 << 16) + 32_768);
@@ -213,8 +225,8 @@ fn pcm_movie(
     sample_entry(&mut movie, tag, sound)?;
     let mut stsz = STSD.to_vec();
     *stsz.last_mut().ok_or("empty stsz path")? = *b"stsz";
-    let range = locate(&movie, &stsz)?.pop().ok_or("missing stsz")?;
-    let count = word(&movie, range.start + 16);
+    let range = locate_ranges(&movie, &stsz)?.pop().ok_or("missing stsz")?;
+    let count = number(&movie, range.start + 16)?;
     let mut sizes = vec![0; 4];
     sizes.extend(if partial { 0 } else { width }.to_be_bytes());
     sizes.extend(count.to_be_bytes());
@@ -246,13 +258,13 @@ fn dts_variants(template: &[u8], variants: &mut Variants) -> Result<()> {
         (*b"dtsx", 48_000, 0, 0),
     ] {
         let mut entry = sound.clone();
-        entry.extend(atom(*b"ddts", &ddts(frequency, construction, duration)));
+        entry.extend(atom(b"ddts", &ddts(frequency, construction, duration)));
         add(String::from_utf8_lossy(&tag).into_owned(), tag, &entry)?;
     }
     let record = ddts(48_000, 1, 0);
     for end in 0..record.len() {
         let mut entry = sound.clone();
-        entry.extend(atom(*b"ddts", &record[..end]));
+        entry.extend(atom(b"ddts", &record[..end]));
         add(format!("ddts-truncated-{end:02}"), *b"dtsc", &entry)?;
     }
     for (name, record) in [
@@ -260,7 +272,7 @@ fn dts_variants(template: &[u8], variants: &mut Variants) -> Result<()> {
         ("ddts-largest-duration", ddts(192_000, 4, 3)),
     ] {
         let mut entry = sound.clone();
-        entry.extend(atom(*b"ddts", &record));
+        entry.extend(atom(b"ddts", &record));
         add(name.into(), *b"dtsc", &entry)?;
     }
     for oti in [0x40, 0xa9, 0xaa, 0xab, 0xac] {
@@ -269,7 +281,7 @@ fn dts_variants(template: &[u8], variants: &mut Variants) -> Result<()> {
             0, 0, 0, 0, 3, 0x80, 0x80, 0x80, 27, 0, 1, 0, 4, 0x80, 0x80, 0x80, 13, oti, 0x15, 0, 0,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0x80, 0x80, 0x80, 1, 2,
         ];
-        entry.extend(atom(*b"esds", &descriptors));
+        entry.extend(atom(b"esds", &descriptors));
         add(format!("mp4a-object-{oti:02x}"), *b"mp4a", &entry)?;
     }
     let mut quicktime = sound;
@@ -305,59 +317,6 @@ fn sound(version: u16, channels: u16, bits: u16, rate: u32) -> Vec<u8> {
 
 fn sample_entry(movie: &mut Vec<u8>, tag: [u8; 4], sound: &[u8]) -> Result<()> {
     let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
-    stsd.extend(atom(tag, sound));
+    stsd.extend(atom(&tag, sound));
     replace(movie, STSD, &stsd)
-}
-
-fn atom(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
-    let mut data = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
-    data.extend(tag);
-    data.extend(payload);
-    data
-}
-
-fn word(bytes: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes(
-        bytes[at..at + 4]
-            .try_into()
-            .expect("four-byte fixture field"),
-    )
-}
-
-fn locate(bytes: &[u8], path: &[[u8; 4]]) -> Result<Vec<Range<usize>>> {
-    let mut ranges = Vec::new();
-    let mut parent = 0..bytes.len();
-    for tag in path {
-        let mut cursor = parent.start;
-        let range = loop {
-            if cursor + 8 > parent.end {
-                return Err(format!(
-                    "missing fixture box {}",
-                    String::from_utf8_lossy(tag)
-                ));
-            }
-            let size = word(bytes, cursor) as usize;
-            if size < 8 || size > parent.end - cursor {
-                return Err("invalid fixture box size".into());
-            }
-            if &bytes[cursor + 4..cursor + 8] == tag {
-                break cursor..cursor + size;
-            }
-            cursor += size;
-        };
-        parent = range.start + 8..range.end;
-        ranges.push(range);
-    }
-    Ok(ranges)
-}
-
-fn replace(movie: &mut Vec<u8>, path: &[[u8; 4]], payload: &[u8]) -> Result<()> {
-    let ranges = locate(movie, path)?;
-    let leaf = ranges.last().ok_or("empty fixture path")?;
-    for range in &ranges {
-        let size = range.len() + payload.len() + 8 - leaf.len();
-        movie[range.start..range.start + 4].copy_from_slice(&(size as u32).to_be_bytes());
-    }
-    movie.splice(leaf.start + 8..leaf.end, payload.iter().copied());
-    Ok(())
 }
