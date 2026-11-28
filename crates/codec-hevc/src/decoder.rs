@@ -95,16 +95,21 @@ struct CurPic {
     col: ColMotion,
 }
 
-/// Random-access state from the first slice header to picture admission.
+/// Coded video sequence entry and the associated IRAP's NoRaslOutputFlag (8.1.3).
 #[derive(Clone, Copy, Debug)]
-#[repr(u8)]
+#[repr(u8)] // Retains the one-byte representation in the decoder context.
 enum SequenceEntry {
+    /// The associated IRAP had NoRaslOutputFlag 0.
     Running,
+    /// The associated IRAP had NoRaslOutputFlag 1, so its RASL pictures are skipped.
     SuppressRasl,
+    /// An EOS unit was read. The next IRAP starts a coded video sequence.
     AfterEos,
+    /// After EOS, RASL suppression still applies until a picture starts.
     AfterEosSuppressRasl,
+    /// Joining a bitstream: skip pictures until the first IRAP.
     AwaitingIrap,
-    /// An IRAP was seen, but no picture has started yet.
+    /// The first IRAP had NoRaslOutputFlag 1, but picture 0 has not started.
     FirstIrapSeen,
 }
 
@@ -158,8 +163,9 @@ pub struct Decoder {
 }
 
 /// Everything but the RBSP buffer: parameter sets, DPB, current picture and its state.
+// Keep the measured field order on 64-bit targets.
 #[derive(Debug)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Context {
     /// The timestamp the next picture started takes.
     pending_pts: Option<i64>,
@@ -223,22 +229,9 @@ impl Decoder {
     /// The first error of a NAL unit of the access unit; the later units are not decoded.
     pub fn send(&mut self, au: &[u8], pts: Option<i64>) -> Result<()> {
         self.ctx.pending_pts = pts;
-        let mut result = Ok(());
-        for nalu in AnnexBUnits::new(au) {
-            if let Err(e) = self.decode_nal(nalu) {
-                // Abandon the current picture on error but keep the decoder usable.
-                if self.ctx.cur.is_some() {
-                    let _ = self.ctx.finish_picture();
-                }
-                result = Err(e);
-                break;
-            }
-        }
-        // One access unit per call: the picture is complete.
-        if self.ctx.cur.is_some() {
-            self.ctx.finish_picture()?;
-        }
-        result
+        let decoded = AnnexBUnits::new(au).try_for_each(|nal| self.decode_nal(nal));
+        let finished = self.ctx.finish_picture();
+        decoded.and(finished)
     }
 
     /// Decode one NAL unit without start code. A picture is complete when the next one
@@ -262,6 +255,7 @@ impl Decoder {
     }
 
     /// End of stream: complete the current picture and output every remaining one.
+    /// A picture that cannot be stored is discarded and the decoded picture buffer still drains.
     pub fn flush(&mut self) {
         self.ctx.flush();
     }
@@ -318,9 +312,8 @@ impl Context {
     }
 
     fn flush(&mut self) {
-        if self.cur.is_some() {
-            let _ = self.finish_picture();
-        }
+        // Drain stored pictures even if storing the partial picture failed.
+        let _finish = self.finish_picture();
         self.dpb.flush(output(&mut self.out));
     }
 

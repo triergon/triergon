@@ -74,8 +74,8 @@ identical output.
 - NAL units with `nuh_layer_id > 0` are skipped, so the base layer of a multi-layer
   stream decodes. PPS extension bits are ignored for Main profiles. SEI is ignored
   (decoded picture hashes are not checked).
-- RASL pictures after a CRA at stream start or after end of sequence are neither decoded
-  nor output, as in FFmpeg.
+- RASL pictures associated with an IRAP whose NoRaslOutputFlag is 1 are skipped
+  (8.1.3). This includes BLA and CRA at bitstream start or immediately after EOS.
 - Limits: picture size capped at level 6.2 (35,651,584 luma samples, 16,888 per side)
   before allocation; DPB size from `sps_max_dec_pic_buffering` (at most 16).
 - Storage: pictures (also while a caller holds one), the decoded picture buffer, the
