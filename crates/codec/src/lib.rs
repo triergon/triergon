@@ -30,9 +30,8 @@ pub use triergon_core::{Budget, BudgetVec, Charged, Error, Reservation};
 pub use triergon_pixel::{Colour, PictureView, Plane, SampleAspectRatio};
 pub use window::{kbd_window, vorbis_window};
 
-/// The sample format a decoder produces natively, before its samples become the
-/// frame's `f32` planes. Mixing follows it: FFmpeg's resampler mixes 16-bit input in
-/// fixed point.
+/// The decoder's native sample format before conversion to the frame's `f32` planes.
+/// Mixers can use it to reproduce arithmetic in the original sample format.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SampleFormat {
     /// 32-bit float; the planes hold the decoder's samples as they are.
@@ -168,8 +167,7 @@ pub enum SurroundEncoding {
 /// An Annex-B video decoder with caller timestamps carried through reordering.
 pub trait VideoDecoder: Send {
     /// Why the decoder refuses an access unit: [`DecodeError`], or its crate's own enum
-    /// with the same classes and more detail. Every decoder of this workspace converts it
-    /// to [`Error`], keeping its class and its detail text.
+    /// with the same classes and more detail.
     type Error;
 
     /// Decodes one Annex B access unit with its caller timestamp.
@@ -188,8 +186,8 @@ pub trait VideoDecoder: Send {
     fn reset(&mut self);
 
     /// This decoder boxed, its errors converted to `E`: the form for a caller that
-    /// chooses the codec at run time. With [`Error`] for `E` it is a
-    /// [`DynVideoDecoder`]. Every call forwards to this decoder unchanged; only a
+    /// chooses the codec at run time. Every workspace decoder can use [`Error`] for
+    /// `E`, giving a [`DynVideoDecoder`]. Every call forwards to this decoder unchanged; only a
     /// refusal changes type, through `Into`.
     fn boxed<E: 'static>(self) -> Box<dyn VideoDecoder<Error = E>>
     where
@@ -206,8 +204,7 @@ pub trait VideoDecoder: Send {
 /// An audio decoder taking one access unit at a time.
 pub trait AudioDecoder: Send {
     /// Why the decoder refuses an access unit: [`DecodeError`], or its crate's own enum
-    /// with the same classes and more detail. Every decoder of this workspace converts it
-    /// to [`Error`], keeping its class and its detail text.
+    /// with the same classes and more detail.
     type Error;
 
     /// Replace `out` with the output of `au` (`samples_per_channel == 0` when it
@@ -233,8 +230,8 @@ pub trait AudioDecoder: Send {
     fn reset(&mut self);
 
     /// This decoder boxed, its errors converted to `E`: the form for a caller that
-    /// chooses the codec at run time. With [`Error`] for `E` it is a
-    /// [`DynAudioDecoder`]. Every call forwards to this decoder unchanged, the provided
+    /// chooses the codec at run time. Every workspace decoder can use [`Error`] for
+    /// `E`, giving a [`DynAudioDecoder`]. Every call forwards to this decoder unchanged, the provided
     /// [`delay`](Self::delay) and [`flush`](Self::flush) included; only a refusal changes
     /// type, through `Into`.
     fn boxed<E: 'static>(self) -> Box<dyn AudioDecoder<Error = E>>

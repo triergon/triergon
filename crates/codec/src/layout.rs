@@ -435,6 +435,24 @@ pub fn native_order(coded: &[Speaker]) -> Option<(ChannelLayout, [u8; ChannelLay
     Some((sorted, plane))
 }
 
+/// Default speaker assignments matching FFmpeg 9.0.2.
+pub mod ffmpeg {
+    use super::{ChannelLayout, STANDARD, Speaker};
+
+    /// The first standard layout with this channel count, for example stereo for
+    /// two channels. Returns `None` if no standard layout has that count.
+    pub fn default_layout(channels: usize) -> Option<ChannelLayout> {
+        let (mask, _) = STANDARD
+            .iter()
+            .find(|(mask, _)| mask.count_ones() as usize == channels)?;
+        ChannelLayout::new(
+            (0..64u8)
+                .filter(|bit| mask & (1 << bit) != 0)
+                .filter_map(Speaker::from_bit),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,23 +520,5 @@ mod tests {
             "3 channels"
         );
         assert!(native_order(&[FrontLeft, FrontLeft]).is_none());
-    }
-}
-
-/// Default speaker assignments matching FFmpeg 9.0.2.
-pub mod ffmpeg {
-    use super::{ChannelLayout, STANDARD, Speaker};
-
-    /// The first standard layout with this channel count, for example stereo for
-    /// two channels. Returns `None` if no standard layout has that count.
-    pub fn default_layout(channels: usize) -> Option<ChannelLayout> {
-        let (mask, _) = STANDARD
-            .iter()
-            .find(|(mask, _)| mask.count_ones() as usize == channels)?;
-        ChannelLayout::new(
-            (0..64u8)
-                .filter(|bit| mask & (1 << bit) != 0)
-                .filter_map(Speaker::from_bit),
-        )
     }
 }

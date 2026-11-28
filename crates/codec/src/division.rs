@@ -53,7 +53,11 @@ pub struct Divisor {
 }
 
 impl Divisor {
-    /// The divisor `d`, at least 1 and below 2^31.
+    /// Constructs a reusable divisor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `d` is zero or at least 2^31.
     #[must_use]
     pub fn new(d: u32) -> Self {
         assert!(d > 0 && d < 1 << 31, "divisor {d}");
