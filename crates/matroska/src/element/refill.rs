@@ -113,7 +113,7 @@ impl ElementReader {
         let mut cap = cap.min(usize::try_from(self.scan_left).unwrap_or(usize::MAX));
         for end in [
             self.document.segment_end(),
-            self.cluster.and_then(|m| m.end),
+            self.document.cluster().and_then(|m| m.end),
         ]
         .into_iter()
         .flatten()

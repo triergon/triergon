@@ -67,8 +67,10 @@ impl ElementReader {
     }
     fn install_cluster_range(&mut self, anchor: &ClusterCheckpoint) {
         self.phase = Phase::Between;
-        self.document = Document::Segment(anchor.segment);
-        self.cluster = None;
+        self.document = Document::Segment {
+            segment: anchor.segment,
+            cluster: None,
+        };
         self.pending_header = None;
         self.elements_left = self.limits.elements;
         self.scan_left = self.limits.scan_bytes;
@@ -91,14 +93,17 @@ impl ElementReader {
         {
             return Err(Error::Invalid("invalid replay block identity"));
         }
-        let cluster = self.cluster.required("replay block outside Cluster")?;
+        let Document::Segment {
+            segment,
+            cluster: Some(cluster),
+        } = self.document
+        else {
+            return Err(Error::Invalid("replay block outside Cluster"));
+        };
         if header.start < cluster.start {
             return Err(Error::Invalid("replay block outside Cluster"));
         }
         self.check_parent(header, cluster.end)?;
-        let Document::Segment(segment) = self.document else {
-            return Err(Error::Invalid("missing replay Cluster context"));
-        };
         Ok((cluster, segment))
     }
     fn replay_location_from_context(
@@ -170,8 +175,10 @@ impl ElementReader {
         }
         let request = self.input.request_range(location.position)?;
         self.phase = Phase::Between;
-        self.document = Document::Segment(location.checkpoint.segment);
-        self.cluster = Some(location.cluster);
+        self.document = Document::Segment {
+            segment: location.checkpoint.segment,
+            cluster: Some(location.cluster),
+        };
         self.pending_header = None;
         self.elements_left = self.limits.elements;
         self.scan_left = self.limits.scan_bytes;

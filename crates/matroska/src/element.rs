@@ -191,14 +191,31 @@ enum Document {
     /// After the EBML header, before the Segment.
     Header,
     /// Inside the Segment.
-    Segment(Master),
+    Segment {
+        segment: Master,
+        cluster: Option<Master>,
+    },
     /// After the end of a finite Segment.
     Ended,
 }
 impl Document {
-    fn segment_end(self) -> Option<u64> {
+    fn segment_end(&self) -> Option<u64> {
         match self {
-            Self::Segment(segment) => segment.end,
+            Self::Segment { segment, .. } => segment.end,
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    fn cluster(&self) -> Option<Master> {
+        match self {
+            Self::Segment { cluster, .. } => *cluster,
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    fn take_cluster(&mut self) -> Option<Master> {
+        match self {
+            Self::Segment { cluster, .. } => cluster.take(),
             _ => None,
         }
     }
@@ -241,7 +258,6 @@ pub(crate) struct ElementReader {
     limits: Limits,
     phase: Phase,
     document: Document,
-    cluster: Option<Master>,
     pending_header: Option<ElementHeader>,
     elements_left: u64,
     scan_left: u64,
@@ -285,7 +301,6 @@ impl ElementReader {
             limits,
             phase: Phase::Between,
             document: Document::Start,
-            cluster: None,
             pending_header: None,
             elements_left: limits.elements,
             scan_left: limits.scan_bytes,
@@ -334,11 +349,14 @@ impl ElementReader {
     }
     /// Whether the reader is inside a Cluster.
     pub(crate) fn in_cluster(&self) -> bool {
-        self.cluster.is_some()
+        self.document.cluster().is_some()
     }
     pub(crate) fn cluster_checkpoint(&self) -> Option<ClusterCheckpoint> {
-        let cluster = self.cluster?;
-        let Document::Segment(segment) = self.document else {
+        let Document::Segment {
+            segment,
+            cluster: Some(cluster),
+        } = self.document
+        else {
             return None;
         };
         Some(ClusterCheckpoint {
@@ -366,8 +384,10 @@ impl ElementReader {
         }
         let request = self.input.reset(checkpoint.offset)?;
         self.phase = Phase::Between;
-        self.document = Document::Segment(checkpoint.segment);
-        self.cluster = None;
+        self.document = Document::Segment {
+            segment: checkpoint.segment,
+            cluster: None,
+        };
         self.pending_header = None;
         self.elements_left = self.limits.elements;
         self.scan_left = self.limits.scan_bytes;
@@ -381,7 +401,6 @@ impl ElementReader {
         let request = self.input.reset(0)?;
         self.phase = Phase::Between;
         self.document = Document::Start;
-        self.cluster = None;
         self.pending_header = None;
         self.elements_left = self.limits.elements;
         self.scan_left = self.limits.scan_bytes;
@@ -415,45 +434,47 @@ impl ElementReader {
         }
         self.check_parent(header, self.document.segment_end())?;
         if (header.id == CLUSTER || is_segment_metadata(header.id))
-            && let Some(cluster) = self.cluster
+            && let Some(cluster) = self.document.cluster()
         {
             if cluster.end.is_some() {
                 return Err(Error::Invalid("level-one element in finite Cluster"));
             }
-            self.cluster = None;
+            let _ = self.document.take_cluster();
             self.pending_header = Some(header);
             return Ok(Some(D::end(cluster.id, header.start, self.generation())));
         }
-        self.check_parent(header, self.cluster.and_then(|m| m.end))?;
-        match self.document {
+        self.check_parent(header, self.document.cluster().and_then(|m| m.end))?;
+        match &mut self.document {
             Document::Start if header.id != EBML => {
                 return Err(Error::Invalid("missing EBML header"));
             }
             Document::Start => self.document = Document::Header,
             Document::Header if header.id == SEGMENT => {
-                self.document = Document::Segment(Master {
-                    id: SEGMENT,
-                    start: header.start,
-                    end: header.end()?,
-                });
+                self.document = Document::Segment {
+                    segment: Master {
+                        id: SEGMENT,
+                        start: header.start,
+                        end: header.end()?,
+                    },
+                    cluster: None,
+                };
                 return Ok(Some(D::start(header)));
             }
             Document::Header if !matches!(header.id, VOID | CRC32) => {
                 return Err(Error::Invalid("element before Segment"));
             }
+            Document::Segment { cluster, .. } if header.id == CLUSTER => {
+                *cluster = Some(Master {
+                    id: CLUSTER,
+                    start: header.start,
+                    end: header.end()?,
+                });
+                return Ok(Some(D::start(header)));
+            }
             _ if header.id == SEGMENT || header.id == EBML => {
                 return Err(Error::Unsupported("multiple EBML documents/Segments"));
             }
             _ => {}
-        }
-        // Only the Segment admits a Cluster: every other document state failed above.
-        if header.id == CLUSTER {
-            self.cluster = Some(Master {
-                id: CLUSTER,
-                start: header.start,
-                end: header.end()?,
-            });
-            return Ok(Some(D::start(header)));
         }
         let size = header
             .size
@@ -469,8 +490,8 @@ impl ElementReader {
                     .checked_add(self.limits.attachment_bytes)
                     .ok_or(Error::Overflow)?,
             ),
-            SIMPLE_BLOCK | BLOCK_GROUP if self.cluster.is_some() => (true, self.limits.block_bytes),
-            TIMESTAMP if self.cluster.is_some() => (true, 8),
+            SIMPLE_BLOCK | BLOCK_GROUP if self.in_cluster() => (true, self.limits.block_bytes),
+            TIMESTAMP if self.in_cluster() => (true, 8),
             _ => (false, usize::MAX),
         };
         if collect && size > maximum as u64 {
@@ -627,13 +648,16 @@ impl ElementReader {
             match &mut self.phase {
                 Phase::Done => return Ok(ParseStep::Finished),
                 Phase::Eof => {
-                    if let Some(master) = self.cluster.take() {
+                    if let Some(master) = self.document.take_cluster() {
                         if self.document.segment_end() == Some(self.position()) {
                             self.phase = Phase::Between;
                         }
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
-                    if let Document::Segment(master) = self.document {
+                    if let Document::Segment {
+                        segment: master, ..
+                    } = self.document
+                    {
                         self.document = Document::Ended;
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
@@ -646,16 +670,19 @@ impl ElementReader {
                         }
                         continue;
                     }
-                    if let Some(master) = self.cluster
+                    if let Some(master) = self.document.cluster()
                         && master.end == Some(self.position())
                     {
-                        self.cluster = None;
+                        let _ = self.document.take_cluster();
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
-                    if let Document::Segment(master) = self.document
+                    if let Document::Segment {
+                        segment: master,
+                        cluster,
+                    } = self.document
                         && master.end == Some(self.position())
                     {
-                        if self.cluster.is_some() {
+                        if cluster.is_some() {
                             // A known parent boundary also ends an unknown-size child.
                             self.phase = Phase::Eof;
                             continue;
@@ -719,12 +746,12 @@ impl ElementReader {
                                     if state.have != 0
                                         || match self.document {
                                             Document::Start | Document::Header => true,
-                                            Document::Segment(m) => {
+                                            Document::Segment { segment: m, .. } => {
                                                 m.end.is_some_and(|end| self.input.position() < end)
                                             }
                                             Document::Ended => false,
                                         }
-                                        || self.cluster.is_some_and(|m| {
+                                        || self.document.cluster().is_some_and(|m| {
                                             m.end.is_some_and(|end| self.input.position() < end)
                                         })
                                     {
