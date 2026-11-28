@@ -43,6 +43,13 @@ impl<'a> Kind<'a> {
     }
 }
 
+/// The data after a rule's input glyphs.
+#[derive(Clone, Copy, Debug)]
+enum Tail {
+    LookaheadAt(usize),
+    Records { at: usize, count: usize },
+}
+
 /// One rule: the glyphs before, at and after the current one, and the nested
 /// lookups to apply. What follows the input is read only once the input
 /// matches.
@@ -54,12 +61,7 @@ pub(crate) struct Rule<'a> {
     /// The input, whose length includes the current glyph; its values are
     /// those of the glyphs after it.
     pub(crate) input: Sequence<'a>,
-    /// Where the lookahead count is, in a chained rule; in an unchained one,
-    /// where the records are.
-    after_input: usize,
-    chained: bool,
-    /// An unchained rule's record count.
-    record_count: usize,
+    tail: Tail,
 }
 
 impl<'a> Rule<'a> {
@@ -88,9 +90,7 @@ impl<'a> Rule<'a> {
                 len: inputs,
                 values: kind.values(1, data.at(at + 2 + 2 * first)),
             },
-            after_input: at + 2 + 2 * stored,
-            chained: true,
-            record_count: 0,
+            tail: Tail::LookaheadAt(at + 2 + 2 * stored),
         }
     }
 
@@ -115,9 +115,10 @@ impl<'a> Rule<'a> {
                 len: inputs,
                 values: kind.values(1, data.at(values_at + 2 * first)),
             },
-            after_input: records_at,
-            chained: false,
-            record_count: data.count(at + 2, records_at, 4),
+            tail: Tail::Records {
+                at: records_at,
+                count: data.count(at + 2, records_at, 4),
+            },
         }
     }
 
@@ -144,10 +145,9 @@ impl<'a> Rule<'a> {
 
     /// The glyphs after the input.
     pub(crate) fn lookahead(&self) -> Sequence<'a> {
-        if !self.chained {
+        let Tail::LookaheadAt(at) = self.tail else {
             return Sequence::NONE;
-        }
-        let at = self.after_input;
+        };
         Sequence {
             len: self.data.count(at, at + 2, 2),
             values: self.kind.values(2, self.data.at(at + 2)),
@@ -155,12 +155,14 @@ impl<'a> Rule<'a> {
     }
 
     /// The nested lookup records and their number.
-    fn records(&self) -> (Data<'a>, usize) {
-        if !self.chained {
-            return (self.data.at(self.after_input), self.record_count);
+    fn records(&self, lookahead: usize) -> (Data<'a>, usize) {
+        match self.tail {
+            Tail::Records { at, count } => (self.data.at(at), count),
+            Tail::LookaheadAt(at) => {
+                let at = at + 2 + 2 * lookahead;
+                (self.data.at(at + 2), self.data.count(at, at + 2, 4))
+            }
         }
-        let at = self.after_input + 2 + 2 * self.lookahead().len;
-        (self.data.at(at + 2), self.data.count(at, at + 2, 4))
     }
 
     /// Whether the rule needs no context around its input.
@@ -179,7 +181,7 @@ impl<'a> Rule<'a> {
         {
             return Ok(false);
         }
-        let (records, count) = self.records();
+        let (records, count) = self.records(lookahead.len);
         ctx.apply_records(self.input.len, records, count, match_end)?;
         Ok(true)
     }
