@@ -69,7 +69,7 @@ fn style(sink: &mut impl Values, index: usize, s: &Style) -> io::Result<()> {
         m.left.into(),
         m.right.into(),
         m.vertical.into(),
-        s.encoding.into(),
+        i64::from(s.encoding.charset().unwrap_or(-1)),
     ])?;
     sink.real(s.blur)?;
     sink.int(justify_code(s.justify))?;
@@ -383,7 +383,7 @@ fn record_glyph(sink: &mut impl Values, g: &Glyph<'_>) -> io::Result<()> {
     ])?;
     let k = g.karaoke;
     sink.ints(&[
-        s.encoding.into(),
+        i64::from(s.encoding.charset().unwrap_or(-1)),
         g.fade.into(),
         karaoke_code(k.kind),
         k.timing.into(),

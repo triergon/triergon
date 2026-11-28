@@ -31,12 +31,6 @@ impl Encoding {
     }
 }
 
-impl From<Encoding> for i64 {
-    fn from(encoding: Encoding) -> Self {
-        i64::from(encoding.charset().unwrap_or(-1))
-    }
-}
-
 /// A colour: red in the top byte, then green and blue, and alpha in the low
 /// byte, where 0 is opaque. Scripts write `&HAABBGGRR`; the byte order is
 /// swapped on reading.
