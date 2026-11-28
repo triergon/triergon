@@ -398,7 +398,7 @@ impl Decoder {
             let ntrace = self.trace.frames.len();
             let r = sub.decode_frame(
                 &self.buf[..fb.len() + PAD],
-                h.frame_bytes,
+                &h,
                 &mut self.imdct,
                 &mut self.rng,
                 self.opts.noise,
@@ -423,12 +423,6 @@ impl Decoder {
             }
             info.substreams += 1;
             if let Err((blk, e)) = r {
-                if blk == 0
-                    && i == 0
-                    && matches!(e, DecodeError::Unsupported(Feature::ReservedSampleRate))
-                {
-                    return Err(e);
-                }
                 if !sub.reference_compat
                     && matches!(e, DecodeError::Unsupported(Feature::EnhancedCoupling))
                 {
@@ -635,7 +629,7 @@ fn coded_speakers(au: &[u8], f: &SyncframeRef) -> Result<[Option<Speaker>; NCH],
     let h = &f.header;
     let mut speakers = [None; NCH];
     let chanmap = if h.stream_type == StreamType::Dependent {
-        peek_chanmap(&au[f.offset..f.offset + h.frame_bytes])
+        peek_chanmap(&au[f.offset..f.offset + h.frame_bytes], h)
     } else {
         None
     };

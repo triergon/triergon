@@ -4,6 +4,10 @@ use crate::error::{DecodeError, Feature};
 use triergon_bitstream::BitReader;
 use triergon_bitstream::crc::crc16_a52 as crc16;
 
+/// Bit position immediately after the leading header fields of each syntax.
+pub(crate) const AC3_BSI: usize = 51;
+pub(crate) const EAC3_BSI: usize = 45;
+
 /// Nominal bit rates in kbit/s per frmsizecod/2 (A/52:2018 Table 5.18).
 pub(crate) const BITRATE_KBPS: [u16; 19] = [
     32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
@@ -195,7 +199,6 @@ impl FrameHeader {
 
 /// Parse the header of the syncframe at the start of `data` (at least 8 bytes needed).
 pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
-    // Sharing the BSI prefix adds 0.176584% instructions for stereo AC-3.
     if data.is_empty() {
         return Err(DecodeError::Empty);
     }
@@ -314,15 +317,22 @@ pub(crate) fn check_crc(frame: &[u8], h: &FrameHeader) -> (bool, bool) {
 }
 
 /// Read the custom channel map of an E-AC-3 dependent substream (Annex E Table E1.2).
-pub(crate) fn peek_chanmap(frame: &[u8]) -> Option<u16> {
+pub(crate) fn peek_chanmap(frame: &[u8], header: &FrameHeader) -> Option<u16> {
     let mut b = [0u8; 24];
     let n = frame.len().min(16);
     b[..n].copy_from_slice(&frame[..n]);
-    let mut r = BitReader::at(&b, 16);
-    let strmtyp = r.read(2);
-    r.skip(3 + 11 + 2 + 2); // substreamid, frmsiz, fscod, fscod2 or numblkscod
-    let mode = AudioCodingMode::from_bits(r.read(3) as u8);
-    r.skip(1 + 5 + 5); // lfeon, bsid, dialnorm
+    let mut r = BitReader::at(&b, EAC3_BSI);
+    read_eac3_prefix(&mut r, header.audio_coding_mode(), header.stream_type).1
+}
+
+/// Reads dialnorm through the optional dependent channel map (Annex E Table E1.2).
+#[inline]
+pub(crate) fn read_eac3_prefix(
+    r: &mut BitReader<'_>,
+    mode: AudioCodingMode,
+    stream_type: StreamType,
+) -> (u8, Option<u16>) {
+    let dialnorm = r.read(5) as u8;
     if r.bit() {
         r.skip(8);
     }
@@ -332,11 +342,12 @@ pub(crate) fn peek_chanmap(frame: &[u8]) -> Option<u16> {
             r.skip(8);
         }
     }
-    if strmtyp == 1 && r.bit() {
+    let chanmap = if stream_type == StreamType::Dependent && r.bit() {
         Some(r.read(16) as u16)
     } else {
         None
-    }
+    };
+    (dialnorm, chanmap)
 }
 
 #[cfg(test)]

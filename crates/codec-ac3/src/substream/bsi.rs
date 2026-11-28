@@ -2,21 +2,14 @@
 //! (Annex E 2.3.2).
 
 use super::{CPL, DownmixCodes, E, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets, Substream, bad};
-use crate::error::{DecodeError, Feature};
-use crate::header::AudioCodingMode;
-use crate::header::StreamType;
+use crate::header::{AudioCodingMode, FrameHeader, StreamType, read_eac3_prefix};
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
 use crate::trace::Trace;
 use triergon_bitstream::BitReader;
 
 impl Substream {
-    pub(super) fn parse_bsi_ac3(&mut self, br: &mut BitReader<'_>) -> Result<(), E> {
-        let _crc1 = br.read(16);
-        let fscod = br.read(2) as u8;
-        let _frmsizecod = br.read(6);
-        let bsid = br.read(5) as u8;
-        let _bsmod = br.read(3);
-        let mode = AudioCodingMode::from_bits(br.read(3) as u8);
+    pub(super) fn parse_bsi_ac3(&mut self, br: &mut BitReader<'_>, header: &FrameHeader) {
+        let mode = header.audio_coding_mode();
         let mut dm = DownmixCodes::default();
         if mode.has_center_mix() {
             dm.cmixlev = Some(br.read(2) as u8);
@@ -27,7 +20,7 @@ impl Substream {
         if mode == AudioCodingMode::Stereo {
             br.skip(2); // dsurmod
         }
-        let lfeon = br.bit();
+        br.skip(1); // lfeon, already in the header
         let dialnorm = br.read(5) as u8;
         if br.bit() {
             br.skip(8); // compr
@@ -53,7 +46,7 @@ impl Substream {
         br.skip(2); // copyrightb, origbs
         // timecod1e/timecod2e, or for bsid 6 (Annex D) xbsi1e/xbsi2e: both carry 14 bits.
         if br.bit() {
-            if bsid == 6 {
+            if header.bsid == 6 {
                 dm.dmixmod = Some(br.read(2) as u8);
                 dm.ltrtcmixlev = Some(br.read(3) as u8);
                 dm.ltrtsurmixlev = Some(br.read(3) as u8);
@@ -72,53 +65,29 @@ impl Substream {
         }
         self.eac3 = false;
         self.stream_type = StreamType::Independent;
-        let shift = crate::header::ac3_rate_shift(bsid);
-        self.set_config(mode, lfeon, fscod, (fscod as usize, shift), 6, bsid);
+        let shift = crate::header::ac3_rate_shift(header.bsid);
+        self.set_config(header, usize::from(header.fscod), shift);
         self.dialnorm = dialnorm;
-        self.chanmap = None;
         self.downmix = dm;
-        Ok(())
     }
 
-    pub(super) fn parse_bsi_eac3(&mut self, br: &mut BitReader<'_>) -> Result<(), E> {
-        let stream_type = StreamType::from_bits(br.read(2) as u8)?;
-        let _substreamid = br.read(3);
-        let _frmsiz = br.read(11);
-        let fscod = br.read(2) as u8;
-        let (numblkscod, hth_idx) = if fscod == 3 {
-            let fscod2 = br.read(2) as usize;
-            if fscod2 == 3 {
-                return Err(DecodeError::Unsupported(Feature::ReservedSampleRate));
-            }
-            (3usize, fscod2)
-        } else {
-            (br.read(2) as usize, fscod as usize)
-        };
-        let num_blocks = [1, 2, 3, 6][numblkscod];
-        let mode = AudioCodingMode::from_bits(br.read(3) as u8);
-        let lfeon = br.bit();
-        let bsid = br.read(5) as u8;
-        let dialnorm = br.read(5) as u8;
-        if br.bit() {
-            br.skip(8); // compr
-        }
-        if mode == AudioCodingMode::DualMono {
-            br.skip(5); // dialnorm2
-            if br.bit() {
-                br.skip(8); // compr2
-            }
-        }
-        let mut chanmap = None;
-        if stream_type == StreamType::Dependent && br.bit() {
-            chanmap = Some(br.read(16) as u16);
-        }
-        let dm = Self::parse_mixing_metadata(br, mode, lfeon, stream_type, num_blocks);
-        Self::skip_information_metadata(br, mode, fscod);
-        if stream_type == StreamType::Independent && numblkscod != 3 {
+    pub(super) fn parse_bsi_eac3(
+        &mut self,
+        br: &mut BitReader<'_>,
+        header: &FrameHeader,
+        rate_index: usize,
+    ) {
+        let mode = header.audio_coding_mode();
+        let stream_type = header.stream_type;
+        let (dialnorm, _) = read_eac3_prefix(br, mode, stream_type);
+        let dm =
+            Self::parse_mixing_metadata(br, mode, header.lfeon, stream_type, header.num_blocks);
+        Self::skip_information_metadata(br, mode, header.fscod);
+        if stream_type == StreamType::Independent && header.num_blocks != 6 {
             br.skip(1); // convsync
         }
         if stream_type == StreamType::Converted {
-            let blkid = if numblkscod == 3 { true } else { br.bit() };
+            let blkid = header.num_blocks == 6 || br.bit();
             if blkid {
                 br.skip(6); // frmsizecod
             }
@@ -129,11 +98,9 @@ impl Substream {
         }
         self.eac3 = true;
         self.stream_type = stream_type;
-        self.set_config(mode, lfeon, fscod, (hth_idx, 0), num_blocks, bsid);
+        self.set_config(header, rate_index, 0);
         self.dialnorm = dialnorm;
-        self.chanmap = chanmap;
         self.downmix = dm;
-        Ok(())
     }
 
     /// mixmdate: downmix coefficients and per-program mixing data (Annex E 2.3).
@@ -232,19 +199,12 @@ impl Substream {
         }
     }
 
-    fn set_config(
-        &mut self,
-        mode: AudioCodingMode,
-        lfeon: bool,
-        fscod: u8,
-        (hth_idx, rate_shift): (usize, u32),
-        num_blocks: usize,
-        bsid: u8,
-    ) {
+    fn set_config(&mut self, header: &FrameHeader, hth_idx: usize, rate_shift: u32) {
+        let mode = header.audio_coding_mode();
         let configuration = FrameConfig {
             mode,
-            lfeon,
-            rate_code: fscod,
+            lfeon: header.lfeon,
+            rate_code: header.fscod,
             rate_shift: rate_shift as u8,
         };
         if self.configuration != Some(configuration) {
@@ -254,13 +214,11 @@ impl Substream {
             self.configuration = Some(configuration);
         }
         self.audio_coding_mode = mode;
-        self.lfeon = lfeon;
+        self.lfeon = header.lfeon;
         self.nfchans = mode.speakers().len();
-        self.fscod = fscod;
         self.hth_idx = hth_idx;
         self.rate_shift = rate_shift;
-        self.num_blocks = num_blocks;
-        self.bsid = bsid;
+        self.num_blocks = header.num_blocks;
     }
 
     pub(super) fn parse_audfrm(

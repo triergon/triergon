@@ -14,7 +14,7 @@ pub(crate) use exponents::ExpStrategy;
 
 use crate::bitalloc::{BaCache, BaParams, BaRerun, Dba};
 use crate::error::DecodeError;
-use crate::header::{AudioCodingMode, StreamType};
+use crate::header::{AC3_BSI, AudioCodingMode, EAC3_BSI, FrameHeader, StreamType, Syntax};
 use crate::imdct::Imdct;
 use crate::noise::Rng;
 use crate::quant::GroupTables;
@@ -201,7 +201,6 @@ pub(crate) struct Substream {
     coef_end: [usize; NCH],
     /// Overlap-add delay lines per coded channel (index CPL unused).
     pub delay: [[f32; 256]; NCH],
-    pub chanmap: Option<u16>,
     rematflg: [bool; 4],
     configuration: Option<FrameConfig>,
     /// AC-3 bsid 9/10 (half/quarter rate) sample-rate shift for the bit allocation
@@ -240,8 +239,6 @@ pub(crate) struct Substream {
     /// Bit allocation stages to re-run per channel.
     ba_rerun: [BaRerun; NCH],
     pub audio_coding_mode: AudioCodingMode,
-    pub fscod: u8,
-    pub bsid: u8,
     pub dialnorm: u8,
     snr_offsets: SnrOffsets,
     frmcsnroffst: u8,
@@ -283,13 +280,10 @@ impl Substream {
             audio_coding_mode: AudioCodingMode::DualMono,
             lfeon: false,
             nfchans: 0,
-            fscod: 0,
             hth_idx: 0,
             rate_shift: 0,
             num_blocks: 6,
-            bsid: 0,
             dialnorm: 0,
-            chanmap: None,
             downmix: DownmixCodes::default(),
             configuration: None,
             audio_frame: AudioFrameFields {
@@ -397,7 +391,7 @@ impl Substream {
     pub(crate) fn decode_frame(
         &mut self,
         buf: &[u8],
-        frame_bytes: usize,
+        header: &FrameHeader,
         imdct: &mut Imdct,
         rng: &mut Rng,
         noise: NoiseMode,
@@ -406,15 +400,20 @@ impl Substream {
         trace: &mut Trace,
         mixed_transform_pending: &mut bool,
     ) -> Result<(), (usize, E)> {
-        let mut br = BitReader::at(buf, 16);
-        let eac3 = buf[5] >> 3 > 10;
+        let frame_bytes = header.frame_bytes;
+        let eac3 = header.syntax == Syntax::Eac3;
         self.features = FrameFeatures::default();
-        let r = if eac3 {
-            self.parse_bsi_eac3(&mut br)
+        let mut br = BitReader::at(buf, if eac3 { EAC3_BSI } else { AC3_BSI });
+        if eac3 {
+            let rate_code = if header.fscod == 3 {
+                (buf[4] >> 4) & 3
+            } else {
+                header.fscod
+            };
+            self.parse_bsi_eac3(&mut br, header, usize::from(rate_code));
         } else {
-            self.parse_bsi_ac3(&mut br)
-        };
-        r.map_err(|e| (0, e))?;
+            self.parse_bsi_ac3(&mut br, header);
+        }
         if trace.enabled() {
             trace.frames.push(FrameTrace {
                 frame_bytes,
