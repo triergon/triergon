@@ -8,7 +8,9 @@ use triergon_raster::compat::libass::{
     Border, Clip, ClipFrame, Colour, Composite, Effects, FrameScale, GlyphBitmaps, GlyphRequest,
     Placement, Run, Shadow,
 };
-use triergon_raster::{Bitmap, Limits, OUTLINE_MAX, Outline, Pen, Raster, Rect, Shape, Vector};
+use triergon_raster::{
+    Bitmap, Limits, Matrix, OUTLINE_MAX, Outline, Pen, Projection, Raster, Rect, Shape, Vector,
+};
 
 use crate::case::{Case, Glyph, Random, RunCase, Source};
 use crate::record::{Kind, Values};
@@ -91,7 +93,6 @@ impl<'g> Runner<'g> {
         Ok(outline)
     }
 
-    // An inline transform and raster split adds 62,224 instructions (+0.000014%) across the worker cases.
     pub fn perform(&mut self, case: Option<&Case>, sink: &mut impl Values) -> io::Result<()> {
         self.work = WorkBudget::new(CASE_WORK);
         let Some(case) = case else {
@@ -101,26 +102,14 @@ impl<'g> Runner<'g> {
         match case {
             Case::Convert(source) => {
                 sink.begin(Kind::Convert)?;
-                match self.convert(source) {
-                    Ok(outline) => {
-                        sink.int(Status::Ok as i64)?;
-                        sink.outline(&outline)?;
-                    }
-                    Err(error) => sink.int(unconverted(&error) as i64)?,
-                }
+                self.record_outline(source, sink, Ok)?;
             }
             Case::Rotate(offset, source) => {
                 sink.begin(Kind::Rotate)?;
-                match self.convert(source) {
-                    Err(error) => sink.int(unconverted(&error) as i64)?,
-                    Ok(mut outline) => match outline.rotate_90(*offset) {
-                        Ok(()) => {
-                            sink.int(Status::Ok as i64)?;
-                            sink.outline(&outline)?;
-                        }
-                        Err(error) => sink.int(refused(&error) as i64)?,
-                    },
-                }
+                self.record_outline(source, sink, |mut outline| {
+                    outline.rotate_90(*offset)?;
+                    Ok(outline)
+                })?;
             }
             Case::Stroke([bx, by, eps], source) => {
                 sink.begin(Kind::Stroke)?;
@@ -128,51 +117,15 @@ impl<'g> Runner<'g> {
             }
             Case::Transform(projection, m, source) => {
                 sink.begin(Kind::Transform)?;
-                let outline = match self.convert(source) {
-                    Ok(outline) => outline,
-                    Err(error) => {
-                        sink.int(unconverted(&error) as i64)?;
-                        return sink.end();
-                    }
-                };
-                let mut out = Outline::new(&self.budget);
-                match outline.transform_into(m, *projection, &mut out) {
-                    Ok(()) => {
-                        sink.int(Status::Ok as i64)?;
-                        sink.outline(&out)?;
-                    }
-                    Err(error) => sink.int(refused(&error) as i64)?,
-                }
+                self.record_outline(source, sink, |outline| {
+                    let mut out = Outline::new(&self.budget);
+                    outline.transform_into(m, *projection, &mut out)?;
+                    Ok(out)
+                })?;
             }
             Case::Raster(projection, m, sources) => {
                 sink.begin(Kind::Raster)?;
-                let mut outlines = Vec::with_capacity(2);
-                for source in sources {
-                    let outline = match self.convert(source) {
-                        Ok(outline) => outline,
-                        Err(error) => {
-                            sink.int(unconverted(&error) as i64)?;
-                            return sink.end();
-                        }
-                    };
-                    let mut out = Outline::new(&self.budget);
-                    // A transform out of range leaves the outline empty; a
-                    // refusal for storage is recorded.
-                    match outline.transform_into(m, *projection, &mut out) {
-                        Ok(()) | Err(Error::Invalid(_)) => {}
-                        Err(error) => {
-                            sink.int(refused(&error) as i64)?;
-                            return sink.end();
-                        }
-                    }
-                    outlines.push(out);
-                }
-                let second = outlines.pop().unwrap_or_else(|| Outline::new(&self.budget));
-                let first = outlines.pop().unwrap_or_else(|| Outline::new(&self.budget));
-                let shape = Shape::from_outlines(first, second);
-                self.result(sink, |runner| {
-                    runner.raster.rasterize(&shape, &mut runner.work)
-                })?;
+                self.rasterize(*projection, m, sources, sink)?;
             }
             Case::Run(run) => {
                 sink.begin(Kind::Run)?;
@@ -255,6 +208,52 @@ impl<'g> Runner<'g> {
             }
         }
         sink.end()
+    }
+
+    fn record_outline(
+        &self,
+        source: &Source,
+        sink: &mut impl Values,
+        operation: impl FnOnce(Outline) -> CoreResult<Outline>,
+    ) -> io::Result<()> {
+        let outline = match self.convert(source) {
+            Ok(outline) => outline,
+            Err(error) => return sink.int(unconverted(&error) as i64),
+        };
+        match operation(outline) {
+            Ok(outline) => {
+                sink.int(Status::Ok as i64)?;
+                sink.outline(&outline)
+            }
+            Err(error) => sink.int(refused(&error) as i64),
+        }
+    }
+
+    fn rasterize(
+        &mut self,
+        projection: Projection,
+        matrix: &Matrix,
+        sources: &[Source; 2],
+        sink: &mut impl Values,
+    ) -> io::Result<()> {
+        let mut outlines = [(); 2].map(|()| Outline::new(&self.budget));
+        for (source, out) in sources.iter().zip(&mut outlines) {
+            let outline = match self.convert(source) {
+                Ok(outline) => outline,
+                Err(error) => return sink.int(unconverted(&error) as i64),
+            };
+            // An out-of-range transform leaves the outline empty.
+            match outline.transform_into(matrix, projection, out) {
+                Ok(()) | Err(Error::Invalid(_)) => {}
+                Err(error) => return sink.int(refused(&error) as i64),
+            }
+        }
+        let [first, second] = outlines;
+        self.result(sink, |runner| {
+            runner
+                .raster
+                .rasterize(&Shape::from_outlines(first, second), &mut runner.work)
+        })
     }
 
     /// A bitmap result: `OK` and the bitmap, or the status of the crate's
