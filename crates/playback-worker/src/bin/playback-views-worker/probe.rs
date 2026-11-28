@@ -3,6 +3,7 @@
 mod lifecycle;
 
 use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals, measure};
+use std::io;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, SourceCapabilities, SourceId, Step, WorkBudget,
@@ -13,6 +14,7 @@ use triergon_harness_protocol::{
     digest::{fold, fold_bytes},
     md5,
 };
+use triergon_harness_runner::records::write_row;
 use triergon_mpegts::PacketFormat;
 use triergon_playback::{
     ByteSource, Format, Source, SourceOwner,
@@ -127,7 +129,7 @@ fn compare(pool: &Budget, data: &Bytes, window: usize, raw: bool, trace: bool) -
     } else {
         observed_width(data)
     };
-    Ok(record(verdict, width, replay, trace))
+    record(verdict, width, replay, trace)
 }
 
 fn raw_step<S: Source>(
@@ -137,7 +139,6 @@ fn raw_step<S: Source>(
     loop {
         match source.poll(&mut WorkBudget::new(WORK), cancel)? {
             Step::Yield => {}
-            Step::NeedInput(_) => return Err(Error::Invalid("preloaded raw source went pending")),
             step => return Ok(step),
         }
     }
@@ -168,11 +169,7 @@ fn check_raw_replay<S: Source>(
                 }
             }
             (Ok(Step::End(a)), Ok(Step::End(b))) if a == b => return Ok(()),
-            (Err(a), Err(b))
-                if a == b && a != Error::Invalid("preloaded raw source went pending") =>
-            {
-                return Ok(());
-            }
+            (Err(a), Err(b)) if a == b => return Ok(()),
             _ => return Err("raw probe handoff changed the terminal result".into()),
         }
     }
@@ -184,7 +181,7 @@ fn refused(error: Error, data: &[u8], trace: bool) -> Result<Totals> {
             if trace {
                 eprintln!("probe refusal: {error}");
             }
-            Ok(record(0, observed_width(data), None, trace))
+            record(0, observed_width(data), None, trace)
         }
         _ => Err(error.into()),
     }
@@ -241,33 +238,36 @@ fn read_replay<S: Source>(
     }
 }
 
-fn record(verdict: u64, width: u64, replay: Option<Replay>, trace: bool) -> Totals {
+fn record(verdict: u64, width: u64, replay: Option<Replay>, trace: bool) -> Result<Totals> {
     let mut digest = 0;
     for word in [3, verdict, width, u64::from(replay.is_some())] {
         fold(&mut digest, word);
     }
-    if trace {
-        print!("3 {verdict} {width} {}", u8::from(replay.is_some()));
-    }
-    let mut bytes = 0;
-    if let Some((size, hash)) = replay {
-        fold(&mut digest, size);
-        fold_bytes(&mut digest, &hash);
-        bytes = 16;
-        if trace {
-            print!(" {size} ");
-            for byte in hash {
-                print!("{byte:02x}");
+    let bytes = match replay {
+        Some((size, hash)) => {
+            fold(&mut digest, size);
+            fold_bytes(&mut digest, &hash);
+            if trace {
+                write_row(
+                    &mut io::stdout().lock(),
+                    3,
+                    &[verdict, width, 1, size],
+                    &hash,
+                )?;
             }
+            16
         }
-    }
-    if trace {
-        println!();
-    }
-    Totals {
+        None => {
+            if trace {
+                write_row(&mut io::stdout().lock(), 3, &[verdict, width, 0], &[])?;
+            }
+            0
+        }
+    };
+    Ok(Totals {
         packets: 1,
         bytes,
         digest,
         refusal: None,
-    }
+    })
 }

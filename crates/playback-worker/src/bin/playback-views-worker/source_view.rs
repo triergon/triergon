@@ -830,7 +830,7 @@ mod worker {
         if bytes.is_empty() {
             return "-".into();
         }
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        triergon_harness_protocol::hex(bytes)
     }
 
     fn codec_name(codec: CodecId) -> &'static str {

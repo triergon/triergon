@@ -4,12 +4,12 @@ use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 
 use triergon_core::{Error, InputRequest, SourceFailure};
+use triergon_harness_protocol::digest::{fold, fold_bytes};
 use triergon_playback::SourceReply;
 
 use super::{
     Budget, ByteSource, Bytes, Format, ID, Invocation, MAX_INPUT, Mode, Probe, ProbeProgress,
-    Result, Source, SourceCapabilities, Totals, WORK, WorkBudget, fold, fold_bytes, measure,
-    read_replay,
+    Result, Source, SourceCapabilities, Totals, WORK, WorkBudget, measure, read_replay,
 };
 
 const WINDOW: usize = 7;
