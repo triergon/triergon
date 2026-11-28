@@ -57,12 +57,27 @@ fn pulse_cache(band: usize, lm: i32) -> &'static [u8] {
     &CACHE_BITS[index.max(0) as usize..]
 }
 
-/// The largest bit count `bits` can buy in `band` without splitting, plus one bit's
-/// margin (the split threshold of RFC 6716 section 4.3.4.4).
+// At scale -1 a partition cannot split. For the other scales, cache the last
+// pulse cost plus the margin specified by RFC 6716 section 4.3.4.4.
+static SPLIT_THRESHOLD: [i32; CACHE_INDEX.len()] = {
+    let mut thresholds = [i32::MAX; CACHE_INDEX.len()];
+    let mut i = BANDS;
+    while i < thresholds.len() {
+        let offset = if CACHE_INDEX[i] < 0 {
+            0
+        } else {
+            CACHE_INDEX[i] as usize
+        };
+        thresholds[i] = CACHE_BITS[offset + CACHE_BITS[offset] as usize] as i32 + 12;
+        i += 1;
+    }
+    thresholds
+};
+
+/// Bit budget above which a band can split at scale `lm` (-1 to 3).
 #[inline]
 pub(super) fn split_threshold(band: usize, lm: i32) -> i32 {
-    let cache = pulse_cache(band, lm);
-    i32::from(cache[usize::from(cache[0])]) + 12
+    SPLIT_THRESHOLD[(lm + 1) as usize * BANDS + band]
 }
 
 // The last column represents a budget above every stored cost.
