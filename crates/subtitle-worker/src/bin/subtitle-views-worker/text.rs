@@ -19,21 +19,8 @@ pub(super) struct Records<'a, 'b> {
 
 impl Records<'_, '_> {
     pub fn row(&mut self, kind: u64, words: &[u64], payload: &[u8]) -> Result<(), String> {
-        self.work.record(kind, words, payload);
-        if let Some(trace) = &mut self.trace {
-            let mut write = || -> std::io::Result<()> {
-                write!(trace, "{kind}")?;
-                for word in words {
-                    write!(trace, " {word}")?;
-                }
-                if !payload.is_empty() {
-                    write!(trace, " {}", triergon_harness_protocol::hex(payload))?;
-                }
-                writeln!(trace)
-            };
-            write().map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        self.work
+            .record_trace(&mut self.trace, kind, words, payload)
     }
 
     pub fn refused(&mut self) -> Result<(), String> {
