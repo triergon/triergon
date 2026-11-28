@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use triergon_bitstream::BitReader;
 use triergon_codec::{Budget, BudgetVec};
-use triergon_framing::nal::AnnexBUnits;
+use triergon_framing::{avc, nal::AnnexBUnits};
 
 /// The coding features a stream's parameter sets and slice headers use.
 #[derive(Debug, Default, Clone)]
@@ -100,7 +100,7 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
         };
         let mut r = BitReader::with_end(&buf, len * 8);
         match h.nal_unit_type {
-            7 => match parse_sps(&mut r) {
+            avc::SPS => match parse_sps(&mut r) {
                 Ok(s) => {
                     f.profiles.insert(s.profile_idc);
                     f.constraint_flags.insert(s.constraint_flags);
@@ -124,7 +124,7 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                 }
                 Err(e) => f.errors.push(format!("sps: {e:?}")),
             },
-            8 => match parse_pps(&mut r, &spss) {
+            avc::PPS => match parse_pps(&mut r, &spss) {
                 Ok(p) => {
                     f.cabac.insert(p.entropy_coding_mode);
                     f.fmo |= p.num_slice_groups > 1;
@@ -137,7 +137,7 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                 }
                 Err(e) => f.errors.push(format!("pps: {e:?}")),
             },
-            1 | 5 => {
+            avc::SLICE | avc::IDR => {
                 let Ok(prefix) = Prefix::read(&mut r) else {
                     continue;
                 };

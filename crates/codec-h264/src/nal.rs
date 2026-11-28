@@ -2,6 +2,12 @@
 
 use triergon_codec::{BudgetVec, Error};
 
+// NAL unit types in Table 7-1 that the decoder handles as refusals or delimiters.
+pub(crate) const PARTITION_A: u8 = 2;
+pub(crate) const PARTITION_C: u8 = 4;
+pub(crate) const END_OF_SEQUENCE: u8 = 10;
+pub(crate) const END_OF_STREAM: u8 = 11;
+
 /// Zero bytes kept after an RBSP, for `BitReader`'s eight-byte loads.
 pub(crate) const RBSP_PAD: usize = 16;
 

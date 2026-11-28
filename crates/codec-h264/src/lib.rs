@@ -423,7 +423,7 @@ impl Decoder {
         };
         match h.nal_unit_type {
             avc::SLICE | avc::IDR => self.decode_slice_nal(nal, h),
-            2..=4 => Err(DecodeError::Unsupported(
+            nal::PARTITION_A..=nal::PARTITION_C => Err(DecodeError::Unsupported(
                 "data partitioning (Extended profile)",
             )),
             avc::SPS => {
@@ -445,7 +445,7 @@ impl Decoder {
                 Ok(())
             }
             // SEI, access unit delimiter, end of sequence, end of stream: a picture boundary.
-            avc::SEI | avc::AUD | 10 | 11 => {
+            avc::SEI | avc::AUD | nal::END_OF_SEQUENCE | nal::END_OF_STREAM => {
                 self.finish_picture();
                 Ok(())
             }

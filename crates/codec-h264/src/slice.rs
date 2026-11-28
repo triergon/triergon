@@ -6,6 +6,7 @@ use crate::nal::NalHeader;
 use crate::picture::Structure;
 use crate::ps::{PocType, Pps, R, Sps};
 use triergon_bitstream::BitReader;
+use triergon_framing::avc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SliceType {
@@ -95,7 +96,7 @@ pub(crate) enum RefPicMarking {
 }
 
 #[derive(Clone, Debug)]
-// Keep the 160-byte slice header in its measured field order on 64-bit targets.
+// Preserve the measured 168-byte slice header and field order on 64-bit targets.
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct SliceHeader {
     pub(crate) ref_mods: [Vec<ListModification>; 2],
@@ -178,7 +179,7 @@ pub(crate) fn parse_slice_header(
         slice_type,
         ..
     } = prefix;
-    let idr = nal.nal_unit_type == 5;
+    let idr = nal.nal_unit_type == avc::IDR;
     if sps.separate_colour_plane {
         r.read(2);
     }
@@ -249,9 +250,6 @@ pub(crate) fn parse_slice_header(
     }
     if slice_type.is_intra() {
         num_ref_idx_active[0] = 0;
-    }
-    if matches!(nal.nal_unit_type, 20 | 21) {
-        return Err(DecodeError::Unsupported("MVC/SVC slice extension"));
     }
     let ref_mods = read_ref_list_modifications(r, slice_type)?;
     let weights = if (pps.weighted_pred && matches!(slice_type, SliceType::P | SliceType::SP))
