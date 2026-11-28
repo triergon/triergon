@@ -248,7 +248,7 @@ impl DemuxObserver {
             header_source_ranges: self.output_header.take(),
             time_header_applies: self.time_header_applies,
             payload_len: self.payload_len(),
-            payload: CompactPayload::new(self.spans.take(), span_count, self.groups_payload_runs()),
+            spans: CompactPayload::new(self.spans.take(), span_count, self.groups_payload_runs()),
         };
         self.reset_payload_extent();
         self.corrupt = false;

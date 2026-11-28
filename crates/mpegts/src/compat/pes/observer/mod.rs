@@ -205,7 +205,7 @@ impl DemuxSpan {
 /// a validated `Pes` and not an access unit. `position` can name the carrier of the last
 /// PES start even when the payload begins in a later carrier.
 #[derive(Debug)]
-pub struct DemuxPacket {
+pub struct DemuxPacket<P = BudgetVec<DemuxSpan>> {
     /// The program number of the observed scope.
     pub program: u16,
     /// The 13-bit PID of the observed scope.
@@ -238,70 +238,35 @@ pub struct DemuxPacket {
     /// Total payload bytes across `spans`.
     pub payload_len: usize,
     /// The payload spans in stream order.
-    pub spans: BudgetVec<DemuxSpan>,
+    pub spans: P,
 }
 pub(super) const PES_CORRUPT: u32 = 2;
 
-impl DemuxPacket {
+impl<P> DemuxPacket<P> {
     /// Whether the demuxer marks the payload damaged or incomplete.
     #[inline]
     pub const fn is_corrupt(&self) -> bool {
         self.flags & PES_CORRUPT != 0
     }
 
-    /// The payload bytes, one slice per span, in stream order.
-    pub fn payload(&self) -> impl Iterator<Item = &[u8]> {
-        self.spans.as_slice().iter().map(AsRef::as_ref)
-    }
     /// The causal header when its timestamps apply to this payload.
     pub fn time_header(&self) -> Option<&PesHeader> {
         self.time_header_applies.then_some(&self.source_header)
     }
 }
 
-/// A [`DemuxPacket`] whose payload stores runs of whole TS188 carriers as one record each
-/// ([`CompactPayload`]); it reports the same header, spans and carrier facts.
-#[derive(Debug)]
-pub struct CompactDemuxPacket {
-    /// The program number of the observed scope.
-    pub program: u16,
-    /// The 13-bit PID of the observed scope.
-    pub pid: u16,
-    /// Where the carrier that started the packet begins in the source.
-    pub source_origin: SourceLocation,
-    /// The clock and configuration epochs of the observed scope.
-    pub source_epochs: SourceEpochs,
-    /// The demuxer's byte position of the packet: the carrier that started it, under the input's
-    /// position basis.
-    pub position: i64,
-    /// The demuxer's packet flags: 2 marks a corrupt or incomplete packet, otherwise 0.
-    pub flags: u32,
-    /// The demuxer's duration in 90 kHz ticks, or 0 when it reports none.
-    pub duration90_raw: i64,
-    /// The PES stream ID, kept on continuations.
-    pub stream_id: u8,
-    /// Why the packet ended.
-    pub boundary: DemuxBoundary,
-    /// What the payload holds.
-    pub payload_kind: DemuxPayloadKind,
-    /// The original causal PES header, kept even when its timestamps do not apply.
-    pub source_header: PesHeader,
-    /// Where the causal header's bytes lie in the source.
-    pub header_source_ranges: BudgetVec<SourceRange>,
-    /// Whether the timestamps of `source_header` apply to this payload; `false` for a headerless
-    /// continuation.
-    pub time_header_applies: bool,
-    /// Total payload bytes across `payload`.
-    pub payload_len: usize,
-    /// The payload spans as borrowed range views.
-    pub payload: CompactPayload,
+impl DemuxPacket {
+    /// The payload bytes, one slice per span, in stream order.
+    pub fn payload(&self) -> impl Iterator<Item = &[u8]> {
+        self.spans.as_slice().iter().map(AsRef::as_ref)
+    }
 }
 
+/// A [`DemuxPacket`] whose payload stores runs of whole TS188 carriers as one record each
+/// ([`CompactPayload`]); it reports the same header, spans and carrier facts.
+pub type CompactDemuxPacket = DemuxPacket<CompactPayload>;
+
 impl CompactDemuxPacket {
-    /// Original causal header when its time fields apply to this payload.
-    pub fn time_header(&self) -> Option<&PesHeader> {
-        self.time_header_applies.then_some(&self.source_header)
-    }
     fn into_owned(self) -> Result<DemuxPacket> {
         Ok(DemuxPacket {
             program: self.program,
@@ -318,7 +283,7 @@ impl CompactDemuxPacket {
             header_source_ranges: self.header_source_ranges,
             time_header_applies: self.time_header_applies,
             payload_len: self.payload_len,
-            spans: self.payload.into_owned_spans()?,
+            spans: self.spans.into_owned_spans()?,
         })
     }
 }
@@ -1133,7 +1098,7 @@ mod tests {
                     assert_eq!(packet.position, 564 + prefix as i64);
                     assert_eq!(packet.boundary, DemuxBoundary::FiniteLength);
                     assert_eq!(packet.payload_len, 175);
-                    let spans = packet.payload.spans().collect::<Vec<_>>();
+                    let spans = packet.spans.spans().collect::<Vec<_>>();
                     assert_eq!(spans.len(), 1);
                     assert_eq!(
                         spans[0].source,

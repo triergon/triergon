@@ -698,7 +698,7 @@ mod tests {
                             header_source_ranges: packet.header_source_ranges,
                             time_header_applies: packet.time_header_applies,
                             payload_len: packet.payload_len,
-                            payload: triergon_mpegts::compat::pes::CompactPayload::from_spans(
+                            spans: triergon_mpegts::compat::pes::CompactPayload::from_spans(
                                 packet.spans,
                             ),
                         }),

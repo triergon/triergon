@@ -847,7 +847,7 @@ fn compact_packet(
         u64::from(packet.flags),
         packet.payload_len as u64,
     ];
-    let spans: DemuxSpanViews<'_> = packet.payload.spans();
+    let spans: DemuxSpanViews<'_> = packet.spans.spans();
     let mut expected = Vec::new();
     for span in spans {
         observer.check_span(
@@ -871,7 +871,7 @@ fn compact_packet(
             ))?;
         }
     }
-    let mut cursor = packet.payload.into_cursor();
+    let mut cursor = packet.spans.into_cursor();
     output.packet_from(fields, packet.stream_id, |body| {
         let mut expected = expected.into_iter();
         while let Some(next) = cursor.next_span() {

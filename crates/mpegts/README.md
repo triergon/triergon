@@ -104,6 +104,9 @@ a DVB namespace, by the first descriptor that names one; others stay
 `CodecId::Other` with their tag. `poll_compact` coalesces null-packet runs; the feed
 polls (`poll_feed`, `poll_feed_carriers`, `poll_feed_with_payload_runs`) hand PES
 continuations directly to a `compat::pes::DemuxObserver`.
+The owned `DemuxPacket` and
+`CompactDemuxPacket` share the same PES boundaries, timestamps and source facts.
+`spans` holds the owned span table or the compact payload in the respective form.
 
 In the active program, `ProgramStream::language` returns the first well-formed
 ISO 639 code from the PMT in source order. The descriptor iterator preserves

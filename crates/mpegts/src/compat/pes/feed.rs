@@ -109,13 +109,13 @@ impl PesInput for CompactDemuxPacket {
             source_header: &self.source_header,
             time_header_applies: self.time_header_applies,
             payload_len: self.payload_len,
-            empty: self.payload.is_empty(),
-            payload_budget: self.payload.budget(),
+            empty: self.spans.is_empty(),
+            payload_budget: self.spans.budget(),
             header_budget: self.header_source_ranges.budget(),
         }
     }
     fn into_parts(self) -> (CompactPayload, BudgetVec<SourceRange>) {
-        (self.payload, self.header_source_ranges)
+        (self.spans, self.header_source_ranges)
     }
 }
 

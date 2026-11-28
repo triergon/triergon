@@ -494,7 +494,7 @@ fn mixed_payload_polling_rejects_before_work_or_state_changes() {
         }
         assert!(feed.try_run(&mut work, &cancel).unwrap());
         if compact {
-            assert_eq!(feed.finish_compact().payload.len(), 3);
+            assert_eq!(feed.finish_compact().spans.len(), 3);
         } else {
             assert_eq!(feed.finish_native().spans.len(), 3);
         }
@@ -521,7 +521,7 @@ fn compact_run_keeps_owned_records_work_and_charges_without_carrier_handles() {
     let ordinary = owned.finish_native();
     let packet = compact.finish_compact();
     assert_eq!(ordinary.spans.len(), 3);
-    assert_eq!(packet.payload.retained_handles(), 2);
+    assert_eq!(packet.spans.retained_handles(), 2);
     assert_eq!(ordinary.payload_len, packet.payload_len);
     assert_eq!(ordinary.source_origin, packet.source_origin);
     assert_eq!(ordinary.source_epochs, packet.source_epochs);
@@ -536,9 +536,9 @@ fn compact_run_keeps_owned_records_work_and_charges_without_carrier_handles() {
         ordinary.header_source_ranges.as_slice(),
         packet.header_source_ranges.as_slice()
     );
-    assert_eq!(ordinary.spans.len(), packet.payload.len());
-    assert_eq!(ordinary.spans.capacity(), packet.payload.capacity());
-    for (expected, span) in ordinary.spans.as_slice().iter().zip(packet.payload.spans()) {
+    assert_eq!(ordinary.spans.len(), packet.spans.len());
+    assert_eq!(ordinary.spans.capacity(), packet.spans.capacity());
+    for (expected, span) in ordinary.spans.as_slice().iter().zip(packet.spans.spans()) {
         assert_eq!(expected.as_ref(), span.as_ref());
         assert_eq!(expected.source, span.source);
         assert_eq!(expected.transport, span.transport);
@@ -546,14 +546,14 @@ fn compact_run_keeps_owned_records_work_and_charges_without_carrier_handles() {
     }
     let pool = compact.input.budget().clone();
     let source_charge = packet
-        .payload
+        .spans
         .spans()
         .next()
         .unwrap()
         .bytes
         .backing_bytes()
         .retained_storage_bytes();
-    let capacity = packet.payload.capacity();
+    let capacity = packet.spans.capacity();
     let header_capacity = packet.header_source_ranges.capacity();
     drop(compact);
     assert_eq!(
@@ -838,10 +838,10 @@ fn compact_growth_matches_owned_admission_work_and_every_carrier() {
     let owned = owned.finish_native();
     let compact = compact.finish_compact();
     assert_eq!(owned.payload_len, compact.payload_len);
-    assert_eq!(owned.spans.len(), compact.payload.len());
-    assert_eq!(owned.spans.capacity(), compact.payload.capacity());
-    assert_eq!(compact.payload.retained_handles(), 3);
-    for (span, expected) in compact.payload.spans().zip(owned.spans.as_slice()) {
+    assert_eq!(owned.spans.len(), compact.spans.len());
+    assert_eq!(owned.spans.capacity(), compact.spans.capacity());
+    assert_eq!(compact.spans.retained_handles(), 3);
+    for (span, expected) in compact.spans.spans().zip(owned.spans.as_slice()) {
         assert_eq!(span.as_ref(), expected.as_ref());
         assert_eq!(span.source, expected.source);
         assert_eq!(span.transport, expected.transport);
