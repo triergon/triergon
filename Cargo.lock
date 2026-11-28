@@ -360,8 +360,6 @@ dependencies = [
  "triergon-bitstream",
  "triergon-core",
  "triergon-harness-protocol",
- "triergon-harness-runner",
- "triergon-harness-test-support",
  "triergon-worker-entry",
 ]
 
