@@ -4,6 +4,8 @@ use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceFailure, SourceId,
     Step, WorkBudget,
 };
+use triergon_framing::BuildStep;
+use triergon_framing::dts::DtsWordOrder;
 use triergon_framing::dts::{
     self, DtsCarrierTail, DtsCoreField as F, DtsExtentRelation,
     DtsInspectionSourceStatus as Status, DtsNormalBoundary, DtsNormalLimits, DtsNormalSourceFrame,
@@ -14,7 +16,12 @@ use triergon_framing::dts::{
 mod dts_bits24;
 
 const SOURCE: SourceId = SourceId(1416);
-const PACKINGS: [P; 4] = [P::CanonicalBe, P::Words16Le, P::Words14Be, P::Words14Le];
+const PACKINGS: [P; 4] = [
+    P::CanonicalBe,
+    P::Words16Le,
+    P::Words14(DtsWordOrder::BigEndian),
+    P::Words14(DtsWordOrder::LittleEndian),
+];
 // Independent transcription of primary Table5-1, not production field widths.
 const WIDTHS: [usize; 27] = [
     32, 1, 5, 1, 7, 14, 6, 4, 5, 1, 1, 1, 1, 1, 3, 1, 1, 2, 1, 16, 1, 4, 2, 3, 1, 1, 4,
@@ -87,7 +94,7 @@ fn pack(logical: &[u8], packing: P, tail_one: bool, high: u8) -> (Vec<u8>, Vec<u
     if packing == P::CanonicalBe {
         return (logical.to_vec(), bits);
     }
-    let width = if matches!(packing, P::Words14Be | P::Words14Le) {
+    let width = if matches!(packing, P::Words14(_)) {
         14
     } else {
         16
@@ -106,7 +113,7 @@ fn pack(logical: &[u8], packing: P, tail_one: bool, high: u8) -> (Vec<u8>, Vec<u
             } else {
                 0
             };
-        out.extend_from_slice(&if packing == P::Words14Be {
+        out.extend_from_slice(&if packing == P::Words14(DtsWordOrder::BigEndian) {
             word.to_be_bytes()
         } else {
             word.to_le_bytes()
@@ -140,9 +147,9 @@ fn complete(job: &mut DtsPackedPayloadJob, quantum: u64) -> DtsPackedPayload {
             .step(&mut WorkBudget::new(quantum), &AtomicBool::new(false))
             .unwrap()
         {
-            Step::Ready(value) => return value,
-            Step::Yield => {}
-            other => panic!("owned progress {other:?}"),
+            BuildStep::Ready(value) => return value,
+            BuildStep::Yield => {}
+            BuildStep::Complete => panic!("owned payload publication missing"),
         }
     }
     panic!("bounded owned progress");
@@ -221,8 +228,14 @@ fn literal_source_syncs_detect_all_four_packings_with_high_bits_preserved() {
     for (source, packing) in [
         (&[0x7f, 0xfe, 0x80, 0x01, 0xfc, 0x00][..], P::CanonicalBe),
         (&[0xfe, 0x7f, 0x01, 0x80, 0x00, 0xfc][..], P::Words16Le),
-        (&[0x1f, 0xff, 0xe8, 0x00, 0x07, 0xf0][..], P::Words14Be),
-        (&[0xff, 0x1f, 0x00, 0xe8, 0xf0, 0x07][..], P::Words14Le),
+        (
+            &[0x1f, 0xff, 0xe8, 0x00, 0x07, 0xf0][..],
+            P::Words14(DtsWordOrder::BigEndian),
+        ),
+        (
+            &[0xff, 0x1f, 0x00, 0xe8, 0xf0, 0x07][..],
+            P::Words14(DtsWordOrder::LittleEndian),
+        ),
     ] {
         assert_eq!(P::detect(source), Ok(packing));
     }
@@ -304,7 +317,10 @@ fn every_payload_bit_maps_back_to_exact_source_byte_bit_and_generation() {
 
 #[test]
 fn unused_word_high_bits_are_source_facts_not_normalized_marker_requirements() {
-    for packing in [P::Words14Be, P::Words14Le] {
+    for packing in [
+        P::Words14(DtsWordOrder::BigEndian),
+        P::Words14(DtsWordOrder::LittleEndian),
+    ] {
         for high in 0..4 {
             let (raw, _) = pack(&logical(96, false), packing, false, high);
             let pool = Budget::new(65536).unwrap();
@@ -339,7 +355,10 @@ fn canonical_payload_shares_source_owner_and_checked_extents_fail_explicitly() {
     let out = complete(&mut job, 1);
     assert_eq!(pool.used(), initial);
     assert_eq!(out.storage_bytes().as_ref(), [1, 2, 3]);
-    assert_eq!(P::Words14Be.payload_bits(3), Err(Error::Truncated));
+    assert_eq!(
+        P::Words14(DtsWordOrder::BigEndian).payload_bits(3),
+        Err(Error::Truncated)
+    );
     assert_eq!(
         P::CanonicalBe.payload_bits(usize::MAX),
         Err(Error::Overflow)
@@ -366,8 +385,13 @@ fn canonical_payload_shares_source_owner_and_checked_extents_fail_explicitly() {
 #[test]
 fn payload_backpressure_retry_keeps_same_source_without_duplicate_publication() {
     let pool = Budget::new(65536).unwrap();
-    let (raw, bits) = pack(&logical(96, false), P::Words14Le, true, 0);
-    let mut job = job(&pool, &raw, P::Words14Le);
+    let (raw, bits) = pack(
+        &logical(96, false),
+        P::Words14(DtsWordOrder::LittleEndian),
+        true,
+        0,
+    );
+    let mut job = job(&pool, &raw, P::Words14(DtsWordOrder::LittleEndian));
     let blocker = pool.reserve(pool.available()).unwrap();
     assert!(matches!(
         job.step(&mut WorkBudget::new(1), &AtomicBool::new(false)),
@@ -378,7 +402,7 @@ fn payload_backpressure_retry_keeps_same_source_without_duplicate_publication() 
     assert_eq!(output.storage_bytes().as_ref(), store(&bits));
     assert!(matches!(
         job.step(&mut WorkBudget::new(1), &AtomicBool::new(false)),
-        Ok(Step::End(_))
+        Ok(BuildStep::Complete)
     ));
 }
 
@@ -386,12 +410,17 @@ fn payload_backpressure_retry_keeps_same_source_without_duplicate_publication() 
 fn freeze_metadata_pressure_preserves_converted_builder_for_exact_retry() {
     let pool = Budget::new(65536).unwrap();
     let baseline = pool.used();
-    let (raw, bits) = pack(&logical(96, false), P::Words14Be, true, 3);
-    let mut job = job(&pool, &raw, P::Words14Be);
+    let (raw, bits) = pack(
+        &logical(96, false),
+        P::Words14(DtsWordOrder::BigEndian),
+        true,
+        3,
+    );
+    let mut job = job(&pool, &raw, P::Words14(DtsWordOrder::BigEndian));
     let before = pool.used();
     assert!(matches!(
         job.step(&mut WorkBudget::new(1), &AtomicBool::new(false)),
-        Ok(Step::Yield)
+        Ok(BuildStep::Yield)
     ));
     assert!(pool.used() > before);
     let blocker = pool.reserve(pool.available()).unwrap();
@@ -412,12 +441,17 @@ fn freeze_metadata_pressure_preserves_converted_builder_for_exact_retry() {
 fn zero_work_and_sticky_cancel_release_payload_owners_to_captured_baseline() {
     let pool = Budget::new(65536).unwrap();
     let baseline = pool.used();
-    let (raw, _) = pack(&logical(96, true), P::Words14Be, true, 3);
-    let mut job = job(&pool, &raw, P::Words14Be);
+    let (raw, _) = pack(
+        &logical(96, true),
+        P::Words14(DtsWordOrder::BigEndian),
+        true,
+        3,
+    );
+    let mut job = job(&pool, &raw, P::Words14(DtsWordOrder::BigEndian));
     let initial = pool.used();
     assert!(matches!(
         job.step(&mut WorkBudget::new(0), &AtomicBool::new(false)),
-        Ok(Step::Yield)
+        Ok(BuildStep::Yield)
     ));
     assert_eq!(pool.used(), initial);
     assert_eq!(
@@ -518,7 +552,10 @@ fn every_exact_bit_prefix_keeps_presence_and_never_uses_storage_alignment_zeros(
 
 #[test]
 fn seven_low14_words_do_not_turn_six_alignment_zeros_into_header_presence() {
-    for packing in [P::Words14Be, P::Words14Le] {
+    for packing in [
+        P::Words14(DtsWordOrder::BigEndian),
+        P::Words14(DtsWordOrder::LittleEndian),
+    ] {
         let (raw, _) = pack(&logical(96, false), packing, false, 0);
         let pool = Budget::new(65536).unwrap();
         let output = complete(&mut job(&pool, &raw[..14], packing), 1);
@@ -677,7 +714,10 @@ fn variable_intervals_all_four_packings_and_carrier_tails_survive_chunks_work_an
 
 #[test]
 fn physical_byte_equality_does_not_invent_missing_declared_canonical_bytes() {
-    for packing in [P::Words14Be, P::Words14Le] {
+    for packing in [
+        P::Words14(DtsWordOrder::BigEndian),
+        P::Words14(DtsWordOrder::LittleEndian),
+    ] {
         let mut source = logical(96, false);
         source[..13].copy_from_slice(&author(values(110, false)));
         let (raw, bits) = pack(&source, packing, true, 1);
@@ -728,8 +768,18 @@ fn interior_short_normal_sync_is_preserved_as_payload_not_an_early_frame() {
 fn source_backpressure_is_retryable_and_respects_pending_input_ownership() {
     let pool = Budget::new(65536).unwrap();
     let baseline = pool.used();
-    let (raw, _) = pack(&logical(96, true), P::Words14Le, true, 0);
-    let mut reader = reader(&pool, None, P::Words14Le, settings());
+    let (raw, _) = pack(
+        &logical(96, true),
+        P::Words14(DtsWordOrder::LittleEndian),
+        true,
+        0,
+    );
+    let mut reader = reader(
+        &pool,
+        None,
+        P::Words14(DtsWordOrder::LittleEndian),
+        settings(),
+    );
     let request = reader.request();
     feed(&mut reader, &pool, &raw, request, 4096);
     let blocker = pool.reserve(pool.available()).unwrap();
@@ -782,9 +832,19 @@ fn source_cancel_is_sticky_and_drops_cursor_builders_and_pending_owners() {
 
 #[test]
 fn reset_advances_generation_rejects_stale_windows_and_preserves_retained_frames() {
-    let (raw, _) = pack(&logical(98, false), P::Words14Le, false, 0);
+    let (raw, _) = pack(
+        &logical(98, false),
+        P::Words14(DtsWordOrder::LittleEndian),
+        false,
+        0,
+    );
     let pool = Budget::new(65536).unwrap();
-    let mut reader = reader(&pool, None, P::Words14Le, settings());
+    let mut reader = reader(
+        &pool,
+        None,
+        P::Words14(DtsWordOrder::LittleEndian),
+        settings(),
+    );
     let old = reader.request();
     let old_generation = reader.generation();
     let first = next(&mut reader, &pool, &raw, 1, 1).unwrap().unwrap();
@@ -865,10 +925,20 @@ fn end_after_core_sync_truncates_the_source_header() {
 #[test]
 fn odd_word_eof_limits_frame_count_and_foreign_pool_are_explicit_errors() {
     let pool = Budget::new(65536).unwrap();
-    let (mut raw, _) = pack(&logical(96, false), P::Words14Le, false, 0);
+    let (mut raw, _) = pack(
+        &logical(96, false),
+        P::Words14(DtsWordOrder::LittleEndian),
+        false,
+        0,
+    );
     raw.push(1);
     // The complete frame before the odd byte is returned, and the byte alone refused.
-    let mut r = reader(&pool, None, P::Words14Le, settings());
+    let mut r = reader(
+        &pool,
+        None,
+        P::Words14(DtsWordOrder::LittleEndian),
+        settings(),
+    );
     let frame = next(&mut r, &pool, &raw, 1, 1).unwrap().unwrap();
     assert_eq!(frame.source_bytes().as_ref(), &raw[..110]);
     assert_eq!(frame.facts().boundary, DtsNormalBoundary::ExplicitSourceEnd);
@@ -878,7 +948,12 @@ fn odd_word_eof_limits_frame_count_and_foreign_pool_are_explicit_errors() {
     );
     // A frame the odd byte cuts short of its FSIZE + 1 bytes is refused whole.
     let cut = [&raw[..90], &[1]].concat();
-    let mut r = reader(&pool, None, P::Words14Le, settings());
+    let mut r = reader(
+        &pool,
+        None,
+        P::Words14(DtsWordOrder::LittleEndian),
+        settings(),
+    );
     assert_eq!(
         next(&mut r, &pool, &cut, 1, 1).unwrap_err(),
         Error::Truncated
@@ -908,7 +983,7 @@ fn odd_word_eof_limits_frame_count_and_foreign_pool_are_explicit_errors() {
             &pool,
             identity(),
             raw,
-            P::Words14Be,
+            P::Words14(DtsWordOrder::BigEndian),
             DtsPackedLimits {
                 maximum_source_bytes: 4,
                 maximum_storage_bytes: 4
@@ -921,7 +996,7 @@ fn odd_word_eof_limits_frame_count_and_foreign_pool_are_explicit_errors() {
 #[test]
 fn explicit_transport_failure_does_not_become_entity_eof_or_a_recoverable_reset() {
     let pool = Budget::new(65536).unwrap();
-    let mut reader = reader(&pool, None, P::Words14Be, settings());
+    let mut reader = reader(&pool, None, P::Words14(DtsWordOrder::BigEndian), settings());
     let request = reader.request();
     reader
         .fail(request.source, request.token, SourceFailure::Transport)

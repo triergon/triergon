@@ -4,7 +4,7 @@
 //! narrower than the frame reader's sync, which accepts any value in those bits.
 use crate::check_limit;
 use crate::dts::reader::source_error;
-use crate::dts::sync14::{header_payload, word};
+use crate::dts::sync14::header_payload;
 use crate::dts::{
     Dts14BitPayload, Dts14BitUnpacker, DtsCoreHeader, DtsPackingLimits, DtsSourceIdentity,
     DtsWordOrder, probe_core_header,
@@ -722,7 +722,7 @@ fn conventional_sync(b: &[u8], order: DtsWordOrder) -> bool {
     if b.len() < 6 {
         return false;
     }
-    word(b, 0, order) == 0x1fff
-        && word(b, 2, order) == 0xe800
-        && word(b, 4, order) & 0xfff0 == 0x07f0
+    order.word([b[0], b[1]]) == 0x1fff
+        && order.word([b[2], b[3]]) == 0xe800
+        && order.word([b[4], b[5]]) & 0xfff0 == 0x07f0
 }

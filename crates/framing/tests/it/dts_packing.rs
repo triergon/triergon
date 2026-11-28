@@ -2,7 +2,8 @@
 
 use crate::support::dts_packing_limits as limits;
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Budget, Bytes, Error, SourceId, Step, WorkBudget};
+use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
+use triergon_framing::BuildStep;
 use triergon_framing::dts::{
     Dts14BitPayload, Dts14BitUnpacker, DtsPackingLimits, DtsSourceIdentity, DtsWordOrder,
 };
@@ -70,10 +71,9 @@ fn oracle(raw: &[u8], order: DtsWordOrder) -> (Vec<u8>, u8, u8) {
 fn finish(job: &mut Dts14BitUnpacker, quantum: u64) -> Result<Dts14BitPayload, Error> {
     for _ in 0..10000 {
         match job.step(&mut WorkBudget::new(quantum), &AtomicBool::new(false))? {
-            Step::Ready(value) => return Ok(value),
-            Step::Yield => {}
-            Step::End(_) => panic!("missing payload"),
-            Step::NeedInput(_) => panic!("owned input requested more data"),
+            BuildStep::Ready(value) => return Ok(value),
+            BuildStep::Yield => {}
+            BuildStep::Complete => panic!("missing payload"),
         }
     }
     panic!("no bounded progress");
@@ -215,7 +215,7 @@ fn zero_work_does_not_allocate_and_quantum_one_always_finishes() {
     assert!(matches!(
         job.step(&mut WorkBudget::new(0), &AtomicBool::new(false))
             .unwrap(),
-        Step::Yield
+        BuildStep::Yield
     ));
     assert_eq!(pool.used(), baseline);
     let first = finish(&mut job, 1).unwrap();
@@ -258,7 +258,7 @@ fn freeze_backpressure_retains_materialized_bytes_for_retry() {
     assert!(matches!(
         job.step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap(),
-        Step::Yield
+        BuildStep::Yield
     ));
     let blocker = pool.reserve(pool.available()).unwrap();
     assert!(matches!(
@@ -400,7 +400,7 @@ fn odd_sizes_foreign_pool_limits_offsets_and_impossible_owner_capacity_fail_expl
 }
 
 #[test]
-fn empty_word_record_is_not_a_frame_and_end_is_a_checked_record_boundary() {
+fn empty_word_record_publishes_once_then_completes() {
     let pool = Budget::new(65536).unwrap();
     let source = Bytes::copy_from_slice(&pool, &[]).unwrap();
     let mut job =
@@ -409,16 +409,11 @@ fn empty_word_record_is_not_a_frame_and_end_is_a_checked_record_boundary() {
     let value = finish(&mut job, 1).unwrap();
     assert!(value.canonical_bytes().is_empty());
     assert_eq!(value.payload_bits(), 0);
-    match job
-        .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-        .unwrap()
-    {
-        Step::End(end) => {
-            assert_eq!(end.source, identity().source);
-            assert_eq!(end.offset, identity().offset);
-        }
-        _ => panic!("missing record end"),
-    }
+    assert!(matches!(
+        job.step(&mut WorkBudget::new(1), &AtomicBool::new(false))
+            .unwrap(),
+        BuildStep::Complete
+    ));
 }
 
 #[test]

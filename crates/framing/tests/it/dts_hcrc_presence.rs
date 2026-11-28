@@ -1,6 +1,8 @@
 //! Source-presence clarification, independent of native validity.
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, SourceId, Step, WorkBudget};
+use triergon_framing::BuildStep;
+use triergon_framing::dts::DtsWordOrder;
 use triergon_framing::dts::{
     self, DtsCoreField as F, DtsHeaderInspector, DtsInspection, DtsInspectionIssues as I,
     DtsPackedLimits, DtsPackedPayloadJob, DtsPacking, DtsSourceIdentity, FieldObservation,
@@ -143,7 +145,7 @@ fn packed_source(header: &[bool], packing: DtsPacking) -> Vec<u8> {
     let width = match packing {
         DtsPacking::CanonicalBe => return byte_storage(header),
         DtsPacking::Words16Le => 16,
-        DtsPacking::Words14Be | DtsPacking::Words14Le => 14,
+        DtsPacking::Words14(_) => 14,
     };
     let mut bits = header.to_vec();
     // Explicit carrier source bits, not decoder padding or presumed header bits.
@@ -157,7 +159,7 @@ fn packed_source(header: &[bool], packing: DtsPacking) -> Vec<u8> {
         if width == 14 {
             value |= ((ordinal % 4) as u16) << 14;
         }
-        let bytes = if packing == DtsPacking::Words14Be {
+        let bytes = if packing == DtsPacking::Words14(DtsWordOrder::BigEndian) {
             value.to_be_bytes()
         } else {
             value.to_le_bytes()
@@ -193,8 +195,8 @@ fn packed_swapped_and_bit_prefixes_never_invent_crc_presence_or_values() {
         for packing in [
             DtsPacking::CanonicalBe,
             DtsPacking::Words16Le,
-            DtsPacking::Words14Be,
-            DtsPacking::Words14Le,
+            DtsPacking::Words14(DtsWordOrder::BigEndian),
+            DtsPacking::Words14(DtsWordOrder::LittleEndian),
         ] {
             let source = packed_source(&primary, packing);
             let stride = if packing == DtsPacking::CanonicalBe {
@@ -227,9 +229,9 @@ fn packed_swapped_and_bit_prefixes_never_invent_crc_presence_or_values() {
                             .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
                             .unwrap()
                         {
-                            Step::Yield => {}
-                            Step::Ready(value) => break value,
-                            _ => panic!("owned payload publication missing"),
+                            BuildStep::Yield => {}
+                            BuildStep::Ready(value) => break value,
+                            BuildStep::Complete => panic!("owned payload publication missing"),
                         }
                     };
                     assert_eq!(payload.source_bytes().as_ref(), &source[..bytes]);

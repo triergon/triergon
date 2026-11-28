@@ -1,4 +1,5 @@
 //! SOURCE-ONLY independent source controls; no native outcome predictions.
+use triergon_framing::dts::DtsWordOrder;
 #[path = "../../examples/support/dts_discovery.rs"]
 mod discovery;
 use discovery::{Discovered, PackingProbe, ProbeStep};
@@ -10,14 +11,14 @@ fn source_prefix(packing: P, high: [u16; 3]) -> Vec<u8> {
     match packing {
         P::CanonicalBe => vec![0x7f, 0xfe, 0x80, 0x01],
         P::Words16Le => vec![0xfe, 0x7f, 0x01, 0x80],
-        P::Words14Be | P::Words14Le => {
+        P::Words14(_) => {
             // Primary SYNC32 + normal6 + actual CPF0 and three block-count bits.
             let bits = (0x7ffe8001_u64 << 10) | 0x3f0;
             let mut bytes = Vec::new();
             for (n, high_bits) in high.into_iter().enumerate() {
                 assert!(high_bits < 4);
                 let word = (((bits >> (28 - 14 * n)) & 0x3fff) as u16) | (high_bits << 14);
-                bytes.extend_from_slice(&if packing == P::Words14Be {
+                bytes.extend_from_slice(&if packing == P::Words14(DtsWordOrder::BigEndian) {
                     word.to_be_bytes()
                 } else {
                     word.to_le_bytes()
@@ -78,7 +79,10 @@ fn all_four_packings_unused_high_bits_offsets_chunks_and_work_are_discovered() {
     for packing in [P::CanonicalBe, P::Words16Le] {
         controls.push((packing, source_prefix(packing, [0; 3])));
     }
-    for packing in [P::Words14Be, P::Words14Le] {
+    for packing in [
+        P::Words14(DtsWordOrder::BigEndian),
+        P::Words14(DtsWordOrder::LittleEndian),
+    ] {
         for high in 0..64 {
             controls.push((
                 packing,
@@ -104,7 +108,12 @@ fn all_four_packings_unused_high_bits_offsets_chunks_and_work_are_discovered() {
 
 #[test]
 fn unknown_truncated_and_zero_padded_backing_never_create_a_complete_sync() {
-    for packing in [P::CanonicalBe, P::Words16Le, P::Words14Be, P::Words14Le] {
+    for packing in [
+        P::CanonicalBe,
+        P::Words16Le,
+        P::Words14(DtsWordOrder::BigEndian),
+        P::Words14(DtsWordOrder::LittleEndian),
+    ] {
         let actual = source_prefix(packing, [0, 3, 0]);
         for size in 0..actual.len() {
             let mut backing = actual.clone();

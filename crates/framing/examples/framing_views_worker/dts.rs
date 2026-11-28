@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };
+use triergon_framing::BuildStep;
 use triergon_framing::dts::{
     self, Dts14BitUnpacker, Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax,
     Dts14SyncLimits, Dts14SyncReader, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader,
@@ -116,16 +117,15 @@ fn packing(format: &str) -> Result<DtsPacking> {
     match format {
         "be16" => Ok(DtsPacking::CanonicalBe),
         "le16" => Ok(DtsPacking::Words16Le),
-        "be14" => Ok(DtsPacking::Words14Be),
-        "le14" => Ok(DtsPacking::Words14Le),
+        "be14" => Ok(DtsPacking::Words14(DtsWordOrder::BigEndian)),
+        "le14" => Ok(DtsPacking::Words14(DtsWordOrder::LittleEndian)),
         _ => Err("invalid DTS packing".into()),
     }
 }
 
 fn order(format: DtsPacking) -> Result<DtsWordOrder> {
     match format {
-        DtsPacking::Words14Be => Ok(DtsWordOrder::BigEndian),
-        DtsPacking::Words14Le => Ok(DtsWordOrder::LittleEndian),
+        DtsPacking::Words14(order) => Ok(order),
         _ => Err("DTS reader requires 14-bit packing".into()),
     }
 }
@@ -511,15 +511,28 @@ fn parser(
 
 fn inspect(pool: &Budget, identity: DtsSourceIdentity, bytes: Bytes) -> Result<DtsInspection> {
     let mut job = DtsHeaderInspector::new(pool, identity, bytes, PACKET_BYTES).map_err(error)?;
-    ready(|| job.step(&mut WorkBudget::new(65536), &CANCEL)).map_err(error)
-}
-
-fn ready<T>(mut step: impl FnMut() -> triergon_core::Result<Step<T>>) -> triergon_core::Result<T> {
     loop {
-        match step()? {
+        match job
+            .step(&mut WorkBudget::new(65536), &CANCEL)
+            .map_err(error)?
+        {
             Step::Ready(value) => return Ok(value),
             Step::Yield => {}
-            _ => return Err(Error::Invalid("DTS job did not publish a result")),
+            Step::End(_) | Step::NeedInput(_) => {
+                return Err(error(Error::Invalid("DTS job did not publish a result")));
+            }
+        }
+    }
+}
+
+fn ready<T>(
+    mut step: impl FnMut() -> triergon_core::Result<BuildStep<T>>,
+) -> triergon_core::Result<T> {
+    loop {
+        match step()? {
+            BuildStep::Ready(value) => return Ok(value),
+            BuildStep::Yield => {}
+            BuildStep::Complete => return Err(Error::Invalid("DTS job did not publish a result")),
         }
     }
 }

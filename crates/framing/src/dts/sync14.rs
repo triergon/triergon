@@ -1,6 +1,6 @@
 //! Normal core frames of a 14-bit DTS stream whose frames fill whole 14-bit words,
-//! found from one sync to the next. Experimental, and not a reader for 14-bit DTS in
-//! general. ETSI TS 102 114 V1.2.1 §5.3 and V1.6.1 §5.3–5.4.2.
+//! delimited by normal-frame syncs at byte-exact frame extents or by source end.
+//! ETSI TS 102 114 V1.2.1 §5.3 and V1.6.1 §5.3–5.4.2.
 use crate::check_limit;
 use crate::dts::core_frame::CORE_SYNC;
 use crate::dts::reader::source_error;
@@ -723,19 +723,10 @@ impl Dts14SyncReader {
     }
 }
 
-/// The 16-bit word at byte `at` of `source`.
-pub(super) fn word(source: &[u8], at: usize, order: DtsWordOrder) -> u16 {
-    let pair = [source[at], source[at + 1]];
-    match order {
-        DtsWordOrder::BigEndian => u16::from_be_bytes(pair),
-        DtsWordOrder::LittleEndian => u16::from_le_bytes(pair),
-    }
-}
-
 fn normal_sync(source: &[u8; 6], order: DtsWordOrder) -> bool {
-    let prefix = (u64::from(word(source, 0, order) & 0x3fff) << 28)
-        | (u64::from(word(source, 2, order) & 0x3fff) << 14)
-        | u64::from(word(source, 4, order) & 0x3fff);
+    let prefix = (u64::from(order.word([source[0], source[1]]) & 0x3fff) << 28)
+        | (u64::from(order.word([source[2], source[3]]) & 0x3fff) << 14)
+        | u64::from(order.word([source[4], source[5]]) & 0x3fff);
     prefix >> 4 == ((u64::from(CORE_SYNC) << 6) | 0x3f)
 }
 
@@ -743,7 +734,8 @@ pub(crate) fn header_payload(source: &[u8; 18], order: DtsWordOrder) -> Result<[
     // Fixed 120-bit stack probe. Complete source words stay in the raw owner.
     let mut output = [0_u8; 15];
     for bit in 0..120_usize {
-        let value = (word(source, (bit / 14) * 2, order) >> (13 - bit % 14)) & 1;
+        let at = (bit / 14) * 2;
+        let value = (order.word([source[at], source[at + 1]]) >> (13 - bit % 14)) & 1;
         output[bit / 8] |= u8::try_from(value).map_err(|_| Error::Overflow)? << (7 - bit % 8);
     }
     Ok(output)
