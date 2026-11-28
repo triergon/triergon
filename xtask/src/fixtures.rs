@@ -1,0 +1,110 @@
+//! Shared rows and fixture encoding for authored comparison corpora.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use crate::json::{self, Value};
+
+pub struct Row<'a> {
+    pub id: &'a str,
+    pub profile: &'a str,
+    pub file: &'a str,
+    pub sha256: &'a str,
+    pub rights: &'a str,
+    pub required: Option<bool>,
+}
+
+impl Row<'_> {
+    pub fn to_value(&self, args: impl IntoIterator<Item = impl Into<String>>) -> Value {
+        let mut fields = vec![
+            ("id", Value::str(self.id)),
+            ("profile", Value::str(self.profile)),
+            ("file", Value::str(self.file)),
+            ("sha256", Value::str(self.sha256)),
+            ("rights", Value::str(self.rights)),
+        ];
+        fields.extend(self.required.map(|value| ("required", Value::Bool(value))));
+        fields.push(("arguments", Value::strings(args)));
+        Value::object(fields)
+    }
+}
+
+#[derive(Default)]
+pub struct Rows(pub Vec<Value>);
+
+impl Rows {
+    pub fn push(&mut self, row: Row<'_>, args: impl IntoIterator<Item = impl Into<String>>) {
+        self.0.push(row.to_value(args));
+    }
+
+    pub fn retain_distinct(&mut self) {
+        let mut seen = BTreeSet::new();
+        // Equal bytes may exercise different profiles or operation arguments.
+        self.0.retain(|case| {
+            let key = ["profile", "sha256", "arguments"]
+                .map(|name| json::to_python(case.get(name).unwrap(), None));
+            seen.insert(key)
+        });
+    }
+
+    pub fn manifest(self, directory: &str) -> Value {
+        Value::object([
+            ("schema", Value::int(1)),
+            ("directory", Value::str(directory)),
+            ("cases", Value::Array(self.0)),
+        ])
+    }
+
+    pub fn draft(self, path: &Path, directory: &str) -> Result<(), String> {
+        json::write(path, &self.manifest(directory))
+    }
+
+    pub fn verify(&self, manifest: &Value) -> Result<bool, String> {
+        let cases = manifest
+            .get("cases")
+            .and_then(Value::as_array)
+            .ok_or("missing cases")?;
+        Ok(self.0.len() == cases.len()
+            && self.0.iter().zip(cases).all(|(made, pinned)| {
+                ["id", "profile", "file", "sha256", "rights", "arguments"]
+                    .into_iter()
+                    .all(|key| made.get(key) == pinned.get(key))
+            }))
+    }
+}
+
+/// A big-endian length or count in a four-byte fixture field.
+pub fn be32(value: usize) -> Result<[u8; 4], String> {
+    u32::try_from(value)
+        .map(u32::to_be_bytes)
+        .map_err(|error| error.to_string())
+}
+
+/// Writes fields most significant bit first, with zero padding in the last byte.
+#[derive(Default)]
+pub struct BitWriter {
+    pub data: Vec<u8>,
+    pub count: usize,
+}
+
+impl BitWriter {
+    pub fn put(&mut self, value: u32, width: usize) {
+        for bit in (0..width).rev() {
+            if self.count.is_multiple_of(8) {
+                self.data.push(0);
+            }
+            self.data[self.count / 8] |= ((value >> bit) as u8 & 1) << (7 - self.count % 8);
+            self.count += 1;
+        }
+    }
+
+    pub fn fields(&mut self, list: &[(u32, usize)]) {
+        for &(value, width) in list {
+            self.put(value, width);
+        }
+    }
+
+    pub fn align(&mut self) {
+        self.put(0, (8 - self.count % 8) % 8);
+    }
+}

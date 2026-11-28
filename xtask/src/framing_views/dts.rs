@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::fixtures::{Row, Rows};
 use crate::harness::{manifest, report, validation, worker};
 use crate::json::{self, Value};
 use crate::sha256;
@@ -27,7 +28,7 @@ type Result<T> = std::result::Result<T, String>;
 
 struct Corpus {
     directory: PathBuf,
-    cases: [Vec<Value>; IDS.len()],
+    cases: [Rows; IDS.len()],
     /// The streams [`Corpus::core`] has registered, by SHA-256 and frame limit: a
     /// stream met again under another name is compared once, under its first name.
     streams: BTreeSet<(String, String)>,
@@ -36,17 +37,7 @@ struct Corpus {
 impl Corpus {
     fn input(&mut self, id: &str, bytes: &[u8], fetched: bool) -> Result<Input> {
         let file = format!("{id}.dts");
-        let path = self.directory.join(&file);
-        if fs::read(&path).as_deref().ok() != Some(bytes) {
-            // Lane preparation may run beside another harness invocation.
-            let pending = self
-                .directory
-                .join(format!("{file}.{}.partial", std::process::id()));
-            fs::write(&pending, bytes)
-                .map_err(|error| format!("{}: {error}", pending.display()))?;
-            fs::rename(&pending, &path).map_err(|error| format!("{}: {error}", path.display()))?;
-        }
-        let sha256 = sha256::hex(bytes);
+        let sha256 = crate::files::write_if_changed(&self.directory.join(&file), bytes)?;
         let rights = if fetched {
             "fetched-not-redistributed"
         } else {
@@ -60,14 +51,17 @@ impl Corpus {
     }
 
     fn case(&mut self, feature: usize, input: &Input, id: &str, profile: &str, args: &[&str]) {
-        self.cases[feature].push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(&input.file)),
-            ("sha256", Value::str(&input.sha256)),
-            ("rights", Value::str(input.rights)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
+        self.cases[feature].push(
+            Row {
+                id,
+                profile,
+                file: &input.file,
+                sha256: &input.sha256,
+                rights: input.rights,
+                required: None,
+            },
+            args.iter().copied(),
+        );
     }
 
     fn core(&mut self, id: &str, profile: &str, bytes: &[u8], limit: &str) -> Result<()> {
@@ -441,7 +435,7 @@ fn authored_at(root: &Path, output: &Path) -> Result<Corpus> {
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let mut corpus = Corpus {
         directory,
-        cases: std::array::from_fn(|_| Vec::new()),
+        cases: std::array::from_fn(|_| Rows::default()),
         streams: BTreeSet::new(),
     };
     authored(root, &mut corpus)?;
@@ -459,17 +453,7 @@ pub(super) fn fixtures(root: &Path) -> Result<()> {
     for (id, generated) in IDS.into_iter().zip(corpus.cases) {
         let path = root.join(format!("harness/features/{id}/corpus.json"));
         let (listed, _) = manifest::read(root, &path)?;
-        let expected = listed
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("DTS manifest needs cases")?;
-        if expected.len() != generated.len()
-            || expected.iter().zip(generated).any(|(case, fixture)| {
-                ["id", "profile", "file", "sha256", "rights", "arguments"]
-                    .into_iter()
-                    .any(|field| case.get(field) != fixture.get(field))
-            })
-        {
+        if !generated.verify(&listed)? {
             return Err(format!(
                 "{} differs from the fixture recipe",
                 path.display()

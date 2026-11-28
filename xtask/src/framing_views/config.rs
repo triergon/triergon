@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::fixtures::{BitWriter, Row, Rows};
 use crate::{
     codecs::derived,
     corpus::Paths,
@@ -36,20 +37,23 @@ enum View {
 
 struct Corpus {
     root: PathBuf,
-    cases: [Vec<Value>; 4],
+    cases: [Rows; 4],
 }
 
 impl Corpus {
     fn case(&mut self, view: View, id: &str, profile: &str, input: [&str; 3], args: &[&str]) {
         let [file, hash, rights] = input;
-        self.cases[view as usize].push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(hash)),
-            ("rights", Value::str(rights)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
+        self.cases[view as usize].push(
+            Row {
+                id,
+                profile,
+                file,
+                sha256: hash,
+                rights,
+                required: None,
+            },
+            args.iter().copied(),
+        );
     }
 
     fn authored(
@@ -61,18 +65,12 @@ impl Corpus {
         args: &[&str],
     ) -> Result<()> {
         let file = format!("{DIRECTORY}/{id}.bin");
-        let path = self.root.join(&file);
-        if fs::read(&path).as_deref().ok() != Some(bytes) {
-            let pending = path.with_extension(format!("{}.partial", std::process::id()));
-            fs::write(&pending, bytes)
-                .map_err(|error| format!("{}: {error}", pending.display()))?;
-            fs::rename(&pending, &path).map_err(|error| format!("{}: {error}", path.display()))?;
-        }
+        let hash = crate::files::write_if_changed(&self.root.join(&file), bytes)?;
         self.case(
             view,
             id,
             profile,
-            [&file, &sha256::hex(bytes), "authored-synthetic"],
+            [&file, &hash, "authored-synthetic"],
             args,
         );
         Ok(())
@@ -116,7 +114,7 @@ pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
             .parent()
             .ok_or("missing corpus parent")?
             .to_path_buf(),
-        cases: std::array::from_fn(|_| Vec::new()),
+        cases: std::array::from_fn(|_| Rows::default()),
     };
     hvcc(&paths.root, &mut corpus)?;
     vpcc(&paths.root, &mut corpus)?;
@@ -124,29 +122,12 @@ pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
     eac3(&paths.root, &mut corpus)?;
     for (id, cases) in IDS.into_iter().zip(corpus.cases) {
         if drafts {
-            json::write(
-                &directory.join(format!("{id}-draft.json")),
-                &Value::object([
-                    ("schema", Value::int(1)),
-                    ("directory", Value::str(".research")),
-                    ("cases", Value::Array(cases)),
-                ]),
-            )?;
+            cases.draft(&directory.join(format!("{id}-draft.json")), ".research")?;
         } else {
             let path = paths
                 .root
                 .join(format!("harness/features/{id}/corpus.json"));
-            let pinned = json::read(&path)?;
-            let Some(current) = pinned.get("cases").and_then(Value::as_array) else {
-                return Err(format!("{}: missing cases", path.display()));
-            };
-            if cases.len() != current.len()
-                || cases.iter().zip(current).any(|(made, pinned)| {
-                    ["id", "profile", "file", "sha256", "rights", "arguments"]
-                        .into_iter()
-                        .any(|key| made.get(key) != pinned.get(key))
-                })
-            {
+            if !cases.verify(&json::read(&path)?)? {
                 return Err(format!(
                     "{}: configuration corpus membership or input changed",
                     path.display()
@@ -336,37 +317,8 @@ fn vpcc(root: &Path, corpus: &mut Corpus) -> Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
-struct Bits {
-    data: Vec<u8>,
-    count: usize,
-}
-
-impl Bits {
-    fn put(&mut self, value: u32, width: usize) {
-        for i in (0..width).rev() {
-            if self.count.is_multiple_of(8) {
-                self.data.push(0);
-            }
-            let bit = ((value >> i) & 1) as u8;
-            *self.data.last_mut().unwrap() |= bit << (7 - self.count % 8);
-            self.count += 1;
-        }
-    }
-
-    fn fields(&mut self, list: &[(u32, usize)]) {
-        for &(value, width) in list {
-            self.put(value, width);
-        }
-    }
-
-    fn align(&mut self) {
-        self.put(0, (8 - self.count % 8) % 8);
-    }
-}
-
-fn ga(object: u32, index: u32, channel: u32) -> Bits {
-    let mut bits = Bits::default();
+fn ga(object: u32, index: u32, channel: u32) -> BitWriter {
+    let mut bits = BitWriter::default();
     bits.fields(&[(object, 5), (index, 4)]);
     if index == 15 {
         bits.put(48_000, 24);
@@ -375,7 +327,7 @@ fn ga(object: u32, index: u32, channel: u32) -> Bits {
     bits
 }
 
-fn pce(counts: [u32; 6], tagged_mix: bool) -> Bits {
+fn pce(counts: [u32; 6], tagged_mix: bool) -> BitWriter {
     let mut bits = ga(2, 3, 0);
     bits.fields(&[(9, 4), (1, 2), (3, 4)]);
     for (count, width) in counts.into_iter().zip([4, 4, 4, 2, 3, 4]) {
@@ -442,7 +394,7 @@ fn asc(root: &Path, corpus: &mut Corpus) -> Result<()> {
         sample(&format!("object-{object}"), &bits.data, bits.count)?;
     }
     for extension in [0, 10, 63] {
-        let mut bits = Bits::default();
+        let mut bits = BitWriter::default();
         bits.fields(&[(31, 5), (extension, 6), (3, 4), (2, 4), (0, 3)]);
         sample(
             &format!("escaped-object-{extension}"),

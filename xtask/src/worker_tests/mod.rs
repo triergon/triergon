@@ -419,10 +419,7 @@ pub fn unhex(text: &str) -> Result<Vec<u8>, String> {
     if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return Err(format!("not hex: {}", shorten(text)));
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|e| format!("{e}: {i}")))
-        .collect()
+    crate::files::unhex(text)
 }
 
 /// The bytes of the hex string at `value`.

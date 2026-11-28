@@ -334,8 +334,7 @@ fn integer(value: &Value, key: &str) -> R<i64> {
 }
 
 fn be32(value: usize) -> R<[u8; 4]> {
-    u32::try_from(value)
-        .map(u32::to_be_bytes)
+    crate::fixtures::be32(value)
         .map_err(|_| format!("{value} does not fit a packet-framing script"))
 }
 

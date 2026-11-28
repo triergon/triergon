@@ -764,13 +764,7 @@ fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
     if text.is_empty() || !text.len().is_multiple_of(2) {
         return Err(format!("`{text}` is not hexadecimal bytes"));
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&text[i..i + 2], 16)
-                .map_err(|_| format!("`{text}` is not hexadecimal"))
-        })
-        .collect()
+    crate::files::unhex(text).map_err(|_| format!("`{text}` is not hexadecimal"))
 }
 
 /// A decimal number's text: an optional `-`, digits and at most one `.`.

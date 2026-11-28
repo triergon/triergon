@@ -14,6 +14,43 @@ pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
     fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Writes an authored fixture atomically when its bytes differ and returns their SHA-256.
+pub fn write_if_changed(path: &Path, data: &[u8]) -> Result<String, String> {
+    if fs::read(path).as_deref().ok() != Some(data) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let mut pending = path.as_os_str().to_owned();
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        pending.push(format!(".{}.{serial}.partial", std::process::id()));
+        let pending = PathBuf::from(pending);
+        let result = write(&pending, data).and_then(|()| {
+            fs::rename(&pending, path).map_err(|e| format!("{}: {e}", path.display()))
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(pending);
+        }
+        result?;
+    }
+    Ok(crate::sha256::hex(data))
+}
+
+/// Decodes hexadecimal bytes in pairs.
+pub fn unhex(text: &str) -> Result<Vec<u8>, String> {
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() || !text.is_ascii() {
+        return Err("expected pairs of hexadecimal digits".into());
+    }
+    pairs
+        .iter()
+        .enumerate()
+        .map(|(offset, pair)| {
+            let digits = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
+            u8::from_str_radix(digits, 16).map_err(|error| format!("{error}: {}", offset * 2))
+        })
+        .collect()
+}
+
 /// The lower-case hex SHA-256 of the file at `path`, read in pieces.
 pub fn sha256(path: &Path) -> Result<String, String> {
     crate::sha256::file_hex(path).map_err(|e| format!("{}: {e}", path.display()))

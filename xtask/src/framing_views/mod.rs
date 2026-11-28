@@ -6,9 +6,9 @@ pub(crate) mod dts;
 pub(crate) mod nal;
 mod obu;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::fixtures::{Row, Rows};
 use crate::harness::{features, manifest, oracle_compare, report, worker};
 use crate::json::{self, Value};
 
@@ -19,13 +19,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
         {
             println!(
                 "{}",
-                config::fixtures(
-                    &crate::corpus::Paths {
-                        root: root.into(),
-                        out: root.into()
-                    },
-                    true
-                )?
+                config::fixtures(&crate::corpus::Paths::at(root), true)?
             );
             Ok(())
         }
@@ -35,13 +29,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
         {
             println!(
                 "{}",
-                config::fixtures(
-                    &crate::corpus::Paths {
-                        root: root.into(),
-                        out: root.into()
-                    },
-                    false
-                )?
+                config::fixtures(&crate::corpus::Paths::at(root), false)?
             );
             config::ensure_fetched(root)?;
             if family == "config" {
@@ -70,29 +58,11 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
             command(root, args, "framing-views")
         }
         [cmd, flag, id] if cmd == "fixtures" && flag == "--write-manifests" && id == "nal" => {
-            println!(
-                "{}",
-                nal::fixtures(
-                    &crate::corpus::Paths {
-                        root: root.into(),
-                        out: root.into()
-                    },
-                    true
-                )?
-            );
+            println!("{}", nal::fixtures(&crate::corpus::Paths::at(root), true)?);
             Ok(())
         }
         [cmd, id] if cmd == "fixtures" && (id == "nal" || nal::IDS.contains(&id.as_str())) => {
-            println!(
-                "{}",
-                nal::fixtures(
-                    &crate::corpus::Paths {
-                        root: root.into(),
-                        out: root.into()
-                    },
-                    false
-                )?
-            );
+            println!("{}", nal::fixtures(&crate::corpus::Paths::at(root), false)?);
             if id == "nal" {
                 for id in nal::IDS {
                     command(root, &[cmd.clone(), id.into()], "framing-views")?;
@@ -425,18 +395,12 @@ const DECODER: &str = ".research/reference-decode/install/bin/ffmpeg";
 
 struct StreamCorpus {
     directory: PathBuf,
-    cases: Vec<Value>,
+    cases: Rows,
 }
 
 impl StreamCorpus {
     fn write(&self, name: &str, bytes: &[u8]) -> Result<String> {
-        let path = self.directory.join(name);
-        if fs::read(&path).as_deref().ok() != Some(bytes) {
-            let pending = path.with_extension(format!("{}.partial", std::process::id()));
-            fs::write(&pending, bytes).map_err(|e| format!("{}: {e}", pending.display()))?;
-            fs::rename(&pending, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        Ok(crate::sha256::hex(bytes))
+        crate::files::write_if_changed(&self.directory.join(name), bytes)
     }
 
     fn case(
@@ -448,19 +412,22 @@ impl StreamCorpus {
         rights: &str,
         args: &[&str],
     ) {
-        self.cases.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(pin)),
-            ("rights", Value::str(rights)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
+        self.cases.push(
+            Row {
+                id,
+                profile,
+                file,
+                sha256: pin,
+                rights,
+                required: None,
+            },
+            args.iter().copied(),
+        );
     }
 }
 
 fn verify_hash(path: &Path, pin: &str) -> Result<()> {
-    let actual = crate::sha256::file_hex(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let actual = crate::files::sha256(path)?;
     if actual != pin {
         return Err(format!(
             "{}: expected SHA-256 {pin}, found {actual}",
@@ -474,27 +441,24 @@ fn verify_hash(path: &Path, pin: &str) -> Result<()> {
 pub(crate) fn stream_controls(paths: &crate::corpus::Paths) -> Result<()> {
     let mut corpus = StreamCorpus {
         directory: paths.fixtures(STREAM_DIRECTORY)?,
-        cases: Vec::new(),
+        cases: Rows::default(),
     };
     obu::authored(paths, &mut corpus)?;
     adts::authored(paths, &mut corpus)
 }
 
 fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
-    let paths = crate::corpus::Paths {
-        root: root.into(),
-        out: root.into(),
-    };
+    let paths = crate::corpus::Paths::at(root);
     let directory = paths.fixtures(STREAM_DIRECTORY)?;
     let mut av1 = StreamCorpus {
         directory: directory.clone(),
-        cases: Vec::new(),
+        cases: Rows::default(),
     };
     obu::authored(&paths, &mut av1)?;
     obu::encoded(root, &mut av1)?;
     let mut adts = StreamCorpus {
         directory,
-        cases: Vec::new(),
+        cases: Rows::default(),
     };
     adts::authored(&paths, &mut adts)?;
     adts::fate(root, &mut adts)?;
@@ -502,6 +466,7 @@ fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
         for id in ids {
             let cases: Vec<_> = corpus
                 .cases
+                .0
                 .iter()
                 .filter(|case| {
                     // The wire oracle exercises every authored OBU at all
@@ -519,38 +484,22 @@ fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
                 })
                 .cloned()
                 .collect();
+            let cases = Rows(cases);
             if drafts {
-                json::write(
+                cases.draft(
                     &corpus.directory.join(format!("{id}-draft.json")),
-                    &Value::object([
-                        ("schema", Value::int(1)),
-                        (
-                            "directory",
-                            Value::str(format!(".research/{STREAM_DIRECTORY}")),
-                        ),
-                        ("cases", Value::Array(cases)),
-                    ]),
+                    &format!(".research/{STREAM_DIRECTORY}"),
                 )?;
             } else {
                 let path = root.join(format!("harness/features/{id}/corpus.json"));
                 let (listing, _) = manifest::read(root, &path)?;
-                let expected = listing
-                    .get("cases")
-                    .and_then(Value::as_array)
-                    .ok_or("missing cases")?;
-                if expected.len() != cases.len()
-                    || expected.iter().zip(&cases).any(|(listed, generated)| {
-                        ["id", "profile", "file", "sha256", "rights", "arguments"]
-                            .into_iter()
-                            .any(|field| listed.get(field) != generated.get(field))
-                    })
-                {
+                if !cases.verify(&listing)? {
                     return Err(format!(
                         "{}: stream parser corpus membership changed",
                         path.display()
                     ));
                 }
-                println!("verified {} cases for {id}", expected.len());
+                println!("verified {} cases for {id}", cases.0.len());
             }
         }
     }

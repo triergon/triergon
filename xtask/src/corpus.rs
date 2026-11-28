@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ebml::{cat, element as e, float64, header, int8, uint as u, vint};
-use crate::files::write;
+use crate::files::{unhex, write};
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::sha256;
@@ -30,6 +30,13 @@ pub struct Paths {
 }
 
 impl Paths {
+    pub(crate) fn at(root: &Path) -> Self {
+        Self {
+            root: root.into(),
+            out: root.into(),
+        }
+    }
+
     pub(crate) fn fixtures(&self, dir: &str) -> Result<PathBuf, String> {
         let path = self.out.join(".research").join(dir);
         fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -976,16 +983,6 @@ pub(crate) fn authored(name: &str, file: &str, data: &[u8], extra: Vec<(&str, Va
     Value::object(row)
 }
 
-fn hex(text: &str) -> Result<Vec<u8>, String> {
-    if !text.len().is_multiple_of(2) {
-        return Err("odd-length hex".into());
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|e| e.to_string()))
-        .collect()
-}
-
 /// Packets and codec configuration of the recorded reference trace.
 pub struct Source {
     data: Value,
@@ -1014,10 +1011,12 @@ impl Source {
             .iter()
             .find(|p| keep(p))
             .ok_or("no matching source packet")?;
-        hex(packet
-            .get("payload")
-            .and_then(Value::as_str)
-            .ok_or("packet without payload")?)
+        unhex(
+            packet
+                .get("payload")
+                .and_then(Value::as_str)
+                .ok_or("packet without payload")?,
+        )
     }
 
     fn track_field(&self, keep: impl Fn(&Value) -> bool, field: &str) -> Result<Vec<u8>, String> {
@@ -1026,10 +1025,12 @@ impl Source {
             .iter()
             .find(|t| keep(t))
             .ok_or("no matching source track")?;
-        hex(track
-            .get(field)
-            .and_then(Value::as_str)
-            .ok_or("track without codec private data")?)
+        unhex(
+            track
+                .get(field)
+                .and_then(Value::as_str)
+                .ok_or("track without codec private data")?,
+        )
     }
 
     fn on_track(index: i64) -> impl Fn(&Value) -> bool {

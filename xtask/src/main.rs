@@ -19,6 +19,7 @@ mod fate;
 mod fetch;
 mod ffprobe;
 mod files;
+mod fixtures;
 mod fonts;
 mod framing_bench;
 mod framing_views;

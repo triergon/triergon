@@ -6,6 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::corpus::Paths;
+use crate::files::unhex;
+use crate::fixtures::{Row, Rows, be32};
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -96,50 +98,34 @@ impl Codec {
     }
 }
 
-#[derive(Default)]
-struct Corpus {
-    cases: Vec<Value>,
-}
-
-impl Corpus {
-    fn add(&mut self, file: &str, id: &str, profile: &str, hash: &str, args: &[&str]) {
-        self.cases.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(hash)),
-            ("rights", Value::str("authored-synthetic")),
-            ("required", Value::Bool(true)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
-    }
-
-    fn retain_distinct(&mut self) {
-        let mut seen = BTreeSet::new();
-        self.cases.retain(|case| {
-            // A different protocol argument can change the reading even for
-            // identical bytes. Keep it, and keep each required profile.
-            let key = ["profile", "sha256", "arguments"]
-                .map(|name| json::to_python(case.get(name).unwrap(), None));
-            seen.insert(key)
-        });
-    }
+fn add(cases: &mut Rows, file: &str, id: &str, profile: &str, sha256: &str, args: &[&str]) {
+    cases.push(
+        Row {
+            id,
+            profile,
+            file,
+            sha256,
+            rights: "authored-synthetic",
+            required: Some(true),
+        },
+        args.iter().copied(),
+    );
 }
 
 struct Corpora<'a> {
     output: &'a Path,
-    units: Corpus,
-    config: Corpus,
-    hvcc: Corpus,
+    units: Rows,
+    config: Rows,
+    hvcc: Rows,
 }
 
 impl Corpora<'_> {
     fn units(&mut self, id: &str, profile: &str, codec: Codec, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.bsf");
-        store(&self.output.join(&file), bytes)?;
-        let hash = sha256::hex(bytes);
+        let hash = crate::files::write_if_changed(&self.output.join(&file), bytes)?;
         for window in ["1", "7", "4096"] {
-            self.units.add(
+            add(
+                &mut self.units,
                 &file,
                 &format!("{id}-w{window}"),
                 profile,
@@ -152,12 +138,13 @@ impl Corpora<'_> {
 
     fn annexb(&mut self, id: &str, codec: Codec, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.annexb");
-        store(&self.output.join(&file), bytes)?;
-        self.config.add(
+        let hash = crate::files::write_if_changed(&self.output.join(&file), bytes)?;
+        add(
+            &mut self.config,
             &file,
             id,
             "annexb",
-            &sha256::hex(bytes),
+            &hash,
             &["annexb", codec.name()],
         );
         let mut sample = Vec::new();
@@ -184,12 +171,13 @@ impl Corpora<'_> {
             Some((operation, width, layout)) => (operation, width, layout.to_owned()),
             None => ("declared", codec.width(bytes), declarations(codec, bytes)),
         };
-        store(&self.output.join(&file), bytes)?;
-        self.config.add(
+        let hash = crate::files::write_if_changed(&self.output.join(&file), bytes)?;
+        add(
+            &mut self.config,
             &file,
             id,
             "declared",
-            &sha256::hex(bytes),
+            &hash,
             &[operation, codec.name(), &width.to_string(), &layout],
         );
         Ok(())
@@ -197,39 +185,19 @@ impl Corpora<'_> {
 
     fn hvcc(&mut self, id: &str, profile: &str, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.hvcc");
-        store(&self.output.join(&file), bytes)?;
-        let hash = sha256::hex(bytes);
+        let hash = crate::files::write_if_changed(&self.output.join(&file), bytes)?;
         for mode in ["all", "decoder"] {
-            self.hvcc
-                .add(&file, &format!("{id}-{mode}"), profile, &hash, &[mode]);
+            add(
+                &mut self.hvcc,
+                &file,
+                &format!("{id}-{mode}"),
+                profile,
+                &hash,
+                &[mode],
+            );
         }
         Ok(())
     }
-}
-
-fn store(path: &Path, bytes: &[u8]) -> Result<()> {
-    if fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn load(path: &Path) -> Result<Vec<u8>> {
-    fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn unhex(text: &str) -> Result<Vec<u8>> {
-    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
-    if !rest.is_empty() {
-        return Err("odd fixture hex length".into());
-    }
-    pairs
-        .iter()
-        .map(|pair| {
-            let hex = std::str::from_utf8(pair).map_err(|e| e.to_string())?;
-            u8::from_str_radix(hex, 16).map_err(|e| e.to_string())
-        })
-        .collect()
 }
 
 fn append_length(sample: &mut Vec<u8>, width: usize, unit: &[u8]) -> Result<()> {
@@ -245,12 +213,6 @@ fn append_length(sample: &mut Vec<u8>, width: usize, unit: &[u8]) -> Result<()> 
     sample.extend(&size[4 - width..]);
     sample.extend(unit);
     Ok(())
-}
-
-fn be32(value: usize) -> Result<[u8; 4]> {
-    u32::try_from(value)
-        .map(u32::to_be_bytes)
-        .map_err(|e| e.to_string())
 }
 
 fn script(codec: Codec, width: usize, samples: &[Vec<u8>]) -> Result<Vec<u8>> {
@@ -343,7 +305,7 @@ fn scripts(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
             .get("file")
             .and_then(Value::as_str)
             .ok_or("packet framing filename missing")?;
-        let input = load(&original.join(file))?;
+        let input = crate::files::read(&original.join(file))?;
         if Some(sha256::hex(&input).as_str()) != case.get("sha256").and_then(Value::as_str) {
             return Err(format!("packet framing script changed: {id}"));
         }
@@ -373,7 +335,7 @@ fn scripts(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
 fn raw_fixture(paths: &Paths, id: &str, codec: Codec, corpora: &mut Corpora<'_>) -> Result<()> {
     let ext = if codec == Codec::Avc { "h264" } else { "hevc" };
     let root = paths.root.join(RAW);
-    let raw = load(&root.join(format!("{id}.{ext}")))?;
+    let raw = crate::files::read(&root.join(format!("{id}.{ext}")))?;
     let geometry =
         fs::read_to_string(root.join(format!("{id}.packets"))).map_err(|e| e.to_string())?;
     let mut packets = Vec::new();
@@ -770,9 +732,9 @@ pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     let mut corpora = Corpora {
         output: &output,
-        units: Corpus::default(),
-        config: Corpus::default(),
-        hvcc: Corpus::default(),
+        units: Rows::default(),
+        config: Rows::default(),
+        hvcc: Rows::default(),
     };
     scripts(paths, &mut corpora)?;
     for (id, codec) in [
@@ -794,12 +756,8 @@ pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
         .into_iter()
         .zip([corpora.units, corpora.config, corpora.hvcc])
     {
-        total += corpus.cases.len();
-        let expected = Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(DIRECTORY)),
-            ("cases", Value::Array(corpus.cases)),
-        ]);
+        total += corpus.0.len();
+        let expected = corpus.manifest(DIRECTORY);
         if manifests {
             json::write(&output.join(format!("{id}-draft.json")), &expected)?;
         } else {
