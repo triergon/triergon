@@ -770,6 +770,7 @@ fn decode_spectrum(
     decoded
 }
 
+// The common band walk adds 0.110% instructions on LC 5.1.
 fn decode_bands(
     br: &mut CachedBitReader<'_>,
     ch: &mut ChannelData,
