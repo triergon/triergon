@@ -132,24 +132,16 @@ Frames then share the joined storage and keep its full capacity charged while
 retained. Insufficient work, invalid tail metadata or allocation pressure keeps
 ordered span assembly, so a later invalid span still follows earlier valid frames.
 
-The [progressive TS188 contract](../../harness/features/progressive-ts188/contract.json)
-checks complete packet fields and payloads with two retained units per stream.
-It also records the reference refusal of the legal duplicate control.
+The transport accepts one copy of an exact adjacent duplicate carrier. The
+standalone AVC reader requires an access-unit delimiter before the first video
+unit. `HlsAacClock::demux90` can mirror PTS into DTS. The source timestamps
+remain available on the input frames.
 
-The [packet-view comparison](../../harness/features/hls-unit-packets/contract.json)
-reads AVC and AAC through `PacketInfo`. The [AAC clock comparison](../../harness/features/hls-aac-clocks/contract.json)
-checks exact timestamps, their anchor origins and the convenience demux-clock
-view in `HlsAacClock::demux90`. The 90 kHz view can mirror PTS into DTS.
-The input frames keep their original clock facts.
-The [compact input comparison](../../harness/features/hls-compact-push/contract.json)
-drives the standalone readers with compact PES payloads. The transport
-reader admits one copy of an exact adjacent duplicate carrier. The
-standalone AVC reader requires an access-unit delimiter before the first
-video access unit. The comparison contracts declare the reference's
-different results for these inputs. The
-[segment push comparison](../../harness/features/hls-push-input/contract.json)
-checks the complete feed and final timestamps with 1-, 188- and 4096-byte
-replies through both segment readers.
+Comparisons cover [progressive TS188](../../harness/features/progressive-ts188/contract.json),
+[packet views](../../harness/features/hls-unit-packets/contract.json),
+[AAC clocks](../../harness/features/hls-aac-clocks/contract.json),
+[compact PES](../../harness/features/hls-compact-push/contract.json), and
+[segment input](../../harness/features/hls-push-input/contract.json).
 
 ## Conformance
 

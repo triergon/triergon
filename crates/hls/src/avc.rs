@@ -318,7 +318,9 @@ impl AvcTsReader {
         Ok(reader)
     }
 
-    /// Moves a PES only on acceptance. Drain to NeedInput before offering another.
+    /// Takes the PES from the mailbox only on acceptance. Returns `false` for an
+    /// empty mailbox or while a previous PES is pending. Drain to `NeedPayload`
+    /// before retrying an occupied mailbox.
     pub fn push(
         &mut self,
         mailbox: &mut Option<DemuxPacket>,
@@ -327,8 +329,8 @@ impl AvcTsReader {
         self.push_packet(mailbox, &clock)
     }
 
-    /// Accept the same PES facts through borrowed logical carrier ranges.
-    /// The mailbox is moved only after the ordinary admission checks succeed.
+    /// Offers a PES through logical carrier ranges. Uses the same admission checks
+    /// and mailbox rules as [`Self::push`].
     pub fn push_compact(
         &mut self,
         mailbox: &mut Option<CompactDemuxPacket>,
