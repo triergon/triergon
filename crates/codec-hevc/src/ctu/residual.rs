@@ -10,6 +10,7 @@ use crate::tables::{
 use crate::transform;
 
 impl<P: Pixel> SliceDecoder<'_, P> {
+    /// Parse one transform block in scan order and reconstruct it using the same coefficient scratch.
     pub(super) fn residual(
         &mut self,
         cu: &Cu,

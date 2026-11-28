@@ -217,6 +217,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         avail && !self.blk(xn as u32, yn as u32).flags.has(BlockFlags::INTRA)
     }
 
+    /// Visit candidates in the order of 8.5.3.2 and stop at the signalled merge index.
     #[inline(never)]
     fn merge_candidate(
         &self,
@@ -539,6 +540,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
     }
 
     /// Luma motion vector prediction (8.5.3.2.6 / 8.5.3.2.7).
+    /// The left and above groups keep their distinct availability and scaled fallback rules.
     #[inline(never)]
     fn amvp(
         &self,
