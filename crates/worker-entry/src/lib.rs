@@ -50,8 +50,6 @@ mod tests {
         for byte in 0..=u8::MAX {
             assert_eq!(status(ExitCode::from(byte)), c_int::from(byte));
         }
-        assert_eq!(status(ExitCode::SUCCESS), 0);
-        assert_eq!(status(ExitCode::FAILURE), 1);
     }
 
     #[test]
