@@ -22,13 +22,12 @@
     reason = "decoder refusals and the memory-mode digest are reported on stderr"
 )]
 
-// The elementary-stream splitting follows the harness parser so both decode the
-// same units. Consumers frame access units with triergon-framing.
 mod aac_access_units;
 mod isobmff_packets;
 pub mod packets;
 
 use std::io::Write;
+use triergon::framing::{compat::nal::AccessUnitSplitter, nal::Codec};
 use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open_sequential};
 use triergon_codec::{AudioDecoder, AudioFrame, DownmixLevels, VideoDecoder};
 use triergon_harness_protocol::interleaved::InterleavedDigest;
@@ -84,59 +83,6 @@ impl Output {
     }
 }
 
-/// Annex-B access units, streamed to `each` without an index: a new unit starts
-/// at an AUD/SPS/PPS/SEI (H.264) or VPS/SPS/PPS/AUD/prefix SEI (HEVC) after a coded
-/// slice, or at a slice that begins a new picture (first_mb_in_slice == 0 /
-/// first_slice_segment flag).
-fn access_units<'a>(data: &'a [u8], hevc: bool, mut each: impl FnMut(&'a [u8])) {
-    let mut unit_start = None;
-    let mut has_slice = false;
-    let mut i = 0;
-    while i + 3 <= data.len() {
-        if !(data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
-            i += 1;
-            continue;
-        }
-        let begin = if i > 0 && data[i - 1] == 0 { i - 1 } else { i };
-        let payload = i + 3;
-        i = payload;
-        let Some(&header) = data.get(payload) else {
-            break;
-        };
-        let (starts_unit, is_slice) = if hevc {
-            let kind = header >> 1 & 0x3f;
-            let first_slice = data.get(payload + 2).is_some_and(|b| b & 0x80 != 0);
-            match kind {
-                0..=31 => (first_slice, true),
-                32..=35 | 39 => (true, false),
-                _ => (false, false),
-            }
-        } else {
-            let kind = header & 0x1f;
-            let first_mb = data.get(payload + 1).is_some_and(|b| b & 0x80 != 0);
-            match kind {
-                1 | 5 => (first_mb, true),
-                6..=9 => (true, false),
-                _ => (false, false),
-            }
-        };
-        if starts_unit && has_slice {
-            if let Some(start) = unit_start {
-                each(&data[start..begin]);
-            }
-            unit_start = Some(begin);
-            has_slice = false;
-        }
-        if unit_start.is_none() {
-            unit_start = Some(begin);
-        }
-        has_slice |= is_slice;
-    }
-    if let Some(start) = unit_start {
-        each(&data[start..]);
-    }
-}
-
 fn video(codec: VideoCodec, data: &[u8], out: &mut Output) {
     let mut decoder: Box<dyn VideoDecoder<Error = VideoRefusal>> = match codec {
         VideoCodec::H264 => triergon_codec_h264::Decoder::new().boxed(),
@@ -145,7 +91,11 @@ fn video(codec: VideoCodec, data: &[u8], out: &mut Output) {
     let mut scaler = Scaler::default();
     let mut rgba = vec![0_u8; Canvas::default().bytes()];
     let mut n = 0;
-    access_units(data, codec == VideoCodec::Hevc, |unit| {
+    let annex_b = match codec {
+        VideoCodec::H264 => Codec::Avc,
+        VideoCodec::Hevc => Codec::Hevc,
+    };
+    for unit in AccessUnitSplitter::new(annex_b, data) {
         if let Err(error) = decoder.send(unit, Some(n)) {
             eprintln!("decode error: {}", error.0);
         }
@@ -154,7 +104,7 @@ fn video(codec: VideoCodec, data: &[u8], out: &mut Output) {
             scaler.letterbox(&view, &mut rgba);
             out.emit(&rgba);
         }
-    });
+    }
     decoder.flush();
     while let Some(view) = decoder.receive() {
         scaler.letterbox(&view, &mut rgba);

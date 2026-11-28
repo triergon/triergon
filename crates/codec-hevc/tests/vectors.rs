@@ -8,7 +8,8 @@
 use std::path::PathBuf;
 use triergon_harness_protocol::test_report::skipped;
 
-use triergon_codec_hevc::{AccessUnitSplitter, DecodeError, Decoder, Row};
+use triergon_codec_hevc::{DecodeError, Decoder, Row};
+use triergon_framing::{compat::nal::AccessUnitSplitter, nal::Codec};
 
 const QUICK: &[&str] = &[
     "AMP_B_Samsung_6.bit",
@@ -66,7 +67,7 @@ fn decode_all(data: &[u8]) -> (Vec<u8>, Vec<DecodeError>) {
             }
         }
     };
-    for au in AccessUnitSplitter::new(data) {
+    for au in AccessUnitSplitter::new(Codec::Hevc, data) {
         if let Err(e) = dec.send(au, None) {
             errs.push(e);
         }
@@ -139,7 +140,7 @@ fn plane_raw_matches_rows() {
     };
     let mut dec = Decoder::new();
     let mut checked = 0;
-    for au in AccessUnitSplitter::new(&data) {
+    for au in AccessUnitSplitter::new(Codec::Hevc, &data) {
         dec.send(au, None).unwrap();
         while let Some(p) = dec.receive() {
             for pl in &p.planes {

@@ -8,7 +8,8 @@
 
 use std::io::{Read, Write};
 
-use triergon_codec_hevc::{AccessUnitSplitter, DecodeError, Decoder, Picture, Row};
+use triergon_codec_hevc::{DecodeError, Decoder, Picture, Row};
+use triergon_framing::{compat::nal::AccessUnitSplitter, nal::Codec};
 
 fn refusal_text(error: DecodeError) -> String {
     match error {
@@ -111,14 +112,12 @@ fn main() {
         } else {
             pending.extend_from_slice(&chunk[..got]);
         }
-        let aus: Vec<&[u8]> = AccessUnitSplitter::new(&pending).collect();
-        let complete = if eof {
-            aus.len()
-        } else {
-            aus.len().saturating_sub(1)
-        };
-        let mut consumed = 0usize;
-        for au in &aus[..complete] {
+        let mut units = AccessUnitSplitter::new(Codec::Hevc, &pending).peekable();
+        let mut consumed = 0;
+        while let Some(au) = units.next() {
+            if !eof && units.peek().is_none() {
+                break;
+            }
             consumed += au.len();
             if let Err(e) = dec.send(au, Some(au_index as i64)) {
                 errors += 1;
@@ -141,7 +140,7 @@ fn main() {
     out.flush().expect("flush");
     if repeat > 1 {
         let data = std::fs::read(&args[1]).expect("read input");
-        let aus: Vec<&[u8]> = AccessUnitSplitter::new(&data).collect();
+        let aus: Vec<&[u8]> = AccessUnitSplitter::new(Codec::Hevc, &data).collect();
         let mut best = f64::MAX;
         for _ in 1..repeat {
             let t = std::time::Instant::now();

@@ -22,6 +22,9 @@
 
 mod packet;
 mod packet_config;
+mod split;
+
+pub use split::AccessUnitSplitter;
 
 use crate::avc::config::profile_extension_required;
 use crate::{

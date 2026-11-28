@@ -35,7 +35,6 @@ mod tables;
 mod transform;
 
 pub use decoder::{Decoder, Limits};
-pub use nal::AccessUnitSplitter;
 pub use output::{ColourDescription, Picture, Plane, Row};
 pub use triergon_codec::{Budget, DecodeError, Error};
 

@@ -11,7 +11,7 @@ use triergon_harness_runner::{BenchLine, Boundary, Invocation, Mode, Timer};
 use triergon_pixel::letterbox::{Canvas, Scaler};
 use triergon_pixel::{Colour, PictureView, Plane, SampleAspectRatio};
 
-use triergon_codec_hevc::AccessUnitSplitter;
+use triergon::framing::compat::nal::AccessUnitSplitter;
 use triergon_harness_protocol::digest::fold_bytes;
 
 use triergon_harness_runner::{Operation, Totals};
@@ -39,7 +39,7 @@ fn access_units<'a>(input: &'a [u8], arguments: &[OsString]) -> Result<Operation
     Ok(Operation {
         name: "hevc-access-units",
         run: Box::new(move |work, mut trace| {
-            for unit in AccessUnitSplitter::new(input) {
+            for unit in AccessUnitSplitter::new(nal::Codec::Hevc, input) {
                 work.record(1, &[unit.len() as u64], unit);
                 if let Some(trace) = &mut trace {
                     let mut digest = 0;
@@ -422,7 +422,7 @@ fn decode(
     } else {
         let mut decoder = hevc::Decoder::new();
         if matches!(feed, Feed::AccessUnit) {
-            for unit in AccessUnitSplitter::new(input) {
+            for unit in AccessUnitSplitter::new(nal::Codec::Hevc, input) {
                 record_first_error(&mut error, decoder.send(unit, Some(pts)));
                 pts += 1;
                 drain(&mut decoder, &mut output)?;
@@ -430,7 +430,10 @@ fn decode(
         } else {
             let framing = units(input, codec, |unit| {
                 for nal in unit.nals() {
-                    record_first_error(&mut error, decoder.send_nal(nal.bytes().as_ref(), Some(pts)));
+                    record_first_error(
+                        &mut error,
+                        decoder.send_nal(nal.bytes().as_ref(), Some(pts)),
+                    );
                 }
                 pts += 1;
                 drain(&mut decoder, &mut output)

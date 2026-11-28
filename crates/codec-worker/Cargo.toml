@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-triergon = { path = "../triergon", features = ["matroska", "ogg", "elementary"] }
+triergon = { path = "../triergon", features = ["matroska", "ogg", "elementary", "framing"] }
 triergon-bitstream = { path = "../bitstream", optional = true }
 triergon-codec = { path = "../codec" }
 triergon-codec-aac = { path = "../codec-aac" }
