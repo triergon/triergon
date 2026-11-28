@@ -13,9 +13,7 @@ use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
 use triergon_mpegts::psi::{CodecIdentification, DescriptorNamespace};
 #[cfg(feature = "reference-trace")]
-use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveryObserver, RejectedPolicy,
-};
+use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 #[cfg(feature = "reference-trace")]
 use triergon_mpegts::transport::{TransportInspection, TransportInspector};
@@ -991,7 +989,12 @@ fn audio_composed_wrapper_explicit_policy_uses_real_accepted_packets_only() {
         ParseLimits::default(),
     )
     .unwrap();
-    assert_eq!(observer.policy(), RejectedPolicy::NoRejectedCarrier);
+    let rejected = super::rejected_carrier::original(&budget);
+    let refusal = observer.push_rejected(rejected, context(7)).unwrap_err();
+    assert_eq!(
+        refusal.error,
+        Error::Unsupported("private audio PES does not recover rejected carriers")
+    );
     observer
         .push_accepted(original(AC3_DVB, &budget), context(8))
         .unwrap();

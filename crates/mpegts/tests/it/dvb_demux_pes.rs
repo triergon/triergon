@@ -11,9 +11,7 @@ use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
 use triergon_mpegts::psi::{CodecIdentification, DescriptorNamespace, Descriptors};
 #[cfg(feature = "reference-trace")]
-use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveryObserver, RejectedPolicy,
-};
+use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::transport::{TransportPacket, parse_transport};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
@@ -716,7 +714,12 @@ fn dvb_wrapper_accepted_real_carriers_uses_no_rejected_policy() {
         ParseLimits::default(),
     )
     .expect("expected a DVB subtitle PES recovery observer");
-    assert_eq!(o.policy(), RejectedPolicy::NoRejectedCarrier);
+    let rejected = super::rejected_carrier::original(&b);
+    let refusal = o.push_rejected(rejected, context(7)).unwrap_err();
+    assert_eq!(
+        refusal.error,
+        Error::Unsupported("DVB subtitle PES does not recover rejected carriers")
+    );
     o.push_accepted(
         packet(&b, &ts(&pes(BODY, Some(90000), None), true, 0), 376),
         context(8),

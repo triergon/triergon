@@ -15,7 +15,7 @@ pub(super) fn has_selected_hint(packet: &TransportPacket) -> bool {
 impl RecoveryObserver {
     /// Observe finite AVC packets under the selected diagnostic policies. A scope
     /// other than stream type `0x1b` and PES stream ID `0xe0` returns `Unsupported`.
-    /// Other constructor failures follow [`Self::new`].
+    /// Other constructor failures follow [`Self::new_avc`].
     pub fn new_selected_avc_faults(
         scope: DemuxScope,
         budget: Budget,
@@ -26,14 +26,8 @@ impl RecoveryObserver {
                 "selected diagnostics require explicit AVC carriage",
             ));
         }
-        let mut observer = Self::new(
-            scope,
-            RegisteredCarriage::Avc,
-            RejectedPolicy::OpcrWithoutPcr,
-            budget,
-            limits,
-        )?;
-        observer.selected_faults = true;
+        let mut observer = Self::new_avc(scope, budget, limits)?;
+        observer.mode = RecoveryMode::SelectedFaults;
         Ok(observer)
     }
     fn selected_context(
@@ -44,7 +38,7 @@ impl RecoveryObserver {
         bytes: &Bytes,
     ) -> Result<()> {
         let s = self.scope();
-        if !self.selected_faults {
+        if self.mode != RecoveryMode::SelectedFaults {
             return Err(Error::Unsupported("selected diagnostics not enabled"));
         }
         if self.pending.is_some() || !self.inner.recovery_idle() || self.fault.is_some() {
@@ -200,7 +194,7 @@ impl RecoveryObserver {
                 "no selected PCR boundary awaiting Timeline",
             ));
         };
-        if !self.selected_faults
+        if self.mode != RecoveryMode::SelectedFaults
             || self.pending.is_some()
             || !self.inner.recovery_idle()
             || c.source_event_ordinal <= ordinal

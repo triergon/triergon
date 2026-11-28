@@ -540,7 +540,9 @@ impl<'a> PmtBindingJob<'a> {
                     }
                     if self.mode == Mode::Rebind {
                         self.observer.inner.commit_pmt_scope(scope);
-                        self.observer.selected_faults = false;
+                        if self.observer.mode == RecoveryMode::SelectedFaults {
+                            self.observer.mode = RecoveryMode::RejectedOpcr;
+                        }
                     }
                     self.observer.pmt_binding = Some(binding);
                     self.step = BindStep::Done;

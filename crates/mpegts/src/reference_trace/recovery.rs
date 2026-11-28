@@ -21,13 +21,11 @@ mod lifecycle;
 mod selected;
 pub use lifecycle::{PatRoute, PatSelection, PmtBinding, PmtBindingJob};
 
-/// Which rejected carriers a [`RecoveryObserver`] assembles packets from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RejectedPolicy {
-    /// This carriage profile has no observed rejected-carrier operation.
-    NoRejectedCarrier,
-    /// A fully checked TS188 AVC unit start rejected only for an OPCR without a PCR.
-    OpcrWithoutPcr,
+enum RecoveryMode {
+    AcceptedOnly,
+    RejectedOpcr,
+    SelectedFaults,
 }
 
 /// One packet of a [`RecoveryObserver`].
@@ -55,28 +53,24 @@ pub struct RecoveryObserver {
     inner: DemuxObserver,
     pmt_binding: Option<PmtBinding>,
     budget: Budget,
-    policy: RejectedPolicy,
+    mode: RecoveryMode,
     pending: Option<RecoveryPending>,
-    selected_faults: bool,
     pending_timeline: Option<(u64, SourceEpochs)>,
     last: Option<(u64, u64)>,
     entity_first: bool,
     fault: Option<Error>,
 }
 impl RecoveryObserver {
-    /// An observer of a registered carriage on the scope's PID that also assembles packets from
-    /// rejected carriers under `policy`.
-    ///
-    /// Fails as [`DemuxObserver::new_registered`] does.
-    pub fn new(
-        scope: DemuxScope,
-        carriage: RegisteredCarriage,
-        policy: RejectedPolicy,
-        budget: Budget,
-        limits: ParseLimits,
-    ) -> Result<Self> {
-        let inner = DemuxObserver::new_registered(scope, carriage, budget.clone(), limits)?;
-        Ok(Self::with_observer(inner, budget, policy))
+    /// Observe AVC PES, including TS188 carriers rejected solely for an OPCR without a PCR.
+    /// Closure, scope and bound checks follow [`DemuxObserver::new_registered`].
+    pub fn new_avc(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Result<Self> {
+        let inner =
+            DemuxObserver::new_registered(scope, RegisteredCarriage::Avc, budget.clone(), limits)?;
+        Ok(Self::with_observer(
+            inner,
+            budget,
+            RecoveryMode::RejectedOpcr,
+        ))
     }
     /// Observe finite private-audio PES from accepted carriers.
     ///
@@ -93,7 +87,7 @@ impl RecoveryObserver {
         Ok(Self::with_observer(
             inner,
             budget,
-            RejectedPolicy::NoRejectedCarrier,
+            RecoveryMode::AcceptedOnly,
         ))
     }
     /// Observe finite DVB subtitle PES in the selected program. The namespace,
@@ -115,18 +109,17 @@ impl RecoveryObserver {
         Ok(Self::with_observer(
             inner,
             budget,
-            RejectedPolicy::NoRejectedCarrier,
+            RecoveryMode::AcceptedOnly,
         ))
     }
 
-    fn with_observer(inner: DemuxObserver, budget: Budget, policy: RejectedPolicy) -> Self {
+    fn with_observer(inner: DemuxObserver, budget: Budget, mode: RecoveryMode) -> Self {
         Self {
             inner,
             budget,
-            policy,
+            mode,
             pmt_binding: None,
             pending: None,
-            selected_faults: false,
             pending_timeline: None,
             last: None,
             entity_first: false,
@@ -153,10 +146,6 @@ impl RecoveryObserver {
     /// The selected program and PID of the wrapped observer.
     pub fn scope(&self) -> DemuxScope {
         self.inner.scope()
-    }
-    /// The configured rule for whether to admit payload from a rejected transport carrier.
-    pub fn policy(&self) -> RejectedPolicy {
-        self.policy
     }
     /// The rejected carrier held for assembly, if any.
     pub fn pending_rejection(&self) -> Option<&RejectedTransport> {
@@ -224,11 +213,11 @@ impl RecoveryObserver {
                 value: packet,
             });
         }
-        if self.selected_faults && selected::has_selected_hint(&packet) {
+        if self.mode == RecoveryMode::SelectedFaults && selected::has_selected_hint(&packet) {
             return self.stage_selected_input(packet, context, input);
         }
         let offset = packet.source_offset;
-        let boundary = self.selected_faults
+        let boundary = self.mode == RecoveryMode::SelectedFaults
             && packet.discontinuity_indicator()
             && packet.adaptation.as_ref().is_some_and(|a| a.pcr.is_some());
         if boundary {
@@ -289,7 +278,7 @@ impl RecoveryObserver {
             ))
         } else if !rejection.bytes().belongs_to(&self.budget) {
             Some(Error::ForeignPool)
-        } else if self.policy == RejectedPolicy::NoRejectedCarrier {
+        } else if self.mode == RecoveryMode::AcceptedOnly {
             Some(Error::Unsupported(if self.inner.is_dvb_subtitles() {
                 "DVB subtitle PES does not recover rejected carriers"
             } else {

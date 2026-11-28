@@ -6,11 +6,9 @@ use triergon_core::{
     Step, WorkBudget,
 };
 use triergon_mpegts::compat::pes::{
-    DemuxClock, DemuxScope, PesFaultKind, PesFaultPacket, RegisteredCarriage, SourceContext,
+    DemuxClock, DemuxScope, PesFaultKind, PesFaultPacket, SourceContext,
 };
-use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveryObserver, RejectedPolicy,
-};
+use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
 use triergon_mpegts::stream::{TraceEvent, TraceFault, TransportStream};
 use triergon_mpegts::transport::{TransportInspection, TransportInspector};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
@@ -755,14 +753,7 @@ fn plain_observer_still_refuses_damaged_transport() {
     let TraceEvent::Transport(p) = &e[8].0 else {
         panic!()
     };
-    let mut o = RecoveryObserver::new(
-        scope(),
-        RegisteredCarriage::Avc,
-        RejectedPolicy::OpcrWithoutPcr,
-        b,
-        ParseLimits::default(),
-    )
-    .unwrap();
+    let mut o = RecoveryObserver::new_avc(scope(), b, ParseLimits::default()).unwrap();
     assert!(o.push_accepted(p.clone(), context(8)).is_err());
 }
 #[test]

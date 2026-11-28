@@ -717,21 +717,12 @@ fn observer_exposes_the_admitted_scope_and_limits() {
 // encoded-header evidence are distinct.
 #[cfg(feature = "reference-trace")]
 fn check_rejected_original(source: &[u8]) {
-    use triergon_mpegts::compat::pes::RegisteredCarriage;
-    use triergon_mpegts::reference_trace::recovery::{
-        DemuxObservation, RecoveryObserver, RejectedPolicy,
-    };
+    use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
     use triergon_mpegts::transport::{TransportInspection, TransportInspector};
     let budget = Budget::new(1 << 20).unwrap();
     let backing = Bytes::copy_from_slice(&budget, source).unwrap();
-    let mut observer = RecoveryObserver::new(
-        scope(),
-        RegisteredCarriage::Avc,
-        RejectedPolicy::OpcrWithoutPcr,
-        budget.clone(),
-        ParseLimits::default(),
-    )
-    .unwrap();
+    let mut observer =
+        RecoveryObserver::new_avc(scope(), budget.clone(), ParseLimits::default()).unwrap();
     let mut clock = DemuxClock::new(1).unwrap();
     let mut count = 0;
     for (index, offset) in [376_usize, 564].into_iter().enumerate() {

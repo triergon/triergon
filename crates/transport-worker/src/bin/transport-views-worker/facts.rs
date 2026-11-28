@@ -13,7 +13,7 @@ use triergon_mpegts::compat::pes::{
 };
 use triergon_mpegts::psi::{DescriptorNamespace, ProgramMap, TableStep};
 use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, PatRoute, PatSelection, RecoveryObserver, RejectedPolicy,
+    DemuxObservation, PatRoute, PatSelection, RecoveryObserver,
 };
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits};
@@ -423,13 +423,9 @@ impl Recovery {
         let elementary = stream.descriptor_bytes.as_ref();
         let limits = ParseLimits::default();
         match self.policy {
-            Policy::Opcr | Policy::Input(_) => RecoveryObserver::new(
-                scope,
-                RegisteredCarriage::Avc,
-                RejectedPolicy::OpcrWithoutPcr,
-                pool.clone(),
-                limits,
-            ),
+            Policy::Opcr | Policy::Input(_) => {
+                RecoveryObserver::new_avc(scope, pool.clone(), limits)
+            }
             Policy::Selected => {
                 RecoveryObserver::new_selected_avc_faults(scope, pool.clone(), limits)
             }

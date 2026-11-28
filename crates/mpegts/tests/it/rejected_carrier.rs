@@ -4,10 +4,8 @@ use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceId, SourceLocation,
     Step, WorkBudget,
 };
-use triergon_mpegts::compat::pes::{DemuxClock, RegisteredCarriage, SourceContext};
-use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveryObserver, RejectedPolicy,
-};
+use triergon_mpegts::compat::pes::{DemuxClock, SourceContext};
+use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::transport::{RejectedTransport, TransportInspection, TransportInspector};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
@@ -21,10 +19,8 @@ fn context(ordinal: u64) -> SourceContext {
     super::support::context(ordinal, EPOCHS)
 }
 fn observer(budget: &Budget) -> RecoveryObserver {
-    RecoveryObserver::new(
+    RecoveryObserver::new_avc(
         super::support::avc_scope(EPOCHS),
-        RegisteredCarriage::Avc,
-        RejectedPolicy::OpcrWithoutPcr,
         budget.clone(),
         ParseLimits::default(),
     )
@@ -53,7 +49,7 @@ fn inspect(bytes: Bytes, budget: &Budget, source: SourceId) -> RejectedTransport
     }
     panic!("incremental carrier inspection did not progress");
 }
-fn original(budget: &Budget) -> RejectedTransport {
+pub(super) fn original(budget: &Budget) -> RejectedTransport {
     inspect(
         Bytes::copy_from_slice(budget, &INPUT[376..564]).unwrap(),
         budget,
