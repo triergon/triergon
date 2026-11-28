@@ -448,18 +448,14 @@ enum PayloadFormat {
 }
 
 // Owned and compact payloads and their nonempty spans are bounded by DEFAULT_PACKET_CAP.
-// Keep both counters in the ordinary byte-count word on 64-bit targets.
 #[derive(Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
 struct PayloadExtent {
-    #[cfg(target_pointer_width = "64")]
     bytes: u32,
-    #[cfg(target_pointer_width = "64")]
     spans: u32,
-    #[cfg(not(target_pointer_width = "64"))]
-    bytes: usize,
 }
-const _: () = assert!(size_of::<PayloadExtent>() == size_of::<usize>());
+const _: () = assert!(size_of::<PayloadExtent>() == 8);
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(align_of::<PayloadExtent>() == align_of::<usize>());
 const _: () = assert!(size_of::<PayloadFormat>() == size_of::<bool>());
 
@@ -511,50 +507,20 @@ pub struct DemuxObserver {
 const _: () = assert!(size_of::<DemuxObserver>() == 960 && align_of::<DemuxObserver>() == 8);
 impl DemuxObserver {
     fn payload_len(&self) -> usize {
-        #[cfg(target_pointer_width = "64")]
-        {
-            self.payload_extent.bytes as usize
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            self.payload_extent.bytes
-        }
+        self.payload_extent.bytes as usize
     }
     fn span_count(&self) -> usize {
-        #[cfg(target_pointer_width = "64")]
-        {
-            self.payload_extent.spans as usize
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            self.spans.len()
-        }
+        self.payload_extent.spans as usize
     }
     fn groups_payload_runs(&self) -> bool {
-        // Narrow targets keep ordinary storage rather than enlarge the
-        // charged observer or rescan records to recover the logical count.
-        cfg!(target_pointer_width = "64") && self.payload_format == PayloadFormat::Compact
+        self.payload_format == PayloadFormat::Compact
     }
     fn set_payload_len(&mut self, bytes: usize) {
         debug_assert!(bytes <= DEFAULT_PACKET_CAP);
-        #[cfg(target_pointer_width = "64")]
-        {
-            self.payload_extent.bytes = bytes as u32;
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            self.payload_extent.bytes = bytes;
-        }
+        self.payload_extent.bytes = bytes as u32;
     }
     fn add_spans(&mut self, count: usize) {
-        #[cfg(target_pointer_width = "64")]
-        {
-            self.payload_extent.spans += count as u32;
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            let _ = count;
-        }
+        self.payload_extent.spans += count as u32;
     }
     fn reset_payload_extent(&mut self) {
         self.payload_extent = PayloadExtent::default();
@@ -953,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_accounting_keeps_the_charged_observer_layout() {
+    fn compact_accounting_preserves_the_observer_alignment_and_niche() {
         #[expect(
             dead_code,
             reason = "field layout fixes the ordinary observer's charged inline footprint"
@@ -992,14 +958,23 @@ mod tests {
             emission: Option<Emission>,
             fault: Option<Error>,
         }
-        assert_eq!(size_of::<DemuxObserver>(), size_of::<OwnedObserverLayout>());
+        // On ARMv7 the second counter adds four bytes and rounds the record up to eight.
+        let growth = if cfg!(target_pointer_width = "32") {
+            8
+        } else {
+            0
+        };
+        assert_eq!(
+            size_of::<DemuxObserver>(),
+            size_of::<OwnedObserverLayout>() + growth
+        );
         assert_eq!(
             align_of::<DemuxObserver>(),
             align_of::<OwnedObserverLayout>()
         );
         assert_eq!(
             size_of::<Option<DemuxObserver>>(),
-            size_of::<Option<OwnedObserverLayout>>()
+            size_of::<Option<OwnedObserverLayout>>() + growth
         );
     }
 

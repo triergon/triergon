@@ -522,14 +522,7 @@ fn compact_run_keeps_owned_records_work_and_charges_without_carrier_handles() {
     let ordinary = owned.finish_native();
     let packet = compact.finish_compact();
     assert_eq!(ordinary.spans.len(), 3);
-    assert_eq!(
-        packet.payload.retained_handles(),
-        if cfg!(target_pointer_width = "64") {
-            2
-        } else {
-            3
-        }
-    );
+    assert_eq!(packet.payload.retained_handles(), 2);
     assert_eq!(ordinary.payload_len, packet.payload_len);
     assert_eq!(ordinary.source_origin, packet.source_origin);
     assert_eq!(ordinary.source_epochs, packet.source_epochs);
@@ -852,14 +845,7 @@ fn compact_growth_matches_owned_admission_work_and_every_carrier() {
     assert_eq!(owned.payload_len, compact.payload_len);
     assert_eq!(owned.spans.len(), compact.payload.len());
     assert_eq!(owned.spans.capacity(), compact.payload.capacity());
-    assert_eq!(
-        compact.payload.retained_handles(),
-        if cfg!(target_pointer_width = "64") {
-            3
-        } else {
-            6
-        }
-    );
+    assert_eq!(compact.payload.retained_handles(), 3);
     for (span, expected) in compact.payload.spans().zip(owned.spans.as_slice()) {
         assert_eq!(span.as_ref(), expected.as_ref());
         assert_eq!(span.source, expected.source);
