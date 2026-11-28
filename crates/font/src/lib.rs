@@ -149,8 +149,9 @@ pub struct GlyphMetrics {
     /// back in font units as a 16-bit value before scaling it again.
     pub vertical_advance: i32,
     /// The vertical advance in font units, scaled to 16.16 pixels by the
-    /// size's y scale for a glyph loaded at a size, by either load.
-    pub linear_vertical_advance: i64,
+    /// size's y scale for a glyph loaded at a size, by either load. The
+    /// scaled result wraps to a signed 32-bit value.
+    pub linear_vertical_advance: i32,
     /// From the origin to the left of the outline's control box (every
     /// point, off-curve ones too; zero for an outline without points).
     pub bearing_x: i32,
@@ -212,7 +213,7 @@ fn first_name<'d>(
 struct Advances {
     horizontal: i64,
     vertical: i64,
-    vertical_units: i64,
+    vertical_units: i32,
 }
 
 /// A box in font units as a table stores it: the `head` box of all glyphs, or
@@ -738,10 +739,10 @@ impl Font {
     /// The vertical advance of a face without vertical metrics: the
     /// typographic ascender minus descender of `OS/2`, else those of `hhea`,
     /// in font units.
-    fn made_up_vertical_advance(&self) -> i64 {
+    fn made_up_vertical_advance(&self) -> i32 {
         match self.os2 {
-            Some(os2) => i64::from(os2.typo_ascender) - i64::from(os2.typo_descender),
-            None => i64::from(self.hhea.ascender) - i64::from(self.hhea.descender),
+            Some(os2) => i32::from(os2.typo_ascender) - i32::from(os2.typo_descender),
+            None => i32::from(self.hhea.ascender) - i32::from(self.hhea.descender),
         }
     }
 
@@ -845,14 +846,14 @@ impl Font {
                 if top <= bottom {
                     0
                 } else {
-                    i64::from(div_fix(top - bottom, scale.y) as u16)
+                    i32::from(div_fix(top - bottom, scale.y) as u16)
                 }
             }
             None => self.made_up_vertical_advance(),
         };
         let advances = Advances {
             horizontal: pp2 - pp1,
-            vertical: mul_fix(vertical_units, scale.y),
+            vertical: mul_fix(i64::from(vertical_units), scale.y),
             vertical_units,
         };
         (pp1, advances)
@@ -872,7 +873,7 @@ impl Font {
             )
         } else {
             let ascender = self.os2.map_or(self.hhea.ascender, |o| o.typo_ascender);
-            (i32::from(ascender), self.made_up_vertical_advance() as i32)
+            (i32::from(ascender), self.made_up_vertical_advance())
         };
         [
             Point::new(origin, 0),
@@ -892,12 +893,12 @@ impl Font {
     ) -> Result<Advances> {
         let data = self.data.as_ref();
         let vertical_units = match self.vmtx {
-            Some(vmtx) => i64::from(vmtx.advance(data, index)),
+            Some(vmtx) => i32::from(vmtx.advance(data, index)),
             None => self.made_up_vertical_advance(),
         };
         Ok(Advances {
             horizontal: cff.advance(data, glyph, self.hmtx.advance(data, index), scale)?,
-            vertical: cff.vertical_advance(data, glyph, vertical_units, scale)?,
+            vertical: cff.vertical_advance(data, glyph, i64::from(vertical_units), scale)?,
             vertical_units,
         })
     }

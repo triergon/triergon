@@ -394,7 +394,7 @@ impl Sink for Totals {
             } => {
                 let (linear, advance) = unhinted.map_or((ABSENT, ABSENT), |m| {
                     (
-                        signed(m.linear_vertical_advance),
+                        signed(i64::from(m.linear_vertical_advance)),
                         signed(m.vertical_advance.into()),
                     )
                 });

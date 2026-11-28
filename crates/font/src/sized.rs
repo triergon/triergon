@@ -86,8 +86,8 @@ pub struct SizedFont<'f> {
 /// A linear advance in font units as 16.16 pixels at the 16.16 `scale`:
 /// `units × scale / 64`, rounded, in 32 bits. Every load at a size reports
 /// it so, whatever scale the glyph itself loads at.
-pub(crate) fn linear_advance(units: i64, scale: i64) -> i64 {
-    wrap32::mul_div(units, scale, 64)
+pub(crate) fn linear_advance(units: i32, scale: i64) -> i32 {
+    wrap32::to_i32(wrap32::mul_div(i64::from(units), scale, 64))
 }
 
 impl Font {

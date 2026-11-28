@@ -567,7 +567,7 @@ fn vertical_advances_follow_each_way_freetype_reads_them() {
                 .unwrap();
             assert_eq!(
                 (metrics.vertical_advance, metrics.linear_vertical_advance),
-                (advance, i64::from(advance)),
+                (advance, advance),
                 "face {index}, glyph {glyph}"
             );
         }

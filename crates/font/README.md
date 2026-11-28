@@ -49,7 +49,7 @@ let _drawn_advance = glyph_metrics.advance;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-## What it reads
+## Supported
 
 | Area | Supported |
 |---|---|
@@ -85,8 +85,8 @@ instead (`variation_sequences`). `mappings` steps through a charmap as
 `FT_Get_Next_Char` does; a glyph at or above the glyph count is unmapped.
 `text_charmap` is the charmap libass selects when it opens a face
 (`ass_charmap_magic`), and `text_lookup` reads a charmap as libass reads text
-through it (`ass_font_index_magic`: a Windows Symbol charmap at `0xF000 | c`);
-`glyph_index` looks a character up that way through `text_charmap`.
+through it (`ass_font_index_magic`, including a Windows Symbol charmap at `0xF000 | c`).
+`compat::libass::TextLookup::glyph` looks up a code point in that selected charmap.
 
 **Outlines.** `Font::outline_into` gives a glyph's unhinted outline in whole font
 units, y up, as FreeType loads it with `FT_LOAD_NO_SCALE`, with its advance:
@@ -135,20 +135,18 @@ metrics. A `SizedFont` is a copyable view that allocates nothing. It gives:
   - TrueType glyphs of a face without bytecode (no `fpgm`, a `prep` of at most 7
     bytes) through FreeType's auto-hinter as built without HarfBuzz: the latin
     and CJK writing systems, in the normal render mode.
-- `synthesize`: libass's synthetic oblique and bold, as `compat::libass::synthesis` decides
-  them from the requested weight and slant: the oblique shear, then
-  `FT_Outline_EmboldenXY` with libass's strength (`embolden_strength`). It
-  returns `false` for an outline of zero area FreeType refuses to embolden.
-  `Outline::transform`, `embolden` and `orientation` are public.
 - `default_advance` and `default_vertical_advance`: the default load's advances,
   which libass's HarfBuzz callbacks report. `GlyphMetrics` also carries the
   vertical advances libass uses for the glyphs of an `@` font it draws rotated
-  (`vertical_advance`, `linear_vertical_advance`).
-- `metrics` (`FT_Size_Metrics`), `ascent_descent` (libass's line ascent and
-  descent), `scale_y` (a face value scaled as libass scales it),
-  `harfbuzz_scale` (the scale libass sets on its HarfBuzz font), `kerning`
-  (`FT_KERNING_DEFAULT`), and `underline` and `strikeout` (the bands libass
-  adds from `post` and `OS/2`).
+  (`vertical_advance`, `linear_vertical_advance`). The latter is a signed
+  32-bit value in font units before sizing and wraps in 16.16 pixels after sizing.
+- `metrics` and `kerning`, corresponding to `FT_Size_Metrics` and `FT_KERNING_DEFAULT`.
+
+`compat::libass` provides `ascent_descent`, `scale_y` and `harfbuzz_scale` for line
+metrics and shaping, and `underline` and `strikeout` for the bands from `post` and
+`OS/2`. It also provides `synthesis` to choose synthetic oblique and bold from the
+requested slant and weight. `synthesize` applies the oblique shear and emboldening
+and returns `false` if FreeType's outline rule refuses a zero-area outline.
 
 At zero pixels per em, glyphs load unscaled and unhinted, in font units, as
 FreeType loads them.
@@ -192,8 +190,7 @@ the least recently used values that only the store holds are dropped.
 
 Glyph positions and advances use signed 32-bit coordinates in font units or
 26.6 pixels, depending on the load. The signed 16.16 size scales and whole-face
-26.6 metrics use 64 bits to cover large sizes at small units per em. The
-linear vertical advance also uses 64-bit storage for its sign-extended result.
+26.6 metrics use 64 bits to cover large sizes at small units per em.
 The translated hinters carry 32-bit values in integers and apply wrapping at
 the arithmetic boundaries. Retyping that arithmetic requires checking each
 intermediate wrap and rounding against the full outline and metric corpus.
@@ -232,12 +229,16 @@ beyond 65535 pixels per em. Unsupported files and features are
 unhinted or CFF load. A font program that fails, or runs out of its work, fails
 every hinted load of the face. No input panics.
 
-## Verification
+## Conformance
 
 `cargo test -p triergon-font` runs unit tests per table and a mutation test over
 faces built in memory. The comparison with FreeType 2.15.0 runs through
 [`font-worker`](../font-worker/README.md) and the `harness/features/font-*`
 features; [docs/status.md](../../docs/status.md) has the results.
+
+## Features
+
+`reference-trace` adds diagnostic glyph-loading and hinting observations for comparisons.
 
 ## Licence
 

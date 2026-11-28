@@ -286,7 +286,7 @@ impl Outlines {
         // A glyph an `@` font draws rotated advances by its linear vertical
         // advance, 16.16 rounded to 26.6 in `int`.
         let advance = if decorations.rotate {
-            (metrics.linear_vertical_advance as i32).wrapping_add(512) >> 10
+            metrics.linear_vertical_advance.wrapping_add(512) >> 10
         } else {
             metrics.advance
         };
