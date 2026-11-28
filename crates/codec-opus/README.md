@@ -79,8 +79,7 @@ the pre-skip or other container trims.
     release.
   - Frames of zero or one byte decode as CELT or SILK frames (a CELT silence frame for
     zero bytes) rather than through the reference's packet loss concealment; mode
-    switches without a redundant frame cross-fade nothing, and a SILK frame after a
-    hybrid one gets no CELT fade-out (the reference decodes a silent CELT frame there).
+    switches without a redundant frame cross-fade nothing in reference mode.
   - Anti-collapse noise is drawn for every band of the first channel, then the second
     (the reference alternates the channels per band; both are within the conformance
     tolerance).
@@ -91,6 +90,9 @@ the pre-skip or other container trims.
 - SILK bandwidth expansion rounds filter coefficients without the RFC range-limiting
   step. Changing the SILK rate resets prediction and stereo history by default.
   Reference mode carries that history across the rate change.
+- With the default policy, wideband SILK after a hybrid frame includes the CELT
+  overlap over the first 2.5 ms (RFC 6716 section 4.5). Reference mode omits this
+  overlap.
 - No packet loss concealment or forward error correction: every access unit is a packet.
 - A multistream packet must give every stream the same coded duration. When SILK
   resampling delays one stream, the decoder holds back the same number of samples

@@ -3,7 +3,8 @@
 
 use crate::DecodeError;
 use crate::celt::{self, CeltDecoder, Emphasis, FrameLayout, HYBRID_START_BAND};
-use crate::packet::{Mode, Packet, PacketLayout, Toc};
+use crate::compat::ffmpeg::Policy;
+use crate::packet::{Bandwidth, Mode, Packet, PacketLayout, Toc};
 use crate::range::{Position, RangeDecoder};
 use crate::silk::{MAX_PACKET_PULSES, Scratch, SilkConfig, SilkDecoder, SilkLayer};
 use triergon_codec::{Budget, BudgetVec, Error};
@@ -127,6 +128,7 @@ pub(crate) struct StreamDecoder {
     silk: SilkDecoder,
     celt: CeltDecoder,
     previous: Previous,
+    policy: Policy,
     final_range: u32,
     silk_running: Option<RunningSilk>,
 }
@@ -155,6 +157,7 @@ impl StreamDecoder {
             silk: SilkDecoder::new(),
             celt: CeltDecoder::new(channels),
             previous: Previous::None,
+            policy: Policy::default(),
             final_range: 0,
             silk_running: None,
         }
@@ -166,7 +169,8 @@ impl StreamDecoder {
         self.final_range
     }
 
-    pub(crate) fn set_policy(&mut self, policy: crate::compat::ffmpeg::Policy) {
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
         self.silk.set_policy(policy);
     }
 
@@ -395,10 +399,7 @@ impl StreamDecoder {
         )
     }
 
-    /// The CELT layer of a CELT-only or hybrid frame into `work.pcm[..][at..]`
-    /// (de-emphasised unless `emphasis` defers it), or silence
-    /// for a SILK-only frame. FFmpeg adds no CELT fade-out after a hybrid frame (the
-    /// reference decodes a silent CELT frame into the first 2.5 ms of SILK).
+    /// Decodes the CELT layer or supplies the overlap on a transition to wideband SILK.
     fn decode_celt(
         &mut self,
         rc: &mut RangeDecoder<'_>,
@@ -414,6 +415,12 @@ impl StreamDecoder {
         let Some(lm) = toc.duration.celt_lm().filter(|_| mode != Mode::Silk) else {
             left.fill(0.0);
             right.fill(0.0);
+            if toc.bandwidth == Bandwidth::Wide
+                && self.policy == Policy::Specification
+                && matches!(self.previous, Previous::Frame(Mode::Hybrid))
+            {
+                self.finish_hybrid(toc, &mut work.celt, left, right);
+            }
             return;
         };
         // A new mode starts the CELT layer afresh unless a redundant frame led into it.
@@ -432,6 +439,30 @@ impl StreamDecoder {
         };
         self.celt
             .decode(rc, layout, &mut work.celt, [left, right], emphasis);
+    }
+
+    /// Finishes the CELT overlap with 2.5 ms of silence (RFC 6716 section 4.5).
+    #[inline(never)] // Keep the transition's range decoder off the frame path.
+    fn finish_hybrid(
+        &mut self,
+        toc: Toc,
+        work: &mut celt::Workspace,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let layout = FrameLayout {
+            lm: 0,
+            start: 0,
+            end: toc.bandwidth.celt_end_band(),
+            coded_channels: toc.channels(),
+        };
+        self.celt.decode(
+            &mut RangeDecoder::new(&[]),
+            layout,
+            work,
+            [&mut left[..FADE], &mut right[..FADE]],
+            Emphasis::Apply,
+        );
     }
 
     /// Fade the frame ending at `end` into the redundant frame over its last 2.5 ms, of

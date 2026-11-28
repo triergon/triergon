@@ -1,9 +1,9 @@
 //! Decoder policies for reproducing reference output.
 
 pub mod ffmpeg {
-    //! FFmpeg PCM compatibility for SILK channel delays and rate changes.
+    //! FFmpeg PCM compatibility for SILK delays and mode transitions.
 
-    /// Selects SILK delay and rate-change behavior.
+    /// Selects SILK delay and mode-transition behavior.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     #[repr(u8)]
     pub enum Policy {
@@ -11,7 +11,8 @@ pub mod ffmpeg {
         #[default]
         Specification,
         /// Reproduce the two-sample mono delay, clear the carried side sample,
-        /// and keep SILK history across rate changes.
+        /// keep SILK history across rate changes, and omit the CELT overlap when
+        /// transitioning from hybrid to wideband SILK.
         Reference,
     }
 }
