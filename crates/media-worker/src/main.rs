@@ -19,7 +19,7 @@ use triergon_matroska::BlockingSource;
 use triergon_matroska::compat::seek::at_block_start;
 use triergon_matroska::reference_trace::seek_initial_trim;
 use triergon_matroska::timing::ExactTime;
-use triergon_matroska::{BlockingReader as Demuxer, Limits, compat::clock::packet_timing};
+use triergon_matroska::{BlockingReader as Demuxer, Limits, Track, compat::clock::packet_timing};
 
 /// The error a mode reports on stderr before the worker exits with failure.
 type Error = Box<dyn std::error::Error>;
@@ -81,12 +81,8 @@ fn sample_count(ns: u64, rate: f64) -> Result<u64, Error> {
 }
 /// The samples to trim from the start and end of a packet: the CodecDelay on a
 /// track's `first` packet, then negative or positive DiscardPadding.
-fn trims(
-    track: &triergon_matroska::Track,
-    p: &triergon_matroska::Packet,
-    first: bool,
-) -> Result<(u64, u64), Error> {
-    let mut start = if first && track.kind == 2 {
+fn trims(track: &Track, p: &triergon_matroska::Packet, first: bool) -> Result<(u64, u64), Error> {
+    let mut start = if first && track.kind == Track::AUDIO {
         // Opus pre-skip is expressed in 48 kHz samples (RFC 7845 §5.1).
         let rate = if track.codec == "A_OPUS" {
             48_000.0
@@ -161,8 +157,8 @@ fn trace_source<R: Read>(mut demux: Demuxer<R>) -> Outcome {
 // Optional decoder-input comparison view. The source-frame API and default trace
 // retain every event. Empty PCM without packet trim side data contains no samples;
 // FFmpeg delivers no AVPacket for it. Other codecs and side-only events stay visible.
-fn decoder_packet(track: &triergon_matroska::Track, packet: &triergon_matroska::Packet) -> bool {
-    !(track.kind == 2
+fn decoder_packet(track: &Track, packet: &triergon_matroska::Packet) -> bool {
+    !(track.kind == Track::AUDIO
         && track.codec == "A_PCM/INT/LIT"
         && packet.data.is_empty()
         && packet.discard_padding_ns == 0)
@@ -260,8 +256,16 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
             quoted(&hex(&t.codec_private)),
             t.width,
             t.height,
-            if t.kind == 2 { t.channels } else { 0 },
-            if t.kind == 2 { t.sample_rate } else { 0. },
+            if t.kind == Track::AUDIO {
+                t.channels
+            } else {
+                0
+            },
+            if t.kind == Track::AUDIO {
+                t.sample_rate
+            } else {
+                0.
+            },
             t.default,
             t.forced
         )?;
@@ -365,8 +369,16 @@ fn run(
                 t.kind,
                 t.width,
                 t.height,
-                if t.kind == 2 { t.channels } else { 0 },
-                if t.kind == 2 { t.sample_rate as u64 } else { 0 },
+                if t.kind == Track::AUDIO {
+                    t.channels
+                } else {
+                    0
+                },
+                if t.kind == Track::AUDIO {
+                    t.sample_rate as u64
+                } else {
+                    0
+                },
                 u64::from(t.default),
                 u64::from(t.forced),
             ] {
@@ -702,7 +714,7 @@ fn seek(data: Vec<u8>, words: &[String]) -> Outcome {
     let track = d
         .tracks()
         .iter()
-        .position(|t| t.kind == 1)
+        .position(|t| t.kind == Track::VIDEO)
         .ok_or("no video")?;
     let receipt = d.seek_previous(track, target, &cancel)?;
     let p = d.next_packet(&cancel)?.ok_or("EOF after seek")?;

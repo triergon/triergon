@@ -21,13 +21,13 @@ Blocking `std::io` adapter:
 
 ```rust
 use std::{fs::File, sync::atomic::AtomicBool};
-use triergon_matroska::{BlockingReader, Limits};
+use triergon_matroska::{BlockingReader, Limits, Track};
 
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/seek/cues-front.mkv");
 let cancel = AtomicBool::new(false);
 let mut reader = BlockingReader::open_seekable(File::open(path)?, Limits::default())?;
 for track in reader.tracks() { /* number, kind, codec, codec_private, colour, languages … */ }
-let video = reader.tracks().iter().position(|t| t.kind == 1).ok_or("no video track")?;
+let video = reader.tracks().iter().position(|t| t.kind == Track::VIDEO).ok_or("no video track")?;
 let receipt = reader.seek_for_playback(video, 1_000_000_000, &cancel)?; // MatroskaSeekReceipt
 while let Some(p) = reader.next_typed_packet(&cancel)? {
     // p.packet: track, pts_ns, duration_ns, keyframe, data, timing
