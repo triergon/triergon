@@ -3,7 +3,7 @@
 
 use super::bands::{Bands, MIXED_LONG_LINES};
 use super::scalefactors::Scalefactors;
-use super::side_info::{BlockType, GranuleChannel};
+use super::side_info::{GranuleChannel, Window};
 
 /// Pre-emphasis added to long band `b` when `preflag` is set (Table B.6).
 const PRETAB: [u8; 22] = [
@@ -35,30 +35,28 @@ pub(crate) fn requantize(
             *x *= gain;
         }
     };
-    let short_from = match (g.block_type, g.mixed) {
-        (BlockType::Short, false) => 0,
-        (BlockType::Short, true) => {
+    if let Window::Short { mixed, gain } = g.window {
+        let short_from = if mixed {
             for b in (0..22).take_while(|&b| usize::from(bands.long[b + 1]) <= MIXED_LONG_LINES) {
                 scale(bands.long_band(b), base - shift * i32::from(sf.long[b]));
             }
             bands.first_mixed_short_band()
-        }
-        _ => {
-            for b in (0..22).take_while(|&b| usize::from(bands.long[b]) < lines) {
-                let pre = if g.preflag { PRETAB[b] } else { 0 };
-                scale(
-                    bands.long_band(b),
-                    base - shift * i32::from(sf.long[b] + pre),
-                );
+        } else {
+            0
+        };
+        for b in (short_from..13).take_while(|&b| 3 * usize::from(bands.short[b]) < lines) {
+            for (w, gain) in gain.into_iter().enumerate() {
+                let quarters = base - 8 * i32::from(gain) - shift * i32::from(sf.short[b][w]);
+                scale(bands.short_window(b, w), quarters);
             }
-            13
         }
-    };
-    for b in (short_from..13).take_while(|&b| 3 * usize::from(bands.short[b]) < lines) {
-        for w in 0..3 {
-            let quarters =
-                base - 8 * i32::from(g.subblock_gain[w]) - shift * i32::from(sf.short[b][w]);
-            scale(bands.short_window(b, w), quarters);
+    } else {
+        for b in (0..22).take_while(|&b| usize::from(bands.long[b]) < lines) {
+            let pre = if g.preflag { PRETAB[b] } else { 0 };
+            scale(
+                bands.long_band(b),
+                base - shift * i32::from(sf.long[b] + pre),
+            );
         }
     }
 }

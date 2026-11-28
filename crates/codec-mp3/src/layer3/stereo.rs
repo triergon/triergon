@@ -10,7 +10,7 @@ use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegChannelMode, MpegVersion
 use super::bands::{Bands, MIXED_LONG_LINES};
 use super::requantize::pow2_quarters;
 use super::scalefactors::Scalefactors;
-use super::side_info::{BlockType, GranuleChannel};
+use super::side_info::{GranuleChannel, Window};
 use crate::compat::ffmpeg::Policy;
 
 /// The intensity-stereo scheme of a frame.
@@ -105,8 +105,8 @@ impl JointStereo {
             intensity,
             limits: limits.as_ref(),
         };
-        if right_info.block_type == BlockType::Short {
-            stereo.short(right_sf, bands, right_info.mixed);
+        if let Window::Short { mixed, .. } = right_info.window {
+            stereo.short(right_sf, bands, mixed);
         } else {
             stereo.long(right_sf, bands, 0..576);
         }

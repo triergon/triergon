@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use super::bands::Bands;
-use super::side_info::BlockType;
+use super::side_info::Window;
 
 /// Lines of one subband.
 const SUBBAND: usize = 18;
@@ -97,15 +97,14 @@ impl Hybrid {
         &mut self,
         xr: &mut [f32; 576],
         lines: usize,
-        block: BlockType,
-        mixed: bool,
+        window: Window,
         bands: &Bands,
         out: &mut [[f32; SUBBAND]; 32],
     ) {
         let tables = &*TABLES;
-        let (long_subbands, aliased) = match (block, mixed) {
-            (BlockType::Short, false) => (0, 0..0),
-            (BlockType::Short, true) => (2, 1..2),
+        let (long_subbands, aliased) = match window {
+            Window::Short { mixed: false, .. } => (0, 0..0),
+            Window::Short { mixed: true, .. } => (2, 1..2),
             _ => (32, 1..32),
         };
         if long_subbands < 32 {
@@ -143,10 +142,9 @@ impl Hybrid {
                 *samples = *overlap;
                 *overlap = [0.0; SUBBAND];
             } else if sb < long_subbands {
-                let window = match block {
-                    _ if mixed && sb < 2 => &tables.normal,
-                    BlockType::Start => &tables.start,
-                    BlockType::Stop => &tables.stop,
+                let window = match window {
+                    Window::Start { mixed } if !mixed || sb >= 2 => &tables.start,
+                    Window::Stop { mixed } if !mixed || sb >= 2 => &tables.stop,
                     _ => &tables.normal,
                 };
                 long_imdct(tables, coefficients, window, overlap, samples);

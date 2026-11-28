@@ -3,7 +3,7 @@
 
 use triergon_bitstream::CachedBitReader;
 
-use super::side_info::{BlockType, GranuleChannel};
+use super::side_info::{GranuleChannel, Window};
 
 /// The scalefactors of one channel. They persist between the granules of a frame,
 /// which `scfsi` relies on.
@@ -59,9 +59,9 @@ impl Scalefactors {
         reuse: [bool; 4],
     ) {
         let (slen1, slen2) = MPEG1_SLEN[usize::from(g.scalefac_compress & 15)];
-        match g.block_type {
-            BlockType::Short => {
-                let first_short = if g.mixed {
+        match g.window {
+            Window::Short { mixed, .. } => {
+                let first_short = if mixed {
                     for band in 0..8 {
                         self.long[band] = read(reader, slen1);
                     }
@@ -138,9 +138,9 @@ impl Scalefactors {
 }
 
 fn lsf_slots(g: &GranuleChannel) -> (usize, impl Iterator<Item = Slot> + use<>) {
-    let (shape, long, short) = match (g.block_type, g.mixed) {
-        (BlockType::Short, false) => (1, 0..0, 0..12),
-        (BlockType::Short, true) => (2, 0..6, 3..12),
+    let (shape, long, short) = match g.window {
+        Window::Short { mixed: false, .. } => (1, 0..0, 0..12),
+        Window::Short { mixed: true, .. } => (2, 0..6, 3..12),
         _ => (0, 0..21, 0..0),
     };
     (

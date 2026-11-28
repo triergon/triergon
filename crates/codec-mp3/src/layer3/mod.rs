@@ -194,8 +194,7 @@ impl Layer3 {
                 channel.hybrid.run(
                     &mut channel.xr,
                     channel.lines,
-                    g.block_type,
-                    g.mixed,
+                    g.window,
                     bands,
                     &mut self.subbands,
                 );
