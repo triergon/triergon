@@ -6,7 +6,9 @@
 //! retention limit, PADDING by its length only; STREAMINFO and SEEKTABLE are also
 //! read. A stream without the marker starts at its first frame.
 use crate::stream::Limits;
-use crate::syntax::{Gap, Length, Plan, Prelude, Probe, SeekContext, Syntax, TrackFacts};
+use crate::syntax::{
+    FrameClock, Gap, Length, Plan, Prelude, Probe, SeekContext, Syntax, TrackFacts,
+};
 use triergon_bitstream::crc::crc16_a52;
 use triergon_core::container::{CodecId, SeekMethod};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result};
@@ -82,6 +84,21 @@ enum Expect {
     Frames,
 }
 
+/// Converts a coded frame or sample number to the first sample of its frame.
+#[derive(Clone, Copy, Debug)]
+#[allow(
+    unreachable_pub,
+    reason = "The sealed format trait names the FLAC clock type."
+)]
+pub struct FlacClock(u32);
+
+impl FrameClock<FlacFrameHeader> for FlacClock {
+    fn first_sample(self, header: &FlacFrameHeader) -> u64 {
+        // The coded number is at most 36 bits and the block size at most 65536.
+        header.number * u64::from(self.0)
+    }
+}
+
 /// FLAC stream facts.
 #[derive(Debug)]
 pub struct Flac {
@@ -151,9 +168,7 @@ impl Flac {
                 .is_some_and(|info| info.min_block_size != info.max_block_size)
     }
 
-    /// Samples per frame number in a stream numbered in frames: the first frame's block
-    /// size, which every frame but the last shares. The first frame, not STREAMINFO,
-    /// decides it, as for FFmpeg when STREAMINFO states it wrongly.
+    /// A fixed-block stream numbers its frames by the size of its first block.
     fn frame_samples(&self, header: &FlacFrameHeader) -> u64 {
         u64::from(
             self.first
@@ -164,6 +179,7 @@ impl Flac {
 
 impl Syntax for Flac {
     type Header = FlacFrameHeader;
+    type FrameClock = FlacClock;
     /// The longest frame header: sync and codes, a seven-byte number, two bytes each of
     /// block size and sample rate, and the CRC-8.
     const PROBE: usize = 16;
@@ -359,7 +375,15 @@ impl Syntax for Flac {
         })
     }
 
-    fn plan_seek(&self, target: u64, context: SeekContext) -> Plan {
+    fn plan_seek(&self, target: u64, context: SeekContext) -> Plan<Self::FrameClock> {
+        let Some(first) = &self.first else {
+            return Plan::Scan(context.audio_start);
+        };
+        let clock = FlacClock(if self.numbers_samples(first) {
+            1
+        } else {
+            first.block_size
+        });
         let points = self.seek_points();
         let below = points.iter().rposition(|point| point.sample <= target);
         let low = below.map_or((context.audio_start, 0), |i| {
@@ -373,6 +397,7 @@ impl Syntax for Flac {
             Some(high) => Plan::Bisect {
                 low,
                 high,
+                clock,
                 method: if below.is_some() {
                     SeekMethod::Index
                 } else {
@@ -384,8 +409,9 @@ impl Syntax for Flac {
                 low,
                 high: low.0,
                 method: SeekMethod::Index,
+                clock,
             },
-            None => Plan::Scan,
+            None => Plan::Scan(context.audio_start),
         }
     }
 

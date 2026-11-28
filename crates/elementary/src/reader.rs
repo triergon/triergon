@@ -243,7 +243,7 @@ pub struct Reader<F: Format> {
     next_pts: i64,
     audio_start: Option<u64>,
     audio_end: Option<u64>,
-    seeking: Option<Seeking>,
+    seeking: Option<Seeking<F::FrameClock>>,
     last_seek: Option<SeekDetail>,
     /// A new sequence ([`Syntax::NEW_SEQUENCE`]) follows the last unit: the reader
     /// refuses it where the stream would end.
@@ -703,16 +703,17 @@ impl<F: Format> Reader<F> {
         if let Some(mut seeking) = self.seeking {
             let plan = match seeking.progress {
                 // No frame starts after the probe: the target lies before it.
-                Progress::Bisect { low, .. } => Plan::Bisect {
+                Progress::Bisect { low, clock, .. } => Plan::Bisect {
                     low,
                     high: seeking.probe,
                     method: seeking.method,
+                    clock,
                 },
                 // The estimate fell past the last frame: count from the start instead.
-                Progress::Estimate => {
+                Progress::Estimate { start } => {
                     seeking.method = SeekMethod::Restart;
                     seeking.basis = SeekBasis::Exact;
-                    Plan::Scan
+                    Plan::Scan(start)
                 }
                 Progress::Forward | Progress::VerifyEstimate { .. } => {
                     self.seeking = None;
@@ -831,8 +832,10 @@ impl<F: Format> Reader<F> {
                 }
                 match self.format.probe(&view[cut.frame..]) {
                     Probe::Header(header) if self.continues(&header) => header,
-                    _ if cut.frame == cut.lead => return Ok(Flow::Ready(None)),
-                    _ => return Err(Error::Invalid("joined frame lost its header")),
+                    _ => {
+                        debug_assert_eq!(cut.frame, cut.lead);
+                        return Ok(Flow::Ready(None));
+                    }
                 }
             };
             cut.header = Some(header);

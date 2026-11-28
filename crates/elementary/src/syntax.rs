@@ -62,20 +62,36 @@ pub struct SeekContext {
     pub audio_end: Option<u64>,
 }
 
+/// The sample clock a bisecting seek uses.
+pub trait FrameClock<H>: Copy + std::fmt::Debug {
+    fn first_sample(self, header: &H) -> u64;
+}
+
+impl<H> FrameClock<H> for std::convert::Infallible {
+    fn first_sample(self, _header: &H) -> u64 {
+        match self {}
+    }
+}
+
 /// How a seek proceeds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Plan {
+#[derive(Clone, Copy, Debug)]
+pub enum Plan<P> {
     /// Search the byte range by frame timestamps: `low` starts at or before the target
     /// (offset, first sample), `high` ends after it.
     Bisect {
+        clock: P,
         low: (u64, u64),
         high: u64,
         method: SeekMethod,
     },
     /// Jump to `offset` and take the timestamp the format estimates there.
-    Estimate { offset: u64, basis: SeekBasis },
+    Estimate {
+        offset: u64,
+        basis: SeekBasis,
+        start: u64,
+    },
     /// Restart at the first frame and count.
-    Scan,
+    Scan(u64),
 }
 
 /// What a landing timestamp rests on.
@@ -107,6 +123,7 @@ pub(crate) mod sealed {
     /// The per-format part of a reader.
     pub trait Syntax: Sized + std::fmt::Debug {
         type Header: Copy + std::fmt::Debug;
+        type FrameClock: FrameClock<Self::Header>;
         /// Most bytes [`Syntax::probe`] reads.
         const PROBE: usize;
         /// First byte of every header.
@@ -186,8 +203,8 @@ pub(crate) mod sealed {
         fn trim(&self, _pts: i64, _header: &Self::Header) -> Trim {
             Trim::default()
         }
-        fn plan_seek(&self, _target: u64, _context: SeekContext) -> Plan {
-            Plan::Scan
+        fn plan_seek(&self, _target: u64, context: SeekContext) -> Plan<Self::FrameClock> {
+            Plan::Scan(context.audio_start)
         }
         /// The first sample at a frame found at `offset` after an estimated jump.
         fn estimate(&self, _offset: u64, _context: SeekContext, _basis: SeekBasis) -> u64 {

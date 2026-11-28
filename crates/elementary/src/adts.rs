@@ -25,6 +25,7 @@ impl Adts {
 
 impl Syntax for Adts {
     type Header = AacAdtsHeader;
+    type FrameClock = std::convert::Infallible;
     const PROBE: usize = 7;
     const SYNC: u8 = 0xff;
     const GAP: Gap = Gap::Drop;
