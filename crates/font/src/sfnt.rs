@@ -3,7 +3,7 @@
 //! The `fvar` header check is translated from FreeType 2.15.0 (see
 //! `docs/provenance.md`).
 
-use crate::read::{Reader, TRUNCATED};
+use crate::read::{Reader, TRUNCATED, u32_at};
 use crate::work::charge;
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -109,8 +109,8 @@ pub(crate) fn find(data: &[u8], records: Table, tag: [u8; 4]) -> Option<Table> {
         .chunks_exact(TABLE_RECORD)
         .filter(|record| record[..4] == tag)
         .find_map(|record| {
-            let offset = usize::try_from(u32_be(record, 8)?).ok()?;
-            let len = usize::try_from(u32_be(record, 12)?).ok()?;
+            let offset = usize::try_from(u32_at(record, 8)?).ok()?;
+            let len = usize::try_from(u32_at(record, 12)?).ok()?;
             (len > 0 && offset.checked_add(len)? <= data.len()).then_some(Table { offset, len })
         })
 }
@@ -144,19 +144,15 @@ fn face_offset(data: &[u8], index: u32) -> Result<usize> {
     if index >= count {
         return Err(Error::Invalid("face index outside the font file"));
     }
-    if u32_be(data, 0) != Some(COLLECTION) {
+    if u32_at(data, 0) != Some(COLLECTION) {
         return Ok(0);
     }
     let at = usize::try_from(index)
         .ok()
         .and_then(|i| i.checked_mul(4)?.checked_add(12))
         .ok_or(Error::Overflow)?;
-    let offset = u32_be(data, at).ok_or(TRUNCATED)?;
+    let offset = u32_at(data, at).ok_or(TRUNCATED)?;
     usize::try_from(offset).map_err(|_| Error::Overflow)
-}
-
-fn u32_be(data: &[u8], at: usize) -> Option<u32> {
-    crate::read::u32_at(data, at)
 }
 
 /// Reads the table directory of face `index`.
@@ -213,8 +209,8 @@ pub(crate) fn directory(
     if let Some(loca) = tables.loca {
         let starts = records.chunks_exact(TABLE_RECORD).filter_map(|record| {
             let tag: [u8; 4] = record[..4].try_into().ok()?;
-            let offset = usize::try_from(u32_be(record, 8)?).ok()?;
-            let len = usize::try_from(u32_be(record, 12)?).ok()?;
+            let offset = usize::try_from(u32_at(record, 8)?).ok()?;
+            let len = usize::try_from(u32_at(record, 12)?).ok()?;
             let kept = offset <= data.len() && (len <= data.len() - offset || is_metrics(&tag));
             kept.then_some(offset)
         });
