@@ -60,8 +60,14 @@ use triergon_framing::{
 )]
 #[repr(u8)]
 enum Framer {
-    Video(Charged<Box<RawAnnexBReader>>),
+    Bytes(ByteFramer),
     MpegVideo(mpeg_video::Reader),
+    LatmPes,
+    Dvb(dvb::Reader),
+}
+
+enum ByteFramer {
+    Video(Charged<Box<RawAnnexBReader>>),
     Adts(AacAdtsStreamReader),
     AdtsFragments(AacAdtsCarrierReader),
     Loas(aligned_audio::Reader<3, ()>),
@@ -69,10 +75,8 @@ enum Framer {
     Dts(aligned_audio::Reader<15, Time>),
     DtsHd(dts_hd::Reader),
     DtsExtension(dts_hd::ExtensionReader),
-    LatmPes,
     Ac3(Ac3FrameReader),
     Eac3(eac3::Reader),
-    Dvb(dvb::Reader),
 }
 
 impl Framer {
@@ -80,19 +84,19 @@ impl Framer {
     fn retained_storage(&self) -> Result<usize> {
         Ok(match self {
             // The boxed reader's own charge, then the units it holds between inputs.
-            Self::Video(reader) => reader
+            Self::Bytes(ByteFramer::Video(reader)) => reader
                 .charged_bytes()
                 .checked_add(reader.input_wait_storage()?.0)
                 .ok_or(Error::Overflow)?,
-            Self::Adts(reader) => reader.input_wait_buffer_capacity(),
-            Self::AdtsFragments(reader) => reader.input_wait_buffer_capacity(),
-            Self::Loas(reader) => reader.input_wait_buffer_capacity(),
-            Self::MpegAudio(reader) => reader.input_wait_buffer_capacity()?,
-            Self::Dts(reader) => reader.input_wait_buffer_capacity(),
-            Self::DtsHd(reader) => reader.input_wait_buffer_capacity(),
-            Self::DtsExtension(reader) => reader.input_wait_buffer_capacity(),
-            Self::Ac3(reader) => reader.input_wait_buffer_capacity(),
-            Self::Eac3(reader) => reader.input_wait_storage()?,
+            Self::Bytes(ByteFramer::Adts(reader)) => reader.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::AdtsFragments(reader)) => reader.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::Loas(reader)) => reader.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::MpegAudio(reader)) => reader.input_wait_buffer_capacity()?,
+            Self::Bytes(ByteFramer::Dts(reader)) => reader.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::DtsHd(reader)) => reader.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::DtsExtension(reader)) => reader.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::Ac3(reader)) => reader.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::Eac3(reader)) => reader.input_wait_storage()?,
             // Direct PES carriages do not keep a pending unit between inputs.
             Self::LatmPes | Self::Dvb(_) | Self::MpegVideo(_) => 0,
         })
@@ -100,29 +104,16 @@ impl Framer {
 
     fn input_wait_backing(&self, index: usize) -> Result<Option<&Bytes>> {
         Ok(match self {
-            Self::Video(reader) => reader
+            Self::Bytes(ByteFramer::Video(reader)) => reader
                 .input_wait_storage()?
                 .1
                 .get(index)
                 .map(triergon_framing::nal::NalUnit::bytes),
-            Self::Eac3(reader) => reader.input_wait_backing(index),
+            Self::Bytes(ByteFramer::Eac3(reader)) => reader.input_wait_backing(index),
             _ => None,
         })
     }
 
-    fn is_audio(&self) -> bool {
-        matches!(
-            self,
-            Self::Adts(_)
-                | Self::Loas(_)
-                | Self::MpegAudio(_)
-                | Self::Dts(_)
-                | Self::DtsHd(_)
-                | Self::DtsExtension(_)
-                | Self::Ac3(_)
-                | Self::Eac3(_)
-        )
-    }
     fn new(pool: &Budget, track: &Track, limits: ReaderLimits) -> Result<Self> {
         // Private concatenated elementary view, never an external source request.
         let source = SourceId(0);
@@ -136,22 +127,24 @@ impl Framer {
             stream_type::MPEG1_VIDEO | stream_type::MPEG2_VIDEO => {
                 Ok(Self::MpegVideo(mpeg_video::Reader::default()))
             }
-            kind @ (stream_type::H264 | stream_type::HEVC) => Ok(Self::Video(Charged::boxed(
-                pool,
-                RawAnnexBReader::new(
+            kind @ (stream_type::H264 | stream_type::HEVC) => {
+                Ok(Self::Bytes(ByteFramer::Video(Charged::boxed(
                     pool,
-                    if kind == stream_type::H264 {
-                        Codec::Avc
-                    } else {
-                        Codec::Hevc
-                    },
-                    source,
-                    caps,
-                    limits.video,
-                )?,
-            )?)),
+                    RawAnnexBReader::new(
+                        pool,
+                        if kind == stream_type::H264 {
+                            Codec::Avc
+                        } else {
+                            Codec::Hevc
+                        },
+                        source,
+                        caps,
+                        limits.video,
+                    )?,
+                )?)))
+            }
             stream_type::AAC_ADTS if limits.adts_packet_policy == PacketPolicy::ReportFragments => {
-                Ok(Self::AdtsFragments(
+                Ok(Self::Bytes(ByteFramer::AdtsFragments(
                     triergon_framing::compat::adts::for_parser_packets(
                         pool,
                         source,
@@ -162,9 +155,9 @@ impl Framer {
                             maximum_input_window: limits.elementary_input_window,
                         },
                     )?,
-                ))
+                )))
             }
-            stream_type::AAC_ADTS => Ok(Self::Adts(AacAdtsStreamReader::new(
+            stream_type::AAC_ADTS => Ok(Self::Bytes(ByteFramer::Adts(AacAdtsStreamReader::new(
                 pool,
                 source,
                 caps,
@@ -173,7 +166,7 @@ impl Framer {
                     maximum_frames: limits.maximum_access_units,
                     maximum_input_window: limits.elementary_input_window,
                 },
-            )?)),
+            )?))),
             stream_type::AAC_LATM
                 if limits.latm_packet_policy == latm::PacketPolicy::PreservePes =>
             {
@@ -182,21 +175,21 @@ impl Framer {
             // H.222.0 Table 2-34 assigns these streams to ISO/IEC 11172-3
             // and ISO/IEC 13818-3 audio respectively.
             stream_type::MPEG1_AUDIO | stream_type::MPEG2_AUDIO => {
-                Ok(Self::MpegAudio(mpeg_audio::Reader::new(
+                Ok(Self::Bytes(ByteFramer::MpegAudio(mpeg_audio::Reader::new(
                     pool,
                     source,
                     caps,
                     limits.maximum_audio_frame_bytes,
                     limits.elementary_input_window,
-                )?))
+                )?)))
             }
-            stream_type::AAC_LATM => Ok(Self::Loas(aligned_audio::Reader::new(
+            stream_type::AAC_LATM => Ok(Self::Bytes(ByteFramer::Loas(aligned_audio::Reader::new(
                 pool,
                 source,
                 caps,
                 limits.maximum_audio_frame_bytes,
                 limits.elementary_input_window,
-            )?)),
+            )?))),
             stream_type::PES_PRIVATE_DATA
                 if stream.codec_identification() == CodecIdentification::DvbSubtitles =>
             {
@@ -210,31 +203,33 @@ impl Framer {
                     && let Some(descriptor) = stream.dvb_dts_hd()?
                 {
                     if descriptor.core.is_none() {
-                        return Ok(Self::DtsExtension(dts_hd::ExtensionReader::new(
-                            pool,
-                            source,
-                            caps,
-                            limits.maximum_dts_hd_pes_bytes,
-                            limits.elementary_input_window,
-                            descriptor,
-                        )?));
+                        return Ok(Self::Bytes(ByteFramer::DtsExtension(
+                            dts_hd::ExtensionReader::new(
+                                pool,
+                                source,
+                                caps,
+                                limits.maximum_dts_hd_pes_bytes,
+                                limits.elementary_input_window,
+                                descriptor,
+                            )?,
+                        )));
                     }
-                    Ok(Self::DtsHd(dts_hd::Reader::new(
+                    Ok(Self::Bytes(ByteFramer::DtsHd(dts_hd::Reader::new(
                         pool,
                         source,
                         caps,
                         limits.maximum_dts_hd_pes_bytes,
                         limits.elementary_input_window,
                         descriptor,
-                    )?))
+                    )?)))
                 } else {
-                    Ok(Self::Dts(aligned_audio::Reader::new(
+                    Ok(Self::Bytes(ByteFramer::Dts(aligned_audio::Reader::new(
                         pool,
                         source,
                         caps,
                         limits.maximum_audio_frame_bytes,
                         limits.elementary_input_window,
-                    )?))
+                    )?)))
                 }
             }
             stream_type::PES_PRIVATE_DATA if matches!(namespace, DescriptorNamespace::Dvb(_)) => {
@@ -261,9 +256,9 @@ impl Framer {
                     }
                 })?;
                 if carriage == PrivateAudioCarriage::DvbEac3Tag {
-                    Ok(Self::Eac3(eac3::Reader::new(
+                    Ok(Self::Bytes(ByteFramer::Eac3(eac3::Reader::new(
                         pool, track, limits, source, caps,
-                    )?))
+                    )?)))
                 } else {
                     Self::ac3(pool, limits, source, caps)
                 }
@@ -271,8 +266,8 @@ impl Framer {
             stream_type::ATSC_AC3 if namespace == DescriptorNamespace::Atsc => {
                 Self::ac3(pool, limits, source, caps)
             }
-            stream_type::ATSC_EAC3 if namespace == DescriptorNamespace::Atsc => Ok(Self::Eac3(
-                eac3::Reader::new(pool, track, limits, source, caps)?,
+            stream_type::ATSC_EAC3 if namespace == DescriptorNamespace::Atsc => Ok(Self::Bytes(
+                ByteFramer::Eac3(eac3::Reader::new(pool, track, limits, source, caps)?),
             )),
             _ => Err(Error::Unsupported(
                 "MPEG-TS carriage has no admitted access-unit framer",
@@ -285,7 +280,7 @@ impl Framer {
         source: SourceId,
         caps: SourceCapabilities,
     ) -> Result<Self> {
-        Ok(Self::Ac3(Ac3FrameReader::new(
+        Ok(Self::Bytes(ByteFramer::Ac3(Ac3FrameReader::new(
             pool,
             source,
             caps,
@@ -295,7 +290,23 @@ impl Framer {
                 maximum_frames: limits.maximum_access_units,
                 maximum_input_window: limits.elementary_input_window,
             },
-        )?))
+        )?)))
+    }
+}
+
+impl ByteFramer {
+    fn is_audio(&self) -> bool {
+        matches!(
+            self,
+            Self::Adts(_)
+                | Self::Loas(_)
+                | Self::MpegAudio(_)
+                | Self::Dts(_)
+                | Self::DtsHd(_)
+                | Self::DtsExtension(_)
+                | Self::Ac3(_)
+                | Self::Eac3(_)
+        )
     }
     fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<AccessUnit>> {
         fn map<T>(step: Step<T>, wrap: impl FnOnce(T) -> AccessUnit) -> Step<AccessUnit> {
@@ -343,10 +354,6 @@ impl Framer {
                 AccessUnit::Ac3(Ac3AccessUnit::single(frame))
             }),
             Self::Eac3(reader) => map(reader.step(work, cancel)?, AccessUnit::Ac3),
-            Self::Dvb(_) | Self::LatmPes | Self::MpegVideo(_) => {
-                // A borrowed byte-framer enum measured +0.451% on byte-split PES headers.
-                return crate::refuse(Error::Invalid(WHOLE_PES));
-            }
         })
     }
     fn provide(&mut self, window: InputWindow) -> Result<()> {
@@ -361,10 +368,6 @@ impl Framer {
             Self::AdtsFragments(reader) => reader.provide_owned(window),
             Self::Ac3(reader) => reader.provide_owned(window),
             Self::Eac3(reader) => reader.provide(window),
-            Self::Dvb(_) | Self::LatmPes | Self::MpegVideo(_) => {
-                // A borrowed byte-framer enum measured +0.451% on byte-split PES headers.
-                crate::refuse(Error::Invalid(WHOLE_PES))
-            }
         }
     }
     fn finish(&mut self, request: InputRequest) -> Result<()> {
@@ -379,16 +382,9 @@ impl Framer {
             Self::AdtsFragments(reader) => reader.finish(request.source, request.token),
             Self::Ac3(reader) => reader.finish(request.source, request.token),
             Self::Eac3(reader) => reader.finish(request),
-            Self::Dvb(_) | Self::LatmPes | Self::MpegVideo(_) => {
-                // A borrowed byte-framer enum measured +0.451% on byte-split PES headers.
-                crate::refuse(Error::Invalid(WHOLE_PES))
-            }
         }
     }
 }
-
-/// A byte-stream call on a framer that takes whole PES, which [`Lane::step`] serves first.
-const WHOLE_PES: &str = "MPEG-TS framer takes whole PES";
 
 struct Piece {
     range: Range<u64>,
@@ -536,10 +532,10 @@ impl Lane {
             return Err(Error::SourceMismatch);
         }
         match &mut self.framer {
-            Some(Framer::MpegAudio(framer)) if nals == 0 => {
+            Some(Framer::Bytes(ByteFramer::MpegAudio(framer))) if nals == 0 => {
                 framer.resume_at(offset, self.limits.elementary_input_window)?;
             }
-            Some(Framer::Video(framer)) => framer.resume_at(offset, nals)?,
+            Some(Framer::Bytes(ByteFramer::Video(framer))) => framer.resume_at(offset, nals)?,
             _ => return Err(Error::SourceMismatch),
         }
         self.supplied = offset;
@@ -643,8 +639,8 @@ impl Lane {
             });
         }
         match &mut self.framer {
-            Some(Framer::DtsHd(reader)) => reader.begin_pes(payload_len),
-            Some(Framer::DtsExtension(reader)) => reader.begin_pes(payload_len),
+            Some(Framer::Bytes(ByteFramer::DtsHd(reader))) => reader.begin_pes(payload_len),
+            Some(Framer::Bytes(ByteFramer::DtsExtension(reader))) => reader.begin_pes(payload_len),
             _ => (),
         }
         self.serial = serial;
@@ -690,9 +686,9 @@ impl Lane {
             return Err(Error::Invalid("MPEG-TS PES mailbox occupied"));
         }
         match &self.framer {
-            Some(Framer::DtsHd(reader)) => reader.check_pes(pes)?,
-            Some(Framer::DtsExtension(reader)) => reader.check_pes(pes)?,
-            Some(Framer::Dts(_))
+            Some(Framer::Bytes(ByteFramer::DtsHd(reader))) => reader.check_pes(pes)?,
+            Some(Framer::Bytes(ByteFramer::DtsExtension(reader))) => reader.check_pes(pes)?,
+            Some(Framer::Bytes(ByteFramer::Dts(_)))
                 if self.track.unlabelled_dts_core
                     && pes.header.stream_id != stream_id::PRIVATE_STREAM_1 =>
             {
@@ -722,7 +718,7 @@ impl Lane {
             {
                 return Err(Error::Invalid("ATSC private audio PES stream ID"));
             }
-            if matches!(self.framer, Some(Framer::Eac3(_))) {
+            if matches!(self.framer, Some(Framer::Bytes(ByteFramer::Eac3(_)))) {
                 return Err(Error::Invalid("DVB E-AC-3 PES stream ID"));
             }
         }
@@ -846,9 +842,6 @@ impl Lane {
                 ));
                 continue;
             }
-            if matches!(self.framer, Some(Framer::LatmPes)) {
-                return self.preserve_latm_pes(draining, work);
-            }
             let Some(framer) = &mut self.framer else {
                 if draining && self.eof {
                     if !self.pieces.is_empty() {
@@ -859,50 +852,59 @@ impl Lane {
                 }
                 return Ok(LaneStep::End);
             };
-            if let Framer::MpegVideo(reader) = framer {
-                if self.input.is_some() {
-                    let Some(unit) =
-                        reader.step(&self.pieces, self.track.stream().stream_type, work, cancel)?
-                    else {
-                        return Ok(LaneStep::Yield);
-                    };
-                    let end = unit.range.end;
-                    self.start_build(AccessUnit::MpegVideo(unit))?;
-                    self.supplied = end;
-                    self.input = None;
-                    continue;
+            let framer = match framer {
+                Framer::Bytes(framer) => framer,
+                Framer::LatmPes => return self.preserve_latm_pes(draining, work),
+                Framer::MpegVideo(reader) => {
+                    if self.input.is_some() {
+                        let Some(unit) = reader.step(
+                            &self.pieces,
+                            self.track.stream().stream_type,
+                            work,
+                            cancel,
+                        )?
+                        else {
+                            return Ok(LaneStep::Yield);
+                        };
+                        let end = unit.range.end;
+                        self.start_build(AccessUnit::MpegVideo(unit))?;
+                        self.supplied = end;
+                        self.input = None;
+                        continue;
+                    }
+                    return Ok(if draining {
+                        LaneStep::End
+                    } else {
+                        LaneStep::NeedPayload
+                    });
                 }
-                return Ok(if draining {
-                    LaneStep::End
-                } else {
-                    LaneStep::NeedPayload
-                });
-            }
-            if let Framer::Dvb(reader) = framer {
-                if self.input.is_some() {
-                    let Some(unit) = reader.step(&self.pieces, work, cancel)? else {
-                        return Ok(LaneStep::Yield);
-                    };
-                    let end = unit.pes_end;
-                    self.start_build(AccessUnit::DvbSubtitle(unit))?;
-                    self.supplied = end;
-                    self.input = None;
-                    continue;
+                Framer::Dvb(reader) => {
+                    if self.input.is_some() {
+                        let Some(unit) = reader.step(&self.pieces, work, cancel)? else {
+                            return Ok(LaneStep::Yield);
+                        };
+                        let end = unit.pes_end;
+                        self.start_build(AccessUnit::DvbSubtitle(unit))?;
+                        self.supplied = end;
+                        self.input = None;
+                        continue;
+                    }
+                    if draining && self.limits.audio_eof_policy == AudioEofPolicy::ReportIncomplete
+                    {
+                        self.eof = true;
+                        self.framer = None;
+                        continue;
+                    }
+                    return Ok(if draining {
+                        LaneStep::End
+                    } else {
+                        LaneStep::NeedPayload
+                    });
                 }
-                if draining && self.limits.audio_eof_policy == AudioEofPolicy::ReportIncomplete {
-                    self.eof = true;
-                    self.framer = None;
-                    continue;
-                }
-                return Ok(if draining {
-                    LaneStep::End
-                } else {
-                    LaneStep::NeedPayload
-                });
-            }
+            };
             let step = match framer.step(work, cancel) {
                 Err(ANNEX_B_LEADING_BYTES)
-                    if matches!(framer, Framer::Video(_))
+                    if matches!(framer, ByteFramer::Video(_))
                         && self.completed == 0
                         && self.limits.unframed_video_policy == UnframedVideo::Report =>
                 {
@@ -926,8 +928,8 @@ impl Lane {
                         && self.limits.audio_eof_policy == AudioEofPolicy::ReportIncomplete =>
                 {
                     let maximum = match framer {
-                        Framer::Eac3(reader) => reader.maximum_incomplete_bytes(),
-                        Framer::DtsHd(_) | Framer::DtsExtension(_) => {
+                        ByteFramer::Eac3(reader) => reader.maximum_incomplete_bytes(),
+                        ByteFramer::DtsHd(_) | ByteFramer::DtsExtension(_) => {
                             self.limits.maximum_dts_hd_pes_bytes
                         }
                         _ => self.limits.maximum_audio_frame_bytes,
@@ -988,7 +990,7 @@ impl Lane {
                             if !work.try_charge(1) {
                                 return Ok(LaneStep::Yield);
                             }
-                            if let Framer::Eac3(reader) = framer
+                            if let ByteFramer::Eac3(reader) = framer
                                 && input.span == 0
                                 && input.offset == 0
                                 && reader.provide_complete(&request, pes, work, cancel)?
@@ -1009,13 +1011,13 @@ impl Lane {
                                 .ok_or(Error::Overflow)?;
                             let range = input.offset..input.offset + count;
                             let appended = match framer {
-                                Framer::Video(reader) => reader.append_payload(
+                                ByteFramer::Video(reader) => reader.append_payload(
                                     &request,
                                     &payload[range.clone()],
                                     work,
                                     cancel,
                                 )?,
-                                Framer::Loas(reader) => reader.append_payload(
+                                ByteFramer::Loas(reader) => reader.append_payload(
                                     &request,
                                     &payload[range.clone()],
                                     work,
