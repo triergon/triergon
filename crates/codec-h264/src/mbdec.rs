@@ -9,7 +9,7 @@ use crate::slice::SliceType;
 use crate::slicedec::SliceDecoder;
 use crate::tables::{
     B_MB_TYPES, B_SUB_TYPES, BLK_TO_RASTER, CBP_400, CBP_420, FIELD4, FIELD8, FIELD8_I, IDENT4,
-    PRED_L0, QPC_TABLE, SUB_PARTS, ZIGZAG4, ZIGZAG8, ZIGZAG8_I,
+    PartPrediction, QPC_TABLE, SUB_PARTS, ZIGZAG4, ZIGZAG8, ZIGZAG8_I,
 };
 use triergon_bitstream::BitReader;
 
@@ -28,8 +28,8 @@ pub(crate) struct MbData {
     /// prev_intra_pred_mode_flag / rem per block (None = predicted).
     pub(crate) rem: [Option<u8>; 16],
     pub(crate) sub: [u8; 4],
-    /// Prediction kind per partition (16x16: [0]; 16x8/8x16: [0..2]; 8x8: per 8x8, 0 = direct).
-    pub(crate) part_pred: [u8; 4],
+    /// Prediction kind per partition (16x16: [0]; 16x8/8x16: [0..2]; 8x8: per 8x8, direct or an explicit list).
+    pub(crate) part_pred: [PartPrediction; 4],
     pub(crate) ref_idx: [[i8; 4]; 2],
     /// mvd per partition slot: [list][8x8 index * 4 + sub partition].
     pub(crate) mvd: [[[i32; 2]; 16]; 2],
@@ -65,7 +65,7 @@ impl MbData {
             modes: [2; 16],
             rem: [None; 16],
             sub: [0; 4],
-            part_pred: [0; 4],
+            part_pred: [PartPrediction::Direct; 4],
             ref_idx: [[-1; 4]; 2],
             mvd: [[[0; 2]; 16]; 2],
             coef: [0; 384],
@@ -89,19 +89,29 @@ fn set_type(mb: &mut MbData, st: SliceType, mb_type: u32) -> Result<bool, SliceE
         SliceType::P | SliceType::SP => match mb_type {
             0 => {
                 mb.kind = Kind::P16x16;
-                mb.part_pred[0] = PRED_L0;
+                mb.part_pred[0] = PartPrediction::List0;
             }
             1 => {
                 mb.kind = Kind::P16x8;
-                mb.part_pred = [PRED_L0, PRED_L0, 0, 0];
+                mb.part_pred = [
+                    PartPrediction::List0,
+                    PartPrediction::List0,
+                    PartPrediction::Direct,
+                    PartPrediction::Direct,
+                ];
             }
             2 => {
                 mb.kind = Kind::P8x16;
-                mb.part_pred = [PRED_L0, PRED_L0, 0, 0];
+                mb.part_pred = [
+                    PartPrediction::List0,
+                    PartPrediction::List0,
+                    PartPrediction::Direct,
+                    PartPrediction::Direct,
+                ];
             }
             3 | 4 => {
                 mb.kind = Kind::P8x8;
-                mb.part_pred = [PRED_L0; 4];
+                mb.part_pred = [PartPrediction::List0; 4];
             }
             5..=30 => set_intra_type(mb, mb_type - 5)?,
             _ => return Err(inval("P mb_type")),
@@ -115,7 +125,7 @@ fn set_type(mb: &mut MbData, st: SliceType, mb_type: u32) -> Result<bool, SliceE
                     1 => Kind::B16x8,
                     _ => Kind::B8x16,
                 };
-                mb.part_pred = [p0, p1, 0, 0];
+                mb.part_pred = [p0, p1, PartPrediction::Direct, PartPrediction::Direct];
             }
             22 => mb.kind = Kind::B8x8,
             23..=48 => set_intra_type(mb, mb_type - 23)?,
@@ -578,7 +588,7 @@ impl SliceDecoder<'_> {
         mb.qp_delta = 0;
         mb.ref_idx = [[-1; 4]; 2];
         mb.mvd = [[[0; 2]; 16]; 2];
-        mb.part_pred = [0; 4];
+        mb.part_pred = [PartPrediction::Direct; 4];
         mb.modes = [2; 16];
         mb.rem = [None; 16];
         let mb_type = e.mb_type(self)?;
@@ -598,7 +608,7 @@ impl SliceDecoder<'_> {
                 }
                 self.mb.sub[i] = v as u8;
                 if kind == Kind::P8x8 {
-                    self.mb.part_pred[i] = PRED_L0;
+                    self.mb.part_pred[i] = PartPrediction::List0;
                     if v != 0 {
                         no_sub_8x8_smaller = false;
                     }
@@ -682,7 +692,7 @@ impl SliceDecoder<'_> {
             let nref = self.s.sh.num_ref_idx_active[list] as i32 * (1 + field_dbl as i32);
             for p in 0..nparts {
                 let pred = self.mb.part_pred[p];
-                if pred & (1 << list) == 0 {
+                if !pred.uses_list(list) {
                     continue;
                 }
                 let r = if nref > 1 {
@@ -702,7 +712,7 @@ impl SliceDecoder<'_> {
         }
         for list in 0..2 {
             for p in 0..nparts {
-                if self.mb.part_pred[p] & (1 << list) == 0 {
+                if !self.mb.part_pred[p].uses_list(list) {
                     continue;
                 }
                 let (x, y, w, h) = self.part_rect(p);
@@ -762,7 +772,7 @@ impl SliceDecoder<'_> {
                 if is_b && self.mb.sub[i] == 0 {
                     continue;
                 }
-                if self.mb.part_pred[i] & (1 << list) == 0 {
+                if !self.mb.part_pred[i].uses_list(list) {
                     continue;
                 }
                 let r = if nref > 1 && !p8x8ref0 {
@@ -781,7 +791,7 @@ impl SliceDecoder<'_> {
                 if is_b && self.mb.sub[i] == 0 {
                     continue;
                 }
-                if self.mb.part_pred[i] & (1 << list) == 0 {
+                if !self.mb.part_pred[i].uses_list(list) {
                     continue;
                 }
                 let x0 = (i as i32 & 1) * 8;
@@ -1323,7 +1333,7 @@ impl SliceDecoder<'_> {
         mb.cbf = 0;
         mb.ref_idx = [[-1; 4]; 2];
         mb.mvd = [[[0; 2]; 16]; 2];
-        mb.part_pred = [0; 4];
+        mb.part_pred = [PartPrediction::Direct; 4];
         self.geom = self.geom_of(cur);
         self.prev_qp_delta_nz = false;
         let qp = self.qp;

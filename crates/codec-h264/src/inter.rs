@@ -264,7 +264,7 @@ impl SliceDecoder<'_> {
                 for p in 0..nparts {
                     let (x, y, w, h) = self.part_rect(p);
                     for list in 0..2 {
-                        if self.mb.part_pred[p] & (1 << list) == 0 {
+                        if !self.mb.part_pred[p].uses_list(list) {
                             continue;
                         }
                         let b8 = ((y / 8) * 2 + x / 8) as usize;
@@ -308,7 +308,7 @@ impl SliceDecoder<'_> {
                         _ => (4, 4),
                     };
                     for list in 0..2 {
-                        if self.mb.part_pred[i] & (1 << list) == 0 {
+                        if !self.mb.part_pred[i].uses_list(list) {
                             continue;
                         }
                         let r = self.mb.ref_idx[list][i] as i32;

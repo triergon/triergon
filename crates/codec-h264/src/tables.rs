@@ -219,53 +219,67 @@ pub(crate) const BLK_TO_RASTER: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13
 /// Inverse of BLK_TO_RASTER: raster index -> luma4x4BlkIdx.
 pub(crate) const RASTER_TO_BLK: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
 
-/// Sub-partition prediction kinds.
-pub(crate) const PRED_L0: u8 = 1;
-pub(crate) const PRED_L1: u8 = 2;
-pub(crate) const PRED_BI: u8 = 3;
+/// References used by a prediction partition (Tables 7-14 and 7-18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum PartPrediction {
+    Direct = 0,
+    List0 = 1,
+    List1 = 2,
+    Bi = 3,
+}
+
+impl PartPrediction {
+    #[inline(always)]
+    pub(crate) fn uses_list(self, list: usize) -> bool {
+        self as u8 & (1 << list) != 0
+    }
+}
+
+use PartPrediction::{Bi, Direct, List0, List1};
 
 /// Table 7-14: B mb_type 1..=21 -> (partition shape 0=16x16 1=16x8 2=8x16, pred part0, pred part1).
-pub(crate) const B_MB_TYPES: [(u8, u8, u8); 22] = [
-    (0, 0, 0), // 0 B_Direct_16x16 (handled separately)
-    (0, PRED_L0, 0),
-    (0, PRED_L1, 0),
-    (0, PRED_BI, 0),
-    (1, PRED_L0, PRED_L0),
-    (2, PRED_L0, PRED_L0),
-    (1, PRED_L1, PRED_L1),
-    (2, PRED_L1, PRED_L1),
-    (1, PRED_L0, PRED_L1),
-    (2, PRED_L0, PRED_L1),
-    (1, PRED_L1, PRED_L0),
-    (2, PRED_L1, PRED_L0),
-    (1, PRED_L0, PRED_BI),
-    (2, PRED_L0, PRED_BI),
-    (1, PRED_L1, PRED_BI),
-    (2, PRED_L1, PRED_BI),
-    (1, PRED_BI, PRED_L0),
-    (2, PRED_BI, PRED_L0),
-    (1, PRED_BI, PRED_L1),
-    (2, PRED_BI, PRED_L1),
-    (1, PRED_BI, PRED_BI),
-    (2, PRED_BI, PRED_BI),
+pub(crate) const B_MB_TYPES: [(u8, PartPrediction, PartPrediction); 22] = [
+    (0, Direct, Direct), // 0 B_Direct_16x16 (handled separately)
+    (0, List0, Direct),
+    (0, List1, Direct),
+    (0, Bi, Direct),
+    (1, List0, List0),
+    (2, List0, List0),
+    (1, List1, List1),
+    (2, List1, List1),
+    (1, List0, List1),
+    (2, List0, List1),
+    (1, List1, List0),
+    (2, List1, List0),
+    (1, List0, Bi),
+    (2, List0, Bi),
+    (1, List1, Bi),
+    (2, List1, Bi),
+    (1, Bi, List0),
+    (2, Bi, List0),
+    (1, Bi, List1),
+    (2, Bi, List1),
+    (1, Bi, Bi),
+    (2, Bi, Bi),
 ];
 
 /// Sub-macroblock partition shape: 0 = 8x8, 1 = 8x4, 2 = 4x8, 3 = 4x4.
 /// Table 7-18: B sub_mb_type 0..=12 -> (shape, pred). Shape for direct (0) is 4x4 / per-direct.
-pub(crate) const B_SUB_TYPES: [(u8, u8); 13] = [
-    (3, 0),
-    (0, PRED_L0),
-    (0, PRED_L1),
-    (0, PRED_BI),
-    (1, PRED_L0),
-    (2, PRED_L0),
-    (1, PRED_L1),
-    (2, PRED_L1),
-    (1, PRED_BI),
-    (2, PRED_BI),
-    (3, PRED_L0),
-    (3, PRED_L1),
-    (3, PRED_BI),
+pub(crate) const B_SUB_TYPES: [(u8, PartPrediction); 13] = [
+    (3, Direct),
+    (0, List0),
+    (0, List1),
+    (0, Bi),
+    (1, List0),
+    (2, List0),
+    (1, List1),
+    (2, List1),
+    (1, Bi),
+    (2, Bi),
+    (3, List0),
+    (3, List1),
+    (3, Bi),
 ];
 
 /// Number of partitions for sub shape.
