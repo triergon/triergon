@@ -705,7 +705,7 @@ impl<'f> Charmap<'f> {
         match self.source {
             Source::Table(subtable) => subtable.encoding,
             Source::Names(_) => 1,
-            Source::Encoding(encoding) => encoding.id,
+            Source::Encoding(encoding) => encoding.id as u16,
         }
     }
 
@@ -1934,7 +1934,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let encoding = crate::cff::Encoding {
-            id: 0,
+            id: crate::cff::EncodingKind::Standard,
             glyphs: [0; 256],
         };
         let mut built = charmaps(&[(1, 0, ByteEncoding)]);

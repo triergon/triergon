@@ -62,16 +62,32 @@ struct Private {
 /// Adobe charmap a name-keyed CFF face gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Encoding {
-    /// The Adobe encoding id: 0 Standard, 1 Expert, 2 Custom.
-    pub(crate) id: u16,
+    /// The Adobe encoding of this charmap.
+    pub(crate) id: EncodingKind,
     /// The glyph of each code, zero for none.
     pub(crate) glyphs: [u16; 256],
+}
+
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EncodingKind {
+    Standard = 0,
+    Expert = 1,
+    Custom = 2,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug)]
+enum FdSelectFormat {
+    PerGlyph = 0,
+    Ranges = 3,
+    WideRanges = 4,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct FdSelect {
     offset: usize,
-    format: u8,
+    format: FdSelectFormat,
 }
 
 /// The lowest glyph with a charset SID. The glyph count bounds its index below u16::MAX.
@@ -449,11 +465,20 @@ impl Cff {
         let format = *table
             .get(offset)
             .ok_or(Error::Invalid("CFF FDSelect outside the table"))?;
-        let needed = match format {
-            0 => Some(1 + self.glyph_count as usize),
-            3 => u16_at(table, offset + 1).map(|n| 5 + 3 * usize::from(n)),
-            4 if self.version == Version::Cff2 => u32_at(table, offset + 1)
-                .and_then(|n| usize::try_from(n).ok()?.checked_mul(6)?.checked_add(9)),
+        let (format, needed) = match format {
+            0 => (
+                FdSelectFormat::PerGlyph,
+                Some(1 + self.glyph_count as usize),
+            ),
+            3 => (
+                FdSelectFormat::Ranges,
+                u16_at(table, offset + 1).map(|n| 5 + 3 * usize::from(n)),
+            ),
+            4 if self.version == Version::Cff2 => (
+                FdSelectFormat::WideRanges,
+                u32_at(table, offset + 1)
+                    .and_then(|n| usize::try_from(n).ok()?.checked_mul(6)?.checked_add(9)),
+            ),
             _ => return Err(Error::Invalid("CFF FDSelect format")),
         };
         if needed.is_none_or(|n| offset.checked_add(n).is_none_or(|end| end > table.len())) {
@@ -678,7 +703,14 @@ impl Cff {
                         coded = code + 1;
                     }
                 }
-                (offset as u16, coded)
+                (
+                    if offset == 0 {
+                        EncodingKind::Standard
+                    } else {
+                        EncodingKind::Expert
+                    },
+                    coded,
+                )
             }
             _ => {
                 let mut r = Reader::at(table, offset)?;
@@ -720,7 +752,7 @@ impl Cff {
                         }
                     }
                 }
-                (2, coded)
+                (EncodingKind::Custom, coded)
             }
         };
         Ok((coded > 0).then_some(Encoding { id, glyphs }))
@@ -953,47 +985,44 @@ fn region_scalar(fvar_axes: u16, axes: u16, axis: &mut Reader<'_>) -> Result<Fix
 fn fd_index(table: &[u8], select: FdSelect, glyph: u32) -> Option<usize> {
     let at = select.offset + 1;
     match select.format {
-        0 => table
+        FdSelectFormat::PerGlyph => table
             .get(at + usize::try_from(glyph).ok()?)
             .map(|&fd| usize::from(fd)),
-        3 => {
-            let count = usize::from(u16_at(table, at)?);
-            let (mut low, mut high) = (0, count);
-            while low < high {
-                let mid = low + (high - low) / 2;
-                let range = at + 2 + 3 * mid;
-                let first = u32::from(u16_at(table, range)?);
-                let next = u32::from(u16_at(table, range + 3)?);
-                if glyph < first {
-                    high = mid;
-                } else if glyph >= next {
-                    low = mid + 1;
-                } else {
-                    return table.get(range + 2).map(|&fd| usize::from(fd));
-                }
-            }
-            None
-        }
-        4 => {
-            let count = usize::try_from(u32_at(table, at)?).ok()?;
-            let (mut low, mut high) = (0, count);
-            while low < high {
-                let mid = low + (high - low) / 2;
-                let range = at + 4 + 6 * mid;
-                let first = u32_at(table, range)?;
-                let next = u32_at(table, range + 6)?;
-                if glyph < first {
-                    high = mid;
-                } else if glyph >= next {
-                    low = mid + 1;
-                } else {
-                    return u16_at(table, range + 4).map(usize::from);
-                }
-            }
-            None
-        }
-        _ => None,
+        FdSelectFormat::Ranges => fd_ranges::<false>(table, at, glyph),
+        FdSelectFormat::WideRanges => fd_ranges::<true>(table, at, glyph),
     }
+}
+
+fn fd_ranges<const WIDE: bool>(table: &[u8], at: usize, glyph: u32) -> Option<usize> {
+    let read = |at| {
+        if WIDE {
+            u32_at(table, at)
+        } else {
+            u16_at(table, at).map(u32::from)
+        }
+    };
+    let field = if WIDE { 4 } else { 2 };
+    let width = if WIDE { 6 } else { 3 };
+    let mut low = 0;
+    let mut high = usize::try_from(read(at)?).ok()?;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let range = at + field + width * mid;
+        let first = read(range)?;
+        let next = read(range + width)?;
+        if glyph < first {
+            high = mid;
+        } else if glyph >= next {
+            low = mid + 1;
+        } else {
+            return if WIDE {
+                u16_at(table, range + field).map(usize::from)
+            } else {
+                table.get(range + field).copied().map(usize::from)
+            };
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1003,7 +1032,7 @@ mod authoring;
 #[cfg(test)]
 mod tests {
     use super::authoring::{CffProgram, charstring, number};
-    use super::{Cff, FdSelect, HintDict, Version, dict, fd_index, region_scalar};
+    use super::{Cff, FdSelect, FdSelectFormat, HintDict, Version, dict, fd_index, region_scalar};
     use crate::fixed::Scale;
     use crate::outline::Outline;
     use crate::read::Reader;
@@ -1420,7 +1449,7 @@ mod tests {
         let table = [3, 0, 2, 0, 0, 2, 0, 2, 0, 0, 5];
         let select = FdSelect {
             offset: 0,
-            format: 3,
+            format: FdSelectFormat::Ranges,
         };
         assert_eq!(
             (0..6)
@@ -1434,7 +1463,7 @@ mod tests {
                 &per_glyph,
                 FdSelect {
                     offset: 0,
-                    format: 0
+                    format: FdSelectFormat::PerGlyph
                 },
                 0
             ),
@@ -1445,7 +1474,7 @@ mod tests {
                 &per_glyph,
                 FdSelect {
                     offset: 0,
-                    format: 0
+                    format: FdSelectFormat::PerGlyph
                 },
                 2
             ),
