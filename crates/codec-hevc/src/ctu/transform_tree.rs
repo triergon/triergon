@@ -179,7 +179,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         }
         if cbf_luma {
             self.set_blk_area(x0, y0, n, n, |b| {
-                b.flags = b.flags.union(BlockFlags::NONZERO)
+                b.flags = b.flags.union(BlockFlags::NONZERO);
             });
             self.residual(cu, x0, y0, log2, 0, luma_mode);
         }

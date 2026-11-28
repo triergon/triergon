@@ -331,7 +331,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         if bypass {
             self.st.any_nofilter = true;
             self.set_blk_area(x0, y0, n, n, |b| {
-                b.flags = b.flags.union(BlockFlags::NO_FILTER)
+                b.flags = b.flags.union(BlockFlags::NO_FILTER);
             });
         }
         // Final QpY for this CU (deblocking, prediction of later groups).
