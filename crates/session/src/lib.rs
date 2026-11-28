@@ -10,7 +10,7 @@
     clippy::expect_used
 )]
 
-pub mod audio;
+mod audio;
 #[cfg(feature = "codecs")]
 pub mod compat {
     //! Optional decoder policies.
@@ -36,7 +36,7 @@ mod queue;
 mod track;
 mod video;
 
-pub use audio::{AudioSession, PcmBlock, PcmForm, Planar, Planes};
+pub use audio::{AudioSession, DEFAULT_LEAD_NS, PcmBlock, PcmForm, Planar, Planes};
 pub use discard::Discard;
 pub use lane::OnRefusal;
 pub use queue::{FeedError, QueueLimits};

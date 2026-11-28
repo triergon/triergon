@@ -256,7 +256,7 @@ fn audio_is_paced_by_clock_minus_lead_and_flush_discards_it() {
             .feed(&[48, 10 + i as u8], Some(pts * 1_000_000))
             .unwrap();
     }
-    let lead = triergon_session::audio::DEFAULT_LEAD_NS;
+    let lead = triergon_session::DEFAULT_LEAD_NS;
     assert_eq!(lead, 120_000_000);
     let mut block = PcmBlock::default();
     assert_eq!(

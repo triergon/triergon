@@ -13,8 +13,8 @@ native library.
 
 ```rust
 use triergon_session::{
-    AudioSession, DynAudioDecoder, DynVideoDecoder, FeedError, PcmBlock, QueueLimits,
-    VideoSession, audio,
+    AudioSession, DEFAULT_LEAD_NS, DynAudioDecoder, DynVideoDecoder, FeedError,
+    PcmBlock, QueueLimits, VideoSession,
 };
 
 // With the `codecs` feature the decoders come from `video_decoder(VideoCodec::H264)` and
@@ -37,7 +37,7 @@ fn play(
         if let Some(picture) = video.latest() { /* sequence, generation, pts, rgba */ }
     }
     let mut pcm = PcmBlock::default();
-    audio.pull(Some(clock_ns), audio::DEFAULT_LEAD_NS, &mut pcm);
+    audio.pull(Some(clock_ns), DEFAULT_LEAD_NS, &mut pcm);
     Ok(())
 }
 ```
@@ -100,7 +100,7 @@ configuration takes ADTS packets. Use `aac_access_units_in` when the packet's sa
 description supplies a different configuration.
 
 Feed the original container packets to a configured raw AAC-LC `TrackDecoder`.
-For AAC framed by `triergon_framing::access::AccessUnits`, use
+For AAC framed by `triergon_framing::compat::nal::access::AccessUnits`, use
 `audio_decoder(AudioCodec::Aac, &[])` or `audio_decoder_in` to decode its ADTS
 access units.
 
@@ -133,7 +133,7 @@ The `mix` module holds the stereo downmix and the s16 conversion.
   either is unknown). `Published::sequence` increases across generations so a
   texture cache never confuses streams.
 - **Audio timing.** `pull` decodes queued units whose PTS minus `lead_ns` has
-  been reached. The caller passes the lead; `audio::DEFAULT_LEAD_NS` is 120 ms.
+  been reached. The caller passes the lead. `DEFAULT_LEAD_NS` is 120 ms.
   A sample-rate change ends the current block.
 - **Lifecycle.** Both lanes share one vocabulary. `load(Some(decoder))` starts a new
   stream and `load(None)` unloads the lane (`SessionState::Idle`, and no picture);
