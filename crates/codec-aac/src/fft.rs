@@ -172,6 +172,13 @@ fn bfly4(r: [f32; 4], i: [f32; 4]) -> ([f32; 4], [f32; 4]) {
 /// DCT-IV of even length `m` via an m/2-point complex FFT.
 #[derive(Debug)]
 pub(crate) struct Dct4 {
+    kernel: DctKernel,
+    /// y split as in `run_split` (for `run`)
+    ye: Vec<f32>,
+    yo: Vec<f32>,
+}
+#[derive(Debug)]
+struct DctKernel {
     m: usize,
     fft: Fft,
     /// pre-twiddle exp(-i pi (n + 1/4) / m) * scale
@@ -185,9 +192,6 @@ pub(crate) struct Dct4 {
     ti: Vec<f32>,
     re: Vec<f32>,
     im: Vec<f32>,
-    /// y split as in `run_split` (for `run`)
-    ye: Vec<f32>,
-    yo: Vec<f32>,
 }
 
 impl Dct4 {
@@ -208,15 +212,17 @@ impl Dct4 {
         let post = [tw(f64::cos, 0.0, 1.0), tw(f64::sin, 0.0, 1.0)];
         let z = vec![0.0; h];
         Dct4 {
-            m,
-            fft,
-            pre,
-            src,
-            post,
-            tr: z.clone(),
-            ti: z.clone(),
-            re: z.clone(),
-            im: z.clone(),
+            kernel: DctKernel {
+                m,
+                fft,
+                pre,
+                src,
+                post,
+                tr: z.clone(),
+                ti: z.clone(),
+                re: z.clone(),
+                im: z.clone(),
+            },
             ye: z.clone(),
             yo: z,
         }
@@ -229,6 +235,22 @@ impl Dct4 {
     /// and, for odd log2(m/2), the post-twiddle fused with the last stage: every pass but the
     /// gather is a contiguous loop.
     pub(crate) fn run_split(&mut self, x: &[f32], ye: &mut [f32], yo: &mut [f32]) {
+        self.kernel.run(x, ye, yo);
+    }
+
+    /// Gives DCT-IV output in natural order.
+    pub(crate) fn run(&mut self, x: &[f32], y: &mut [f32]) {
+        self.kernel.run(x, &mut self.ye, &mut self.yo);
+        let m = self.kernel.m;
+        for (k, (&even, &odd)) in self.ye.iter().zip(&self.yo).enumerate() {
+            y[2 * k] = even;
+            y[m - 1 - 2 * k] = odd;
+        }
+    }
+}
+
+impl DctKernel {
+    fn run(&mut self, x: &[f32], ye: &mut [f32], yo: &mut [f32]) {
         let m = self.m;
         let h = m / 2;
         let x = &x[..m];
@@ -262,18 +284,6 @@ impl Dct4 {
         } else {
             kernels::post(re, im, qr, qi, ye, yo);
         }
-    }
-
-    /// y[k] = scale * sum_n x[n] cos(pi/m (n+1/2)(k+1/2)).
-    pub(crate) fn run(&mut self, x: &[f32], y: &mut [f32]) {
-        let (mut ye, mut yo) = (std::mem::take(&mut self.ye), std::mem::take(&mut self.yo));
-        self.run_split(x, &mut ye, &mut yo);
-        let m = self.m;
-        for (k, (&e, &o)) in ye.iter().zip(&yo).enumerate() {
-            y[2 * k] = e;
-            y[m - 1 - 2 * k] = o;
-        }
-        (self.ye, self.yo) = (ye, yo);
     }
 }
 
