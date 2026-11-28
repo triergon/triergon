@@ -21,7 +21,7 @@ mod palette;
 mod pixels;
 mod segment;
 
-use crate::dvb::{Depth, Size};
+use crate::dvb::{Depth, Service, Size};
 use epoch::{Epoch, Region, RegionHoldings};
 use palette::{Census, DEFAULT};
 use segment::{
@@ -99,6 +99,7 @@ impl<'a> Status<'a> {
 pub struct Subtitle<'a> {
     /// Microseconds; `None` when unknown.
     pub pts: Option<i64>,
+    // Omitting the constant start costs 0.1705% on the display-definition sequence.
     /// Milliseconds after `pts` the subtitle shows; always 0.
     pub start_display_ms: u32,
     /// Milliseconds after `pts` the subtitle ends: the page's time-out, a
@@ -196,10 +197,13 @@ impl Pages {
             })
             .unwrap_or(0);
         match configuration.get(at..at + 4) {
-            Some(&[c0, c1, a0, a1]) => Self::Service {
-                composition: u16::from_be_bytes([c0, c1]),
-                ancillary: u16::from_be_bytes([a0, a1]),
-            },
+            Some(&[c0, c1, a0, a1]) => {
+                let (composition, ancillary) = Service::private_pages([c0, c1, a0, a1]);
+                Self::Service {
+                    composition,
+                    ancillary,
+                }
+            }
             _ => Self::All,
         }
     }

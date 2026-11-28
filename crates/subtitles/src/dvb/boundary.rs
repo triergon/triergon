@@ -16,6 +16,13 @@ pub struct Service {
     pub subtitling_type: u8,
 }
 
+impl Service {
+    /// The page pair at the start of Matroska's private data.
+    pub(super) fn private_pages([c0, c1, a0, a1]: [u8; 4]) -> (u16, u16) {
+        (u16::from_be_bytes([c0, c1]), u16::from_be_bytes([a0, a1]))
+    }
+}
+
 /// How a packet's payload holds its segments; declared, never detected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PacketEnvelope {
@@ -139,12 +146,14 @@ impl SourceConfiguration {
         if bytes.len() != 5 {
             return Err(Error::Invalid("DVB source private length"));
         }
+        let (composition_page, ancillary_page) =
+            Service::private_pages([bytes[0], bytes[1], bytes[2], bytes[3]]);
         Ok(Self {
             original: original.clone(),
             source: ConfigurationSource::MatroskaCodecPrivate,
             service: Service {
-                composition_page: u16::from_be_bytes([bytes[0], bytes[1]]),
-                ancillary_page: u16::from_be_bytes([bytes[2], bytes[3]]),
+                composition_page,
+                ancillary_page,
                 subtitling_type: bytes[4],
             },
             clock,
