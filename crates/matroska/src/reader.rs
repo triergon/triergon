@@ -524,9 +524,27 @@ impl Reader {
     pub fn configuration(&self) -> Option<&Configuration> {
         self.stream.configuration.as_ref()
     }
-    /// The seek in progress, until its [`Event::Seek`] receipt has been returned.
-    pub fn pending_seek(&self) -> Option<SeekRequest> {
+    fn pending_track_seek(&self) -> Option<SeekRequest> {
         self.control.seek().map(Seek::request)
+    }
+    /// The request in progress, identified by TrackNumber and its nanosecond
+    /// target, until the reader returns its [`Event::Seek`] receipt.
+    pub fn pending_seek(&self) -> Option<triergon_core::container::SeekRequest> {
+        use triergon_core::container::{SeekPolicy, SeekRequest, TrackId};
+        let request = self.pending_track_seek()?;
+        Some(SeekRequest {
+            track: TrackId(self.tracks().get(request.track)?.number),
+            target: triergon_core::Time::from_ticks(
+                i128::from(request.requested_ns),
+                triergon_core::TimeBase::NANOSECONDS,
+            )
+            .ok()?,
+            policy: if request.playback_preroll {
+                SeekPolicy::PlaybackPreroll
+            } else {
+                SeekPolicy::PreviousRandomAccess
+            },
+        })
     }
     /// The tracks of the current configuration; empty until Tracks has been read.
     pub fn tracks(&self) -> &[crate::track::Track] {

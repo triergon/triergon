@@ -252,11 +252,13 @@ fn legacy_projection_refusal_keeps_following_seek_io_receipt_and_source_state() 
 }
 #[test]
 fn legacy_projection_pending_seek_refusal_is_nonsticky_and_same_seek_can_finish() {
+    use triergon_core::container::{SeekPolicy, SeekRequest as ContainerSeekRequest, TrackId};
+
     let (mut reader, _) = open(plain(), 1, None);
-    let request = SeekRequest {
-        track: 0,
-        requested_ns: 0,
-        playback_preroll: false,
+    let request = ContainerSeekRequest {
+        track: TrackId(1),
+        target: triergon_core::Time::new(0, 1).unwrap(),
+        policy: SeekPolicy::PreviousRandomAccess,
     };
     reader.reader.seek_previous(0, 0).unwrap();
     let token = reader.reader.request().token;

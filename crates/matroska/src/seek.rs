@@ -36,7 +36,7 @@ pub(crate) struct Cue {
 
 /// A seek on one video track of a [`Reader`](crate::Reader).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SeekRequest {
+pub(crate) struct SeekRequest {
     /// Index of the video track in [`Configuration::tracks`](crate::Configuration::tracks).
     pub track: usize,
     /// Target presentation time in nanoseconds.

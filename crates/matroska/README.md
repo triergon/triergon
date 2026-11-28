@@ -100,6 +100,8 @@ generic code and inside `triergon::AnyReader`:
 floors the target to nanoseconds and calls `seek_previous` for
 `SeekPolicy::PreviousRandomAccess` or `seek_for_playback` for
 `SeekPolicy::PlaybackPreroll`.
+`Reader::pending_seek` returns the in-progress core `SeekRequest` with its
+TrackNumber, nanosecond target and seek policy until the receipt is returned.
 
 ## Features
 

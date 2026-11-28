@@ -355,7 +355,7 @@ impl<R: Read> BlockingReader<R> {
     /// pending, with retryable [`Error::Backpressure`] when the pool is full of
     /// packets the caller holds, and with the error of malformed or refused input.
     pub fn next_typed_packet(&mut self, cancel: &AtomicBool) -> Result<Option<TypedPacket>> {
-        if self.reader.pending_seek().is_some() {
+        if self.reader.pending_track_seek().is_some() {
             return Err(Error::Invalid("pending seek must be completed"));
         }
         loop {
@@ -370,7 +370,7 @@ impl<R: Read> BlockingReader<R> {
     /// reads it. Fails with [`Error::Unsupported`] for a packet whose BlockGroup
     /// carries block additions or CodecState.
     pub fn next_packet(&mut self, cancel: &AtomicBool) -> Result<Option<crate::packet::Packet>> {
-        if self.reader.pending_seek().is_some() {
+        if self.reader.pending_track_seek().is_some() {
             return Err(Error::Invalid("pending seek must be completed"));
         }
         loop {
