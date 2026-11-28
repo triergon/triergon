@@ -66,22 +66,6 @@ pub(crate) fn prepare(root: &Path) -> R<()> {
     Ok(())
 }
 
-fn crc(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for byte in bytes {
-        crc ^= u32::from(*byte) << 24;
-        for _ in 0..8 {
-            crc = (crc << 1)
-                ^ if crc & 0x8000_0000 != 0 {
-                    0x04c1_1db7
-                } else {
-                    0
-                };
-        }
-    }
-    crc
-}
-
 fn controls(bytes: &[u8]) -> R<Vec<(&'static str, Vec<u8>)>> {
     let mut indices = Vec::new();
     let mut started = false;
@@ -134,7 +118,7 @@ fn controls(bytes: &[u8]) -> R<Vec<(&'static str, Vec<u8>)>> {
         let mut section = ts[at..at + length - 4].to_vec();
         section.extend_from_slice(&[6, 0xe1, 1, 0xf0, 0]);
         section[2] += 5;
-        section.extend_from_slice(&crc(&section).to_be_bytes());
+        section.extend_from_slice(&crate::fixtures::crc32_mpeg(&section).to_be_bytes());
         ts[at..at + section.len()].copy_from_slice(&section);
     }
     result.push(("ambiguous", edited));
@@ -264,9 +248,8 @@ fn generate(root: &Path, fate: &Path, reference: Option<&Path>) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[test]
     fn crc_matches_mpeg_check_value() {
-        assert_eq!(crc(b"123456789"), 0x0376_e6e7);
+        assert_eq!(crate::fixtures::crc32_mpeg(b"123456789"), 0x0376_e6e7);
     }
 }

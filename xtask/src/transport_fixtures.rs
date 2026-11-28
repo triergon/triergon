@@ -243,19 +243,7 @@ impl Transport {
     }
 
     fn section(&mut self, pid: u16, mut section: Vec<u8>) {
-        let mut crc = u32::MAX;
-        for byte in &section {
-            crc ^= u32::from(*byte) << 24;
-            for _ in 0..8 {
-                crc = (crc << 1)
-                    ^ if crc & 0x8000_0000 != 0 {
-                        0x04c1_1db7
-                    } else {
-                        0
-                    };
-            }
-        }
-        section.extend_from_slice(&crc.to_be_bytes());
+        section.extend_from_slice(&crate::fixtures::crc32_mpeg(&section).to_be_bytes());
         section.insert(0, 0);
         self.payload(pid, &section);
     }

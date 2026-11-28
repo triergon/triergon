@@ -1,29 +1,11 @@
 //! Authored XLL recovery syntax with an optional core, without coded XLL samples.
+use crate::fixtures::BitWriter;
+
 use super::{Codec, Input, PID, Path, R, Transport, Value, part};
-
-pub(super) struct Bits {
-    pub(super) bytes: Vec<u8>,
-    pub(super) at: usize,
-}
-
-impl Bits {
-    pub(super) fn put(&mut self, width: usize, value: u32) {
-        for bit in (0..width).rev() {
-            self.bytes[self.at / 8] |= ((value >> bit) as u8 & 1) << (7 - self.at % 8);
-            self.at += 1;
-        }
-    }
-}
 
 pub(super) fn crc(bytes: &mut [u8]) {
     let end = bytes.len() - 2;
-    let mut value = u16::MAX;
-    for &byte in &bytes[..end] {
-        value ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            value = (value << 1) ^ if value & 0x8000 != 0 { 0x1021 } else { 0 };
-        }
-    }
+    let value = crate::fixtures::crc16(&bytes[..end], u16::MAX, 0x1021);
     bytes[end..].copy_from_slice(&value.to_be_bytes());
 }
 
@@ -34,9 +16,9 @@ pub(super) fn frame(long: bool, tag: u8, core: bool) -> Vec<u8> {
     const XLL_BYTES: u32 = 400;
     let header_bytes = if long { 32 } else { 28 };
     let size_bits = if long { 20 } else { 16 };
-    let mut bits = Bits {
-        bytes: vec![0; header_bytes + XLL_BYTES as usize],
-        at: 0,
+    let mut bits = BitWriter {
+        data: vec![0; header_bytes + XLL_BYTES as usize],
+        count: 0,
     };
     for (width, value) in [
         (32, 0x6458_2025),
@@ -56,9 +38,9 @@ pub(super) fn frame(long: bool, tag: u8, core: bool) -> Vec<u8> {
         (1, 0), // No mixing.
         (size_bits, XLL_BYTES - 1),
     ] {
-        bits.put(width, value);
+        bits.put(value, width);
     }
-    let descriptor_end = bits.at + if long { 14 * 8 } else { 12 * 8 };
+    let descriptor_end = bits.count + if long { 14 * 8 } else { 12 * 8 };
     for (width, value) in [
         (9, if long { 13 } else { 11 }),
         (3, 0),  // Asset zero.
@@ -83,17 +65,17 @@ pub(super) fn frame(long: bool, tag: u8, core: bool) -> Vec<u8> {
         (3, 0),         // DTS-HD stream ID.
         (2, 0),         // Primary decoder; no Rev2 DRC.
     ] {
-        bits.put(width, value);
+        bits.put(value, width);
     }
-    assert!(bits.at <= descriptor_end);
-    bits.at = descriptor_end;
-    bits.put(1, u32::from(core));
+    assert!(bits.count <= descriptor_end);
+    bits.count = descriptor_end;
+    bits.flag(core);
     if core {
-        bits.put(5, 0); // External core, default extension/asset mapping.
+        bits.put(0, 5); // External core, default extension/asset mapping.
     }
-    assert!(bits.at <= (header_bytes - 2) * 8);
-    crc(&mut bits.bytes[5..header_bytes]);
-    bits.at = header_bytes * 8;
+    assert!(bits.count <= (header_bytes - 2) * 8);
+    crc(&mut bits.data[5..header_bytes]);
+    bits.count = header_bytes * 8;
     for (width, value) in [
         (32, 0x41a2_9547),
         (4, 0),  // XLL version 1.
@@ -108,12 +90,12 @@ pub(super) fn frame(long: bool, tag: u8, core: bool) -> Vec<u8> {
         (1, 0), // No scalable LSBs.
         (5, 1), // Four-bit channel masks.
     ] {
-        bits.put(width, value);
+        bits.put(value, width);
     }
-    assert!(bits.at <= (header_bytes + 14) * 8);
-    crc(&mut bits.bytes[header_bytes + 4..header_bytes + 16]);
-    bits.bytes[header_bytes + 16..].fill(tag);
-    bits.bytes
+    assert!(bits.count <= (header_bytes + 14) * 8);
+    crc(&mut bits.data[header_bytes + 4..header_bytes + 16]);
+    bits.data[header_bytes + 16..].fill(tag);
+    bits.data
 }
 
 pub(super) fn seek_cases(

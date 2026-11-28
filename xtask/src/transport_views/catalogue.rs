@@ -159,14 +159,7 @@ fn section(tag: u8, identity: u16, version: u8, body: &[u8]) -> Vec<u8> {
     bytes.extend(identity.to_be_bytes());
     bytes.extend([0xc1 | version << 1, 0, 0]);
     bytes.extend(body);
-    let mut crc = u32::MAX;
-    for &byte in &bytes {
-        crc ^= u32::from(byte) << 24;
-        for _ in 0..8 {
-            crc = (crc << 1) ^ if crc >> 31 == 1 { 0x04c11db7 } else { 0 };
-        }
-    }
-    bytes.extend(crc.to_be_bytes());
+    bytes.extend(crate::fixtures::crc32_mpeg(&bytes).to_be_bytes());
     bytes
 }
 

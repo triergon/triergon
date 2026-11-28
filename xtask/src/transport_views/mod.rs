@@ -6,7 +6,6 @@ mod packets;
 mod signatures;
 mod time;
 
-use std::fs;
 use std::path::Path;
 
 pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
@@ -14,18 +13,12 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
         return signatures::write_manifest(root);
     }
     if args == ["fixtures", "catalogue-packets"] {
-        let paths = crate::corpus::Paths {
-            root: root.into(),
-            out: root.into(),
-        };
+        let paths = crate::corpus::Paths::at(root);
         println!("{}", fixtures(&paths)?);
         return Ok(());
     }
     if args.first().is_some_and(|arg| arg == "fixtures") {
-        fixtures(&crate::corpus::Paths {
-            root: root.into(),
-            out: root.into(),
-        })?;
+        fixtures(&crate::corpus::Paths::at(root))?;
     }
     crate::framing_views::command(root, args, "transport-views")
 }
@@ -42,12 +35,5 @@ pub(crate) fn fixtures(paths: &crate::corpus::Paths) -> Result<String, String> {
 }
 
 fn write(dir: &Path, name: &str, data: &[u8]) -> Result<(), String> {
-    let path = dir.join(name);
-    if fs::read(&path).as_deref().ok() != Some(data) {
-        // Multiple host prepares can share the same fixture directory.
-        let pending = path.with_extension(format!("{}.partial", std::process::id()));
-        fs::write(&pending, data).map_err(|e| format!("{}: {e}", pending.display()))?;
-        fs::rename(&pending, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    Ok(())
+    crate::files::write_if_changed(&dir.join(name), data).map(|_| ())
 }

@@ -1206,25 +1206,18 @@ fn extension_substream(index: u32, long: bool, asset_bytes: usize) -> Vec<u8> {
     let frame_bytes = header_bytes + asset_bytes;
     let mut bytes = vec![0; frame_bytes];
     bytes[..5].copy_from_slice(&[0x64, 0x58, 0x20, 0x25, 0xa5]);
-    let mut position = 40;
-    for (width, value) in [
-        (2, index),
-        (1, u32::from(long)),
-        (if long { 12 } else { 8 }, header_bytes as u32 - 1),
-        (if long { 20 } else { 16 }, frame_bytes as u32 - 1),
-    ] {
-        for bit in (0..width).rev() {
-            bytes[position / 8] |= ((value >> bit) as u8 & 1) << (7 - position % 8);
-            position += 1;
-        }
-    }
-    let mut crc: u16 = 0xffff;
-    for &byte in &bytes[5..header_bytes - 2] {
-        crc ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x1021 } else { 0 };
-        }
-    }
+    let mut bits = crate::fixtures::BitWriter {
+        data: bytes,
+        count: 40,
+    };
+    bits.fields(&[
+        (index, 2),
+        (u32::from(long), 1),
+        (header_bytes as u32 - 1, if long { 12 } else { 8 }),
+        (frame_bytes as u32 - 1, if long { 20 } else { 16 }),
+    ]);
+    let mut bytes = bits.data;
+    let crc = crate::fixtures::crc16(&bytes[5..header_bytes - 2], u16::MAX, 0x1021);
     bytes[header_bytes - 2..header_bytes].copy_from_slice(&crc.to_be_bytes());
     bytes[header_bytes..header_bytes + 8]
         .copy_from_slice(&[0x11, 0x8a, 0x95, 0xe1, 0x35, 0x55, 0x8c, 0x01]);

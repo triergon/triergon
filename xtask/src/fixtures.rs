@@ -90,12 +90,22 @@ pub struct BitWriter {
 impl BitWriter {
     pub fn put(&mut self, value: u32, width: usize) {
         for bit in (0..width).rev() {
-            if self.count.is_multiple_of(8) {
+            if self.count / 8 == self.data.len() {
                 self.data.push(0);
             }
             self.data[self.count / 8] |= ((value >> bit) as u8 & 1) << (7 - self.count % 8);
             self.count += 1;
         }
+    }
+
+    pub fn flag(&mut self, value: bool) {
+        self.put(u32::from(value), 1);
+    }
+
+    pub fn pad_to(&mut self, count: usize) {
+        assert!(count >= self.count);
+        self.data.resize(count.div_ceil(8), 0);
+        self.count = count;
     }
 
     pub fn fields(&mut self, list: &[(u32, usize)]) {
@@ -107,4 +117,31 @@ impl BitWriter {
     pub fn align(&mut self) {
         self.put(0, (8 - self.count % 8) % 8);
     }
+}
+
+/// MSB-first CRC of a transport section.
+pub fn crc32_mpeg(bytes: &[u8]) -> u32 {
+    crc32_mpeg_from(bytes, u32::MAX)
+}
+
+/// The MPEG polynomial with the given initial state.
+pub fn crc32_mpeg_from(bytes: &[u8], mut crc: u32) -> u32 {
+    for &byte in bytes {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = (crc << 1) ^ ((crc >> 31) * 0x04c1_1db7);
+        }
+    }
+    crc
+}
+
+/// MSB-first sixteen-bit CRC with the given initial state and polynomial.
+pub fn crc16(bytes: &[u8], mut crc: u16, polynomial: u16) -> u16 {
+    for &byte in bytes {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            crc = (crc << 1) ^ ((crc >> 15) * polynomial);
+        }
+    }
+    crc
 }

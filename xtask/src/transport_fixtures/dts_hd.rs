@@ -12,34 +12,6 @@ const MULTI_FEATURE: &str = "mpegts-dts-hd-extensions";
 const DIRECTORY: &str = "fixtures-mpegts-dts-hd-grouped";
 const OPERATION: &str = "mpegts-dts-hd-source-access-units";
 
-struct Bits(Vec<bool>);
-
-impl Bits {
-    fn put(&mut self, width: usize, value: usize) {
-        assert!(
-            width <= usize::BITS as usize && (width == usize::BITS as usize || value < 1 << width)
-        );
-        self.0
-            .extend((0..width).rev().map(|bit| value & (1 << bit) != 0));
-    }
-
-    fn pad(&mut self, length: usize) {
-        assert!(self.0.len() <= length);
-        self.0.resize(length, false);
-    }
-
-    fn bytes(&self) -> Vec<u8> {
-        assert_eq!(self.0.len() % 8, 0);
-        self.0
-            .chunks_exact(8)
-            .map(|bits| {
-                bits.iter()
-                    .fold(0, |byte, bit| (byte << 1) | u8::from(*bit))
-            })
-            .collect()
-    }
-}
-
 /// TS 102 114 V1.6.1 Tables 7-2, 7-5..7-7 and Annex B. Asset bytes are
 /// deliberately opaque: these are framing controls, not decoder vectors.
 fn extension(
@@ -51,7 +23,7 @@ fn extension(
 ) -> Vec<u8> {
     let header_bytes = if long { 288 } else { 32 };
     let size_bits = if long { 20 } else { 16 };
-    let mut header = Bits(Vec::new());
+    let mut header = crate::fixtures::BitWriter::default();
     for (width, value) in [
         (32, 0x6458_2025),
         (8, 0xa5),
@@ -61,7 +33,7 @@ fn extension(
         (size_bits, header_bytes + asset_bytes - 1),
         (1, usize::from(timing.is_some())),
     ] {
-        header.put(width, value);
+        header.put(value as u32, width);
     }
     if let Some((clock, duration)) = timing {
         for (width, value) in [
@@ -74,14 +46,14 @@ fn extension(
             (8, 1),
             (1, 0), // Active asset; no mixing.
         ] {
-            header.put(width, value);
+            header.put(value as u32, width);
         }
     }
-    header.put(size_bits, asset_bytes - 1);
-    let mut asset = Bits(Vec::new());
+    header.put((asset_bytes - 1) as u32, size_bits);
     let asset_header_bytes = if timing.is_some() { 10 } else { 6 };
-    asset.put(9, asset_header_bytes - 1);
-    asset.put(3, 0);
+    let asset_end = header.count + asset_header_bytes as usize * 8;
+    header.put(asset_header_bytes - 1, 9);
+    header.put(0, 3);
     if timing.is_some() {
         let rate_code = match timing.map(|(clock, _)| clock) {
             Some(0) => 2,
@@ -99,7 +71,7 @@ fn extension(
             (1, 0),
             (3, 0), // Speaker feed; no remapping.
         ] {
-            asset.put(width, value);
+            header.put(value as u32, width);
         }
     }
     for (width, value) in [
@@ -112,21 +84,13 @@ fn extension(
         (1, 0),
         (1, 0),
     ] {
-        asset.put(width, value);
+        header.put(value as u32, width);
     }
-    asset.pad(asset_header_bytes * 8);
-    header.0.extend(asset.0);
-    header.put(1, 0); // No backward compatible core.
-    header.pad((header_bytes - 2) * 8);
-    let mut bytes = header.bytes();
-    let mut crc = u16::MAX;
-    for &byte in &bytes[5..] {
-        crc ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x1021 } else { 0 };
-        }
-    }
-    bytes.extend(crc.to_be_bytes());
+    header.pad_to(asset_end);
+    header.flag(false); // No backward compatible core.
+    header.pad_to((header_bytes - 2) * 8);
+    let mut bytes = header.data;
+    bytes.extend(crate::fixtures::crc16(&bytes[5..], u16::MAX, 0x1021).to_be_bytes());
     bytes.resize(header_bytes + asset_bytes, marker);
     bytes
 }
