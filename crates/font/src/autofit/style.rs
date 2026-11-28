@@ -85,6 +85,31 @@ pub(crate) fn clusters(text: &'static str) -> impl Iterator<Item = Option<char>>
     })
 }
 
+/// The reference and overshoot medians, or the median of whichever sample
+/// is present. An overshoot on the wrong side collapses to their mean.
+pub(super) fn blue_positions(
+    reference: &mut [i64],
+    overshoot: &mut [i64],
+    overshoot_above: bool,
+) -> Option<(i64, i64)> {
+    let median = |values: &mut [i64]| {
+        values.sort_unstable();
+        values.get(values.len() / 2).copied()
+    };
+    match (median(reference), median(overshoot)) {
+        (None, None) => None,
+        (Some(value), None) | (None, Some(value)) => Some((value, value)),
+        (Some(reference), Some(shoot)) => {
+            if shoot != reference && overshoot_above != (shoot > reference) {
+                let mean = crate::fixed::wrap32::wrap(shoot + reference) / 2;
+                Some((mean, mean))
+            } else {
+                Some((reference, shoot))
+            }
+        }
+    }
+}
+
 /// The style of each glyph of a face and its `DIGIT`, `NONBASE` and
 /// `HAS_CMAP_ENTRY` bits.
 #[derive(Debug)]

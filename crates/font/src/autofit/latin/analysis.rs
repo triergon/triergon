@@ -599,7 +599,7 @@ pub(super) fn compute_blue_edges(
     let scale = latin.scale;
     let axis = &mut hints.axis[Dimension::Vertical.index()];
     let major_dir = axis.major_dir;
-    charge(work, axis.edges.len() * (latin.blue_count + 1))?;
+    charge(work, axis.edges.len() * (latin.blues.len() + 1))?;
     for edge in axis.edges.iter_mut() {
         if edge.flags.contains(EdgeFlags::NO_BLUE) {
             continue;

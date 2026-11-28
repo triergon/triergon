@@ -44,7 +44,7 @@ pub(in super::super) fn apply(
 /// made positive, wrapping in 32 bits.
 fn stem_width(axis: &Axis, width: i64) -> i64 {
     let mut dist = abs(width);
-    if axis.stems.count > 0 && abs(dist) < 40 {
+    if !axis.stems.widths.is_empty() && abs(dist) < 40 {
         dist = 48;
     } else if dist < 54 {
         dist = wrap(dist + wrap(54 - dist) / 2);
@@ -366,7 +366,9 @@ mod tests {
 
     fn axis(with_widths: bool) -> Axis {
         let mut axis = Axis::EMPTY;
-        axis.stems.count = usize::from(with_widths);
+        if with_widths {
+            axis.stems.widths.push(crate::autofit::hints::Width::ZERO);
+        }
         axis
     }
 

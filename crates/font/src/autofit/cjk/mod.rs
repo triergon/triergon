@@ -14,9 +14,10 @@ pub(super) use fit::apply;
 use super::Face;
 use super::hints::{Dimension, Width};
 use super::latin::{self, Stems};
-use super::style::{MAX_BLUES, MAX_CLUSTERS, clusters};
+use super::style::{MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::STYLES;
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, pix_round, wrap};
+use crate::fixed_list::FixedList;
 use crate::outline::{Outline, OutlinePoint};
 use triergon_core::{Result, WorkBudget};
 
@@ -51,32 +52,22 @@ struct Blue {
 struct Axis {
     scale: i64,
     stems: Stems,
-    blue_count: usize,
-    blues: [Blue; MAX_BLUES],
+    blues: FixedList<Blue, MAX_BLUES>,
 }
 
 impl Axis {
     const EMPTY: Self = Self {
         scale: 0,
         stems: Stems::EMPTY,
-        blue_count: 0,
-        blues: [Blue {
-            reference: Width {
-                org: 0,
-                cur: 0,
-                fit: 0,
-            },
-            shoot: Width {
-                org: 0,
-                cur: 0,
-                fit: 0,
-            },
+        blues: FixedList::new(Blue {
+            reference: Width::ZERO,
+            shoot: Width::ZERO,
             flags: 0,
-        }; MAX_BLUES],
+        }),
     };
 
     fn blues(&self) -> &[Blue] {
-        &self.blues[..self.blue_count]
+        self.blues.as_slice()
     }
 }
 
@@ -134,8 +125,8 @@ impl Metrics {
         for string in STYLES[style].blues {
             let horizontal = string.properties & property::HORIZ != 0;
             let top = string.properties & property::TOP != 0;
-            let (mut fills, mut flats) = ([0_i64; MAX_CLUSTERS], [0_i64; MAX_CLUSTERS]);
-            let (mut fill_count, mut flat_count) = (0, 0);
+            let mut fills = FixedList::<_, MAX_CLUSTERS>::new(0);
+            let mut flats = fills;
             let mut fill = true;
             for c in clusters(string.text) {
                 if c == Some('|') {
@@ -150,52 +141,34 @@ impl Metrics {
                     continue;
                 }
                 let best = extremum(outline.points(), outline.contour_ends(), horizontal, top);
-                let (list, count) = if fill {
-                    (&mut fills, &mut fill_count)
+                if fill {
+                    fills.push(best);
                 } else {
-                    (&mut flats, &mut flat_count)
-                };
-                if *count < MAX_CLUSTERS {
-                    list[*count] = best;
-                    *count += 1;
+                    flats.push(best);
                 }
             }
-            if fill_count == 0 && flat_count == 0 {
+            let Some((reference, shoot)) =
+                blue_positions(fills.as_mut_slice(), flats.as_mut_slice(), !top)
+            else {
                 continue;
-            }
-            // Ascending; equal positions are indistinguishable.
-            fills[..fill_count].sort_unstable();
-            flats[..flat_count].sort_unstable();
-            let (mut reference, mut shoot) = match (fill_count, flat_count) {
-                (_, 0) => (fills[fill_count / 2], fills[fill_count / 2]),
-                (0, _) => (flats[flat_count / 2], flats[flat_count / 2]),
-                _ => (fills[fill_count / 2], flats[flat_count / 2]),
             };
-            // An overshoot on the wrong side of its reference: the mean.
-            if shoot != reference && top != (shoot < reference) {
-                reference = wrap(shoot + reference) / 2;
-                shoot = reference;
-            }
             let dim = if horizontal {
                 Dimension::Horizontal
             } else {
                 Dimension::Vertical
             };
             let axis = &mut self.axis[dim.index()];
-            if axis.blue_count < MAX_BLUES {
-                axis.blues[axis.blue_count] = Blue {
-                    reference: Width {
-                        org: reference,
-                        ..Width::default()
-                    },
-                    shoot: Width {
-                        org: shoot,
-                        ..Width::default()
-                    },
-                    flags: if top { blue::TOP } else { 0 },
-                };
-                axis.blue_count += 1;
-            }
+            axis.blues.push(Blue {
+                reference: Width {
+                    org: reference,
+                    ..Width::default()
+                },
+                shoot: Width {
+                    org: shoot,
+                    ..Width::default()
+                },
+                flags: if top { blue::TOP } else { 0 },
+            });
         }
         Ok(())
     }
@@ -220,7 +193,7 @@ impl Metrics {
     fn scale_dim(&mut self, dim: Dimension, scale: i64) {
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
-        for zone in &mut axis.blues[..axis.blue_count] {
+        for zone in axis.blues.as_mut_slice() {
             zone.reference.cur = mul_fix(zone.reference.org, scale);
             zone.reference.fit = zone.reference.cur;
             zone.shoot.cur = mul_fix(zone.shoot.org, scale);
@@ -315,15 +288,20 @@ mod tests {
         let mut axis = Axis::EMPTY;
         // A top zone with its overshoot 10 units inside its reference at
         // 830 units, and a bottom zone 40 units tall.
-        axis.blues[0] = Blue {
-            flags: blue::TOP,
-            ..Blue::default()
+        let width = |org| super::Width {
+            org,
+            ..super::Width::ZERO
         };
-        axis.blues[0].reference.org = 830;
-        axis.blues[0].shoot.org = 820;
-        axis.blues[1].reference.org = -80;
-        axis.blues[1].shoot.org = -40;
-        axis.blue_count = 2;
+        axis.blues.push(Blue {
+            reference: width(830),
+            shoot: width(820),
+            flags: blue::TOP,
+        });
+        axis.blues.push(Blue {
+            reference: width(-80),
+            shoot: width(-40),
+            ..Blue::default()
+        });
         let metrics = Metrics {
             units_per_em: 1000,
             axis: [Axis::EMPTY, axis],

@@ -25,6 +25,7 @@ mod bytecode;
 mod cff;
 mod cmap;
 mod fixed;
+mod fixed_list;
 mod glyf;
 mod kern;
 mod metrics;

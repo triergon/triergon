@@ -510,12 +510,11 @@ mod tests {
     fn axis(standard: Option<i64>, extra_light: bool) -> Axis {
         let mut axis = Axis::EMPTY;
         if let Some(cur) = standard {
-            axis.stems.widths[0] = Width {
+            axis.stems.widths.push(Width {
                 org: 0,
                 cur,
                 fit: cur,
-            };
-            axis.stems.count = 1;
+            });
         }
         axis.extra_light = extra_light;
         axis

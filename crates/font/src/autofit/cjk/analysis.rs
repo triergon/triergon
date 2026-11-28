@@ -235,7 +235,7 @@ pub(super) fn compute_blue_edges(
     let best_dist0 = mul_fix(i64::from(metrics.units_per_em / 40), scale).min(64 / 2);
     let axis = &mut hints.axis[dim.index()];
     let major_dir = axis.major_dir;
-    charge(work, axis.edges.len() * (cjk.blue_count + 1))?;
+    charge(work, axis.edges.len() * (cjk.blues.len() + 1))?;
     for edge in axis.edges.iter_mut() {
         let fpos = i64::from(edge.fpos);
         let mut best_dist = best_dist0;

@@ -18,9 +18,10 @@ pub(super) use fit::{Glyph, Scope, apply};
 
 use super::Face;
 use super::hints::{Dimension, GlyphHints, Width, sort_and_quantize_widths};
-use super::style::{MAX_BLUES, MAX_CLUSTERS, clusters};
+use super::style::{MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::{SCRIPTS, STYLES};
 use crate::fixed::wrap32::{self, abs, mul_div, mul_fix, pix_round, wrap};
+use crate::fixed_list::FixedList;
 use crate::outline::{Outline, OutlinePoint, PointKind};
 use triergon_core::{Result, WorkBudget};
 
@@ -60,8 +61,7 @@ pub(super) fn constant(units_per_em: u16, value: i64) -> i64 {
 /// latin and CJK writing systems measure alike.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stems {
-    pub(super) count: usize,
-    pub(super) widths: [Width; MAX_WIDTHS],
+    pub(super) widths: FixedList<Width, MAX_WIDTHS>,
     /// Segments closer than this, in font units, share an edge.
     pub(super) edge_distance_threshold: i64,
     pub(super) standard: i64,
@@ -70,18 +70,13 @@ pub(super) struct Stems {
 impl Stems {
     /// None measured, as without a Unicode charmap.
     pub(super) const EMPTY: Self = Self {
-        count: 0,
-        widths: [Width {
-            org: 0,
-            cur: 0,
-            fit: 0,
-        }; MAX_WIDTHS],
+        widths: FixedList::new(Width::ZERO),
         edge_distance_threshold: 0,
         standard: 0,
     };
 
     pub(super) fn widths(&self) -> &[Width] {
-        &self.widths[..self.count]
+        self.widths.as_slice()
     }
 
     /// The stems of both dimensions: the widths of the stems of the first
@@ -116,7 +111,6 @@ impl Stems {
                 analysis::link_segments(&mut hints, dim, units_per_em, &[], work)?;
                 let axis = &mut stems[dim.index()];
                 let segments = hints.axis[dim.index()].segments.view();
-                let mut count = 0;
                 for (index, segment) in (0..segments.len())
                     .map(super::hints::SegmentId)
                     .zip(segments.iter())
@@ -125,22 +119,23 @@ impl Stems {
                     let Some(link) = segment.link.filter(|l| *l > index) else {
                         continue;
                     };
-                    if segments[link].link == Some(index) && count < MAX_WIDTHS {
+                    if segments[link].link == Some(index) {
                         let distance = i64::from(segment.pos) - i64::from(segments[link].pos);
-                        axis.widths[count].org = distance.abs();
-                        count += 1;
+                        axis.widths.push(Width {
+                            org: distance.abs(),
+                            ..Width::ZERO
+                        });
                     }
                 }
                 let threshold = i64::from(units_per_em / 100);
-                axis.count = sort_and_quantize_widths(&mut axis.widths, count, threshold);
+                sort_and_quantize_widths(&mut axis.widths, threshold);
             }
         }
         for axis in &mut stems {
-            axis.standard = if axis.count > 0 {
-                axis.widths[0].org
-            } else {
-                constant(units_per_em, 50)
-            };
+            axis.standard = axis
+                .widths()
+                .first()
+                .map_or(constant(units_per_em, 50), |width| width.org);
             axis.edge_distance_threshold = axis.standard / 5;
         }
         Ok(stems)
@@ -185,8 +180,7 @@ struct Axis {
     stems: Stems,
     /// Whether the standard width is under 5/8 pixel at the size.
     extra_light: bool,
-    blue_count: usize,
-    blues: [Blue; MAX_BLUES],
+    blues: FixedList<Blue, MAX_BLUES>,
 }
 
 impl Axis {
@@ -194,26 +188,17 @@ impl Axis {
         scale: 0,
         stems: Stems::EMPTY,
         extra_light: false,
-        blue_count: 0,
-        blues: [Blue {
-            reference: Width {
-                org: 0,
-                cur: 0,
-                fit: 0,
-            },
-            shoot: Width {
-                org: 0,
-                cur: 0,
-                fit: 0,
-            },
+        blues: FixedList::new(Blue {
+            reference: Width::ZERO,
+            shoot: Width::ZERO,
             ascender: 0,
             descender: 0,
             flags: 0,
-        }; MAX_BLUES],
+        }),
     };
 
     fn blues(&self) -> &[Blue] {
-        &self.blues[..self.blue_count]
+        self.blues.as_slice()
     }
 }
 
@@ -275,8 +260,8 @@ impl Metrics {
         let axis = &mut self.axis[Dimension::Vertical.index()];
         for string in STYLES[self.style].blues {
             let properties = string.properties;
-            let (mut flats, mut rounds) = ([0_i64; MAX_CLUSTERS], [0_i64; MAX_CLUSTERS]);
-            let (mut flat_count, mut round_count) = (0, 0);
+            let mut flats = FixedList::<_, MAX_CLUSTERS>::new(0);
+            let mut rounds = flats;
             let (mut ascender, mut descender) = (0, 0);
             for c in clusters(string.text) {
                 // Clusters of several characters are unavailable.
@@ -303,33 +288,18 @@ impl Metrics {
                 };
                 // One glyph per cluster: its extremum always beats the
                 // initial one.
-                let (list, count) = if round {
-                    (&mut rounds, &mut round_count)
+                if round {
+                    rounds.push(y);
                 } else {
-                    (&mut flats, &mut flat_count)
-                };
-                if *count < MAX_CLUSTERS {
-                    list[*count] = y;
-                    *count += 1;
+                    flats.push(y);
                 }
             }
-            if flat_count == 0 && round_count == 0 {
-                continue;
-            }
-            // Equal positions are indistinguishable: an unstable sort does.
-            rounds[..round_count].sort_unstable();
-            flats[..flat_count].sort_unstable();
-            let (mut reference, mut shoot) = match (flat_count, round_count) {
-                (0, _) => (rounds[round_count / 2], rounds[round_count / 2]),
-                (_, 0) => (flats[flat_count / 2], flats[flat_count / 2]),
-                _ => (flats[flat_count / 2], rounds[round_count / 2]),
-            };
-            // An overshoot on the wrong side of its reference: the mean.
             let upward = properties & (property::TOP | property::SUB_TOP) != 0;
-            if shoot != reference && upward != (shoot > reference) {
-                reference = wrap(shoot + reference) / 2;
-                shoot = reference;
-            }
+            let Some((reference, shoot)) =
+                blue_positions(flats.as_mut_slice(), rounds.as_mut_slice(), upward)
+            else {
+                continue;
+            };
             let mut flags = 0;
             for (from, to) in [
                 (property::TOP, blue::TOP),
@@ -343,24 +313,21 @@ impl Metrics {
                     flags |= to;
                 }
             }
-            if axis.blue_count < MAX_BLUES {
-                axis.blues[axis.blue_count] = Blue {
-                    reference: Width {
-                        org: reference,
-                        ..Width::default()
-                    },
-                    shoot: Width {
-                        org: shoot,
-                        ..Width::default()
-                    },
-                    ascender,
-                    descender,
-                    flags,
-                };
-                axis.blue_count += 1;
-            }
+            axis.blues.push(Blue {
+                reference: Width {
+                    org: reference,
+                    ..Width::default()
+                },
+                shoot: Width {
+                    org: shoot,
+                    ..Width::default()
+                },
+                ascender,
+                descender,
+                flags,
+            });
         }
-        if axis.blue_count == 0 {
+        if axis.blues.is_empty() {
             return Ok(false);
         }
         // Sort the zones bottom to top, then lower each top that reaches into
@@ -374,17 +341,17 @@ impl Metrics {
             }
         };
         let mut sorted: [usize; MAX_BLUES] = std::array::from_fn(|i| i);
-        let sorted = &mut sorted[..axis.blue_count];
+        let sorted = &mut sorted[..axis.blues.len()];
         // A stable sort: zones with equal bottoms keep their order.
-        sorted.sort_by_key(|&i| bottom(&axis.blues[i]));
+        sorted.sort_by_key(|&i| bottom(&axis.blues.as_slice()[i]));
         for i in 0..sorted.len() - 1 {
-            let next = &axis.blues[sorted[i + 1]];
+            let next = &axis.blues.as_slice()[sorted[i + 1]];
             let b = if upward(next) {
                 next.shoot.org
             } else {
                 next.reference.org
             };
-            let zone = &mut axis.blues[sorted[i]];
+            let zone = &mut axis.blues.as_mut_slice()[sorted[i]];
             let a = if upward(zone) {
                 &mut zone.shoot.org
             } else {
@@ -439,7 +406,7 @@ impl Metrics {
         }
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
-        for width in &mut axis.stems.widths[..axis.stems.count] {
+        for width in axis.stems.widths.as_mut_slice() {
             width.cur = mul_fix(width.org, scale);
             width.fit = width.cur;
         }
@@ -447,7 +414,7 @@ impl Metrics {
         if dim == Dimension::Horizontal {
             return;
         }
-        for zone in &mut axis.blues[..axis.blue_count] {
+        for zone in axis.blues.as_mut_slice() {
             zone.reference.cur = mul_fix(zone.reference.org, scale);
             zone.reference.fit = zone.reference.cur;
             zone.shoot.cur = mul_fix(zone.shoot.org, scale);
@@ -469,8 +436,8 @@ impl Metrics {
             }
         }
         // A sub-top zone only acts where it does not overlap another zone.
-        for n in 0..axis.blue_count {
-            let zone = axis.blues[n];
+        for n in 0..axis.blues.len() {
+            let zone = axis.blues.as_slice()[n];
             if zone.flags & blue::SUB_TOP == 0 || zone.flags & blue::ACTIVE == 0 {
                 continue;
             }
@@ -481,7 +448,7 @@ impl Metrics {
                     && b.shoot.fit >= zone.reference.fit
             });
             if overlaps {
-                axis.blues[n].flags &= !blue::ACTIVE;
+                axis.blues.as_mut_slice()[n].flags &= !blue::ACTIVE;
             }
         }
     }
