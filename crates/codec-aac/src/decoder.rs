@@ -1306,7 +1306,10 @@ fn cpe_slot(tag: u8, left: Speaker, right: Speaker) -> Slot {
 
 fn front_slots(front: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool {
     use Speaker::{FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight, FrontRightOfCenter};
-    let front = front.iter().copied().filter(|e| e.height == 0);
+    let front = front
+        .iter()
+        .copied()
+        .filter(|e| e.height == crate::pce::Height::Normal);
     let channels: usize = front.clone().map(|e| 1 + usize::from(e.is_cpe)).sum();
     let mut front = front.peekable();
     let mut unordered = false;
@@ -1346,7 +1349,11 @@ fn front_slots(front: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool 
 fn side_slots(side: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool {
     use Speaker::{SideLeft, SideRight};
     let mut unordered = false;
-    for group in speaker_groups(side.iter().copied().filter(|e| e.height == 0)) {
+    for group in speaker_groups(
+        side.iter()
+            .copied()
+            .filter(|e| e.height == crate::pce::Height::Normal),
+    ) {
         unordered |= matches!(group, SpeakerGroup::Single(_));
         group.slots(slots, (SideLeft, SideRight), SideLeft);
     }
@@ -1355,7 +1362,10 @@ fn side_slots(side: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool {
 
 fn back_slots(back: &[crate::pce::PceElement], slots: &mut Vec<Slot>, has_side: bool, adts: bool) {
     use Speaker::{BackCenter, BackLeft, BackRight, SideLeft, SideRight};
-    let back = back.iter().copied().filter(|e| e.height == 0);
+    let back = back
+        .iter()
+        .copied()
+        .filter(|e| e.height == crate::pce::Height::Normal);
     let can_be_side = |group: &SpeakerGroup| match group {
         SpeakerGroup::Pair(_) => true,
         SpeakerGroup::TwoSingles(..) => !adts,
@@ -1388,7 +1398,7 @@ fn height_slots(p: &Pce, slots: &mut Vec<Slot>) {
         (&p.side, TopSideLeft, TopSideRight, TopCenter),
         (&p.back, TopBackLeft, TopBackRight, TopBackCenter),
     ] {
-        for e in layer.iter().filter(|e| e.height == 1) {
+        for e in layer.iter().filter(|e| e.height == crate::pce::Height::Top) {
             slots.push(if e.is_cpe {
                 cpe_slot(e.tag, left, right)
             } else {
@@ -1401,7 +1411,7 @@ fn height_slots(p: &Pce, slots: &mut Vec<Slot>) {
         .iter()
         .chain(p.side.iter())
         .chain(p.back.iter())
-        .filter(|e| e.height == 2)
+        .filter(|e| e.height == crate::pce::Height::Bottom)
     {
         slots.push(if e.is_cpe {
             cpe_slot(e.tag, BottomFrontLeft, BottomFrontRight)
@@ -1421,7 +1431,9 @@ fn pce_slots(p: &Pce, adts: bool) -> (Vec<Slot>, bool) {
     back_slots(
         &p.back,
         &mut slots,
-        p.side.iter().any(|e| e.height == 0),
+        p.side
+            .iter()
+            .any(|e| e.height == crate::pce::Height::Normal),
         adts,
     );
     for (index, &tag) in p.lfe.iter().enumerate() {

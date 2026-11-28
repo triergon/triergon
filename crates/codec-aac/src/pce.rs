@@ -5,12 +5,32 @@ use crate::error::{DecodeError, Result};
 use triergon_bitstream::CachedBitReader;
 use triergon_bitstream::crc::crc8;
 
+/// Vertical layer in the program configuration element's height extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub(crate) enum Height {
+    #[default]
+    Normal,
+    Top,
+    Bottom,
+}
+
+impl Height {
+    fn parse(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Normal),
+            1 => Some(Self::Top),
+            2 => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) struct PceElement {
     pub is_cpe: bool,
     pub tag: u8,
-    /// 0 normal, 1 top, 2 bottom
-    pub height: u8,
+    pub height: Height,
 }
 
 /// A syntax list with its count bounded by the width of the count field.
@@ -72,7 +92,7 @@ fn read_elements(br: &mut CachedBitReader<'_>, n: usize) -> List<PceElement, 15>
     List::read(n, || PceElement {
         is_cpe: br.bit(),
         tag: br.read(4) as u8,
-        height: 0,
+        height: Height::Normal,
     })
 }
 
@@ -145,9 +165,9 @@ fn apply_heights(program: &mut Pce, mut comment: CachedBitReader<'_>, bytes: usi
         .chain(program.side.iter_mut())
         .chain(program.back.iter_mut());
     let mut check = comment;
-    if (0..count).all(|_| check.read(2) != 3) {
+    if (0..count).all(|_| Height::parse(check.read(2)).is_some()) {
         for element in elements {
-            element.height = comment.read(2) as u8;
+            element.height = Height::parse(comment.read(2)).unwrap_or_default();
         }
     }
 }
