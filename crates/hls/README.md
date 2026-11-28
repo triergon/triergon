@@ -130,7 +130,9 @@ It also records the reference refusal of the legal duplicate control.
 
 The [packet-view comparison](../../harness/features/hls-unit-packets/contract.json)
 reads AVC and AAC through `PacketInfo`. The [AAC clock comparison](../../harness/features/hls-aac-clocks/contract.json)
-checks exact timestamps, their anchor origins and the 90 kHz projection.
+checks exact timestamps, their anchor origins and the convenience demux-clock
+view in `HlsAacClock::demux90`. The 90 kHz view can mirror PTS into DTS.
+The input frames keep their original clock facts.
 The [compact input comparison](../../harness/features/hls-compact-push/contract.json)
 drives the standalone readers with compact PES payloads. The transport
 reader admits one copy of an exact adjacent duplicate carrier. The
