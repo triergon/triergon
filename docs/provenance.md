@@ -24,7 +24,8 @@ that documentation of software using FreeType code credit it. Software that incl
 “following” identifies an independent implementation of documented or observed behaviour.
 Each translated module names its source in its documentation. Implementations outside
 the translated modules and generated tables use specifications, public documentation
-and reference output (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+and reference output. New contributions use independent implementations under the
+[specification-first rule](../CONTRIBUTING.md#ground-rules).
 
 ## triergon-font
 
@@ -38,7 +39,7 @@ Translated from FreeType 2.15.0:
 | `cff/matrix.rs` | `FT_Matrix_Check` (`base/ftcalc.c`) |
 | `autofit/hints.rs` | `autofit/afhints.c` |
 | `autofit/latin/` | `autofit/aflatin.c`, `autofit/afadjust.c` |
-| `autofit/cjk/` | `autofit/afcjk.c`, the CJK writing system |
+| `autofit/cjk/` | `autofit/afcjk.c`, the CJK writing system. This translation is the sole exception made under the specification-first rule. |
 | `autofit/style.rs`, `autofit/mod.rs` | `autofit/afglobal.c`, `afshaper.c`, `afloader.c`, `afmodule.c`, `afdummy.c` |
 | `fixed.rs`, `fixed/wrap32.rs` | `base/ftcalc.c`, `base/fttrigon.c` |
 | `synthesis.rs` | `base/ftoutln.c`, `base/ftsynth.c` |

@@ -1678,7 +1678,7 @@
   "open_policies": [
     {
       "policy": "An excess copy of a transport packet",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.3 allows at most two consecutive packets with one continuity_counter value; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.3 allows at most two consecutive packets with one continuity_counter value; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the excess copy discards the PES assembly it interrupts; a PES already published stays and assembly resumes at the next unit start.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: no duplicate detection; the copies' payload is delivered or merged into the affected PES.",
@@ -1694,11 +1694,12 @@
         "third-middle-copy-then-clean-feed-carriers",
         "third-middle-copy-then-clean-compact",
         "third-middle-copy-then-clean-compact-observed"
-      ]
+      ],
+      "states": "A third copy of a packet"
     },
     {
       "policy": "A PES interrupted by a continuity-counter gap",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.3 defines continuity_counter per PID, so a gap means lost packets; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.3 defines continuity_counter per PID, so a gap means lost packets; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): a lost packet discards the partial PES it interrupts; the next complete PES is published.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: publishes the available bytes flagged corrupt and continues at the next unit start.",
@@ -1719,11 +1720,12 @@
         "loss-at-clean-pusi-feed-carriers",
         "loss-at-clean-pusi-compact",
         "loss-at-clean-pusi-compact-observed"
-      ]
+      ],
+      "states": "A continuity counter gap"
     },
     {
       "policy": "A PES in a carrier whose PCR extension is out of range",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.5 codes program_clock_reference_extension modulo 300; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.5 codes program_clock_reference_extension modulo 300; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the carrier with an invalid PCR is rejected with its payload, so no PES comes from it.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: ignores the extension and returns the 27-byte PES at PTS 90000.",
@@ -1734,11 +1736,12 @@
         "pcr-extension-invalid-feed-carriers",
         "pcr-extension-invalid-compact",
         "pcr-extension-invalid-compact-observed"
-      ]
+      ],
+      "states": "invalid PCR reserved bits or extension"
     },
     {
       "policy": "A PES in a carrier that codes OPCR without PCR",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.5 allows OPCR only in a packet that carries PCR; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.5 allows OPCR only in a packet that carries PCR; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the carrier with the unpaired OPCR is rejected with its payload; no PES is published from this input.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: ignores the OPCR and returns both 27-byte PES.",
@@ -1749,11 +1752,12 @@
         "opcr-without-pcr-invalid-feed-carriers",
         "opcr-without-pcr-invalid-compact",
         "opcr-without-pcr-invalid-compact-observed"
-      ]
+      ],
+      "states": "an OPCR without a PCR"
     },
     {
       "policy": "A PES in a carrier with the transport error indicator set",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.3 defines transport_error_indicator as at least one uncorrectable bit error in the packet; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.3 defines transport_error_indicator as at least one uncorrectable bit error in the packet; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the errored carrier's payload is discarded and its PES is not published.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: delivers the 27 bytes at PTS 90000 without a corrupt flag.",
@@ -1764,11 +1768,12 @@
         "transport-tei-feed-carriers",
         "transport-tei-compact",
         "transport-tei-compact-observed"
-      ]
+      ],
+      "states": "A set transport error indicator, a scrambled payload"
     },
     {
       "policy": "A PES header with a zero timestamp marker bit",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.7 Table 2-21 requires each PTS marker_bit to be 1; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.7 Table 2-21 requires each PTS marker_bit to be 1; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the malformed header is rejected and its PES is not published.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: reads the timestamp regardless and returns the 27 bytes with PTS and DTS 90000.",
@@ -1779,11 +1784,12 @@
         "pes-timestamp-marker-feed-carriers",
         "pes-timestamp-marker-compact",
         "pes-timestamp-marker-compact-observed"
-      ]
+      ],
+      "states": "with forbidden PTS_DTS_flags, zero marker bits"
     },
     {
       "policy": "A PES header with PTS_DTS_flags 01",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.7 forbids PTS_DTS_flags value 01; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.7 forbids PTS_DTS_flags value 01; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the malformed header is rejected and its PES is not published.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: returns the 27 bytes with neither clock.",
@@ -1794,11 +1800,12 @@
         "pes-forbidden-time-flags-feed-carriers",
         "pes-forbidden-time-flags-compact",
         "pes-forbidden-time-flags-compact-observed"
-      ]
+      ],
+      "states": "with forbidden PTS_DTS_flags, zero marker bits"
     },
     {
       "policy": "A finite PES that ends before its declared length",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.7 PES_packet_length declares more bytes than the input holds; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.7 PES_packet_length declares more bytes than the input holds; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): an incomplete finite PES is not published.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: publishes the 24 available bytes flagged corrupt.",
@@ -1809,11 +1816,12 @@
         "pes-finite-truncated-eof-feed-carriers",
         "pes-finite-truncated-eof-compact",
         "pes-finite-truncated-eof-compact-observed"
-      ]
+      ],
+      "states": "A PES or section cut off at the end of the source"
     },
     {
       "policy": "An audio PES with PES_packet_length zero",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.7 allows PES_packet_length 0 only for a video elementary stream in TS; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.7 allows PES_packet_length 0 only for a video elementary stream in TS; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the unbounded audio PES is rejected.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: returns its 27 bytes at PTS 90000.",
@@ -1824,11 +1832,12 @@
         "pes-audio-zero-length-invalid-feed-carriers",
         "pes-audio-zero-length-invalid-compact",
         "pes-audio-zero-length-invalid-compact-observed"
-      ]
+      ],
+      "states": "zero length on a non-video stream"
     },
     {
       "policy": "Continuation payload past a finite PES's declared extent",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a7\u00a72.4.3.3 and 2.4.3.7: a carrier without payload_unit_start_indicator continues a PES past its PES_packet_length; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §§2.4.3.3 and 2.4.3.7: a carrier without payload_unit_start_indicator continues a PES past its PES_packet_length; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the PES is published with the 400 bytes its PES_packet_length declares, and the bytes past that length in its last carrier are reported after it as a separate Pes fault.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: publishes all 401 to 415 carried bytes in two packets, the first 354 bytes flagged corrupt with the PES clocks and the remaining 47 to 61 bytes without clocks; that second packet starts no PES, so these cases compare demux clocks without the source-clocks projection.",
@@ -1859,7 +1868,8 @@
         "finite-continuation-body-415-feed-carriers",
         "finite-continuation-body-415-compact",
         "finite-continuation-body-415-compact-observed"
-      ]
+      ],
+      "states": "bytes past its declared length"
     }
   ]
 }

@@ -97,10 +97,11 @@
       "rule": "Opens the track with the mapping's five bytes (short), unvalidated.",
       "documented": "crates/matroska/README.md#behaviour-and-limits",
       "reference_rule": "Refuses the whole input at open because the embedded configuration record is too short.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: retaining the original mapping lets a caller recognise or inspect an unknown extension without fabricating configuration",
       "cases": [
         "mapping-short-hvce"
-      ]
+      ],
+      "states": "private data (§5.1.4.1.17.4), however short for that type"
     }
   ]
 }

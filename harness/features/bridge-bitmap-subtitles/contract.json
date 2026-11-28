@@ -1590,26 +1590,27 @@
       "rule": "Reports each of the two PES as discarded with Error::Invalid and publishes nothing (9 0).",
       "documented": "crates/bridge/README.md#subtitles",
       "reference_rule": "Ends each PES at the next unit start and decodes pictures at 1000000 and 2000000 us.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: an unbounded subtitle PES can consume bytes beyond its declared carriage; the strict path reports the discard with its source fault",
       "cases": [
         "dvb-pes-unbounded-ts"
-      ]
-    }
-  ],
-  "open_unimplemented": [
+      ],
+      "states": "a PES the player discards (an unbounded one, for example)"
+    },
     {
-      "feature": "The default DVB binding needs one subtitling service",
+      "policy": "The default DVB binding needs one subtitling service",
+      "undecided": "ETSI EN 300 468 V1.18.1 section 6.2.41 lists every subtitling service of a PID and leaves the choice to the receiver; DvbTsBridge::new requires a single service descriptor for the PID and refuses otherwise with Unsupported; DvbTsBridge::new_for_service decodes one service a caller identifies.",
+      "rule": "Refuses the binding as unsupported: DVB bridge requires one subtitling service",
+      "reference_rule": "Decodes the subtitles of the PID",
       "documented": "crates/bridge/README.md#subtitles",
-      "clause": "ETSI EN 300 468 V1.18.1 section 6.2.41 lists every subtitling service of a PID and leaves the choice to the receiver; DvbTsBridge::new requires a single service descriptor for the PID and refuses otherwise with Unsupported; DvbTsBridge::new_for_service decodes one service a caller identifies.",
-      "candidate": "Refuses the binding as unsupported: DVB bridge requires one subtitling service",
-      "reference": "Decodes the subtitles of the PID",
-      "detail": "DVB bridge requires one subtitling service",
+      "compat": "none: callers select the intended service explicitly with DvbTsBridge::new_for_service; assuming a service can attach a different language or page",
       "cases": [
         "dvb-services-two-ts",
         "dvb-services-two-ordered-ts",
         "dvb-source-combined-services",
         "dvb-source-separate-descriptors"
-      ]
+      ],
+      "detail": "DVB bridge requires one subtitling service",
+      "states": "DvbTsBridge::new binds a PID whose PMT entry names one subtitling service"
     }
   ]
 }

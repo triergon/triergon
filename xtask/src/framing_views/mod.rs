@@ -256,7 +256,13 @@ fn reference_pins(
         .and_then(Value::as_str)
         .ok_or("no operation")?;
     let timeout = worker::contract_parity_timeout(contract)?;
-    let fold = |worker: &Path, prefix: &str, case: &Value| -> Result<Value, String> {
+    let fold = |worker: &Path,
+                prefix: &str,
+                case: &Value,
+                listed: Option<&crate::harness::registry::Case>|
+     -> Result<Value> {
+        use crate::harness::fold_refusal::{DIAGNOSTICS, REQUEST, diagnostics, result_diagnostic};
+
         let input = feature.verified_input(case)?;
         let mut command = vec![
             worker.as_os_str().to_owned(),
@@ -268,6 +274,12 @@ fn reference_pins(
             case,
             report::case_arguments(case),
         )?);
+        let asks_refusal = listed
+            .and_then(|case| case.named.as_ref())
+            .is_some_and(|named| !named.trace);
+        if asks_refusal {
+            command.push(REQUEST.into());
+        }
         let result = worker::run_in(&command, &[], Some(root), timeout)?
             .ok_or_else(|| format!("{} timed out", worker.display()))?;
         if result.code != 0 {
@@ -300,6 +312,33 @@ fn reference_pins(
                 Value::Bool(true),
             )?;
         }
+        if listed.is_some()
+            && observed.get("bytes") == Some(&Value::int(0))
+            && [(0, 0), (1, 8), (1, 279)]
+                .into_iter()
+                .any(|(packets, digest)| {
+                    observed.get("packets") == Some(&Value::int(packets))
+                        && observed.get("digest") == Some(&Value::int(digest))
+                })
+        {
+            if asks_refusal {
+                command.pop();
+            }
+            command[1] = format!("{prefix}trace").into();
+            let trace = worker::run_in(&command, &[], Some(root), timeout)?
+                .filter(|run| run.code == 0)
+                .ok_or_else(|| {
+                    format!("{}: candidate diagnostic trace failed", worker.display())
+                })?;
+            if let Some(found) = diagnostics(
+                &String::from_utf8_lossy(&trace.stdout),
+                &String::from_utf8_lossy(&trace.stderr),
+            )
+            .or_else(|| result_diagnostic(&observed))
+            {
+                crate::harness::validation::put(&mut summary, DIAGNOSTICS, found)?;
+            }
+        }
         Ok(summary)
     };
     let reference_prefix = feature
@@ -317,13 +356,22 @@ fn reference_pins(
         let listed = open.get(id);
         let expected = match listed {
             Some(listed) if listed.candidate_only => None,
-            _ => Some(fold(reference.as_path(), reference_prefix, &case)?),
+            _ => Some(fold(reference.as_path(), reference_prefix, &case, None)?),
         };
         let observed = match (&candidate, listed) {
-            (Some(candidate), Some(_)) => Some(fold(candidate.as_path(), &feature.prefix, &case)?),
+            (Some(candidate), Some(listed)) => Some(fold(
+                candidate.as_path(),
+                &feature.prefix,
+                &case,
+                Some(listed),
+            )?),
             _ => None,
         };
-        if observed.is_some() && observed == expected {
+        if let (Some(candidate), Some(reference)) = (&observed, &expected)
+            && crate::harness::comparison::work_summary(candidate, &feature.work_fields)?
+                == crate::harness::comparison::work_summary(reference, &feature.work_fields)?
+            && !crate::generators::host_dependent(reference)
+        {
             return Err(format!(
                 "{id}: listed as open, but the candidate's fold equals the reference's"
             ));

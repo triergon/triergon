@@ -4805,11 +4805,6 @@
         "packets": 5,
         "bytes": 153,
         "digest": 5643091435483401964
-      },
-      "candidate_expected": {
-        "packets": 5,
-        "bytes": 157,
-        "digest": 4572944457712397044
       }
     },
     {

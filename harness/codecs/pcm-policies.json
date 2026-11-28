@@ -31,28 +31,30 @@
   }
  ],
  "open_policies": [
-  {
-   "policy": "AAC phase recovery after invalid stereo parameters",
-   "undecided": "ISO/IEC 14496-26:2024 §7.18.1.2.1 specifies parameter decoding and leaves recovery from malformed PS payloads open.",
-   "rule": "Reset phase and disable the phase extension until valid data enables it.",
-   "documented": "crates/codec-aac/README.md#behaviour-and-limits",
-   "reference_rule": "Reset phase values to zero and retain the last enable bit.",
-   "compat": "triergon_codec_aac::compat::ffmpeg::extensions::Policy::Reference",
-   "cases": [
-    "ps-open-noext-after-error.adts"
-   ]
-  },
-  {
-   "policy": "AAC envelope carry after a missing SBR payload",
-   "undecided": "ISO/IEC 14496-3 §4.6.18 defines SBR processing and leaves recovery from this missing payload open.",
-   "rule": "Use the full core band and reset the carry border.",
-   "documented": "crates/codec-aac/README.md#behaviour-and-limits",
-   "reference_rule": "Preserve the preceding border and band limits with zero carried high band.",
-   "compat": "triergon_codec_aac::compat::ffmpeg::extensions::Policy::Reference",
-   "cases": [
-    "ps-open-sbr-after-missing.adts"
-   ]
-  }
+   {
+     "policy": "AAC phase recovery after invalid stereo parameters",
+     "undecided": "ISO/IEC 14496-26:2024 §7.18.1.2.1 specifies parameter decoding and leaves recovery from malformed PS payloads open.",
+     "rule": "Reset phase and disable the phase extension until valid data enables it.",
+     "documented": "crates/codec-aac/README.md#behaviour-and-limits",
+     "reference_rule": "Reset phase values to zero and retain the last enable bit.",
+     "compat": "triergon_codec_aac::compat::ffmpeg::extensions::Policy::Reference",
+     "cases": [
+       "ps-open-noext-after-error.adts"
+     ],
+     "states": "disables the phase extension until valid data enables it again"
+   },
+   {
+     "policy": "AAC envelope carry after a missing SBR payload",
+     "undecided": "ISO/IEC 14496-3 §4.6.18 defines SBR processing and leaves recovery from this missing payload open.",
+     "rule": "Use the full core band and reset the carry border.",
+     "documented": "crates/codec-aac/README.md#behaviour-and-limits",
+     "reference_rule": "Preserve the preceding border and band limits with zero carried high band.",
+     "compat": "triergon_codec_aac::compat::ffmpeg::extensions::Policy::Reference",
+     "cases": [
+       "ps-open-sbr-after-missing.adts"
+     ],
+     "states": "A frame with missing SBR uses only its core bands"
+   }
  ],
  "open_deviations": [
   {

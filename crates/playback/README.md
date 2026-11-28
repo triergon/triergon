@@ -114,8 +114,9 @@ or `ClockChoice::Demux`). MP4 packets carry demux times only on a plan indexed b
 **Seeking.** `Player::seek_and_select` seeks to a time on a video track: Matroska
 through its Cues, MP4 and TS by replaying from the start. MP4 plans a seek from
 its tables first: `Player::prepare_mp4_sync_seek` (source clock) or
-`prepare_mp4_demux_seek` (demux clock) give a job to `poll` and a command to
-`apply_*`; `mp4::Mp4RangePlayer` plays and seeks a complete file by byte ranges.
+`prepare_mp4_demux_seek` (demux clock) give a job to `poll`. Apply the returned
+command with `Player::apply_mp4_sync_seek` or `Player::apply_mp4_demux_seek`,
+respectively. `mp4::Mp4RangePlayer` plays and seeks a complete file by byte ranges.
 A seek starts a new generation: outputs from before it fail `may_deliver`, and
 packets before the target arrive as `Delivery::DecodeOnly`.
 
@@ -290,6 +291,10 @@ timestamp directly.
 complete. A full or failed sink hands the same feed back. Each token is unique
 to its pump and stays distinct across seeks and catalogue replacements.
 The sink manages its own threading, and the trait has no `Send` bound.
+
+## Features
+
+`reference-trace` enables comparison-only packet, seek and source-clock observations.
 
 ## Conformance
 

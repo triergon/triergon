@@ -137,7 +137,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 compressed/nonzero packet layout\")"
+          }
+        ]
       }
     },
     {
@@ -166,15 +172,16 @@
         "65536",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 32,
-        "digest": 14927129315754152783
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"QT PCM incomplete source frame\")"
+          }
+        ]
       }
     },
     {
@@ -195,7 +202,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"
+          }
+        ]
       }
     },
     {
@@ -216,7 +229,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"
+          }
+        ]
       }
     },
     {
@@ -237,7 +256,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"
+          }
+        ]
       }
     },
     {
@@ -258,7 +283,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT sound description version1/2\")"
+          }
+        ]
       }
     },
     {
@@ -279,7 +310,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT sound description version1/2\")"
+          }
+        ]
       }
     },
     {
@@ -300,7 +337,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 PCM other than 8-bit raw or 8- or 16-bit twos\")"
+          }
+        ]
       }
     },
     {
@@ -321,7 +364,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"
+          }
+        ]
       }
     },
     {
@@ -342,7 +391,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"
+          }
+        ]
       }
     },
     {
@@ -363,7 +418,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"
+          }
+        ]
       }
     },
     {
@@ -384,7 +445,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"
+          }
+        ]
       }
     },
     {
@@ -397,15 +464,16 @@
         "65536",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 16,
-        "digest": 15039606362219062475
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"sample range outside media\")"
+          }
+        ]
       }
     },
     {

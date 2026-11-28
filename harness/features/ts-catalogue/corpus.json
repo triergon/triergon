@@ -2812,7 +2812,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: incomplete current PAT requires compatibility review"
+          }
+        ]
       }
     },
     {
@@ -3141,7 +3147,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: rejected PMT requires explicit compatibility review"
+          }
+        ]
       }
     },
     {
@@ -3182,7 +3194,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: rejected PMT requires explicit compatibility review"
+          }
+        ]
       }
     },
     {

@@ -18738,7 +18738,7 @@
   "open_deviations": [
     {
       "reading": "A transport stream whose packets all carry their sync byte is not an MPEG program stream",
-      "clause": "ITU-T H.222.0 (08/2023) \u00a72.4.3.2 starts every 188-byte transport packet with sync_byte 0x47 (a 192-byte M2TS carrier after its four-byte prefix); \u00a72.5.3.3 starts a program stream pack with pack_start_code 0x000001BA, which these inputs do not start with.",
+      "clause": "ITU-T H.222.0 (08/2023) §2.4.3.2 starts every 188-byte transport packet with sync_byte 0x47 (a 192-byte M2TS carrier after its four-byte prefix); §2.5.3.3 starts a program stream pack with pack_start_code 0x000001BA, which these inputs do not start with.",
       "candidate": "Selects MPEG-TS at the sync spacing and replays every byte.",
       "reference": "The opener selects the MPEG program stream demuxer (score 25) for the whole input.",
       "cases": [
@@ -18946,7 +18946,7 @@
     },
     {
       "reading": "A transport stream with one damaged sync byte is not an MPEG program stream",
-      "clause": "ITU-T H.222.0 (08/2023) \u00a72.4.3.2 starts every transport packet with sync_byte 0x47; three of this input's four packets carry it, the fourth is damaged, and the input holds no pack_start_code 0x000001BA (\u00a72.5.3.3).",
+      "clause": "ITU-T H.222.0 (08/2023) §2.4.3.2 starts every transport packet with sync_byte 0x47; three of this input's four packets carry it, the fourth is damaged, and the input holds no pack_start_code 0x000001BA (§2.5.3.3).",
       "candidate": "Selects MPEG-TS from the first three sync bytes and replays every byte.",
       "reference": "The opener selects the MPEG program stream demuxer (score 25).",
       "cases": [
@@ -18958,7 +18958,7 @@
     },
     {
       "reading": "A raw H.264 or HEVC Annex B byte stream is not an MPEG transport stream",
-      "clause": "ITU-T H.264 (08/2024) \u00a7B.1 and H.265 (07/2024) \u00a7B.2 start the byte stream with a start code prefix 0x000001; ITU-T H.222.0 (08/2023) \u00a72.4.3.2 starts every transport packet with sync_byte 0x47, which is absent at bytes 0 and 188.",
+      "clause": "ITU-T H.264 (08/2024) §B.1 and H.265 (07/2024) §B.2 start the byte stream with a start code prefix 0x000001; ITU-T H.222.0 (08/2023) §2.4.3.2 starts every transport packet with sync_byte 0x47, which is absent at bytes 0 and 188.",
       "candidate": "Refuses the 377- or 389-byte stream: no signature selects Matroska, MP4 or MPEG-TS.",
       "reference": "The opener selects the MPEG-TS demuxer (score 2) for the stream.",
       "cases": [
@@ -18978,7 +18978,7 @@
     },
     {
       "reading": "A raw H.264 or HEVC Annex B byte stream of 377 or 389 bytes is not an MPEG transport stream",
-      "clause": "ITU-T H.264 (08/2024) \u00a7B.1 and H.265 (07/2024) \u00a7B.2 start the byte stream with a start code prefix 0x000001; ITU-T H.222.0 (08/2023) \u00a72.4.3.2 starts every transport packet with sync_byte 0x47, which is absent at bytes 0 and 188.",
+      "clause": "ITU-T H.264 (08/2024) §B.1 and H.265 (07/2024) §B.2 start the byte stream with a start code prefix 0x000001; ITU-T H.222.0 (08/2023) §2.4.3.2 starts every transport packet with sync_byte 0x47, which is absent at bytes 0 and 188.",
       "candidate": "The combined probe names no format: no container signature applies, and the raw probe finds its Annex B signature incomplete at the end of the input.",
       "reference": "The opener selects the MPEG-TS demuxer (score 2) for the stream.",
       "cases": [
@@ -19000,11 +19000,11 @@
   "open_policies": [
     {
       "policy": "Whether a probe names Matroska from the EBML header ID alone, before the DocType that identifies it",
-      "undecided": "RFC 8794 \u00a7\u00a77 and 11.2 reserve the EBML header ID 0x1A45DFA3 and RFC 9559 \u00a74 identifies Matroska by the header's DocType; neither says what a probe answers from 4, 8 or 32 bytes.",
+      "undecided": "RFC 8794 §§7 and 11.2 reserve the EBML header ID 0x1A45DFA3 and RFC 9559 §4 identifies Matroska by the header's DocType; neither says what a probe answers from 4, 8 or 32 bytes.",
       "rule": "Selects Matroska from the ID and replays the 4 or 8 bytes.",
       "documented": "crates/triergon/README.md#behaviour-and-limits",
       "reference_rule": "The opener names no format for the 4- or 8-byte stream.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the prefix result exposes an EBML signature; the selected reader validates the document type before publishing container facts",
       "cases": [
         "playback-226-damaged-lace-before-valid-anchor-mkv-4",
         "playback-226-damaged-lace-before-valid-anchor-mkv-8",
@@ -19126,65 +19126,16 @@
         "raw-464-aac-mpeg4-lc-timed-mkv-8",
         "raw-465-aac-mpeg4-lc-mkv-4",
         "raw-465-aac-mpeg4-lc-mkv-8"
-      ]
-    },
-    {
-      "policy": "Whether a probe searches for a transport grid that does not start the source",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.2 starts every packet of a transport stream with sync_byte 0x47; these inputs put other bytes before the first packet, so they are not conforming streams.",
-      "rule": "Names no format: no sync grid starts at byte 0 or byte 4.",
-      "documented": "triergon_playback::probe::SELECTION",
-      "reference_rule": "The opener finds the packets after the other bytes and selects MPEG-TS (score 2).",
-      "compat": "none: no compat item reproduces the reference's rule",
-      "cases": [
-        "playback-350-ts188-junk-1-ts-2048",
-        "playback-350-ts188-junk-1-ts-377",
-        "playback-350-ts188-junk-1-ts-389",
-        "playback-350-ts188-junk-1-ts-whole",
-        "playback-352-ts188-junk-128-ts-2048",
-        "playback-352-ts188-junk-128-ts-377",
-        "playback-352-ts188-junk-128-ts-389",
-        "playback-352-ts188-junk-128-ts-whole",
-        "playback-353-ts188-junk-188-ts-377",
-        "playback-353-ts188-junk-188-ts-389",
-        "playback-354-ts188-junk-192-ts-377",
-        "playback-354-ts188-junk-192-ts-389",
-        "playback-355-ts188-junk-32-ts-2048",
-        "playback-355-ts188-junk-32-ts-377",
-        "playback-355-ts188-junk-32-ts-389",
-        "playback-355-ts188-junk-32-ts-whole",
-        "playback-359-ts188-junk-7-ts-2048",
-        "playback-359-ts188-junk-7-ts-377",
-        "playback-359-ts188-junk-7-ts-389",
-        "playback-359-ts188-junk-7-ts-whole",
-        "raw-350-ts188-junk-1-ts-2048",
-        "raw-350-ts188-junk-1-ts-377",
-        "raw-350-ts188-junk-1-ts-389",
-        "raw-350-ts188-junk-1-ts-whole",
-        "raw-352-ts188-junk-128-ts-2048",
-        "raw-352-ts188-junk-128-ts-377",
-        "raw-352-ts188-junk-128-ts-389",
-        "raw-352-ts188-junk-128-ts-whole",
-        "raw-353-ts188-junk-188-ts-377",
-        "raw-353-ts188-junk-188-ts-389",
-        "raw-354-ts188-junk-192-ts-377",
-        "raw-354-ts188-junk-192-ts-389",
-        "raw-355-ts188-junk-32-ts-2048",
-        "raw-355-ts188-junk-32-ts-377",
-        "raw-355-ts188-junk-32-ts-389",
-        "raw-355-ts188-junk-32-ts-whole",
-        "raw-359-ts188-junk-7-ts-2048",
-        "raw-359-ts188-junk-7-ts-377",
-        "raw-359-ts188-junk-7-ts-389",
-        "raw-359-ts188-junk-7-ts-whole"
-      ]
+      ],
+      "states": "Matroska is an EBML header"
     },
     {
       "policy": "Whether a player opens a file whose first box is moof",
-      "undecided": "ISO/IEC 14496-12:2015 \u00a78.8.4 defines moof as a fragment of a movie whose moov comes first; this input carries a file-type payload under a moof type, then moov and mdat.",
+      "undecided": "ISO/IEC 14496-12:2015 §8.8.4 defines moof as a fragment of a movie whose moov comes first; this input carries a file-type payload under a moof type, then moov and mdat.",
       "rule": "Refuses the source: no signature selects Matroska, MP4 or MPEG-TS.",
       "documented": "triergon_playback::probe::SELECTION",
       "reference_rule": "The opener selects MOV (score 100) and every byte reads back.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the probe's signature chooses an opener; the opener checks the movie structures before exposing tracks or packets",
       "cases": [
         "playback-349-moof-first-mp4-188",
         "playback-349-moof-first-mp4-2048",
@@ -19197,6 +19148,171 @@
         "raw-349-moof-first-mp4-389",
         "raw-349-moof-first-mp4-whole"
       ]
+    }
+  ],
+  "pending_module_requirements": [
+    "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+  ],
+  "open_cases": [
+    {
+      "id": "playback-350-ts188-junk-1-ts-2048",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-350-ts188-junk-1-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-350-ts188-junk-1-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-350-ts188-junk-1-ts-whole",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-352-ts188-junk-128-ts-2048",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-352-ts188-junk-128-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-352-ts188-junk-128-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-352-ts188-junk-128-ts-whole",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-353-ts188-junk-188-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-353-ts188-junk-188-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-354-ts188-junk-192-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-354-ts188-junk-192-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-355-ts188-junk-32-ts-2048",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-355-ts188-junk-32-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-355-ts188-junk-32-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-355-ts188-junk-32-ts-whole",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-359-ts188-junk-7-ts-2048",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-359-ts188-junk-7-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-359-ts188-junk-7-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "playback-359-ts188-junk-7-ts-whole",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-350-ts188-junk-1-ts-2048",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-350-ts188-junk-1-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-350-ts188-junk-1-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-350-ts188-junk-1-ts-whole",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-352-ts188-junk-128-ts-2048",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-352-ts188-junk-128-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-352-ts188-junk-128-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-352-ts188-junk-128-ts-whole",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-353-ts188-junk-188-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-353-ts188-junk-188-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-354-ts188-junk-192-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-354-ts188-junk-192-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-355-ts188-junk-32-ts-2048",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-355-ts188-junk-32-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-355-ts188-junk-32-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-355-ts188-junk-32-ts-whole",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-359-ts188-junk-7-ts-2048",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-359-ts188-junk-7-ts-377",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-359-ts188-junk-7-ts-389",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
+    },
+    {
+      "id": "raw-359-ts188-junk-7-ts-whole",
+      "requirement": "Offer bounded compatibility probing for transport captures with an unaligned initial packet."
     }
   ]
 }

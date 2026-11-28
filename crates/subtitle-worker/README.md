@@ -24,8 +24,8 @@ subtitle-capsule-worker pgs-{fold,memory} CAPSULE | pgs-bench CAPSULE ITERATIONS
 
 | KIND | Input | Receiver |
 |---|---|---|
-| `pgs` | SUP, Matroska, MPEG-TS, M2TS | `compat::pgs::ReceiverDecoder` |
-| `dvb` | MPEG-TS, M2TS, Matroska | `compat::dvb::ReceiverDecoder` |
+| `pgs` | SUP, Matroska, MPEG-TS, M2TS | `compat::pgs::Decoder` |
+| `dvb` | MPEG-TS, M2TS, Matroska | `compat::dvb::Decoder` |
 | `dvd` | VobSub `.idx`/`.sub`, program streams (`.vob` or a bare `.sub`), Matroska `S_VOBSUB`, MP4 `mp4s` | `compat::dvd::Decoder` |
 | `teletext` | MPEG-TS | `compat::teletext::Decoder` |
 | `cc` | MPEG-2 video as an elementary stream or in MPEG-TS; H.264 and HEVC in MPEG-TS, Matroska or MP4; SCC files | `compat::cc::CaptionExtractor`, `compat::cc::Decoder` |

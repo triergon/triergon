@@ -16,8 +16,10 @@ transport-worker PREFIXmemory FILE SIZE PROGRAM [--dvb|--atsc] [[--discontinuity
 SIZE is 188 or 192. Use `ts-` for PES packets
 ([contract](../../harness/features/mpegts-pes/contract.json)) and `ts-au-` for access
 units ([contract](../../harness/features/mpegts-access-units/contract.json)). `ts-au-`
-also takes a trailing `--dts-core=PID`, which reads that PID of a single entity as an
-unlabelled DTS core, and then `--ignore-pcr-reserved-bits`. A contiguous entity carries
+also accepts `--dts-core=PID` to read an unlabelled DTS core from that PID in one
+entity. `--probe-dts-core` selects descriptor-free DTS core discovery on one TS188
+entity with no explicit namespace. `--ignore-pcr-reserved-bits` can follow either
+option. A contiguous entity carries
 parser state across its boundary; an explicit discontinuity resets it and the final EOF
 drains it. Input loading and result serialization are outside the timed loop and the
 memory window.

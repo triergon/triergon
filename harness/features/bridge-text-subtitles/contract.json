@@ -774,7 +774,8 @@
         "capsule-mov-text-clear-then-good",
         "fragmented-subtitles",
         "fragmented-subtitle-edit"
-      ]
+      ],
+      "states": "TextBridge reports every tx3g sample, an empty one included, as a cue."
     },
     {
       "policy": "A size-0 modifier box extends to the end of its sample",
@@ -787,7 +788,8 @@
         "capsule-mov-text-size0",
         "capsule-tx3g-extended_and_to_end_known_boxes_reuse_existing_physical_box_rules",
         "capsule-mov-text-box-refusal-then-good"
-      ]
+      ],
+      "states": "A size-0 tx3g modifier box extends to the end of its sample."
     },
     {
       "policy": "Triergon refuses a tx3g sample whose text is shorter than its length",
@@ -800,7 +802,8 @@
         "tx3g-text-overrun",
         "capsule-mov-text-overstated",
         "capsule-mov-text-tx3g-text-overrun"
-      ]
+      ],
+      "states": "A tx3g string must fit inside the sample"
     },
     {
       "policy": "Triergon refuses a tx3g sample with a malformed modifier box",
@@ -815,7 +818,8 @@
         "capsule-mov-text-overrun-box",
         "capsule-mov-text-tx3g-box-overrun",
         "capsule-mov-text-understated"
-      ]
+      ],
+      "states": "a modifier box must fit inside the sample"
     },
     {
       "policy": "Triergon refuses a tx3g string that is not well formed in its encoding",
@@ -827,7 +831,8 @@
       "cases": [
         "capsule-mov-text-nul-invalid-tail",
         "capsule-mov-text-tags-nul-transitions"
-      ]
+      ],
+      "states": "Invalid text encoding refuses the cue"
     },
     {
       "policy": "Triergon refuses Matroska UTF-8 text with a scalar above U+10FFFF",
@@ -835,10 +840,11 @@
       "rule": "Refuses the Block with Invalid (invalid Unicode scalar) and publishes nothing for it.",
       "documented": "crates/bridge/README.md#subtitles",
       "reference_rule": "Returns the four-byte Block f4908080.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: a code point above U+10FFFF cannot enter a valid UTF-8 cue",
       "cases": [
         "utf8-packet-too-large-scalar"
-      ]
+      ],
+      "states": "Blocks are read as strict UTF-8"
     },
     {
       "policy": "Triergon refuses a WebVTT BlockAdditional without its identifier line",
@@ -846,10 +852,11 @@
       "rule": "Refuses the Block with Truncated and publishes nothing for it.",
       "documented": "crates/bridge/README.md#subtitles",
       "reference_rule": "Returns the Block body and its 41-byte type-1 addition (align:start LF and an unterminated identifier); it does not interpret the addition.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: a missing identifier line prevents the bridge from identifying the encoded settings and comments",
       "cases": [
         "mkv-vtt-truncated-addition"
-      ]
+      ],
+      "states": "WebVTT BlockAdditions include an identifier line"
     }
   ]
 }

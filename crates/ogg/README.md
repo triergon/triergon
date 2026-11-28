@@ -66,6 +66,7 @@ headers included, with a caller-supplied packet size limit.
   7845 section 5.2) makes the stream invalid: its track keeps the identification and
   `Track::header_error`, stays unconfigured and delivers no packets. Other mappings are
   `CodecId::Other`; their packets carry no time.
+  Vorbis chapter comments stay in the track's comment list.
 
 ## Timing
 

@@ -3,7 +3,40 @@
   "crates": {
     "codec-worker": [],
     "playback-worker": [],
-    "triergon": [],
+    "triergon": [
+      {
+        "name": "known-format-reader",
+        "entry_points": [
+          "AnyReader::of"
+        ],
+        "degree": "unit-tests",
+        "needs": "Exercise a caller-selected format in facade-probe, including a disabled reader and admitted packet output."
+      },
+      {
+        "name": "replay-hand-back",
+        "entry_points": [
+          "Replayed::into_inner"
+        ],
+        "degree": "unit-tests",
+        "needs": "Recover the underlying pipe after partial prefix replay and compare its exact position and remaining bytes."
+      },
+      {
+        "name": "framing-build-driver",
+        "entry_points": [
+          "run_build"
+        ],
+        "degree": "unit-tests",
+        "needs": "Drive a framing job through yield, output, completion and refusal. Compare the output and error with direct stepping."
+      },
+      {
+        "name": "consumer-play",
+        "entry_points": [
+          "examples/play"
+        ],
+        "degree": "unit-tests",
+        "needs": "Drive the consumer example's reader, framers and sessions. Compare decoded pictures, PCM and subtitle images at its canvas size."
+      }
+    ],
     "triergon-ass": [],
     "triergon-bitstream": [],
     "triergon-bridge": [],
@@ -26,7 +59,7 @@
       },
       {
         "name": "decoder-modes",
-        "entry_points": ["Compat::Specification"],
+        "entry_points": ["compat::ffmpeg::Policy::Specification"],
         "degree": "no-reference",
         "needs": "FFmpeg 9.0.2 has no option for the A/52 mode. Its decoder refuses reduced-rate E-AC-3 and does not expose the specification mode's strict dependent-substream and end-of-frame handling or dither generator."
       },
@@ -58,7 +91,24 @@
     "triergon-codec-mpeg1": [],
     "triergon-codec-opus": [],
     "triergon-codec-vorbis": [],
-    "triergon-core": [],
+    "triergon-core": [
+      {
+        "name": "blocking-seek-receipt",
+        "entry_points": [
+          "Blocking::seek"
+        ],
+        "degree": "unit-tests",
+        "needs": "Extend facade-seek to drive blocking seek and compare the receipt and resumed packets. Keep the existing begin_seek event ordering cases."
+      },
+      {
+        "name": "polled-container-source",
+        "entry_points": [
+          "source::SourceReader"
+        ],
+        "degree": "unit-tests",
+        "needs": "Exercise pending data, failure, end and seek invalidation with a scripted source and compare with direct container stepping."
+      }
+    ],
     "triergon-elementary": [],
     "triergon-font": [],
     "triergon-framing": [],
@@ -86,7 +136,17 @@
     ],
     "triergon-raster": [],
     "triergon-raw-video": [],
-    "triergon-session": [],
+    "triergon-session": [
+      {
+        "name": "packet-feed",
+        "entry_points": [
+          "AudioSession::feed_packet",
+          "VideoSession::feed_packet"
+        ],
+        "degree": "unit-tests",
+        "needs": "Feed signed, absent and overflowing packet timestamps and audio trim through the existing session comparisons."
+      }
+    ],
     "triergon-shape": [],
     "triergon-subtitles": [],
     "triergon-worker-entry": []

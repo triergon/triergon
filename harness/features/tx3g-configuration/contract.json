@@ -296,19 +296,35 @@
   ],
   "open_deviations": [
     {
-      "reading": "An absent TextSampleEntry does not supply a default style",
-      "clause": "ETSI TS 126 245 V19.0.0 \u00a75.16, the default style and font table are fields of TextSampleEntry",
-      "candidate": "reports no description",
-      "reference": "synthesizes an Arial 16 ASS Default style from an empty description",
+      "reading": "A BOM marks a UTF-16 font name",
+      "clause": "ETSI TS 126 245 V19.0.0 §5.16, the counted font name is UTF-16 when it begins with a byte-order mark",
+      "candidate": "decodes the declared name to A",
+      "reference": "exposes the two BOM bytes FE FF before the first zero byte as the name",
+      "cases": [
+        "font-utf16"
+      ]
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "An absent TextSampleEntry does not supply a default style",
+      "undecided": "ETSI TS 126 245 V19.0.0 §5.16, the default style and font table are fields of TextSampleEntry",
+      "rule": "reports no description",
+      "documented": "crates/subtitles/README.md#text",
+      "reference_rule": "synthesizes an Arial 16 ASS Default style from an empty description",
+      "compat": "none: absent metadata gives no source style for the caller to distinguish from a supplied style",
       "cases": [
         "bad-two"
-      ]
+      ],
+      "states": "parses the sample-description defaults and font table"
     },
     {
-      "reading": "A cut TextSampleEntry cannot supply a complete default style",
-      "clause": "ETSI TS 126 245 V19.0.0 \u00a75.16, TextSampleEntry fixed fields and counted FontTableBox records",
-      "candidate": "refuses the incomplete description",
-      "reference": "opens with an Arial 16 Default style and default colors and alignment",
+      "policy": "A cut TextSampleEntry cannot supply a complete default style",
+      "undecided": "ETSI TS 126 245 V19.0.0 §5.16, TextSampleEntry fixed fields and counted FontTableBox records",
+      "rule": "refuses the incomplete description",
+      "documented": "crates/subtitles/README.md#text",
+      "reference_rule": "opens with an Arial 16 Default style and default colors and alignment",
+      "compat": "none: incomplete metadata cannot provide a complete source style and font table",
       "cases": [
         "config-invalid-font-size",
         "config-too-short",
@@ -358,54 +374,58 @@
         "authored-truncated-44",
         "authored-truncated-45",
         "authored-truncated-46"
-      ]
+      ],
+      "states": "parses the sample-description defaults and font table"
     },
     {
-      "reading": "Projection policy the specification leaves open: a default font ID the font table does not bind",
-      "clause": "ETSI TS 126 245 V19.0.0 5.15 and 5.16 bind font-ID to a font table entry and 5.4 has a terminal substitute fonts it lacks, naming no substitute; the candidate keeps the source fact",
-      "candidate": "keeps the declared style with no bound font name (empty)",
-      "reference": "names Arial as the font",
+      "policy": "Projection policy the specification leaves open: a default font ID the font table does not bind",
+      "undecided": "ETSI TS 126 245 V19.0.0 5.15 and 5.16 bind font-ID to a font table entry and 5.4 has a terminal substitute fonts it lacks, naming no substitute; the candidate keeps the source fact",
+      "rule": "keeps the declared style with no bound font name (empty)",
+      "documented": "crates/subtitles/README.md#text",
+      "reference_rule": "names Arial as the font",
+      "compat": "none: the source view retains the original font ID so the renderer can decide which substitute is available",
       "cases": [
         "config-valid-empty-fonts",
         "authored-empty-fonts",
         "authored-missing-font"
-      ]
+      ],
+      "states": "parses the sample-description defaults and font table"
     },
     {
-      "reading": "A BOM marks a UTF-16 font name",
-      "clause": "ETSI TS 126 245 V19.0.0 \u00a75.16, the counted font name is UTF-16 when it begins with a byte-order mark",
-      "candidate": "decodes the declared name to A",
-      "reference": "exposes the two BOM bytes FE FF before the first zero byte as the name",
-      "cases": [
-        "font-utf16"
-      ]
-    },
-    {
-      "reading": "TextSampleEntry contains one font table",
-      "clause": "ETSI TS 126 245 V19.0.0 \u00a75.16, TextSampleEntry declares a single FontTableBox",
-      "candidate": "refuses the duplicate table",
-      "reference": "publishes an Arial 16 style",
+      "policy": "TextSampleEntry contains one font table",
+      "undecided": "ETSI TS 126 245 V19.0.0 §5.16, TextSampleEntry declares a single FontTableBox",
+      "rule": "refuses the duplicate table",
+      "documented": "crates/subtitles/README.md#text",
+      "reference_rule": "publishes an Arial 16 style",
+      "compat": "none: duplicate tables do not provide an unambiguous source font mapping",
       "cases": [
         "authored-duplicate-table"
-      ]
+      ],
+      "states": "parses the sample-description defaults and font table"
     },
     {
-      "reading": "The default style has zero start and end offsets",
-      "clause": "ETSI TS 126 245 V19.0.0 \u00a75.15, both offsets are zero in a sample description",
-      "candidate": "refuses a nonzero default style range",
-      "reference": "publishes an Arial 16 style",
+      "policy": "The default style has zero start and end offsets",
+      "undecided": "ETSI TS 126 245 V19.0.0 §5.15, both offsets are zero in a sample description",
+      "rule": "refuses a nonzero default style range",
+      "documented": "crates/subtitles/README.md#text",
+      "reference_rule": "publishes an Arial 16 style",
+      "compat": "none: a default style applies to the sample and cannot use a range of characters belonging to a later sample",
       "cases": [
         "authored-default-range"
-      ]
+      ],
+      "states": "parses the sample-description defaults and font table"
     },
     {
-      "reading": "Justification codes are -1, 0 and 1",
-      "clause": "ETSI TS 126 245 V19.0.0 \u00a75.16, horizontal and vertical justification table",
-      "candidate": "refuses horizontal justification 2",
-      "reference": "writes ASS alignment 0 and Arial 16",
+      "policy": "Justification codes are -1, 0 and 1",
+      "undecided": "ETSI TS 126 245 V19.0.0 §5.16, horizontal and vertical justification table",
+      "rule": "refuses horizontal justification 2",
+      "documented": "crates/subtitles/README.md#text",
+      "reference_rule": "writes ASS alignment 0 and Arial 16",
+      "compat": "none: an unknown alignment value cannot establish the intended style from the source",
       "cases": [
         "authored-bad-justification"
-      ]
+      ],
+      "states": "parses the sample-description defaults and font table"
     }
   ]
 }

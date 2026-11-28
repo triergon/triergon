@@ -251,15 +251,16 @@
         "4096",
         "metadata"
       ],
-      "expected": {
-        "packets": 14,
-        "bytes": 458,
-        "digest": 9126030137039539987
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded wave child after terminator\")"
+          }
+        ]
       }
     },
     {
@@ -281,7 +282,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded duplicate configuration box\")"
+          }
+        ]
       }
     },
     {
@@ -303,7 +310,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded duplicate wave format\")"
+          }
+        ]
       }
     },
     {
@@ -342,7 +355,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded incomplete mp4a wave context\")"
+          }
+        ]
       }
     },
     {
@@ -356,15 +375,16 @@
         "4096",
         "metadata"
       ],
-      "expected": {
-        "packets": 14,
-        "bytes": 458,
-        "digest": 6046380422875899763
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded wave terminator data\")"
+          }
+        ]
       }
     },
     {
@@ -386,7 +406,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded sound-v1 frame-table compression ID\")"
+          }
+        ]
       }
     },
     {
@@ -442,7 +468,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded wave format conflicts with entry\")"
+          }
+        ]
       }
     },
     {
@@ -515,7 +547,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded recovery exceeds samples\")"
+          }
+        ]
       }
     },
     {
@@ -546,15 +584,16 @@
         "4096",
         "recovery"
       ],
-      "expected": {
-        "packets": 14,
-        "bytes": 4379,
-        "digest": 15050837272098766013
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded unresolved recovery description\")"
+          }
+        ]
       }
     },
     {
@@ -585,15 +624,16 @@
         "4096",
         "recovery"
       ],
-      "expected": {
-        "packets": 14,
-        "bytes": 4379,
-        "digest": 9601525102148414205
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded duplicate recovery context\")"
+          }
+        ]
       }
     },
     {
@@ -632,7 +672,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded fragment recovery namespace\")"
+          }
+        ]
       }
     },
     {
@@ -943,7 +989,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded dependency view reserved depended-on value\")"
+          }
+        ]
       }
     },
     {

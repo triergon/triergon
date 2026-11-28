@@ -158,9 +158,9 @@
       "policy": "Triergon refuses a truncated HDR10+ BlockAdditional",
       "undecided": "RFC 9559 section 5.1.3.5.2 with BlockAddIDType 4 (section 5.1.4.1.17): the BlockAdditional is an ITU-T T.35 HDR10+ message, here cut after 13 bytes, inside its syntax.",
       "rule": "Returns the first packet and the affected packet, then refuses with Truncated.",
-      "documented": "crates/matroska/README.md#behaviour-and-limits",
+      "documented": "triergon_matroska::Hdr10Plus::parse_t35",
       "reference_rule": "Returns the first packet, then reports the end of the stream without the affected packet.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the truncated block cannot establish the advertised HDR metadata",
       "cases": [
         "hdr-truncated"
       ]
@@ -169,9 +169,9 @@
       "policy": "Triergon refuses two BlockMore elements with the same effective BlockAddID",
       "undecided": "RFC 9559 section 5.1.3.5.2.3: each BlockAddID MUST be unique among the BlockMore elements of a BlockAdditions element, and an omitted BlockAddID is 1.",
       "rule": "Returns the first packet, then refuses the BlockAdditions that repeats BlockAddID 1 with Invalid.",
-      "documented": "crates/matroska/README.md#behaviour-and-limits",
+      "documented": "triergon_matroska::BlockGroupSource::additions",
       "reference_rule": "Keeps the last BlockMore (last) and attaches it, with the LCEVC data, to both laces.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: two values for the same effective ID cannot be assigned to the one declared addition without choosing which source bytes to discard",
       "cases": [
         "laced-opaque-lcevc"
       ]
@@ -182,10 +182,11 @@
       "rule": "Returns the first packet, then refuses the second with Invalid (BlockAddID exceeds track maximum).",
       "documented": "crates/matroska/README.md#behaviour-and-limits",
       "reference_rule": "Returns every packet and exports only the last BlockMore (ID 8, eight) on the second.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the track's declared maximum is needed to establish which block addition IDs can reach a consumer",
       "cases": [
         "opaque-webm"
-      ]
+      ],
+      "states": "a BlockAddID above the track's MaxBlockAdditionID"
     }
   ]
 }

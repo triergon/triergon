@@ -3,18 +3,8 @@
   "note": "The trace rewrites dither flags and CRCs. The candidate decodes the original with noise Off when the stripped stream is an equivalent computation. AHT/SPX cases compare both default decoders on the stripped stream.",
   "open_deviations": [
     {
-      "reading": "Dither-free AC-3 PCM differs from the reference in the last bits of binary32, where A/52 fixes neither word length nor rounding",
-      "clause": "ATSC A/52:2018 sections 7.3.4 and 7.9.4\u20135 define zero mantissas with dither disabled and the inverse transform while allowing different transform word lengths and scaling",
-      "candidate": "Noise Off on the original and Normal on the stripped stream produce identical candidate PCM. Emits 64512 samples per channel on diatonis and 95232 on millers, without concealment.",
-      "reference": "Emits the same sample counts and layouts. Its binary32 sample values differ by up to 9.31323e-10 and 5.21541e-8 respectively on AArch64.",
-      "cases": [
-        "nodither-diatonis.ac3",
-        "nodither-millers_crossing_4.0.ac3"
-      ]
-    },
-    {
       "reading": "After an incomplete final AC-3 syncframe, dither-free PCM differs from the reference in the last bits of binary32, and A/52 leaves concealment to the decoder",
-      "clause": "ATSC A/52:2018 sections 5.4.1.3\u20134 and Table 5.18 define complete syncframe extents. Sections 7.9.4\u20135 and 7.10 leave arithmetic word length and error treatment to the application.",
+      "clause": "ATSC A/52:2018 sections 5.4.1.3–4 and Table 5.18 define complete syncframe extents. Sections 7.9.4–5 and 7.10 leave arithmetic word length and error treatment to the application.",
       "candidate": "Reports one concealed final frame and retains 201216, 86016, 7680 and 7680 samples per channel. Original with Noise Off and stripped with Normal produce identical PCM.",
       "reference": "Reports an incomplete frame and retains the same sample counts and layouts. Exact binary32 output differs by up to 2.98023e-8, 2.91039e-11, 2.98023e-8 and 4.47035e-8 respectively on AArch64.",
       "cases": [
@@ -154,6 +144,21 @@
       "source_sha256": "d698981ddc1c10e65d234dd6a02ff2b0f4c88787595c9d3e5adf7f097f2c9e50",
       "format": "eac3",
       "noise_off": true
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "Dither-free AC-3 PCM differs from the reference in the last bits of binary32, where A/52 fixes neither word length nor rounding",
+      "undecided": "ATSC A/52:2018 sections 7.3.4 and 7.9.4–5 define zero mantissas with dither disabled and the inverse transform while allowing different transform word lengths and scaling",
+      "rule": "Noise Off on the original and Normal on the stripped stream produce identical candidate PCM. Emits 64512 samples per channel on diatonis and 95232 on millers, without concealment.",
+      "documented": "crates/codec-ac3/README.md#reference-compatibility",
+      "reference_rule": "Emits the same sample counts and layouts. Its binary32 sample values differ by up to 9.31323e-10 and 5.21541e-8 respectively on AArch64.",
+      "compat": "none: the floating-point synthesis has a per-sample comparison tolerance for operations A/52 leaves to the decoder",
+      "states": "NoiseMode::Off replaces all noise with zero",
+      "cases": [
+        "nodither-diatonis.ac3",
+        "nodither-millers_crossing_4.0.ac3"
+      ]
     }
   ]
 }

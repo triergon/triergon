@@ -140,8 +140,7 @@ bit depth.
 ## Conformance
 
 The conversion follows ITU-R BT.601 and ITU-T H.273 MatrixCoefficients. The letterbox
-rules were recovered by black-box observation of FFmpeg 9.0.2 (crafted impulses, ramps
-and constant fields through its public filter API);
+rules match FFmpeg 9.0.2's filter output for impulses, ramps and constant fields.
 `tests/fixtures/rgba-reference-digests.txt` holds the digests of 15 pseudo-random
 pictures passed through FFmpeg 9.0.2's chain. The RGBA → YUV block path's rule comes from
 black-box probes of the capture reference built for ARMv7 (its `convert` mode): every one

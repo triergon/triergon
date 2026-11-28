@@ -37,10 +37,9 @@ assume it.
   that comparison before adding one. Tooling follows the same rule.
 - **Specifications first.** Implement from the standard. Every reference
   implementation (FFmpeg, FreeType, HarfBuzz, libass and the rest) is consulted as a
-  black box: its inputs and outputs, never its source. Nothing is translated from
-  another implementation; [docs/provenance.md](docs/provenance.md) lists the modules
-  that are translations, and a change that rewrites one from its specification removes
-  it from that list. The reference implementations Unicode publishes with its standards
+  black box through its inputs and outputs. New code is written independently.
+  [Provenance](docs/provenance.md) identifies the existing translations and their
+  licences. Remove a module from that list when an independent implementation replaces it. The reference implementations Unicode publishes with its standards
   count as specification. Tables the specification declares normative but does not
   print may be recovered from reference output, provided the recovery is scripted and
   reproducible (see `crates/codec-dca`). Behaviour, rules as well as tables, may

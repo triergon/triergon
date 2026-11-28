@@ -214,6 +214,10 @@ fn feature<'a>(file: &'a str, name: &str) -> Option<&'a str> {
 pub fn listing_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
     let mut errors = Vec::new();
     for (file, document) in data {
+        if file == crate::exceptions::NOT_COMPARED {
+            errors.extend(entry_point_errors(root, document));
+            continue;
+        }
         let found = if let Some(id) = feature(file, "contract.json") {
             contract_errors(root, id, document)
         } else if feature(file, "container-pins.json").is_some() {
@@ -232,13 +236,71 @@ pub fn listing_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
         for (form, entry) in registry::groups(document) {
             if matches!(form, Form::Policy | Form::Unimplemented)
                 && let Some(documented) = text(entry, "documented")
-                && let Some(error) = documented_error(root, documented)
+                && let Some(error) = documented_error(root, documented, text(entry, "states"))
             {
                 errors.push(format!("{file}: {}: {error}", form.list()));
+            }
+            for name in api_mentions(entry) {
+                if let Some(error) = documented_error(root, name, None) {
+                    errors.push(format!("{file}: {}: {error}", form.list()));
+                }
             }
         }
     }
     errors
+}
+
+fn entry_point_errors(root: &Path, document: &Value) -> Vec<String> {
+    let Some(Value::Object(crates)) = document.get("crates") else {
+        return Vec::new();
+    };
+    let mut errors = Vec::new();
+    for (krate, features) in crates {
+        let package = krate.replace('-', "_");
+        for entry in features.as_array().unwrap_or_default() {
+            for point in array(entry, "entry_points")
+                .iter()
+                .filter_map(Value::as_str)
+            {
+                let problem = if let Some(example) = point.strip_prefix("examples/") {
+                    let path = root
+                        .join("crates")
+                        .join(krate.strip_prefix("triergon-").unwrap_or(krate))
+                        .join("examples")
+                        .join(example);
+                    (!example
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                        || !(path.join("main.rs").is_file() || path.with_extension("rs").is_file()))
+                    .then(|| format!("{krate} has no example {example}"))
+                } else {
+                    documented_error(root, &format!("{package}::{point}"), None)
+                };
+                errors.extend(problem.map(|problem| {
+                    format!(
+                        "{}: {krate} {point}: {problem}",
+                        crate::exceptions::NOT_COMPARED
+                    )
+                }));
+            }
+        }
+    }
+    errors
+}
+
+/// Qualified workspace API names in the registry's statements about behaviour.
+fn api_mentions(entry: &Value) -> BTreeSet<&str> {
+    ["candidate", "rule", "compat", "undecided", "reason"]
+        .into_iter()
+        .filter_map(|field| text(entry, field))
+        .flat_map(|line| line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':')))
+        .map(|word| word.trim_matches(':'))
+        .filter(|word| {
+            word.split_once("::").is_some_and(|(package, _)| {
+                package == "triergon" || package.starts_with("triergon_")
+            })
+        })
+        .collect()
 }
 
 /// Whether `document` holds an entry in any list of the registry.
@@ -440,7 +502,7 @@ fn codec_errors(document: &Value, pins: Option<&Value>) -> Vec<String> {
 /// Why `documented` does not name a place a consumer reads a rule: a section of a
 /// crate README (`crates/NAME/README.md#anchor`, the anchor of one of its headings)
 /// or a public item of a workspace crate (`triergon_core::signature::select`).
-fn documented_error(root: &Path, documented: &str) -> Option<String> {
+fn documented_error(root: &Path, documented: &str, states: Option<&str>) -> Option<String> {
     if let Some((file, anchor)) = documented.split_once('#') {
         let readme = file.starts_with("crates/") && file.ends_with("/README.md");
         let Some(text) = readme
@@ -449,12 +511,14 @@ fn documented_error(root: &Path, documented: &str) -> Option<String> {
         else {
             return Some(format!("documented: {file} is not a crate README"));
         };
-        let mut fenced = false;
-        let found = text.lines().any(|line| {
-            fenced ^= line.starts_with("```");
-            !fenced && line.starts_with('#') && slug(line.trim_start_matches('#')) == anchor
-        });
-        return (!found).then(|| format!("documented: {file} has no section #{anchor}"));
+        let Some(section) = readme_section(&text, anchor) else {
+            return Some(format!("documented: {file} has no section #{anchor}"));
+        };
+        let Some(phrase) = states.map(normalise).filter(|phrase| !phrase.is_empty()) else {
+            return Some(format!("documented: {file}#{anchor} needs a states phrase"));
+        };
+        return (!normalise(&section).contains(&phrase))
+            .then(|| format!("documented: {file}#{anchor} does not state {phrase:?}"));
     }
     let (Some((package, _)), Some(item)) =
         (documented.split_once("::"), documented.rsplit("::").next())
@@ -471,11 +535,54 @@ fn documented_error(root: &Path, documented: &str) -> Option<String> {
         .any(|file| {
             read(file).lines().any(|line| {
                 // An enum variant has no visibility of its own.
-                defines_item(line, item)
-                    && (line.contains("pub") || line.trim_start().starts_with(item))
+                let public_field = line.trim_start().strip_prefix("pub ").is_some_and(|rest| {
+                    rest.split_once(':')
+                        .is_some_and(|(field, _)| field.trim() == item)
+                });
+                public_field
+                    || (defines_item(line, item)
+                        && (line.contains("pub") || line.trim_start().starts_with(item)))
             })
         });
     (!defined).then(|| format!("documented: {package} defines no public item {item}"))
+}
+
+fn normalise(text: &str) -> String {
+    text.replace('`', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Prose under an ATX heading, including child sections and excluding code blocks.
+fn readme_section(text: &str, anchor: &str) -> Option<String> {
+    let mut fenced = false;
+    let mut level = None;
+    let mut section = String::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let depth = line.bytes().take_while(|byte| *byte == b'#').count();
+        if depth != 0 && line[depth..].starts_with(' ') {
+            if level.is_some_and(|level| depth <= level) {
+                break;
+            }
+            if level.is_none() && slug(&line[depth..]) == anchor {
+                level = Some(depth);
+                continue;
+            }
+        }
+        if level.is_some() {
+            section.push_str(line);
+            section.push('\n');
+        }
+    }
+    level.map(|_| section)
 }
 
 /// The anchor of a Markdown heading: lower case, spaces as hyphens, punctuation
@@ -653,7 +760,8 @@ mod tests {
         .unwrap();
         fs::write(
             demo.join("README.md"),
-            "# Demo\n\n## Recovery from `bad` input\n\n```sh\n# Not a heading\n```\n",
+            "# Demo\n\n## Recovery from `bad` input\n\nChecks every\ncarrier.\n\n\
+             ```sh\n# Not a heading\n```\n\n## Scope\nUnrelated rule.\n",
         )
         .unwrap();
         fs::write(
@@ -673,11 +781,16 @@ mod tests {
             ("the README says so", false),
         ] {
             assert_eq!(
-                documented_error(&root, documented).is_none(),
+                documented_error(&root, documented, Some("Checks every carrier.")).is_none(),
                 holds,
                 "{documented}"
             );
         }
+        let recovery = "crates/demo/README.md#recovery-from-bad-input";
+        assert!(documented_error(&root, recovery, None).is_some());
+        assert!(documented_error(&root, recovery, Some("Checks every carrier.")).is_none());
+        assert!(documented_error(&root, recovery, Some("Not a heading")).is_some());
+        assert!(documented_error(&root, recovery, Some("Unrelated rule")).is_some());
         fs::remove_dir_all(root).unwrap();
     }
 

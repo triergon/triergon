@@ -2504,7 +2504,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PCR reserved bits/extension"
+          }
+        ]
       }
     },
     {
@@ -2543,7 +2549,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PCR reserved bits/extension"
+          }
+        ]
       }
     },
     {
@@ -2582,7 +2594,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PCR reserved bits/extension"
+          }
+        ]
       }
     },
     {
@@ -2613,6 +2631,11 @@
           "id": "transport-tei"
         }
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 27,
+        "digest": 7910521612812314295
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 60,
@@ -2647,6 +2670,11 @@
           "id": "transport-tei"
         }
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 27,
+        "digest": 7910521612812314295
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 60,
@@ -2681,6 +2709,11 @@
           "id": "transport-tei"
         }
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 27,
+        "digest": 7910521612812314295
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 60,
@@ -2715,6 +2748,11 @@
           "id": "transport-scrambled"
         }
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 27,
+        "digest": 7910521612812314295
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 60,
@@ -2749,6 +2787,11 @@
           "id": "transport-scrambled"
         }
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 27,
+        "digest": 7910521612812314295
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 60,
@@ -2783,6 +2826,11 @@
           "id": "transport-scrambled"
         }
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 27,
+        "digest": 7910521612812314295
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 60,
@@ -9013,7 +9061,17 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          }
+        ]
       }
     },
     {
@@ -9047,7 +9105,17 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          }
+        ]
       }
     },
     {
@@ -9081,7 +9149,17 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          }
+        ]
       }
     },
     {

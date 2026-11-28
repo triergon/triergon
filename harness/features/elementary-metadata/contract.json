@@ -911,11 +911,12 @@
       "rule": "Returns the track without the unretained comments.",
       "documented": "crates/elementary/README.md#behaviour-and-limits",
       "reference_rule": "Publishes the 16770684-byte comment, or eight joined fields of up to 15848084 bytes in the combined file.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: metadata retention is bounded independently of packet reading so comments cannot exhaust the source budget",
       "cases": [
         "51---extremely-large-vorbiscomment.flac",
         "55---file-48-53-combined.flac"
-      ]
+      ],
+      "states": "retained tags and metadata (4 MiB in all)"
     },
     {
       "policy": "Stream facts from a CRC-checked frame of a file without a FLAC header",
@@ -923,10 +924,11 @@
       "rule": "Reports 44100 Hz and one channel from the first confirmed frame, with no STREAMINFO and no duration.",
       "documented": "crates/elementary/README.md#behaviour-and-limits",
       "reference_rule": "Reports no rate, channels, STREAMINFO or duration.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: verified frame headers supply stream facts even when the file omits a separate header",
       "cases": [
         "11---file-starting-with-unparsable-data.flac"
-      ]
+      ],
+      "states": "starts at the first frame header that a CRC-16-confirmed frame follows"
     },
     {
       "policy": "A leading ID3v2 tag before AC-3 or E-AC-3 is read",
@@ -934,12 +936,13 @@
       "rule": "Reports the syncframe properties and the tag's text: TITLE Hello, or the twelve mapped text fields.",
       "documented": "crates/elementary/README.md#behaviour-and-limits",
       "reference_rule": "Reports the same syncframe properties with an empty dictionary.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: a bounded tag gives source metadata and its extent, which can be retained before frame reading",
       "cases": [
         "ac3-tags.ac3",
         "ac3-id3v2",
         "eac3-id3v2"
-      ]
+      ],
+      "states": "after any ID3v2 tag"
     },
     {
       "policy": "APEv2 titles are read",
@@ -947,11 +950,12 @@
       "rule": "Adds title Test to the MPEG audio file's dictionary and title Hello in the standalone APEv2 case.",
       "documented": "crates/elementary/README.md#behaviour-and-limits",
       "reference_rule": "Does not read APEv2: keeps the MPEG file's encoder key alone, and an empty dictionary.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the reader preserves bounded title metadata declared in tags alongside the audio frames",
       "cases": [
         "mp3-tags-tail.mp3",
         "apev2"
-      ]
+      ],
+      "states": "trailing ID3v1 or APEv2 tag"
     },
     {
       "policy": "A leading ID3v2 and a trailing ID3v1 tag disagree; no standard orders them",
@@ -959,10 +963,11 @@
       "rule": "Publishes the leading ID3v2 title Hello at the first packet; the trailer is not read for ADTS.",
       "documented": "crates/elementary/README.md#behaviour-and-limits",
       "reference_rule": "Publishes the trailing ID3v1 title Title, artist Artist and date 2026 at the same point.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the ordered tag precedence makes the title independent of whether the transport supports a backward read",
       "cases": [
         "adts-tags.aac"
-      ]
+      ],
+      "states": "leading ID3v2 tags"
     }
   ]
 }

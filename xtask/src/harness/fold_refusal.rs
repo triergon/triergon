@@ -13,7 +13,64 @@ pub(super) const COMPARISON: &str = "registered-fold-refusal";
 /// The comparison of a case not comparable with the reference that is no refusal.
 pub(super) const CANDIDATE_ONLY: &str = "candidate-only";
 /// The argument that asks a worker to name its refusal on the result line.
-pub(super) const REQUEST: &str = "--report-refusal";
+pub(crate) const REQUEST: &str = "--report-refusal";
+
+/// The ordered error diagnostics captured alongside a candidate fold.
+pub(crate) const DIAGNOSTICS: &str = "refusal_diagnostics";
+
+/// Keep classed errors from a views trace and its diagnostic stream. A record that
+/// only marks failure or empty output provides no error diagnostic.
+pub(crate) fn diagnostics(stdout: &str, stderr: &str) -> Option<Value> {
+    let errors: Vec<_> = stdout
+        .lines()
+        .filter_map(|line| {
+            ["8 ", "# text packet refused: ", "# "]
+                .into_iter()
+                .find_map(|prefix| line.strip_prefix(prefix))
+                .or_else(|| {
+                    // Kind, PID, entity and byte position precede the source error.
+                    line.strip_prefix("source-fault ")?.splitn(5, ' ').nth(4)
+                })
+        })
+        .chain(
+            stderr
+                .lines()
+                .map(|line| line.strip_prefix("catalogue projection: ").unwrap_or(line)),
+        )
+        .filter_map(|detail| {
+            let class = super::registry::rendered_class(detail)?;
+            Some(Value::object([
+                ("class", Value::str(class)),
+                ("detail", Value::str(detail)),
+            ]))
+        })
+        .collect();
+    (!errors.is_empty()).then_some(Value::Array(errors))
+}
+
+/// The class and detail of a refusal named on the worker's result line.
+pub(crate) fn result_diagnostic(result: &Value) -> Option<Value> {
+    let detail = text(result, "unsupported")?;
+    let class = super::registry::rendered_class(detail).unwrap_or("unsupported");
+    Some(Value::Array(vec![Value::object([
+        ("class", Value::str(class)),
+        ("detail", Value::str(detail)),
+    ])]))
+}
+
+/// Whether a candidate fold and its recorded error diagnostics still match.
+pub(super) fn matches(fold: &Value, candidate: &Value, pin: &Value) -> bool {
+    let mut observed = fold.clone();
+    if pin.get(DIAGNOSTICS).is_some() {
+        let (Value::Object(fields), Some(diagnostics)) =
+            (&mut observed, candidate.get(DIAGNOSTICS))
+        else {
+            return false;
+        };
+        fields.push((DIAGNOSTICS.to_owned(), diagnostics.clone()));
+    }
+    diff::equal(&observed, pin)
+}
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
@@ -24,6 +81,14 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 pub(super) fn names(named: &Named, data: &Value, trace: Option<&str>) -> bool {
     if named.trace {
         trace.is_some_and(|trace| trace.contains(&named.detail))
+            || data
+                .get(DIAGNOSTICS)
+                .and_then(Value::as_array)
+                .is_some_and(|errors| {
+                    errors
+                        .iter()
+                        .any(|error| text(error, "detail") == Some(named.detail.as_str()))
+                })
     } else {
         text(data, "unsupported") == Some(named.detail.as_str())
     }
@@ -60,7 +125,8 @@ pub(super) fn proof(
 /// Whether the result line `candidate` finished with exactly the fold `pin`.
 fn folded(candidate: &Value, pin: &Value, fields: &[String]) -> bool {
     candidate.get("eof") == Some(&Value::Bool(true))
-        && comparison::work_summary(candidate, fields).is_ok_and(|actual| diff::equal(&actual, pin))
+        && comparison::work_summary(candidate, fields)
+            .is_ok_and(|actual| matches(&actual, candidate, pin))
 }
 
 /// Whether a report `row` still holds the proof of the refusal `case` against the
@@ -92,6 +158,30 @@ mod tests {
     use super::super::registry::Form;
     use super::*;
     use crate::json::parse;
+
+    #[test]
+    fn a_fold_with_diagnostics_pins_the_error_class_and_detail() {
+        let fold = parse(r#"{"packets":1,"bytes":0,"digest":8}"#).unwrap();
+        assert_eq!(diagnostics("8\n", ""), None);
+        let candidate =
+            |stdout, stderr| Value::object([(DIAGNOSTICS, diagnostics(stdout, stderr).unwrap())]);
+        let invalid = candidate("8 Invalid(\"sample extent\")\n", "");
+        let mut pin = fold.clone();
+        if let Value::Object(fields) = &mut pin {
+            fields.push((
+                DIAGNOSTICS.to_owned(),
+                invalid.get(DIAGNOSTICS).unwrap().clone(),
+            ));
+        }
+        assert!(matches(&fold, &invalid, &pin));
+        assert!(!matches(&fold, &candidate("8\n", "Truncated\n"), &pin));
+        assert!(!matches(
+            &fold,
+            &candidate("8 Invalid(\"other extent\")\n", ""),
+            &pin
+        ));
+        assert!(!matches(&fold, &Value::Null, &pin));
+    }
 
     fn outcome(data: &str) -> Value {
         Value::object([("status", Value::str("ok")), ("data", parse(data).unwrap())])

@@ -317,6 +317,8 @@ The [source polling comparison](../../harness/features/ts-source-poll/contract.j
 checks the five poll forms against original PSI, continuity counters, null
 carriers, selected PCR clock boundaries and physical entity ends.
 
+A finite input binding requires a unique packet grid.
+
 The [reader view comparison](../../harness/features/ts-reader-views/contract.json)
 checks track signalling against PMT carrier bytes and reconstructs the reported
 opaque or incomplete elementary ranges from the retained PES payload.
@@ -472,7 +474,7 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
 - **Truncation.** Unfinished audio at EOF and an overlong final DVB subtitle
   segment return `Truncated` unless the matching policy is selected.
 
-## Not supported
+## Scope limits
 
 - Resynchronisation and packet-size auto-detection in the source view.
 - PES output for more than one program; SI tables beyond PAT/PMT (packets are
@@ -480,7 +482,7 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
 - MPEG-1/2 pictures outside the aligned short-PES profile, MPEG-2.5 audio,
   other DTS-HD seek layouts.
 
-## Standards
+## Conformance
 
 - ITU-T H.222.0 (08/2023): §2.4.3 (transport packet, adaptation field, PES), §2.4.4
   and §2.6 (PSI and descriptors), Annex A (CRC-32); epochs per §2.4.3.5, §2.4.4.9–10.
@@ -493,20 +495,11 @@ The [original-input controls](../../harness/fate/README.md) check source
 program discovery events, PMT replacement, encoded clocks, PES payload ranges
 and diagnostics for unaligned input.
 
-## Verification
-
 Integration tests use independently authored streams in `tests/data/` (listed in
 `tests/data/manifest.json`). The DTS seek inputs are authored with
 `cargo xtask fixture transport-dts-seek --record REFERENCE`. The comparison
 contracts are `harness/features/mpegts-*/contract.json`; results are in
 [docs/status.md](../../docs/status.md).
 
-The [six-block ATSC E-AC-3 comparison](../../harness/eac3-proof.md) checks the
-complete grouped operation with a separate public-parser adapter. All ten
-authored inputs match every packet field and payload through EOF. Fold and proof
-verify parser byte identity and source-header digests; timed and memory modes
-check parser coverage and source clocks without those extra passes, parsing fixed
-headers and only the opening short primary BSI. The ordinary
-parser operation differs on all ten inputs. Both comparisons are available
-through `cargo xtask worker-tests transport::eac3-experiment`. Native timing
-and memory results are in [status](../../docs/status.md).
+The [six-block ATSC E-AC-3 contract](../../harness/eac3-proof.md) describes the
+comparison of grouped packets, their source clocks and their payloads.

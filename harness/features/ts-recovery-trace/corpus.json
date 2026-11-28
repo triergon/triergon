@@ -166,10 +166,21 @@
         "256",
         "selected"
       ],
+      "expected": {
+        "packets": 2,
+        "bytes": 17,
+        "digest": 14285882767796269626
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected PCR rejection is not the sole checked source fault"
+          }
+        ]
       }
     },
     {
@@ -302,10 +313,21 @@
         "256",
         "selected"
       ],
+      "expected": {
+        "packets": 2,
+        "bytes": 17,
+        "digest": 5145885316738995770
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected diagnostic additional header fault/context"
+          }
+        ]
       }
     },
     {
@@ -319,10 +341,21 @@
         "256",
         "selected"
       ],
+      "expected": {
+        "packets": 2,
+        "bytes": 17,
+        "digest": 14285882767796269626
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected diagnostic additional timestamp fault/prefix"
+          }
+        ]
       }
     },
     {
@@ -336,10 +369,21 @@
         "256",
         "selected"
       ],
+      "expected": {
+        "packets": 2,
+        "bytes": 17,
+        "digest": 14285882767796269626
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected diagnostic additional transport fault/context"
+          }
+        ]
       }
     },
     {
@@ -353,10 +397,21 @@
         "256",
         "selected"
       ],
+      "expected": {
+        "packets": 2,
+        "bytes": 17,
+        "digest": 12525554184482769049
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected incomplete/unbounded finite PES unobserved"
+          }
+        ]
       }
     },
     {
@@ -421,10 +476,21 @@
         "256",
         "selected"
       ],
+      "expected": {
+        "packets": 2,
+        "bytes": 17,
+        "digest": 14285882767796269626
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected diagnostic additional timestamp fault/prefix"
+          }
+        ]
       }
     },
     {

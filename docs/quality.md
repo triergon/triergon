@@ -66,6 +66,26 @@ subtitle-fixtures verify|record FEATURE REFERENCE` checks or writes a subtitle m
 against the independent FFmpeg worker (see the [subtitle worker
 guide](../crates/subtitle-worker/README.md#recording-and-verifying-subtitle-fixtures)).
 
+**Views contracts.** Set `worker_operation` to the operation's prefix. The
+candidate and reference use the same prefix, arguments and numbered records
+unless the contract declares `reference_worker_operation`. Write each record
+kind's fields and byte coverage in the contract. Generate the corpus rows from
+their input inventory and operation parameters. For the probe grids, use
+`harness/view-corpora/generate.py FEATURE --check` to compare the generated
+rows with the recorded corpus.
+
+After building the named workers, record a views manifest and run parity:
+
+```sh
+cargo xtask framing-views manifest --record harness/features/FEATURE/contract.json
+cargo xtask report --contract harness/features/FEATURE/contract.json \
+    --manifest harness/features/FEATURE/corpus.json --output OUT
+```
+
+The recorder accepts any views contract by path and writes both the reference's
+`expected` and the listed candidate's `candidate_expected`. Add
+`--cases ID ...` to record selected paired cases.
+
 **Input rights.** A case is measured only when its `rights` are `authored-synthetic`,
 `reviewed-licence` with a `licence` under which a reviewed input manifest
 (`harness/fonts/corpus.json`) records the file's hash, or `fetched-not-redistributed`
@@ -110,11 +130,13 @@ only, and its cases must pass elsewhere.
   A deviation's `compat` is optional; a policy's is required, and either names the
   `compat::` item that gives the reference's rule or begins `none: ` and says why the
   crate offers none. `cargo xtask check-design` fails on a section, item or `compat`
-  path that does not exist.
+  path that does not exist. A README citation requires a `states` phrase that appears
+  in the cited section's prose. Workspace-qualified API names in rule and result
+  text are checked against their crate.
 - **Pins.** A listed case holds between two outputs, so it pins both: the reference's
   fold as `expected` and the candidate's as `candidate_expected` on its corpus row
   (`expected_by_target` and `candidate_expected_by_target` where a contract pins per
-  target), which the recorder writes for every listed case. `report` and `grade` still
+   target), which the recorder writes for every listed case. `report` and `grade` still
   run every listed case, and the step passes only while each differs exactly as pinned:
   both workers finish, each side gives its pin, and the two differ (`listed`). A fold
   off its pin is `listed-changed`, a failed run `listed-run-failed`, a missing candidate
@@ -123,6 +145,9 @@ only, and its cases must pass elsewhere.
   be recorded on a host that is not at hand, `open_unpinned` (`cases`, `cause`, optional
   `targets`) registers the missing pin until it is recorded; `check-design` fails on
   any other listed case without one. The row of a listed case names its lists.
+  A candidate fold that also records `refusal_diagnostics` pins the class and
+  detail of each recorded error in order. The report checks those diagnostics
+  against a fresh candidate run.
 - **Refusals.** A justified refusal pins what Triergon does and nothing of the
   reference: its corpus row carries `candidate_expected`, the fold up to the refusal,
   and no `expected`, and the reference is not run. The report adds `--report-refusal`

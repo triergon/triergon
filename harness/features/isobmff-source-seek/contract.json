@@ -13488,12 +13488,16 @@
         "r-private-carriage-t1-lookup-5000",
         "r-private-carriage-t1-lookup-5001"
       ]
-    },
+    }
+  ],
+  "open_policies": [
     {
-      "reading": "An explicit empty sync sample table",
-      "clause": "ISO/IEC 14496-12:2015 8.6.2.1 and 8.6.2.3: without stss every sample is a sync sample; a present stss with entry_count 0 declares none",
-      "candidate": "refuses the plan: no container sync sample precedes the target (Unsupported: no preceding container sync sample)",
-      "reference": "marks the first index entry a key and reads the packet range from position 667",
+      "policy": "An explicit empty sync sample table",
+      "undecided": "ISO/IEC 14496-12:2015 8.6.2.1 and 8.6.2.3: without stss every sample is a sync sample; a present stss with entry_count 0 declares none",
+      "rule": "refuses the plan: no container sync sample precedes the target (Unsupported: no preceding container sync sample)",
+      "documented": "crates/isobmff/README.md#behaviour-and-limits",
+      "reference_rule": "marks the first index entry a key and reads the packet range from position 667",
+      "compat": "none: the empty table declares no reliable random-access sample",
       "cases": [
         "r-stss-empty-t1-plan-n1-p0",
         "r-stss-empty-t1-plan-n1-p1",
@@ -13502,7 +13506,8 @@
         "r-stss-empty-t1-plan-n6-p0",
         "r-stss-empty-t1-plan-n6-p1",
         "r-stss-empty-t1-plan-n6-p7"
-      ]
+      ],
+      "states": "Seek planners select a preceding container sync sample"
     }
   ]
 }

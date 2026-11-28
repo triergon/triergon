@@ -38,15 +38,6 @@
         "zero-bit-issues-0-1-w1",
         "external-unsized-extension-255-w1"
       ]
-    },
-    {
-      "reading": "Low-overhead OBUs carry their own size field",
-      "clause": "AV1 Bitstream v1.0.0 with Errata 1 clause 5.2 (obu_has_size_field shall equal 1)",
-      "candidate": "refuses the size-less unit in low-overhead mode; a caller that knows the extent reads the unit as Av1ObuFraming::OneObu",
-      "reference": "uses its packet boundary as the extent and emits the size-less unit",
-      "cases": [
-        "low-unsized-w1"
-      ]
     }
   ],
   "open_unmeasured": [
@@ -436,11 +427,12 @@
       "rule": "retains the complete OBU and reports the offending bits in the wire view",
       "documented": "crates/framing/README.md#behaviour-and-limits",
       "reference_rule": "refuses the packet",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the diagnostic keeps the offending header visible to a caller that chooses whether to skip its unit",
       "cases": [
         "zero-bit-issues-1-0-w1",
         "zero-bit-issues-1-1-w1"
-      ]
+      ],
+      "states": "local violations are reported through syntax_issues() bitsets"
     },
     {
       "policy": "A temporal unit above the configured OBU count is refused; the reference reads it",
@@ -448,10 +440,23 @@
       "rule": "returns the first 64 delimiters then refuses the 65th",
       "documented": "crates/framing/README.md#behaviour-and-limits",
       "reference_rule": "emits all 65 delimiters",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the OBU count is a caller-selected work bound; callers raise it explicitly to admit larger temporal units",
       "cases": [
         "obu-count-limit-w1"
-      ]
+      ],
+      "states": "Every operation has caller limits (bytes, NAL/OBU/frame counts"
+    },
+    {
+      "policy": "Low-overhead OBUs carry their own size field",
+      "undecided": "AV1 Bitstream v1.0.0 with Errata 1 clause 5.2 (obu_has_size_field shall equal 1)",
+      "rule": "refuses the size-less unit in low-overhead mode; a caller that knows the extent reads the unit as Av1ObuFraming::OneObu",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "uses its packet boundary as the extent and emits the size-less unit",
+      "compat": "none: a size-less unit needs an extent from the caller before it can be split from following data",
+      "cases": [
+        "low-unsized-w1"
+      ],
+      "states": "OneObu needs an external length"
     }
   ]
 }

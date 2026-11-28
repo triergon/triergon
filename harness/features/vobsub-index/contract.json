@@ -682,12 +682,16 @@
         "vobsub-idx-no-index",
         "missing-index"
       ]
-    },
+    }
+  ],
+  "open_policies": [
     {
-      "reading": "A VobSub time field with leading zeroes is read by its value (a leniency of ours)",
-      "clause": "VobSub .idx has no published specification; its writer (VobSub, VSFilter) writes 'id: xx, index: n' and 'timestamp: HH:MM:SS:mmm, filepos: ...' lines, and no description fixes the width of a field; triergon_subtitles::dvd::vobsub::Line::Timestamp accepts any digit count within the numeric range.",
-      "candidate": "Reads the 17-digit hour field as 0 and publishes one packet at 1000 ms and file position 0.",
-      "reference": "Refuses the index (unable to parse the timestamp line).",
+      "policy": "A VobSub time field with leading zeroes is read by its value (a leniency of ours)",
+      "undecided": "VobSub .idx has no published specification; its writer (VobSub, VSFilter) writes 'id: xx, index: n' and 'timestamp: HH:MM:SS:mmm, filepos: ...' lines, and no description fixes the width of a field; triergon_subtitles::dvd::vobsub::Line::Timestamp accepts any digit count within the numeric range.",
+      "rule": "Reads the 17-digit hour field as 0 and publishes one packet at 1000 ms and file position 0.",
+      "documented": "triergon_subtitles::dvd::vobsub::Line::Timestamp",
+      "reference_rule": "Refuses the index (unable to parse the timestamp line).",
+      "compat": "none: leading zeroes leave the timestamp value unchanged and accepting them does not add an unbounded scan",
       "cases": [
         "long-timestamp"
       ]

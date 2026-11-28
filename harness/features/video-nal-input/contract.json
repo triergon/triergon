@@ -1835,18 +1835,6 @@
       "cause": "The NAL workload list holds the deferred decode bounds. This operation checks native planes and timestamps."
     }
   ],
-  "open_deviations": [
-    {
-      "reading": "Refuse the access-unit sequence at the damaged AVC slice",
-      "clause": "ITU-T H.264 (08/2024) sections 7.3.3 and 7.4.3 require a complete slice header and a picture parameter set ID in the range 0 through 255. Annex B.2 defines NAL byte-stream framing.",
-      "candidate": "reports truncation while framing the first damaged slice and emits no pictures through either NAL submission route",
-      "reference": "diagnoses PPS ID 3199971767 and recovers 12 output pictures",
-      "cases": [
-        "h264-damaged-slice-nal",
-        "h264-damaged-slice-nals-split"
-      ]
-    }
-  ],
   "open_unimplemented": [
     {
       "feature": "Flexible macroblock ordering (more than one slice group)",
@@ -1859,7 +1847,8 @@
       "cases": [
         "FM1_FT_E.264-nal",
         "FM1_FT_E.264-nals-split"
-      ]
+      ],
+      "states": "flexible macroblock ordering (more than one slice group)"
     },
     {
       "feature": "4:2:2 and 4:4:4 chroma",
@@ -1873,7 +1862,8 @@
         "Hi422FR10_SONY_B.264-nals-split",
         "Hi422FR1_SONY_A.jsv-nal",
         "Hi422FR1_SONY_A.jsv-nals-split"
-      ]
+      ],
+      "states": "bit depth above 8, 4:2:2 and 4:4:4"
     },
     {
       "feature": "Bit depth above 8",
@@ -1915,7 +1905,8 @@
         "PPH422I6_Panasonic_A.264-nals-split",
         "PPH422I7_Panasonic_A.264-nal",
         "PPH422I7_Panasonic_A.264-nals-split"
-      ]
+      ],
+      "states": "bit depth above 8"
     },
     {
       "feature": "SP/SI slices",
@@ -1929,7 +1920,8 @@
         "sp1_bt_a.h264-nals-split",
         "sp2_bt_b.h264-nal",
         "sp2_bt_b.h264-nals-split"
-      ]
+      ],
+      "states": "SP/SI slices"
     },
     {
       "feature": "4:2:2 chroma",
@@ -1943,7 +1935,8 @@
         "IPCM_A_RExt_NEC.bit-nal",
         "Main_422_10_A_RExt_Sony_1.bin-nal",
         "Main_422_10_B_RExt_Sony_1.bin-nal"
-      ]
+      ],
+      "states": "monochrome, 4:2:2, 4:4:4"
     },
     {
       "feature": "4:4:4 chroma",
@@ -1958,7 +1951,8 @@
         "PERSIST_RPARAM_A_RExt_Sony_3.bit-nal",
         "QMATRIX_A_RExt_Sony_1.bit-nal",
         "SAO_A_RExt_MediaTek_1.bit-nal"
-      ]
+      ],
+      "states": "monochrome, 4:2:2, 4:4:4"
     },
     {
       "feature": "Intra 4×4 transform-skip rotation",
@@ -1969,7 +1963,23 @@
       "detail": "transform_skip_rotation_enabled_flag (RExt)",
       "cases": [
         "WPP_HIGH_TP_444_8BIT_RExt_Apple_2.bit-nal"
-      ]
+      ],
+      "states": "every SPS range-extension tool"
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "Refuse the access-unit sequence at the damaged AVC slice",
+      "undecided": "ITU-T H.264 (08/2024) sections 7.3.3 and 7.4.3 require a complete slice header and a picture parameter set ID in the range 0 through 255. Annex B.2 defines NAL byte-stream framing.",
+      "rule": "reports truncation while framing the first damaged slice and emits no pictures through either NAL submission route",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "reference_rule": "diagnoses PPS ID 3199971767 and recovers 12 output pictures",
+      "compat": "none: the sequence cannot produce a valid access unit after its slice framing fails",
+      "cases": [
+        "h264-damaged-slice-nal",
+        "h264-damaged-slice-nals-split"
+      ],
+      "states": "A damaged slice returns Invalid"
     }
   ]
 }

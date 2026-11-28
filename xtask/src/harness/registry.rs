@@ -71,7 +71,7 @@ impl Form {
             Self::Defect => (&[], &[]),
             Self::Unimplemented => (
                 &["feature", "documented", "clause", "candidate", "reference"],
-                &["detail"],
+                &["detail", "states"],
             ),
             Self::Departure => (
                 &["reading", "clause", "candidate", "reference"],
@@ -86,7 +86,7 @@ impl Form {
                     "reference_rule",
                     "compat",
                 ],
-                &["detail"],
+                &["detail", "states"],
             ),
             Self::Refusal => (&["reason", "clause", "class", "detail"], &[]),
         }
@@ -113,7 +113,7 @@ pub const CLASSES: [&str; 5] = ["invalid", "truncated", "unsupported", "limit", 
 
 /// The class `detail` shows when it is a rendering of a `triergon_core::Error`: its
 /// `Display` or its `Debug` form.
-fn rendered_class(detail: &str) -> Option<&'static str> {
+pub(super) fn rendered_class(detail: &str) -> Option<&'static str> {
     let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| detail.starts_with(prefix));
     // A decoder's own error names its codec: `invalid HEVC data: …`.
     let decoder_invalid = detail
@@ -124,11 +124,12 @@ fn rendered_class(detail: &str) -> Option<&'static str> {
         Some("invalid")
     } else if detail == "truncated input" || detail == "Truncated" {
         Some("truncated")
-    } else if (detail.starts_with("capacity request ") && detail.contains(" exceeds policy "))
+    } else if (detail.starts_with("capacity request ")
+        && (detail.contains(" exceeds policy ") || detail.contains(" exceeds limit ")))
         || detail.starts_with("Limit {")
     {
         Some("limit")
-    } else if starts(&["resource limit: ", "Policy("]) {
+    } else if starts(&["resource limit: ", "resource policy: ", "Policy("]) {
         Some("policy")
     } else if starts(&["unsupported: ", "Unsupported("]) {
         Some("unsupported")
@@ -190,10 +191,14 @@ pub fn entry_error(form: Form, entry: &Value, strict: bool) -> Option<String> {
         Form::Defect | Form::Departure => {}
         Form::Policy => {
             let compat = line(entry, "compat").unwrap_or_default();
-            let none = compat
-                .strip_prefix("none: ")
-                .is_some_and(|reason| !reason.trim().is_empty());
-            if !none && !compat.contains("compat::") {
+            let valid = match compat.strip_prefix("none:") {
+                Some(reason) => {
+                    let reason = reason.trim().to_ascii_lowercase();
+                    !reason.is_empty() && !reason.starts_with("no compat item")
+                }
+                None => compat.contains("compat::"),
+            };
+            if !valid {
                 return Some(format!(
                     "{list}: {named}: compat names the compat:: item that gives the \
                      reference's rule, or begins `none: ` and says why there is none"
@@ -501,6 +506,10 @@ mod tests {
         for (compat, holds) in [
             ("triergon_x::compat::pes::Observer", true),
             ("none: ", false),
+            (
+                "none: no compat item reproduces the reference's rule",
+                false,
+            ),
             ("no policy exists", false),
         ] {
             let policy = POLICY.replace("none: the reference's choice is a heuristic", compat);
@@ -558,6 +567,13 @@ mod tests {
                 "",
                 true,
             ),
+            (
+                "limit",
+                "capacity request 33216 exceeds limit 16384",
+                "",
+                true,
+            ),
+            ("policy", "resource policy: work budget", "", true),
             ("truncated", "truncated input", trace, true),
             (
                 "invalid",

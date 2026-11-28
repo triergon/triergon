@@ -34,14 +34,15 @@
       "rule": "Saturates out-of-range event box fields and doubles the border in 32 bits: 12 packets and 824574 or 444346 bytes, the 32-bit ARM pins.",
       "documented": "crates/ass/README.md#target-dependent-results",
       "reference_rule": "On AArch64 uses other event box bounds: 10 packets and 566316 or 286940 bytes.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the two reference builds disagree on overflowing coordinates; saturating them preserves a portable range for collision placement",
       "targets": [
         "aarch64-unknown-linux-gnu"
       ],
       "cases": [
         "border-x-overflow-ass-1080p",
         "border-x-overflow-ass-720p"
-      ]
+      ],
+      "states": "event box values outside the signed 32-bit range saturate"
     },
     {
       "policy": "Collision placement follows the saturated event boxes",
@@ -49,14 +50,15 @@
       "rule": "Places the 46 events from the saturated boxes: 452054 and 313098 bytes, the 32-bit ARM pins.",
       "documented": "crates/ass/README.md#target-dependent-results",
       "reference_rule": "On AArch64 places them elsewhere: 1349868 and 953212 bytes.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the two reference builds disagree on overflowing coordinates; saturating them preserves a portable range for collision placement",
       "targets": [
         "aarch64-unknown-linux-gnu"
       ],
       "cases": [
         "collision-far-tops-ass-1080p",
         "collision-far-tops-ass-720p"
-      ]
+      ],
+      "states": "Collision handling sorts the placed boxes"
     }
   ],
   "parity_timeout_seconds": 120

@@ -149,10 +149,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 3,
+        "bytes": 31,
+        "digest": 244316537035128232
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: rejected clock is not the sole checked source fault"
+          }
+        ]
       }
     },
     {
@@ -285,10 +296,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 3,
+        "bytes": 31,
+        "digest": 11277948698910861032
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected diagnostic additional header fault/context"
+          }
+        ]
       }
     },
     {
@@ -302,10 +324,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 3,
+        "bytes": 31,
+        "digest": 1544904721207424907
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected diagnostic additional timestamp fault/prefix"
+          }
+        ]
       }
     },
     {
@@ -319,10 +352,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 3,
+        "bytes": 31,
+        "digest": 244316537035128232
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected diagnostic additional transport fault/context"
+          }
+        ]
       }
     },
     {
@@ -336,10 +380,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 3,
+        "bytes": 31,
+        "digest": 1619002472359860262
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected incomplete/unbounded finite PES unobserved"
+          }
+        ]
       }
     },
     {
@@ -404,10 +459,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 3,
+        "bytes": 31,
+        "digest": 6559086074965407640
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: selected diagnostic additional timestamp fault/prefix"
+          }
+        ]
       }
     },
     {
@@ -540,6 +606,11 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 3,
+        "bytes": 41,
+        "digest": 301763614231778749
+      },
       "candidate_expected": {
         "packets": 3,
         "bytes": 41,
@@ -574,10 +645,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: malformed completion has unproved packet work"
+          }
+        ]
       }
     },
     {
@@ -591,10 +673,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: malformed completion has unproved packet work"
+          }
+        ]
       }
     },
     {
@@ -608,10 +701,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: malformed completion has unproved packet work"
+          }
+        ]
       }
     },
     {
@@ -625,10 +729,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: malformed completion has unproved packet work"
+          }
+        ]
       }
     },
     {
@@ -642,10 +757,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: malformed completion has unproved packet work"
+          }
+        ]
       }
     },
     {
@@ -659,10 +785,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: malformed completion has unproved packet work"
+          }
+        ]
       }
     },
     {
@@ -676,10 +813,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: malformed completion has unproved packet work"
+          }
+        ]
       }
     },
     {
@@ -693,10 +841,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: malformed completion has unproved packet work"
+          }
+        ]
       }
     },
     {
@@ -812,10 +971,21 @@
         "256",
         "faults"
       ],
+      "expected": {
+        "packets": 3,
+        "bytes": 41,
+        "digest": 5163137376740456928
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: registered PES carriage disagrees with the PMT stream type"
+          }
+        ]
       }
     },
     {
@@ -1356,10 +1526,21 @@
         "256",
         "input192"
       ],
+      "expected": {
+        "packets": 1,
+        "bytes": 0,
+        "digest": 7
+      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: PES startup found a competing packet sync grid"
+          }
+        ]
       }
     },
     {
@@ -1427,7 +1608,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: PES startup found missing sync bytes on the expected packet grid"
+          }
+        ]
       }
     },
     {

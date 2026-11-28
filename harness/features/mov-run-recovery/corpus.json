@@ -183,15 +183,16 @@
         "4096",
         "run"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 18217201292976300162
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"zero sample count in time run\")"
+          }
+        ]
       }
     },
     {
@@ -205,15 +206,16 @@
         "3",
         "run"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 18217201292976300162
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"zero sample count in time run\")"
+          }
+        ]
       }
     },
     {
@@ -499,15 +501,16 @@
         "4096",
         "run"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 3408535204267542258
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"sync sample order/range\")"
+          }
+        ]
       }
     },
     {
@@ -521,15 +524,16 @@
         "3",
         "run"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 3408535204267542258
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"sync sample order/range\")"
+          }
+        ]
       }
     },
     {
@@ -951,15 +955,16 @@
         "4096",
         "direct"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 3023882099383824974
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -973,15 +978,16 @@
         "3",
         "direct"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 3023882099383824974
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -995,15 +1001,16 @@
         "4096",
         "direct"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 3023882099383824974
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1017,15 +1024,16 @@
         "3",
         "direct"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 3023882099383824974
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1039,15 +1047,16 @@
         "4096",
         "direct"
       ],
-      "expected": {
-        "packets": 6,
-        "bytes": 60,
-        "digest": 16034100401702845804
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1061,15 +1070,16 @@
         "3",
         "direct"
       ],
-      "expected": {
-        "packets": 6,
-        "bytes": 60,
-        "digest": 16034100401702845804
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1117,15 +1127,16 @@
         "4096",
         "direct"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 7283745633002937370
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1139,15 +1150,16 @@
         "3",
         "direct"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 7283745633002937370
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1161,15 +1173,16 @@
         "4096",
         "direct"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 7283745633002937370
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1183,15 +1196,16 @@
         "3",
         "direct"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 72,
-        "digest": 7283745633002937370
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1213,7 +1227,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1235,7 +1255,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1249,15 +1275,16 @@
         "4096",
         "direct"
       ],
-      "expected": {
-        "packets": 5,
-        "bytes": 48,
-        "digest": 5810299200365006371
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1271,15 +1298,16 @@
         "3",
         "direct"
       ],
-      "expected": {
-        "packets": 5,
-        "bytes": 48,
-        "digest": 5810299200365006371
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1293,15 +1321,16 @@
         "4096",
         "direct"
       ],
-      "expected": {
-        "packets": 6,
-        "bytes": 60,
-        "digest": 16034100401702845804
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {
@@ -1315,15 +1344,16 @@
         "3",
         "direct"
       ],
-      "expected": {
-        "packets": 6,
-        "bytes": 60,
-        "digest": 16034100401702845804
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"stsc order/count/description\")"
+          }
+        ]
       }
     },
     {

@@ -22,7 +22,7 @@ available for finer control. The crate exposes two views of the same file:
   chooses FFmpeg's result. It is a separate projection and never rewrites source
   facts. The `compat::mov` documentation names the FFmpeg revision it reproduces.
 
-## Cargo features
+## Features
 
 - `reference-trace` (off by default): values that only make sense when comparing
   traces with FFmpeg, such as its return codes, log lines and models of its input
@@ -320,6 +320,9 @@ media header time and the creation tag the metadata view reports.
   `resume_in_track_order` traverses the validated samples track by track; payload
   access may require backward range requests. Neither can resume when media validation
   was deferred.
+- **PCM descriptions.** `PcmSampleReader` reads version 0. Its raw PCM layout
+  requires one or two channels and supported sample encodings. The MOV packet
+  view requires revision and vendor zero and data reference one for this layout.
 - **Edits.** Source edit lists are parsed and mapped at rate one only; non-unit
   rates and dwell edits are refused. The source view never repeats or shifts
   packets; the FFmpeg-compatible view does, including AAC and Opus trim for range

@@ -17,7 +17,7 @@ sees each exception it admits:
 
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> std::process::ExitCode {
-    // The worker; `std::env::args` holds the command line as before.
+    // The worker; `std::env::args` holds the command line.
     std::process::ExitCode::SUCCESS
 }
 
@@ -38,7 +38,7 @@ extern "C" fn main(
 its exit status; a panic still prints its message and ends with status 101. Test
 builds keep the test harness's own entry. This crate itself is safe Rust.
 
-What the standard start-up did and a worker no longer has:
+The worker entry point leaves these facilities to the caller:
 
 - the message for a main-thread stack overflow: an overflow ends with `SIGSEGV`;
 - `SIGPIPE` ignored: writing to a closed pipe ends the worker with `SIGPIPE`, as it

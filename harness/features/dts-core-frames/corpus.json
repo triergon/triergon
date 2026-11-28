@@ -21,7 +21,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"canonical DTS core sync\")"
+          }
+        ]
       }
     },
     {
@@ -341,15 +347,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 10973184129934431913
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS nominal-bitrate code\")"
+          }
+        ]
       }
     },
     {
@@ -363,15 +370,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 8893817681293727337
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS nominal-bitrate code\")"
+          }
+        ]
       }
     },
     {
@@ -385,15 +393,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 6814451232653022761
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS nominal-bitrate code\")"
+          }
+        ]
       }
     },
     {
@@ -407,15 +416,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 4735084784012318185
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS nominal-bitrate code\")"
+          }
+        ]
       }
     },
     {
@@ -463,15 +473,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 576351886730909033
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS nominal-bitrate code\")"
+          }
+        ]
       }
     },
     {
@@ -485,15 +496,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 16943729511799756073
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS nominal-bitrate code\")"
+          }
+        ]
       }
     },
     {
@@ -963,7 +975,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"reserved DTS internal-extension code\")"
+          }
+        ]
       }
     },
     {
@@ -1002,7 +1020,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"reserved DTS internal-extension code\")"
+          }
+        ]
       }
     },
     {
@@ -1024,7 +1048,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"reserved DTS internal-extension code\")"
+          }
+        ]
       }
     },
     {
@@ -1046,7 +1076,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"reserved DTS internal-extension code\")"
+          }
+        ]
       }
     },
     {
@@ -1085,7 +1121,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"reserved DTS internal-extension code\")"
+          }
+        ]
       }
     },
     {
@@ -1099,15 +1141,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 9019426305165735941
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame/block size or fixed bit\")"
+          }
+        ]
       }
     },
     {
@@ -1155,15 +1198,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 4172053414428038301
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame/block size or fixed bit\")"
+          }
+        ]
       }
     },
     {
@@ -1177,15 +1221,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 15580198551088612477
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame/block size or fixed bit\")"
+          }
+        ]
       }
     },
     {
@@ -1199,15 +1244,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 9208862798398980213
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"normal DTS synchronization/block count\")"
+          }
+        ]
       }
     },
     {
@@ -1221,15 +1267,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 2837527045709347949
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"normal DTS synchronization/block count\")"
+          }
+        ]
       }
     },
     {
@@ -1277,15 +1324,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 4728217388586112433
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS LFE or PCM-resolution code\")"
+          }
+        ]
       }
     },
     {
@@ -1299,15 +1347,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 17817107429506333229
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"normal DTS synchronization/block count\")"
+          }
+        ]
       }
     },
     {
@@ -1372,15 +1421,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 5914643017658957219
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS LFE or PCM-resolution code\")"
+          }
+        ]
       }
     },
     {
@@ -1428,15 +1478,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 5833108336971910947
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS LFE or PCM-resolution code\")"
+          }
+        ]
       }
     },
     {
@@ -2342,7 +2393,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS extension-substream input\")"
+          }
+        ]
       }
     },
     {
@@ -2356,15 +2413,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 11044258965145353405
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS core sample-rate code\")"
+          }
+        ]
       }
     },
     {
@@ -2378,15 +2436,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 8867471393583645453
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS core sample-rate code\")"
+          }
+        ]
       }
     },
     {
@@ -2400,15 +2459,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 15688215724229432365
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS core sample-rate code\")"
+          }
+        ]
       }
     },
     {
@@ -2422,15 +2482,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 13177188149088784949
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS core sample-rate code\")"
+          }
+        ]
       }
     },
     {
@@ -2444,15 +2505,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 6484195121778759901
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS core sample-rate code\")"
+          }
+        ]
       }
     },
     {
@@ -2466,15 +2528,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 9955865179364499429
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS core sample-rate code\")"
+          }
+        ]
       }
     },
     {
@@ -2488,15 +2551,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 192,
-        "digest": 5395801335997905925
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS core sample-rate code\")"
+          }
+        ]
       }
     },
     {
@@ -2510,15 +2574,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 2,
-        "digest": 788509732218664648
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2532,15 +2597,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 20,
-        "digest": 13078084780145788819
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2554,15 +2620,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 22,
-        "digest": 2978015594452472978
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2576,15 +2643,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 24,
-        "digest": 17699941346518372835
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2598,15 +2666,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 4,
-        "digest": 2255262975878781065
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2620,15 +2689,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 6,
-        "digest": 16449964991182493642
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2642,15 +2712,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 5,
-        "digest": 7253889519534038692
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2664,15 +2735,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 6,
-        "digest": 4137074419976970537
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2686,15 +2758,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 7,
-        "digest": 125628589509870114
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2708,15 +2781,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 8,
-        "digest": 16557174871324505012
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2730,15 +2804,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 16,
-        "digest": 9276059807877246507
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2752,15 +2827,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 18,
-        "digest": 1938305985637258928
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2774,15 +2850,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 20,
-        "digest": 1063389987055698327
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2796,15 +2873,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 22,
-        "digest": 4518107926297975122
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2818,15 +2896,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 24,
-        "digest": 4107648741345596699
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2840,15 +2919,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 26,
-        "digest": 7512468273414373108
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2862,15 +2942,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 28,
-        "digest": 11910055048135054787
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -2884,15 +2965,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 14,
-        "digest": 18302492955463965011
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame/block size or fixed bit\")"
+          }
+        ]
       }
     },
     {
@@ -2923,15 +3005,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 190,
-        "digest": 9182083522992224102
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame/block size or fixed bit\")"
+          }
+        ]
       }
     },
     {
@@ -3026,7 +3109,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"future DTS encoder version\")"
+          }
+        ]
       }
     },
     {
@@ -3048,7 +3137,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"future DTS encoder version\")"
+          }
+        ]
       }
     },
     {
@@ -3070,7 +3165,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"future DTS encoder version\")"
+          }
+        ]
       }
     },
     {
@@ -3092,7 +3193,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"future DTS encoder version\")"
+          }
+        ]
       }
     },
     {
@@ -3114,7 +3221,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"future DTS encoder version\")"
+          }
+        ]
       }
     },
     {
@@ -3136,7 +3249,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"future DTS encoder version\")"
+          }
+        ]
       }
     },
     {
@@ -3260,7 +3379,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"future DTS encoder version\")"
+          }
+        ]
       }
     },
     {
@@ -3282,7 +3407,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"future DTS encoder version\")"
+          }
+        ]
       }
     },
     {
@@ -3469,15 +3600,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 26,
-        "digest": 13929861609773586388
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -3491,15 +3623,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 28,
-        "digest": 15409013922003893731
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -3513,15 +3646,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 190,
-        "digest": 3309013769326637446
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -3574,15 +3708,16 @@
         "16384",
         "frames"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 190,
-        "digest": 10409161890306217478
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame/block size or fixed bit\")"
+          }
+        ]
       }
     },
     {
@@ -4209,7 +4344,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS extension-substream input\")"
+          }
+        ]
       }
     },
     {

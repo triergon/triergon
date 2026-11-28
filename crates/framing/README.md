@@ -154,12 +154,19 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
 - AAC: other object types, unsupported extension modes and frequency indices 13/14 are
   refused. ADTS wrapping refuses channel configurations above 7. ADTS CRC is carried but
   not verified; multi-block and protected frames are not parsed.
+  ADTS accepts layer zero. The frame parser accepts AAC-LC, and ADTS frames must reach
+  their declared extent before the reader publishes them.
+  The AudioSpecificConfig reader supports channel configurations 0–7, 11, 12 and 14.
+  It refuses the defined 22.2-channel configuration 13.
 - AC-3/E-AC-3: input must be aligned big-endian syncframes; no resync search,
   word-swapped or IEC 61937 input, and no CRC or audio-block check. bsid 9/10 and E-AC-3
   mixing definition 3 are refused. `sample_span()` is the coded duration of one frame,
   not a presentation time.
-- DTS: canonical big-endian normal frames only in `DtsCoreFrameReader`; no resync or
-  termination frames. HCRC is reported, not checked.
+- DTS: `DtsCoreFrameReader` reads aligned canonical big-endian frames, including
+  termination frames. It reports HCRC without checking it. Encoder revisions 8–15
+  are unsupported. Reserved internal-extension codes are refused.
+  The packed DTS readers require complete headers and source words.
+  `Dts14SyncReader` refuses a frame whose canonical extent is ambiguous.
 
 ## Conformance
 

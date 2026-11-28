@@ -1222,7 +1222,8 @@
       "not_comparable": true,
       "cases": [
         "FM1_FT_E.264"
-      ]
+      ],
+      "states": "flexible macroblock ordering (more than one slice group)"
     },
     {
       "feature": "4:2:2 and 4:4:4 chroma",
@@ -1234,7 +1235,8 @@
       "cases": [
         "Hi422FR10_SONY_B.264",
         "Hi422FR1_SONY_A.jsv"
-      ]
+      ],
+      "states": "bit depth above 8, 4:2:2 and 4:4:4"
     },
     {
       "feature": "Bit depth above 8",
@@ -1260,7 +1262,8 @@
         "PPH422I5_Panasonic_A.264",
         "PPH422I6_Panasonic_A.264",
         "PPH422I7_Panasonic_A.264"
-      ]
+      ],
+      "states": "bit depth above 8"
     },
     {
       "feature": "SP/SI slices",
@@ -1272,7 +1275,8 @@
       "cases": [
         "sp1_bt_a.h264",
         "sp2_bt_b.h264"
-      ]
+      ],
+      "states": "SP/SI slices"
     },
     {
       "feature": "4:2:2 chroma",
@@ -1286,7 +1290,8 @@
         "IPCM_A_RExt_NEC.bit",
         "Main_422_10_A_RExt_Sony_1.bin",
         "Main_422_10_B_RExt_Sony_1.bin"
-      ]
+      ],
+      "states": "monochrome, 4:2:2, 4:4:4"
     },
     {
       "feature": "4:4:4 chroma",
@@ -1301,7 +1306,8 @@
         "PERSIST_RPARAM_A_RExt_Sony_3.bit",
         "QMATRIX_A_RExt_Sony_1.bit",
         "SAO_A_RExt_MediaTek_1.bit"
-      ]
+      ],
+      "states": "monochrome, 4:2:2, 4:4:4"
     },
     {
       "feature": "Intra 4×4 transform-skip rotation",
@@ -1312,7 +1318,8 @@
       "detail": "transform_skip_rotation_enabled_flag (RExt)",
       "cases": [
         "WPP_HIGH_TP_444_8BIT_RExt_Apple_2.bit"
-      ]
+      ],
+      "states": "every SPS range-extension tool"
     }
   ]
 }

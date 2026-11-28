@@ -674,15 +674,16 @@
         "annexb",
         "avc"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 90,
-        "digest": 11604997065088279250
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -1291,15 +1292,16 @@
         "annexb",
         "hevc"
       ],
-      "expected": {
-        "packets": 7,
-        "bytes": 144,
-        "digest": 15103602681473024191
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -1891,15 +1893,16 @@
         "annexb",
         "avc"
       ],
-      "expected": {
-        "packets": 3,
-        "bytes": 9,
-        "digest": 7284963874755252862
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {

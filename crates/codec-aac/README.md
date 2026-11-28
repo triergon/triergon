@@ -124,7 +124,7 @@ unit follows IEEE 754 (AArch64); ARMv7 NEON flushes subnormals to zero.
 - A configuration-2 frame that carries a single SCE: FFmpeg leaves FR unwritten (stale
   buffer contents); this decoder outputs silence on FR.
 
-## Standards
+## Conformance
 
 - ISO/IEC 14496-3 (subpart 4 AAC, 4.6.18 SBR); QMF window from ETSI TS 101 980 Annex I
   Table I.1; QMF flowcharts from 3GPP TS 26.404 Figure 6 and TS 26.405 Figure 4.

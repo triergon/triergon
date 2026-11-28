@@ -82,7 +82,6 @@ frame-size growth, and periodic LFE history refill after short frames.
   with PCM/2^23 as full scale (C.3.6 leaves the scale open).
 - Dequantized subband samples, ADPCM output, VQ samples, joint copies, decimated LFE and
   X96 residuals saturate to 24 bits.
-- In 8-block frames the LFE history is refilled by repeating the frame's samples.
 - ADPCM and LFE history is dropped when a frame needs more subband samples than any frame
   since the last reset.
 

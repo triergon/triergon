@@ -203,10 +203,11 @@
       "rule": "Publishes both track descriptors, then refuses the first AC-3 Block (0077...) with Invalid, replaying no packet of either track.",
       "documented": "crates/bridge/README.md#access-units",
       "reference_rule": "Replays all 16 Blocks of both tracks, the damaged 768-byte Block with a 32000000 ns duration.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the syncword is needed to establish a Dolby frame boundary before deriving a decode clock",
       "cases": [
         "audio-bad-first-discovery"
-      ]
+      ],
+      "states": "An AC-3 Block without its opening syncword fails the Dolby clock probe."
     }
   ]
 }

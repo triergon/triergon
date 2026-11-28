@@ -253,15 +253,6 @@
         "chain-vorbis.ogg",
         "chain-speex.spx"
       ]
-    },
-    {
-      "reading": "CHAPTERxxx comments stay comments (a representation choice)",
-      "clause": "Xiph Vorbis I section 5.2 defines comment fields, and the VorbisComment chapter extension names the CHAPTERxxx and CHAPTERxxxNAME fields; neither asks a reader to move them out of the comments.",
-      "candidate": "Keeps the eight chapter fields among its twelve comment pairs.",
-      "reference": "Moves them into its chapter list, which this comparison does not fold, and keeps four pairs.",
-      "cases": [
-        "vorbis-chapter-extension-demo.ogg"
-      ]
     }
   ],
   "open_policies": [
@@ -271,10 +262,11 @@
       "rule": "Publishes the Skeleton track configured with its 64-byte fishead packet; the Speex track agrees.",
       "documented": "crates/ogg/README.md#supported",
       "reference_rule": "Publishes the Skeleton stream unconfigured, without configuration bytes.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the identification packet preserves the opaque track's configuration for an application that recognises it",
       "cases": [
         "speex-skeleton.spx"
-      ]
+      ],
+      "states": "its known magic (Daala, VP8, Skeleton, ...) or first 8 bytes"
     },
     {
       "policy": "A short Opus comment header makes its stream invalid; the source still opens",
@@ -282,10 +274,23 @@
       "rule": "Opens the source and lists the Opus stream with its OpusHead and a header error, unconfigured, with an empty comment view.",
       "documented": "crates/ogg/README.md#supported",
       "reference_rule": "Refuses the whole open.",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: an invalid comment header belongs to its logical stream; refusing the source would also discard valid tracks",
       "cases": [
         "bad-comment"
-      ]
+      ],
+      "states": "an Opus comment header too short for its comment list"
+    },
+    {
+      "policy": "CHAPTERxxx comments stay comments (a representation choice)",
+      "undecided": "Xiph Vorbis I section 5.2 defines comment fields, and the VorbisComment chapter extension names the CHAPTERxxx and CHAPTERxxxNAME fields; neither asks a reader to move them out of the comments.",
+      "rule": "Keeps the eight chapter fields among its twelve comment pairs.",
+      "documented": "crates/ogg/README.md#supported",
+      "reference_rule": "Moves them into its chapter list, which this comparison does not fold, and keeps four pairs.",
+      "compat": "none: keeping comments verbatim preserves the source metadata for callers that provide their own chapter presentation",
+      "cases": [
+        "vorbis-chapter-extension-demo.ogg"
+      ],
+      "states": "Vorbis chapter comments stay in the track's comment list"
     }
   ]
 }

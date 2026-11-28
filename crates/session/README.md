@@ -18,7 +18,8 @@ use triergon_session::{
 };
 
 // With the `codecs` feature the decoders come from `video_decoder(VideoCodec::H264)` and
-// `audio_decoder(AudioCodec::Aac)`; `StreamSelection::load` starts both sessions with them.
+// `audio_decoder(AudioCodec::Aac, &[])`, which returns a `Result`.
+// `StreamSelection::load` starts both sessions with the configured decoders.
 fn play(
     video_decoder: Box<DynVideoDecoder>,
     audio_decoder: Option<Box<DynAudioDecoder>>,

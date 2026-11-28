@@ -1362,88 +1362,297 @@
       ]
     }
   ],
-  "open_policies": [
+  "pending_module_requirements": [
+    "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+  ],
+  "open_cases": [
     {
-      "policy": "Where delivery starts after a Matroska seek",
-      "undecided": "RFC 9559 sets no seek landing",
-      "rule": "The player starts a Matroska seek at the first video packet of the landing Cluster, so it delivers the Cluster's video packets before its key packet (in avc-seek-700 four, presented at 500 to 625 ms before the 667 ms key)",
-      "documented": "crates/matroska/README.md#behaviour-and-limits",
-      "reference_rule": "The demuxer's backward seek starts at the cue's key packet, without them",
-      "compat": "none: no compat item starts delivery at the cue's key packet",
-      "cases": [
-        "fifo-seek-avc-seek-700-fresh",
-        "fifo-seek-avc-seek-700-eof",
-        "fifo-seek-avc-seek-1420-fresh",
-        "fifo-seek-avc-seek-1420-eof",
-        "fifo-seek-avc-seek-2700-fresh",
-        "fifo-seek-avc-seek-2700-eof",
-        "ready-seek-avc-seek-700-fresh",
-        "ready-seek-avc-seek-700-eof",
-        "ready-seek-avc-seek-1420-fresh",
-        "ready-seek-avc-seek-1420-eof",
-        "ready-seek-avc-seek-2700-fresh",
-        "ready-seek-avc-seek-2700-eof",
-        "pump-seek-avc-seek-700-fresh",
-        "pump-seek-avc-seek-700-eof",
-        "pump-seek-avc-seek-1420-fresh",
-        "pump-seek-avc-seek-1420-eof",
-        "pump-seek-avc-seek-2700-fresh",
-        "pump-seek-avc-seek-2700-eof",
-        "fifo-seek-hevc-seek-700-fresh",
-        "fifo-seek-hevc-seek-700-eof",
-        "fifo-seek-hevc-seek-1420-fresh",
-        "fifo-seek-hevc-seek-1420-eof",
-        "fifo-seek-hevc-seek-2700-fresh",
-        "fifo-seek-hevc-seek-2700-eof",
-        "fifo-seek-hevc-seek-no-cues-700-fresh",
-        "fifo-seek-hevc-seek-no-cues-700-eof",
-        "fifo-seek-hevc-seek-no-cues-1420-fresh",
-        "fifo-seek-hevc-seek-no-cues-1420-eof",
-        "fifo-seek-hevc-seek-no-cues-2700-fresh",
-        "fifo-seek-hevc-seek-no-cues-2700-eof",
-        "ready-seek-hevc-seek-700-fresh",
-        "ready-seek-hevc-seek-700-eof",
-        "ready-seek-hevc-seek-1420-fresh",
-        "ready-seek-hevc-seek-1420-eof",
-        "ready-seek-hevc-seek-2700-fresh",
-        "ready-seek-hevc-seek-2700-eof",
-        "ready-seek-hevc-seek-no-cues-700-fresh",
-        "ready-seek-hevc-seek-no-cues-700-eof",
-        "ready-seek-hevc-seek-no-cues-1420-fresh",
-        "ready-seek-hevc-seek-no-cues-1420-eof",
-        "ready-seek-hevc-seek-no-cues-2700-fresh",
-        "ready-seek-hevc-seek-no-cues-2700-eof",
-        "pump-seek-hevc-seek-700-fresh",
-        "pump-seek-hevc-seek-700-eof",
-        "pump-seek-hevc-seek-1420-fresh",
-        "pump-seek-hevc-seek-1420-eof",
-        "pump-seek-hevc-seek-2700-fresh",
-        "pump-seek-hevc-seek-2700-eof",
-        "pump-seek-hevc-seek-no-cues-700-fresh",
-        "pump-seek-hevc-seek-no-cues-700-eof",
-        "pump-seek-hevc-seek-no-cues-1420-fresh",
-        "pump-seek-hevc-seek-no-cues-1420-eof",
-        "pump-seek-hevc-seek-no-cues-2700-fresh",
-        "pump-seek-hevc-seek-no-cues-2700-eof",
-        "fifo-seek-hevc-seek-no-default-700-fresh",
-        "fifo-seek-hevc-seek-no-default-700-eof",
-        "fifo-seek-hevc-seek-no-default-1420-fresh",
-        "fifo-seek-hevc-seek-no-default-1420-eof",
-        "fifo-seek-hevc-seek-no-default-2700-fresh",
-        "fifo-seek-hevc-seek-no-default-2700-eof",
-        "ready-seek-hevc-seek-no-default-700-fresh",
-        "ready-seek-hevc-seek-no-default-700-eof",
-        "ready-seek-hevc-seek-no-default-1420-fresh",
-        "ready-seek-hevc-seek-no-default-1420-eof",
-        "ready-seek-hevc-seek-no-default-2700-fresh",
-        "ready-seek-hevc-seek-no-default-2700-eof",
-        "pump-seek-hevc-seek-no-default-700-fresh",
-        "pump-seek-hevc-seek-no-default-700-eof",
-        "pump-seek-hevc-seek-no-default-1420-fresh",
-        "pump-seek-hevc-seek-no-default-1420-eof",
-        "pump-seek-hevc-seek-no-default-2700-fresh",
-        "pump-seek-hevc-seek-no-default-2700-eof"
-      ]
+      "id": "fifo-seek-avc-seek-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-avc-seek-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-avc-seek-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-avc-seek-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-avc-seek-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-avc-seek-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-avc-seek-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-avc-seek-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-avc-seek-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-avc-seek-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-avc-seek-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-avc-seek-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-avc-seek-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-avc-seek-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-avc-seek-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-avc-seek-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-avc-seek-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-avc-seek-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-cues-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-cues-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-cues-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-cues-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-cues-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-cues-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-cues-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-cues-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-cues-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-cues-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-cues-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-cues-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-cues-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-cues-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-cues-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-cues-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-cues-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-cues-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-default-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-default-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-default-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-default-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-default-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "fifo-seek-hevc-seek-no-default-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-default-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-default-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-default-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-default-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-default-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "ready-seek-hevc-seek-no-default-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-default-700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-default-700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-default-1420-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-default-1420-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-default-2700-fresh",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
+    },
+    {
+      "id": "pump-seek-hevc-seek-no-default-2700-eof",
+      "requirement": "After a seek resets video decode, start video at a valid random access point while keeping required preroll."
     }
   ]
 }

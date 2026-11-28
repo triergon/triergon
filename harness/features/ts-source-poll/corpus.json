@@ -3573,7 +3573,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS continuity loss"
+          }
+        ]
       }
     },
     {
@@ -3622,7 +3628,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS continuity loss"
+          }
+        ]
       }
     },
     {
@@ -3671,7 +3683,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS continuity loss"
+          }
+        ]
       }
     },
     {
@@ -3720,7 +3738,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS continuity loss"
+          }
+        ]
       }
     },
     {
@@ -3769,7 +3793,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS continuity loss"
+          }
+        ]
       }
     },
     {
@@ -4333,7 +4363,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PCR reserved bits/extension"
+          }
+        ]
       }
     },
     {
@@ -4372,7 +4408,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PCR reserved bits/extension"
+          }
+        ]
       }
     },
     {
@@ -4411,7 +4453,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PCR reserved bits/extension"
+          }
+        ]
       }
     },
     {
@@ -4450,7 +4498,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PCR reserved bits/extension"
+          }
+        ]
       }
     },
     {
@@ -4489,7 +4543,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PCR reserved bits/extension"
+          }
+        ]
       }
     },
     {
@@ -4528,7 +4588,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS transport error indicator"
+          }
+        ]
       }
     },
     {
@@ -4567,7 +4633,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS transport error indicator"
+          }
+        ]
       }
     },
     {
@@ -4606,7 +4678,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS transport error indicator"
+          }
+        ]
       }
     },
     {
@@ -4645,7 +4723,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS transport error indicator"
+          }
+        ]
       }
     },
     {
@@ -4684,7 +4768,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: TS transport error indicator"
+          }
+        ]
       }
     },
     {
@@ -4723,7 +4813,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: scrambled TS payload"
+          }
+        ]
       }
     },
     {
@@ -4762,7 +4858,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: scrambled TS payload"
+          }
+        ]
       }
     },
     {
@@ -4801,7 +4903,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: scrambled TS payload"
+          }
+        ]
       }
     },
     {
@@ -4840,7 +4948,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: scrambled TS payload"
+          }
+        ]
       }
     },
     {
@@ -4879,7 +4993,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "unsupported: scrambled TS payload"
+          }
+        ]
       }
     },
     {
@@ -9708,7 +9828,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PES timestamp markers"
+          }
+        ]
       }
     },
     {
@@ -9747,7 +9873,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PES timestamp markers"
+          }
+        ]
       }
     },
     {
@@ -9786,7 +9918,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PES timestamp markers"
+          }
+        ]
       }
     },
     {
@@ -9825,7 +9963,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PES timestamp markers"
+          }
+        ]
       }
     },
     {
@@ -9864,7 +10008,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: PES timestamp markers"
+          }
+        ]
       }
     },
     {
@@ -9903,7 +10053,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: forbidden PES time flags"
+          }
+        ]
       }
     },
     {
@@ -9942,7 +10098,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: forbidden PES time flags"
+          }
+        ]
       }
     },
     {
@@ -9981,7 +10143,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: forbidden PES time flags"
+          }
+        ]
       }
     },
     {
@@ -10020,7 +10188,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: forbidden PES time flags"
+          }
+        ]
       }
     },
     {
@@ -10059,7 +10233,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: forbidden PES time flags"
+          }
+        ]
       }
     },
     {
@@ -10438,7 +10618,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -10477,7 +10663,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -10516,7 +10708,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -10555,7 +10753,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -10594,7 +10798,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -10808,7 +11018,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: unbounded non-video PES"
+          }
+        ]
       }
     },
     {
@@ -10847,7 +11063,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: unbounded non-video PES"
+          }
+        ]
       }
     },
     {
@@ -10886,7 +11108,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: unbounded non-video PES"
+          }
+        ]
       }
     },
     {
@@ -10925,7 +11153,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: unbounded non-video PES"
+          }
+        ]
       }
     },
     {
@@ -10964,7 +11198,13 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: unbounded non-video PES"
+          }
+        ]
       }
     },
     {
@@ -15618,7 +15858,17 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          }
+        ]
       }
     },
     {
@@ -15652,7 +15902,17 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          }
+        ]
       }
     },
     {
@@ -15686,7 +15946,17 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          }
+        ]
       }
     },
     {
@@ -15720,7 +15990,17 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          }
+        ]
       }
     },
     {
@@ -15754,7 +16034,17 @@
       "candidate_expected": {
         "packets": 0,
         "bytes": 0,
-        "digest": 0
+        "digest": 0,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: OPCR without PCR"
+          }
+        ]
       }
     },
     {

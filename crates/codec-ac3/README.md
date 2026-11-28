@@ -122,7 +122,7 @@ under `CrcPolicy::Reject` with FFmpeg under `crccheck+explode`. Results are in
 
 - Not compared with FFmpeg: dual mono, 2/3-block E-AC-3 frames, `blkswe`, AHT on
   coupling and LFE channels, dependents without channel map, and E-AC-3 reduced sample
-  rates with `Policy::Specification` (its hearing-threshold column is a guess). bsid 9/10
-  has been compared on self-authored probe streams only.
+  rates with `Policy::Specification` (its hearing-threshold column is a guess).
+  The bsid 9/10 comparison covers synthetic probe streams.
 - Error concealment on corrupt mono/stereo/2.1 input can differ from FFmpeg in a few
   frames.

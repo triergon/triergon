@@ -22,6 +22,10 @@ in `Event::Ts` have no packet view. `AccessUnits::for_track` refuses Matroska
 AAC without CodecPrivate; `matroska::access_units` frames it from the
 Matroska track entry.
 
+An AVC High-profile configuration that ends before its profile fields is
+truncated. A fragmented MP4 sample that extends beyond the source fails
+sample-plan validation before the bridge publishes access units.
+
 ```rust
 use std::sync::atomic::AtomicBool;
 use triergon_framing::access::AccessUnits;
@@ -89,6 +93,7 @@ sets before a picture's first slice.
 inspects up to 32 syncframes to infer a missing duration. Demux clock errors
 identify a wrong packet codec, a mismatched feed, or a video sample that cannot
 extend the decode clock.
+An AC-3 Block without its opening syncword fails the Dolby clock probe.
 
 ## Subtitles
 
@@ -130,7 +135,11 @@ in its place (`Discarded`); and a packet the DVB decoder refuses as malformed is
 (`Error::Unsupported`) ends the track.
 
 **Text.** `TextBridge` reports every tx3g sample, an empty one included, as a
-cue. Matroska `S_TEXT/UTF8` and `S_TEXT/WEBVTT` Blocks are read as strict UTF-8.
+cue. A size-0 tx3g modifier box extends to the end of its sample.
+A tx3g string must fit inside the sample, and a modifier box must fit inside the
+sample too. Invalid text encoding refuses the cue. Matroska WebVTT BlockAdditions
+include an identifier line even when the identifier is empty.
+Matroska `S_TEXT/UTF8` and `S_TEXT/WEBVTT` Blocks are read as strict UTF-8.
 `S_TEXT/ASS` and `S_TEXT/SSA` Blocks keep every byte and have no character view
 (`Format::OpaqueAss`): the codec mappings have muxers write them in UTF-8
 (section 5.3), and an ASS renderer such as `triergon-ass` reads the event line
@@ -169,6 +178,10 @@ each paid over as many polls as needed.
 playback generation and configuration; rebuild them after a seek, track switch
 or configuration change.
 
+## Features
+
+`reference-trace` enables comparison-only observations of bridge outputs.
+
 ## Conformance
 
 - Matroska: [codec mappings](https://www.ietf.org/archive/id/draft-ietf-cellar-codec-21.html).
@@ -181,7 +194,7 @@ or configuration change.
 
 The `bridge-*` feature contracts under `harness/features/` compare each bridge
 with FFmpeg or an independent oracle; [status](../../docs/status.md) has the
-results and the declared differences. The integration tests (`tests/it`) read
+results and the comparison registry. The integration tests (`tests/it`) read
 the fixtures of `crates/playback/tests/fixtures`. Fixture provenance:
 [AV1](../playback/tests/fixtures/av1/README.md),
 [Matroska feeds](../playback/tests/fixtures/mkv-feed/README.md),

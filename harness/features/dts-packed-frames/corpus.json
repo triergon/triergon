@@ -21,7 +21,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS normal source sync\")"
+          }
+        ]
       }
     },
     {
@@ -43,7 +49,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS normal source sync\")"
+          }
+        ]
       }
     },
     {
@@ -57,15 +69,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 13,
-        "digest": 11035459687503186760
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -3706,15 +3719,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 110,
-        "digest": 10008850190138715450
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame type and SHORT disagree\")"
+          }
+        ]
       }
     },
     {
@@ -3728,15 +3742,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 110,
-        "digest": 9337146939657630198
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame type and SHORT disagree\")"
+          }
+        ]
       }
     },
     {
@@ -3750,15 +3765,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 96,
-        "digest": 7334721957738169476
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"DTS frame type and SHORT disagree\")"
+          }
+        ]
       }
     },
     {
@@ -6789,7 +6805,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS extension-substream input\")"
+          }
+        ]
       }
     },
     {
@@ -6811,7 +6833,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS extension-substream input\")"
+          }
+        ]
       }
     },
     {
@@ -6825,15 +6853,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 13,
-        "digest": 7456121073016529711
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7234,15 +7263,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 2,
-        "digest": 27569908163
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7256,15 +7286,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 2,
-        "digest": 27570057893
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7278,15 +7309,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 1,
-        "digest": 888431146
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7300,15 +7332,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 12,
-        "digest": 11397468125601819325
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7322,15 +7355,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 12,
-        "digest": 15937908701739151831
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7344,15 +7378,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 10,
-        "digest": 5582867954462483410
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7366,15 +7401,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 5924330808000735359
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7388,15 +7424,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 15856123080523088529
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7410,15 +7447,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 11,
-        "digest": 7675638123655725052
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7432,15 +7470,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 5924330808000742303
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7454,15 +7493,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 15856123080523303793
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7476,15 +7516,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 12,
-        "digest": 17587383034949184295
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7498,15 +7539,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 4,
-        "digest": 26549708873730
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7520,15 +7562,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 4,
-        "digest": 26549909039490
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7542,15 +7585,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 2,
-        "digest": 27570120451
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7564,15 +7608,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 4,
-        "digest": 26549708881418
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7586,15 +7631,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 4,
-        "digest": 26549909039738
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7608,15 +7654,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 3,
-        "digest": 855561241420
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7630,15 +7677,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 6,
-        "digest": 25567149656677196
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7652,15 +7700,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 6,
-        "digest": 25567341837222836
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7674,15 +7723,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 4,
-        "digest": 26549910979842
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7696,15 +7746,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 6,
-        "digest": 25567149656687519
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7718,15 +7769,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 6,
-        "digest": 25567341837453569
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7740,15 +7792,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 5,
-        "digest": 823900131420145
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7762,15 +7815,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 8,
-        "digest": 6174103700160014745
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7784,15 +7838,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 8,
-        "digest": 6174288385876132995
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7806,15 +7861,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 6,
-        "digest": 25567343696008256
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7828,15 +7884,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 8,
-        "digest": 6174103700160014900
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7850,15 +7907,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 8,
-        "digest": 6174288385876137800
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7872,15 +7930,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 7,
-        "digest": 793407282863236682
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7894,15 +7953,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 10,
-        "digest": 5403668566769731438
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7916,15 +7976,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 10,
-        "digest": 5581151539963782538
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7938,15 +7999,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 8,
-        "digest": 6174290171947416137
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7960,15 +8022,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 12,
-        "digest": 11397468125601805871
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -7982,15 +8045,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 12,
-        "digest": 15937908701739151397
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8004,15 +8068,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 9,
-        "digest": 7723217377062939249
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8026,15 +8091,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 12,
-        "digest": 11397468345702732213
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8048,15 +8114,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 12,
-        "digest": 15937915524867451359
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8070,15 +8137,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 10,
-        "digest": 5582867954519741712
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8092,15 +8160,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 5924542324978020727
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8114,15 +8183,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 15862680106818934937
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8136,15 +8206,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 11,
-        "digest": 7675638125430732414
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8158,15 +8229,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 5924542324978027330
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8180,15 +8252,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 15862680106819050350
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8202,15 +8275,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 12,
-        "digest": 17587383089974572043
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8224,15 +8298,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 16,
-        "digest": 8367342434715461355
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8246,15 +8321,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 16,
-        "digest": 3504320602392592097
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8268,15 +8344,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 13,
-        "digest": 4469242174440144759
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8290,15 +8367,16 @@
         "be14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 16,
-        "digest": 8367342434715463091
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8312,15 +8390,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 16,
-        "digest": 3504320602392645913
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8334,15 +8413,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 14,
-        "digest": 14581019835740532340
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8390,15 +8470,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 13,
-        "digest": 4469233861188214163
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8497,15 +8578,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 95,
-        "digest": 15462222179692415840
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -8553,15 +8635,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 97,
-        "digest": 2786699642448913827
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -10014,15 +10097,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 13,
-        "digest": 4469240468653119208
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -10121,15 +10205,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 95,
-        "digest": 3932643343971462121
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -10294,15 +10379,16 @@
         "le16",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 95,
-        "digest": 4415869607341114233
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -12367,7 +12453,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS14 unresolved nonzero-tail geometry\")"
+          }
+        ]
       }
     },
     {
@@ -12423,7 +12515,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS14 unresolved nonzero-tail geometry\")"
+          }
+        ]
       }
     },
     {
@@ -12479,7 +12577,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS14 unresolved nonzero-tail geometry\")"
+          }
+        ]
       }
     },
     {
@@ -12535,7 +12639,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS14 unresolved nonzero-tail geometry\")"
+          }
+        ]
       }
     },
     {
@@ -12591,7 +12701,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS14 unresolved nonzero-tail geometry\")"
+          }
+        ]
       }
     },
     {
@@ -12647,7 +12763,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS14 unresolved nonzero-tail geometry\")"
+          }
+        ]
       }
     },
     {
@@ -12703,7 +12825,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS14 unresolved FSIZE domain or tail geometry\")"
+          }
+        ]
       }
     },
     {
@@ -12863,15 +12991,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 17,
-        "digest": 12293365561088076290
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -12885,15 +13014,16 @@
         "le14",
         "4096"
       ],
-      "expected": {
-        "packets": 2,
-        "bytes": 17,
-        "digest": 12293365561088076290
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "Truncated"
+          }
+        ]
       }
     },
     {
@@ -12932,7 +13062,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"DTS14 unresolved FSIZE domain or tail geometry\")"
+          }
+        ]
       }
     },
     {

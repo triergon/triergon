@@ -387,17 +387,6 @@
       "cause": "the reference converts inside an ASS decoder call, packet by packet"
     }
   ],
-  "open_deviations": [
-    {
-      "reading": "An unmapped CP949 pair is refused at the start of the pair",
-      "clause": "POSIX iconv(): on an invalid input sequence the input position points to the beginning of that sequence; Microsoft CP949.TXT 2.01 has no A2E8.",
-      "candidate": "Refuses A2E8 at byte 0.",
-      "reference": "Refuses A2E8 at byte 2.",
-      "cases": [
-        "cp949-pairs"
-      ]
-    }
-  ],
   "open_policies": [
     {
       "policy": "The strict big5 profile decodes Big5 as the Encoding Standard does",
@@ -412,7 +401,8 @@
         "big5-1024",
         "big5-8192",
         "big5-65536"
-      ]
+      ],
+      "states": "big5, shift_jis, euc-kr and gbk as the decoders of the WHATWG Encoding Standard"
     },
     {
       "policy": "The strict gbk profile decodes GBK as the Encoding Standard does",
@@ -423,7 +413,8 @@
       "compat": "triergon_subtitles::compat::charset::receiver_charset, whose gbk, big5, shift_jis, cp950 and euc-kr profiles convert as the reference build's glibc iconv does",
       "cases": [
         "gbk-pairs"
-      ]
+      ],
+      "states": "big5, shift_jis, euc-kr and gbk as the decoders of the WHATWG Encoding Standard"
     },
     {
       "policy": "The strict shift_jis profile decodes Shift_JIS as the Encoding Standard does",
@@ -435,7 +426,8 @@
       "cases": [
         "shift_jis-bytes",
         "shift_jis-pairs"
-      ]
+      ],
+      "states": "big5, shift_jis, euc-kr and gbk as the decoders of the WHATWG Encoding Standard"
     },
     {
       "policy": "The strict windows-950 profile converts code page 950 as Windows does",
@@ -447,7 +439,8 @@
       "cases": [
         "cp950-bytes",
         "cp950-pairs"
-      ]
+      ],
+      "states": "as Windows converts it, its user-defined areas included"
     },
     {
       "policy": "The strict euc-kr profile decodes EUC-KR as the Encoding Standard does: the UHC pairs, and no byte 80 to 9F",
@@ -459,7 +452,20 @@
       "cases": [
         "euc-kr-bytes",
         "euc-kr-pairs"
-      ]
+      ],
+      "states": "big5, shift_jis, euc-kr and gbk as the decoders of the WHATWG Encoding Standard"
+    },
+    {
+      "policy": "An unmapped CP949 pair is refused at the start of the pair",
+      "undecided": "POSIX iconv(): on an invalid input sequence the input position points to the beginning of that sequence; Microsoft CP949.TXT 2.01 has no A2E8.",
+      "rule": "Refuses A2E8 at byte 0.",
+      "documented": "crates/subtitles/README.md#text",
+      "reference_rule": "Refuses A2E8 at byte 2.",
+      "compat": "none: the source conversion keeps the location of the invalid pair rather than reporting the bytes consumed after it",
+      "cases": [
+        "cp949-pairs"
+      ],
+      "states": "Undefined or unmapped bytes are errors"
     }
   ]
 }

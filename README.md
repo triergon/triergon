@@ -9,9 +9,10 @@ AV1, VP9, AAC, AC-3/E-AC-3 and DTS/DTS-HD packets for hardware or software decod
 decodes text and bitmap subtitles, closed captions and teletext; reads OpenType and
 TrueType fonts, shapes text, rasterises glyphs and renders ASS scripts; and includes
 software decoders for H.264, HEVC, AAC, AC-3/E-AC-3, DTS, FLAC, Opus, Vorbis and MPEG
-audio Layer I, II and III, and an MPEG-1 video encoder. It is written from the published
-standards and measured case by case against a pinned reference: FFmpeg for media,
-FreeType for fonts, HarfBuzz and FriBidi for shaping, libass for rasterising and ASS.
+audio Layer I, II and III, and an MPEG-1 video encoder. The published standards define its format behaviour.
+The harness compares it with pinned builds of FFmpeg for media, FreeType for fonts,
+HarfBuzz and FriBidi for shaping, and libass for rasterising and ASS.
+[Provenance](docs/provenance.md) identifies the modules derived from reference source.
 
 > **Status: experimental.** APIs change without notice and nothing is published to
 > crates.io. [Status](docs/status.md) shows what is verified.
@@ -23,7 +24,7 @@ FreeType for fonts, HarfBuzz and FriBidi for shaping, libass for rasterising and
 - **As good as the reference, or it does not ship.** Each module must match its
   reference on its whole declared feature set, stay within the
   [runtime ceiling](docs/quality.md#gates) of the reference's time per case and use
-  less memory. Results are measured, paired and published per case.
+  less memory. [Status](docs/status.md) records the available paired measurements.
 - **Built for untrusted input.** Every input-dependent allocation is budgeted, every
   loop is bounded, and malformed data produces an error, never a panic or a hang.
 - **You own the I/O.** Parsers take byte windows and tell you which bytes they need

@@ -1018,22 +1018,8 @@
   "pin_note": "Reference folds are recorded from the formats views worker and match the mpegts-pes pins for the same ordered inputs.",
   "open_refusals": [
     {
-      "reason": "DemuxObserver takes no carrier with a transport error or scrambling; compat::pes::TransportFaultRecovery is the opt-in that extracts such a PES",
-      "clause": "ITU-T H.222.0 (08/2023) \u00a72.4.3.3 and Table 2-4 (transport_error_indicator, transport_scrambling_control)",
-      "class": "unsupported",
-      "detail": "PES carrier has a transport error or scrambling",
-      "cases": [
-        "transport-tei-unregistered",
-        "transport-tei-input-bound",
-        "transport-tei-compact",
-        "transport-scrambled-unregistered",
-        "transport-scrambled-input-bound",
-        "transport-scrambled-compact"
-      ]
-    },
-    {
       "reason": "InputBootstrap admits a finite entity only as whole transport packets",
-      "clause": "ITU-T H.222.0 (08/2023) \u00a72.4.3.2 fixes the 188-byte transport packet; the finite input binding requires every carrier complete",
+      "clause": "ITU-T H.222.0 (08/2023) §2.4.3.2 fixes the 188-byte transport packet; the finite input binding requires every carrier complete",
       "class": "unsupported",
       "detail": "finite PES startup needs a nonempty entity with whole transport packets",
       "cases": [
@@ -1043,7 +1029,7 @@
     },
     {
       "reason": "InputBootstrap admits a finite entity only on one sync grid",
-      "clause": "ITU-T H.222.0 (08/2023) \u00a72.4.3.3 places sync_byte 0x47 at every packet start; the finite input binding checks every carrier",
+      "clause": "ITU-T H.222.0 (08/2023) §2.4.3.3 places sync_byte 0x47 at every packet start; the finite input binding checks every carrier",
       "class": "unsupported",
       "detail": "PES startup found missing sync bytes on the expected packet grid",
       "cases": [
@@ -1055,7 +1041,7 @@
   "open_policies": [
     {
       "policy": "A PES in a carrier whose PCR extension is out of range",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.5 codes program_clock_reference_extension modulo 300; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.5 codes program_clock_reference_extension modulo 300; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the strict source walk rejects the carrier with its payload, so none of the three observers sees the PES.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: ignores the extension and returns the 27-byte PES at PTS 90000.",
@@ -1064,11 +1050,12 @@
         "pcr-extension-invalid-unregistered",
         "pcr-extension-invalid-input-bound",
         "pcr-extension-invalid-compact"
-      ]
+      ],
+      "states": "invalid PCR reserved bits or extension"
     },
     {
       "policy": "A PES in a carrier that codes OPCR without PCR",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.5 allows OPCR only in a packet that carries PCR; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.5 allows OPCR only in a packet that carries PCR; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the strict source walk rejects the carrier with the unpaired OPCR, so no observer emits a packet.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: ignores the OPCR and returns both 27-byte PES.",
@@ -1077,11 +1064,12 @@
         "opcr-without-pcr-invalid-unregistered",
         "opcr-without-pcr-invalid-input-bound",
         "opcr-without-pcr-invalid-compact"
-      ]
+      ],
+      "states": "an OPCR without a PCR"
     },
     {
       "policy": "A PES header with a zero timestamp marker bit",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.7 Table 2-21 requires each PTS marker_bit to be 1; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.7 Table 2-21 requires each PTS marker_bit to be 1; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, FFmpeg-compatible view): DemuxObserver refuses the operation at the PES with Invalid (PES timestamp markers) and emits no packet; the fold ends with that refusal.",
       "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
       "reference_rule": "Observed rule: reads the timestamp regardless and returns the 27 bytes with PTS and DTS 90000.",
@@ -1090,11 +1078,12 @@
         "pes-timestamp-marker-unregistered",
         "pes-timestamp-marker-input-bound",
         "pes-timestamp-marker-compact"
-      ]
+      ],
+      "states": "isolated timing-header faults"
     },
     {
       "policy": "A PES header with PTS_DTS_flags 01",
-      "undecided": "ITU-T H.222.0 (08/2023) \u00a72.4.3.7 forbids PTS_DTS_flags value 01; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.7 forbids PTS_DTS_flags value 01; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "Our rule (triergon-mpegts README, FFmpeg-compatible view): DemuxObserver refuses the operation at the PES with Invalid (forbidden PES time flags) and emits no packet; the fold ends with that refusal.",
       "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
       "reference_rule": "Observed rule: returns the 27 bytes with neither clock.",
@@ -1103,7 +1092,26 @@
         "pes-forbidden-time-flags-unregistered",
         "pes-forbidden-time-flags-input-bound",
         "pes-forbidden-time-flags-compact"
-      ]
+      ],
+      "states": "isolated timing-header faults"
+    },
+    {
+      "policy": "DemuxObserver takes no carrier with a transport error or scrambling; compat::pes::TransportFaultRecovery is the opt-in that extracts such a PES",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.3 and Table 2-4 (transport_error_indicator, transport_scrambling_control)",
+      "rule": "The adapter reports: PES carrier has a transport error or scrambling.",
+      "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
+      "reference_rule": "Extracts and returns the carrier's complete PES payload.",
+      "compat": "compat::pes::TransportFaultRecovery confirms the source fault before extracting a finite AVC PES.",
+      "detail": "PES carrier has a transport error or scrambling",
+      "cases": [
+        "transport-tei-unregistered",
+        "transport-tei-input-bound",
+        "transport-tei-compact",
+        "transport-scrambled-unregistered",
+        "transport-scrambled-input-bound",
+        "transport-scrambled-compact"
+      ],
+      "states": "a carrier with a transport error or scrambling returns Unsupported"
     }
   ]
 }

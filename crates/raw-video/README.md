@@ -57,7 +57,7 @@ replays the read prefix. The raw Annex B probe selects AVC or HEVC at the
 first slice after its parameter sets, charging one work unit per scanned byte.
 The packet carries its active SPS timing. An optional submission clock uses
 the caller's cadence. Borrow the NAL slices in order with
-`RawAccessUnit::segments`.
+`triergon_framing::nal::RawAccessUnit::segments`.
 
 ## Conformance
 

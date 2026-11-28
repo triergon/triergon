@@ -20,9 +20,9 @@ cargo xtask capture summarize DIR
 
 The comparison runs on native Linux AArch64 and in the 32-bit ARMv7 user space
 ([quality](../../docs/quality.md#32-bit-armv7)), each with its own reference build, and
-compares conversion, encoding and muxing on all 15 cases. On AArch64 the capture worker
-opens `Session::open_filtered` (the centre-sited filter at every width); on ARMv7,
-`Session::open`, whose policy depends on the width.
+compares conversion, encoding and muxing on all 15 cases. The capture worker
+uses `triergon_capture::compat::ffmpeg::open`. It uses the centre-sited filter
+at every width on Linux AArch64 and selects the filter by width on ARMv7.
 
 The gate times and measures memory in separate runs: the same command with
 `--stage timing --out TIMING` under `taskset -c 1`, then with `--stage memory --timing
@@ -48,8 +48,9 @@ The AArch64 probe also checks widths 18, 22, 34, 66, 258, 958 and 4094 using
 `Converter::filtered`.
 
 `capture_resolutions_against_reference` compares one 480×270 and one 960×540
-picture in both row orientations. On AArch64 it uses `Session::open_filtered`.
-On ARMv7 it uses the block path through `Session::open`. Both probes require
+picture in both row orientations. The compatibility constructor selects
+centre-sited conversion on Linux AArch64 and the block path at those widths
+on ARMv7. Both probes require
 exact sample equality against the pinned reference for that target. The AArch64
 parameter recovery test uses two-row frames to recover the chroma coefficients
 and six-row frames to recover the first vertical filter row. Build the capture

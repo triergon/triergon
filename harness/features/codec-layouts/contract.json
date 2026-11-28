@@ -1375,7 +1375,8 @@
       "compat": "triergon_codec_aac::compat::layout::Policy::ConventionalSurround",
       "cases": [
         "aac-aac-lc-5.1.aac"
-      ]
+      ],
+      "states": "a back pair in configurations 5, 6, 11 and 14"
     }
   ]
 }
