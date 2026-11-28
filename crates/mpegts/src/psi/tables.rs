@@ -393,18 +393,14 @@ impl PmtReader {
                 self.descriptor_count += 1;
                 continue;
             }
-            match self.descriptor_loop {
-                Loop::Program => self.descriptor_loop = Loop::Between,
-                Loop::Stream(_) => {
-                    self.streams.try_reserve_exact(1)?;
-                    let Loop::Stream(stream) =
-                        std::mem::replace(&mut self.descriptor_loop, Loop::Between)
-                    else {
-                        return Err(Error::Invalid("missing pending stream"));
-                    };
-                    self.streams.try_push(stream).map_err(|error| error.error)?;
+            if let Loop::Stream(stream) =
+                std::mem::replace(&mut self.descriptor_loop, Loop::Between)
+            {
+                if let Err(error) = self.streams.try_reserve_exact(1) {
+                    self.descriptor_loop = Loop::Stream(stream);
+                    return Err(error);
                 }
-                Loop::Between => {}
+                self.streams.try_push(stream).map_err(|error| error.error)?;
             }
             if self.position == self.source.len() - 4 {
                 self.done = true;
