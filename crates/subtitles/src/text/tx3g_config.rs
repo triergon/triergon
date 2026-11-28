@@ -607,14 +607,13 @@ fn read_byte(
 
 /// Reads the size and type of a complete box header within a sample description.
 fn box_header(bytes: [u8; 16], start: usize, header: usize, length: usize) -> Result<Modifier> {
-    let [a, b, c, d, kind @ .., e, f, g, h, i, j, k, l] = bytes;
-    let size = match u32::from_be_bytes([a, b, c, d]) {
+    let (wire, extension) = super::box_header::Header::buffered(bytes);
+    let size = match wire.short_size {
         0 => length - start,
-        1 => usize::try_from(u64::from_be_bytes([e, f, g, h, i, j, k, l]))
-            .map_err(|_| Error::Overflow)?,
+        1 => usize::try_from(wire.size(extension)).map_err(|_| Error::Overflow)?,
         n => n as usize,
     };
-    let minimum = header + if kind == *b"uuid" { 16 } else { 0 };
+    let minimum = header + if wire.kind == *b"uuid" { 16 } else { 0 };
     if size < minimum {
         return Err(Error::Invalid("tx3g config box size"));
     }
@@ -623,7 +622,7 @@ fn box_header(bytes: [u8; 16], start: usize, header: usize, length: usize) -> Re
         return Err(Error::Truncated);
     }
     Ok(Modifier {
-        kind,
+        kind: wire.kind,
         range: start..end,
     })
 }

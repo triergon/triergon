@@ -107,25 +107,17 @@ impl Boxes {
             if !work.try_charge(1) {
                 return Ok(false);
             }
-            let size = u32::from_be_bytes([
-                self.header[0],
-                self.header[1],
-                self.header[2],
-                self.header[3],
-            ]);
-            let size = match size {
+            let (wire, extension) = super::box_header::Header::buffered(self.header);
+            let size = match wire.short_size {
                 0 if self.iso_boxes => bytes.len() - self.at,
-                1 if self.iso_boxes => usize::try_from(u64::from_be_bytes(
-                    self.header[8..16]
-                        .try_into()
-                        .map_err(|_| Error::Truncated)?,
-                ))
-                .map_err(|_| Error::Overflow)?,
+                1 if self.iso_boxes => {
+                    usize::try_from(wire.size(extension)).map_err(|_| Error::Overflow)?
+                }
                 0 => return Err(Error::Unsupported("tx3g box-to-end size")),
                 1 => return Err(Error::Unsupported("tx3g extended box size")),
                 value => usize::try_from(value).map_err(|_| Error::Overflow)?,
             };
-            let uuid = self.iso_boxes && self.header[4..8] == *b"uuid";
+            let uuid = self.iso_boxes && wire.kind == *b"uuid";
             let minimum = self.header_length + if uuid { 16 } else { 0 };
             if size < minimum {
                 return Err(Error::Invalid("tx3g modifier box smaller than header"));
@@ -142,12 +134,7 @@ impl Boxes {
                 });
             }
             let modifier = Modifier {
-                kind: [
-                    self.header[4],
-                    self.header[5],
-                    self.header[6],
-                    self.header[7],
-                ],
+                kind: wire.kind,
                 range: self.at..end,
             };
             // On pressure the exact completed header remains pending. A retry

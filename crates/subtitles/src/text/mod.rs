@@ -18,6 +18,7 @@ pub(crate) mod receiver_charset;
 pub mod tx3g_config;
 pub mod tx3g_semantics;
 
+mod box_header;
 mod emit;
 mod model;
 mod sample;
