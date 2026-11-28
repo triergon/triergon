@@ -26,6 +26,7 @@ fn demux(ts: &[u8]) -> (Vec<Pes>, usize) {
         DescriptorNamespace::Unspecified,
     )
     .unwrap();
+    assert_eq!(stream.selected_program(), None);
     let cancel = AtomicBool::new(false);
     let (mut pes, mut faults) = (Vec::new(), 0);
     loop {
@@ -48,6 +49,7 @@ fn demux(ts: &[u8]) -> (Vec<Pes>, usize) {
                     input.finish(request.source, request.token).unwrap();
                 }
             }
+            Step::Ready(TraceEvent::Pat(_)) => assert_eq!(stream.selected_program(), Some(1)),
             Step::Ready(TraceEvent::Pes(p)) if p.pid == 0x100 => {
                 pes.push((p.header.pts_raw33, p.payload().flatten().copied().collect()));
             }

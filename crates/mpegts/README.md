@@ -95,6 +95,10 @@ file.
 | FFmpeg-compatible clock | `compat::pes::DemuxClock::{project_header, place}`, `compat::pes::pcr_bounded_pts` (teletext PTS) |
 | FFmpeg-compatible start position | `compat::input::InputBootstrap` → `InputContext::basis` (`PositionBasis`) |
 
+`TransportStream::selected_program()` returns the selected program number.
+When the stream discovers its program, the value is `None` until a complete
+PAT establishes the selection.
+
 A PMT track reports the codec named by its stream type or, for private PES data in
 a DVB namespace, by the first descriptor that names one; others stay
 `CodecId::Other` with their tag. `poll_compact` coalesces null-packet runs; the feed

@@ -227,11 +227,9 @@ impl TsEngine {
         stream: TransportStream,
     ) -> Result<Self> {
         let pool = input.budget().clone();
-        let program = stream.selected_program();
-        let clock = || match program {
-            UNDISCOVERED_PROGRAM => Ok(None),
-            program => DemuxClock::new(program).map(Some),
-        };
+        let selected_program = stream.selected_program();
+        let clock = || selected_program.map(DemuxClock::new).transpose();
+        let program = selected_program.unwrap_or(UNDISCOVERED_PROGRAM);
         Ok(Self {
             binding: Binding::Unbound,
             stream,
@@ -927,7 +925,9 @@ impl TsEngine {
         }
         if let TraceEvent::Pat(table) = event {
             if self.program == UNDISCOVERED_PROGRAM {
-                let program = self.stream.selected_program();
+                let program = self.stream.selected_program().ok_or(Error::Invalid(
+                    "demux clock requires a nonzero program number",
+                ))?;
                 if !feed_only {
                     self.source_pes_clock = Some(DemuxClock::new(program)?);
                 }

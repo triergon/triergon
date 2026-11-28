@@ -278,9 +278,9 @@ impl TransportStream {
             trace_generation: None,
         })
     }
-    /// Zero until the first complete PAT in single-program discovery mode.
-    pub fn selected_program(&self) -> u16 {
-        self.program
+    /// The selected program number, or `None` until the first complete PAT in discovery mode.
+    pub fn selected_program(&self) -> Option<u16> {
+        (self.program != 0).then_some(self.program)
     }
     /// The clock and configuration epochs in force at the current position.
     pub fn source_epochs(&self) -> SourceEpochs {
