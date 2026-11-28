@@ -17,6 +17,21 @@ use crate::{ltp, pred, sbr};
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Speaker};
 
+pub(crate) trait Framing {
+    const RAW: bool;
+}
+
+pub(crate) enum AdtsBlock {}
+pub(crate) enum RawBlock {}
+
+impl Framing for AdtsBlock {
+    const RAW: bool = false;
+}
+
+impl Framing for RawBlock {
+    const RAW: bool = true;
+}
+
 /// The syntactic elements of a raw data block, by their 3-bit `id_syn_ele` (ISO/IEC
 /// 14496-3 Table 4.85).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -638,7 +653,7 @@ impl Core {
 
     /// Decode one raw_data_block() of the `blocks` (this one included) the access unit has
     /// left; `out` gets room for an in-band reconfiguration before it applies.
-    pub(crate) fn decode_block<const RAW: bool>(
+    pub(crate) fn decode_block<F: Framing>(
         &mut self,
         br: &mut CachedBitReader<'_>,
         block_start: usize,
@@ -653,7 +668,7 @@ impl Core {
         }
         let cfg = self.spectral_config();
         let mut occ = [0usize; 4];
-        let fixed_raw = RAW && self.configuration().channel_config != 0;
+        let fixed_raw = F::RAW && self.configuration().channel_config != 0;
         let mut raw_elements = 0;
         let mut last_elem: Option<usize> = None;
         let mut layout_changed = false;
@@ -674,7 +689,7 @@ impl Core {
                             .get(index)
                             .filter(|element| element.kind == id)
                             .map(|_| index)
-                    } else if RAW {
+                    } else if F::RAW {
                         raw_elements += 1;
                         self.elements.iter().position(|element| {
                             element.kind == id
@@ -689,7 +704,7 @@ impl Core {
                         && self.configuration().channel_config == 2
                         && id == ElementId::Sce
                         && o < 2
-                        && !RAW
+                        && !F::RAW
                         && self.policy == Policy::Reference
                     {
                         // FFmpeg maps SCEs of a channel_configuration 2 stream to FL then FR
@@ -705,7 +720,7 @@ impl Core {
                         && self.configuration().channel_config == 1
                         && id == ElementId::Cpe
                         && o == 0
-                        && !RAW
+                        && !F::RAW
                         && self.policy == Policy::Reference
                     {
                         // FFmpeg switches a channel_configuration 1 stream to stereo when a
@@ -734,7 +749,7 @@ impl Core {
                     last_elem = Some(ei);
                 }
                 ElementId::Cce => {
-                    crate::cce::parse_cce::<RAW>(self, br, &cfg)?;
+                    crate::cce::parse_cce::<F>(self, br, &cfg)?;
                     last_elem = None;
                 }
                 ElementId::Dse => {
@@ -744,7 +759,7 @@ impl Core {
                 ElementId::Pce => {
                     let p = parse_pce(br, block_start)?;
                     // The out-of-band program stays in effect for raw access units.
-                    if !RAW
+                    if !F::RAW
                         && self.configuration().channel_config == 0
                         && self.pce.as_ref() != Some(&p)
                     {
@@ -756,7 +771,7 @@ impl Core {
                     last_elem = None;
                 }
                 ElementId::Fil => {
-                    if self.decode_fil::<RAW>(br, last_elem, out, blocks)? {
+                    if self.decode_fil::<F>(br, last_elem, out, blocks)? {
                         layout_changed = true;
                     }
                 }
@@ -769,10 +784,10 @@ impl Core {
         // byte_alignment after END
         let rel = br.position() - block_start;
         br.skip((8 - (rel & 7)) & 7);
-        if RAW && (br.overrun() || br.left() != 0) {
+        if F::RAW && (br.overrun() || br.left() != 0) {
             return Err(DecodeError::Invalid("AAC access unit extent"));
         }
-        if RAW && raw_elements != self.slots.len() {
+        if F::RAW && raw_elements != self.slots.len() {
             return Err(DecodeError::Invalid("incomplete raw AAC channel layout"));
         }
         if self.slots.is_empty() {
@@ -780,13 +795,13 @@ impl Core {
                 "no channel configuration (missing PCE)",
             ));
         }
-        self.finish_frame::<RAW>(out);
+        self.finish_frame::<F>(out);
         Ok(layout_changed)
     }
 
     /// fill_element(): an SBR payload for `last_elem`, the element it follows, or an
     /// encoder signature. Returns whether the payload changed the layout.
-    fn decode_fil<const RAW: bool>(
+    fn decode_fil<F: Framing>(
         &mut self,
         br: &mut CachedBitReader<'_>,
         last_elem: Option<usize>,
@@ -806,11 +821,11 @@ impl Core {
             return Err(DecodeError::Invalid("fill element overrun"));
         }
         let ext = br.read(4);
-        if RAW && matches!(ext, EXT_SBR_DATA | EXT_SBR_DATA_CRC) {
+        if F::RAW && matches!(ext, EXT_SBR_DATA | EXT_SBR_DATA_CRC) {
             return Err(DecodeError::Unsupported(Feature::RawSbr));
         }
         let bits = count * 8 - 4;
-        if !RAW
+        if !F::RAW
             && ext == 0
             && bits >= 13 + 7 * 8
             && self.priming_policy == crate::compat::ffmpeg::priming::Policy::EncoderSignature
@@ -961,30 +976,30 @@ impl Core {
         Ok(changed)
     }
 
-    fn finish_frame<const RAW: bool>(&mut self, frame: &mut AudioFrame) {
+    fn finish_frame<F: Framing>(&mut self, frame: &mut AudioFrame) {
         let cfg = self.spectral_config();
         crate::cce::process_cces(self);
         for ei in 0..self.elements.len() {
             let e: &mut ElementState = &mut self.elements[ei];
-            if !RAW && e.decoded == DecodedChannels::None {
+            if !F::RAW && e.decoded == DecodedChannels::None {
                 continue;
             }
             let (kind, tag) = (
-                if !RAW && e.decoded == DecodedChannels::First && e.kind == ElementId::Cpe {
+                if !F::RAW && e.decoded == DecodedChannels::First && e.kind == ElementId::Cpe {
                     ElementId::Sce
                 } else {
                     e.kind
                 },
                 e.bs_tag,
             );
-            let channels = if RAW && e.kind != ElementId::Cpe {
+            let channels = if F::RAW && e.kind != ElementId::Cpe {
                 1
             } else {
                 2
             };
             for c in 0..channels {
-                if RAW || e.decoded.includes(c) {
-                    let out = if RAW {
+                if F::RAW || e.decoded.includes(c) {
+                    let out = if F::RAW {
                         // Every fixed slot has its own element in wire order. The
                         // frame has already reserved a plane for each channel.
                         let Some(plane) = self.slots[ei].planes[c] else {
@@ -1003,7 +1018,7 @@ impl Core {
                 }
             }
         }
-        if RAW {
+        if F::RAW {
             return;
         }
         let (sbr_active, ps_active) = (self.sbr_active(), self.ps_active());
@@ -1031,13 +1046,13 @@ impl Core {
     /// decoded. `emit_planes` grows the frame again only when the access unit reconfigures
     /// the decoder in band (a PCE, a CPE in a mono stream, the start of SBR or PS), which
     /// creates state when it appears.
-    pub(crate) fn reserve_output<const RAW: bool>(
+    pub(crate) fn reserve_output<F: Framing>(
         &mut self,
         out: &mut AudioFrame,
         blocks: usize,
     ) -> Result<()> {
         let (channels, len) = (self.layout.channels(), blocks * self.frame_len());
-        if RAW {
+        if F::RAW {
             // Charge caller-provided capacity before advancing signal history.
             return Ok(out.try_resize(channels, len, &mut self.output_charge)?);
         }

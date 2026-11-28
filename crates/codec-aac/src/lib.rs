@@ -38,6 +38,7 @@ use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioDecoder, DownmixLevels};
 
 use compat::ffmpeg::Policy;
+use decoder::{AdtsBlock, Framing, RawBlock};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +140,7 @@ impl Decoder {
     /// Refuses malformed, truncated or unsupported input and storage charges the pool
     /// cannot cover. The decoder stays usable for the next frame.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        decode_with::<false>(&mut self.core, out, |core, out| decode_adts(core, au, out))
+        decode_with::<AdtsBlock>(&mut self.core, out, |core, out| decode_adts(core, au, out))
     }
 
     /// Reset overlap, prediction, PNS and SBR/PS signal history after a discontinuity.
@@ -293,11 +294,11 @@ impl RawLcDecoder {
     /// Refuses malformed or unsupported raw blocks and blocks exceeding the byte or
     /// storage limits.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        decode_with::<true>(&mut self.core, out, |core, out| {
+        decode_with::<RawBlock>(&mut self.core, out, |core, out| {
             if au.len() > Self::MAX_ACCESS_UNIT_BYTES {
                 return Err(DecodeError::Policy("raw AAC access unit"));
             }
-            decode_blocks::<true>(core, au, 1, false, out)
+            decode_blocks::<RawBlock>(core, au, 1, false, out)
         })
     }
 
@@ -324,12 +325,12 @@ impl AudioDecoder for RawLcDecoder {
     }
 }
 
-fn decode_with<const RAW: bool>(
+fn decode_with<F: Framing>(
     core: &mut decoder::Core,
     out: &mut AudioFrame,
     decode: impl FnOnce(&mut decoder::Core, &mut AudioFrame) -> Result<(), DecodeError>,
 ) -> Result<(), DecodeError> {
-    if RAW {
+    if F::RAW {
         // The raw decoder overwrites the entire reserved frame on success.
         out.samples_per_channel = 0;
     } else {
@@ -342,7 +343,7 @@ fn decode_with<const RAW: bool>(
     if result.is_err() {
         core.random = random;
         core.skip_samples = skip_samples;
-        if RAW {
+        if F::RAW {
             core.cce.truncate(coupling_elements);
         }
         out.clear();
@@ -373,7 +374,7 @@ fn decode_adts(
     if h.frame_length < header_bytes {
         return Err(DecodeError::Invalid("ADTS frame length"));
     }
-    decode_blocks::<false>(
+    decode_blocks::<AdtsBlock>(
         core,
         &au[header_bytes..h.frame_length],
         h.raw_data_blocks,
@@ -382,7 +383,7 @@ fn decode_adts(
     )
 }
 
-fn decode_blocks<const RAW: bool>(
+fn decode_blocks<F: Framing>(
     core: &mut decoder::Core,
     payload: &[u8],
     blocks: u8,
@@ -390,11 +391,11 @@ fn decode_blocks<const RAW: bool>(
     out: &mut AudioFrame,
 ) -> Result<(), DecodeError> {
     let mut br = CachedBitReader::new(payload);
-    core.reserve_output::<RAW>(out, usize::from(blocks))?;
+    core.reserve_output::<F>(out, usize::from(blocks))?;
     for block in 0..blocks {
         let start = br.position();
-        core.decode_block::<RAW>(&mut br, start, out, usize::from(blocks - block))?;
-        if !RAW {
+        core.decode_block::<F>(&mut br, start, out, usize::from(blocks - block))?;
+        if !F::RAW {
             core.emit_planes(out)?;
         }
         if per_block_crc {

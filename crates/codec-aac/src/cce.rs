@@ -4,7 +4,7 @@
 //! target's TNS (cc_domain 0 / 1); independently switched CCEs are added in the time domain
 //! after the target's filterbank. The coupling channel's own spectrum is TNS-filtered first.
 
-use crate::decoder::{Core, ElementId};
+use crate::decoder::{Core, ElementId, Framing};
 use crate::error::{DecodeError, Result};
 use crate::huffman::books;
 use crate::ics::{ChannelData, CoreCfg, MAX_SFB, WindowShape, ZERO_HCB, parse_ics};
@@ -69,7 +69,7 @@ impl CceState {
     }
 }
 
-pub(crate) fn parse_cce<const RAW: bool>(
+pub(crate) fn parse_cce<F: Framing>(
     core: &mut Core,
     br: &mut CachedBitReader<'_>,
     cfg: &CoreCfg,
@@ -82,7 +82,7 @@ pub(crate) fn parse_cce<const RAW: bool>(
             return Err(DecodeError::Policy("coupling channel elements"));
         }
         let mut c = CceState::new(&core.budget, tag)?;
-        if RAW {
+        if F::RAW {
             c.targets.try_reserve_exact(8)?;
         }
         core.cce.push(Charged::boxed(&core.budget, c)?);
