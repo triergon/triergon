@@ -151,7 +151,7 @@ impl Decoder {
         self.core.extension_policy = policy;
         for element in &mut self.core.elements {
             if let Some(sbr) = &mut element.sbr {
-                sbr.ps.policy = policy;
+                sbr.set_policy(policy);
             }
         }
         self

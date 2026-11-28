@@ -447,7 +447,6 @@ pub(crate) struct Ps {
     /// matrix of the last frame that ran (read when the frame before counted no envelope).
     stored: MatrixParts<[Matrix; MAX_ENV]>,
     start: MatrixParts<Matrix>,
-    pub(crate) policy: Policy,
 }
 
 /// What a single channel element holds to output Parametric Stereo: the stereo synthesis
@@ -508,7 +507,6 @@ impl Ps {
                 re: [[0.0; 4]; MAX_PAR],
                 im: [[0.0; 4]; MAX_PAR],
             },
-            policy: Policy::default(),
         }
     }
 
@@ -549,25 +547,30 @@ impl Ps {
     /// Read one PS extension of `bits_left` bits and leave `br` after it; returns the bits
     /// it takes. Malformed data makes an error frame, never an error.
     #[inline(never)] // kept out of the SBR loops, which run without PS too
-    pub(crate) fn parse(&mut self, br: &mut CachedBitReader<'_>, bits_left: usize) -> usize {
+    pub(crate) fn parse(
+        &mut self,
+        br: &mut CachedBitReader<'_>,
+        bits_left: usize,
+        policy: Policy,
+    ) -> usize {
         let start = br.position();
         let raw = self.read(br);
         let used = br.position() - start;
         let taken = match raw {
             None => {
                 // reserved mode: nothing after the header is read
-                self.fault(None);
+                self.fault(None, policy);
                 bits_left
             }
             Some(raw) if raw.header.is_none() && !self.running.accepts_headerless() => {
                 if self.running == Running::Off {
-                    self.read_only(&raw, used > bits_left);
+                    self.read_only(&raw, used > bits_left, policy);
                 }
                 // before any header the extension is skipped
                 bits_left
             }
             Some(raw) => {
-                if self.apply_raw(&raw, used > bits_left) {
+                if self.apply_raw(&raw, used > bits_left, policy) {
                     used.min(bits_left)
                 } else {
                     bits_left
@@ -781,8 +784,8 @@ impl Ps {
 
     /// Keep the values of the `coded` (at least one) envelopes read: the first entries of
     /// the frame's band counts in each envelope's array.
-    fn keep(&mut self, h: Header, iid: &Values, icc: &Values, coded: usize) {
-        if self.policy == Policy::Reference {
+    fn keep(&mut self, h: Header, iid: &Values, icc: &Values, coded: usize, policy: Policy) {
+        if policy == Policy::Reference {
             for (kept, values, mode) in [
                 (&mut self.kept_iid, iid, h.iid),
                 (&mut self.kept_icc, icc, h.icc),
@@ -803,7 +806,7 @@ impl Ps {
     }
 
     /// Conceals an error frame as mono and resets the parameters until the next header.
-    fn fault(&mut self, fault: Option<Fault>) {
+    fn fault(&mut self, fault: Option<Fault>, policy: Policy) {
         match fault {
             Some(Fault::Read(n)) => {
                 self.count_before = self.count;
@@ -820,7 +823,7 @@ impl Ps {
         self.kept_icc = [[0; MAX_PAR]; 4];
         self.last_ipd = [[0; 17]; 2];
         self.phase = [[[0; MAX_PAR]; 2]; MAX_ENV];
-        if self.policy == Policy::Conceal {
+        if policy == Policy::Conceal {
             self.phase_on = false;
         }
         self.running = Running::Off;
@@ -846,22 +849,22 @@ impl Ps {
     /// A header-less frame read while the PS is off after an error: its count, values and
     /// configuration count, nothing is applied; more data than its extension holds makes it
     /// an error frame.
-    fn read_only(&mut self, raw: &Raw, overrun: bool) {
+    fn read_only(&mut self, raw: &Raw, overrun: bool, policy: Policy) {
         let Some((_, n)) = Self::borders(raw) else {
-            self.fault(Some(Fault::Read(raw.coded_env)));
+            self.fault(Some(Fault::Read(raw.coded_env)), policy);
             return;
         };
         if raw.coded_env > 0 {
             let Some((iid, icc)) = self.values(raw, self.header) else {
-                self.fault(Some(Fault::Read(raw.coded_env)));
+                self.fault(Some(Fault::Read(raw.coded_env)), policy);
                 return;
             };
             if !overrun {
-                self.keep(self.header, &iid, &icc, raw.coded_env);
+                self.keep(self.header, &iid, &icc, raw.coded_env, policy);
             }
         }
         if overrun {
-            self.fault(Some(Fault::Length(n, self.config(self.header))));
+            self.fault(Some(Fault::Length(n, self.config(self.header))), policy);
             return;
         }
         self.count_before = self.count;
@@ -870,7 +873,7 @@ impl Ps {
     }
 
     /// Resolve a frame read with a header or while the PS runs; false for an error frame.
-    fn apply_raw(&mut self, raw: &Raw, overrun: bool) -> bool {
+    fn apply_raw(&mut self, raw: &Raw, overrun: bool, policy: Policy) -> bool {
         if let Some(h) = raw.header {
             self.header = h;
             if let Some(m) = h.iid {
@@ -880,7 +883,7 @@ impl Ps {
         }
         let h = self.header;
         let Some((last_slot, envelopes)) = Self::borders(raw) else {
-            self.fault(Some(Fault::Read(raw.coded_env)));
+            self.fault(Some(Fault::Read(raw.coded_env)), policy);
             return false;
         };
         let bands = self.config(h);
@@ -895,7 +898,7 @@ impl Ps {
             // one envelope holding the last values; kept fine values on the coarse grid fail
             let kept = &self.kept_iid[self.kept_env][..h.iid.map_or(0, Mode::band_count)];
             if h.iid.is_some_and(|mode| !mode.second_family()) && kept.iter().any(|v| v.abs() > 7) {
-                self.fault(Some(Fault::Read(n)));
+                self.fault(Some(Fault::Read(n)), policy);
                 return false;
             }
             let mut a = [[0; MAX_PAR]; 4];
@@ -905,13 +908,13 @@ impl Ps {
             (a, c)
         } else {
             let Some(v) = self.values(raw, h) else {
-                self.fault(Some(Fault::Read(n)));
+                self.fault(Some(Fault::Read(n)), policy);
                 return false;
             };
             v
         };
         if overrun {
-            self.fault(Some(Fault::Length(envelopes, bands)));
+            self.fault(Some(Fault::Length(envelopes, bands)), policy);
             return false;
         }
         let coded = n.max(1);
@@ -942,7 +945,7 @@ impl Ps {
         }
         // a frame without coded envelopes repeats the kept values and writes none
         if n > 0 {
-            self.keep(h, &iid, &icc, n);
+            self.keep(h, &iid, &icc, n, policy);
         }
         if let Some(PhaseData {
             enabled,

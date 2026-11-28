@@ -401,7 +401,8 @@ pub(crate) struct Sbr {
     channels: Channels,
     /// data of the current frame was parsed successfully
     payload: Payload,
-    pub(crate) ps: ps::Ps,
+    ps: ps::Ps,
+    policy: Policy,
     ps_seen: bool,
     // scratch
     x: BudgetVec<[Cpx; 64]>,
@@ -428,11 +429,16 @@ impl Sbr {
             },
             payload: Payload::Absent,
             ps: ps::Ps::new(),
+            policy: Policy::default(),
             ps_seen: false,
             x: BudgetVec::try_filled(budget, [Cpx::default(); 64], 38)?,
             #[cfg(feature = "reference-trace")]
             ps_input: Vec::new(),
         })
+    }
+
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
     }
 
     pub(crate) fn reset(&mut self) {
@@ -455,6 +461,7 @@ impl Sbr {
             channels,
             payload,
             ps,
+            policy: _,
             ps_seen,
             x,
             #[cfg(feature = "reference-trace")]
@@ -703,7 +710,7 @@ impl Sbr {
                 left -= 2;
                 if id == 2 {
                     // EXTENSION_ID_PS
-                    left -= self.ps.parse(br, left as usize) as isize;
+                    left -= self.ps.parse(br, left as usize, self.policy) as isize;
                     ps = true;
                     self.ps_seen = true;
                 } else {
@@ -738,7 +745,7 @@ impl Sbr {
         let accepted = self.accepted_payload();
         let running = self.running.as_mut().filter(|_| accepted);
         let ready = running.is_some();
-        let conceal_missing = !ready && self.ps.policy == Policy::Conceal;
+        let conceal_missing = !ready && self.policy == Policy::Conceal;
         let (channels, mut stereo_output) = match &mut self.channels {
             Channels::Single {
                 channel,
@@ -1688,7 +1695,7 @@ mod tests {
         for kx in [20, 32] {
             for policy in [Policy::Conceal, Policy::Reference] {
                 let mut sbr = Sbr::new(24_000, false, &budget).unwrap();
-                sbr.ps.policy = policy;
+                sbr.set_policy(policy);
                 let ch = &mut sbr.channels.analysed_mut()[0];
                 let previous = (NUM_TIME_SLOTS + 3, kx, 12);
                 (ch.prev_t_env_last, ch.kx_prev, ch.m_prev) = previous;

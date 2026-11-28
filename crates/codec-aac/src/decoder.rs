@@ -160,7 +160,7 @@ fn new_sbr(
     policy: ExtensionPolicy,
 ) -> Result<Charged<Box<sbr::Sbr>>> {
     let mut s = sbr::Sbr::new(SAMPLE_RATES[sf_index], kind == ElementId::Cpe, budget)?;
-    s.ps.policy = policy;
+    s.set_policy(policy);
     Ok(Charged::boxed(budget, s)?)
 }
 
