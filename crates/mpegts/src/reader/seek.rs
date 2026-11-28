@@ -20,7 +20,7 @@ use triergon_core::{
 };
 use triergon_framing::{
     dts,
-    mpeg_audio::{MpegChannelMode, MpegLayer, MpegVersion},
+    mpeg_audio::{MpegLayer, MpegVersion},
 };
 
 /// A length-known, seekable part of the original contiguous transport stream.
@@ -274,12 +274,7 @@ fn mpeg_audio_entry(frame: &MpegAudioFrame) -> Result<bool> {
         return Ok(true);
     }
     let mpeg1 = header.version == MpegVersion::Mpeg1;
-    let stereo = header.channel_mode != MpegChannelMode::Mono;
-    let side_bytes = match (mpeg1, stereo) {
-        (true, true) => 32,
-        (true, false) | (false, true) => 17,
-        (false, false) => 9,
-    };
+    let side_bytes = header.side_info_bytes();
     let offset = if header.crc { 6 } else { 4 };
     let side = frame
         .bytes()
