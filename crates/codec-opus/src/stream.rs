@@ -563,3 +563,57 @@ fn fade_in_from_redundant(work: &mut Workspace, at: usize, channels: usize) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The squared CELT overlap window (RFC 6716 section 4.3.7).
+    fn weight(i: usize) -> f32 {
+        let phase = core::f64::consts::FRAC_PI_2;
+        (phase * (phase * (i as f64 + 0.5) / FADE as f64).sin().powi(2))
+            .sin()
+            .powi(2) as f32
+    }
+
+    #[test]
+    fn redundant_frame_fades_follow_the_celt_overlap() {
+        let mut stream = StreamDecoder::new(1);
+        let mut work = Workspace::new(&Budget::new(1 << 20).unwrap()).unwrap();
+        let held = 24;
+        let visible = FADE - held;
+        stream.silk_running = Some(RunningSilk {
+            rate: 8000,
+            held,
+            fade: PendingFade::default(),
+        });
+        work.pcm[0].fill(0.75);
+        work.redundant[0].fill(-0.25);
+
+        stream.fade_out_into_redundant(&mut work, REDUNDANT);
+        assert_eq!(work.pcm[0][REDUNDANT - visible - 1], 0.75);
+        for (i, &sample) in work.pcm[0][REDUNDANT - visible..REDUNDANT]
+            .iter()
+            .enumerate()
+        {
+            assert!(
+                (sample - (0.75 - weight(i))).abs() < 2e-6,
+                "fade out sample {i}"
+            );
+        }
+        let fade = &stream.silk_running.as_ref().unwrap().fade;
+        assert_eq!((fade.from, fade.len), (visible, held));
+        assert_eq!(fade.redundant[0][..held], [-0.25; 24]);
+
+        work.pcm[0].fill(0.75);
+        fade_in_from_redundant(&mut work, 1, 1);
+        assert_eq!(work.pcm[0][0], 0.75);
+        assert_eq!(work.pcm[0][1..1 + FADE], [-0.25; FADE]);
+        for (i, &sample) in work.pcm[0][1 + FADE..1 + REDUNDANT].iter().enumerate() {
+            assert!(
+                (sample - (-0.25 + weight(i))).abs() < 2e-6,
+                "fade in sample {i}"
+            );
+        }
+    }
+}

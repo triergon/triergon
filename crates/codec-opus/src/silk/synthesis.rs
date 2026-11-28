@@ -233,3 +233,52 @@ impl Predictor {
             .sum()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::range::RangeDecoder;
+    use crate::silk::frame::Coding;
+    use crate::silk::gain::GainIndex;
+
+    #[test]
+    fn synthesis_clips_pcm_and_carries_unclipped_prediction() {
+        let bandwidth = Bandwidth::Narrow;
+        let subframes = 2;
+        let len = bandwidth.subframe_len() * subframes;
+        let mut state = ChannelState::new();
+        let mut info = SideInfo::parse(
+            &mut RangeDecoder::new(&[0; 64]),
+            bandwidth,
+            subframes,
+            false,
+            Coding::Independent { ltp_scaling: false },
+            None,
+        );
+        info.gains = [GainIndex::Absolute(0); 4];
+        let mut residual = [0.0; MAX_FRAME];
+        let mut excitation = [0.0; MAX_FRAME];
+        let mut out = [0.0; MAX_FRAME];
+        excitation[len - 1] = 1.0;
+        let pcm = &mut out[..len];
+        state.decode(&info, &excitation, bandwidth, subframes, pcm, &mut residual);
+        assert!(pcm[..len - 1].iter().all(|&sample| sample == 0.0));
+        assert_eq!(pcm[len - 1], 1.0);
+        assert_eq!(residual[len - 1], 1.25);
+        assert_eq!(state.lpc[MAX_ORDER - 1], 1.25);
+
+        let book = bandwidth.codebook();
+        let nlsf = info.nlsf.decode(book);
+        let coefficient =
+            lpc::from_nlsf(&nlsf[..bandwidth.order()], book.ordering, state.policy)[0];
+        excitation.fill(0.0);
+        state.decode(&info, &excitation, bandwidth, subframes, pcm, &mut residual);
+        assert_eq!(
+            pcm[0],
+            (1.25 * f32::from(coefficient) / 4096.0).clamp(-1.0, 1.0)
+        );
+        state.reset();
+        state.decode(&info, &excitation, bandwidth, subframes, pcm, &mut residual);
+        assert!(pcm.iter().all(|&sample| sample == 0.0));
+    }
+}
