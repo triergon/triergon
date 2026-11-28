@@ -316,7 +316,7 @@ impl NalPacketConfiguration {
 }
 
 /// These are the only strict-source configuration refusals carried by the
-/// observed receiver. Raw configuration bytes/identity remain separate owners.
+/// filter. Raw configuration bytes/identity remain separate owners.
 #[derive(Clone, Copy)]
 pub(crate) enum NalConfigurationRefusal {
     None,
@@ -335,17 +335,17 @@ impl NalConfigurationRefusal {
     }
 }
 
-// Packet side data can replace only an AVC record. Keep its source/receiver
-// distinction without reserving space for HEVC or passthrough configurations.
+// Packet side data can replace only an AVC record. Keep its strict and filter-compatible
+// forms without reserving space for HEVC or passthrough configurations.
 enum AvcUpdate {
     Source(AvcConfiguration),
-    Receiver(crate::compat::nal::AvcRecord),
+    Filtered(crate::compat::nal::AvcRecord),
 }
 impl AvcUpdate {
     fn record(&self) -> &AvcConfiguration {
         match self {
             Self::Source(record) => record,
-            Self::Receiver(record) => record.record(),
+            Self::Filtered(record) => record.record(),
         }
     }
     fn bytes(&self) -> &Bytes {
@@ -353,7 +353,7 @@ impl AvcUpdate {
     }
     fn refusal(&self) -> NalConfigurationRefusal {
         match self {
-            Self::Receiver(record) => record.refusal(),
+            Self::Filtered(record) => record.refusal(),
             Self::Source(_) => NalConfigurationRefusal::None,
         }
     }
@@ -602,7 +602,7 @@ impl NalPacketSession {
     fn install_avc(&mut self, update: AvcUpdate, length_width: Option<LengthSize>) {
         self.configuration = match update {
             AvcUpdate::Source(record) => NalPacketConfiguration::Avc(record),
-            AvcUpdate::Receiver(record) => NalPacketConfiguration::AvcRecord(record),
+            AvcUpdate::Filtered(record) => NalPacketConfiguration::AvcRecord(record),
         };
         // Only an AVC side-data update can reach this path. Its width was
         // selected from the parsed update when the packet began.
@@ -670,13 +670,13 @@ impl NalPacketSession {
         source: NalPacket<M>,
         update: Option<crate::compat::nal::AvcRecord>,
     ) -> Result<NalPacketJob<'_, M>> {
-        self.begin_packet(source, update.map(AvcUpdate::Receiver), true)
+        self.begin_packet(source, update.map(AvcUpdate::Filtered), true)
     }
     fn begin_packet<M>(
         &mut self,
         source: NalPacket<M>,
         avc_update: Option<AvcUpdate>,
-        observed_packet: bool,
+        filter_acceptance: bool,
     ) -> Result<NalPacketJob<'_, M>> {
         if self.drained {
             return Err(Error::Invalid("packet after drain requires flush"));
@@ -759,7 +759,7 @@ impl NalPacketSession {
                 total: 0,
                 failure: None,
                 rejection_kind: None,
-                observed_packet,
+                filter_acceptance,
                 packet_source_refusal: None,
             },
             phase: PacketPhase::Prepare(PacketPlan::new(phase)),
@@ -1163,7 +1163,7 @@ struct PacketState<'a> {
     total: usize,
     failure: Option<Error>,
     rejection_kind: Option<NalPacketRejectionKind>,
-    observed_packet: bool,
+    filter_acceptance: bool,
     packet_source_refusal: Option<NalHeaderError>,
 }
 // `repr(C)` keeps the declared order, which puts `phase` at byte 82.

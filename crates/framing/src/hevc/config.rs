@@ -388,9 +388,9 @@ impl HvcConfigParser {
         })
     }
 
-    // Crate-private: only the separately typed observed-record wrapper can
+    // Crate-private: only the filter-compatible record wrapper can
     // publish this result. The ordinary source constructor remains strict.
-    pub(crate) fn new_observed_width(
+    pub(crate) fn with_filter_acceptance(
         pool: &Budget,
         source: HvcConfigSource,
         raw: Bytes,

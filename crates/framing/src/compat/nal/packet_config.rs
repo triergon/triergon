@@ -119,7 +119,6 @@ pub struct NalPacketConfigWriter<'a> {
     copied: usize,
     phase: Phase,
     rejected_array: Option<u8>,
-    rejection_taken: bool,
 }
 impl std::fmt::Debug for NalPacketConfigWriter<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -155,7 +154,6 @@ impl<'a> NalPacketConfigWriter<'a> {
             copied: 0,
             phase: Phase::Arrays,
             rejected_array: None,
-            rejection_taken: false,
         })
     }
     // Sizing and copying use the same checked view of the config record.
@@ -181,12 +179,8 @@ impl<'a> NalPacketConfigWriter<'a> {
     /// its arrays: the record and the error, once. `None` for every other
     /// failure, before a failure and on later calls.
     pub fn take_rejection(&mut self) -> Option<NalPacketConfigRejection> {
-        if self.rejection_taken {
-            return None;
-        }
-        let declared_array_type = self.rejected_array?;
         let error = self.failure()?;
-        self.rejection_taken = true;
+        let declared_array_type = self.rejected_array.take()?;
         Some(NalPacketConfigRejection {
             source: self.config.bytes().clone(),
             error,
