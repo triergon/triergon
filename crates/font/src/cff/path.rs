@@ -68,10 +68,16 @@ pub(super) struct Path<'s> {
     start: (Fixed, Fixed),
     /// The last point handed to the builder, in device space.
     device: (Fixed, Fixed),
-    move_pending: bool,
-    open: bool,
-    closing: bool,
+    subpath: Subpath,
     queued: Option<Element>,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Subpath {
+    Pending,
+    Open,
+    Closing,
 }
 
 impl<'s> Path<'s> {
@@ -83,9 +89,7 @@ impl<'s> Path<'s> {
             current: (0, 0),
             start: (0, 0),
             device: (0, 0),
-            move_pending: true,
-            open: false,
-            closing: false,
+            subpath: Subpath::Pending,
             queued: None,
         }
     }
@@ -135,7 +139,7 @@ impl<'s> Path<'s> {
         self.close(b, work)?;
         self.current = to;
         self.start = to;
-        self.move_pending = true;
+        self.subpath = Subpath::Pending;
         if !self.hints.current_is_valid() || self.hints.mask_is_new() {
             self.build_hint_map(work)?;
         }
@@ -152,7 +156,7 @@ impl<'s> Path<'s> {
     ) -> Result<()> {
         // A new mask takes effect after the queued element, and not at a
         // closing line.
-        let new_map = self.hints.mask_is_new() && !self.closing;
+        let new_map = self.hints.mask_is_new() && self.subpath != Subpath::Closing;
         if to == self.current && !new_map {
             return Ok(());
         }
@@ -183,15 +187,13 @@ impl<'s> Path<'s> {
 
     /// Closes the open subpath with a line back to its start.
     pub(super) fn close(&mut self, b: &mut impl Contours, work: &mut WorkBudget) -> Result<()> {
-        if self.open {
-            self.closing = true;
+        if self.subpath != Subpath::Pending {
+            self.subpath = Subpath::Closing;
             self.line_to(b, self.start, work)?;
             if let Some(last) = self.queued.take() {
                 self.push(b, last, self.start, true)?;
             }
-            self.move_pending = true;
-            self.open = false;
-            self.closing = false;
+            self.subpath = Subpath::Pending;
         }
         Ok(())
     }
@@ -204,7 +206,7 @@ impl<'s> Path<'s> {
         element: Element,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        if self.move_pending {
+        if self.subpath == Subpath::Pending {
             // A charstring that draws before its first move moves to the
             // origin first.
             if !self.hints.current_is_valid() {
@@ -212,8 +214,7 @@ impl<'s> Path<'s> {
             }
             self.device = self.device_point(self.hints.current(), self.current);
             b.move_to()?;
-            self.move_pending = false;
-            self.open = true;
+            self.subpath = Subpath::Open;
         }
         if let Some(previous) = self.queued.replace(element) {
             self.push(b, previous, self.current, false)?;
@@ -291,18 +292,22 @@ impl Contours for () {
 #[derive(Debug)]
 pub(super) struct Builder<'o> {
     outline: &'o mut Outline,
-    /// A segment was drawn since the last move.
-    begun: bool,
-    /// The contour being drawn is not in the outline's contour ends yet.
-    open: bool,
+    contour: Contour,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Contour {
+    Pending,
+    Open,
+    Closed,
 }
 
 impl<'o> Builder<'o> {
     pub(super) const fn new(outline: &'o mut Outline) -> Self {
         Self {
             outline,
-            begun: false,
-            open: false,
+            contour: Contour::Pending,
         }
     }
 
@@ -311,9 +316,8 @@ impl<'o> Builder<'o> {
     }
 
     fn start(&mut self, at: (i32, i32)) -> Result<()> {
-        if !self.begun {
-            self.begun = true;
-            self.open = true;
+        if self.contour == Contour::Pending {
+            self.contour = Contour::Open;
             self.push(at, PointKind::On)?;
         }
         Ok(())
@@ -323,7 +327,7 @@ impl<'o> Builder<'o> {
 impl Contours for Builder<'_> {
     fn move_to(&mut self) -> Result<()> {
         self.close()?;
-        self.begun = false;
+        self.contour = Contour::Pending;
         Ok(())
     }
 
@@ -346,10 +350,11 @@ impl Contours for Builder<'_> {
         let o = &mut *self.outline;
         let ends = o.contour_ends();
         let closed = ends.len();
-        if closed == 0 && !self.open {
+        let open = self.contour == Contour::Open;
+        if closed == 0 && !open {
             return Ok(());
         }
-        let first = if self.open {
+        let first = if open {
             ends.last().map_or(0, |&e| e as usize)
         } else {
             ends.len().checked_sub(2).map_or(0, |i| ends[i] as usize)
@@ -357,8 +362,8 @@ impl Contours for Builder<'_> {
         let len = o.len();
         if first == len {
             // A contour without points.
-            if self.open {
-                self.open = false;
+            if open {
+                self.contour = Contour::Closed;
             } else {
                 o.pop_contour_end();
             }
@@ -372,10 +377,11 @@ impl Contours for Builder<'_> {
             o.truncate_points(len - 1);
         }
         let len = o.len();
-        if !self.open {
+        if open {
+            self.contour = Contour::Closed;
+        } else {
             o.pop_contour_end();
         }
-        self.open = false;
         if first + 1 == len {
             o.truncate_points(first);
         } else {
