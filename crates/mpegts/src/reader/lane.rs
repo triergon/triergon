@@ -66,6 +66,10 @@ enum Framer {
     Dvb(dvb::Reader),
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "keep E-AC-3 state inline in the charged lane table"
+)]
 enum ByteFramer {
     Video(Charged<Box<RawAnnexBReader>>),
     Adts(AacAdtsStreamReader),
