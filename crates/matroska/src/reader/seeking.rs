@@ -219,7 +219,7 @@ impl ScanSimple {
         if !self.context_matches(context) {
             return Ok(ParseStep::Event(false));
         }
-        // A separate scan-probe dispatch adds up to 0.664% seek instructions.
+        // Returning both checked fields adds nine instructions across the views workloads.
         let configuration = context
             .configuration
             .required("missing scan configuration")?;
