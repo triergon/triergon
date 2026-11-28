@@ -92,24 +92,26 @@ impl TransportStream {
         {
             held.stage = Stage::Clock;
         } else {
-            self.observe_exception(outcome)?;
+            let (pid, start) = (packet.pid, packet.payload_unit_start);
+            let (transport_error, scrambling) = (packet.transport_error, packet.scrambling);
+            self.observe_exception(pid, start, transport_error, scrambling, outcome);
         }
         Ok(Counted::Done(outcome))
     }
 
     /// The continuity stage of a damaged, scrambled, duplicate or discontinuous carrier.
     #[cold]
-    fn observe_exception(&mut self, outcome: Option<ContinuityOutcome>) -> Result<()> {
-        let packet = &self
-            .held
-            .as_ref()
-            .ok_or(Error::Invalid("TS packet missing"))?
-            .packet;
-        let pid = packet.pid;
-        let start = packet.payload_unit_start;
-        let bad = if packet.transport_error {
+    fn observe_exception(
+        &mut self,
+        pid: u16,
+        start: bool,
+        transport_error: bool,
+        scrambling: u8,
+        outcome: Option<ContinuityOutcome>,
+    ) {
+        let bad = if transport_error {
             Some(Error::Invalid(TRANSPORT_ERROR_INDICATOR))
-        } else if packet.scrambling != 0 {
+        } else if scrambling != 0 {
             Some(Error::Unsupported(SCRAMBLED_PAYLOAD))
         } else if matches!(outcome, Some(ContinuityOutcome::Lost { .. })) {
             Some(Error::Invalid("TS continuity loss"))
@@ -156,7 +158,6 @@ impl TransportStream {
         } else {
             self.set_stage(Stage::Clock);
         }
-        Ok(())
     }
 
     pub(super) fn feed<const FEED: bool>(&mut self, work: &mut WorkBudget) -> Result<()> {
