@@ -184,7 +184,7 @@ fn decodes_silent_mono_frame() {
 #[test]
 fn compatible_reset_replays_the_first_dithered_frame() {
     let frame = mono_frame_with_dither(0, true);
-    let mut decoder = Decoder::new();
+    let mut decoder = Decoder::new().with_policy(Policy::Reference);
     let mut output = AudioFrame::default();
     let info = decoder.decode(&frame, &mut output).unwrap();
     assert!(info.features.dither);
@@ -313,10 +313,13 @@ fn typed_header_errors() {
         dec.decode(&f, &mut out).err(),
         Some(DecodeError::Invalid(_))
     ));
-    // bsid 9 (half-rate AC-3) decodes like FFmpeg 9.0.2 (tests/reduced_rate.rs).
+    // A/52 Annex E 2.3.1.6 does not permit decoding bsid 9.
     let mut f = mono_frame(0);
     f[5] = (9 << 3) | (f[5] & 7);
-    assert_eq!(dec.decode(&f, &mut out).map(|i| i.sample_rate), Ok(24000));
+    assert_eq!(
+        dec.decode(&f, &mut out).err(),
+        Some(DecodeError::Unsupported(Feature::BitstreamId(9)))
+    );
     out.clear();
     let mut f = mono_frame(0);
     f[5] = (20 << 3) | (f[5] & 7);

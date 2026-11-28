@@ -1,11 +1,12 @@
 //! Decode an AC-3 / E-AC-3 elementary stream to interleaved f32le (plane order).
 //!
-//! usage: decode <input.ac3|eac3> <output.f32|-> [--reject-crc] [--no-noise] [--quiet]
+//! usage: decode <input.ac3|eac3> <output.f32|-> [--specification] [--reject-crc] [--no-noise] [--quiet]
 //!
 //! Prints one JSON line to stderr: sample rate, channels, layout, frames, samples, ...
 
 use std::io::Write;
 
+use triergon_codec_ac3::compat::ffmpeg::Policy;
 use triergon_codec_ac3::{
     AudioFrame, CrcPolicy, DecodeError, Decoder, DecoderOptions, FrameFeatures, NoiseMode,
     access_unit_len,
@@ -14,13 +15,19 @@ use triergon_codec_ac3::{
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: decode <input> <output.f32|-> [--reject-crc] [--no-noise]");
+        eprintln!(
+            "usage: decode <input> <output.f32|-> [--specification] [--reject-crc] [--no-noise]"
+        );
         std::process::exit(2);
     }
     let data = std::fs::read(&args[1]).expect("read input");
-    let mut opts = DecoderOptions::default();
+    let mut opts = DecoderOptions {
+        compat: Policy::Reference,
+        ..DecoderOptions::default()
+    };
     for a in &args[3..] {
         match a.as_str() {
+            "--specification" => opts.compat = Policy::Specification,
             "--reject-crc" => opts.crc = CrcPolicy::Reject,
             "--no-noise" => opts.noise = NoiseMode::Off,
             _ => {}

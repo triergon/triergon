@@ -90,7 +90,10 @@ fn with_bsid(f: &[u8], bsid: u8) -> Vec<u8> {
 
 fn decode(f: &[u8]) -> (triergon_codec_ac3::FrameInfo, AudioFrame) {
     let mut out = AudioFrame::default();
-    let info = Decoder::new().decode(f, &mut out).unwrap();
+    let info = Decoder::new()
+        .with_policy(Policy::Reference)
+        .decode(f, &mut out)
+        .unwrap();
     (info, out)
 }
 
@@ -226,19 +229,38 @@ fn non_compatible_dependent_is_dropped() {
 }
 
 #[test]
+fn specification_refuses_ac3_bitstream_ids_9_and_10() {
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    for (frame, id) in [(k9(), 9), (k10(), 10)] {
+        assert_eq!(
+            decoder.decode(&frame, &mut out),
+            Err(DecodeError::Unsupported(Feature::BitstreamId(id)))
+        );
+        assert_eq!(out.samples_per_channel, 0);
+    }
+}
+
+#[test]
 fn eac3_reduced_sample_rate_is_refused_like_ffmpeg() {
     let f = eac3_frame(0, 3, 0, 256);
     assert_eq!(parse_header(&f).unwrap().sample_rate, 24000);
     let mut out = AudioFrame::default();
     assert_eq!(
-        Decoder::new().decode(&f, &mut out).err(),
+        Decoder::new()
+            .with_policy(Policy::Reference)
+            .decode(&f, &mut out)
+            .err(),
         Some(DecodeError::Unsupported(Feature::Eac3ReducedSampleRate))
     );
     assert_eq!(out.samples_per_channel, 0);
     // A compatible-rate fscod2 dependent behind a 24 kHz bsid 9 core refuses the whole AU.
     let au = [k9(), eac3_frame(1, 3, 0, 256)].concat();
     assert_eq!(
-        Decoder::new().decode(&au, &mut out).err(),
+        Decoder::new()
+            .with_policy(Policy::Reference)
+            .decode(&au, &mut out)
+            .err(),
         Some(DecodeError::Unsupported(Feature::Eac3ReducedSampleRate))
     );
     // A/52 Annex E mode still decodes it.

@@ -242,6 +242,14 @@ impl Decoder {
         self
     }
 
+    /// Selects decoding conventions and starts a new noise sequence.
+    #[must_use]
+    pub fn with_policy(self, policy: Policy) -> Self {
+        let mut opts = self.opts;
+        opts.compat = policy;
+        self.with_options(opts)
+    }
+
     /// Drop overlap/delay history and restart the compatible noise stream.
     pub fn reset(&mut self) {
         self.rng.reset_compatible();
@@ -377,8 +385,7 @@ impl Decoder {
             if let Some(t) = self.trace.frames.get_mut(ntrace) {
                 t.offset = f.offset;
             }
-            // FFmpeg exports the downmix info of the last syncframe it parsed in the AU.
-            downmix = downmix_info(sub.eac3, sub.acmod, &sub.downmix);
+            downmix = downmix_info(Policy::Reference, sub.eac3, sub.acmod, &sub.downmix);
             if i == 0 {
                 info_dialnorm = sub.dialnorm;
                 features = sub.features;
@@ -389,6 +396,11 @@ impl Decoder {
                 if blk == 0
                     && i == 0
                     && matches!(e, DecodeError::Unsupported(Feature::ReservedSampleRate))
+                {
+                    return Err(e);
+                }
+                if !sub.reference_compat
+                    && matches!(e, DecodeError::Unsupported(Feature::EnhancedCoupling))
                 {
                     return Err(e);
                 }
@@ -404,6 +416,9 @@ impl Decoder {
             self.last_block[p].copy_from_slice(&out.planes[p][last..last + 256]);
         }
         self.last_layout = Some((layout, dual_mono));
+        if self.opts.compat == Policy::Specification {
+            downmix = self.specification_downmix();
+        }
         self.last_downmix = downmix;
         Ok(FrameInfo {
             dialnorm: info_dialnorm,
@@ -421,6 +436,9 @@ impl Decoder {
     /// the dependent substreams that follow it, up to the next independent substream.
     fn program(&self, au: &[u8]) -> Result<Program, DecodeError> {
         let first = parse_header(au)?;
+        if first.syntax == Syntax::Ac3 && first.bsid > 8 && self.opts.compat != Policy::Reference {
+            return Err(DecodeError::Unsupported(Feature::BitstreamId(first.bsid)));
+        }
         if first.stream_type == StreamType::Dependent || first.substream_id != 0 {
             return Err(DecodeError::MissingIndependentSubstream);
         }
@@ -478,6 +496,17 @@ impl Decoder {
         Ok(program)
     }
 
+    // Keeps the Annex D projection out of the per-substream loop.
+    #[inline(never)]
+    fn specification_downmix(&self) -> Option<DownmixInfo> {
+        downmix_info(
+            Policy::Specification,
+            self.indep.eac3,
+            self.indep.acmod,
+            &self.indep.downmix,
+        )
+    }
+
     /// AC-3 frame cut short: six repeats of the last decoded block, or silence when the
     /// layout changed (FFmpeg-compatible concealment).
     fn conceal_truncated(
@@ -511,7 +540,12 @@ impl Decoder {
             downmix: if same {
                 self.last_downmix
             } else {
-                downmix_info(false, first.acmod, &DownmixCodes::default())
+                downmix_info(
+                    self.opts.compat,
+                    false,
+                    first.acmod,
+                    &DownmixCodes::default(),
+                )
             },
             ..FrameInfo::new(first, layout, rate)
         })

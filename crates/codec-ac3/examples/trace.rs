@@ -3,12 +3,12 @@
 //!
 //! usage: trace <in>
 
-use triergon_codec_ac3::{AudioFrame, Decoder, access_unit_len};
+use triergon_codec_ac3::{AudioFrame, Decoder, access_unit_len, compat::ffmpeg::Policy};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let data = std::fs::read(&args[1]).expect("read");
-    let mut dec = Decoder::new();
+    let mut dec = Decoder::new().with_policy(Policy::Reference);
     dec.set_trace(true);
     let mut frame = AudioFrame::default();
     let mut pos = 0;

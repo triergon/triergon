@@ -1,6 +1,7 @@
 //! Downmix metadata as FFmpeg exports it, derived from the transmitted mix level codes.
 
 use crate::DownmixCodes;
+use crate::compat::ffmpeg::Policy;
 use triergon_codec::{DownmixLevels, SurroundEncoding};
 
 /// Preferred stereo downmix (dmixmod, Annex D Table D2.2; '11' = Pro Logic II as FFmpeg
@@ -81,14 +82,18 @@ const MIX_GAINS: [f64; 8] = [
     0.0,
 ];
 
-/// Derive FFmpeg-compatible downmix info from one syncframe's header fields
-/// (black-box verified).
-pub(crate) fn downmix_info(eac3: bool, acmod: u8, c: &DownmixCodes) -> Option<DownmixInfo> {
+/// Derives linear downmix gains from one syncframe's metadata.
+pub(crate) fn downmix_info(
+    policy: Policy,
+    eac3: bool,
+    acmod: u8,
+    c: &DownmixCodes,
+) -> Option<DownmixInfo> {
     if acmod <= 2 {
         return None;
     }
     let g = |code: u8| MIX_GAINS[(code & 7) as usize];
-    if !eac3 {
+    if !eac3 && (policy == Policy::Reference || c.dmixmod.is_none()) {
         // Tables 5.9 / 5.10 (reserved codes as the intermediate -4.5 / -6 dB values);
         // absent fields default to -4.5 dB / -6 dB. Lt/Rt levels are not carried by the
         // main-body syntax (FFmpeg ignores the Annex D xbsi1 fields) and report -3 dB.
@@ -114,15 +119,22 @@ pub(crate) fn downmix_info(eac3: bool, acmod: u8, c: &DownmixCodes) -> Option<Do
     let pref = match c.dmixmod {
         Some(1) => DownmixType::LtRt,
         Some(2) => DownmixType::LoRo,
-        Some(3) => DownmixType::DplII,
+        Some(3) if policy == Policy::Reference => DownmixType::DplII,
         _ => DownmixType::Unknown,
+    };
+    let surround = |code: u8| {
+        if policy == Policy::Specification && code < 3 {
+            g(3)
+        } else {
+            g(code)
+        }
     };
     Some(DownmixInfo {
         preferred_downmix_type: Some(pref),
         center_mix_level: Some(g(c.lorocmixlev.unwrap_or(5))),
         center_mix_level_ltrt: Some(g(c.ltrtcmixlev.unwrap_or(0))),
-        surround_mix_level: Some(g(c.lorosurmixlev.unwrap_or(6))),
-        surround_mix_level_ltrt: Some(g(c.ltrtsurmixlev.unwrap_or(0))),
+        surround_mix_level: Some(c.lorosurmixlev.map_or_else(|| g(6), surround)),
+        surround_mix_level_ltrt: Some(c.ltrtsurmixlev.map_or_else(|| g(0), surround)),
         // Annex E 2.3.1.11: LFE mix level (dB) = 10 - lfemixlevcod; absent = disabled.
         lfe_mix_level: Some(match c.lfemixlevcod {
             Some(code) => 10f64.powf((10.0 - code as f64) / 20.0),

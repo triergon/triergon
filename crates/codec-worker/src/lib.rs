@@ -205,7 +205,9 @@ fn audio_units<'a>(codec: AudioCodec, data: &'a [u8], mut each: impl FnMut(&'a [
 
 fn audio(codec: AudioCodec, data: &[u8], out: &mut Output) {
     let decoder: Box<dyn AudioDecoder<Error = Refusal>> = match codec {
-        AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::new().boxed(),
+        AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::new()
+            .with_policy(triergon_codec_ac3::compat::ffmpeg::Policy::Reference)
+            .boxed(),
         AudioCodec::Aac => triergon_codec_aac::Decoder::new().boxed(),
         AudioCodec::Dts => triergon_codec_dca::Decoder::new().boxed(),
         AudioCodec::Flac | AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::MpegAudio => {

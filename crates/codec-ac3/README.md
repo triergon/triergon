@@ -78,14 +78,17 @@ Further independent programs are skipped.
 
 ### Reference compatibility
 
-The default, `Policy::Reference`, follows these conventions where A/52 leaves a choice
-or specifies a different result.
+`Decoder::new()` follows A/52. It refuses AC-3 bitstream IDs 9 and 10, accepts
+Annex E reduced rates, and reports the independent substream's downmix levels,
+including any levels from Annex D. It refuses enhanced coupling as unsupported.
+
+`Decoder::with_policy(compat::ffmpeg::Policy::Reference)` selects these conventions
+for compatible playback and comparisons.
 
 - Noise: bap-0 dither, AHT zero-bin fill and SPX blending noise use FFmpeg's seed-zero
   noise stream (additive lagged generator, lags 24 and 55) in the same draw order, so
-  dithered output matches sample for sample. AHT zero bins are filled regardless of
-  dithflag; LFE is never dithered. With `Policy::Specification` a private xorshift
-  generator is used; `NoiseMode::Off` replaces all noise with zero.
+  dithered output matches sample for sample. The specification mode uses a private
+  xorshift generator. `NoiseMode::Off` replaces all noise with zero.
 - The first block of a stream that mixes transform lengths rewrites the delay lines as
   FFmpeg does.
 - hebap 4 vector quantization (Table E4.4) decodes index `i` with row `i + 1` and index 31
@@ -93,11 +96,14 @@ or specifies a different result.
 - A dependent substream whose rate or block count differs from the core is dropped and
   the core is output alone (`Invalid` with `Policy::Specification`).
 - Reading past the frame end yields zero bits (an error with `Policy::Specification`).
-- E-AC-3 reduced sample rates are refused (decoded with `Policy::Specification`).
+- E-AC-3 reduced sample rates are refused. AC-3 bitstream IDs 9 and 10 are decoded
+  at half and quarter rate respectively, with the decay and hearing threshold
+  indices adjusted for the rate shift.
+- Downmix levels come from the last syncframe, using main-body levels for AC-3.
+- Unsupported enhanced coupling uses block-repeat concealment.
 
-In both modes: coupling delta bit-allocation offsets count from the first coupling band
-(A/52 5.4.3.51); AC-3 bsid 9/10 shifts sdecay/fdecay right by `bsid − 8` and indexes the
-hearing threshold by `band >> (bsid − 8)`, as FFmpeg does.
+In both modes, AHT uses noise before the inverse transform regardless of `dithflag`,
+and coupling delta bit-allocation offsets count from the first coupling band (A/52 5.4.3.51).
 
 ## Conformance
 

@@ -6,7 +6,7 @@
 //! usage: strip_dither <in> <out>
 
 use triergon_bitstream::crc::crc16_a52 as crc16;
-use triergon_codec_ac3::{AudioFrame, Decoder, access_unit_len};
+use triergon_codec_ac3::{AudioFrame, Decoder, access_unit_len, compat::ffmpeg::Policy};
 
 fn to_bits(b: &[u8]) -> Vec<bool> {
     b.iter()
@@ -79,7 +79,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let data = std::fs::read(&args[1]).expect("read");
     let mut out: Vec<u8> = Vec::with_capacity(data.len() + data.len() / 16);
-    let mut dec = Decoder::new();
+    let mut dec = Decoder::new().with_policy(Policy::Reference);
     dec.set_trace(true);
     let mut frame = AudioFrame::default();
     let mut pos = 0;
