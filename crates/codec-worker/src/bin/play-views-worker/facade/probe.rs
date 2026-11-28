@@ -162,7 +162,7 @@ fn run(
         replay.map_or(0, |length| length as u64),
     ];
     let words = &words[..if replay.is_some() { 4 } else { 3 }];
-    record(work, &mut trace, 3, words, &[])?;
+    work.record_trace(&mut trace, 3, words, &[])?;
     if matches!(mode, Mode::Sequential) && verdict == 6 {
         let source = Reads {
             cursor: Cursor::new(input),
@@ -174,24 +174,6 @@ fn run(
         {
             work.unsupported = Some(detail);
         }
-    }
-    Ok(())
-}
-
-fn record(
-    work: &mut Outcome,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    words: &[u64],
-    payload: &[u8],
-) -> Result<(), String> {
-    work.record(kind, words, payload);
-    if let Some(trace) = trace {
-        write!(trace, "{kind}").map_err(|error| error.to_string())?;
-        for word in words {
-            write!(trace, " {word}").map_err(|error| error.to_string())?;
-        }
-        writeln!(trace).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -220,7 +202,11 @@ fn read_movie(
                     signed(packet.pts().unwrap_or(i64::MIN)),
                     signed(packet.dts().unwrap_or(i64::MIN)),
                 ];
-                record(work, trace, 4, &words, packet.payload())?;
+                work.record(4, &words, packet.payload());
+                if let Some(out) = trace {
+                    triergon_harness_runner::records::write_row(out, 4, &words, &[])
+                        .map_err(|error| error.to_string())?;
+                }
             }
             Ok(Some(Event::Other(AnyOther::Isobmff(ReaderEvent::Movie)))) => {
                 let AnyReader::Isobmff(reader) = movie.reader() else {
@@ -229,7 +215,7 @@ fn read_movie(
                 for track in reader.tracks() {
                     let header = track.header();
                     let words = [u64::from(header.track_id), 1, u64::from(header.timescale)];
-                    record(work, trace, 5, &words, &[])?;
+                    work.record_trace(trace, 5, &words, &[])?;
                 }
             }
             Ok(Some(_)) => {}
@@ -240,7 +226,7 @@ fn read_movie(
     if let (Some(error), true) = (ended, trace.is_some()) {
         eprintln!("movie read ended: {error}");
     }
-    record(work, trace, 6, &[u64::from(ended.is_some())], &[])?;
+    work.record_trace(trace, 6, &[u64::from(ended.is_some())], &[])?;
     Ok(ended)
 }
 

@@ -8,7 +8,6 @@ use triergon::{
     AnyReader, Backpressure, Blocking, Budget, BudgetVec, Bytes, CodecId, ContainerReader, Error,
     PacketInfo, Result, Rounding, SourceCapabilities, SourceId, TimeBase, TrackInfo, WorkBudget,
     access::{AccessUnitLimits, AccessUnits},
-    framing::BuildStep,
     isobmff::config::ConfigurationLimits,
     matroska,
     playback::{
@@ -17,6 +16,7 @@ use triergon::{
         probe::{Probe, ProbeProgress, SelectedInput},
     },
     render::ass::{Fonts, Frame, Options as ScriptOptions, Renderer, Script, Settings, Size},
+    run_build,
     session::{
         AudioSession, Canvas, Discard, PcmBlock, Published, QueueLimits, SessionState,
         VideoSession, audio_codec, audio_configuration, audio_decoder_in, video_codec,
@@ -29,6 +29,7 @@ pub(super) type PlayResult<T> = std::result::Result<T, Box<dyn std::error::Error
 const WINDOW: usize = 64 * 1024;
 const WIDTH: usize = 640;
 const HEIGHT: usize = 360;
+const NO_ACCESS_UNIT: Error = Error::Invalid("framing produced no access unit");
 
 fn read_file(pool: &Budget, path: &Path) -> Result<Bytes> {
     let mut file = File::open(path)?;
@@ -91,16 +92,6 @@ fn work() -> WorkBudget {
     WorkBudget::new(1 << 20)
 }
 
-fn ready<T>(mut step: impl FnMut(&mut WorkBudget) -> Result<BuildStep<T>>) -> Result<T> {
-    loop {
-        match step(&mut work())? {
-            BuildStep::Ready(value) => return Ok(value),
-            BuildStep::Yield => {}
-            BuildStep::Complete => return Err(Error::Invalid("framing produced no access unit")),
-        }
-    }
-}
-
 fn next_output(player: &mut Player<impl Source>, cancel: &AtomicBool) -> Result<Option<Output>> {
     let mut output = None;
     loop {
@@ -156,7 +147,7 @@ impl<O: Observer> Decode<'_, O> {
         self.video.load(Some(video_decoder_in(vc, self.pool)));
         let frame = |track: &dyn TrackInfo| {
             let mut setup = AccessUnits::for_track(self.pool, track, AccessUnitLimits::default())?;
-            ready(|work| setup.step(work, cancel))
+            run_build(|work| setup.step(work, cancel))?.ok_or(NO_ACCESS_UNIT)
         };
         let audio = if let Some((ai, at, ac)) = find(self.opts.audio)
             .find_map(|(i, track)| audio_codec(info(&track).codec()).map(|codec| (i, track, codec)))
@@ -206,7 +197,7 @@ impl<O: Observer> Decode<'_, O> {
             return Ok(());
         };
         let mut job = units.packet(packet)?;
-        let unit = ready(|work| job.step(work, cancel))?;
+        let unit = run_build(|work| job.step(work, cancel))?.ok_or(NO_ACCESS_UNIT)?;
         let pts = unit
             .pts()
             .map(|pts| {

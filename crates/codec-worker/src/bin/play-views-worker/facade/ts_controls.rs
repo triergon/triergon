@@ -6,33 +6,8 @@ use triergon::mpegts::ReaderEvent;
 use triergon::mpegts::stream::TraceEvent;
 use triergon::mpegts::transport::ContinuityOutcome;
 use triergon::{AnyOther, Blocking, Budget, Event};
-use triergon_harness_protocol::hex;
 
 use super::{Operation, Totals, reader, transport_size};
-
-fn row(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    fields: &[u64],
-    bytes: &[u8],
-) -> Result<(), String> {
-    work.record(kind, fields, bytes);
-    let Some(out) = trace else {
-        return Ok(());
-    };
-    let text = (|| -> std::io::Result<()> {
-        write!(out, "{kind}")?;
-        for field in fields {
-            write!(out, " {field}")?;
-        }
-        if !bytes.is_empty() {
-            write!(out, " {}", hex(bytes))?;
-        }
-        writeln!(out)
-    })();
-    text.map_err(|error| error.to_string())
-}
 
 fn continuity(
     work: &mut Totals,
@@ -48,8 +23,7 @@ fn continuity(
         ContinuityOutcome::ExcessDuplicate => 3,
         ContinuityOutcome::SignalledDiscontinuity => 4,
         ContinuityOutcome::Lost { expected, actual } => {
-            return row(
-                work,
+            return work.record_trace(
                 trace,
                 2,
                 &[pid, 5, u64::from(expected), u64::from(actual)],
@@ -59,7 +33,7 @@ fn continuity(
         ContinuityOutcome::Damaged => 6,
         ContinuityOutcome::Null => 7,
     };
-    row(work, trace, 2, &[pid, code], &[])
+    work.record_trace(trace, 2, &[pid, code], &[])
 }
 
 fn source_event(
@@ -69,8 +43,7 @@ fn source_event(
 ) -> Result<(), String> {
     match event {
         TraceEvent::Continuity { pid, outcome } => continuity(work, trace, *pid, *outcome),
-        TraceEvent::Section(section) => row(
-            work,
+        TraceEvent::Section(section) => work.record_trace(
             trace,
             3,
             &[
@@ -85,7 +58,7 @@ fn source_event(
                     [u64::from(program.program_number), u64::from(program.pid)]
                 }))
                 .collect();
-            row(work, trace, 4, &fields, &[])
+            work.record_trace(trace, 4, &fields, &[])
         }
         TraceEvent::ProgramMap {
             map,
@@ -106,20 +79,19 @@ fn source_event(
                     .flat_map(|stream| [u64::from(stream.stream_type), u64::from(stream.pid)]),
             )
             .collect();
-            row(work, trace, 5, &fields, &map.source)
+            work.record_trace(trace, 5, &fields, &map.source)
         }
         TraceEvent::Pes(pes) => {
             let payload: Vec<_> = pes.payload().flatten().copied().collect();
-            row(work, trace, 6, &[u64::from(pes.pid)], pes.header.as_bytes())?;
-            row(
-                work,
+            work.record_trace(trace, 6, &[u64::from(pes.pid)], pes.header.as_bytes())?;
+            work.record_trace(
                 trace,
                 9,
                 &[u64::from(pes.pid), pes.elementary_offset],
                 &payload,
             )
         }
-        TraceEvent::Finished => row(work, trace, 7, &[], &[]),
+        TraceEvent::Finished => work.record_trace(trace, 7, &[], &[]),
         other => Err(format!(
             "unexpected source event in transport control: {other:?}"
         )),
@@ -136,23 +108,23 @@ pub(super) fn prepare<'a>(input: &'a [u8], size: &str) -> Result<Operation<'a>, 
             let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
             while let Some(event) = driver.next_event().map_err(|error| error.to_string())? {
                 match event {
-                    Event::Other(AnyOther::MpegTs(ReaderEvent::Transport(packet))) => row(
-                        work,
-                        &mut trace,
-                        1,
-                        &[
-                            packet
-                                .source_id
-                                .ok_or("facade carrier lacks a source identity")?
-                                .0,
-                            packet.source_offset,
-                            u64::from(packet.pid),
-                            u64::from(packet.continuity_counter),
-                            u64::from(packet.payload_unit_start),
-                            packet.payload_source_offset,
-                        ],
-                        &packet.source,
-                    )?,
+                    Event::Other(AnyOther::MpegTs(ReaderEvent::Transport(packet))) => work
+                        .record_trace(
+                            &mut trace,
+                            1,
+                            &[
+                                packet
+                                    .source_id
+                                    .ok_or("facade carrier lacks a source identity")?
+                                    .0,
+                                packet.source_offset,
+                                u64::from(packet.pid),
+                                u64::from(packet.continuity_counter),
+                                u64::from(packet.payload_unit_start),
+                                packet.payload_source_offset,
+                            ],
+                            &packet.source,
+                        )?,
                     Event::Other(AnyOther::MpegTs(ReaderEvent::Continuity { pid, outcome })) => {
                         continuity(work, &mut trace, pid, outcome)?;
                     }
@@ -196,9 +168,9 @@ fn boundary_source(
         TraceEvent::Timeline {
             program,
             clock_epoch,
-        } => row(work, trace, 10, &[u64::from(*program), *clock_epoch], &[]),
-        TraceEvent::Diagnostic(fault) => row(work, trace, 11, &fault_fields(fault)?, &[]),
-        TraceEvent::Finished => row(work, trace, 7, &[], &[]),
+        } => work.record_trace(trace, 10, &[u64::from(*program), *clock_epoch], &[]),
+        TraceEvent::Diagnostic(fault) => work.record_trace(trace, 11, &fault_fields(fault)?, &[]),
+        TraceEvent::Finished => work.record_trace(trace, 7, &[], &[]),
         // Private carriage remains inspectable through its validated source PES
         // even though the reader cannot publish a complete access unit for it.
         TraceEvent::Pes(pes) if pes.header.stream_id == 0xbd => {
@@ -207,15 +179,14 @@ fn boundary_source(
                 .as_slice()
                 .first()
                 .ok_or("private PES has no span")?;
-            row(
-                work,
+            work.record_trace(
                 trace,
                 19,
                 &[u64::from(pes.pid), span.entity.0, span.offset],
                 pes.header.as_bytes(),
             )?;
             let payload: Vec<_> = pes.payload().flatten().copied().collect();
-            row(work, trace, 20, &[], &payload)
+            work.record_trace(trace, 20, &[], &payload)
         }
         TraceEvent::Pat(_)
         | TraceEvent::Section(_)
@@ -239,21 +210,14 @@ fn interrupted_access_unit(
         TraceEvent::Diagnostic(fault) => {
             let [pid, source, offset] = fault_fields(fault)?;
             let [track, from, to] = prefix;
-            row(
-                work,
-                trace,
-                12,
-                &[track, from, to, pid, source, offset],
-                &[],
-            )
+            work.record_trace(trace, 12, &[track, from, to, pid, source, offset], &[])
         }
         TraceEvent::Timeline {
             program,
             clock_epoch,
         } => {
             let [track, from, to] = prefix;
-            row(
-                work,
+            work.record_trace(
                 trace,
                 13,
                 &[track, from, to, u64::from(*program), *clock_epoch],
@@ -288,8 +252,7 @@ fn interrupted_pes(
         .as_slice()
         .first()
         .ok_or("interrupted PES has no span")?;
-    row(
-        work,
+    work.record_trace(
         trace,
         14,
         &[
@@ -306,7 +269,7 @@ fn interrupted_pes(
         pes.header.as_bytes(),
     )?;
     let payload: Vec<_> = pes.payload().flatten().copied().collect();
-    row(work, trace, 15, &[], &payload)
+    work.record_trace(trace, 15, &[], &payload)
 }
 
 fn packet_boundary(
@@ -318,8 +281,7 @@ fn packet_boundary(
     use triergon::PacketInfo;
 
     let range = packet.elementary_range();
-    row(
-        work,
+    work.record_trace(
         trace,
         kind,
         &[
@@ -373,8 +335,7 @@ pub(super) fn prepare_boundary<'a>(input: &'a [u8], size: &str) -> Result<Operat
                             Error::Unsupported("MPEG-TS carriage has no admitted access-unit framer"),
                     })) => {
                         let stream = track.stream();
-                        row(
-                            work,
+                        work.record_trace(
                             &mut trace,
                             17,
                             &[u64::from(stream.pid), u64::from(stream.stream_type)],

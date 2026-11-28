@@ -63,11 +63,7 @@ fn record(
 ) -> Result<(), String> {
     let length = caps.length.unwrap_or(0);
     let random_access = u64::from(caps.random_access);
-    work.record(kind, &[length, random_access], &[]);
-    if let Some(trace) = trace {
-        writeln!(trace, "{kind} {length} {random_access}").map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    work.record_trace(trace, kind, &[length, random_access], &[])
 }
 
 pub(super) fn prepare<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, String> {
