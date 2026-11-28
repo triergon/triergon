@@ -21,31 +21,34 @@ use crate::record::{Kind, Values};
 /// `Error::Limit`), its storage budget ran out (`Error::Backpressure` and
 /// `Error::Allocation`), or it failed with any other error, which the crate
 /// does not return for these operations.
-const INVALID: i64 = 0;
-const OK: i64 = 1;
-const FAILED: i64 = 2;
-const POLICY: i64 = 3;
-const BUDGET: i64 = 4;
-const ERROR: i64 = 5;
+#[repr(i64)]
+enum Status {
+    Invalid = 0,
+    Ok = 1,
+    Failed = 2,
+    Policy = 3,
+    Budget = 4,
+    Error = 5,
+}
 
 /// The work one case may do: the work of a frame, which a case stands for.
 const CASE_WORK: u64 = 1 << 32;
 
 /// The status of an operation that failed with `error`.
-fn refused(error: &Error) -> i64 {
+fn refused(error: &Error) -> Status {
     match error {
-        Error::Invalid(_) => FAILED,
-        Error::Policy(_) | Error::Limit { .. } => POLICY,
-        Error::Backpressure { .. } | Error::Allocation => BUDGET,
-        _ => ERROR,
+        Error::Invalid(_) => Status::Failed,
+        Error::Policy(_) | Error::Limit { .. } => Status::Policy,
+        Error::Backpressure { .. } | Error::Allocation => Status::Budget,
+        _ => Status::Error,
     }
 }
 
 /// The status of a source that does not convert: invalid as libass rejects it,
 /// or refused.
-fn unconverted(error: &Error) -> i64 {
+fn unconverted(error: &Error) -> Status {
     match error {
-        Error::Invalid(_) => INVALID,
+        Error::Invalid(_) => Status::Invalid,
         error => refused(error),
     }
 }
@@ -100,22 +103,22 @@ impl<'g> Runner<'g> {
                 sink.begin(Kind::Convert)?;
                 match self.convert(source) {
                     Ok(outline) => {
-                        sink.int(OK)?;
+                        sink.int(Status::Ok as i64)?;
                         sink.outline(&outline)?;
                     }
-                    Err(error) => sink.int(unconverted(&error))?,
+                    Err(error) => sink.int(unconverted(&error) as i64)?,
                 }
             }
             Case::Rotate(offset, source) => {
                 sink.begin(Kind::Rotate)?;
                 match self.convert(source) {
-                    Err(error) => sink.int(unconverted(&error))?,
+                    Err(error) => sink.int(unconverted(&error) as i64)?,
                     Ok(mut outline) => match outline.rotate_90(*offset) {
                         Ok(()) => {
-                            sink.int(OK)?;
+                            sink.int(Status::Ok as i64)?;
                             sink.outline(&outline)?;
                         }
-                        Err(error) => sink.int(refused(&error))?,
+                        Err(error) => sink.int(refused(&error) as i64)?,
                     },
                 }
             }
@@ -128,17 +131,17 @@ impl<'g> Runner<'g> {
                 let outline = match self.convert(source) {
                     Ok(outline) => outline,
                     Err(error) => {
-                        sink.int(unconverted(&error))?;
+                        sink.int(unconverted(&error) as i64)?;
                         return sink.end();
                     }
                 };
                 let mut out = Outline::new(&self.budget);
                 match outline.transform_into(m, *projection, &mut out) {
                     Ok(()) => {
-                        sink.int(OK)?;
+                        sink.int(Status::Ok as i64)?;
                         sink.outline(&out)?;
                     }
-                    Err(error) => sink.int(refused(&error))?,
+                    Err(error) => sink.int(refused(&error) as i64)?,
                 }
             }
             Case::Raster(projection, m, sources) => {
@@ -148,7 +151,7 @@ impl<'g> Runner<'g> {
                     let outline = match self.convert(source) {
                         Ok(outline) => outline,
                         Err(error) => {
-                            sink.int(unconverted(&error))?;
+                            sink.int(unconverted(&error) as i64)?;
                             return sink.end();
                         }
                     };
@@ -158,7 +161,7 @@ impl<'g> Runner<'g> {
                     match outline.transform_into(m, *projection, &mut out) {
                         Ok(()) | Err(Error::Invalid(_)) => {}
                         Err(error) => {
-                            sink.int(refused(&error))?;
+                            sink.int(refused(&error) as i64)?;
                             return sink.end();
                         }
                     }
@@ -263,10 +266,10 @@ impl<'g> Runner<'g> {
     ) -> io::Result<()> {
         match operation(self) {
             Ok(bitmap) => {
-                sink.int(OK)?;
+                sink.int(Status::Ok as i64)?;
                 sink.bitmap(bitmap.as_ref())
             }
-            Err(error) => sink.int(refused(&error)),
+            Err(error) => sink.int(refused(&error) as i64),
         }
     }
 
@@ -284,10 +287,10 @@ impl<'g> Runner<'g> {
         let radius = width.x.max(width.y);
         let outline = match self.convert(source) {
             Ok(outline) => outline,
-            Err(error) => return sink.int(unconverted(&error)),
+            Err(error) => return sink.int(unconverted(&error) as i64),
         };
         if !(tolerance >= 1 && radius >= tolerance && radius <= OUTLINE_MAX) {
-            return sink.int(INVALID);
+            return sink.int(Status::Invalid as i64);
         }
         let pen = Pen { width, tolerance };
         let mut border = Shape::new(&self.budget);
@@ -296,19 +299,19 @@ impl<'g> Runner<'g> {
             .stroke(&outline, &pen, &mut border, &mut self.work)
         {
             Ok(()) => {
-                sink.int(OK)?;
+                sink.int(Status::Ok as i64)?;
                 let [outer, inner] = border.outlines();
                 sink.outline(outer)?;
                 sink.outline(inner)
             }
-            Err(error) => sink.int(refused(&error)),
+            Err(error) => sink.int(refused(&error) as i64),
         }
     }
 
     fn clip(&self, bitmap: Random, v: &[i32; 16], sink: &mut impl Values) -> io::Result<()> {
         let mut source = match self.random(bitmap) {
             Ok(source) => source,
-            Err(error) => return sink.int(refused(&error)),
+            Err(error) => return sink.int(refused(&error) as i64),
         };
         source.position = Vector::new(v[0], v[1]);
         let rect = |at: usize| Rect::new(v[at], v[at + 1], v[at + 2], v[at + 3]);
@@ -322,7 +325,7 @@ impl<'g> Runner<'g> {
             content: rect(12),
         };
         let parts = clip.parts(&source, Vector::new(v[2], v[3]), v[4], &frame);
-        sink.int(OK)?;
+        sink.int(Status::Ok as i64)?;
         sink.int(parts.len() as i64)?;
         for part in parts {
             let colour = match part.colour {
@@ -384,10 +387,10 @@ impl<'g> Runner<'g> {
             let outline = match self.convert(&glyph.source) {
                 Ok(outline) => outline,
                 Err(Error::Invalid(_)) => {
-                    sink.int(INVALID)?;
+                    sink.int(Status::Invalid as i64)?;
                     continue;
                 }
-                Err(error) => return sink.int(refused(&error)),
+                Err(error) => return sink.int(refused(&error) as i64),
             };
             let shape = Shape::from_outlines(outline, Outline::new(&self.budget));
             let (gr, gi) = (&glyph.reals, &glyph.ints);
@@ -411,9 +414,9 @@ impl<'g> Runner<'g> {
             }
             let bitmaps = match run.render(&mut self.raster, &request, &mut self.work) {
                 Ok(bitmaps) => bitmaps,
-                Err(error) => return sink.int(refused(&error)),
+                Err(error) => return sink.int(refused(&error) as i64),
             };
-            sink.int(OK)?;
+            sink.int(Status::Ok as i64)?;
             let origin = bitmaps
                 .as_ref()
                 .map_or(Vector::default(), GlyphBitmaps::origin);
@@ -440,7 +443,7 @@ impl<'g> Runner<'g> {
             &mut self.work,
         ) {
             Ok(composite) => composite,
-            Err(error) => return sink.int(refused(&error)),
+            Err(error) => return sink.int(refused(&error) as i64),
         };
         for bitmap in [&composite.fill, &composite.border, &composite.shadow] {
             sink.bitmap(bitmap.as_ref())?;
