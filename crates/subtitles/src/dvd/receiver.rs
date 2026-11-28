@@ -4,8 +4,8 @@
 //! control sequence table, expands the interlaced 2-bit or 8-bit pixels,
 //! resolves the colours and removes transparent borders, with the reference's
 //! tolerances at every step (see [`Decoder`]).
-use super::c_text::{scan_int, strtoul16};
 use super::wire::{Command, Commands, DvdArea};
+use crate::c_text::{scan_int, strtoul16};
 use crate::is_space;
 use crate::work_credit::WorkCredit;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};

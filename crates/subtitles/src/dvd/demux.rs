@@ -1,8 +1,8 @@
 //! The packets FFmpeg's demuxers hand its `dvdsub` decoder: VobSub
 //! `.idx`/`.sub` pairs, program streams and the MP4 palette configuration.
-use super::c_text::scan_int;
 use super::program_stream::{PADDING_STREAM, PRIVATE_STREAM_1, PRIVATE_STREAM_2, Pes, Unit, Units};
 use super::vobsub::{Line, Lines};
+use crate::c_text::scan_int;
 use std::num::NonZeroUsize;
 use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
