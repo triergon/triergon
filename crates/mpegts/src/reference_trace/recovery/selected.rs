@@ -151,11 +151,11 @@ impl RecoveryObserver {
                 ));
             }
             let f = r.envelope();
-            if f.pid != self.scope().pid
-                || !f.pusi
-                || f.tei
-                || f.scrambling != 0
-                || f.afc != 3
+            if f.header.pid != self.scope().pid
+                || !f.header.pusi
+                || f.header.tei
+                || f.header.scrambling != 0
+                || f.header.afc != 3
                 || f.flags != 16
             {
                 return Err(Error::Unsupported(

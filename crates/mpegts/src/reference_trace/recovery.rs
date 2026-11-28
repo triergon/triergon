@@ -320,11 +320,11 @@ impl RecoveryObserver {
         } else if rejection.format() != PacketFormat::Ts188
             || scope.stream_type != stream_type::H264
             || scope.stream_id != stream_id::VIDEO_FIRST
-            || f.pid != scope.pid
-            || !f.pusi
-            || f.tei
-            || f.scrambling != 0
-            || f.afc != 3
+            || f.header.pid != scope.pid
+            || !f.header.pusi
+            || f.header.tei
+            || f.header.scrambling != 0
+            || f.header.afc != 3
             || f.flags != 8
         {
             Some(Error::Unsupported(

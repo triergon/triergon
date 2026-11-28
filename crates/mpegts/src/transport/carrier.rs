@@ -38,7 +38,7 @@ pub(crate) fn payload_only_continuation(ts: &[u8]) -> Option<(u16, u8)> {
 }
 
 /// The four-byte header of a transport packet (H.222.0 §2.4.3.2), field by field.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CarrierHeader {
     /// `PID`.
     pub(crate) pid: u16,
@@ -294,13 +294,7 @@ impl<'a> From<&'a TransportPacket> for TransportObservation<'a> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Envelope {
-    pub pid: u16,
-    pub pusi: bool,
-    pub priority: bool,
-    pub tei: bool,
-    pub scrambling: u8,
-    pub cc: u8,
-    pub afc: u8,
+    pub(crate) header: CarrierHeader,
     pub flags: u8,
     pub payload_start: usize,
     adaptation_end: usize,
@@ -465,13 +459,7 @@ impl TransportInspector {
             pcr_policy: crate::compat::pes::PcrPolicy::Strict,
             position: 0,
             fields: Envelope {
-                pid: 0,
-                pusi: false,
-                priority: false,
-                tei: false,
-                scrambling: 0,
-                cc: 0,
-                afc: 0,
+                header: CarrierHeader::default(),
                 flags: 0,
                 payload_start: 4,
                 adaptation_end: 4,
@@ -574,18 +562,11 @@ impl TransportInspector {
             let action: Result<()> = (|| {
                 match field {
                     Field::Header => {
-                        let header = CarrierHeader::parse(data)?;
-                        self.fields.pid = header.pid;
-                        self.fields.pusi = header.pusi;
-                        self.fields.priority = header.priority;
-                        self.fields.tei = header.tei;
-                        self.fields.scrambling = header.scrambling;
-                        self.fields.cc = header.cc;
-                        self.fields.afc = header.afc;
-                        if self.fields.afc == 0 {
+                        self.fields.header = CarrierHeader::parse(data)?;
+                        if self.fields.header.afc == 0 {
                             return Err(Error::Invalid("reserved adaptation control"));
                         }
-                        if self.fields.afc & 2 == 0 {
+                        if self.fields.header.afc & 2 == 0 {
                             self.complete_check = true;
                             self.phase = Phase::Finish;
                         } else {
@@ -594,8 +575,8 @@ impl TransportInspector {
                     }
                     Field::Length => {
                         let length = usize::from(data[4]);
-                        if (self.fields.afc == 2 && length != 183)
-                            || (self.fields.afc == 3 && length > 182)
+                        if (self.fields.header.afc == 2 && length != 183)
+                            || (self.fields.header.afc == 3 && length > 182)
                         {
                             return Err(Error::Invalid("adaptation length/control"));
                         }
@@ -730,7 +711,7 @@ impl TransportInspector {
         }
         let sync = self.format.prefix_bytes();
         let f = &self.fields;
-        let adaptation = if f.afc & 2 != 0 {
+        let adaptation = if f.header.afc & 2 != 0 {
             Some(Adaptation {
                 source: source.slice(sync + 4..sync + f.adaptation_end)?,
                 discontinuity: f.flags & 128 != 0,
@@ -753,7 +734,7 @@ impl TransportInspector {
         } else {
             None
         };
-        let payload = if f.afc & 1 != 0 {
+        let payload = if f.header.afc & 1 != 0 {
             Some(source.slice(sync + f.payload_start..source.len())?)
         } else {
             None
@@ -767,12 +748,12 @@ impl TransportInspector {
             source,
             source_offset: self.offset,
             source_id: self.entity,
-            pid: f.pid,
-            payload_unit_start: f.pusi,
-            transport_priority: f.priority,
-            transport_error: f.tei,
-            scrambling: f.scrambling,
-            continuity_counter: f.cc,
+            pid: f.header.pid,
+            payload_unit_start: f.header.pusi,
+            transport_priority: f.header.priority,
+            transport_error: f.header.tei,
+            scrambling: f.header.scrambling,
+            continuity_counter: f.header.cc,
             adaptation,
             payload,
             payload_source_offset: self.offset + (sync + f.payload_start) as u64,

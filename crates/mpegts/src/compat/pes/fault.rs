@@ -655,11 +655,11 @@ impl TransportFaultJob {
                 || rejected.secondary_error().is_some()
                 || rejected.format() != crate::PacketFormat::Ts188
                 || rejected.bytes().len() != 188
-                || envelope.pid != inner.scope().pid
-                || !envelope.pusi
-                || envelope.tei
-                || envelope.scrambling != 0
-                || envelope.afc != 3
+                || envelope.header.pid != inner.scope().pid
+                || !envelope.header.pusi
+                || envelope.header.tei
+                || envelope.header.scrambling != 0
+                || envelope.header.afc != 3
                 || envelope.flags
                     != (if kind == PesFaultKind::PcrEncoding {
                         16
