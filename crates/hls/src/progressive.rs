@@ -279,6 +279,7 @@ pub struct TsProgressiveReader<S: Source> {
 }
 
 impl<S: Source> TsProgressiveReader<S> {
+    // Preserve a chance to return control even when an input body is ready to read.
     const POLLS_PER_ADVANCE: usize = 8;
 
     /// A reader of `source` from byte zero. Fails with `Invalid` unless `input` is at

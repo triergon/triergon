@@ -387,7 +387,9 @@ impl<S: Source> HlsSegmentReader<S> {
         self.inner.advance(work, cancel)
     }
 
-    /// Computes the original AAC demux clock without changing source facts.
+    /// Returns the completed segment with its AAC demux clocks. Returns `None`
+    /// before completion or after a successful take. Fails with `Closed` after
+    /// a terminal read error.
     pub fn take(&mut self, cancel: &AtomicBool) -> Result<Option<HlsSegment>> {
         self.inner.take_with(cancel, |reader| {
             resolve_hls_aac_clocks(
