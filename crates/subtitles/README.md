@@ -80,6 +80,10 @@ until `Ready`, then `take_output`.
 | `compat::mov_text` | `Decoder`: tx3g sample to ASS event |
 | `compat::document` | `Reader`: SubRip or WebVTT document to the cues FFmpeg's `srt` and `webvtt` demuxers read |
 
+`dvd::vobsub::Lines` returns the original bytes after `delay:`. The
+compatibility index applies the delay using signed 32-bit fields, treating
+missing fields as zero.
+
 ## Supported
 
 **Receivers.** One receiver per format in `compat` reproduces the output of the
@@ -222,7 +226,7 @@ reports its colour, canvas and selection settings through `options()`.
 The text profile names, default limits and timing rules are in
 [src/text/README.md](src/text/README.md).
 
-## Standards
+## Conformance
 
 | Format | Reference |
 | --- | --- |

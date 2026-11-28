@@ -1,9 +1,40 @@
 //! The packets FFmpeg's demuxers hand its `dvdsub` decoder: VobSub
 //! `.idx`/`.sub` pairs, program streams and the MP4 palette configuration.
+use super::c_text::scan_int;
 use super::program_stream::{PADDING_STREAM, PRIVATE_STREAM_1, PRIVATE_STREAM_2, Pes, Unit, Units};
 use super::vobsub::{Line, Lines};
 use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
+
+/// A `delay:` value in milliseconds, with the values observed in FFmpeg built for 32-bit
+/// ARMv7: after spaces (only U+0020), a `-` negates the whole delay; then up to four fields
+/// `H:M:S:ms`, each a decimal number after any white space and an optional sign, saturating
+/// at 2³¹ − 1 and −2³¹ ([`scan_int`]), each but the first right after a `:`. Fields it does
+/// not reach are zero, so text without a number is a delay of zero; the fields are summed in
+/// 64 bits.
+fn delay_ms(value: &[u8]) -> i64 {
+    let spaces = value.iter().take_while(|&&b| b == b' ').count();
+    let (negative, text) = match &value[spaces..] {
+        [b'-', rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
+    let mut total = 0_i64;
+    let mut at = 0;
+    for (i, scale) in [3_600_000, 60_000, 1_000, 1].into_iter().enumerate() {
+        if i != 0 {
+            if text.get(at) != Some(&b':') {
+                break;
+            }
+            at += 1;
+        }
+        let Some((field, end)) = scan_int(text, at) else {
+            break;
+        };
+        total += i64::from(field) * scale;
+        at = end;
+    }
+    if negative { -total } else { total }
+}
 
 /// One subpicture unit an index names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,8 +67,9 @@ pub struct VobSubIndex {
 }
 
 impl VobSubIndex {
-    /// Read an index. A malformed `id:`, `delay:` or `timestamp:` line fails
-    /// the whole index, as it fails the reference's demuxer.
+    /// Read an index. A malformed `id:` or `timestamp:` line fails
+    /// the whole index, as it fails the reference's demuxer. A missing delay
+    /// field contributes zero. Each field has the signed 32-bit range.
     pub fn parse(budget: &Budget, text: &[u8]) -> Result<Self> {
         let mut index = Self {
             configuration: BudgetVec::new(budget),
@@ -57,7 +89,7 @@ impl VobSubIndex {
                     seen_track = true;
                     track = Some(number.unwrap_or(0));
                 }
-                Line::Delay(milliseconds) => delay = milliseconds,
+                Line::Delay(value) => delay = delay_ms(value),
                 Line::Timestamp {
                     milliseconds,
                     filepos,
