@@ -1,6 +1,6 @@
 //! Bit allocation side information (5.4.3) and the per-channel allocation run (7.2).
 
-use super::{CPL, E, LFE, NCH, SnrOffsets, Substream, bad};
+use super::{Aht, CPL, E, LFE, NCH, SnrOffsets, Substream, bad};
 use crate::bitalloc::{self, BaParams, BaRerun, MaskParams};
 use crate::header::StreamType;
 use crate::tables::FASTGAIN;
@@ -258,7 +258,7 @@ impl Substream {
             }
             self.ba_rerun[ch] = BaRerun::Nothing;
             // An AHT channel's allocation is fixed once its mantissas were read (block 0).
-            if self.aht[ch] && self.aht_read[ch] {
+            if self.aht[ch] == Aht::Ready {
                 continue;
             }
             let (start, end) = (self.strtmant[ch], self.endmant[ch]);
@@ -300,7 +300,7 @@ impl Substream {
                 end,
                 snroffset,
                 self.allocation.params.floorcod,
-                self.aht[ch],
+                self.aht[ch].enabled(),
                 &mut self.bap[ch],
             );
         }

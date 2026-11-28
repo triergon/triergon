@@ -34,7 +34,8 @@ impl Substream {
                 if !self.chincpl[ch] {
                     continue;
                 }
-                let dith = self.dithflag[ch] && noise == NoiseMode::Normal && !self.aht[CPL];
+                let dith =
+                    self.dithflag[ch] && noise == NoiseMode::Normal && !self.aht[CPL].enabled();
                 for sb in 0..self.coupling.subbands {
                     let bnd = self.cpl_sb_band[sb] as usize;
                     let co = i64::from(self.coupling.coordinates[ch][bnd]);
@@ -54,7 +55,7 @@ impl Substream {
                             } else {
                                 0
                             }
-                        } else if self.aht[CPL] {
+                        } else if self.aht[CPL].enabled() {
                             self.icoef[CPL][bin]
                         } else if dith {
                             rng.dither_q23() >> self.exps[CPL][bin]

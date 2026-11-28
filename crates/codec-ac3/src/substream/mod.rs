@@ -159,6 +159,25 @@ enum SnrOffsets {
     Channel,
 }
 
+/// Whether a channel uses AHT and whether its six blocks of mantissas are available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Aht {
+    Off,
+    Pending,
+    Ready,
+}
+
+impl Aht {
+    fn when(enabled: bool) -> Self {
+        if enabled { Self::Pending } else { Self::Off }
+    }
+
+    fn enabled(self) -> bool {
+        self != Self::Off
+    }
+}
+
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct AudioFrameFields {
@@ -220,8 +239,10 @@ pub(crate) struct Substream {
     pub eac3: bool,
     pub lfeon: bool,
     audio_frame: AudioFrameFields,
-    aht: [bool; NCH],
-    aht_read: [bool; NCH],
+    aht: [Aht; NCH],
+    // Preserve the offsets of the following fields on 64-bit targets.
+    #[cfg(target_pointer_width = "64")]
+    _aht_padding: [u8; NCH],
     chinspxatten: [bool; 5],
     firstspxcos: [bool; 5],
     firstcplcos: [bool; 5],
@@ -299,8 +320,9 @@ impl Substream {
             cplstre_blk: [false; 6],
             cplinu_blk: [false; 6],
             expstr: [[ExpStrategy::Reuse; 6]; NCH],
-            aht: [false; NCH],
-            aht_read: [false; NCH],
+            aht: [Aht::Off; NCH],
+            #[cfg(target_pointer_width = "64")]
+            _aht_padding: [0; NCH],
             frmcsnroffst: 0,
             frmfsnroffst: 0,
             chinspxatten: [false; 5],
@@ -491,8 +513,7 @@ mod noise_tests {
             &mut rng,
             NoiseMode::Normal,
             &crate::quant::GROUP_TABLES,
-        )
-        .unwrap();
+        );
         assert_eq!(reader.position(), 0);
         assert_eq!(sub.icoef[CPL][37], 4762085);
         assert_eq!(sub.icoef[1][0], -4643861);

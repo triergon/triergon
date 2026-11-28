@@ -63,7 +63,8 @@ impl Substream {
         }
         self.run_bit_allocation(cplinu)?;
 
-        self.unpack_mantissas(br, blk, rng, noise, groups)
+        self.unpack_mantissas(br, blk, rng, noise, groups);
+        Ok(())
     }
 
     /// Block switch and dither flags.

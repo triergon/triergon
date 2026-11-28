@@ -1,7 +1,9 @@
 //! Bit stream information (5.3.2, Annex E 2.3.1) and the E-AC-3 audio frame element
 //! (Annex E 2.3.2).
 
-use super::{CPL, DownmixCodes, E, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets, Substream, bad};
+use super::{
+    Aht, CPL, DownmixCodes, E, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets, Substream, bad,
+};
 use crate::header::{AudioCodingMode, FrameHeader, StreamType, read_eac3_prefix};
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
 use crate::trace::Trace;
@@ -383,21 +385,20 @@ impl Substream {
         nfch: usize,
         ncplblks: usize,
     ) {
-        self.aht = [false; NCH];
-        self.aht_read = [false; NCH];
+        self.aht = [Aht::Off; NCH];
         if ahte {
             let ncplregs = (0..6)
                 .filter(|&b| self.cplstre_blk[b] || self.expstr[CPL][b] != ExpStrategy::Reuse)
                 .count();
             if ncplblks == 6 && ncplregs == 1 {
-                self.aht[CPL] = br.bit();
+                self.aht[CPL] = Aht::when(br.bit());
             }
             for ch in 0..nfch {
                 let nregs = (0..6)
                     .filter(|&b| self.expstr[ch][b] != ExpStrategy::Reuse)
                     .count();
                 if nregs == 1 {
-                    self.aht[ch] = br.bit();
+                    self.aht[ch] = Aht::when(br.bit());
                 }
             }
             if self.lfeon {
@@ -405,10 +406,10 @@ impl Substream {
                     .filter(|&b| self.expstr[LFE][b] != ExpStrategy::Reuse)
                     .count();
                 if nregs == 1 {
-                    self.aht[LFE] = br.bit();
+                    self.aht[LFE] = Aht::when(br.bit());
                 }
             }
-            self.features.aht |= self.aht.iter().any(|&a| a);
+            self.features.aht |= self.aht.iter().copied().any(Aht::enabled);
         }
     }
 }

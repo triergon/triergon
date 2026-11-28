@@ -1,7 +1,7 @@
 //! Mantissa unpacking (7.3) including the E-AC-3 adaptive hybrid transform (Annex E
 //! 3.4).
 
-use super::{CPL, E, LFE, NoiseMode, Substream};
+use super::{Aht, CPL, LFE, NoiseMode, Substream};
 use crate::noise::Rng;
 use crate::quant::{EXP_SCALE, GroupTables};
 use crate::spec_tables::{
@@ -56,17 +56,12 @@ impl Substream {
         rng: &mut Rng,
         noise: NoiseMode,
         groups: &GroupTables,
-    ) -> Result<(), E> {
-        // A shared three-state AHT dispatch adds 0.795946% instructions on stereo AC-3.
+    ) {
         let mut g = Groups::new();
         let mut got_cpl = false;
         for ch in 0..self.nfchans {
-            if self.aht[ch] {
-                if !self.aht_read[ch] {
-                    self.read_aht_channel(br, ch, rng, noise)?;
-                    self.aht_read[ch] = true;
-                }
-                self.apply_aht(ch, blk);
+            if self.aht[ch].enabled() {
+                self.decode_aht(br, ch, blk, rng, noise);
             } else {
                 let (dith, end) = (
                     self.dithflag[ch] && noise == NoiseMode::Normal,
@@ -85,12 +80,8 @@ impl Substream {
             }
             if self.cplinu && self.chincpl[ch] && !got_cpl {
                 got_cpl = true;
-                if self.aht[CPL] {
-                    if !self.aht_read[CPL] {
-                        self.read_aht_channel(br, CPL, rng, noise)?;
-                        self.aht_read[CPL] = true;
-                    }
-                    self.apply_aht(CPL, blk);
+                if self.aht[CPL].enabled() {
+                    self.decode_aht(br, CPL, blk, rng, noise);
                 } else {
                     let (s, e) = (self.coupling.start, self.coupling.end);
                     // Compatible coupling draws once here, even if every channel
@@ -109,12 +100,8 @@ impl Substream {
             }
         }
         if self.lfeon {
-            if self.aht[LFE] {
-                if !self.aht_read[LFE] {
-                    self.read_aht_channel(br, LFE, rng, noise)?;
-                    self.aht_read[LFE] = true;
-                }
-                self.apply_aht(LFE, blk);
+            if self.aht[LFE].enabled() {
+                self.decode_aht(br, LFE, blk, rng, noise);
             } else {
                 read_mantissas(
                     br,
@@ -128,7 +115,23 @@ impl Substream {
                 );
             }
         }
-        Ok(())
+    }
+
+    // Sharing the full channel unpacker adds 0.795946% instructions on stereo AC-3.
+    #[inline(never)]
+    fn decode_aht(
+        &mut self,
+        br: &mut BitReader<'_>,
+        ch: usize,
+        blk: usize,
+        rng: &mut Rng,
+        noise: NoiseMode,
+    ) {
+        if self.aht[ch] == Aht::Pending {
+            self.read_aht_channel(br, ch, rng, noise);
+            self.aht[ch] = Aht::Ready;
+        }
+        self.apply_aht(ch, blk);
     }
 
     fn read_aht_channel(
@@ -137,7 +140,7 @@ impl Substream {
         ch: usize,
         rng: &mut Rng,
         noise: NoiseMode,
-    ) -> Result<(), E> {
+    ) {
         let (start, end) = (self.strtmant[ch], self.endmant[ch]);
         let gaq = match br.read(2) {
             0 => Gaq::Scalar,
@@ -240,7 +243,6 @@ impl Substream {
                 self.aht_coef[ch][blk][bin] = s * 8388608.0;
             }
         }
-        Ok(())
     }
 
     fn apply_aht(&mut self, ch: usize, blk: usize) {
