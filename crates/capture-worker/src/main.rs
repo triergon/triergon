@@ -189,147 +189,151 @@ fn worker_main() -> ExitCode {
         Orientation::TopDown
     };
     let count = count as usize;
-    let frame_bytes = w as usize * h as usize * 4;
-    let load = |path: &str| -> Option<Vec<u8>> {
-        let data = std::fs::read(path).ok()?;
-        (data.len() >= frame_bytes * count).then_some(data)
-    };
     let Some(operation) = operation else {
         return fail("usage");
     };
-    let options = &args[positional..];
-    let config = |bitrate| {
-        let mut cfg = SessionConfig::new(w, h, bitrate, FrameRate::Fps30);
-        if !options.is_empty() {
-            configure(&mut cfg, options)?;
-        }
-        Ok(cfg)
+    let frame_bytes = w as usize * h as usize * 4;
+    let (bitrate, path) = if operation == Operation::Convert {
+        (Some(2_500_000), &args[6])
+    } else {
+        (parse(6), &args[7])
+    };
+    let Ok(rgba) = std::fs::read(path) else {
+        return fail("input");
+    };
+    let Some(bitrate) = bitrate.filter(|_| rgba.len() >= frame_bytes * count) else {
+        return fail("input");
+    };
+    let iterations = if operation == Operation::Bench {
+        let Some(iterations) = parse(8).filter(|&n| n > 0) else {
+            return fail("input");
+        };
+        iterations
+    } else {
+        1
+    };
+    let mut config = SessionConfig::new(w, h, bitrate, FrameRate::Fps30);
+    if !args[positional..].is_empty()
+        && let Err(error) = configure(&mut config, &args[positional..])
+    {
+        return fail(error);
+    }
+    let input = Frames {
+        config,
+        orientation,
+        rgba,
+        count,
     };
     match operation {
-        Operation::Convert => {
-            let Some(rgba) = load(&args[6]) else {
-                return fail("input");
-            };
-            let cfg = SessionConfig::new(w, h, 2_500_000, FrameRate::Fps30);
-            let converted = |s: &Session, out: &mut Vec<u8>| {
-                out.extend_from_slice(&s.converted().visible_yuv420());
-            };
-            if let Err(step) = write_per_frame(&cfg, orientation, &rgba, count, &args[7], converted)
-            {
-                return fail(step);
-            }
-        }
-        Operation::Recon => {
-            // Encoder-side reconstruction of every frame, for drift checks
-            // against an independent decode of the same stream.
-            let (Some(bitrate), Some(rgba)) = (parse(6), load(&args[7])) else {
-                return fail("input");
-            };
-            let cfg = match config(bitrate) {
-                Ok(cfg) => cfg,
-                Err(error) => return fail(error),
-            };
-            let reconstructed =
-                |s: &Session, out: &mut Vec<u8>| visible_yuv420(&s.reconstruction(), out);
-            if let Err(step) =
-                write_per_frame(&cfg, orientation, &rgba, count, &args[8], reconstructed)
-            {
-                return fail(step);
-            }
-        }
-        Operation::Pipeline => {
-            let (Some(bitrate), Some(rgba)) = (parse(6), load(&args[7])) else {
-                return fail("input");
-            };
-            let cfg = match config(bitrate) {
-                Ok(cfg) => cfg,
-                Err(error) => return fail(error),
-            };
-            let mut ts: Vec<u8> = Vec::new();
-            let underflow = match session(&cfg, orientation, &rgba, count, &mut ts) {
-                Ok(u) => u,
-                Err(e) => return fail(&e),
-            };
-            let mut hash = HashSink::new();
-            hash.update(&ts);
-            if std::fs::write(&args[8], &ts).is_err() {
-                return fail("output");
-            }
-            println!(
-                "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\",\"vbv_underflow_bits\":{}}}",
-                ts.len(),
-                hash.hash,
-                underflow
-            );
-        }
-        Operation::Bench => {
-            // The result carries the checked digest of one stream, not a fold of repetition digests.
-            // Time `iterations` fresh sessions and require each to produce that stream.
-            // Report the total counts across the sessions.
-            let (Some(bitrate), Some(rgba), Some(iterations)) =
-                (parse(6), load(&args[7]), parse(8).filter(|&n| n > 0))
-            else {
-                return fail("input");
-            };
-            let cfg = match config(bitrate) {
-                Ok(cfg) => cfg,
-                Err(error) => return fail(error),
-            };
-            let mut stream = None;
-            let start = Timer::start(true);
-            for _ in 0..iterations {
-                let mut sink = HashSink::new();
-                if let Err(e) = session(&cfg, orientation, &rgba, count, &mut sink) {
-                    return fail(&e);
-                }
-                if *stream.get_or_insert((sink.bytes, sink.hash)) != (sink.bytes, sink.hash) {
-                    return fail("output differs between iterations");
-                }
-            }
-            let elapsed = start.elapsed().as_nanos();
-            let (bytes, digest) = stream.unwrap_or_default();
-            let iterations = u64::from(iterations);
-            println!(
-                "{}",
-                BenchLine {
-                    schema: false, // The capture result line has no schema field.
-                    iterations,
-                    elapsed_ns: elapsed,
-                    packets: count as u64 * iterations,
-                    bytes: bytes * iterations,
-                    digest,
-                }
-            );
-        }
-        Operation::Memory => {
-            let (Some(bitrate), Some(rgba)) = (parse(6), load(&args[7])) else {
-                return fail("input");
-            };
-            let cfg = match config(bitrate) {
-                Ok(cfg) => cfg,
-                Err(error) => return fail(error),
-            };
-            let mut sink = HashSink::new();
-            let mut stdout = std::io::stdout();
-            if Boundary::Begin.mark(&mut stdout).is_err() {
-                return fail("marker");
-            }
-            if let Err(e) = session(&cfg, orientation, &rgba, count, &mut sink) {
-                return fail(&e);
-            }
-            if Boundary::End.mark(&mut stdout).is_err() {
-                return fail("marker");
-            }
-            let line = format!(
-                "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\"}}\n",
-                sink.bytes, sink.hash
-            );
-            if stdout.write_all(line.as_bytes()).is_err() {
-                return fail("result");
-            }
+        Operation::Convert => input.per_frame(&args[7], |s, out| {
+            out.extend_from_slice(&s.converted().visible_yuv420());
+        }),
+        Operation::Recon => input.per_frame(&args[8], |s, out| {
+            visible_yuv420(&s.reconstruction(), out);
+        }),
+        Operation::Pipeline => input.pipeline(&args[8]),
+        Operation::Bench => input.bench(iterations),
+        Operation::Memory => input.memory(),
+    }
+}
+
+struct Frames {
+    config: SessionConfig,
+    orientation: Orientation,
+    rgba: Vec<u8>,
+    count: usize,
+}
+
+impl Frames {
+    fn encode(&self, sink: &mut impl Sink) -> Result<f64, String> {
+        session(&self.config, self.orientation, &self.rgba, self.count, sink)
+    }
+
+    fn per_frame(&self, path: &str, output: impl FnMut(&Session, &mut Vec<u8>)) -> ExitCode {
+        match write_per_frame(
+            &self.config,
+            self.orientation,
+            &self.rgba,
+            self.count,
+            path,
+            output,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error),
         }
     }
-    ExitCode::SUCCESS
+
+    fn pipeline(&self, path: &str) -> ExitCode {
+        let mut ts = Vec::new();
+        let underflow = match self.encode(&mut ts) {
+            Ok(value) => value,
+            Err(error) => return fail(&error),
+        };
+        let mut hash = HashSink::new();
+        hash.update(&ts);
+        if std::fs::write(path, &ts).is_err() {
+            return fail("output");
+        }
+        println!(
+            "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\",\"vbv_underflow_bits\":{}}}",
+            ts.len(),
+            hash.hash,
+            underflow
+        );
+        ExitCode::SUCCESS
+    }
+
+    fn bench(&self, iterations: u32) -> ExitCode {
+        // Report the checked digest of one stream and the counts of all sessions.
+        let mut stream = None;
+        let start = Timer::start(true);
+        for _ in 0..iterations {
+            let mut sink = HashSink::new();
+            if let Err(error) = self.encode(&mut sink) {
+                return fail(&error);
+            }
+            if *stream.get_or_insert((sink.bytes, sink.hash)) != (sink.bytes, sink.hash) {
+                return fail("output differs between iterations");
+            }
+        }
+        let elapsed = start.elapsed().as_nanos();
+        let (bytes, digest) = stream.unwrap_or_default();
+        let iterations = u64::from(iterations);
+        println!(
+            "{}",
+            BenchLine {
+                schema: false, // The capture result line has no schema field.
+                iterations,
+                elapsed_ns: elapsed,
+                packets: self.count as u64 * iterations,
+                bytes: bytes * iterations,
+                digest,
+            }
+        );
+        ExitCode::SUCCESS
+    }
+
+    fn memory(&self) -> ExitCode {
+        let mut sink = HashSink::new();
+        let mut stdout = std::io::stdout();
+        if Boundary::Begin.mark(&mut stdout).is_err() {
+            return fail("marker");
+        }
+        if let Err(error) = self.encode(&mut sink) {
+            return fail(&error);
+        }
+        if Boundary::End.mark(&mut stdout).is_err() {
+            return fail("marker");
+        }
+        let line = format!(
+            "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\"}}\n",
+            sink.bytes, sink.hash
+        );
+        match stdout.write_all(line.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => fail("result"),
+        }
+    }
 }
 
 /// C's entry point, the one exception to the worker's `deny(unsafe_code)`
