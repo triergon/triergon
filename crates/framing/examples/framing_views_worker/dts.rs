@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::fmt::{Debug, Write as _};
+use std::fmt::Debug;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
@@ -19,7 +19,7 @@ use triergon_framing::reference_trace::dts::{
     ParserHints, ParserOperation, ParserOperationEvent, ParserOperationLimits, ParserOperationStep,
     ParserOperationTerminal,
 };
-use triergon_harness_protocol::digest::signed;
+use triergon_harness_protocol::{digest::signed, hex};
 
 use triergon_harness_runner::{Operation, Totals};
 
@@ -672,14 +672,6 @@ fn header_rows(
     );
     output.row(&row, 3, &[row.len() as u64], row.as_bytes())?;
     Ok(())
-}
-
-fn hex(data: &[u8]) -> String {
-    let mut result = String::with_capacity(data.len() * 2);
-    for byte in data {
-        let _ = write!(result, "{byte:02x}");
-    }
-    result
 }
 
 fn location(
