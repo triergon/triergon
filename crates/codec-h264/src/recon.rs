@@ -364,6 +364,7 @@ pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stri
 
 /// Intra_8x8 prediction with reference sample filtering (8.3.2.2). `e.top` holds 16 samples
 /// (top-right already substituted when unavailable).
+/// All nine prediction modes use the same filtered reference samples.
 pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, stride: usize) {
     // 8.3.2.2.1 reference sample filtering.
     let mut tp = [0i32; 16];

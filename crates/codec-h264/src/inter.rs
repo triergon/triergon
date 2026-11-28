@@ -1294,6 +1294,7 @@ fn chroma_packed(lp: &ListPos<'_>, k: usize, w: usize, h: usize, tmp: &mut [u8; 
 
 /// Motion-compensated prediction of one block (8.4.2.2) with weighted sample prediction
 /// (8.4.2.3), written into `out` at the geometry's offsets.
+/// Each list combination selects its weights once for both luma and chroma.
 #[inline]
 fn mc_part<'r, F: Fn(usize) -> &'r FrameBuf, O: McOut>(
     c: &McCtx<'_>,

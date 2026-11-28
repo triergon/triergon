@@ -7,6 +7,7 @@ use crate::slice::SliceType;
 use crate::{DecodeError, Result};
 
 impl<P: Pixel> SliceDecoder<'_, P> {
+    /// Derive the list combination and its weights once for the prediction unit's three planes.
     #[inline(never)]
     pub(super) fn motion_compensate(
         &mut self,

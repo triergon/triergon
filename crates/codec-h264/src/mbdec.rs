@@ -923,6 +923,7 @@ impl SliceDecoder<'_> {
     // ------------------------------------------------------------------ residual
 
     /// residual() in CABAC (7.3.5.3 with 7.3.5.3.3).
+    /// Luma DC, luma AC and chroma share one arithmetic decoding state in syntax order.
     #[inline(never)]
     fn residual_cabac(&mut self, c: &mut Cabac<'_>) {
         let kind = self.mb.kind;
@@ -1048,6 +1049,7 @@ impl SliceDecoder<'_> {
     }
 
     /// residual() in CAVLC (7.3.5.3 with 7.3.5.3.2).
+    /// Each block records its coefficient count before decoding blocks that use it as a neighbour.
     #[inline(never)]
     fn residual_cavlc(&mut self) -> Result<(), SliceError> {
         let kind = self.mb.kind;
