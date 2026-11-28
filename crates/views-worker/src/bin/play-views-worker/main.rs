@@ -8,7 +8,7 @@ mod raw;
 
 use std::process::ExitCode;
 
-use triergon_harness_runner::{Prepare, failed, serve, smoke};
+use triergon_harness_runner::{Prepare, smoke};
 
 const OPERATIONS: &[(&str, Prepare)] = &[
     ("views-smoke-", smoke),
@@ -24,16 +24,9 @@ const OPERATIONS: &[(&str, Prepare)] = &[
 
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().collect();
-    if let [_, command, arguments @ ..] = args.as_slice()
-        && command == "play-raw"
-    {
-        return match raw::command(arguments) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => failed(None, 2, error),
-        };
-    }
-    serve(args, OPERATIONS)
+    views_worker::run(OPERATIONS, |name, args| {
+        (name == "play-raw").then(|| raw::command(args))
+    })
 }
 
 /// C's entry point, the worker's one exception to `deny(unsafe_code)`.

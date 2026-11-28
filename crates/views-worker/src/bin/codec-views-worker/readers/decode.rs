@@ -1,24 +1,17 @@
 //! Read ADTS and AC-3-family access units through the elementary reader before decoding.
 
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, BufWriter, Cursor, Write};
+use std::io::Cursor;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use triergon::PacketInfo;
 use triergon::elementary::{Ac3, Adts, BlockingReader, Format, Limits};
 use triergon_codec::{AudioDecoder, AudioFrame};
-use triergon_harness_protocol::interleaved::InterleavedDigest;
-use triergon_harness_runner::{BenchLine, Boundary, Timer};
+use triergon_harness_runner::Mode;
 use triergon_session::mix::Downmix;
 
-#[derive(Default)]
-struct Output {
-    frames: u64,
-    bytes: u64,
-    digest: InterleavedDigest,
-    raw: Option<BufWriter<File>>,
-}
+use crate::decoded_output::Output;
 
 fn decode<F: Format>(
     input: &[u8],
@@ -46,12 +39,7 @@ fn decode<F: Format>(
         downmix.mix(&frame, decoded.downmix.unwrap_or_default(), &mut pcm);
         bytes.clear();
         bytes.extend(pcm.iter().flat_map(|sample| sample.to_le_bytes()));
-        out.digest.update(&bytes);
-        out.frames += 1;
-        out.bytes += bytes.len() as u64;
-        if let Some(raw) = out.raw.as_mut() {
-            raw.write_all(&bytes).map_err(|error| error.to_string())?;
-        }
+        out.write(&bytes).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -61,8 +49,7 @@ pub(super) fn run(command: &str, args: &[OsString]) -> Result<(), String> {
         .rsplit_once('-')
         .ok_or("missing decoder worker mode")?;
     let (input, extra) = args.split_first().ok_or("missing elementary input")?;
-    let input = std::fs::read(input).map_err(|error| error.to_string())?;
-    let mut out = Output::default();
+    let input = views_worker::read_input(input).map_err(|error| error.to_string())?;
     let run = match operation {
         "audio-aac" => |input: &[u8], out: &mut Output| {
             decode::<Adts>(input, triergon_codec_aac::Decoder::new(), out)
@@ -72,63 +59,21 @@ pub(super) fn run(command: &str, args: &[OsString]) -> Result<(), String> {
         },
         _ => return Err("unknown elementary decode operation".into()),
     };
-    let marker = |boundary: Boundary| {
-        let mut stdout = io::stdout().lock();
-        stdout
-            .write_all(boundary.line())
-            .and_then(|()| stdout.flush())
-            .map_err(|error| error.to_string())
-    };
-    let iterations = match (mode, extra) {
-        ("bench", [iterations]) => iterations
-            .to_str()
-            .and_then(|n| n.parse::<u32>().ok())
-            .filter(|&n| n != 0)
-            .ok_or("invalid iteration count")?,
-        ("raw", [path]) => {
-            out.raw = Some(BufWriter::new(
-                File::create(path).map_err(|error| error.to_string())?,
-            ));
-            1
+    let (mode, iterations, raw) = match (mode, extra) {
+        ("bench", [iterations]) => {
+            let iterations = iterations
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|&n| n != 0)
+                .ok_or("invalid iteration count")?;
+            (Mode::Bench, u64::from(iterations), None)
         }
-        ("memory" | "fold", []) => 1,
+        ("raw", [path]) => (Mode::Fold, 1, Some(Path::new(path))),
+        ("memory", []) => (Mode::Memory, 1, None),
+        ("fold", []) => (Mode::Fold, 1, None),
         _ => return Err("invalid elementary decode arguments".into()),
     };
-    if mode == "memory" {
-        marker(Boundary::Begin)?;
-    }
-    let start = Timer::start(mode == "bench");
-    for _ in 0..iterations {
-        run(&input, &mut out)?;
-    }
-    match mode {
-        "bench" => {
-            let elapsed = start.elapsed().as_nanos();
-            println!(
-                "{}",
-                BenchLine::with_schema(
-                    u64::from(iterations),
-                    elapsed,
-                    (out.frames, out.bytes, out.digest.finish())
-                )
-            );
-        }
-        "memory" => {
-            marker(Boundary::End)?;
-            println!("{{\"packets\":{},\"bytes\":{}}}", out.frames, out.bytes);
-            eprintln!("{{\"digest\":{}}}", out.digest.finish());
-        }
-        _ => {
-            if let Some(raw) = out.raw.as_mut() {
-                raw.flush().map_err(|error| error.to_string())?;
-            }
-            println!(
-                "{{\"packets\":{},\"bytes\":{},\"digest\":{}}}",
-                out.frames,
-                out.bytes,
-                out.digest.finish()
-            );
-        }
-    }
-    Ok(())
+    Output::start(raw)
+        .map_err(|error| error.to_string())?
+        .run(mode, iterations, |out| run(&input, out))
 }

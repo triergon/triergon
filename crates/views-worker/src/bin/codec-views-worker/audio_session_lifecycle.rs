@@ -6,8 +6,8 @@ use triergon::{Error, PacketInfo, RandomAccess, TimeBase, TrackId, Trim};
 use triergon_codec::{AudioDecoder, AudioFrame, ChannelLayout, Concealment, Decoded, SampleFormat};
 use triergon_harness_protocol::digest::signed;
 use triergon_session::{
-    AudioCodec, AudioSession, Error, OnRefusal, PcmBlock, Planar, Planes, QueueLimits,
-    SessionState, StreamSelection, VideoCodec, VideoSession,
+    AudioCodec, AudioSession, OnRefusal, PcmBlock, Planar, Planes, QueueLimits, SessionState,
+    StreamSelection, VideoCodec, VideoSession,
 };
 
 use triergon_harness_runner::{Operation, Totals};

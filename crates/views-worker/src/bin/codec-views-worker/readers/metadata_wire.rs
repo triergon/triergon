@@ -6,6 +6,7 @@ use triergon::framing::mpeg_audio::{MpegInfoKind, MpegVersion};
 
 use super::Totals;
 use super::metadata::opened;
+use triergon::Error;
 
 type Emit<'a> = dyn FnMut(u64, &[u64], &[u8]) -> Result<(), String> + 'a;
 
@@ -13,23 +14,20 @@ fn inspect<F: Format>(
     input: &[u8],
     emit: &mut Emit<'_>,
     facts: impl FnOnce(&F, &mut Emit<'_>) -> Result<(), String>,
-) -> Result<(), String> {
-    let Ok((mut reader, _)) = opened::<F>(input) else {
-        return emit(8, &[], &[]);
+) -> Result<Option<Error>, String> {
+    let mut reader = match opened::<F>(input) {
+        Ok((reader, _)) => reader,
+        Err(error) => return Ok(Some(error)),
     };
     // The trailing tag is discovered during the last read.
     let cancel = AtomicBool::new(false);
-    let mut refused = false;
-    loop {
+    let error = loop {
         match reader.next_packet(&cancel) {
             Ok(Some(_)) => {}
-            Ok(None) => break,
-            Err(_) => {
-                refused = true;
-                break;
-            }
+            Ok(None) => break None,
+            Err(error) => break Some(error),
         }
-    }
+    };
     facts(reader.reader().format(), emit)?;
     for tag in reader.reader().tags() {
         let kind = match tag.kind {
@@ -51,7 +49,7 @@ fn inspect<F: Format>(
             &[],
         )?;
     }
-    emit(if refused { 8 } else { 7 }, &[], &[])
+    Ok(error)
 }
 
 fn flac(format: &Flac, emit: &mut Emit<'_>) -> Result<(), String> {
@@ -210,11 +208,16 @@ pub(super) fn run(
 ) -> Result<(), String> {
     let mut emit =
         |kind, words: &[u64], bytes: &[u8]| work.record_trace(&mut trace, kind, words, bytes);
-    match format {
+    let error = match format {
         "flac" => inspect::<Flac>(input, &mut emit, flac),
         "mp3" => inspect::<MpegAudio>(input, &mut emit, mpeg),
         "aac" => inspect::<Adts>(input, &mut emit, adts),
         "ac3" | "eac3" => inspect::<Ac3>(input, &mut emit, ac3),
-        _ => Err("unknown elementary format".into()),
+        _ => return Err("unknown elementary format".into()),
+    }?;
+    if let Some(error) = error {
+        views_worker::refusal(work, &mut trace, &[], error)
+    } else {
+        work.record_trace(&mut trace, 7, &[], &[])
     }
 }

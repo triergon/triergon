@@ -9,20 +9,20 @@ use triergon::{
     PacketInfo, Result, Rounding, SourceCapabilities, SourceId, TimeBase, TrackInfo, WorkBudget,
     access::{AccessUnitLimits, AccessUnits},
     isobmff::config::ConfigurationLimits,
-    matroska,
+    mpegts::{Reader, ReaderLimits, psi::DescriptorNamespace},
+    open_seekable,
     playback::{
         ByteSource, Engine, Format, Output, Player, PlayerPolicy, Progress, Selection, Source,
         mp4::{Mp4IndexJob, Mp4Open, OpenLimits, OpenProgress, PlanLimits},
-        probe::{Probe, ProbeProgress, SelectedInput},
+        probe::{Probe, ProbeProgress},
     },
     render::ass::{
         Fonts, Frame, Options as ScriptOptions, Renderer, Script, Settings, Size, Timestamp,
     },
     run_build,
     session::{
-        AudioSession, Canvas, Discard, PcmBlock, Published, QueueLimits, SessionState,
-        VideoSession, audio_codec, audio_configuration, audio_decoder_in, video_codec,
-        video_decoder_in,
+        AudioSession, Canvas, PcmBlock, Published, QueueLimits, SessionState, VideoSession,
+        audio_codec, audio_configuration, audio_decoder_in, video_codec, video_decoder_in,
     },
 };
 
@@ -41,15 +41,12 @@ fn read_file(pool: &Budget, path: &Path) -> Result<Bytes> {
     bytes.freeze().map_err(|refused| refused.error)
 }
 
-pub(super) type TransportOpen =
-    fn(&Budget, SourceId, SourceCapabilities, Format) -> Result<AnyReader>;
-
 #[derive(Clone, Copy)]
 pub(super) struct Options {
     pub(super) canvas: Canvas,
     pub(super) video: Option<usize>,
     pub(super) audio: Option<usize>,
-    pub(super) transport: TransportOpen,
+    pub(super) namespace: DescriptorNamespace,
 }
 
 pub(super) trait Observer {
@@ -59,35 +56,39 @@ pub(super) trait Observer {
     fn subtitle(&mut self, now_ms: i64, frame: Frame<'_>) -> Result<()>;
 }
 
-fn play_source<S: Source>(
-    selected: SelectedInput<S>,
-    pool: &Budget,
-    cancel: &AtomicBool,
-) -> Result<Player<S>> {
-    let (engine, source) = match selected.format {
-        Format::Matroska => {
-            let reader = matroska::Reader::new(
-                pool,
-                selected.input.source(),
-                selected.input.capabilities(),
-                matroska::Limits::default(),
-                WINDOW,
-            )?;
-            (Engine::matroska(reader), selected.source)
-        }
-        Format::Mp4 => {
-            let mut open = Mp4Open::new(selected, OpenLimits::default())?;
-            while !matches!(open.advance(&mut work(), cancel)?, OpenProgress::Ready) {}
-            let opened = open.finish()?;
-            let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default())?;
-            while !index.poll(&mut work(), cancel)? {}
-            let mut plan = index.finish()?;
-            while !plan.identify_tracks(ConfigurationLimits::default(), &mut work())? {}
-            (Engine::mp4(opened.input, plan, 1 << 20)?, opened.source)
-        }
-        Format::Ts(_) => return Err(Error::Invalid("transport needs an access-unit reader")),
-    };
-    Player::new_direct(engine, source, Selection::All, PlayerPolicy::default())
+fn play_movie(pool: &Budget, media: Bytes, cancel: &AtomicBool) -> Result<Player<impl Source>> {
+    let mut probe = Probe::new(
+        pool,
+        SourceId(1),
+        capabilities(&media),
+        WINDOW,
+        ByteSource::new(SourceId(1), media, WINDOW)?,
+    )?;
+    while !matches!(
+        probe.advance(&mut work(), cancel)?,
+        ProbeProgress::Selected(_)
+    ) {}
+    let mut open = Mp4Open::new(probe.finish()?, OpenLimits::default())?;
+    while !matches!(open.advance(&mut work(), cancel)?, OpenProgress::Ready) {}
+    let opened = open.finish()?;
+    let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default())?;
+    while !index.poll(&mut work(), cancel)? {}
+    let mut plan = index.finish()?;
+    while !plan.identify_tracks(ConfigurationLimits::default(), &mut work())? {}
+    let engine = Engine::mp4(opened.input, plan, 1 << 20)?;
+    Player::new_direct(
+        engine,
+        opened.source,
+        Selection::All,
+        PlayerPolicy::default(),
+    )
+}
+
+fn capabilities(media: &[u8]) -> SourceCapabilities {
+    SourceCapabilities {
+        length: Some(media.len() as u64),
+        random_access: true,
+    }
 }
 
 fn work() -> WorkBudget {
@@ -200,19 +201,11 @@ impl<O: Observer> Decode<'_, O> {
         };
         let mut job = units.packet(packet)?;
         let unit = run_build(|work| job.step(work, cancel))?.ok_or(NO_ACCESS_UNIT)?;
-        let pts = unit
-            .pts()
-            .map(|pts| {
-                unit.time_base()
-                    .rescale(pts, TimeBase::NANOSECONDS, Rounding::Floor)
-            })
-            .transpose()?;
         if video {
-            self.video.feed(unit.payload(), pts)?;
+            self.video.feed_packet(&unit)?;
             self.step_video()?;
         } else {
-            self.audio
-                .feed_discarding(unit.payload(), pts, Discard::of(&unit))?;
+            self.audio.feed_packet(&unit)?;
             let duration = if self.format == Format::Mp4 && info(&track).codec() == CodecId::Aac {
                 unit.duration().map(|ticks| (unit.time_base(), ticks))
             } else {
@@ -274,41 +267,25 @@ pub(super) fn play_with(
     opts: Options,
     observer: &mut impl Observer,
 ) -> PlayResult<()> {
-    let caps = SourceCapabilities {
-        length: Some(media.len() as u64),
-        random_access: true,
+    let format = match triergon::probe_whole(&media) {
+        Some(triergon::SourceFormat::Matroska) => Format::Matroska,
+        Some(triergon::SourceFormat::Isobmff) => Format::Mp4,
+        Some(triergon::SourceFormat::Ts) => Format::Ts(triergon::mpegts::PacketFormat::Ts188),
+        Some(triergon::SourceFormat::M2ts) => Format::Ts(triergon::mpegts::PacketFormat::M2ts192),
+        _ => return Err(Error::Unsupported("no playable container").into()),
     };
-    let id = SourceId(1);
     let cancel = AtomicBool::new(false);
-    let source = ByteSource::new(id, media.clone(), WINDOW)?;
-    let mut probe = Probe::new(pool, id, caps, WINDOW, source)?;
-    while !matches!(
-        probe.advance(&mut work(), &cancel)?,
-        ProbeProgress::Selected(_)
-    ) {}
-    let selected = probe.finish()?;
     let mut decode = Decode {
         pool,
-        format: selected.format,
+        format,
         video: VideoSession::with_canvas(QueueLimits::VIDEO, opts.canvas),
         audio: AudioSession::new(QueueLimits::AUDIO),
         opts,
         observer,
         framer: None,
     };
-    if matches!(selected.format, Format::Ts(_)) {
-        let format = selected.format;
-        drop(selected);
-        let reader = (opts.transport)(pool, id, caps, format)?;
-        let mut driver = Blocking::seekable(reader, Cursor::new(media), pool);
-        while let Some(packet) = driver.next_packet()? {
-            let reader = driver.reader();
-            let tracks =
-                (0..reader.track_count()).filter_map(|i| reader.track(i).map(|track| (i, track)));
-            decode.packet(tracks, |track| *track, &packet, &cancel)?;
-        }
-    } else {
-        let mut player = play_source(selected, pool, &cancel)?;
+    if format == Format::Mp4 {
+        let mut player = play_movie(pool, media, &cancel)?;
         while let Some(output) = next_output(&mut player, &cancel)? {
             if let Some(packet) = output.packet() {
                 let engine = player.engine().ok_or(Error::Closed)?;
@@ -316,6 +293,25 @@ pub(super) fn play_with(
                     .filter_map(|i| engine.track(i).map(|track| (i, track)));
                 decode.packet(tracks, |track| track, &packet, &cancel)?;
             }
+        }
+    } else {
+        let mut driver = if let Format::Ts(format) = format {
+            let caps = capabilities(&media);
+            let limits = ReaderLimits {
+                format,
+                descriptor_namespace: opts.namespace,
+                ..ReaderLimits::default()
+            };
+            let reader = Reader::new(pool, SourceId(1), caps, limits, WINDOW)?;
+            Blocking::seekable(AnyReader::MpegTs(reader), Cursor::new(media), pool)
+        } else {
+            open_seekable(Cursor::new(media), pool)?
+        };
+        while let Some(packet) = driver.next_packet()? {
+            let reader = driver.reader();
+            let tracks =
+                (0..reader.track_count()).filter_map(|i| reader.track(i).map(|track| (i, track)));
+            decode.packet(tracks, |track| *track, &packet, &cancel)?;
         }
     }
     decode.finish()?;
@@ -389,7 +385,7 @@ mod tests {
                 canvas: Canvas::new(64, 36).ok_or(Error::Invalid("example canvas"))?,
                 video: Some(0),
                 audio: Some(1),
-                transport: |_, _, _, _| Err(Error::Invalid("expected MP4")),
+                namespace: DescriptorNamespace::Dvb,
             },
             &mut output,
         )?;

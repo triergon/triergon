@@ -320,7 +320,7 @@ fn opus<'a>(input: &'a [u8], arguments: &[OsString]) -> Result<Operation<'a>, St
                         &[i as u64, u64::from(decoder.final_range())],
                         &[],
                     )?,
-                    Err(_) => work.record_trace(&mut trace, 8, &[i as u64], &[])?,
+                    Err(error) => views_worker::refusal(work, &mut trace, &[i as u64], error)?,
                 }
             }
             Ok(())
@@ -428,7 +428,7 @@ pub(super) fn command(command: &str, arguments: &[OsString]) -> Result<(), Strin
     let [spec, out] = arguments else {
         return Err(format!("usage: {command} SPEC OUT"));
     };
-    let spec = fs::read(spec).map_err(|error| error.to_string())?;
+    let spec = views_worker::read_input(spec).map_err(|error| error.to_string())?;
     let (header, data) = spec.split_at_checked(12).ok_or("short DSP case header")?;
     let n = u32::from_le_bytes(header[..4].try_into().map_err(|_| "invalid length")?) as usize;
     let scale = f64::from_le_bytes(header[4..].try_into().map_err(|_| "invalid scale")?);

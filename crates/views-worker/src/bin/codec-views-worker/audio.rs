@@ -1,10 +1,9 @@
 use std::{ffi::OsString, io::Write, sync::atomic::AtomicBool};
 
-use triergon::framing::BuildStep;
 use triergon::framing::ac3 as framing;
 use triergon::{
-    Budget, Bytes, ContainerReader, InputWindow, MediaKind, PacketInfo, SourceCapabilities,
-    SourceId, Step, WorkBudget, open,
+    Budget, Bytes, ContainerReader, Error, InputWindow, MediaKind, PacketInfo, SourceCapabilities,
+    SourceId, Step, WorkBudget, open, run_build,
 };
 use triergon_codec::{AudioFrame, DownmixLevels, SurroundEncoding, native_order, vorbis_order};
 use triergon_codec_ac3::{self as ac3, DownmixInfo, DownmixType, FrameInfo, Syntax};
@@ -77,10 +76,6 @@ fn adts_sync(input: &[u8]) -> Operation<'_> {
     }
 }
 
-pub(super) fn command(command: &str, _arguments: &[OsString]) -> Result<(), String> {
-    Err(format!("usage: {command} operation is unavailable"))
-}
-
 fn ac3_header(input: &[u8]) -> Operation<'_> {
     Operation {
         name: "ac3-frame-header",
@@ -92,9 +87,11 @@ fn ac3_header(input: &[u8]) -> Operation<'_> {
                     pos += 1;
                     continue;
                 }
-                let Ok(header) = ac3::parse_header(rest) else {
-                    work.record_trace(&mut trace, 8, &[pos as u64], &[])?;
-                    break;
+                let header = match ac3::parse_header(rest) {
+                    Ok(header) => header,
+                    Err(error) => {
+                        return views_worker::refusal(work, &mut trace, &[pos as u64], error);
+                    }
                 };
                 let extent = framing::probe_header(rest)
                     .map_or(header.frame_bytes, |observed| observed.frame_bytes);
@@ -136,8 +133,6 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
         },
         run: Box::new(move |work, mut trace| {
             let mut frame = AudioFrame::default();
-            let mut refused = false;
-            let mut aac_refusal = None;
             match lane {
                 Lane::Ac3 | Lane::Ac3Info => {
                     let mut decoder = ac3::Decoder::new();
@@ -161,7 +156,7 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
                                         downmix(work, &mut trace, &mix)?;
                                     }
                                 }
-                                Err(_) => refused = true,
+                                Err(error) => views_worker::refusal(work, &mut trace, &[], error)?,
                             }
                             Ok(())
                         },
@@ -180,37 +175,28 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
                             frame.clear();
                             match decoder.decode(packet, &mut frame) {
                                 Ok(()) => layout(work, &mut trace, &frame, None),
-                                Err(error) => {
-                                    refused = true;
-                                    aac_refusal.get_or_insert(error);
-                                    Ok(())
-                                }
+                                Err(error) => views_worker::refusal(work, &mut trace, &[], error),
                             }
                         },
                     )?;
                 }
                 Lane::Dts => {
-                    refused = input.starts_with(&[0x64, 0x58, 0x20, 0x25]);
                     let mut decoder = triergon_codec_dca::Decoder::new();
-                    audio_frames(input, dts_extent, |packet| {
+                    let mut decode = |packet: &[u8]| {
                         frame.clear();
-                        if decoder.decode(packet, &mut frame).is_ok() {
-                            layout(work, &mut trace, &frame, None)
-                        } else {
-                            refused = true;
-                            Ok(())
+                        match decoder.decode(packet, &mut frame) {
+                            Ok(()) => layout(work, &mut trace, &frame, None),
+                            Err(error) => views_worker::refusal(work, &mut trace, &[], error),
                         }
-                    })?;
+                    };
+                    if input.starts_with(&[0x64, 0x58, 0x20, 0x25]) {
+                        // The standalone extension case exercises the decoder's refusal.
+                        decode(input)?;
+                    } else {
+                        audio_frames(input, dts_extent, decode)?;
+                    }
                 }
-                Lane::File => refused = file_layouts(input, &mut frame, work, &mut trace)?,
-            }
-            if refused && work.packets == 0 {
-                if let (Some(error), Some(trace)) = (aac_refusal, trace.as_mut()) {
-                    work.record(8, &[], &[]);
-                    writeln!(trace, "8 {error}").map_err(|error| error.to_string())?;
-                } else {
-                    work.record_trace(&mut trace, 8, &[], &[])?;
-                }
+                Lane::File => file_layouts(input, &mut frame, work, &mut trace)?,
             }
             Ok(())
         }),
@@ -218,8 +204,9 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
 }
 
 fn dts_extent(input: &[u8]) -> Option<usize> {
-    let prefix = u64::from_be_bytes(input.get(..8)?.try_into().ok()?);
-    (prefix >> 32 == 0x7ffe_8001).then_some(((prefix >> 4) as usize & 0x3fff) + 1)
+    triergon::framing::dts::probe_core_header(input)
+        .ok()
+        .map(|header| header.frame_bytes)
 }
 
 fn audio_frames(
@@ -245,19 +232,19 @@ fn file_layouts(
     frame: &mut AudioFrame,
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let pool = Budget::new(256 << 20).map_err(|error| error.to_string())?;
-    let Ok(mut input) = open(input, &pool) else {
-        return Ok(true);
+    let mut input = match open(input, &pool) {
+        Ok(input) => input,
+        Err(error) => return views_worker::refusal(work, trace, &[], error),
     };
     let mut decoder = None;
-    let mut refused = false;
     loop {
         let packet = match input.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
-            Err(_) => {
-                refused = true;
+            Err(error) => {
+                views_worker::refusal(work, trace, &[], error)?;
                 break;
             }
         };
@@ -267,10 +254,16 @@ fn file_layouts(
                 .filter_map(|index| reader.track(index))
                 .find(|track| track.kind() == MediaKind::Audio);
             let Some(track) = track else {
-                return Ok(true);
+                return views_worker::refusal(
+                    work,
+                    trace,
+                    &[],
+                    Error::Invalid("audio track absent"),
+                );
             };
-            let Ok(codec) = TrackDecoder::new(track) else {
-                return Ok(true);
+            let codec = match TrackDecoder::new(track) {
+                Ok(codec) => codec,
+                Err(error) => return views_worker::refusal(work, trace, &[], error),
             };
             decoder = Some((track.id(), codec));
         }
@@ -280,7 +273,7 @@ fn file_layouts(
             frame.clear();
             match codec.decode(&packet, frame) {
                 Ok(decoded) => layout(work, trace, frame, decoded.downmix)?,
-                Err(_) => refused = true,
+                Err(error) => views_worker::refusal(work, trace, &[], error)?,
             }
         }
     }
@@ -288,10 +281,10 @@ fn file_layouts(
         frame.clear();
         match decoder.flush(frame) {
             Ok(()) => layout(work, trace, frame, None)?,
-            Err(_) => refused = true,
+            Err(error) => views_worker::refusal(work, trace, &[], error)?,
         }
     }
-    Ok(refused)
+    Ok(())
 }
 
 fn frame_info(
@@ -300,19 +293,19 @@ fn frame_info(
     info: &FrameInfo,
     packet: &[u8],
 ) -> Result<(), String> {
-    let (mode, matrix) = match framing::probe_header(packet) {
-        Ok(header) => match header.details {
-            framing::Ac3FrameDetails::Ac3 {
-                bsmod,
-                surround_mode,
-                ..
-            } => (bsmod, u64::from(surround_mode == Some(2))),
-            framing::Ac3FrameDetails::Eac3 { .. } => packet
+    let header = framing::probe_header(packet).map_err(|error| error.to_string())?;
+    let (mode, matrix) = match header.details {
+        framing::Ac3FrameDetails::Ac3 {
+            bsmod,
+            surround_mode,
+            ..
+        } => (bsmod, u64::from(surround_mode == Some(2))),
+        framing::Ac3FrameDetails::Eac3 { .. } => eac3_modes(
+            packet
                 .get(..header.frame_bytes)
-                .and_then(eac3_modes)
-                .unwrap_or_default(),
-        },
-        Err(_) => (0, 0),
+                .ok_or("short E-AC-3 independent syncframe")?,
+        )
+        .map_err(|error| error.to_string())?,
     };
     let service = if mode == 7 && info.acmod > 1 { 8 } else { mode };
     work.record_trace(
@@ -336,10 +329,10 @@ fn frame_info(
     )
 }
 
-fn eac3_modes(input: &[u8]) -> Option<(u8, u64)> {
+fn eac3_modes(input: &[u8]) -> triergon::Result<(u8, u64)> {
     // The E-AC-3 BSI exposes service and matrix signaling separately from
     // the decoded downmix coefficients.
-    let pool = Budget::new(64 << 10).ok()?;
+    let pool = Budget::new(64 << 10)?;
     let source = SourceId(0);
     let end = SourceCapabilities {
         length: Some(input.len() as u64),
@@ -355,26 +348,24 @@ fn eac3_modes(input: &[u8]) -> Option<(u8, u64)> {
             maximum_frames: 1,
             maximum_input_window: 4096,
         },
-    )
-    .ok()?;
+    )?;
     let token = reader.request().token;
-    let data = Bytes::copy_from_slice(&pool, input).ok()?;
-    reader
-        .provide_owned(InputWindow::new(source, token, 0, data).ok()?)
-        .ok()?;
+    let data = Bytes::copy_from_slice(&pool, input)?;
+    reader.provide_owned(InputWindow::new(source, token, 0, data)?)?;
     let cancel = AtomicBool::new(false);
     let mut work = WorkBudget::new(32 << 10);
-    let Step::Ready(frame) = reader.step(&mut work, &cancel).ok()? else {
-        return None;
+    let Step::Ready(frame) = reader.step(&mut work, &cancel)? else {
+        return Err(Error::Invalid(
+            "E-AC-3 frame was not ready after a full response",
+        ));
     };
     let limits = framing::Eac3BsiLimits {
         maximum_bsi_bits: 4096 * 8,
         maximum_frame_bytes: 4096,
     };
-    let mut parser = framing::Eac3BsiParser::new(&pool, frame, limits).ok()?;
-    let BuildStep::Ready(bsi) = parser.step(&mut work, &cancel).ok()? else {
-        return None;
-    };
+    let mut parser = framing::Eac3BsiParser::new(&pool, frame, limits)?;
+    let bsi = run_build(|work| parser.step(work, &cancel))?
+        .ok_or(Error::Invalid("E-AC-3 parser produced no BSI"))?;
     let facts = bsi.facts();
     let matrix = match (
         facts.surround_mode,
@@ -387,7 +378,7 @@ fn eac3_modes(input: &[u8]) -> Option<(u8, u64)> {
         (_, _, Some(3)) => 4,
         _ => 0,
     };
-    Some((facts.bitstream_mode.unwrap_or(0), matrix))
+    Ok((facts.bitstream_mode.unwrap_or(0), matrix))
 }
 
 fn gain(level: f64) -> u64 {
@@ -498,13 +489,19 @@ fn ac3_tools(input: &[u8]) -> Operation<'_> {
             let mut offset = 0;
             while offset < input.len() {
                 let bytes = &input[offset..];
-                let Ok(header) = ac3::parse_header(bytes) else {
-                    return work.record_trace(&mut trace, 8, &[offset as u64], &[]);
+                let header = match ac3::parse_header(bytes) {
+                    Ok(header) => header,
+                    Err(error) => {
+                        return views_worker::refusal(work, &mut trace, &[offset as u64], error);
+                    }
                 };
                 let packet = &bytes[..header.frame_bytes.min(bytes.len())];
                 frame.clear();
-                let Ok(info) = decoder.decode(packet, &mut frame) else {
-                    return work.record_trace(&mut trace, 8, &[offset as u64], &[]);
+                let info = match decoder.decode(packet, &mut frame) {
+                    Ok(info) => info,
+                    Err(error) => {
+                        return views_worker::refusal(work, &mut trace, &[offset as u64], error);
+                    }
                 };
                 let f = info.features;
                 let flags = [

@@ -1,15 +1,12 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use triergon::mpegts::{Reader, ReaderLimits, psi::DescriptorNamespace};
-use triergon::playback::Format;
+use triergon::mpegts::psi::DescriptorNamespace;
 use triergon::render::ass::{Change, Frame, ImageKind};
 use triergon::session::{Canvas, PcmBlock, Published};
-use triergon::{
-    AnyReader, Budget, Bytes, Error, PacketInfo, RandomAccess, Result, SourceCapabilities, SourceId,
-};
+use triergon::{Budget, Bytes, Error, PacketInfo, RandomAccess, Result};
 use triergon_harness_protocol::digest::signed;
 use triergon_harness_protocol::md5;
 
@@ -54,44 +51,12 @@ fn options(arguments: &[OsString]) -> std::result::Result<Options, String> {
         canvas,
         video,
         audio,
-        transport: if atsc { open_atsc } else { open_dvb },
+        namespace: if atsc {
+            DescriptorNamespace::Atsc
+        } else {
+            DescriptorNamespace::Dvb
+        },
     })
-}
-
-fn open_atsc(
-    pool: &Budget,
-    id: SourceId,
-    caps: SourceCapabilities,
-    format: Format,
-) -> Result<AnyReader> {
-    open_ts(pool, id, caps, format, DescriptorNamespace::Atsc)
-}
-
-fn open_dvb(
-    pool: &Budget,
-    id: SourceId,
-    caps: SourceCapabilities,
-    format: Format,
-) -> Result<AnyReader> {
-    open_ts(pool, id, caps, format, DescriptorNamespace::Dvb)
-}
-
-fn open_ts(
-    pool: &Budget,
-    id: SourceId,
-    caps: SourceCapabilities,
-    format: Format,
-    descriptor_namespace: DescriptorNamespace,
-) -> Result<AnyReader> {
-    let Format::Ts(format) = format else {
-        return Err(Error::Invalid("expected a transport stream"));
-    };
-    let limits = ReaderLimits {
-        format,
-        descriptor_namespace,
-        ..ReaderLimits::default()
-    };
-    Reader::new(pool, id, caps, limits, 64 << 10).map(AnyReader::MpegTs)
 }
 
 struct Raw {
@@ -274,13 +239,7 @@ pub(super) fn command(arguments: &[OsString]) -> std::result::Result<(), String>
             None => (arguments, None),
         };
         let opts = options(arguments)?;
-        let mut input = Vec::new();
-        File::open(file)?
-            .take((256 << 20) + 1)
-            .read_to_end(&mut input)?;
-        if input.len() > 256 << 20 {
-            return Err("input exceeds the worker limit".into());
-        }
+        let input = views_worker::read_input(file)?;
         let mut stdout = io::stdout().lock();
         let mut work = Totals::default();
         let mut output = Output {

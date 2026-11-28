@@ -108,7 +108,7 @@ fn run(
         proof,
     } = case;
     let high_water = Cell::new(0);
-    let source = Reads {
+    let source = || Reads {
         cursor: Cursor::new(input),
         high_water: &high_water,
         window,
@@ -127,7 +127,7 @@ fn run(
             let (verdict, width) = format(probed);
             (verdict, width, None)
         }
-        Mode::Blocking => match open_seekable(source, pool) {
+        Mode::Blocking => match open_seekable(source(), pool) {
             Ok(opened) => {
                 let verdict = reader_format(opened.reader());
                 check_replay(
@@ -140,15 +140,34 @@ fn run(
             }
             Err(error) => refusal(error, trace.is_some())?,
         },
-        Mode::Sequential => match open(source, pool) {
+        Mode::Sequential => match open(source(), pool) {
             Ok(opened) => {
                 let verdict = reader_format(opened.reader());
+                let consumed = high_water.get();
                 check_replay(
                     opened.into_inner(),
                     input,
                     high_water.get(),
                     trace.is_some(),
                 )?;
+                high_water.set(0);
+                let mut replay = open(source(), pool)
+                    .map_err(|error| error.to_string())?
+                    .into_inner();
+                if consumed > 1 {
+                    let mut byte = [0];
+                    replay
+                        .read_exact(&mut byte)
+                        .map_err(|error| error.to_string())?;
+                    if byte != input[..1] {
+                        return Err("partial replay changed the first source byte".into());
+                    }
+                }
+                let underlying = replay.into_inner();
+                if underlying.cursor.position() != consumed as u64 {
+                    return Err("detaching the replay moved its underlying source".into());
+                }
+                check_replay(underlying, &input[consumed..], 0, false)?;
                 (verdict, 0, Some(input.len()))
             }
             Err(error) => refusal(error, trace.is_some())?,
@@ -163,17 +182,12 @@ fn run(
     ];
     let words = &words[..if replay.is_some() { 4 } else { 3 }];
     work.record_trace(&mut trace, 3, words, &[])?;
-    if matches!(mode, Mode::Sequential) && verdict == 6 {
-        let source = Reads {
-            cursor: Cursor::new(input),
-            high_water: &high_water,
-            window,
-        };
-        if let Some(Error::Unsupported(detail)) = read_movie(source, pool, work, &mut trace)?
-            && proof
-        {
-            work.unsupported = Some(detail);
-        }
+    if matches!(mode, Mode::Sequential)
+        && verdict == 6
+        && let Some(Error::Unsupported(detail)) = read_movie(source(), pool, work, &mut trace)?
+        && proof
+    {
+        work.unsupported = Some(detail);
     }
     Ok(())
 }
@@ -223,10 +237,12 @@ fn read_movie(
             Err(error) => break Some(error),
         }
     };
-    if let (Some(error), true) = (ended, trace.is_some()) {
-        eprintln!("movie read ended: {error}");
-    }
     work.record_trace(trace, 6, &[u64::from(ended.is_some())], &[])?;
+    if let Some(error) = ended
+        && trace.is_some()
+    {
+        eprintln!("{error:?}");
+    }
     Ok(ended)
 }
 
@@ -261,19 +277,25 @@ fn check_replay(
 }
 
 fn refusal(error: Error, trace: bool) -> Result<(u64, u64, Option<usize>), String> {
-    match error {
+    let supported = matches!(
+        error,
         Error::Unsupported(_)
-        | Error::Invalid(_)
-        | Error::Truncated
-        | Error::Policy(_)
-        | Error::Limit { .. } => {
-            if trace {
-                eprintln!("probe refusal: {error}");
-            }
-            Ok((0, 0, None))
-        }
-        _ => Err(error.to_string()),
+            | Error::Invalid(_)
+            | Error::Truncated
+            | Error::Policy(_)
+            | Error::Limit { .. }
+    );
+    if !supported {
+        return Err(error.to_string());
     }
+    if trace {
+        if error == Error::Unsupported("source format not recognised") {
+            eprintln!("probe refusal: {error}");
+        } else {
+            eprintln!("{error:?}");
+        }
+    }
+    Ok((0, 0, None))
 }
 
 fn format(value: Probed) -> (u64, u64) {

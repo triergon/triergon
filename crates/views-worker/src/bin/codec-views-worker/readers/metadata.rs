@@ -4,6 +4,7 @@ use std::io::{Cursor, Write};
 use std::sync::atomic::AtomicBool;
 
 use triergon::elementary::{self, Ac3, Adts, Flac, Format, MpegAudio};
+use triergon::framing::{flac, vorbis::VorbisHeaders};
 use triergon::ogg;
 use triergon::{CodecId, PacketInfo, TrackInfo};
 
@@ -28,7 +29,7 @@ fn codec(codec: CodecId) -> u64 {
     }
 }
 
-fn xiph_laced(mut data: &[u8]) -> Option<(&[u8], &[u8])> {
+fn theora_headers(mut data: &[u8]) -> Option<(&[u8], &[u8])> {
     data = data.strip_prefix(&[2])?;
     let read = |data: &mut &[u8]| {
         let count = data.iter().position(|&byte| byte < 255)?;
@@ -45,32 +46,35 @@ fn xiph_laced(mut data: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 fn streaminfo(config: &[u8]) -> &[u8] {
-    config
-        .strip_prefix(b"fLaC")
-        .and_then(|data| data.get(4..38))
-        .unwrap_or_default()
+    flac::metadata_blocks(config)
+        .ok()
+        .and_then(|mut blocks| blocks.next()?.ok())
+        .filter(|block| {
+            block.kind == flac::STREAMINFO && block.body.len() == flac::FlacStreamInfo::BYTES
+        })
+        .map_or(&[], |block| block.body)
 }
 
 fn comments(mut data: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let Some((size, rest)) = data.split_at_checked(4) else {
+    let Some((size, rest)) = data.split_first_chunk::<4>() else {
         return Vec::new();
     };
-    let vendor = u32::from_le_bytes(size.try_into().unwrap()) as usize;
+    let vendor = u32::from_le_bytes(*size) as usize;
     let Some(rest) = rest.get(vendor..) else {
         return Vec::new();
     };
     data = rest;
-    let Some((count, rest)) = data.split_at_checked(4) else {
+    let Some((count, rest)) = data.split_first_chunk::<4>() else {
         return Vec::new();
     };
-    let count = u32::from_le_bytes(count.try_into().unwrap());
+    let count = u32::from_le_bytes(*count);
     data = rest;
     let mut entries = Vec::new();
     for _ in 0..count {
-        let Some((size, rest)) = data.split_at_checked(4) else {
+        let Some((size, rest)) = data.split_first_chunk::<4>() else {
             break;
         };
-        let size = u32::from_le_bytes(size.try_into().unwrap()) as usize;
+        let size = u32::from_le_bytes(*size) as usize;
         let Some((entry, rest)) = rest.split_at_checked(size) else {
             break;
         };
@@ -138,10 +142,11 @@ pub(super) fn ogg_tracks(
     work: &mut Totals,
     mut trace: Option<&mut dyn Write>,
 ) -> Result<(), String> {
-    let Ok(reader) = ogg::BlockingReader::open_seekable(Cursor::new(input), ogg::Limits::default())
-    else {
-        return work.record_trace(&mut trace, 8, &[], &[]);
-    };
+    let reader =
+        match ogg::BlockingReader::open_seekable(Cursor::new(input), ogg::Limits::default()) {
+            Ok(reader) => reader,
+            Err(error) => return views_worker::refusal(work, &mut trace, &[], error),
+        };
     if reader.tracks().is_empty() {
         return work.record_trace(&mut trace, 8, &[], &[]);
     }
@@ -151,7 +156,12 @@ pub(super) fn ogg_tracks(
         let code = codec(track.codec());
         let config = track.configuration();
         let (identification, setup) = match track.codec() {
-            CodecId::Vorbis | CodecId::Theora => xiph_laced(config).unwrap_or((config, &[])),
+            CodecId::Vorbis if !config.is_empty() => {
+                let headers =
+                    VorbisHeaders::from_laced(config).map_err(|error| error.to_string())?;
+                (headers.identification, headers.setup)
+            }
+            CodecId::Theora => theora_headers(config).unwrap_or((config, &[])),
             CodecId::Flac => (streaminfo(config), &[][..]),
             _ => (config, &[][..]),
         };
@@ -196,6 +206,9 @@ pub(super) fn ogg_tracks(
         });
         emit_comments(&pairs, work, &mut trace)?;
         work.record_trace(&mut trace, 7, &[pairs.len() as u64], &[])?;
+        if let Some(error) = track.header_error() {
+            views_worker::refusal(work, &mut trace, &[u64::from(track.serial())], error)?;
+        }
     }
     attachments.sort();
     for image in attachments {
@@ -224,8 +237,9 @@ fn elementary_fields<F: Format>(
     work: &mut Totals,
     mut trace: Option<&mut dyn Write>,
 ) -> Result<(), String> {
-    let Ok((mut reader, first)) = opened::<F>(input) else {
-        return work.record_trace(&mut trace, 8, &[], &[]);
+    let (mut reader, first) = match opened::<F>(input) {
+        Ok(opened) => opened,
+        Err(error) => return views_worker::refusal(work, &mut trace, &[], error),
     };
     let Some(track) = reader.reader().stream() else {
         return work.record_trace(&mut trace, 8, &[], &[]);
@@ -264,36 +278,45 @@ fn elementary_fields<F: Format>(
     // The push reader can only discover footer tags by reaching them.
     if family == "mp3" {
         let cancel = AtomicBool::new(false);
-        while matches!(reader.next_packet(&cancel), Ok(Some(_))) {}
+        loop {
+            match reader.next_packet(&cancel) {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) => {
+                    views_worker::refusal(work, &mut trace, &[], error)?;
+                    break;
+                }
+            }
+        }
     }
     let metadata = reader.reader();
     let mut pairs = tags::collect(metadata.tags());
-    if let Some(track) = metadata.stream() {
-        let config = track.configuration();
-        if let Some(header) = config.get(42..46)
-            && header[0] & 0x7f == 4
-        {
-            let len = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
-            if let Some(body) = config.get(46..46 + len) {
-                let mut flac_comments: BTreeMap<_, Vec<u8>> = BTreeMap::new();
-                for (key, value) in comments(body)
-                    .into_iter()
-                    .filter(|(key, _)| tags::selected(key))
-                {
-                    match flac_comments.entry(key) {
-                        Entry::Occupied(mut entry) => {
-                            entry.get_mut().push(b';');
-                            entry.get_mut().extend(value);
-                        }
-                        Entry::Vacant(entry) => {
-                            entry.insert(value);
-                        }
+    if let Ok(blocks) =
+        flac::metadata_blocks(metadata.stream().map_or(&[], TrackInfo::configuration))
+    {
+        let mut flac_comments: BTreeMap<_, Vec<u8>> = BTreeMap::new();
+        for block in blocks {
+            let block = block.map_err(|error| error.to_string())?;
+            if block.kind != flac::VORBIS_COMMENT {
+                continue;
+            }
+            for (key, value) in comments(block.body)
+                .into_iter()
+                .filter(|(key, _)| tags::selected(key))
+            {
+                match flac_comments.entry(key) {
+                    Entry::Occupied(mut entry) => {
+                        entry.get_mut().push(b';');
+                        entry.get_mut().extend(value);
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(value);
                     }
                 }
-                if !flac_comments.is_empty() {
-                    pairs = flac_comments;
-                }
             }
+        }
+        if !flac_comments.is_empty() {
+            pairs = flac_comments;
         }
     }
     let pairs: Vec<_> = pairs.into_iter().collect();

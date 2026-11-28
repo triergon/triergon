@@ -66,13 +66,10 @@ fn call(line: &str, length: usize) -> Result<Call, String> {
 pub(super) fn prepare<'a>(input: &[u8], arguments: &[OsString]) -> Result<Operation<'a>, String> {
     let mut lines = text(input)?.lines();
     let hex = lines.next().ok_or("missing CABAC bytes")?;
-    if !hex.is_ascii() || hex.len() % 2 != 0 {
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) || !hex.len().is_multiple_of(2) {
         return Err("expected a complete hexadecimal byte string".into());
     }
-    let data = (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).map_err(|error| error.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
+    let data = triergon_harness_protocol::unhex(hex);
     let calls = lines
         .map(|line| call(line, data.len()))
         .collect::<Result<Vec<_>, _>>()?;

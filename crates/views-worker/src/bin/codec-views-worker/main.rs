@@ -6,12 +6,13 @@ mod audio;
 mod audio_session_lifecycle;
 mod blocks;
 mod core_reader_protocol;
+mod decoded_output;
 mod mpeg1_budget;
 mod oracles;
 mod readers;
 mod video;
 
-use triergon_harness_runner::{Prepare, failed, serve, smoke};
+use triergon_harness_runner::{Prepare, smoke};
 
 const OPERATIONS: &[(&str, Prepare)] = &[
     ("views-smoke-", smoke),
@@ -67,7 +68,7 @@ fn command(name: &str) -> Option<Command> {
             Some((
                 "audio-dts" | "audio-flac" | "audio-mp3" | "audio-vorbis" | "audio-opus",
                 "fold" | "raw" | "bench" | "memory",
-            )) => Some(audio::command),
+            )) => Some(|command, _| Err(format!("usage: {command} operation is unavailable"))),
             _ => None,
         },
     }
@@ -75,17 +76,9 @@ fn command(name: &str) -> Option<Command> {
 
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> std::process::ExitCode {
-    let args: Vec<_> = std::env::args_os().collect();
-    if let [_, name, arguments @ ..] = args.as_slice()
-        && let Some(name) = name.to_str()
-        && let Some(run) = command(name)
-    {
-        return match run(name, arguments) {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(error) => failed(None, 2, error),
-        };
-    }
-    serve(args, OPERATIONS)
+    views_worker::run(OPERATIONS, |name, args| {
+        command(name).map(|run| run(name, args))
+    })
 }
 
 /// C's entry point, the worker's one exception to `deny(unsafe_code)`.

@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 
 use triergon::elementary::{self, Kind};
@@ -132,11 +132,12 @@ fn pages(
 ) -> Result<(), String> {
     let mut rewritten = Vec::new();
     while !input.is_empty() {
-        let Ok(header) = PageHeader::parse(input) else {
-            return work.record_trace(&mut trace, 8, &[], &[]);
+        let header = match PageHeader::parse(input) {
+            Ok(header) => header,
+            Err(error) => return views_worker::refusal(work, &mut trace, &[], error),
         };
         let Some(page) = input.get(..header.page_len()) else {
-            return work.record_trace(&mut trace, 8, &[], &[]);
+            return views_worker::refusal(work, &mut trace, &[], triergon::Error::Truncated);
         };
         let lacing = header.lacing(page);
         rewritten.clear();
@@ -174,7 +175,9 @@ pub(super) fn command(command: &str, arguments: &[OsString]) -> Result<(), Strin
         .iter()
         .map(|arg| arg.to_str().ok_or("arguments must be UTF-8"))
         .collect::<Result<Vec<_>, _>>()?;
-    let read = |path| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
+    let read = |path: &str| {
+        views_worker::read_input(OsStr::new(path)).map_err(|error| format!("{path}: {error}"))
+    };
     match (command, text.as_slice()) {
         ("packets-stream", ["ogg", path]) => {
             packets::stream(&read(path)?).map_err(|error| error.to_string())

@@ -1,5 +1,6 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use triergon::framing::avc;
@@ -7,10 +8,12 @@ use triergon::framing::nal::{self, RawAccessUnit, RawAnnexBLimits, RawAnnexBRead
 use triergon::{Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
 use triergon_codec_h264 as h264;
 use triergon_codec_hevc as hevc;
-use triergon_harness_protocol::{digest::signed, interleaved::InterleavedDigest, md5};
-use triergon_harness_runner::{BenchLine, Boundary, Invocation, Mode, Timer};
+use triergon_harness_protocol::{digest::signed, md5};
+use triergon_harness_runner::Invocation;
+
+use crate::decoded_output::Output;
 use triergon_pixel::letterbox::{Canvas, Scaler};
-use triergon_pixel::{PictureView, SampleAspectRatio};
+use triergon_pixel::{Picture, SampleAspectRatio};
 
 use triergon::framing::compat::nal::AccessUnitSplitter;
 use triergon_harness_protocol::digest::fold_bytes;
@@ -76,64 +79,26 @@ pub(super) fn command(command: &str, arguments: &[OsString]) -> Result<(), Strin
     invocation
         .check_iterations(|| "invalid iteration count")
         .map_err(|error| error.to_string())?;
-    let mut raw = match invocation.arguments {
-        [output] if raw_mode => Some(std::io::BufWriter::new(
-            std::fs::File::create(output).map_err(|error| error.to_string())?,
-        )),
+    let raw = match invocation.arguments {
+        [output] if raw_mode => Some(Path::new(output)),
         [] if !raw_mode => None,
         _ => return Err("unexpected video workload arguments".into()),
     };
-    let input = invocation
-        .input(256 << 20)
-        .map_err(|error| error.to_string())?;
-    let memory = invocation.mode == Mode::Memory;
-    let mut stdout = std::io::stdout().lock();
-    if memory {
-        Boundary::Begin
-            .mark(&mut stdout)
-            .map_err(|error| error.to_string())?;
-    }
-    let mut packets = 0;
-    let mut bytes = 0;
-    let mut digest = InterleavedDigest::default();
-    let timer = Timer::start(invocation.mode == Mode::Bench);
-    for _ in 0..invocation.iterations {
+    let out = Output::start(raw).map_err(|error| error.to_string())?;
+    let input =
+        views_worker::read_input(OsStr::new(invocation.path)).map_err(|error| error.to_string())?;
+    out.run(invocation.mode, invocation.iterations, |out| {
         let mut scaler = Scaler::default();
         let mut rgba = vec![0; Canvas::default().bytes()];
-        decode(&input, codec, Feed::Nal, |picture| {
+        let error = decode(&input, codec, Feed::Nal, |picture| {
             scaler.letterbox(&picture.view(), &mut rgba);
-            packets += 1;
-            bytes += rgba.len() as u64;
-            digest.update(&rgba);
-            if let Some(raw) = &mut raw {
-                raw.write_all(&rgba).map_err(|error| error.to_string())?;
-            }
-            Ok(())
+            out.write(&rgba).map_err(|error| error.to_string())
         })?;
-    }
-    let elapsed = timer.elapsed().as_nanos();
-    let digest = digest.finish();
-    if memory {
-        Boundary::End
-            .mark(&mut stdout)
-            .map_err(|error| error.to_string())?;
-        writeln!(stdout, "{{\"packets\":{packets},\"bytes\":{bytes}}}")
-            .map_err(|error| error.to_string())?;
-        eprintln!("{{\"digest\":{digest}}}");
-    } else if invocation.mode == Mode::Bench {
-        let line = BenchLine::with_schema(invocation.iterations, elapsed, (packets, bytes, digest));
-        writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
-    } else {
-        if let Some(raw) = &mut raw {
-            raw.flush().map_err(|error| error.to_string())?;
+        if let Some(error) = error {
+            return Err(error.to_string());
         }
-        writeln!(
-            stdout,
-            "{{\"packets\":{packets},\"bytes\":{bytes},\"digest\":{digest}}}"
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -175,16 +140,13 @@ fn decode_operation<'a>(
         run: Box::new(move |work, mut trace| {
             let mut scratch = Vec::new();
             let error = decode(input, codec, feed, |picture| {
-                output_picture(&picture, properties, work, &mut trace, &mut scratch)
+                output_picture(&picture, codec, properties, work, &mut trace, &mut scratch)
             })?;
             if proof && let Some(Error::Unsupported(detail)) = error {
                 work.unsupported = Some(detail);
             }
-            if error.is_some() && work.packets == 0 {
-                work.record(8, &[], &[]);
-                if let Some(trace) = trace {
-                    writeln!(trace, "8").map_err(|error| error.to_string())?;
-                }
+            if let Some(error) = error {
+                views_worker::refusal(work, &mut trace, &[], error)?;
             }
             Ok(())
         }),
@@ -240,40 +202,11 @@ fn units(
     }
 }
 
-enum Picture {
-    Avc(h264::Picture),
-    Hevc(hevc::Picture),
-}
-
-impl Picture {
-    fn view(&self) -> PictureView<'_> {
-        match self {
-            Self::Avc(picture) | Self::Hevc(picture) => picture.view(),
-        }
-    }
-}
-
-trait OutputDecoder {
-    fn frame(&mut self) -> Option<Picture>;
-}
-
-impl OutputDecoder for h264::Decoder {
-    fn frame(&mut self) -> Option<Picture> {
-        self.receive().map(Picture::Avc)
-    }
-}
-
-impl OutputDecoder for hevc::Decoder {
-    fn frame(&mut self) -> Option<Picture> {
-        self.receive().map(Picture::Hevc)
-    }
-}
-
 fn drain(
-    decoder: &mut impl OutputDecoder,
+    mut receive: impl FnMut() -> Option<Picture>,
     output: &mut impl FnMut(Picture) -> Result<(), String>,
 ) -> Result<(), String> {
-    while let Some(picture) = decoder.frame() {
+    while let Some(picture) = receive() {
         output(picture)?;
     }
     Ok(())
@@ -372,18 +305,18 @@ fn decode(
             };
             error = result.err().map(Into::into);
             pts += 1;
-            drain(&mut decoder, &mut output)
+            drain(|| decoder.receive(), &mut output)
         })?;
         error = error.or(framing);
         decoder.flush();
-        drain(&mut decoder, &mut output)?;
+        drain(|| decoder.receive(), &mut output)?;
     } else {
         let mut decoder = hevc::Decoder::new();
         if matches!(feed, Feed::AccessUnit) {
             for unit in AccessUnitSplitter::new(nal::Codec::Hevc, input) {
                 record_first_error(&mut error, decoder.send(unit, Some(pts)));
                 pts += 1;
-                drain(&mut decoder, &mut output)?;
+                drain(|| decoder.receive(), &mut output)?;
             }
         } else {
             let framing = units(input, codec, |unit| {
@@ -394,12 +327,12 @@ fn decode(
                     );
                 }
                 pts += 1;
-                drain(&mut decoder, &mut output)
+                drain(|| decoder.receive(), &mut output)
             })?;
             error = error.or(framing);
         }
         decoder.flush();
-        drain(&mut decoder, &mut output)?;
+        drain(|| decoder.receive(), &mut output)?;
     }
     Ok(error)
 }
@@ -414,69 +347,41 @@ fn sar(sar: Option<SampleAspectRatio>) -> (u64, u64) {
     }
 }
 
-// Sharing picture and inspection rows adds 325,421 instructions across codec views.
 fn output_picture(
     picture: &Picture,
+    codec: nal::Codec,
     properties: bool,
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
     scratch: &mut Vec<u8>,
 ) -> Result<(), String> {
-    let (geometry, pts, facts, hashes): (_, _, _, [[u8; 16]; 3]) = match picture {
-        Picture::Avc(p) => {
-            let (num, den) = sar(p.sar);
-            let colour = p.colour;
-            let hashes = std::array::from_fn(|index| {
-                let plane = &p.planes[index];
-                scratch.clear();
-                plane.write_raw(scratch);
-                md5::digest(scratch)
-            });
-            (
-                [p.width as u64, p.height as u64, u64::from(p.bit_depth), 3],
-                p.pts,
-                [
-                    num,
-                    den,
-                    u64::from(colour.primaries),
-                    u64::from(colour.transfer),
-                    u64::from(colour.matrix),
-                    u64::from(colour.full_range),
-                    u64::from(p.field_coded),
-                ],
-                hashes,
-            )
-        }
-        Picture::Hevc(p) => {
-            let (num, den) = sar(p.sar);
-            let colour = p.colour;
-            let hashes = std::array::from_fn(|index| {
-                scratch.clear();
-                p.planes[index].write_raw(scratch);
-                md5::digest(scratch)
-            });
-            (
-                [p.width as u64, p.height as u64, u64::from(p.bit_depth), 3],
-                p.pts,
-                [
-                    num,
-                    den,
-                    u64::from(colour.primaries),
-                    u64::from(colour.transfer),
-                    u64::from(colour.matrix),
-                    1 + u64::from(colour.full_range),
-                    0,
-                ],
-                hashes,
-            )
-        }
-    };
     let mut fields = [0; 12];
-    fields[..4].copy_from_slice(&geometry);
+    fields[..4].copy_from_slice(&[
+        picture.width as u64,
+        picture.height as u64,
+        u64::from(picture.bit_depth),
+        picture.planes.len() as u64,
+    ]);
+    let colour = picture.colour;
+    let (num, den) = sar(picture.sar);
+    let hevc = codec == nal::Codec::Hevc;
+    let hashes: [[u8; 16]; 3] = std::array::from_fn(|index| {
+        scratch.clear();
+        picture.planes[index].write_raw(scratch);
+        md5::digest(scratch)
+    });
     let (kind, count) = if properties {
-        fields[4..11].copy_from_slice(&facts);
+        fields[4..11].copy_from_slice(&[
+            num,
+            den,
+            u64::from(colour.primaries),
+            u64::from(colour.transfer),
+            u64::from(colour.matrix),
+            u64::from(hevc) + u64::from(colour.full_range),
+            u64::from(picture.field_coded),
+        ]);
         (4, 11)
-    } else if let Some(pts) = pts {
+    } else if let Some(pts) = picture.pts {
         fields[4] = 1;
         fields[5] = signed(pts);
         (1, 6)
@@ -485,17 +390,7 @@ fn output_picture(
     };
     let payload = hashes.as_flattened();
     fields[count] = payload.len() as u64;
-    let fields = &fields[..=count];
-    work.record(kind, fields, payload);
-    if let Some(trace) = trace {
-        write!(trace, "{kind}").map_err(|error| error.to_string())?;
-        for value in fields {
-            write!(trace, " {value}").map_err(|error| error.to_string())?;
-        }
-        writeln!(trace, " {}", triergon_harness_protocol::hex(payload))
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    work.record_trace(trace, kind, &fields[..=count], payload)
 }
 
 fn inspect<'a>(data: &'a [u8], args: &[OsString]) -> Result<Operation<'a>, String> {
@@ -509,15 +404,9 @@ fn inspect<'a>(data: &'a [u8], args: &[OsString]) -> Result<Operation<'a>, Strin
             let mut id = 0;
             let mut emit = |values: Vec<(u64, u64)>| -> Result<(), String> {
                 let count = values.len() as u64;
-                work.record(3, &[id, count], &[]);
-                if let Some(trace) = &mut trace {
-                    writeln!(trace, "3 {id} {count}").map_err(|error| error.to_string())?;
-                }
+                work.record_trace(&mut trace, 3, &[id, count], &[])?;
                 for (a, b) in values {
-                    work.record(3, &[id, a, b], &[]);
-                    if let Some(trace) = &mut trace {
-                        writeln!(trace, "3 {id} {a} {b}").map_err(|error| error.to_string())?;
-                    }
+                    work.record_trace(&mut trace, 3, &[id, a, b], &[])?;
                 }
                 id += 1;
                 Ok(())
