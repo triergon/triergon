@@ -503,7 +503,7 @@ impl Kernels for u8 {
                 &crate::tables::LUMA_FILTER[fx],
                 &crate::tables::LUMA_FILTER[fy],
             );
-            mc::luma_block(src, off, ss, fx, fy, w, h, cx, cy, mode, &mut bo, &mut []);
+            mc::luma_block(src, off, ss, fx, fy, w, h, cx, cy, mode, &mut bo);
         } else {
             let (cx, cy) = (
                 &crate::tables::CHROMA_FILTER[fx],

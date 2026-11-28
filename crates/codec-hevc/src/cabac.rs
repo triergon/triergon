@@ -252,95 +252,12 @@ mod tests {
     }
 
     #[test]
-    fn bypass_reads_raw_bits_when_range_max() {
-        // With range 510 bypass is not exactly raw bits, but decoding must not panic and
-        // terminate on zero data must return 0.
+    fn zero_input_decodes_zero_bypass_and_termination_bins() {
         let data = [0u8; 16];
         let mut c = Cabac::new(&data, 0).unwrap();
         for _ in 0..40 {
             assert_eq!(c.bypass(), 0);
         }
         assert_eq!(c.terminate(), 0);
-    }
-}
-
-#[cfg(test)]
-mod bench {
-    use super::*;
-
-    /// Development micro-benchmark.
-    #[test]
-    #[ignore = "timing probe; run on demand with --release"]
-    fn bench_cabac() {
-        let mut seed = 99u32;
-        let data: Vec<u8> = (0..1 << 20)
-            .map(|_| {
-                seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
-                (seed >> 16) as u8
-            })
-            .collect();
-        let mut states = [0u8; ctx::NUM];
-        init_contexts(&mut states, 30, 0);
-        let n = 4_000_000usize;
-        let mut best = f64::MAX;
-        for _ in 0..5 {
-            let mut c = Cabac::new(&data, 0).unwrap();
-            let mut st = states;
-            let t = std::time::Instant::now();
-            let mut acc = 0u32;
-            for i in 0..n {
-                acc = acc.wrapping_add(c.decision(&mut st[ctx::SIG_COEFF + (i & 7)]));
-            }
-            std::hint::black_box(acc);
-            best = best.min(t.elapsed().as_secs_f64() / n as f64);
-        }
-        eprintln!("decode: {:.2} ns/bin", best * 1e9);
-        // Skewed: arithmetic-encode-free proxy: data with long zero runs gives mostly MPS for
-        // contexts adapted to 0.
-        let skew: Vec<u8> = data
-            .iter()
-            .enumerate()
-            .map(|(i, &b)| if i % 8 == 0 { b } else { 0 })
-            .collect();
-        for name in ["decode skew"] {
-            let mut best = f64::MAX;
-            for _ in 0..5 {
-                let mut c = Cabac::new(&skew, 0).unwrap();
-                let mut st = states;
-                let t = std::time::Instant::now();
-                let mut acc = 0u32;
-                for i in 0..n {
-                    let s = &mut st[ctx::SIG_COEFF + (i & 7)];
-                    acc = acc.wrapping_add(c.decision(s));
-                }
-                std::hint::black_box(acc);
-                best = best.min(t.elapsed().as_secs_f64() / n as f64);
-            }
-            eprintln!("{name}: {:.2} ns/bin", best * 1e9);
-        }
-        let mut best = f64::MAX;
-        for _ in 0..5 {
-            let mut c = Cabac::new(&data, 0).unwrap();
-            let t = std::time::Instant::now();
-            let mut acc = 0u32;
-            for _ in 0..n {
-                acc = acc.wrapping_add(c.bypass());
-            }
-            std::hint::black_box(acc);
-            best = best.min(t.elapsed().as_secs_f64() / n as f64);
-        }
-        eprintln!("bypass: {:.2} ns/bin", best * 1e9);
-        let mut best = f64::MAX;
-        for _ in 0..5 {
-            let mut c = Cabac::new(&data, 0).unwrap();
-            let t = std::time::Instant::now();
-            let mut acc = 0u32;
-            for _ in 0..n / 8 {
-                acc = acc.wrapping_add(c.bypass_bits(8));
-            }
-            std::hint::black_box(acc);
-            best = best.min(t.elapsed().as_secs_f64() / n as f64);
-        }
-        eprintln!("bypass_bits(8): {:.2} ns/bin", best * 1e9);
     }
 }

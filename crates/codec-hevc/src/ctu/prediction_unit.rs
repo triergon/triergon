@@ -632,9 +632,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             && let Some(mv) = self.temporal_mv(xp, yp, w, h, ref_idx, lx)
         {
             list[i] = mv;
-            i += 1;
         }
-        let _ = i;
         list[flag as usize]
     }
 }

@@ -83,14 +83,6 @@ impl<P: Pixel> Plane<P> {
     }
 }
 
-#[cfg(test)]
-impl<P: Pixel> Plane<P> {
-    /// A plane on its own unlimited pool, for the micro-benchmarks.
-    pub(crate) fn new(width: usize, height: usize, fill: P) -> Self {
-        Self::try_new(&Budget::new(usize::MAX).unwrap(), width, height, fill).unwrap()
-    }
-}
-
 /// Three sample planes. They carry their charge, so a frame stays charged wherever it
 /// is kept: DPB, frame pool or a caller's picture.
 #[derive(Debug)]

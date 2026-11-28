@@ -308,7 +308,6 @@ pub(super) fn luma_block(
     cy: &[i8; 8],
     mode: u8,
     o: &mut BlockOut<'_>,
-    tmp: &mut [i16],
 ) {
     let csx = mag8(cx);
     let msy = mag8(cy);
@@ -357,7 +356,6 @@ pub(super) fn luma_block(
         }
         x += 8;
     }
-    let _ = tmp;
 }
 
 pub(super) fn chroma_block(

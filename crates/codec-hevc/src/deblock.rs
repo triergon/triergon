@@ -1,6 +1,5 @@
-//! Deblocking filter (clause 8.7.2), applied to the whole picture after all slices are
-//! decoded: all vertical edges first, then all horizontal edges. Boundary strengths were
-//! derived during CU decoding and stored per 4-sample edge segment on the 8x8 grid.
+//! In-loop deblocking (clause 8.7.2) filters CTB-row bands as they become ready.
+//! CU decoding supplies boundary strengths for the 4-sample segments on the 8×8 grid.
 //!
 //! Each 4-line luma segment is loaded once into `s[i][k]` (i = p3..q3 across the edge,
 //! k = line) so the decisions (8.7.2.5.3) and filters (8.7.2.5.7) run on fixed arrays.
@@ -83,24 +82,15 @@ impl<'a> Offsets<'a> {
 }
 
 /// Load s[i][k] (i = p3 p2 p1 p0 q0 q1 q2 q3, k = line) for a segment whose q0 of line 0 is
-/// at `pos`. VERT: lines are rows and samples across the edge are contiguous.
+/// at `pos` on a horizontal edge.
 #[inline(always)]
-fn load<P: Pixel, const VERT: bool>(d: &[P], pos: usize, stride: usize) -> [[i32; 4]; 8] {
+fn load<P: Pixel>(d: &[P], pos: usize, stride: usize) -> [[i32; 4]; 8] {
     let mut s = [[0i32; 4]; 8];
-    if VERT {
+    for (i, si) in s.iter_mut().enumerate() {
+        let b = pos + i * stride - 4 * stride;
+        let r = &d[b..b + 4];
         for k in 0..4 {
-            let r = &d[pos + k * stride - 4..pos + k * stride + 4];
-            for i in 0..8 {
-                s[i][k] = r[i].to_i32();
-            }
-        }
-    } else {
-        for (i, si) in s.iter_mut().enumerate() {
-            let b = pos + i * stride - 4 * stride;
-            let r = &d[b..b + 4];
-            for k in 0..4 {
-                si[k] = r[k].to_i32();
-            }
+            si[k] = r[k].to_i32();
         }
     }
     s
@@ -108,7 +98,7 @@ fn load<P: Pixel, const VERT: bool>(d: &[P], pos: usize, stride: usize) -> [[i32
 
 /// Store rows i in [i0, i1) of s back.
 #[inline(always)]
-fn store<P: Pixel, const VERT: bool>(
+fn store<P: Pixel>(
     d: &mut [P],
     pos: usize,
     stride: usize,
@@ -116,19 +106,10 @@ fn store<P: Pixel, const VERT: bool>(
     i0: usize,
     i1: usize,
 ) {
-    if VERT {
-        for k in 0..4 {
-            let r = &mut d[pos + k * stride - 4..pos + k * stride + 4];
-            for i in i0..i1 {
-                r[i] = P::from_i32(s[i][k]);
-            }
-        }
-    } else {
-        for (i, si) in s.iter().enumerate().take(i1).skip(i0) {
-            let b = pos + i * stride - 4 * stride;
-            for (o, &v) in d[b..b + 4].iter_mut().zip(si.iter()) {
-                *o = P::from_i32(v);
-            }
+    for (i, si) in s.iter().enumerate().take(i1).skip(i0) {
+        let b = pos + i * stride - 4 * stride;
+        for (o, &v) in d[b..b + 4].iter_mut().zip(si.iter()) {
+            *o = P::from_i32(v);
         }
     }
 }
@@ -247,7 +228,7 @@ fn luma_segment_v<P: Pixel>(
 
 /// Luma segment of 4 lines (8.7.2.5.3 decisions, 8.7.2.5.7 filtering).
 #[inline(always)]
-fn luma_segment<P: Pixel, const VERT: bool>(
+fn luma_segment<P: Pixel>(
     d: &mut [P],
     pos: usize,
     stride: usize,
@@ -257,7 +238,7 @@ fn luma_segment<P: Pixel, const VERT: bool>(
     no_q: bool,
     max: i32,
 ) {
-    let s = load::<P, VERT>(d, pos, stride);
+    let s = load(d, pos, stride);
     let (p3, p2, p1, p0, q0, q1, q2, q3) = (s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]);
     let dp0 = (p2[0] - 2 * p1[0] + p0[0]).abs();
     let dp3 = (p2[3] - 2 * p1[3] + p0[3]).abs();
@@ -298,10 +279,10 @@ fn luma_segment<P: Pixel, const VERT: bool>(
                 .min(q2[k] + tc2);
         }
         if !no_p {
-            store::<P, VERT>(d, pos, stride, &o, 1, 4);
+            store(d, pos, stride, &o, 1, 4);
         }
         if !no_q {
-            store::<P, VERT>(d, pos, stride, &o, 4, 7);
+            store(d, pos, stride, &o, 4, 7);
         }
     } else {
         let side = (beta + (beta >> 1)) >> 3;
@@ -329,10 +310,10 @@ fn luma_segment<P: Pixel, const VERT: bool>(
             o[5][k] = if on && deq { nq1 } else { q1[k] };
         }
         if !no_p {
-            store::<P, VERT>(d, pos, stride, &o, 2, 4);
+            store(d, pos, stride, &o, 2, 4);
         }
         if !no_q {
-            store::<P, VERT>(d, pos, stride, &o, 4, 6);
+            store(d, pos, stride, &o, 4, 6);
         }
     }
 }
@@ -388,7 +369,7 @@ fn filter_luma<P: Pixel, const VERT: bool>(
     if VERT {
         luma_segment_v(d, pos, stride, beta, tc, np, nq, max);
     } else {
-        luma_segment::<P, false>(d, pos, stride, beta, tc, np, nq, max);
+        luma_segment(d, pos, stride, beta, tc, np, nq, max);
     }
 }
 
@@ -424,9 +405,9 @@ fn filter_chroma<P: Pixel>(
     );
 }
 
-#[inline(never)]
 /// Deblock the luma rows [ys, ye) (multiples of 16): vertical edges in the band, then the
 /// horizontal edges with y in [ys, ye) (the edge at ys modifies the 3 rows above).
+#[inline(never)]
 pub(crate) fn deblock_band<P: Pixel>(
     frame: &mut Frame<P>,
     st: &PicState,
@@ -699,57 +680,6 @@ pub(crate) fn deblock_band<P: Pixel>(
                 }
             }
             yc += 8;
-        }
-    }
-}
-
-#[cfg(test)]
-mod bench {
-    use super::*;
-    use crate::picture::Plane;
-
-    /// Development micro-benchmark.
-    #[test]
-    #[ignore = "timing probe; run on demand with --release"]
-    fn bench_deblock() {
-        let mut pl = Plane::<u8>::new(256, 256, 0);
-        let mut seed = 3u32;
-        for (i, v) in pl.data.iter_mut().enumerate() {
-            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
-            *v = (100 + (i % 7) as u32 * 3 + ((seed >> 28) & 3)) as u8;
-        }
-        let stride = pl.stride;
-        for (name, beta, tc) in [("weak", 20, 4), ("strong", 64, 8)] {
-            let iters = 1_000_000;
-            let mut best = [f64::MAX; 2];
-            for _ in 0..5 {
-                let t = std::time::Instant::now();
-                for i in 0..iters {
-                    let pos = (16 + (i & 63)) * stride + 64;
-                    luma_segment_v::<u8>(&mut pl.data, pos, stride, beta, tc, false, false, 255);
-                }
-                best[0] = best[0].min(t.elapsed().as_secs_f64() / iters as f64);
-                let t = std::time::Instant::now();
-                for i in 0..iters {
-                    let pos = 64 * stride + 16 + (i & 63) * 2;
-                    luma_segment::<u8, false>(
-                        &mut pl.data,
-                        pos,
-                        stride,
-                        beta,
-                        tc,
-                        false,
-                        false,
-                        255,
-                    );
-                }
-                best[1] = best[1].min(t.elapsed().as_secs_f64() / iters as f64);
-            }
-            eprintln!(
-                "luma segment {name}: vert {:.1} ns, hor {:.1} ns",
-                best[0] * 1e9,
-                best[1] * 1e9
-            );
         }
     }
 }
