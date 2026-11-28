@@ -23,6 +23,7 @@ mod segment;
 
 use crate::PacketClock;
 use crate::dvb::{Depth, Service, Size};
+use crate::work_credit::WorkCredit;
 use epoch::{Epoch, Region, RegionHoldings};
 use palette::{Census, DEFAULT};
 use segment::{
@@ -354,7 +355,7 @@ pub struct Decoder {
     /// The regions a packet's memory plan changes.
     planned: BudgetVec<RegionHoldings>,
     /// Work granted to calls on the current packet and left unspent.
-    credit: u64,
+    credit: WorkCredit<u64>,
     /// The work of the current packet's memory plan, charged before its
     /// first segment.
     owed: u64,
@@ -387,7 +388,7 @@ impl Decoder {
             suspended: None,
             held_packet: BudgetVec::new(pool),
             planned: BudgetVec::new(pool),
-            credit: 0,
+            credit: WorkCredit::default(),
             owed: 0,
             budget: pool.clone(),
         }
@@ -486,7 +487,7 @@ impl Decoder {
                 _ => Err(error),
             };
         }
-        self.credit = 0;
+        self.credit.clear();
         self.owed = plan.work;
         self.step(Some(packet), 0, pts, work, cancel)
     }
@@ -517,7 +518,7 @@ impl Decoder {
     /// stopped stay decoded.
     pub fn abandon(&mut self) {
         self.suspended = None;
-        self.credit = 0;
+        self.credit.clear();
         self.owed = 0;
     }
 
@@ -532,7 +533,7 @@ impl Decoder {
         cancel: &AtomicBool,
     ) -> Result<Status<'_>> {
         let granted = work.remaining();
-        let mut banked = WorkBudget::new(granted.saturating_add(self.credit));
+        let mut banked = WorkBudget::new(granted.saturating_add(self.credit.0));
         let progress = if let Some(packet) = packet {
             self.run(packet, start, pts, &mut banked, cancel)
         } else {
@@ -542,15 +543,15 @@ impl Decoder {
             progress
         };
         let Progress::Halted { at, why, paid } = progress else {
-            work.take(banked.spent().saturating_sub(self.credit));
-            self.credit = 0;
+            work.take(banked.spent().saturating_sub(self.credit.0));
+            self.credit.clear();
             self.owed = 0;
             return Ok(self.status());
         };
         // The packet is kept, with the work left over and the work of the
         // segment it stopped at, which that segment is charged again.
         work.take(granted);
-        self.credit = banked.remaining().saturating_add(paid);
+        self.credit.0 = banked.remaining().saturating_add(paid);
         if let Some(packet) = packet {
             self.held_packet.try_extend_from_slice(packet)?;
         }

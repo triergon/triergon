@@ -11,6 +11,7 @@ mod write;
 pub use super::decoded::{Clock, Subtitle};
 use super::{Format, Input};
 use crate::cancelled;
+use crate::work_credit::WorkCredit;
 use config::Configuration;
 use packet::PacketJob;
 use std::sync::atomic::AtomicBool;
@@ -339,21 +340,21 @@ impl Decoder {
 /// A funded allocation that encounters pressure is not charged again on retry.
 #[derive(Debug)]
 struct Funding {
-    credit: usize,
+    credit: WorkCredit<usize>,
     spent: usize,
     maximum: usize,
 }
 impl Funding {
     fn new(maximum: usize) -> Self {
         Self {
-            credit: 0,
+            credit: WorkCredit::default(),
             spent: 0,
             maximum,
         }
     }
     fn pay(&mut self, cost: usize, caller: &mut WorkBudget) -> Result<bool> {
         let available = usize::try_from(caller.remaining()).unwrap_or(usize::MAX);
-        let paid = cost.saturating_sub(self.credit).min(available);
+        let paid = cost.saturating_sub(self.credit.0).min(available);
         let total = self.spent.checked_add(paid).ok_or(Error::Overflow)?;
         if total > self.maximum {
             return Err(Error::Limit {
@@ -363,10 +364,10 @@ impl Funding {
         }
         caller.take(paid as u64);
         self.spent = total;
-        self.credit += paid;
-        Ok(self.credit == cost)
+        self.credit.0 += paid;
+        Ok(self.credit.0 == cost)
     }
     fn commit(&mut self) {
-        self.credit = 0;
+        self.credit.clear();
     }
 }

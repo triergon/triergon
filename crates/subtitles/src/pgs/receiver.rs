@@ -12,6 +12,7 @@ mod work;
 
 use super::CompositionObject;
 use super::segment::{COMPOSITION, END, OBJECT, PALETTE};
+use crate::work_credit::WorkCredit;
 use state::{PaletteWords, Receiver, Reference};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -419,7 +420,7 @@ struct Core {
     options: Options,
     receiver: Receiver,
     /// Work paid towards the current step; cleared when a step is done.
-    credit: usize,
+    credit: WorkCredit<usize>,
     spent: usize,
     planes: Planes,
 }
@@ -450,7 +451,7 @@ impl Decoder {
                 limits,
                 options,
                 receiver: Receiver::new(pool),
-                credit: 0,
+                credit: WorkCredit::default(),
                 spent: 0,
                 planes: Planes::None,
             },
@@ -513,7 +514,7 @@ impl Decoder {
             step: Step::Segment,
             display: Display::Pending,
         });
-        self.core.credit = 0;
+        self.core.credit.clear();
         Ok(())
     }
 
@@ -601,7 +602,7 @@ impl Decoder {
             if !done {
                 return Ok(Status::Yield);
             }
-            core.credit = 0;
+            core.credit.clear();
         }
     }
 
@@ -623,7 +624,7 @@ impl Decoder {
         let Some(packet) = self.state.take_ready() else {
             return Err(Error::Invalid("PGS output not ready"));
         };
-        self.core.credit = 0;
+        self.core.credit.clear();
         Ok(DecodedPacket {
             raw: packet.raw,
             clock: packet.clock,
@@ -654,7 +655,7 @@ impl Decoder {
             return Err(Error::Invalid("PGS input ended while a packet is active"));
         }
         self.state = State::End { polled: false };
-        self.core.credit = 0;
+        self.core.credit.clear();
         Ok(())
     }
 
@@ -681,7 +682,7 @@ impl Decoder {
         core.planes = Planes::None;
         core.receiver = Receiver::new(&core.budget);
         core.spent = 0;
-        core.credit = 0;
+        core.credit.clear();
         self.state = State::Idle;
         Ok(())
     }

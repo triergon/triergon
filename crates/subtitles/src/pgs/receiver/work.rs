@@ -1,3 +1,4 @@
+use crate::work_credit::WorkCredit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -10,16 +11,16 @@ pub(super) struct Work<'a> {
 }
 
 impl Work<'_> {
-    pub(super) fn pay(&mut self, credit: &mut usize, cost: usize) -> Result<bool> {
+    pub(super) fn pay(&mut self, credit: &mut WorkCredit<usize>, cost: usize) -> Result<bool> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if *credit == cost {
+        if credit.0 == cost {
             return Ok(true);
         }
         // An ordered credit comparison costs 0.57% more instructions and saturating subtraction costs 0.82% more.
         let needed = cost
-            .checked_sub(*credit)
+            .checked_sub(credit.0)
             .ok_or(Error::Invalid("PGS work credit"))?;
         if self.caller.remaining() == 0 {
             return Ok(false);
@@ -41,7 +42,7 @@ impl Work<'_> {
             return Ok(false);
         }
         *self.spent = self.spent.checked_add(amount).ok_or(Error::Overflow)?;
-        *credit = credit.checked_add(amount).ok_or(Error::Overflow)?;
-        Ok(*credit == cost)
+        credit.0 = credit.0.checked_add(amount).ok_or(Error::Overflow)?;
+        Ok(credit.0 == cost)
     }
 }

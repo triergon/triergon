@@ -7,6 +7,7 @@
 use super::c_text::{scan_int, strtoul16};
 use super::wire::{Command, Commands, DvdArea};
 use crate::is_space;
+use crate::work_credit::WorkCredit;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
 
@@ -691,7 +692,7 @@ struct Cursor {
     /// The unit's bytes are paid for.
     paid: bool,
     /// Work granted towards the step that did not fit, paid with it.
-    credit: u64,
+    credit: WorkCredit<u64>,
     /// The sequence being run, and how far its commands have been read.
     at: usize,
     read: usize,
@@ -709,7 +710,7 @@ impl Cursor {
     fn new(colours: Colours) -> Self {
         Self {
             paid: false,
-            credit: 0,
+            credit: WorkCredit::default(),
             at: 0,
             read: 0,
             ended: false,
@@ -831,14 +832,14 @@ impl Pass<'_, '_> {
 
     /// Pay for the next step, or bank all the work left towards it and yield.
     fn pay(&mut self, cost: usize) -> bool {
-        let owed = (cost as u64).saturating_sub(self.cursor.credit);
+        let owed = (cost as u64).saturating_sub(self.cursor.credit.0);
         if self.work.try_charge(owed) {
-            self.cursor.credit = 0;
+            self.cursor.credit.clear();
             return true;
         }
         let rest = self.work.remaining();
         self.work.take(rest);
-        self.cursor.credit = self.cursor.credit.saturating_add(rest);
+        self.cursor.credit.0 = self.cursor.credit.0.saturating_add(rest);
         false
     }
 
