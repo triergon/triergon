@@ -111,9 +111,8 @@ impl Decoder {
         self.decode_frame(au, out).inspect_err(|_| out.clear())
     }
 
-    /// Drop the bit reservoir and the filter bank and overlap history after a
-    /// discontinuity. Layer III scalefactors stay, as FFmpeg keeps them for a granule
-    /// that reuses them (`scfsi`) after a flush.
+    /// Clears the bit reservoir, filter bank and overlap history after a discontinuity.
+    /// Retains Layer III scalefactors for a granule that reuses them (`scfsi`).
     pub fn reset(&mut self) {
         if let Some(state) = &mut self.state {
             for filter in &mut state.synthesis {

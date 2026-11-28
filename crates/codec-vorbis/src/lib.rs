@@ -287,7 +287,7 @@ impl Decoder {
         self.synthesize(block, out).inspect_err(|_| out.clear())
     }
 
-    /// Drop the overlap after a discontinuity: the next packet primes it again.
+    /// Clears the overlap after a discontinuity. The next packet primes it again.
     pub fn reset(&mut self) {
         self.previous = None;
     }
