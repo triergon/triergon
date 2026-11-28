@@ -418,9 +418,8 @@ fn to_config<T: Index>(src: &[T], nb: usize, bands: Bands, out: &mut [T; MAX_PAR
 pub(crate) struct Ps {
     header: Header,
     running: Running,
-    /// Some header enabled IID; the band count of the last IID mode.
-    seen_iid: bool,
-    iid_bands: usize,
+    /// The most recent mode that enabled IID, including across disabled frames.
+    last_iid: Option<Mode>,
     /// Values per envelope index, the time-differential reference: a frame writes the first
     /// entries of its band count in the array of each envelope it codes, the entries above
     /// keep older values; envelope 0 reads the array of the previous frame's last coded
@@ -484,8 +483,7 @@ impl Ps {
         Ps {
             header: Header::default(),
             running: Running::Never,
-            seen_iid: false,
-            iid_bands: 10,
+            last_iid: None,
             kept_iid: [[0; MAX_PAR]; 4],
             kept_icc: [[0; MAX_PAR]; 4],
             kept_env: 0,
@@ -510,6 +508,10 @@ impl Ps {
         }
     }
 
+    fn iid_bands(&self) -> usize {
+        self.last_iid.map_or(10, Mode::band_count)
+    }
+
     /// Drop the signal history and the stored matrices (after a discontinuity); the next
     /// PS frame starts as the first one of a stream.
     pub(crate) fn reset(&mut self) {
@@ -532,8 +534,7 @@ impl Ps {
         self.reset();
         self.header = Header::default();
         self.running = Running::Never;
-        self.seen_iid = false;
-        self.iid_bands = 10;
+        self.last_iid = None;
         self.kept_iid = [[0; MAX_PAR]; 4];
         self.kept_icc = [[0; MAX_PAR]; 4];
         self.kept_env = 0;
@@ -596,7 +597,7 @@ impl Ps {
             None
         };
         let h = header.unwrap_or(self.header);
-        let iid_bands = h.iid.map_or(self.iid_bands, Mode::band_count);
+        let iid_bands = h.iid.map_or(self.iid_bands(), Mode::band_count);
         let class1 = br.bit();
         let idx = br.read(2) as usize;
         let coded_env = if class1 { idx + 1 } else { [0, 1, 2, 4][idx] };
@@ -877,8 +878,7 @@ impl Ps {
         if let Some(h) = raw.header {
             self.header = h;
             if let Some(m) = h.iid {
-                self.seen_iid = true;
-                self.iid_bands = m.band_count();
+                self.last_iid = Some(m);
             }
         }
         let h = self.header;
@@ -954,7 +954,8 @@ impl Ps {
         {
             self.phase_on = *enabled;
             if *enabled {
-                let nb = ipd_bands(self.iid_bands);
+                let iid_bands = self.iid_bands();
+                let nb = ipd_bands(iid_bands);
                 let mut vals = [[[0u8; 17]; 2]; 4];
                 for e in 0..n {
                     for k in 0..2 {
@@ -980,7 +981,7 @@ impl Ps {
                 if n > 0 {
                     self.last_ipd = vals[n - 1];
                 }
-                self.phase_bands[..n].fill(self.iid_bands);
+                self.phase_bands[..n].fill(iid_bands);
                 for e in n.max(1)..envelopes {
                     self.phase[e] = self.phase[e - 1];
                     self.phase_bands[e] = self.phase_bands[e - 1];
@@ -1034,7 +1035,7 @@ impl Ps {
         let pars = layouts()[f.bands as usize].pars;
         let image_pars = layouts()[f.bands as usize].image_pars;
         let table = matrices();
-        let has_phase = self.phase_on && self.seen_iid;
+        let has_phase = self.phase_on && self.last_iid.is_some();
         // start of the first envelope: the target stored at the previous frame's last index,
         // or the last start when that frame counted no envelope (zero before any frame ran)
         let (mut re0, mut im0) = match self.count_before.checked_sub(1) {
