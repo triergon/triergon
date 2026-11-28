@@ -343,9 +343,9 @@ impl PmtReader {
     /// `Done`.
     ///
     /// Fails with `Invalid` for malformed entries or descriptors, a reserved or duplicate
-    /// elementary PID
-    /// or an HEVC descriptor outside an HEVC stream, with `Limit` beyond the stream or descriptor
-    /// limits, with `Cancelled` when `cancel` is set, and when the budget refuses the table.
+    /// elementary PID or an HEVC descriptor outside an HEVC stream, with `Limit` beyond the stream
+    /// or descriptor limits, with `Cancelled` when `cancel` is set, and when the budget refuses
+    /// the table.
     pub fn poll(
         &mut self,
         work: &mut WorkBudget,

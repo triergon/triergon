@@ -85,6 +85,8 @@ pub mod dts {
 
 pub mod latm {
     //! LOAS framing or preservation of nonempty LATM PES packet boundaries.
+    //!
+    //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
     /// Choose LOAS envelope framing or the demuxer's unsplit PES boundaries.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

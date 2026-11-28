@@ -1,4 +1,6 @@
 //! Unframed AVC and HEVC bytes joined across continuity changes at logical EOF.
+//!
+//! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
 mod continuity;
 

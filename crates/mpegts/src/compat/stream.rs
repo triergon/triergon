@@ -9,6 +9,8 @@
 //!
 //! [`TransportStream`]: crate::stream::TransportStream
 //! [`ElementaryStream::codec`]: crate::psi::ElementaryStream::codec
+//!
+//! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 use crate::psi::{
     Descriptor, ElementaryStream, Section, SectionAssembler, descriptor_tag, fields, stream_type,
 };
