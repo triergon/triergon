@@ -1178,6 +1178,43 @@ fn implicit_vp9_hdr10_plus_admission_is_bound_to_the_webm_track() {
         ]
         .concat();
         let pool = Budget::new(256 * 1024).unwrap();
+        if admitted {
+            let root = Bytes::copy_from_slice(&pool, &data).unwrap();
+            let options =
+                block_additions::reader_options(triergon_matroska::ReaderOptions::for_immutable(
+                    root.clone(),
+                    Limits::default(),
+                    64,
+                ));
+            let mut push = Reader::with_options(&pool, SourceId(29), options).unwrap();
+            let packet = (0..128)
+                .find_map(
+                    |_| match push.step(&mut WorkBudget::new(8192), &cancel).unwrap() {
+                        Step::NeedInput(request) => {
+                            let at = usize::try_from(request.offset).unwrap();
+                            let end = root.len().min(at + request.maximum);
+                            let bytes = root.slice(at..end).unwrap();
+                            let window = InputWindow::new(
+                                request.source,
+                                request.token,
+                                request.offset,
+                                bytes,
+                            )
+                            .unwrap();
+                            push.provide(&window).unwrap();
+                            None
+                        }
+                        Step::Ready(Event::Packet(packet)) => Some(packet),
+                        Step::Ready(_) | Step::Yield => None,
+                        other => panic!("unexpected immutable input step: {other:?}"),
+                    },
+                )
+                .expect("immutable WebM packet");
+            assert_eq!(
+                packet.group.unwrap().additions().next().unwrap().data(),
+                HDR10_PLUS
+            );
+        }
         let source = OwnedInputBytes::try_from_vec(&pool, data).unwrap();
         let source = if profile {
             block_additions::owned_source(source)

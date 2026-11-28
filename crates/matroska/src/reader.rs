@@ -57,11 +57,13 @@ pub enum Event {
 pub(crate) mod blocking;
 pub(crate) mod head;
 pub(crate) mod input_feeder;
+mod options;
 pub(crate) mod range;
 mod resolving;
 mod seek_index;
 mod seeking;
 pub use blocking::{BlockingReader, BlockingSource};
+pub use options::ReaderOptions;
 use resolving::{Opened, Opening, Resolver, begin_blocks};
 use seeking::{ReadAhead, ReplayPrefix, ScanContext, ScanSimple, Seek};
 mod projection;
@@ -316,22 +318,6 @@ pub struct Reader {
     gate: Gate,
 }
 
-/// A [`Reader`] that also admits WebM VP9's implicit ITU-T T.35 addition
-/// (BlockAddID 4 on a track that omits MaxBlockAdditionID). The EBML DocType still
-/// decides applicability. Documented on
-/// [`compat::block_additions`](crate::compat::block_additions).
-pub fn new_reader(
-    pool: &Budget,
-    source: SourceId,
-    capabilities: SourceCapabilities,
-    limits: Limits,
-    maximum_window: usize,
-) -> Result<Reader> {
-    let mut reader = Reader::new(pool, source, capabilities, limits, maximum_window)?;
-    reader.stream.webm_vp9_t35 = true;
-    Ok(reader)
-}
-
 /// One step of adding up the storage the reader holds.
 fn assess(
     pressure: &mut Pressure,
@@ -437,52 +423,38 @@ impl Reader {
             gate: Gate::Open,
         })
     }
-    /// Select an explicit block-payload ownership contract at construction.
-    /// Default constructors and top-level metadata leaves retain OwnedExact.
-    pub fn new_with_payload_ownership(
-        pool: &Budget,
-        source: SourceId,
-        capabilities: SourceCapabilities,
-        limits: Limits,
-        maximum_window: usize,
-        policy: crate::storage::PayloadOwnership,
-    ) -> Result<Self> {
-        let mut reader = Self::new(pool, source, capabilities, limits, maximum_window)?;
-        reader.stream.envelope.set_payload_ownership(policy);
-        Ok(reader)
-    }
-    /// For a source backed by these exact immutable bytes, remember a bounded
-    /// set of keyframe positions until a complete sequential pass validates it.
-    /// Covered playback seeks emit their receipt without intermediate scan events.
-    /// Supplied windows must be views of this input at their declared offsets.
-    /// Contiguous block payloads may share the charged input allocation.
-    pub fn new_with_immutable_seek_index(
-        pool: &Budget,
-        source: SourceId,
-        bytes: triergon_core::Bytes,
-        limits: Limits,
-        maximum_window: usize,
-    ) -> Result<Self> {
-        if !bytes.belongs_to(pool) {
-            return Err(Error::ForeignPool);
+    /// Open a reader with explicit input options in the caller's pool.
+    /// Immutable input must belong to the same pool.
+    pub fn with_options(pool: &Budget, source: SourceId, options: ReaderOptions) -> Result<Self> {
+        let mut capabilities = options.capabilities;
+        if let Some(bytes) = &options.immutable_source {
+            if !bytes.belongs_to(pool) {
+                return Err(Error::ForeignPool);
+            }
+            capabilities = SourceCapabilities {
+                length: Some(u64::try_from(bytes.len()).map_err(|_| Error::Overflow)?),
+                random_access: true,
+            };
         }
-        let capabilities = SourceCapabilities {
-            length: Some(u64::try_from(bytes.len()).map_err(|_| Error::Overflow)?),
-            random_access: true,
-        };
-        let mut reader = Self::new_with_payload_ownership(
+        let mut reader = Self::new(
             pool,
             source,
             capabilities,
-            limits,
-            maximum_window,
-            crate::storage::PayloadOwnership::SharedBounded,
+            options.limits,
+            options.maximum_window,
         )?;
-        reader.stream.seek_index = Some(seek_index::ImmutableSeekIndex::new(
-            bytes,
-            pool,
-            limits.index_entries,
-        )?);
+        reader
+            .stream
+            .envelope
+            .set_payload_ownership(options.payload_ownership);
+        reader.stream.webm_vp9_t35 = options.webm_vp9_t35;
+        if let Some(bytes) = options.immutable_source {
+            reader.stream.seek_index = Some(seek_index::ImmutableSeekIndex::new(
+                bytes,
+                pool,
+                options.limits.index_entries,
+            )?);
+        }
         Ok(reader)
     }
     /// The block-payload policy chosen at construction.

@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Backpressure, Budget, Step, WorkBudget};
 use triergon_matroska::{
     ElementEvent, Error, Event, InitializationOrigin, Limits, MatroskaSeekReceipt,
-    PayloadOwnership, Reader, SourcePosition, TypedPacket, timing,
+    PayloadOwnership, Reader, ReaderOptions, SourcePosition, TypedPacket, timing,
 };
 
 struct Run {

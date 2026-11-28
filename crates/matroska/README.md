@@ -92,6 +92,13 @@ the seek completes with `Event::Seek(MatroskaSeekReceipt)` before any packet.
 After a parse failure, `Reader::step` returns `Error::Closed` until a seek or
 reset. Sticky source failures still report their original error.
 
+Use `Reader::with_options` for an explicit payload policy or an immutable
+seek index. `ReaderOptions::for_immutable` uses the supplied bytes as the
+source, with shared block payloads by default. Every supplied window must refer
+to those bytes at its declared offset. The index can replace a covered playback
+scan after a complete validated read. A caller can combine either source mode
+with `compat::block_additions::reader_options` for implicit WebM VP9 additions.
+
 `Reader` also implements `triergon_core::container::ContainerReader`, so it works in
 generic code and inside `triergon::AnyReader`:
 

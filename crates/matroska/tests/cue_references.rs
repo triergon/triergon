@@ -12,7 +12,9 @@ use triergon_matroska::BlockingSource;
 mod reader_kit;
 use triergon_core::Step;
 use triergon_core::{Budget, Bytes, InputWindow, SourceFailure, WorkBudget};
-use triergon_matroska::{BlockingReader, Error, Event, Limits, PayloadOwnership, Reader};
+use triergon_matroska::{
+    BlockingReader, Error, Event, Limits, PayloadOwnership, Reader, ReaderOptions,
+};
 
 fn raw(name: &str) -> Vec<u8> {
     std::fs::read(

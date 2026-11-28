@@ -82,16 +82,18 @@ fn matroska_source(
     ownership: triergon_matroska::PayloadOwnership,
 ) -> (Engine, SourceOwner<ByteSource>, Budget) {
     let pool = Budget::new(2 << 20).unwrap();
-    let reader = triergon_matroska::Reader::new_with_payload_ownership(
+    let reader = triergon_matroska::Reader::with_options(
         &pool,
         ID,
-        SourceCapabilities {
-            length: Some(input.len() as u64),
-            random_access: true,
-        },
-        triergon_matroska::Limits::default(),
-        4096,
-        ownership,
+        triergon_matroska::ReaderOptions::new(
+            SourceCapabilities {
+                length: Some(input.len() as u64),
+                random_access: true,
+            },
+            triergon_matroska::Limits::default(),
+            4096,
+        )
+        .with_payload_ownership(ownership),
     )
     .unwrap();
     let engine = Engine::matroska(reader);

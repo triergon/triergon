@@ -13,7 +13,9 @@ use triergon_core::container::{PacketInfo, Trim};
 use triergon_core::{
     Budget, Bytes, InputWindow, SourceCapabilities, SourceFailure, SourceId, WorkBudget,
 };
-use triergon_matroska::{BlockingReader, Error, Event, Limits, PayloadOwnership, Reader};
+use triergon_matroska::{
+    BlockingReader, Error, Event, Limits, PayloadOwnership, Reader, ReaderOptions,
+};
 
 #[test]
 fn neutral_packet_trim_reports_the_padded_edge() {

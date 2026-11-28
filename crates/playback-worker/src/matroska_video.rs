@@ -95,12 +95,14 @@ enum TimedFeed<'a> {
 fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work<()> {
     let cancel = AtomicBool::new(false);
     let id = SourceId(31);
-    let reader = Reader::new_with_immutable_seek_index(
+    let reader = Reader::with_options(
         pool,
         id,
-        raw.clone(),
-        triergon_matroska::Limits::default(),
-        QUANTUM,
+        triergon_matroska::ReaderOptions::for_immutable(
+            raw.clone(),
+            triergon_matroska::Limits::default(),
+            QUANTUM,
+        ),
     )
     .expect("immutable Matroska seek index");
     let engine = Engine::matroska(reader);

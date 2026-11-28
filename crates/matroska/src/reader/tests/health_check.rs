@@ -228,20 +228,22 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
     let raw = fixture();
     let pool = Budget::new(256 * 1024).unwrap();
     let base = pool.used();
-    let mut r = Reader::new_with_payload_ownership(
+    let mut r = Reader::with_options(
         &pool,
         SourceId(29001),
-        SourceCapabilities {
-            length: Some(raw.len() as u64),
-            random_access: true,
-        },
-        Limits::default(),
-        8192,
-        if shared {
+        ReaderOptions::new(
+            SourceCapabilities {
+                length: Some(raw.len() as u64),
+                random_access: true,
+            },
+            Limits::default(),
+            8192,
+        )
+        .with_payload_ownership(if shared {
             PayloadOwnership::SharedBounded
         } else {
             PayloadOwnership::OwnedExact
-        },
+        }),
     )
     .unwrap();
     let stop = if tail.is_some() {

@@ -6,11 +6,18 @@ use crate::hdr10_plus::{Hdr10Plus, MAX_BODY, T35_HEADER};
 use crate::packet::{batch::TypedPacket, block_group::BlockGroupSource};
 use crate::step::check;
 use crate::track::extensions::TrackExtensions;
-use crate::{Error, Result};
+use crate::{Error, ReaderOptions, Result};
 
-pub use crate::reader::{blocking::owned_source, new_reader};
+pub use crate::reader::blocking::owned_source;
 use std::{mem::discriminant, sync::atomic::AtomicBool};
 use triergon_core::{Step, WorkBudget};
+
+/// Allow the implicit ITU-T T.35 addition for a VP9 track in a WebM source.
+#[must_use]
+pub const fn reader_options(mut options: ReaderOptions) -> ReaderOptions {
+    options.enable_implicit_webm_additions();
+    options
+}
 
 /// The container family named by the source DocType, which decides whether a
 /// BlockAddID without a BlockAdditionMapping is exported.

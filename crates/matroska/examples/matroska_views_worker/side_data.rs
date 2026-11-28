@@ -27,11 +27,13 @@ impl<'a> Input<'a> {
             length: Some(bytes.len() as u64),
             random_access: true,
         };
-        let reader = if compatible {
-            block_additions::new_reader(&pool, SOURCE, caps, limits, WINDOW)?
+        let options = triergon_matroska::ReaderOptions::new(caps, limits, WINDOW);
+        let options = if compatible {
+            block_additions::reader_options(options)
         } else {
-            Reader::new(&pool, SOURCE, caps, limits, WINDOW)?
+            options
         };
+        let reader = Reader::with_options(&pool, SOURCE, options)?;
         Ok(Self {
             bytes,
             reader,

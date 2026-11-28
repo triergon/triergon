@@ -42,7 +42,7 @@ pub use packet::block_group::{
     StateView,
 };
 pub use packet::{Packet, PacketData, TypedPacket};
-pub use reader::{BlockingReader, BlockingSource, Event, Reader};
+pub use reader::{BlockingReader, BlockingSource, Event, Reader, ReaderOptions};
 pub use seek::SeekReceipt as MatroskaSeekReceipt;
 pub use storage::{PayloadOwnership, SharedBytes, SharedText};
 pub use track::extensions::{MappingExtension, MappingView, TrackExtensions, TrackExtensionsJob};

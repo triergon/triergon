@@ -641,7 +641,12 @@ impl BlockingReader<Cursor<OwnedInputBytes>> {
             return Err(Error::ForeignPool);
         }
         let reader = if webm_vp9_t35 {
-            new_reader(pool, SOURCE, capabilities(true), limits, WINDOW)?
+            let options = ReaderOptions::new(capabilities(true), limits, WINDOW);
+            Reader::with_options(
+                pool,
+                SOURCE,
+                crate::compat::block_additions::reader_options(options),
+            )?
         } else {
             Reader::new(pool, SOURCE, capabilities(true), limits, WINDOW)?
         };

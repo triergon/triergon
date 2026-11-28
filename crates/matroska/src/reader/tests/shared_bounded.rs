@@ -9,16 +9,18 @@ use triergon_core::Bytes;
 const BLOCK: [u8; 7] = [0x81, 0, 0, 0x80, b'a', b'b', b'c'];
 
 fn pending(pool: &Budget, policy: PayloadOwnership, block: bool) -> Reader {
-    let mut reader = Reader::new_with_payload_ownership(
+    let mut reader = Reader::with_options(
         pool,
         SourceId(2201),
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        Limits::default(),
-        256,
-        policy,
+        ReaderOptions::new(
+            SourceCapabilities {
+                length: None,
+                random_access: false,
+            },
+            Limits::default(),
+            256,
+        )
+        .with_payload_ownership(policy),
     )
     .unwrap();
     let mut prefix = vec![0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff];
@@ -476,16 +478,18 @@ fn shared_bounded_real_reset_changes_generation_preserves_policy_and_old_data() 
 }
 
 fn pending_commit(pool: &Budget) -> (Reader, Bytes) {
-    let mut reader = Reader::new_with_payload_ownership(
+    let mut reader = Reader::with_options(
         pool,
         SourceId(2302),
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        Limits::default(),
-        256,
-        PayloadOwnership::SharedBounded,
+        ReaderOptions::new(
+            SourceCapabilities {
+                length: None,
+                random_access: false,
+            },
+            Limits::default(),
+            256,
+        )
+        .with_payload_ownership(PayloadOwnership::SharedBounded),
     )
     .unwrap();
     let prefix = [
