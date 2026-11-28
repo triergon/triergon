@@ -337,15 +337,31 @@ fn every_truncated_finite_document_fails_without_becoming_clean_eof() {
 #[test]
 fn resource_limits_reject_before_allocating_large_elements() {
     let bytes = fixture(cluster(0, block(0, true)), false);
+    for (limits, expected_bytes) in [
+        (
+            Limits {
+                metadata_bytes: 1,
+                ..Limits::default()
+            },
+            11,
+        ),
+        (
+            Limits {
+                block_bytes: 1,
+                ..Limits::default()
+            },
+            7,
+        ),
+    ] {
+        assert_eq!(
+            collect(&bytes, limits).unwrap_err(),
+            Error::Limit {
+                requested: expected_bytes,
+                maximum: 1,
+            }
+        );
+    }
     for limits in [
-        Limits {
-            metadata_bytes: 1,
-            ..Limits::default()
-        },
-        Limits {
-            block_bytes: 1,
-            ..Limits::default()
-        },
         Limits {
             elements: 2,
             ..Limits::default()
@@ -949,21 +965,26 @@ fn colour_metadata_obeys_byte_and_track_budgets_and_retains_source_after_drop() 
             .windows(colour.len())
             .any(|part| part == colour)
     );
-    for limits in [
-        Limits {
+    let open =
+        |limits| BlockingReader::open_source(BlockingSource::stream(Cursor::new(&bytes)), limits);
+    assert_eq!(
+        open(Limits {
             metadata_bytes: 8,
             ..Limits::default()
-        },
-        Limits {
+        })
+        .unwrap_err(),
+        Error::Limit {
+            requested: 11,
+            maximum: 8,
+        }
+    );
+    assert!(matches!(
+        open(Limits {
             tracks: 0,
             ..Limits::default()
-        },
-    ] {
-        assert!(matches!(
-            BlockingReader::open_source(BlockingSource::stream(Cursor::new(&bytes)), limits),
-            Err(Error::Policy(_))
-        ));
-    }
+        }),
+        Err(Error::Policy(_))
+    ));
 }
 
 #[test]

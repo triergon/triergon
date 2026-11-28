@@ -654,25 +654,31 @@ fn scan_prefix_short_prefix_and_missing_timestamp_keep_body_error_order() {
 #[test]
 fn scan_prefix_declared_block_and_overall_scan_limits_stay_permanent() {
     let fixture = repeated(2, 128);
-    for limits in [
-        Limits {
-            block_bytes: 64,
-            ..Limits::default()
-        },
-        Limits {
-            scan_bytes: fixture.clusters - 1,
-            ..Limits::default()
-        },
+    for (limits, expected) in [
+        (
+            Limits {
+                block_bytes: 64,
+                ..Limits::default()
+            },
+            Error::Limit {
+                requested: 132,
+                maximum: 64,
+            },
+        ),
+        (
+            Limits {
+                scan_bytes: fixture.clusters - 1,
+                ..Limits::default()
+            },
+            Error::Policy("operation read bytes"),
+        ),
     ] {
         let pool = Budget::new(128 * 1024).unwrap();
         let mut reader = new_reader(&pool, &fixture.raw, limits);
         let mut feed = Feed::new(&fixture.raw, 64);
         open(&mut reader, &mut feed).unwrap();
         reader.seek_for_playback(0, 0).unwrap();
-        assert!(matches!(
-            seek(&mut reader, &mut feed, 8192),
-            Err(Error::Policy(_))
-        ));
+        assert_eq!(seek(&mut reader, &mut feed, 8192).unwrap_err(), expected);
     }
 }
 

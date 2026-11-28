@@ -55,6 +55,45 @@ fn provide_prefix(reader: &mut ElementReader, pool: &Budget, source: &[u8], chun
 }
 
 #[test]
+fn block_admission_reports_the_requested_and_maximum_bytes() {
+    let source = fixture(1);
+    let limits = Limits {
+        block_bytes: 6,
+        ..Limits::default()
+    };
+    let pool = Budget::new(64 * 1024).unwrap();
+    let mut reader = ElementReader::new(
+        &pool,
+        SourceId(9160),
+        SourceCapabilities {
+            length: None,
+            random_access: false,
+        },
+        limits,
+        8192,
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    loop {
+        match reader.step(&mut WorkBudget::new(8192), &cancel) {
+            Ok(ParseStep::NeedInput(_)) => provide_prefix(&mut reader, &pool, &source, 8192),
+            Ok(ParseStep::Event(_)) => (),
+            Err(error) => {
+                assert_eq!(
+                    error,
+                    Error::Limit {
+                        requested: 7,
+                        maximum: 6,
+                    },
+                );
+                break;
+            }
+            other => panic!("unexpected block admission step: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn unknown_cluster_ends_at_its_finite_segment_before_trailing_void() {
     let mut cluster = vec![0x1f, 0x43, 0xb6, 0x75, 0xff];
     cluster.extend(element(TIMESTAMP, &[0]));

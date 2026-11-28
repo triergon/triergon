@@ -158,8 +158,10 @@ impl ElementReader {
         if body.header != header || body.stage != BodyStage::Pending {
             return Err(Error::Invalid("pending leaf admission identity changed"));
         }
-        if maximum.is_some_and(|limit| body.remaining > limit as u64) {
-            return Err(Error::Policy("element bytes"));
+        if let Some(maximum) = maximum
+            && body.remaining > maximum as u64
+        {
+            return Err(crate::step::byte_limit_error(body.remaining, maximum));
         }
         if skip {
             body.collect = false;

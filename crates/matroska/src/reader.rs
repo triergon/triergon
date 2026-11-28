@@ -1563,8 +1563,10 @@ impl Stream {
             AdmitPhase::Lookup { at } => {
                 if *at == self.loaded.len() {
                     let maximum = leaf_allowance(&self.limits, &self.catalogue, header.id, left)?;
-                    if header.size.is_some_and(|size| size > maximum as u64) {
-                        return Err(Error::Policy("element bytes"));
+                    if let Some(size) = header.size
+                        && size > maximum as u64
+                    {
+                        return Err(crate::step::byte_limit_error(size, maximum));
                     }
                     *phase = AdmitPhase::Reserve;
                     return Ok(None);

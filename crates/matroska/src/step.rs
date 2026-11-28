@@ -93,6 +93,14 @@ pub(crate) fn check_byte_limit(requested: usize, maximum: usize) -> Result<()> {
     Ok(())
 }
 
+#[cold]
+pub(crate) fn byte_limit_error(requested: u64, maximum: usize) -> Error {
+    match usize::try_from(requested) {
+        Ok(requested) => Error::Limit { requested, maximum },
+        Err(_) => Error::Overflow,
+    }
+}
+
 pub(crate) fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(Error::Cancelled)

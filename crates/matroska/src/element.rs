@@ -474,8 +474,7 @@ impl ElementReader {
             _ => (false, usize::MAX),
         };
         if collect && size > maximum as u64 {
-            // Counted element and range errors cost up to 0.06224% more media instructions.
-            return Err(Error::Policy("element bytes"));
+            return Err(crate::step::byte_limit_error(size, maximum));
         }
         if size > self.scan_left {
             return Err(Error::Policy("operation read bytes"));
