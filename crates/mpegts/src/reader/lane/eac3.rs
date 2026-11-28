@@ -205,7 +205,7 @@ impl Reader {
             if let Some(location) = self.end {
                 return Ok(Step::End(location));
             }
-            if self.pending.is_none() {
+            let Some(frame) = &self.pending else {
                 match self.framer.step(work, cancel) {
                     Ok(Step::Ready(frame)) => self.pending = Some(frame),
                     Ok(Step::NeedInput(request)) => return Ok(Step::NeedInput(request)),
@@ -230,7 +230,7 @@ impl Reader {
                 }
                 // A completed frame remains staged if its framer used the grant.
                 continue;
-            }
+            };
             if let ConverterSync::Reading(parser) = &mut self.converter_sync {
                 match parser.step(work, cancel)? {
                     BuildStep::Complete => return Err(Error::Truncated),
@@ -247,10 +247,6 @@ impl Reader {
             if !work.try_charge(1) {
                 return Ok(Step::Yield);
             }
-            let frame = self
-                .pending
-                .as_ref()
-                .ok_or(Error::Invalid("staged E-AC-3 syncframe"))?;
             let facts = frame.facts();
             if let Some(group) = &self.group
                 && group.end()? != facts.offset
