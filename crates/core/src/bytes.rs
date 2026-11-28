@@ -616,6 +616,20 @@ impl<T> BudgetVec<T> {
         self.data.extend_from_slice(values);
         Ok(())
     }
+
+    /// Appends within the reserved capacity, without allocating. Returns
+    /// [`Error::Invalid`] before appending anything if there is insufficient room.
+    #[inline]
+    pub fn extend_reserved(&mut self, values: &[T]) -> Result<()>
+    where
+        T: Copy,
+    {
+        if values.len() > self.capacity() - self.len() {
+            return Err(Error::Invalid("reserved capacity exceeded"));
+        }
+        self.data.extend_from_slice(values);
+        Ok(())
+    }
     /// Appends `make(0)` to `make(count - 1)`. Room for all of them is reserved
     /// first, so `make` does not run when that is refused.
     pub fn try_extend_with(&mut self, count: usize, make: impl FnMut(usize) -> T) -> Result<()> {

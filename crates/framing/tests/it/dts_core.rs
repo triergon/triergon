@@ -34,6 +34,7 @@ fn class(error: Error) -> &'static str {
         Error::Policy(_) => "policy",
         Error::Io(_) => "io",
         Error::Closed => "closed",
+        Error::Internal(_) => "internal",
     }
 }
 

@@ -114,6 +114,11 @@ source is the separate `finish` call, after which reads return
 `Step::End(SourceLocation)`. A known-length source that ends early is a sticky
 `Truncated`. `fail` records a sticky `Transport` or `Cancelled` failure.
 
+`end_location` queries the confirmed, consumed end. Use `read_nonempty` for a
+nonzero transfer and `take_buffered` for an exact, allocation-free span of shared
+input. `BudgetVec::extend_reserved` appends within a reservation without growing it.
+`Error::Internal` identifies a library invariant failure.
+
 | Transition | Generation | Effect |
 |---|---|---|
 | `request_range(offset)` | kept | internal metadata/index jump; outstanding requests become stale |

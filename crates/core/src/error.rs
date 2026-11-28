@@ -68,6 +68,8 @@ pub enum Error {
     Io(io::ErrorKind),
     /// The owner was closed, or an earlier failure left it unusable.
     Closed,
+    /// A library invariant failed. The text names the affected operation.
+    Internal(&'static str),
 }
 
 /// A result whose error is [`Error`].
@@ -106,6 +108,7 @@ impl fmt::Display for Error {
             Self::Unsupported(feature) => write!(f, "unsupported: {feature}"),
             Self::Io(kind) => write!(f, "I/O: {kind}"),
             Self::Closed => f.write_str("closed"),
+            Self::Internal(detail) => write!(f, "internal error: {detail}"),
         }
     }
 }
@@ -139,6 +142,7 @@ enum Shown {
     Unsupported(&'static str),
     Io(io::ErrorKind),
     Closed,
+    Internal(&'static str),
 }
 
 impl From<Error> for Shown {
@@ -168,6 +172,7 @@ impl From<Error> for Shown {
             Error::Unsupported(feature) => Self::Unsupported(feature),
             Error::Io(kind) => Self::Io(kind),
             Error::Closed => Self::Closed,
+            Error::Internal(detail) => Self::Internal(detail),
         }
     }
 }
