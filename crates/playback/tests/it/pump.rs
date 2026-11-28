@@ -271,7 +271,7 @@ fn pause_lifecycle_failed_sink_control_quiesces_source() {
     p.sink_mut().unwrap().fail_pause = true;
     assert!(matches!(p.pause(true), Err(C::Transport)));
     assert_eq!(
-        p.player().unwrap().state(),
+        p.player().state(),
         State::Stopped,
         "uncertain sink control must quiesce the producer before returning"
     );

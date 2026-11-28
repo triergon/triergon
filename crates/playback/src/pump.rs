@@ -126,7 +126,7 @@ enum CatalogueChange<'a> {
 /// Moves a player's outputs into a sink, with a bounded number of feeds in flight.
 #[derive(Debug)]
 pub struct Pump<S: Source, T: Sink> {
-    player: Option<Player<S>>,
+    player: Player<S>,
     sink: Option<T>,
     identity: usize,
     credits: BudgetVec<Option<FeedToken>>,
@@ -161,7 +161,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             credits.try_push(None).map_err(|e| e.error)?;
         }
         Ok(Self {
-            player: Some(player),
+            player,
             sink: Some(sink),
             identity,
             credits,
@@ -171,8 +171,8 @@ impl<S: Source, T: Sink> Pump<S, T> {
         })
     }
     /// The player the pump drives.
-    pub fn player(&self) -> Option<&Player<S>> {
-        self.player.as_ref()
+    pub fn player(&self) -> &Player<S> {
+        &self.player
     }
     /// The sink the pump feeds.
     pub fn sink(&self) -> Option<&T> {
@@ -201,7 +201,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             return Err(Error::Closed);
         }
         if !matches!(
-            self.player.as_ref().ok_or(Error::Closed)?.state(),
+            self.player.state(),
             crate::State::Running | crate::State::Paused
         ) {
             return Err(Error::Closed);
@@ -210,7 +210,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             self.stop();
             return Err(error);
         }
-        self.player.as_mut().ok_or(Error::Closed)?.pause(paused)?;
+        self.player.pause(paused)?;
         self.run = if paused { Run::Paused } else { Run::Running };
         Ok(())
     }
@@ -232,7 +232,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
         if self.run == Run::Stopped {
             return Err(Error::Closed);
         }
-        let player = self.player.as_mut().ok_or(Error::Closed)?;
+        let player = &mut self.player;
         if !player.seek_and_select(track, target, selection, w, c)? {
             return Ok(false);
         }
@@ -326,7 +326,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
                 available: 0,
             }));
         }
-        let player = self.player.as_mut().ok_or(Error::Closed)?;
+        let player = &mut self.player;
         let transaction = match change {
             CatalogueChange::Replace(selection) => {
                 player.prepare_mp4_catalogue(next, selection, w, c)?
@@ -401,7 +401,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             Run::Running => {}
         }
         if let Some(feed) = self.pending.as_ref() {
-            let player = self.player.as_ref().ok_or(Error::Closed)?;
+            let player = &self.player;
             if !player.current(&feed.output) {
                 self.pending = None;
                 return Err(Error::Invalid("retired producer output"));
@@ -441,7 +441,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
         if self.in_flight() == self.credits.len() {
             return self.complete(w);
         }
-        let player = self.player.as_mut().ok_or(Error::Closed)?;
+        let player = &mut self.player;
         if let Some(output) = player.pop() {
             if !w.try_charge(1) {
                 return Err(Error::Invalid("work admission changed after pop"));
@@ -479,9 +479,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             return;
         }
         // The source closes before the sink stops and the feeds drop.
-        if let Some(player) = self.player.as_mut() {
-            player.stop();
-        }
+        self.player.stop();
         if let Some(sink) = self.sink.as_mut() {
             sink.stop();
         }
@@ -494,7 +492,6 @@ impl<S: Source, T: Sink> Pump<S, T> {
     /// Stops the pump and returns its sink.
     pub fn into_sink(mut self) -> Result<T> {
         self.stop();
-        self.player = None;
         self.sink.take().ok_or(Error::Closed)
     }
 }

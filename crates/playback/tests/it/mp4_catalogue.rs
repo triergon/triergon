@@ -1340,7 +1340,7 @@ fn catalogue_pump_sink_preparation_refusal_and_pause_are_transactional() {
     pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off())
         .unwrap()
         .unwrap();
-    assert_eq!(pump.player().unwrap().state(), State::Paused);
+    assert_eq!(pump.player().state(), State::Paused);
     assert!(pump.sink().unwrap().paused);
     assert_eq!(
         pump.step(&mut WorkBudget::new(1), &off()).unwrap(),
@@ -1385,10 +1385,7 @@ fn catalogue_pump_cancel_during_sink_preparation_abandons_without_source_swap() 
         Err(C::Cancelled)
     ));
     assert!(next.is_some());
-    assert_eq!(
-        pump.player().unwrap().engine().unwrap().source(),
-        SourceId(10101)
-    );
+    assert_eq!(pump.player().engine().unwrap().source(), SourceId(10101));
     assert_eq!(pump.sink().unwrap().abandoned, 1);
     assert!(!pump.sink().unwrap().prepared);
     assert!(pump.sink().unwrap().boundaries.is_empty());
@@ -1557,7 +1554,7 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
         pump.apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(1), &off()),
         Err(C::Backpressure { .. })
     ));
-    assert!(pump.player().unwrap().current(&old_output));
+    assert!(pump.player().current(&old_output));
     assert_eq!(
         next.as_ref().unwrap().engine().generation(),
         original_candidate_generation
@@ -1576,8 +1573,8 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
     untouched(&new);
     assert_eq!(retired.queued(), 1);
     assert!(retired.pop().is_some());
-    assert!(!pump.player().unwrap().current(&old_output));
-    assert_eq!(pump.player().unwrap().state(), State::Paused);
+    assert!(!pump.player().current(&old_output));
+    assert_eq!(pump.player().state(), State::Paused);
     let boundary = pump.sink().unwrap().boundaries[0];
     assert_eq!(boundary.source, id);
     assert_ne!(boundary.input_generation, original_candidate_generation);
@@ -1598,7 +1595,7 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
     let mut first_read = None;
     for _ in 0..200_000 {
         let step = pump.step(&mut WorkBudget::new(1), &off()).unwrap();
-        if let Some(request) = pump.player().unwrap().pending_request() {
+        if let Some(request) = pump.player().pending_request() {
             first_read.get_or_insert(request.offset);
         }
         if let Some(feed) = pump.sink_mut().unwrap().held.pop() {
@@ -1707,8 +1704,8 @@ fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges
     assert_eq!(seek.clock, ClockChoice::Demux);
     assert_eq!(seek.target, Time::new(7, 2).unwrap());
     assert!(!seek.replay_from_start);
-    assert_eq!(pump.player().unwrap().state(), State::Paused);
-    assert!(!pump.player().unwrap().current(&before));
+    assert_eq!(pump.player().state(), State::Paused);
+    assert!(!pump.player().current(&before));
     pump.pause(false).unwrap();
 
     let mut packets = Vec::new();
@@ -1716,7 +1713,7 @@ fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges
     let mut finished = false;
     for _ in 0..200_000 {
         let step = pump.step(&mut WorkBudget::new(1), &cancel).unwrap();
-        if let Some(request) = pump.player().unwrap().pending_request() {
+        if let Some(request) = pump.player().pending_request() {
             first_request.get_or_insert(request.offset);
         }
         if let Some(feed) = pump.sink_mut().unwrap().held.pop() {
