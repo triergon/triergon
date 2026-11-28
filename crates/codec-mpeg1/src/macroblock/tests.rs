@@ -201,7 +201,7 @@ fn skips_reused_for_a_repeated_picture_match_the_computed_path() {
     for _ in 0..12 {
         // Both apply the same rate plan. Only `computed` recalculates every
         // macroblock's analysis and residual before choosing a skip.
-        computed.skipped_at.fill(0);
+        computed.skipped_at.fill(None);
         reused.encode(&input, &mut a).unwrap();
         computed.encode(&input, &mut b).unwrap();
         assert_eq!(a, b);
@@ -245,7 +245,7 @@ fn a_reused_skip_leaves_reconstructed_samples_in_place() {
     picture.y_mut().fill(13);
     e.reference.y_mut().fill(13);
     e.recon.y_mut().fill(42);
-    e.skipped_at[0] = 4;
+    e.skipped_at[0] = NonZeroU8::new(4);
     let inter = Inter {
         mv: Mv::ZERO,
         f_code: 1,
@@ -258,7 +258,7 @@ fn a_reused_skip_leaves_reconstructed_samples_in_place() {
     assert_eq!(state.skipped, 1);
     assert!(e.recon.y().iter().all(|&sample| sample == 42));
 
-    e.skipped_at[0] = 0;
+    e.skipped_at[0] = None;
     let mut state = SliceState::new(4);
     e.inter_mb(&picture, 0, 0, 0, &mut state, inter);
     assert_eq!(state.skipped, 1);
