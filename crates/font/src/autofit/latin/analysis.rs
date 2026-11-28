@@ -5,8 +5,8 @@
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PointFlags,
-    Segment, SegmentId, SegmentSliceMut, Width,
+    AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point,
+    PointFlags, Segment, SegmentId, SegmentSliceMut, Width,
 };
 use super::{Axis, BlueFlags, Metrics, constant};
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, wrap};
@@ -78,7 +78,6 @@ pub(in super::super) fn compute_segments(
     let axis = &mut hints.axis[dim.index()];
     let points = hints.points.as_mut_slice();
     let major_dir = axis.major_dir.axis();
-    let mut segment_dir = axis.major_dir;
     axis.segments.clear();
     charge(work, 2 * points.len())?;
     for p in points.iter_mut() {
@@ -90,30 +89,13 @@ pub(in super::super) fn compute_segments(
     }
     let segments = &mut axis.segments;
     for &contour in hints.contours.as_slice() {
-        let mut point = contour;
-        let mut last = points[point].prev;
+        let last = segment_start(points, contour, major_dir);
+        let mut point = last;
         let mut extent = Extent::EMPTY;
         let mut previous_extent = Extent::EMPTY;
+        let mut segment_dir = axis.major_dir;
         let mut previous: Option<SegmentId> = None;
         let mut current: Option<SegmentId> = None;
-        // Starting on an edge: go back to its start.
-        if !points[point].flags.intersects(PointFlags::IGNORE)
-            && points[last].out_dir.axis() == major_dir
-            && points[point].out_dir.axis() == major_dir
-        {
-            last = point;
-            loop {
-                point = points[point].prev;
-                if points[point].out_dir.axis() != major_dir {
-                    point = points[point].next;
-                    break;
-                }
-                if point == last {
-                    break;
-                }
-            }
-        }
-        last = point;
         let mut passed = false;
         loop {
             if let Some(index) = current {
@@ -232,8 +214,37 @@ pub(in super::super) fn compute_segments(
             point = p.next;
         }
     }
+    grow_segments(segments.as_mut_slice(), points);
+    Ok(())
+}
+
+/// Finds the start of the edge a contour begins on, or the contour's first point.
+fn segment_start(points: &[Point], contour: usize, major_dir: u8) -> usize {
+    let mut point = contour;
+    let mut last = points[point].prev;
+    // Starting on an edge: go back to its start.
+    if !points[point].flags.intersects(PointFlags::IGNORE)
+        && points[last].out_dir.axis() == major_dir
+        && points[point].out_dir.axis() == major_dir
+    {
+        last = point;
+        loop {
+            point = points[point].prev;
+            if points[point].out_dir.axis() != major_dir {
+                point = points[point].next;
+                break;
+            }
+            if point == last {
+                break;
+            }
+        }
+    }
+    point
+}
+
+fn grow_segments(segments: &mut [Segment], points: &[Point]) {
     // Grow segments by half the distance to the points beyond their ends.
-    for segment in segments.iter_mut() {
+    for segment in segments {
         let (first, last) = (points[segment.first], points[segment.last]);
         let (before, after) = (points[first.prev].v, points[last.next].v);
         let grow = |height: i16, by: i64| (i64::from(height) + (by >> 1)) as i16;
@@ -253,7 +264,6 @@ pub(in super::super) fn compute_segments(
             }
         }
     }
-    Ok(())
 }
 
 /// Merges segment `current`, which ends at `point`, with `previous`, which

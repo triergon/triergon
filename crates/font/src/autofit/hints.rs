@@ -485,6 +485,122 @@ pub(super) struct GlyphHints {
     pub(super) axis: [AxisHints; 2],
 }
 
+fn find_directions(points: &mut [Point], contours: &[usize], near_limit: i64) {
+    let fx = |p: &[Point], i: usize| i64::from(p[i].fx);
+    let fy = |p: &[Point], i: usize| i64::from(p[i].fy);
+    // In and out directions: vectors to near points accumulate into the
+    // next one that is not near, and the points between are weak.
+    let near_limit2 = 2 * near_limit - 1;
+    for &contour in contours {
+        // The first point may be inside a run of near points: start
+        // after the run.
+        let mut first = contour;
+        let mut prev = points[first].prev;
+        while prev != contour {
+            let (dx, dy) = (
+                fx(points, first) - fx(points, prev),
+                fy(points, first) - fy(points, prev),
+            );
+            if dx.abs() + dy.abs() >= near_limit2 {
+                break;
+            }
+            first = prev;
+            prev = points[prev].prev;
+        }
+        let mut current = first;
+        let (mut out_x, mut out_y) = (0, 0);
+        let mut next = first;
+        loop {
+            let point = next;
+            next = points[point].next;
+            out_x += fx(points, next) - fx(points, point);
+            out_y += fy(points, next) - fy(points, point);
+            if out_x.abs() + out_y.abs() < near_limit {
+                points[next].flags.insert(PointFlags::WEAK);
+            } else {
+                link_strong(points, current, next);
+                let out_dir = direction_of(out_x, out_y);
+                points[current].out_dir = out_dir;
+                current = points[current].next;
+                while current != next {
+                    points[current].in_dir = out_dir;
+                    points[current].out_dir = out_dir;
+                    current = points[current].next;
+                }
+                points[next].in_dir = out_dir;
+                link_strong(points, current, first);
+                out_x = 0;
+                out_y = 0;
+            }
+            if next == first {
+                break;
+            }
+        }
+    }
+}
+
+fn weaken_flat_points(points: &mut [Point]) {
+    let fx = |p: &[Point], i: usize| i64::from(p[i].fx);
+    let fy = |p: &[Point], i: usize| i64::from(p[i].fy);
+    // Vectors into one quadrant act as one long vector: the points
+    // between are weak.
+    for i in 0..points.len() {
+        let p = points[i];
+        if p.flags.intersects(PointFlags::WEAK)
+            || p.in_dir != Direction::None
+            || p.out_dir != Direction::None
+        {
+            continue;
+        }
+        let (next, prev) = (p.next_strong as usize, p.previous_strong as usize);
+        let (in_x, in_y) = (
+            fx(points, i) - fx(points, prev),
+            fy(points, i) - fy(points, prev),
+        );
+        let (out_x, out_y) = (
+            fx(points, next) - fx(points, i),
+            fy(points, next) - fy(points, i),
+        );
+        if (in_x ^ out_x) >= 0 && (in_y ^ out_y) >= 0 {
+            points[i].flags.insert(PointFlags::WEAK);
+            link_strong(points, prev, next);
+        }
+    }
+    // The remaining weak points; every other point is strong.
+    for i in 0..points.len() {
+        let p = points[i];
+        if p.flags.intersects(PointFlags::WEAK) {
+            continue;
+        }
+        let weak = if p.flags.intersects(PointFlags::CONTROL) {
+            true
+        } else if p.out_dir == p.in_dir {
+            if p.out_dir != Direction::None {
+                // Inside a horizontal or vertical segment.
+                true
+            } else {
+                let (next, prev) = (p.next_strong as usize, p.previous_strong as usize);
+                let flat = corner_is_flat(
+                    fx(points, i) - fx(points, prev),
+                    fy(points, i) - fy(points, prev),
+                    fx(points, next) - fx(points, i),
+                    fy(points, next) - fy(points, i),
+                );
+                if flat {
+                    link_strong(points, prev, next);
+                }
+                flat
+            }
+        } else {
+            // A spike.
+            p.in_dir.opposite(p.out_dir)
+        };
+        if weak {
+            points[i].flags.insert(PointFlags::WEAK);
+        }
+    }
+}
+
 impl GlyphHints {
     /// Empty hints at a zero scale, their storage charged to `budget`.
     pub(super) fn new(budget: &Budget) -> Self {
@@ -499,8 +615,8 @@ impl GlyphHints {
         }
     }
 
-    /// Loads the points of `outline`, in font units, scaling them by `scale`, and finds each point's directions and whether it is
-    /// weak.
+    /// Loads the points of `outline`, in font units, scaling them by `scale`. Finds each point's directions and whether it
+    /// is weak.
     ///
     /// Vectors shorter than a threshold of 20/2048 em (taxicab length) are
     /// accumulated with their neighbours, which become weak; so do points
@@ -582,116 +698,8 @@ impl GlyphHints {
             start = end;
         }
         let points = self.points.as_mut_slice();
-        let fx = |p: &[Point], i: usize| i64::from(p[i].fx);
-        let fy = |p: &[Point], i: usize| i64::from(p[i].fy);
-        // In and out directions: vectors to near points accumulate into the
-        // next one that is not near, and the points between are weak.
-        let near_limit2 = 2 * near_limit - 1;
-        for &contour in self.contours.as_slice() {
-            // The first point may be inside a run of near points: start
-            // after the run.
-            let mut first = contour;
-            let mut prev = points[first].prev;
-            while prev != contour {
-                let (dx, dy) = (
-                    fx(points, first) - fx(points, prev),
-                    fy(points, first) - fy(points, prev),
-                );
-                if dx.abs() + dy.abs() >= near_limit2 {
-                    break;
-                }
-                first = prev;
-                prev = points[prev].prev;
-            }
-            let mut current = first;
-            points[current].u = 0;
-            points[first].v = 0;
-            let (mut out_x, mut out_y) = (0, 0);
-            let mut next = first;
-            loop {
-                let point = next;
-                next = points[point].next;
-                out_x += fx(points, next) - fx(points, point);
-                out_y += fy(points, next) - fy(points, point);
-                if out_x.abs() + out_y.abs() < near_limit {
-                    points[next].flags.insert(PointFlags::WEAK);
-                } else {
-                    link_strong(points, current, next);
-                    let out_dir = direction_of(out_x, out_y);
-                    points[current].out_dir = out_dir;
-                    current = points[current].next;
-                    while current != next {
-                        points[current].in_dir = out_dir;
-                        points[current].out_dir = out_dir;
-                        current = points[current].next;
-                    }
-                    points[next].in_dir = out_dir;
-                    link_strong(points, current, first);
-                    out_x = 0;
-                    out_y = 0;
-                }
-                if next == first {
-                    break;
-                }
-            }
-        }
-        // Vectors into one quadrant act as one long vector: the points
-        // between are weak.
-        for i in 0..points.len() {
-            let p = points[i];
-            if p.flags.intersects(PointFlags::WEAK)
-                || p.in_dir != Direction::None
-                || p.out_dir != Direction::None
-            {
-                continue;
-            }
-            let (next, prev) = (p.next_strong as usize, p.previous_strong as usize);
-            let (in_x, in_y) = (
-                fx(points, i) - fx(points, prev),
-                fy(points, i) - fy(points, prev),
-            );
-            let (out_x, out_y) = (
-                fx(points, next) - fx(points, i),
-                fy(points, next) - fy(points, i),
-            );
-            if (in_x ^ out_x) >= 0 && (in_y ^ out_y) >= 0 {
-                points[i].flags.insert(PointFlags::WEAK);
-                link_strong(points, prev, next);
-            }
-        }
-        // The remaining weak points; every other point is strong.
-        for i in 0..points.len() {
-            let p = points[i];
-            if p.flags.intersects(PointFlags::WEAK) {
-                continue;
-            }
-            let weak = if p.flags.intersects(PointFlags::CONTROL) {
-                true
-            } else if p.out_dir == p.in_dir {
-                if p.out_dir != Direction::None {
-                    // Inside a horizontal or vertical segment.
-                    true
-                } else {
-                    let (next, prev) = (p.next_strong as usize, p.previous_strong as usize);
-                    let flat = corner_is_flat(
-                        fx(points, i) - fx(points, prev),
-                        fy(points, i) - fy(points, prev),
-                        fx(points, next) - fx(points, i),
-                        fy(points, next) - fy(points, i),
-                    );
-                    if flat {
-                        link_strong(points, prev, next);
-                    }
-                    flat
-                }
-            } else {
-                // A spike.
-                p.in_dir.opposite(p.out_dir)
-            };
-            if weak {
-                points[i].flags.insert(PointFlags::WEAK);
-            }
-        }
+        find_directions(points, self.contours.as_slice(), near_limit);
+        weaken_flat_points(points);
         Ok(())
     }
 
