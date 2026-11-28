@@ -228,11 +228,11 @@ impl TransportStream {
         offset: u64,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        let packet = &self
+        let held = self
             .held
-            .as_ref()
-            .ok_or(Error::Invalid("TS packet missing"))?
-            .packet;
+            .as_mut()
+            .ok_or(Error::Invalid("TS packet missing"))?;
+        let packet = &mut held.packet;
         let payload = packet
             .payload
             .as_ref()
@@ -251,7 +251,10 @@ impl TransportStream {
                 Route::Pmt => self.pmt.as_ref().is_some_and(|pmt| pmt.assembler.idle()),
                 _ => false,
             }
-            && let Some(accepted) = self.accepted_table_source(table)
+            && let Some(accepted) = (match table {
+                PsiTable::Pat => self.collector.active_single_section(),
+                PsiTable::Pmt => self.pmt_source.as_ref(),
+            })
             && let Some(stuffing) = section_and_stuffing.strip_prefix(accepted.as_ref())
             && stuffing.iter().all(|&byte| byte == 0xff)
         {
@@ -271,9 +274,6 @@ impl TransportStream {
             self.set_stage(Stage::Release);
             return Ok(());
         }
-        let Some(held) = self.held.as_mut() else {
-            return Err(Error::Invalid("TS packet missing"));
-        };
         let payload = &mut held.packet.payload;
         let assembler = if self.route == Route::Pat {
             &mut self.pat.assembler
