@@ -41,6 +41,13 @@ struct Build {
     sources: BudgetVec<Bytes>,
     ranges: BudgetVec<PatSourceRange>,
 }
+// Keep the version refusal outside the section collection loop.
+#[cold]
+#[inline(never)]
+fn version_limit() -> Error {
+    Error::Policy("MPEG-TS concurrent PAT version count")
+}
+
 /// Collects the sections of the current PAT version into a complete [`PatTable`].
 #[derive(Debug)]
 pub struct PatCollector {
@@ -116,10 +123,10 @@ impl PatCollector {
     ///
     /// Returns a [`PatTable`] when the section completes the current version, `Yield` when `work`
     /// is spent, and `Done` when the section is consumed without completing a table: a non-current
-    /// section, a repeat, or a section that leaves its version incomplete. Fails with `Invalid` for
-    /// sections of one version that conflict,
-    /// with `Limit` beyond the program limit or a third concurrent version, with `Cancelled` when
-    /// `cancel` is set, and when the budget refuses the table.
+    /// section, a repeat, or a section that leaves its version incomplete.
+    /// Fails with `Invalid` for conflicting sections of one version, `Limit` beyond the
+    /// program limit, `Policy` for a third concurrent version, `Cancelled` when `cancel`
+    /// is set, or when the budget refuses the table.
     pub fn poll(
         &mut self,
         work: &mut WorkBudget,
@@ -238,7 +245,7 @@ impl PatCollector {
                     .versions
                     .iter()
                     .position(Option::is_none)
-                    .ok_or(limit(3, 2))?;
+                    .ok_or_else(version_limit)?;
                 self.versions[index] = Some(Version {
                     header: identity,
                     sections: BudgetVec::new(&self.budget),

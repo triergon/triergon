@@ -2,7 +2,10 @@
 use crate::support::crc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
-use triergon_mpegts::psi::{Descriptor, Descriptors, PmtReader, SectionAssembler, TableStep};
+use triergon_mpegts::psi::{
+    Descriptor, Descriptors, PatCollector, PatReader, PmtReader, Section, SectionAssembler,
+    TableStep,
+};
 use triergon_mpegts::{AssemblyStep, ParseLimits};
 
 const HEVC: [u8; 13] = [
@@ -169,12 +172,7 @@ fn dvb_eac3_mix_flag_consumes_no_byte_and_three_substreams_keep_their_order() {
     );
 }
 
-fn map_section(
-    program: &[u8],
-    stream_type: u8,
-    elementary: &[u8],
-    budget: &Budget,
-) -> triergon_mpegts::psi::Section {
+fn map_section(program: &[u8], stream_type: u8, elementary: &[u8], budget: &Budget) -> Section {
     let length = 18 + program.len() + elementary.len();
     let mut source = vec![
         2,
@@ -193,11 +191,14 @@ fn map_section(
     source.extend_from_slice(program);
     source.extend_from_slice(&[stream_type, 0xe1, 0, 0xf0, elementary.len() as u8]);
     source.extend_from_slice(elementary);
+    checked_section(4096, source, budget)
+}
+
+fn checked_section(pid: u16, mut source: Vec<u8>, budget: &Budget) -> Section {
     source.extend_from_slice(&crc(&source).to_be_bytes());
     let mut payload = vec![0];
     payload.extend_from_slice(&source);
-    let mut assembler =
-        SectionAssembler::new(4096, budget.clone(), ParseLimits::default()).unwrap();
+    let mut assembler = SectionAssembler::new(pid, budget.clone(), ParseLimits::default()).unwrap();
     assembler
         .push(
             Bytes::copy_from_slice(budget, &payload).unwrap(),
@@ -314,5 +315,46 @@ fn unimplemented_video_and_enhancement_tags_stay_opaque_tracks() {
         assert_eq!(stream.kind(), MediaKind::Unknown);
         assert_eq!(stream.descriptor_bytes.as_ref(), descriptors);
         assert!(stream.configuration().is_empty());
+    }
+}
+
+#[test]
+fn a_third_unfinished_pat_version_reaches_the_version_policy() {
+    let budget = Budget::new(1 << 20).unwrap();
+    let limits = ParseLimits::default();
+    let cancel = AtomicBool::new(false);
+    let mut collector = PatCollector::new(budget.clone(), limits).unwrap();
+
+    for version in 0..3 {
+        let raw = vec![
+            0,
+            0xb0,
+            13,
+            0,
+            1,
+            0xc1 | (version << 1),
+            0,
+            1,
+            0,
+            1,
+            0xf0,
+            0,
+        ];
+        let source = checked_section(0, raw, &budget);
+        let mut reader = PatReader::new(&source, &budget, limits).unwrap();
+        let TableStep::Output(section) = reader.poll(&mut WorkBudget::new(1024), &cancel).unwrap()
+        else {
+            panic!("PAT section did not decode");
+        };
+        collector.submit(section).unwrap();
+        let step = collector.poll(&mut WorkBudget::new(1024), &cancel);
+        if version < 2 {
+            assert!(matches!(step, Ok(TableStep::Done)));
+        } else {
+            assert_eq!(
+                step.unwrap_err(),
+                Error::Policy("MPEG-TS concurrent PAT version count")
+            );
+        }
     }
 }
