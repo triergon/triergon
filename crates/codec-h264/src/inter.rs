@@ -797,15 +797,15 @@ impl SliceDecoder<'_> {
         let st_code = id & 3;
         let field_pic = self.pic.structure.is_field();
         let cur_field_mb = self.pic.mbaff && self.pic.mbs[self.cur].field;
-        let find = |pred: &dyn Fn(&RefPic) -> bool| -> Option<i32> {
-            l0.iter().position(pred).map(|p| p as i32)
-        };
+        fn find(list: &[RefPic], pred: impl Fn(&RefPic) -> bool) -> Option<i32> {
+            list.iter().position(pred).map(|p| p as i32)
+        }
         let uid_of = |p: &RefPic| self.refs.dpb[p.idx].uid as i32;
         let res = match vs {
             VertScale::One => {
                 if !field_pic && cur_field_mb {
                     // refPicCol is a field; find the frame containing it.
-                    find(&|p: &RefPic| uid_of(p) == uid).map(|f| {
+                    find(l0, |p: &RefPic| uid_of(p) == uid).map(|f| {
                         let cur_par = 1 + (self.cur & 1) as i32;
                         if st_code == cur_par {
                             f << 1
@@ -814,18 +814,18 @@ impl SliceDecoder<'_> {
                         }
                     })
                 } else {
-                    find(&|p: &RefPic| p.id == id)
+                    find(l0, |p: &RefPic| p.id == id)
                 }
             }
             VertScale::FrmToFld => {
                 if !field_pic {
-                    find(&|p: &RefPic| uid_of(p) == uid).map(|f| f << 1)
+                    find(l0, |p: &RefPic| uid_of(p) == uid).map(|f| f << 1)
                 } else {
                     let want = ref_id(uid as u32, self.pic.structure);
-                    find(&|p: &RefPic| p.id == want)
+                    find(l0, |p: &RefPic| p.id == want)
                 }
             }
-            VertScale::FldToFrm => find(&|p: &RefPic| uid_of(p) == uid),
+            VertScale::FldToFrm => find(l0, |p: &RefPic| uid_of(p) == uid),
         };
         res.ok_or(SliceError::Invalid(
             "temporal direct: co-located reference not in RefPicList0",
