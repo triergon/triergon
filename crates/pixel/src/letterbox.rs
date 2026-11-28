@@ -1,32 +1,8 @@
-//! Letterbox one decoded 4:2:0 picture into an RGBA [`Canvas`], reproducing the
-//! reference chain `scale=W:H:force_original_aspect_ratio=decrease,pad=W:H:
-//! (ow-iw)/2:(oh-ih)/2,format=rgba` bit for bit. The default canvas is 1920x1080, the
-//! one the reference comparisons cover; other sizes follow the same rules.
+//! Scale a decoded 4:2:0 picture into an RGBA [`Canvas`] with opaque black padding.
 //!
-//! Every rule below was recovered by black-box observation of the reference
-//! build (crafted impulses, ramps and constant fields through its public filter
-//! API).
-//!
-//! * Geometry: the fitted size is the display size scaled to fit, rounded to
-//!   nearest; the padding offset is `(canvas - fitted) / 2` rounded down (odd
-//!   offsets included); padding is opaque black.
-//! * Same-size 8-bit pictures take a direct converter: luma at 15 fractional
-//!   bits, each chroma product floored to 14 bits, one final rounding, chroma
-//!   shared by each 2x2 block (`Direct`).
-//! * Everything else (any resampling, and every 10-bit picture) takes the
-//!   separable path: a horizontal pass to 15-bit intermediates (14-bit taps,
-//!   `>> (bit_depth - 1)`, clamped above at 32767), a vertical pass with
-//!   12-bit taps rounded to 8 bits, chroma resampled as its own plane to half
-//!   the fitted width and the full fitted height, then luma-domain table
-//!   offsets and one grey ramp per range (`Conversion`). Taps come from
-//!   `Filter::new`.
-//! * An odd fitted width switches to the `Wide` stage (chroma at full
-//!   width, 13-bit coefficients, wrapping 32-bit sum).
-//! * The picture is first widened by the part of a left crop the reference
-//!   decoder keeps for alignment (`reference_crop`).
-//!
-//! Tap weights use the fixed-point bicubic stages of the selected receiver
-//! profile. The tap and complete picture comparisons are separate checks.
+//! Same-size 8-bit pictures use direct conversion. Other pictures use separable
+//! fixed-point bicubic scaling, with full-width chroma for odd fitted widths.
+//! The reference crop and conversion rules are in the crate documentation.
 use crate::view::{Colour, PictureView, Plane};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -109,6 +85,20 @@ pub struct Fit {
     pub x: usize,
     /// Rows of padding above it.
     pub y: usize,
+}
+
+// Each conversion domain has its own quantized coefficients. They share H.273
+// selection except that direct 8-bit conversion also accepts code 10 as BT.2020.
+macro_rules! matrix_coefficients {
+    ($code:expr $(, $extra_bt2020:literal)?; $bt709:expr, $fcc:expr, $smpte240:expr, $bt2020:expr, $bt601:expr $(,)?) => {
+        match $code {
+            1 => $bt709,
+            4 => $fcc,
+            7 => $smpte240,
+            9 $(| $extra_bt2020)? => $bt2020,
+            _ => $bt601,
+        }
+    };
 }
 
 /// One resampling pass: `len` taps per output sample, all inside the source
@@ -478,28 +468,28 @@ struct Conversion {
 impl Conversion {
     fn new(colour: Colour) -> Self {
         // Matrices the reference refuses (8, 10, 11+) fall back to BT.601.
-        let (tv, pc) = match colour.matrix {
-            1 => (
+        let (tv, pc) = matrix_coefficients!(colour.matrix;
+            (
                 [100902, -12002, -29994, 118894],
                 [103205, -12280, -30680, 121608],
             ),
-            4 => (
+            (
                 [89702, -21264, -45612, 114052],
                 [91725, -21748, -46650, 116651],
             ),
-            7 => (
+            (
                 [100981, -14519, -30540, 116998],
                 [103286, -14850, -31236, 119668],
             ),
-            9 => (
+            (
                 [94483, -10545, -36608, 120546],
                 [96640, -10783, -37431, 123299],
             ),
-            _ => (
+            (
                 [89831, -22048, -45755, 113537],
                 [91881, -22552, -46793, 116128],
             ),
-        };
+        );
         Self {
             inc: if colour.full_range { pc } else { tv },
             full: colour.full_range,
@@ -663,28 +653,28 @@ struct Wide {
 
 impl Wide {
     fn new(colour: Colour) -> Self {
-        let (tv, pc) = match colour.matrix {
-            1 => (
+        let (tv, pc) = matrix_coefficients!(colour.matrix;
+            (
                 [9539, 14686, 17305, 1747, 4366],
                 [8192, 12901, 15201, 1534, 3835],
             ),
-            4 => (
+            (
                 [9539, 13056, 16600, 3095, 6639],
                 [8192, 11469, 14582, 2719, 5831],
             ),
-            7 => (
+            (
                 [9539, 14697, 17029, 2113, 4445],
                 [8192, 12911, 14959, 1856, 3904],
             ),
-            9 => (
+            (
                 [9539, 13752, 17545, 1535, 5328],
                 [8192, 12080, 15412, 1348, 4680],
             ),
-            _ => (
+            (
                 [9539, 13075, 16525, 3209, 6660],
                 [8192, 11485, 14516, 2819, 5850],
             ),
-        };
+        );
         if colour.full_range {
             Self { k: pc, offset: 0 }
         } else {
@@ -969,13 +959,13 @@ impl Direct {
     fn new(colour: Colour) -> Self {
         let full = colour.full_range;
         // [crv, cbu, cgu, cgv] for limited, then full range.
-        let (limited, full_set): ([i32; 4], [i32; 4]) = match colour.matrix {
-            1 => ([58745, 69219, 6988, 17462], [51603, 60804, 6138, 15339]),
-            4 => ([52224, 66399, 12380, 26555], [45875, 58328, 10876, 23326]),
-            7 => ([58789, 68115, 8451, 17779], [51642, 59834, 7424, 15616]),
-            9 | 10 => ([55007, 70179, 6138, 21305], [48320, 61650, 5392, 18722]),
-            _ => ([52299, 66097, 12835, 26639], [45941, 58060, 11277, 23401]),
-        };
+        let (limited, full_set): ([i32; 4], [i32; 4]) = matrix_coefficients!(colour.matrix, 10;
+            ([58745, 69219, 6988, 17462], [51603, 60804, 6138, 15339]),
+            ([52224, 66399, 12380, 26555], [45875, 58328, 10876, 23326]),
+            ([58789, 68115, 8451, 17779], [51642, 59834, 7424, 15616]),
+            ([55007, 70179, 6138, 21305], [48320, 61650, 5392, 18722]),
+            ([52299, 66097, 12835, 26639], [45941, 58060, 11277, 23401]),
+        );
         let [crv, cbu, cgu, cgv] = if full { full_set } else { limited };
         Self {
             cy: if full { 32768 } else { 38156 },
