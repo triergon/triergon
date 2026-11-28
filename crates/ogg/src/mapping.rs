@@ -345,9 +345,8 @@ pub(crate) struct Configuration {
     pub channels: Option<u8>,
     /// Theora's frame rate, numerator and denominator.
     pub frame_rate: Option<(u32, u32)>,
-    /// Raw Vorbis or Theora identification and comment packets until the setup header
-    /// arrives.
-    pending: Range<usize>,
+    /// Raw Vorbis or Theora identification packet until the headers are laced.
+    identification: Range<usize>,
     max_bytes: usize,
 }
 
@@ -366,7 +365,7 @@ impl Configuration {
                 config.sample_rate = Some(id.sample_rate);
                 config.channels = Some(id.channels);
                 config.append(packet)?;
-                config.pending = 0..packet.len();
+                config.identification = 0..packet.len();
             }
             Mapping::Opus => {
                 let head = OpusHead::parse(packet)?;
@@ -391,7 +390,7 @@ impl Configuration {
                 let id = TheoraIdentification::parse(packet)?;
                 config.frame_rate = Some((id.frame_numerator, id.frame_denominator));
                 config.append(packet)?;
-                config.pending = 0..packet.len();
+                config.identification = 0..packet.len();
                 config.timeline = Timeline::Theora {
                     shift: id.keyframe_shift,
                     count: u8::from(id.revision == 0),
@@ -426,7 +425,7 @@ impl Configuration {
             sample_rate: None,
             channels: None,
             frame_rate: None,
-            pending: 0..0,
+            identification: 0..0,
             max_bytes,
         }
     }
@@ -449,7 +448,6 @@ impl Configuration {
             Headers::Vorbis(1) | Headers::Theora(1) => {
                 let start = self.bytes.len();
                 self.append(packet)?;
-                self.pending.end = self.bytes.len();
                 self.comments = Some(start..self.bytes.len());
             }
             Headers::Vorbis(_) => {
@@ -483,14 +481,12 @@ impl Configuration {
     /// Replace the raw identification and comment packets with the three headers
     /// Xiph-laced.
     fn lace_xiph(&mut self, setup: &[u8]) -> Result<()> {
-        let comments = self
-            .comments
-            .clone()
-            .ok_or(Error::Invalid("Xiph comment header"))?;
-        let identification = self.pending.start..comments.start;
+        let identification = &self.identification;
+        let comments = identification.end..self.bytes.len();
+        debug_assert_eq!(self.comments.as_ref(), Some(&comments));
         let lace = |size: usize| size / 255 + 1;
         let prefix = 1 + lace(identification.len()) + lace(comments.len());
-        let total = prefix + self.pending.len() + setup.len();
+        let total = prefix + self.bytes.len() + setup.len();
         if total > self.max_bytes {
             return Err(Error::Limit {
                 requested: total,
@@ -506,12 +502,12 @@ impl Configuration {
             }
             laced.try_extend_from_slice(&[(size % 255) as u8])?;
         }
-        laced.try_extend_from_slice(&self.bytes[self.pending.clone()])?;
+        laced.try_extend_from_slice(&self.bytes)?;
         laced.try_extend_from_slice(setup)?;
         self.comments = Some(prefix + comments.start..prefix + comments.end);
         self.configuration = 0..laced.len();
         self.bytes = laced;
-        self.pending = 0..0;
+        self.identification = 0..0;
         Ok(())
     }
 
