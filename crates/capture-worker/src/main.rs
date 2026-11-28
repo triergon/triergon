@@ -1,18 +1,4 @@
-//! Harness worker for the capture pipeline. Same command line as
-//! the capture build of harness/reference.c:
-//!
-//! ```text
-//!   capture-worker convert  <w> <h> <flip> <frames> <in.rgba> <out.yuv>
-//!   capture-worker recon    <w> <h> <flip> <frames> <bitrate> <in.rgba> <out.yuv>
-//!   capture-worker pipeline <w> <h> <flip> <frames> <bitrate> <in.rgba> <out.ts>
-//!   capture-worker memory   <w> <h> <flip> <frames> <bitrate> <in.rgba>
-//!   capture-worker bench    <in.rgba> <iterations> <w> <h> <flip> <frames> <bitrate>
-//! ```
-//!
-//! `bench` takes the harness's timing command line (input and iterations
-//! first) and reports totals over its sessions, as every timed worker does.
-//! `bench` and `memory` feed every frame's bytes to a hashing sink that keeps
-//! nothing, exactly like the reference worker.
+#![doc = include_str!("../README.md")]
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), no_main)]
 
