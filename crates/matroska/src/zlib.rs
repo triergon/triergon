@@ -1,7 +1,12 @@
 //! Independent bounded zlib/DEFLATE reader, specified by RFC 1950 and RFC 1951.
 //! No preset dictionary is available in Matroska ContentCompression.
-// The public items are reachable through `reference_trace::zlib`.
-#![cfg_attr(not(feature = "reference-trace"), allow(unreachable_pub))]
+#![cfg_attr(
+    not(feature = "reference-trace"),
+    allow(
+        unreachable_pub,
+        reason = "public types are exported by the reference trace feature"
+    )
+)]
 use crate::{Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 

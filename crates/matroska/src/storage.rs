@@ -1,4 +1,4 @@
-//! Immutable charged compatibility views. Cloning these handles shares storage.
+//! Immutable views of charged storage. Cloning a view shares its allocation.
 use crate::{Error, Result};
 use std::ops::{Deref, DerefMut, Range};
 use triergon_core::{Budget, BudgetVec, Bytes};

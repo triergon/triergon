@@ -1,7 +1,5 @@
-//! Actual asynchronous Cue target validation through the EXISTING envelope and
-//! its sole InputCursor. The complete referenced batch validates before a RAP
-//! can qualify. A result positions a replay range. The root independently proves
-//! CodecState history before publishing a Seek receipt; this job proves the RAP.
+//! Validates a cue target through the envelope reader. The referenced batch must
+//! be valid before its random-access point can position a replay range.
 use super::Cue;
 use crate::configuration::Configuration;
 use crate::packet::batch::PacketBatchJob;

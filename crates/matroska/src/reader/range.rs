@@ -1,4 +1,4 @@
-//! One finite metadata range on the reader's EXISTING InputCursor. No owned I/O.
+//! Reads one finite metadata range through the reader's input cursor.
 use crate::step::Required;
 use crate::{Error, Result, ebml, element::ElementHeader, step::ParseStep, storage::SharedBytes};
 use std::sync::atomic::AtomicBool;
