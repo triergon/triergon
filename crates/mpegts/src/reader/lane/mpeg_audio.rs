@@ -321,6 +321,7 @@ impl FreeFormat {
         let header = self
             .header(0)
             .ok_or(Error::Invalid("free-format MPEG audio header changed"))?;
+        // Returning the spacing from discovery added 0.148% to unlabelled DTS instructions.
         let Some(base) = self.base else {
             return Err(Error::Invalid("free-format MPEG audio spacing"));
         };
