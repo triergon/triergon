@@ -228,7 +228,9 @@ impl FrameDecoder {
         &mut self,
         data: &[u8],
         out: &mut AudioFrame,
-    ) -> Result<(), DecodeError> {
+    ) -> Result<triergon_codec::Concealment, DecodeError> {
+        use triergon_codec::Concealment;
+
         let (mut f, mut br) = self.begin_frame(data)?;
         let mut nsubs_all = [0u8; 8];
         nsubs_all[..f.set.nch].copy_from_slice(&f.set.nsubs[..f.set.nch]);
@@ -259,14 +261,15 @@ impl FrameDecoder {
             xch = true;
         }
         self.prev_xch = xch;
-        let x96 = if f.h.extension_present
-            && f.h.extension_type == ExtensionAudio::X96
-            && let Some(pos) = find_x96(f.data, core_end)
-        {
-            self.x96
-                .decode(&f, pos, &self.budget, self.synthesis.prev_x96, self.policy)?
-        } else {
-            None
+        let x96_pos = (f.h.extension_present && f.h.extension_type == ExtensionAudio::X96)
+            .then(|| find_x96(f.data, core_end))
+            .flatten();
+        let x96 = match x96_pos {
+            Some(pos) => {
+                self.x96
+                    .decode(&f, pos, &self.budget, self.synthesis.prev_x96, self.policy)?
+            }
+            None => None,
         };
         let have_x96 = x96.is_some();
         // Charge all output and synthesis storage before committing any more history.
@@ -308,7 +311,24 @@ impl FrameDecoder {
                 .synthesize_lfe(out, lp, &f, have_x96, self.policy);
         }
 
-        Ok(())
+        let mut concealment = Concealment::default();
+        if f.h.crc_present {
+            concealment.insert(Concealment::CHECKSUM_UNVERIFIED);
+        }
+        if f.h.extension_present {
+            match f.h.extension_type {
+                ExtensionAudio::Xch if !xch => concealment.insert(Concealment::EXTENSION_MISSING),
+                ExtensionAudio::X96 if !have_x96 => concealment.insert(if x96_pos.is_some() {
+                    Concealment::EXTENSION_SKIPPED
+                } else {
+                    Concealment::EXTENSION_MISSING
+                }),
+                ExtensionAudio::Xxch => concealment.insert(Concealment::EXTENSION_MISSING),
+                ExtensionAudio::Other => concealment.insert(Concealment::EXTENSION_SKIPPED),
+                _ => {}
+            }
+        }
+        Ok(concealment)
     }
 
     /// Frame header and primary audio coding header, and the history continuity rule.

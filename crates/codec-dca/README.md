@@ -27,6 +27,9 @@ fn decode_frames<'a>(frames: impl IntoIterator<Item = &'a [u8]>) -> Result<(), D
 extension substreams and writes interleaved f32le. `--reference-prototype` selects
 the reference policy for PCM comparisons.
 
+The `AudioDecoder` report marks signalled but unchecked CRCs and core extensions
+that are missing or skipped.
+
 ## Supported
 
 | Area | Coverage |

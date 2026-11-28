@@ -32,7 +32,7 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, 
 
 use compat::ffmpeg::Policy;
 use frame::FrameDecoder;
-use triergon_codec::{AudioDecoder, BudgetVec, Decoded};
+use triergon_codec::{AudioDecoder, BudgetVec, Concealment, Decoded};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,14 +116,22 @@ impl Decoder {
     /// Refuses malformed core frames, unsupported extensions and frames that exceed
     /// the decoder's storage limit.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        let result = self.decode_frame(au, out);
+        self.decode_frame(au, out).map(drop)
+    }
+
+    fn decode_frame(
+        &mut self,
+        au: &[u8],
+        out: &mut AudioFrame,
+    ) -> Result<Concealment, DecodeError> {
+        let result = self.decode_core(au, out);
         if result.is_err() {
             out.clear();
         }
         result
     }
 
-    fn decode_frame(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
+    fn decode_core(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
         // A failed frame is dropped without touching the synthesis, LFE or ADPCM history,
         // so the next frame continues as if the failed one were absent (FFmpeg's
         // behaviour; checked with the synthetic `bad_dsync5` stream).
@@ -140,8 +148,10 @@ impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
     fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
-        Decoder::decode(self, au, out)?;
-        Ok(Decoded::default())
+        Ok(Decoded {
+            downmix: None,
+            concealment: self.decode_frame(au, out)?,
+        })
     }
 
     fn reset(&mut self) {

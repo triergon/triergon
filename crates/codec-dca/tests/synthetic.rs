@@ -17,6 +17,7 @@ mod tables;
 #[path = "../src/vq.rs"]
 mod vq;
 
+use triergon_codec::{AudioDecoder, Concealment};
 use triergon_codec_dca::{AudioFrame, Budget, DecodeError, Decoder, Error, Limits, Packing};
 
 fn scenario(name: &str) -> Vec<u8> {
@@ -212,9 +213,31 @@ fn reset_restores_fresh_state() {
 
 #[test]
 fn x96_invalid_revision_falls_back_to_core() {
-    let d = harness::decode_all(&harness::split(&scenario("x96_rev9")));
-    assert!(d.errors.is_empty());
-    assert_eq!(d.sample_rate, 48000);
+    let stream = scenario("x96_rev9");
+    let mut frame = AudioFrame::default();
+    for unit in harness::split(&stream) {
+        let decoded = AudioDecoder::decode(&mut Decoder::new(), unit, &mut frame).unwrap();
+        assert_eq!(decoded.concealment, Concealment::EXTENSION_SKIPPED);
+        assert_eq!(frame.sample_rate, 48_000);
+    }
+}
+
+#[test]
+fn reports_unchecked_crc_and_a_missing_core_extension() {
+    let mut coded = synth::Frame::new(2, 2, 16);
+    coded.silent_subframe(2);
+    let mut decoder = Decoder::new();
+    let mut frame = AudioFrame::default();
+    let dec = AudioDecoder::decode(&mut decoder, &synth::write_frame(&coded), &mut frame).unwrap();
+    assert!(dec.concealment.is_clean());
+
+    coded.cpf = true; // the synthetic writer fills the CRC words with zeros
+    coded.ext_audio = true; // advertises an XCh extension without an XCh payload
+    let dec = AudioDecoder::decode(&mut decoder, &synth::write_frame(&coded), &mut frame).unwrap();
+    let mut expected = Concealment::CHECKSUM_UNVERIFIED;
+    expected.insert(Concealment::EXTENSION_MISSING);
+    assert_eq!(dec.concealment, expected);
+    assert_ne!(frame.samples_per_channel, 0);
 }
 
 #[test]
