@@ -124,6 +124,15 @@ struct Split {
     invert: bool,
 }
 
+/// The shape parameters carried from a band to each recursive partition.
+#[derive(Clone, Copy)]
+struct Shape {
+    blocks: u32,
+    depth: SplitDepth,
+    gain: f32,
+    fill: u32,
+}
+
 /// Frame-wide parameters of band decoding.
 pub(super) struct BandParams<'a> {
     pub(super) bands: Range<usize>,
@@ -245,24 +254,28 @@ pub(super) fn decode(
                 x_cm = state.band(
                     xb,
                     b / 2,
-                    blocks,
                     lowband,
-                    SplitDepth::from_scale(lm),
                     out_x,
-                    1.0,
-                    x_cm,
+                    Shape {
+                        blocks: blocks as u32,
+                        depth: SplitDepth::from_scale(lm),
+                        gain: 1.0,
+                        fill: x_cm,
+                    },
                 );
                 let lowband = fold_source(&mut lowband_scratch, norm_y, fold_from, n);
                 let out_y = Some(&mut norm_y[out]);
                 y_cm = state.band(
                     &mut y[lo..lo + n],
                     b / 2,
-                    blocks,
                     lowband,
-                    SplitDepth::from_scale(lm),
                     out_y,
-                    1.0,
-                    y_cm,
+                    Shape {
+                        blocks: blocks as u32,
+                        depth: SplitDepth::from_scale(lm),
+                        gain: 1.0,
+                        fill: y_cm,
+                    },
                 );
             }
             Some(y) => {
@@ -272,11 +285,14 @@ pub(super) fn decode(
                     xb,
                     yb,
                     b,
-                    blocks,
                     lowband,
-                    SplitDepth::from_scale(lm),
                     &mut norm_x[out],
-                    x_cm | y_cm,
+                    Shape {
+                        blocks: blocks as u32,
+                        depth: SplitDepth::from_scale(lm),
+                        gain: 1.0,
+                        fill: x_cm | y_cm,
+                    },
                 );
                 y_cm = x_cm;
             }
@@ -286,12 +302,14 @@ pub(super) fn decode(
                 x_cm = state.band(
                     xb,
                     b,
-                    blocks,
                     lowband,
-                    SplitDepth::from_scale(lm),
                     out_x,
-                    1.0,
-                    x_cm,
+                    Shape {
+                        blocks: blocks as u32,
+                        depth: SplitDepth::from_scale(lm),
+                        gain: 1.0,
+                        fill: x_cm,
+                    },
                 );
                 y_cm = x_cm;
             }
@@ -393,21 +411,15 @@ impl Bands<'_, '_> {
     }
 
     /// Decode the split angle of a band of `n` bins per half (`compute_theta`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the split state of RFC 6716's reference decoder"
-    )]
     fn theta(
         &mut self,
         n: usize,
         b: i32,
-        blocks: usize,
         blocks0: usize,
-        lm: i32,
         stereo: bool,
-        fill: &mut u32,
+        shape: &mut Shape,
     ) -> Split {
-        let pulse_cap = LOG_N[self.band] + lm * (1 << BITRES);
+        let pulse_cap = LOG_N[self.band] + shape.depth.scale() * (1 << BITRES);
         let offset = (pulse_cap >> 1) - if stereo && n == 2 { 16 } else { 4 };
         let mut qn = quantisation_steps(n, b, offset, pulse_cap, stereo);
         if stereo && self.band >= self.intensity {
@@ -429,14 +441,14 @@ impl Bands<'_, '_> {
             invert = b > 2 << BITRES && self.remaining_bits > 2 << BITRES && self.rc.bit_logp(2);
         }
         let used = self.rc.tell_frac() - tell;
-        let mask = (1u32 << blocks) - 1;
+        let mask = (1u32 << shape.blocks) - 1;
         let (imid, iside, delta) = match itheta {
             0 => {
-                *fill &= mask;
+                shape.fill &= mask;
                 (32767, 0, -16384)
             }
             16384 => {
-                *fill &= mask << blocks;
+                shape.fill &= mask << shape.blocks;
                 (0, 32767, 16384)
             }
             _ => {
@@ -497,21 +509,18 @@ impl Bands<'_, '_> {
 
     /// A mono band with its time-frequency change (`quant_band`): `lowband` is a private
     /// copy of the folding source, transformed alongside.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the band state of RFC 6716's reference decoder"
-    )]
     fn band(
         &mut self,
         x: &mut [f32],
         b: i32,
-        blocks: usize,
         mut lowband: Option<&mut [f32]>,
-        depth: SplitDepth,
         lowband_out: Option<&mut [f32]>,
-        gain: f32,
-        mut fill: u32,
+        mut shape: Shape,
     ) -> u32 {
+        let Shape {
+            blocks, mut fill, ..
+        } = shape;
+        let blocks = blocks as usize;
         let n0 = x.len();
         if n0 == 1 {
             return self.single(x, None, lowband_out);
@@ -552,7 +561,9 @@ impl Bands<'_, '_> {
             deinterleave(lowband, n0, stride, long_blocks, &mut self.reorder);
         }
 
-        let mut cm = self.partition(x, b, blocks0, lowband.as_deref(), depth, gain, fill);
+        shape.blocks = blocks0 as u32;
+        shape.fill = fill;
+        let mut cm = self.partition(x, b, lowband.as_deref(), shape);
 
         // Undo the reordering and the time-frequency changes.
         if blocks0 > 1 {
@@ -585,20 +596,20 @@ impl Bands<'_, '_> {
 
     /// A mono band or half band: split while the bits exceed what one codebook can use,
     /// then decode pulses or fold (`quant_partition`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the band state of RFC 6716's reference decoder"
-    )]
     fn partition(
         &mut self,
         x: &mut [f32],
         mut b: i32,
-        blocks: usize,
         lowband: Option<&[f32]>,
-        depth: SplitDepth,
-        gain: f32,
-        mut fill: u32,
+        shape: Shape,
     ) -> u32 {
+        let Shape {
+            blocks,
+            depth,
+            gain,
+            mut fill,
+        } = shape;
+        let blocks = blocks as usize;
         let n = x.len();
         if n == 1 {
             return self.single(x, None, None);
@@ -610,15 +621,22 @@ impl Bands<'_, '_> {
                 fill = (fill & 1) | (fill << 1);
             }
             let split_blocks = (blocks + 1) >> 1;
-            let split = self.theta(
-                half,
-                b,
-                split_blocks,
-                blocks,
-                depth.scale(),
-                false,
-                &mut fill,
-            );
+            let mut reduced = Shape {
+                blocks: split_blocks as u32,
+                depth,
+                gain,
+                fill,
+            };
+            let split = self.theta(half, b, blocks, false, &mut reduced);
+            let first_shape = Shape {
+                gain: gain * split.mid,
+                ..reduced
+            };
+            let second_shape = Shape {
+                gain: gain * split.side,
+                fill: reduced.fill >> split_blocks,
+                ..reduced
+            };
             b -= split.used;
             let mut delta = split.delta;
             // More bits for low-energy blocks of transients.
@@ -643,51 +661,19 @@ impl Bands<'_, '_> {
             let rebalance = self.remaining_bits;
             let mut cm;
             if mbits >= sbits {
-                cm = self.partition(
-                    first,
-                    mbits,
-                    split_blocks,
-                    low_first,
-                    depth,
-                    gain * split.mid,
-                    fill,
-                );
+                cm = self.partition(first, mbits, low_first, first_shape);
                 let rebalance = mbits - (rebalance - self.remaining_bits);
                 if rebalance > 3 << BITRES && split.itheta != 0 {
                     sbits += rebalance - (3 << BITRES);
                 }
-                cm |= self.partition(
-                    second,
-                    sbits,
-                    split_blocks,
-                    low_second,
-                    depth,
-                    gain * split.side,
-                    fill >> split_blocks,
-                ) << shift;
+                cm |= self.partition(second, sbits, low_second, second_shape) << shift;
             } else {
-                cm = self.partition(
-                    second,
-                    sbits,
-                    split_blocks,
-                    low_second,
-                    depth,
-                    gain * split.side,
-                    fill >> split_blocks,
-                ) << shift;
+                cm = self.partition(second, sbits, low_second, second_shape) << shift;
                 let rebalance = sbits - (rebalance - self.remaining_bits);
                 if rebalance > 3 << BITRES && split.itheta != 16384 {
                     mbits += rebalance - (3 << BITRES);
                 }
-                cm |= self.partition(
-                    first,
-                    mbits,
-                    split_blocks,
-                    low_first,
-                    depth,
-                    gain * split.mid,
-                    fill,
-                );
+                cm |= self.partition(first, mbits, low_first, first_shape);
             }
             return cm;
         }
@@ -749,27 +735,26 @@ impl Bands<'_, '_> {
     }
 
     /// A stereo band: mid and side, or intensity stereo (`quant_band_stereo`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the band state of RFC 6716's reference decoder"
-    )]
     fn stereo(
         &mut self,
         x: &mut [f32],
         y: &mut [f32],
         mut b: i32,
-        blocks: usize,
         lowband: Option<&mut [f32]>,
-        depth: SplitDepth,
         lowband_out: &mut [f32],
-        mut fill: u32,
+        mut shape: Shape,
     ) -> u32 {
         let n = x.len();
         if n == 1 {
             return self.single(x, Some(y), Some(lowband_out));
         }
-        let orig_fill = fill;
-        let split = self.theta(n, b, blocks, blocks, depth.scale(), true, &mut fill);
+        let original = shape;
+        let split = self.theta(n, b, shape.blocks as usize, true, &mut shape);
+        let side = Shape {
+            gain: split.side,
+            fill: shape.fill >> shape.blocks,
+            ..shape
+        };
         b -= split.used;
         let cm;
         if n == 2 {
@@ -792,16 +777,7 @@ impl Bands<'_, '_> {
                 };
                 // The folding source is the side when it has the larger gain; the fill
                 // before the angle's masking folds it.
-                cm = self.band(
-                    x2,
-                    mbits,
-                    blocks,
-                    lowband,
-                    depth,
-                    Some(lowband_out),
-                    1.0,
-                    orig_fill,
-                );
+                cm = self.band(x2, mbits, lowband, Some(lowband_out), original);
                 y2[0] = -sign * x2[1];
                 y2[1] = sign * x2[0];
             }
@@ -818,56 +794,20 @@ impl Bands<'_, '_> {
             let rebalance = self.remaining_bits;
             // The mid keeps unit gain: it is the folding source of later bands.
             if mbits >= sbits {
-                let mut c = self.band(
-                    x,
-                    mbits,
-                    blocks,
-                    lowband,
-                    depth,
-                    Some(lowband_out),
-                    1.0,
-                    fill,
-                );
+                let mut c = self.band(x, mbits, lowband, Some(lowband_out), shape);
                 let rebalance = mbits - (rebalance - self.remaining_bits);
                 if rebalance > 3 << BITRES && split.itheta != 0 {
                     sbits += rebalance - (3 << BITRES);
                 }
-                c |= self.band(
-                    y,
-                    sbits,
-                    blocks,
-                    None,
-                    depth,
-                    None,
-                    split.side,
-                    fill >> blocks,
-                );
+                c |= self.band(y, sbits, None, None, side);
                 cm = c;
             } else {
-                let mut c = self.band(
-                    y,
-                    sbits,
-                    blocks,
-                    None,
-                    depth,
-                    None,
-                    split.side,
-                    fill >> blocks,
-                );
+                let mut c = self.band(y, sbits, None, None, side);
                 let rebalance = sbits - (rebalance - self.remaining_bits);
                 if rebalance > 3 << BITRES && split.itheta != 16384 {
                     mbits += rebalance - (3 << BITRES);
                 }
-                c |= self.band(
-                    x,
-                    mbits,
-                    blocks,
-                    lowband,
-                    depth,
-                    Some(lowband_out),
-                    1.0,
-                    fill,
-                );
+                c |= self.band(x, mbits, lowband, Some(lowband_out), shape);
                 cm = c;
             }
             merge(x, y, split.mid);
