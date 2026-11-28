@@ -24,12 +24,19 @@ pub(crate) struct ValidatedCue {
     pub unchanged_state_prefix: bool,
 }
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the validating phase owns one bounded packet batch inline"
+)]
 enum Phase {
     Begin,
     Envelope,
-    Batch,
-    Drain,
-    Replay,
+    Batch {
+        job: PacketBatchJob,
+        location: ReplayLocation,
+        matched: bool,
+    },
+    Replay(ReplayLocation),
     Done(ValidatedCue),
 }
 #[derive(Debug)]
@@ -49,8 +56,6 @@ pub(crate) struct CueValidationJob {
     relative: Option<u64>,
     cluster_time: Option<u64>,
     blocks: u64,
-    batch: Option<PacketBatchJob>,
-    location: Option<ReplayLocation>,
     first: bool,
     failed: bool,
     segment_data: Option<u64>,
@@ -112,8 +117,6 @@ impl CueValidationJob {
             relative: None,
             cluster_time: None,
             blocks: 0,
-            batch: None,
-            location: None,
             first: true,
             failed: false,
             segment_data: None,
@@ -125,20 +128,21 @@ impl CueValidationJob {
         self
     }
     fn step_batch(
-        &mut self,
+        batch: &mut PacketBatchJob,
+        configuration: &mut Configuration,
+        saw_state_change: &mut bool,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<crate::packet::batch::TypedPacket>> {
-        let batch = self.batch.as_mut().required("missing cue packet batch")?;
-        if let Some(configuration) = batch.take_configuration_change() {
-            self.saw_state_change = true;
-            self.configuration = configuration;
+        if let Some(change) = batch.take_configuration_change() {
+            *saw_state_change = true;
+            *configuration = change;
         }
         let step = batch.step(work, cancel)?;
         if matches!(&step, ParseStep::Event(packet)
             if packet.group.as_ref().is_some_and(|group| group.codec_state().is_some()))
         {
-            self.saw_state_change = true;
+            *saw_state_change = true;
         }
         Ok(step)
     }
@@ -189,7 +193,7 @@ impl CueValidationJob {
     ) -> Result<ParseStep<ValidatedCue>> {
         loop {
             check(cancel)?;
-            match self.phase {
+            match &mut self.phase {
                 Phase::Begin => {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
@@ -248,9 +252,8 @@ impl CueValidationJob {
                                         .required("Block before Cluster Timestamp")?;
                                     self.blocks =
                                         self.blocks.checked_add(1).ok_or(Error::Overflow)?;
-                                    self.location = Some(
-                                        reader.block_replay_location(header, self.cluster_time)?,
-                                    );
+                                    let replay =
+                                        reader.block_replay_location(header, self.cluster_time)?;
                                     self.first = true;
                                     let location = match (header.id, self.segment_data) {
                                         (BLOCK_GROUP, Some(segment_data)) => {
@@ -263,7 +266,7 @@ impl CueValidationJob {
                                         }
                                         _ => None,
                                     };
-                                    self.batch = Some(PacketBatchJob::new(
+                                    let job = PacketBatchJob::new(
                                         data,
                                         header.id == SIMPLE_BLOCK,
                                         location,
@@ -272,8 +275,12 @@ impl CueValidationJob {
                                         self.configuration.clone(),
                                         self.limits,
                                         &self.pool,
-                                    )?);
-                                    self.phase = Phase::Batch;
+                                    )?;
+                                    self.phase = Phase::Batch {
+                                        job,
+                                        location: replay,
+                                        matched: false,
+                                    };
                                 }
                                 _ => (),
                             }
@@ -290,17 +297,24 @@ impl CueValidationJob {
                         other => return crate::step::pending(other),
                     }
                 }
-                Phase::Batch => match self.step_batch(work, cancel)? {
+                Phase::Batch {
+                    job,
+                    location,
+                    matched,
+                } => match Self::step_batch(
+                    job,
+                    &mut self.configuration,
+                    &mut self.saw_state_change,
+                    work,
+                    cancel,
+                )? {
+                    ParseStep::Event(_) if *matched => (),
                     ParseStep::Event(packet) => {
                         if self.first
                             && packet.packet.track == self.track
                             && packet.packet.keyframe
                             && packet.packet.pts_ns == Some(self.wanted)
                         {
-                            let location = self
-                                .location
-                                .as_ref()
-                                .required("missing cue block location")?;
                             if self.relative.is_some_and(|p| p != location.block_offset())
                                 || self.cue.block.is_some_and(|n| n != self.blocks)
                             {
@@ -347,34 +361,24 @@ impl CueValidationJob {
                                     ));
                                 }
                             }
-                            self.phase = Phase::Drain;
+                            *matched = true;
                         } else {
                             self.first = false;
                         }
                     }
                     ParseStep::Finished => {
-                        self.batch = None;
-                        self.location = None;
-                        self.phase = Phase::Envelope;
+                        self.phase = if *matched {
+                            Phase::Replay(location.clone())
+                        } else {
+                            Phase::Envelope
+                        };
                     }
                     other => return crate::step::pending(other),
                 },
-                Phase::Drain => match self.step_batch(work, cancel)? {
-                    ParseStep::Event(_) => (),
-                    ParseStep::Finished => {
-                        self.batch = None;
-                        self.phase = Phase::Replay;
-                    }
-                    other => return crate::step::pending(other),
-                },
-                Phase::Replay => {
+                Phase::Replay(location) => {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    let location = self
-                        .location
-                        .as_ref()
-                        .required("missing validated cue location")?;
                     let cluster_time = if self.whole_cluster {
                         reader.begin_internal_cluster_range(
                             location.checkpoint(),
@@ -393,13 +397,19 @@ impl CueValidationJob {
                         unchanged_state_prefix: !self.saw_state_change,
                     });
                 }
-                Phase::Done(ref cue) => return Ok(ParseStep::Event(cue.clone())),
+                Phase::Done(cue) => return Ok(ParseStep::Event(cue.clone())),
             }
         }
     }
 }
 
-crate::storage::usage::storage!(CueValidationJob, |s| [s.configuration, s.batch]);
+crate::storage::usage::storage!(CueValidationJob, |s| [
+    s.configuration,
+    match &s.phase {
+        Phase::Batch { job, .. } => Some(job),
+        _ => None,
+    }
+]);
 
 #[cfg(test)]
 mod tests;
