@@ -617,7 +617,7 @@ pub(crate) fn apply_mmcos(
                 }
             }
             Mmco::LongTermUnused { long_term_pic_num } => {
-                remove_long_term_picture(dpb, cur, nums, long_term_pic_num)
+                remove_long_term_picture(dpb, cur, nums, long_term_pic_num);
             }
             Mmco::ShortTermToLongTerm {
                 difference_minus1,
