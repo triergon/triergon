@@ -87,9 +87,10 @@ the pre-skip or other container trims.
   side sample into a mid-only frame (RFC 6716 section 4.2.8). For reference PCM,
   `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` delays mono by two
   samples and clears the carried side sample.
-- SILK bandwidth expansion rounds filter coefficients without the RFC range-limiting
-  step. Changing the SILK rate resets prediction and stereo history by default.
-  Reference mode carries that history across the rate change.
+- SILK bandwidth expansion truncates coefficient products by default. Reference
+  mode rounds the products. Neither policy performs the initial coefficient
+  range-limiting pass. Changing the SILK rate resets prediction and stereo history
+  by default. Reference mode carries that history across the rate change.
 - With the default policy, wideband SILK after a hybrid frame includes the CELT
   overlap over the first 2.5 ms (RFC 6716 section 4.5). Reference mode omits this
   overlap.

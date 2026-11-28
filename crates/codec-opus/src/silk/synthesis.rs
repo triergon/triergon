@@ -8,6 +8,7 @@ use super::lpc;
 use super::ltp::Ltp;
 use super::nlsf::{self, Nlsf};
 use super::{Bandwidth, MAX_FRAME, MAX_ORDER};
+use crate::compat::ffmpeg::Policy;
 
 /// Output history kept for rewhitening: 20 ms at 16 kHz, more than the longest pitch lag
 /// (18 ms) plus the filter orders need.
@@ -27,6 +28,7 @@ pub(super) struct ChannelState {
     lpc: [f32; MAX_ORDER],
     prev_nlsf: Nlsf,
     prev_log_gain: i32,
+    pub(super) policy: Policy,
     /// No previous frame to interpolate LSFs from.
     after_reset: bool,
 }
@@ -38,13 +40,17 @@ impl ChannelState {
             lpc: [0.0; MAX_ORDER],
             prev_nlsf: [0; MAX_ORDER],
             prev_log_gain: RESET_LOG_GAIN,
+            policy: Policy::default(),
             after_reset: true,
         }
     }
 
     /// Returns the channel to silence, clearing prediction and gain history.
     pub(super) fn reset(&mut self) {
-        *self = ChannelState::new();
+        *self = ChannelState {
+            policy: self.policy,
+            ..ChannelState::new()
+        };
     }
 
     /// Decode one SILK frame of `subframes` subframes from its side information and
@@ -73,10 +79,16 @@ impl ChannelState {
         let nlsf = info.nlsf.decode(codebook);
         let interpolate = subframes == 4 && info.interpolation_q2 < 4 && !self.after_reset;
         let filters = {
-            let second = Predictor::new(&lpc::from_nlsf(&nlsf[..order], codebook.ordering), order);
+            let second = Predictor::new(
+                &lpc::from_nlsf(&nlsf[..order], codebook.ordering, self.policy),
+                order,
+            );
             let first = if interpolate {
                 let lsf = nlsf::interpolate(&self.prev_nlsf, &nlsf, info.interpolation_q2, order);
-                Predictor::new(&lpc::from_nlsf(&lsf[..order], codebook.ordering), order)
+                Predictor::new(
+                    &lpc::from_nlsf(&lsf[..order], codebook.ordering, self.policy),
+                    order,
+                )
             } else {
                 second
             };

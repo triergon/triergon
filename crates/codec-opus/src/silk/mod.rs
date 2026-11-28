@@ -264,6 +264,9 @@ impl SilkDecoder {
 
     pub(crate) fn set_policy(&mut self, policy: Policy) {
         self.policy = policy;
+        for channel in &mut self.channels {
+            channel.policy = policy;
+        }
     }
 
     /// Drop all signal history (RFC 6716 section 4.5.2, with the stereo state reset of

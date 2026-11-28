@@ -1,22 +1,17 @@
 //! Conversion of normalized LSFs into a stable short-term prediction filter (RFC 6716
 //! sections 4.2.7.5.6 and 4.2.7.5.8). Every step is integer arithmetic so that all decoders
 //! reproduce the same filter.
-//!
-//! Two steps follow FFmpeg rather than the RFC, because the decoded output is compared with
-//! FFmpeg's and filters close to instability are sensitive to the last bit: the range
-//! limiting of section 4.2.7.5.7 is not applied (the Q12 coefficients are kept in 16 bits,
-//! wrapping, and such a filter fails the stability check and is bandwidth expanded like any
-//! other), and the bandwidth expansion rounds its products where the RFC truncates.
 
 use super::MAX_ORDER;
 use super::tables::COS_Q12;
+use crate::compat::ffmpeg::Policy;
 
 /// Q12 prediction coefficients; the first `order` entries are used.
 pub(super) type LpcQ12 = [i16; MAX_ORDER];
 
 /// The prediction filter for the LSFs `nlsf` (one entry per coefficient), with the
 /// cosine evaluation order `ordering`.
-pub(super) fn from_nlsf(nlsf: &[i16], ordering: &[u8]) -> LpcQ12 {
+pub(super) fn from_nlsf(nlsf: &[i16], ordering: &[u8], policy: Policy) -> LpcQ12 {
     let order = nlsf.len();
     let half = order / 2;
 
@@ -47,7 +42,7 @@ pub(super) fn from_nlsf(nlsf: &[i16], ordering: &[u8]) -> LpcQ12 {
         if is_stable(&a_q12[..order]) {
             break;
         }
-        bandwidth_expand(a32_q17, 65536 - (2 << round));
+        bandwidth_expand(a32_q17, 65536 - (2 << round), policy);
         a_q12 = to_q12(a32_q17);
     }
     a_q12
@@ -71,11 +66,15 @@ fn polynomial(cos_q17: &[i64], start: usize, half: usize) -> [i64; MAX_ORDER / 2
     out
 }
 
-/// `silk_bwexpander_32`, rounded: scale coefficient k by `chirp_q16^(k + 1)`.
-fn bandwidth_expand(a32_q17: &mut [i64], chirp_q16: i64) {
+/// Scales coefficient k by `chirp_q16^(k + 1)` (RFC 6716 section 4.2.7.5.7).
+fn bandwidth_expand(a32_q17: &mut [i64], chirp_q16: i64, policy: Policy) {
+    let rounding = match policy {
+        Policy::Specification => 0,
+        Policy::Reference => 32768,
+    };
     let mut chirp = chirp_q16;
     for a in a32_q17 {
-        *a = (*a * chirp + 32768) >> 16;
+        *a = (*a * chirp + rounding) >> 16;
         chirp = (chirp * chirp_q16 + 32768) >> 16;
     }
 }
@@ -170,7 +169,7 @@ mod tests {
             let nlsf: Vec<i16> = (1..=order)
                 .map(|k| (k * 32768 / (order + 1)) as i16)
                 .collect();
-            let a = from_nlsf(&nlsf, ordering);
+            let a = from_nlsf(&nlsf, ordering, Policy::Reference);
             assert!(a[..order].iter().all(|&c| c.abs() <= 8), "{a:?}");
         }
     }
@@ -186,7 +185,7 @@ mod tests {
                 for residual in [-10i8, -3, 0, 4, 10] {
                     let indices = NlsfIndices::for_test(stage1, residual);
                     let lsf = indices.decode(codebook);
-                    let a = from_nlsf(&lsf[..codebook.order], ordering);
+                    let a = from_nlsf(&lsf[..codebook.order], ordering, Policy::Reference);
                     assert!(is_stable(&a[..codebook.order]));
                     assert!(response_energy(&a[..codebook.order]) < 1.0e5);
                 }
@@ -202,7 +201,7 @@ mod tests {
             *value = (1500 + (k / 2) * 3800 + (k % 2) * 3) as i16;
         }
         nlsf::stabilize(&mut lsf, &super::super::tables::NLSF_MIN_SPACING_WB);
-        let a = from_nlsf(&lsf, &NLSF_ORDERING_WB);
+        let a = from_nlsf(&lsf, &NLSF_ORDERING_WB, Policy::Reference);
         assert!(is_stable(&a));
         assert!(response_energy(&a) < 1.0e5);
     }
@@ -214,4 +213,13 @@ mod tests {
         assert!(!is_stable(&[-8191, -4095, 0, 0, 0, 0, 0, 0, 0, 0]));
         assert!(is_stable(&[2048, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
     }
+}
+#[test]
+fn bandwidth_expansion_truncates_coefficient_products_in_the_default_policy() {
+    let mut specification = [7, 7];
+    let mut reference = specification;
+    bandwidth_expand(&mut specification, 32768, Policy::Specification);
+    bandwidth_expand(&mut reference, 32768, Policy::Reference);
+    assert_eq!(specification, [3, 1]);
+    assert_eq!(reference, [4, 2]);
 }
