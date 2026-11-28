@@ -141,14 +141,11 @@ impl PatCollector {
                     .as_ref()
                     .ok_or(Error::Invalid("PAT build lost version"))?;
                 if build.number > u16::from(version.header.last_section_number) {
+                    let header = version.header;
                     let build = self
                         .building
                         .take()
                         .ok_or(Error::Invalid("PAT build missing"))?;
-                    let header = self.versions[build.slot]
-                        .as_ref()
-                        .ok_or(Error::Invalid("PAT version missing"))?
-                        .header;
                     match self.active {
                         Some(old) if old != build.slot => self.versions[old] = None,
                         _ => {}
@@ -222,40 +219,39 @@ impl PatCollector {
                 return Ok(TableStep::Done);
             }
             let identity = section.header;
-            let mut slot = None;
-            for (index, version) in self.versions.iter().enumerate() {
+            let mut matching = None;
+            let mut free = None;
+            for (index, version) in self.versions.iter_mut().enumerate() {
                 match version {
-                    Some(version)
+                    Some(version) => {
                         if version.header.extension == identity.extension
-                            && version.header.version == identity.version =>
-                    {
-                        if version.header.last_section_number != identity.last_section_number {
-                            return Err(Error::Invalid("PAT conflicting section count"));
+                            && version.header.version == identity.version
+                        {
+                            if version.header.last_section_number != identity.last_section_number {
+                                return Err(Error::Invalid("PAT conflicting section count"));
+                            }
+                            matching = Some((index, version));
+                            break;
                         }
-                        slot = Some(index);
-                        break;
                     }
-                    _ => {}
+                    empty => {
+                        if free.is_none() {
+                            free = Some((index, empty));
+                        }
+                    }
                 }
             }
-            let slot = if let Some(slot) = slot {
-                slot
+            let (slot, version) = if let Some(matching) = matching {
+                matching
             } else {
-                let index = self
-                    .versions
-                    .iter()
-                    .position(Option::is_none)
-                    .ok_or_else(version_limit)?;
-                self.versions[index] = Some(Version {
+                let (slot, free) = free.ok_or_else(version_limit)?;
+                let version = free.insert(Version {
                     header: identity,
                     sections: BudgetVec::new(&self.budget),
                     program_count: 0,
                 });
-                index
+                (slot, version)
             };
-            let version = self.versions[slot]
-                .as_mut()
-                .ok_or(Error::Invalid("PAT version missing"))?;
             if let Some(old) = version
                 .sections
                 .as_slice()
