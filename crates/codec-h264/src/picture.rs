@@ -97,12 +97,31 @@ pub(crate) struct Motion {
     pub(crate) ref_idx: [BudgetVec<i8>; 2],
     pub(crate) ref_id: [BudgetVec<i32>; 2],
     /// Per MB: bit 0 intra, bit 1 field macroblock.
-    pub(crate) mb_flags: BudgetVec<u8>,
+    pub(crate) mb_flags: BudgetVec<MacroblockFlags>,
     pub(crate) mbs: usize,
 }
 
-pub(crate) const MBF_INTRA: u8 = 1;
-pub(crate) const MBF_FIELD: u8 = 2;
+/// Coding flags retained with each macroblock's motion.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(transparent)]
+pub(crate) struct MacroblockFlags(u8);
+
+impl MacroblockFlags {
+    #[inline(always)]
+    pub(crate) const fn new(intra: bool, field: bool) -> Self {
+        Self((intra as u8) | ((field as u8) << 1))
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_intra(self) -> bool {
+        self.0 & 1 != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_field(self) -> bool {
+        self.0 & 2 != 0
+    }
+}
 
 impl Motion {
     /// Motion of no macroblocks.
@@ -137,7 +156,7 @@ impl Motion {
                 BudgetVec::try_filled(&budget, -1, blocks)?,
                 BudgetVec::try_filled(&budget, -1, blocks)?,
             ],
-            mb_flags: BudgetVec::try_filled(&budget, 0, mbs)?,
+            mb_flags: BudgetVec::try_filled(&budget, MacroblockFlags::default(), mbs)?,
             mbs,
         };
         Ok(())

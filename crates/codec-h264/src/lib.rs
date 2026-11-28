@@ -41,7 +41,8 @@ use nal::{parse_header, unescape};
 use output::output_picture;
 pub use output::{ColourDescription, Picture, Plane};
 use picture::{
-    Coding, DecodedFields, FrameBuf, FrameStore, MBF_INTRA, Motion, OutputInfo, RefPic, Structure,
+    Coding, DecodedFields, FrameBuf, FrameStore, MacroblockFlags, Motion, OutputInfo, RefPic,
+    Structure,
 };
 use ps::{PocType, Pps, Sps, Vui};
 use slice::{Mmco, RefPicMarking, SliceHeader, SliceType};
@@ -817,7 +818,7 @@ impl Decoder {
             fs.non_existing = true;
             fs.pts = None;
             for f in fs.motion[0].mb_flags.iter_mut() {
-                *f = MBF_INTRA;
+                *f = MacroblockFlags::new(true, false);
             }
             let stored = NewPicture {
                 poc: fs.frame_poc(),

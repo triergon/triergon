@@ -1240,12 +1240,7 @@ impl SliceDecoder<'_> {
             m.ref_idx[l][cur * 4..cur * 4 + 4].fill(-1);
             m.ref_id[l][cur * 4..cur * 4 + 4].fill(-1);
         }
-        m.mb_flags[cur] = crate::picture::MBF_INTRA
-            | if self.pic.mbs[cur].field {
-                crate::picture::MBF_FIELD
-            } else {
-                0
-            };
+        m.mb_flags[cur] = crate::picture::MacroblockFlags::new(true, self.pic.mbs[cur].field);
     }
 
     // ------------------------------------------------------------------ reconstruction
