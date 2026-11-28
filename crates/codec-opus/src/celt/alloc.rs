@@ -346,7 +346,6 @@ pub(super) fn allocate(rc: &mut RangeDecoder<'_>, request: &AllocationRequest<'_
         bits2[j] = (high - low).max(0);
     }
 
-    let mut allocation = Allocation::default();
     interpolate(
         rc,
         &Interpolation {
@@ -360,12 +359,12 @@ pub(super) fn allocate(rc: &mut RangeDecoder<'_>, request: &AllocationRequest<'_
             lm,
         },
         total,
-        skip_reserve,
-        intensity_reserve,
-        dual_reserve,
-        &mut allocation,
-    );
-    allocation
+        Reserves {
+            skip: skip_reserve,
+            intensity: intensity_reserve,
+            dual: dual_reserve,
+        },
+    )
 }
 
 struct Interpolation<'a> {
@@ -379,6 +378,12 @@ struct Interpolation<'a> {
     lm: usize,
 }
 
+struct Reserves {
+    skip: i32,
+    intensity: i32,
+    dual: i32,
+}
+
 /// Interpolate between the bracketing vectors, decode skipping and the stereo
 /// parameters, and split each band's bits between fine energy and PVQ
 /// (`interp_bits2pulses`).
@@ -386,16 +391,10 @@ fn interpolate(
     rc: &mut RangeDecoder<'_>,
     p: &Interpolation<'_>,
     mut total: i32,
-    skip_reserve: i32,
-    mut intensity_reserve: i32,
-    mut dual_reserve: i32,
-    out: &mut Allocation,
-) {
-    let (start, end) = (p.bands.start, p.bands.end);
-    let c = p.channels as i32;
-    let stereo = i32::from(p.channels > 1);
-    let alloc_floor = c << BITRES;
-    let log_m = (p.lm as i32) << BITRES;
+    reserves: Reserves,
+) -> Allocation {
+    let mut out = Allocation::default();
+    let alloc_floor = (p.channels as i32) << BITRES;
 
     let (mut lo, mut hi) = (0, 1 << ALLOC_STEPS);
     for _ in 0..ALLOC_STEPS {
@@ -432,18 +431,48 @@ fn interpolate(
         psum += tmp;
     }
 
-    // Decide which bands to skip, working backwards from the end.
+    let (coded, psum, intensity_reserve) = skip_bands(rc, p, bits, &mut total, psum, &reserves);
+    let start = p.bands.start;
+    out.intensity = if intensity_reserve > 0 {
+        start + rc.uint((coded + 1 - start) as u32) as usize
+    } else {
+        0
+    };
+    let mut dual_reserve = reserves.dual;
+    if out.intensity <= start {
+        total += dual_reserve;
+        dual_reserve = 0;
+    }
+    out.dual_stereo = dual_reserve > 0 && rc.bit_logp(1);
+    out.coded_bands = coded;
+
+    split_fine_energy(p, total - psum, &mut out);
+    out
+}
+
+/// Return the number of coded bands, the bits in use and the updated intensity reserve.
+fn skip_bands(
+    rc: &mut RangeDecoder<'_>,
+    p: &Interpolation<'_>,
+    bits: &mut [i32; BANDS],
+    total: &mut i32,
+    mut psum: i32,
+    reserves: &Reserves,
+) -> (usize, i32, i32) {
+    let start = p.bands.start;
+    let alloc_floor = (p.channels as i32) << BITRES;
+    let mut intensity_reserve = reserves.intensity;
     let width_from_start = |band: usize| (EBANDS[band] - EBANDS[start]) as i32;
-    let mut coded = end;
+    let mut coded = p.bands.end;
     loop {
         let j = coded - 1;
         // Never skip the first band, nor a boosted one.
         if j <= p.skip_start {
-            total += skip_reserve;
+            *total += reserves.skip;
             break;
         }
         // The left-over bits this band would get, including those of skipped bands.
-        let mut left = total - psum;
+        let mut left = *total - psum;
         let per_coeff = divide(left, width_from_start(coded));
         left -= width_from_start(coded) * per_coeff;
         let rem = (left - width_from_start(j)).max(0);
@@ -473,19 +502,18 @@ fn interpolate(
         coded -= 1;
     }
 
-    out.intensity = if intensity_reserve > 0 {
-        start + rc.uint((coded + 1 - start) as u32) as usize
-    } else {
-        0
-    };
-    if out.intensity <= start {
-        total += dual_reserve;
-        dual_reserve = 0;
-    }
-    out.dual_stereo = dual_reserve > 0 && rc.bit_logp(1);
+    (coded, psum, intensity_reserve)
+}
 
-    // Spread the remaining bits evenly, then the remainder from the bottom.
-    let mut left = total - psum;
+/// Allocate each coded band's share, then separate its fine energy and shape bits.
+fn split_fine_energy(p: &Interpolation<'_>, mut left: i32, out: &mut Allocation) {
+    let (start, end) = (p.bands.start, p.bands.end);
+    let coded = out.coded_bands;
+    let bits = &mut out.pulses;
+    let c = p.channels as i32;
+    let stereo = i32::from(p.channels > 1);
+    let log_m = (p.lm as i32) << BITRES;
+    let width_from_start = |band: usize| (EBANDS[band] - EBANDS[start]) as i32;
     let per_coeff = divide(left, width_from_start(coded));
     left -= width_from_start(coded) * per_coeff;
     for j in start..coded {
@@ -552,5 +580,4 @@ fn interpolate(
         bits[j] = 0;
         out.fine_priority[j] = out.fine_bits[j] < 1;
     }
-    out.coded_bands = coded;
 }
