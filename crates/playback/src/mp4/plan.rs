@@ -92,17 +92,9 @@ pub struct TrackMetadata {
     /// The handler type, such as `vide` or `soun`.
     pub handler: [u8; 4],
     pub(crate) enabled: bool,
-    #[expect(dead_code, reason = "preserve the charged box and its debug view")]
-    raw_tkhd: BoxView,
     /// The media header box.
     pub raw_mdhd: BoxView,
-    #[expect(dead_code, reason = "preserve the charged box and its debug view")]
-    raw_hdlr: BoxView,
-    #[expect(dead_code, reason = "preserve the charged box and its debug view")]
-    raw_table: BoxView,
     raw_edits: Option<BoxView>,
-    #[expect(dead_code, reason = "preserve the charged box and its debug view")]
-    raw_dref: BoxView,
     /// The track as the demux view reads it, or why the demux view leaves it out.
     pub demux_stream: std::result::Result<StreamView, Error>,
     _charge: Reservation,
@@ -1001,12 +993,8 @@ impl<'a> Mp4IndexJob<'a> {
                             base,
                             handler: h.handler,
                             enabled: h.enabled,
-                            raw_tkhd: h.raw_tkhd.clone(),
                             raw_mdhd: h.raw_mdhd.clone(),
-                            raw_hdlr: h.raw_hdlr.clone(),
-                            raw_table: t.table().raw().clone(),
                             raw_edits: t.edits().map(|e| e.raw().clone()),
-                            raw_dref: t.raw_dref().clone(),
                             demux_stream,
                             _charge: TrackSnapshot::reserve(&p.pool)?,
                         })),
