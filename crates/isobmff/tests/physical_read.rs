@@ -58,6 +58,7 @@ impl Source {
     fn context(&self) -> DescriptionContext {
         DescriptionContext {
             physical_length: self.length,
+            #[cfg(feature = "reference-trace")]
             custom_read_maximum: 1,
         }
     }

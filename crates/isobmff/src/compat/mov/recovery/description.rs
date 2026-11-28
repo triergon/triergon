@@ -19,9 +19,8 @@ use std::{
 pub struct DescriptionContext {
     /// Length of the source file in bytes.
     pub physical_length: u64,
-    /// Most bytes one call of the caller's read callback supplies. Only the comparison
-    /// transport models of `reference_trace` read it; the cursors here infer no read
-    /// outcome from it.
+    /// Most bytes one read supplies to a comparison transport model.
+    #[cfg(feature = "reference-trace")]
     pub custom_read_maximum: usize,
 }
 /// Whether a description-recovery packet's bytes can be read.
@@ -32,6 +31,7 @@ pub enum DescriptionRead {
     /// The first packet starts past the physical end, and the transport model given to the
     /// cursor shows FFmpeg's read reaching end of file there. The packet's byte range stays
     /// invalid.
+    #[cfg(feature = "reference-trace")]
     ModeledInitialEof,
     /// The packet starts at or past the physical end; what FFmpeg's read does there is not
     /// modelled.
@@ -699,7 +699,14 @@ impl Direct<'_> {
         let read = if suppressed {
             DescriptionRead::NoPacketForAbsentCatalogue
         } else if modeled_transport_read.is_some() {
-            DescriptionRead::ModeledInitialEof
+            #[cfg(feature = "reference-trace")]
+            {
+                DescriptionRead::ModeledInitialEof
+            }
+            #[cfg(not(feature = "reference-trace"))]
+            {
+                DescriptionRead::UnavailablePhysicalStart
+            }
         } else if self.physical_reads {
             if projected.source_range.start < self.context.physical_length {
                 DescriptionRead::Available

@@ -63,6 +63,7 @@ fn events(bytes: &[u8], q: u64) -> Vec<DescriptionEvent> {
             PacketLimits::default(),
             DescriptionContext {
                 physical_length: bytes.len() as u64,
+                #[cfg(feature = "reference-trace")]
                 custom_read_maximum: 65536,
             },
         )
@@ -214,6 +215,7 @@ fn demux_index_compacts_only_its_ordinals_and_carries_suppressed_sync_distance()
             IndexLimits::default(),
             DescriptionContext {
                 physical_length: POSITIVE.len() as u64,
+                #[cfg(feature = "reference-trace")]
                 custom_read_maximum: 65536,
             },
         )
@@ -251,6 +253,7 @@ fn demux_index_compacts_only_its_ordinals_and_carries_suppressed_sync_distance()
         ]
     );
 }
+#[cfg(feature = "reference-trace")]
 #[test]
 fn physical_availability_does_not_establish_demux_eof_from_read_configuration() {
     for (length, start) in [(747, 675), (847, 775), (4843, 4771)] {
@@ -283,6 +286,7 @@ fn physical_availability_does_not_establish_demux_eof_from_read_configuration() 
 fn unseen_geometry_and_nonterminal_context_cannot_invent_demux_eof() {
     let context = DescriptionContext {
         physical_length: 1000,
+        #[cfg(feature = "reference-trace")]
         custom_read_maximum: 65536,
     };
     assert_eq!(
@@ -292,6 +296,7 @@ fn unseen_geometry_and_nonterminal_context_cannot_invent_demux_eof() {
     assert!(context.read_disposition(33500, 750..1100).is_err());
     let maximum = DescriptionContext {
         physical_length: u64::MAX,
+        #[cfg(feature = "reference-trace")]
         custom_read_maximum: 65536,
     };
     assert_eq!(
@@ -342,6 +347,7 @@ fn builder_and_cursors_refuse_foreign_pool_before_allocation() {
             PacketLimits::default(),
             DescriptionContext {
                 physical_length: ZERO.len() as u64,
+                #[cfg(feature = "reference-trace")]
                 custom_read_maximum: 65536
             }
         ),
@@ -355,6 +361,7 @@ fn builder_and_cursors_refuse_foreign_pool_before_allocation() {
             IndexLimits::default(),
             DescriptionContext {
                 physical_length: ZERO.len() as u64,
+                #[cfg(feature = "reference-trace")]
                 custom_read_maximum: 65536
             }
         ),
@@ -391,6 +398,7 @@ fn cancellation_clears_ready_packet_and_index_outputs_and_stays_sticky() {
     let t = build(raw, &p, 1).unwrap();
     let context = DescriptionContext {
         physical_length: ZERO.len() as u64,
+        #[cfg(feature = "reference-trace")]
         custom_read_maximum: 65536,
     };
     let mut packet = t
@@ -450,6 +458,7 @@ fn metadata_source_sample_and_index_limits_are_not_waived() {
     let t = build(raw, &p, 1).unwrap();
     let context = DescriptionContext {
         physical_length: ZERO.len() as u64,
+        #[cfg(feature = "reference-trace")]
         custom_read_maximum: 65536,
     };
     assert!(matches!(
@@ -549,6 +558,7 @@ fn yielded_schedules_do_not_change_events_or_allocate_per_sample_storage() {
             PacketLimits::default(),
             DescriptionContext {
                 physical_length: ZERO.len() as u64,
+                #[cfg(feature = "reference-trace")]
                 custom_read_maximum: 65536,
             },
         )
@@ -587,6 +597,7 @@ fn retained_source_raw_and_actual_reader_payload_survive_table_and_input_close()
                 PacketLimits::default(),
                 DescriptionContext {
                     physical_length: data.len() as u64,
+                    #[cfg(feature = "reference-trace")]
                     custom_read_maximum: 65536,
                 },
             )
@@ -683,6 +694,7 @@ fn source_zero_scale_stays_invalid_while_only_demux_projection_has_fallback() {
             PacketLimits::default(),
             DescriptionContext {
                 physical_length: bytes.len() as u64,
+                #[cfg(feature = "reference-trace")]
                 custom_read_maximum: 65536,
             },
         )
