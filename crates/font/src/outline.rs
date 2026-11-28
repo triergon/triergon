@@ -76,8 +76,6 @@ pub enum Segment {
 pub struct Outline {
     points: BudgetVec<OutlinePoint>,
     ends: BudgetVec<u32>,
-    /// The first point of the contour under construction.
-    start: usize,
     limit: usize,
 }
 
@@ -87,7 +85,6 @@ impl Outline {
         Self {
             points: BudgetVec::new(budget),
             ends: BudgetVec::new(budget),
-            start: 0,
             limit: usize::MAX,
         }
     }
@@ -131,7 +128,6 @@ impl Outline {
     pub fn clear(&mut self) {
         self.points.clear();
         self.ends.clear();
-        self.start = 0;
     }
 
     /// Replaces the contents with a copy of `other`'s, reusing this outline's
@@ -150,7 +146,6 @@ impl Outline {
         for &e in other.contour_ends() {
             self.ends.try_push(e).map_err(|e| e.error)?;
         }
-        self.start = self.points.len();
         Ok(())
     }
 
@@ -181,22 +176,17 @@ impl Outline {
     pub(crate) fn end_contour(&mut self) -> Result<()> {
         let end = u32::try_from(self.points.len()).map_err(|_| Error::Overflow)?;
         self.ends.try_push(end).map_err(|e| e.error)?;
-        self.start = self.points.len();
         Ok(())
     }
 
     /// Removes the last contour end; its points become the open contour.
     pub(crate) fn pop_contour_end(&mut self) {
         self.ends.pop();
-        self.start = self.ends.as_slice().last().map_or(0, |&e| e as usize);
     }
 
     /// Keeps the first `len` points.
     pub(crate) fn truncate_points(&mut self, len: usize) {
-        while self.points.len() > len {
-            self.points.pop();
-        }
-        self.start = self.start.min(len);
+        self.points.truncate(len);
     }
 
     pub(crate) fn points_mut(&mut self) -> &mut [OutlinePoint] {
@@ -215,7 +205,6 @@ impl Outline {
             let end = end.checked_add(base).ok_or(Error::Overflow)?;
             self.ends.try_push(end).map_err(|e| e.error)?;
         }
-        self.start = self.points.len();
         Ok(())
     }
 }
