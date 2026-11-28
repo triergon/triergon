@@ -80,7 +80,7 @@ pub struct ReaderLimits {
     /// Disabled by default. See [DTS admission](crate::compat::dts).
     pub probe_unlabelled_dts_core: bool,
     /// Compatibility policy for the reserved bits in a program clock reference.
-    pub pcr_policy: crate::compat::pes::PcrPolicy,
+    pub pcr_policy: crate::transport::PcrPolicy,
     /// Framing policy for ADTS. The compatibility policy handles ADTS EOF itself.
     pub adts_packet_policy: PacketPolicy,
     /// Wire policy for ADTS PES with a zero packet-length field.
@@ -122,7 +122,7 @@ impl Default for ReaderLimits {
             unframed_audio_policy: UnframedAudioPolicy::Refuse,
             unlabelled_dts_core: None,
             probe_unlabelled_dts_core: false,
-            pcr_policy: crate::compat::pes::PcrPolicy::Strict,
+            pcr_policy: crate::transport::PcrPolicy::Strict,
             adts_packet_policy: PacketPolicy::Strict,
             adts_pes_policy: adts::PesPolicy::Strict,
             latm_packet_policy: latm::PacketPolicy::Strict,

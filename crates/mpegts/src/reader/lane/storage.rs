@@ -330,8 +330,7 @@ fn event_backing(event: &crate::stream::TraceEvent, index: usize) -> Option<&Byt
             .as_ref()
             .filter(|_| index == 0)
             .map(crate::transport::RejectedTransport::bytes),
-        TraceEvent::Pes(pes)
-        | TraceEvent::UnboundedAdtsPes(crate::compat::adts::UnboundedPes(pes)) => pes
+        TraceEvent::Pes(pes) | TraceEvent::UnboundedAdtsPes(crate::pes::UnboundedPes(pes)) => pes
             .spans()
             .get(index)
             .map(crate::pes::PesSpan::backing_bytes),
@@ -353,8 +352,7 @@ fn event_backing(event: &crate::stream::TraceEvent, index: usize) -> Option<&Byt
 fn event_tables(event: &crate::stream::TraceEvent) -> Result<usize> {
     use crate::stream::TraceEvent;
     match event {
-        TraceEvent::Pes(pes)
-        | TraceEvent::UnboundedAdtsPes(crate::compat::adts::UnboundedPes(pes)) => {
+        TraceEvent::Pes(pes) | TraceEvent::UnboundedAdtsPes(crate::pes::UnboundedPes(pes)) => {
             pes.table_storage()
         }
         TraceEvent::ProgramMap { map, .. } => table_storage(&map.streams)?

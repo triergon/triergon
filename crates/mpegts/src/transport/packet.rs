@@ -1,7 +1,6 @@
 //! Transport packets and their adaptation fields (H.222.0 (08/2023) §§2.4.3.1 to 2.4.3.5).
 use super::SYNC;
 use super::carrier::{M2TS192_BYTES, TS188_BYTES};
-use crate::compat::pes::PcrPolicy;
 use std::ops::Range;
 use triergon_core::{Bytes, Error, Result, SourceId, Time};
 
@@ -47,6 +46,17 @@ impl PacketFormat {
                 })
         })
     }
+}
+
+/// How to handle the reserved bits of a program clock reference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PcrPolicy {
+    /// Reject a PCR whose reserved bits are not all set or whose extension exceeds 299.
+    #[default]
+    Strict,
+    /// Retain the original bits while accepting a valid PCR base and
+    /// extension. Other adaptation-field checks still apply.
+    IgnoreReservedBits,
 }
 
 /// A program clock reference (PCR or OPCR) as encoded in an adaptation field.

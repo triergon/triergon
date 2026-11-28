@@ -1,7 +1,6 @@
 //! The events a transport stream returns.
 use crate::SourceEpochs;
-use crate::compat::adts::UnboundedPes;
-use crate::pes::{Pes, stream_id};
+use crate::pes::{Pes, UnboundedPes, stream_id};
 use crate::psi::{PatTable, ProgramMap, Section};
 use crate::transport::carrier::TransportObservation;
 use crate::transport::{ContinuityOutcome, NullCarrierRun, TransportPacket};

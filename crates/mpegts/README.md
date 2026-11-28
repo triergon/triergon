@@ -113,6 +113,10 @@ In the active program, `ProgramStream::language` returns the first well-formed
 ISO 639 code from the PMT in source order. The descriptor iterator preserves
 every coded language and its role.
 
+`psi::PrivateAudioCarriage` identifies AC-3 and E-AC-3 from the supplied PMT
+descriptor loops. `transport::PcrPolicy` selects how the transport checks
+PCR reserved bits. Its default checks the wire syntax.
+
 ## Access units
 
 `Reader::new(&pool, source, capabilities, ReaderLimits::default(), input_window)`

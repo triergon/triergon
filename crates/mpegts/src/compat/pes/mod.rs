@@ -59,13 +59,4 @@ pub use observer::{
     ReadyContinuation, RegisteredCarriage, SourceContext, selected_track_kind,
 };
 
-/// How to handle the reserved bits of a program clock reference.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PcrPolicy {
-    /// Reject a PCR whose reserved bits are not all set or whose extension exceeds 299.
-    #[default]
-    Strict,
-    /// Retain the original bits while accepting a valid PCR base and
-    /// extension. Other adaptation-field checks still apply.
-    IgnoreReservedBits,
-}
+pub use crate::transport::PcrPolicy;

@@ -7,6 +7,7 @@ mod dts_hd;
 pub(crate) mod dvb;
 pub(crate) mod fields;
 mod pat_table;
+mod private_audio;
 mod section;
 mod signalling;
 pub mod stream_type;
@@ -21,6 +22,7 @@ pub use dvb::{
     DvbSubtitlingServices, DvbSubtitlingSignalling,
 };
 pub use pat_table::{PatCollector, PatSourceRange, PatTable};
+pub use private_audio::{PrivateAudioCarriage, PrivateAudioDescriptors};
 pub(crate) use section::POINTER_FIELD;
 pub use section::{PsiCrc32, Section, SectionAssembler};
 pub use signalling::{

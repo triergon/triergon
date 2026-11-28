@@ -152,7 +152,7 @@ pub struct TransportFramer {
     budget: Budget,
     progressive_windows: [Option<Bytes>; MAX_PROGRESSIVE_SHARED_WINDOWS],
     format: PacketFormat,
-    pcr_policy: crate::compat::pes::PcrPolicy,
+    pcr_policy: crate::transport::PcrPolicy,
     entity_end_seen: bool,
     buffered_carrier: BufferedCarrier,
 }
@@ -168,7 +168,7 @@ impl TransportFramer {
             carry: BudgetVec::new(&budget),
             budget,
             format,
-            pcr_policy: crate::compat::pes::PcrPolicy::Strict,
+            pcr_policy: crate::transport::PcrPolicy::Strict,
             buffered_carrier: BufferedCarrier::Carry,
             shared_owner: None,
             progressive_windows: [const { None }; MAX_PROGRESSIVE_SHARED_WINDOWS],
@@ -187,7 +187,7 @@ impl TransportFramer {
         self.buffered_carrier = BufferedCarrier::Shared;
     }
 
-    pub(crate) fn set_pcr_policy(&mut self, policy: crate::compat::pes::PcrPolicy) {
+    pub(crate) fn set_pcr_policy(&mut self, policy: crate::transport::PcrPolicy) {
         self.pcr_policy = policy;
     }
 

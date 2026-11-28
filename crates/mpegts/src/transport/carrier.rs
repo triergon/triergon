@@ -406,7 +406,7 @@ pub struct TransportInspector {
     offset: u64,
     entity: Option<SourceId>,
     phase: Phase,
-    pcr_policy: crate::compat::pes::PcrPolicy,
+    pcr_policy: crate::transport::PcrPolicy,
     position: usize,
     fields: Envelope,
     error: Option<Error>,
@@ -458,7 +458,7 @@ impl TransportInspector {
             offset,
             entity,
             phase: Phase::Check(Field::Header),
-            pcr_policy: crate::compat::pes::PcrPolicy::Strict,
+            pcr_policy: crate::transport::PcrPolicy::Strict,
             position: 0,
             fields: Envelope {
                 header: CarrierHeader::default(),
@@ -489,7 +489,7 @@ impl TransportInspector {
         }
         self.phase = Phase::Finish;
     }
-    pub(crate) fn pcr_policy(mut self, policy: crate::compat::pes::PcrPolicy) -> Self {
+    pub(crate) fn pcr_policy(mut self, policy: crate::transport::PcrPolicy) -> Self {
         self.pcr_policy = policy;
         self
     }

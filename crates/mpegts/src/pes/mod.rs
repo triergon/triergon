@@ -159,3 +159,19 @@ impl Pes {
         self.spans.as_slice().iter().map(|span| span.source)
     }
 }
+
+/// Original header, bytes and source ranges of a length-zero ADTS PES.
+#[derive(Debug)]
+pub struct UnboundedPes(pub(crate) Pes);
+
+impl UnboundedPes {
+    /// The assembled PES: original header, payload spans and source ranges.
+    pub fn pes(&self) -> &Pes {
+        &self.0
+    }
+
+    /// The specification error a strict reader reports for this PES.
+    pub fn rejection(&self) -> Error {
+        crate::pes::UNBOUNDED_NON_VIDEO
+    }
+}

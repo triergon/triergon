@@ -10,8 +10,7 @@ pub mod adts {
     //!
     //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
-    use crate::pes::Pes;
-    use triergon_core::Error;
+    pub use crate::pes::UnboundedPes;
 
     /// Select how a transport reader handles bytes outside complete ADTS frames.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,22 +32,6 @@ pub mod adts {
         /// Assemble the original bytes until a following PES start or logical
         /// EOF, and report the wire violation with the assembled source.
         ReportUnbounded,
-    }
-
-    /// Original header, bytes and source ranges of a length-zero ADTS PES.
-    #[derive(Debug)]
-    pub struct UnboundedPes(pub(crate) Pes);
-
-    impl UnboundedPes {
-        /// The assembled PES: original header, payload spans and source ranges.
-        pub fn pes(&self) -> &Pes {
-            &self.0
-        }
-
-        /// The specification error a strict reader reports for this PES.
-        pub fn rejection(&self) -> Error {
-            crate::pes::UNBOUNDED_NON_VIDEO
-        }
     }
 }
 

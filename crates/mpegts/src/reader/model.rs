@@ -1,6 +1,6 @@
 use crate::SourceEpochs;
 use crate::clock::{ClockKey, SourceTimestamp};
-use crate::compat::pes::PrivateAudioCarriage;
+use crate::psi::PrivateAudioCarriage;
 use crate::psi::{ElementaryStream, ProgramMap};
 use crate::stream::{CarrierObservation, TraceEvent};
 use crate::transport::{ContinuityOutcome, TransportPacket};
