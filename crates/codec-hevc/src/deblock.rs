@@ -4,7 +4,7 @@
 //! Each 4-line luma segment is loaded once into `s[i][k]` (i = p3..q3 across the edge,
 //! k = line) so the decisions (8.7.2.5.3) and filters (8.7.2.5.7) run on fixed arrays.
 
-use crate::picture::{Frame, Pixel};
+use crate::picture::{Frame, Pixel, Plane};
 use crate::ps::{Pps, Sps};
 use crate::state::{BlkInfo, F_NOFILTER, PicState};
 use crate::tables::{BETA_TABLE, TC_TABLE, qpc_from_qpi};
@@ -410,27 +410,63 @@ pub(crate) fn deblock_band<P: Pixel>(
     ys: usize,
     ye: usize,
 ) {
-    let w = sps.width as usize;
-    let h = sps.height as usize;
-    let ye = ye.min(h);
-    let bd_y = sps.bit_depth_luma;
-    let bd_c = sps.bit_depth_chroma;
-    let max_y = (1 << bd_y) - 1;
-    let max_c = (1 << bd_c) - 1;
-    let w4 = st.w4;
-    let blk = |x: usize, y: usize| st.blk[(y >> 2) * w4 + (x >> 2)];
-    let nx8 = w.div_ceil(8);
-    // ---- vertical edges (EDGE_VER), then horizontal (EDGE_HOR)
-    {
-        let pl = &mut frame.planes[0];
+    let height = sps.height as usize;
+    let band = EdgeBand {
+        state: st,
+        offsets: offs,
+        start: ys,
+        end: ye.min(height),
+        width: sps.width as usize,
+        height,
+    };
+    // 8.7.2 filters vertical edges before horizontal edges.
+    band.luma_vertical(&mut frame.planes[0], sps.bit_depth_luma);
+    for (c, plane) in frame.planes.iter_mut().enumerate().skip(1) {
+        let qp = if c == 1 {
+            pps.cb_qp_offset
+        } else {
+            pps.cr_qp_offset
+        };
+        band.chroma_vertical(plane, sps.bit_depth_chroma, qp);
+    }
+    band.luma_horizontal(&mut frame.planes[0], sps.bit_depth_luma);
+    for (c, plane) in frame.planes.iter_mut().enumerate().skip(1) {
+        let qp = if c == 1 {
+            pps.cb_qp_offset
+        } else {
+            pps.cr_qp_offset
+        };
+        band.chroma_horizontal(plane, sps.bit_depth_chroma, qp);
+    }
+}
+
+struct EdgeBand<'a> {
+    state: &'a PicState,
+    offsets: &'a Offsets<'a>,
+    start: usize,
+    end: usize,
+    width: usize,
+    height: usize,
+}
+
+impl EdgeBand<'_> {
+    #[inline(always)]
+    fn block(&self, x: usize, y: usize) -> BlkInfo {
+        self.state.blk[(y >> 2) * self.state.w4 + (x >> 2)]
+    }
+
+    #[inline(always)]
+    fn luma_vertical<P: Pixel>(&self, pl: &mut Plane<P>, bd: u32) {
+        let max = (1 << bd) - 1;
         let stride = pl.stride;
         let d = pl.data.as_mut_slice();
         // Groups of four segments (16 rows) per edge column with the SIMD kernel.
-        let mut y4s = ys / 4;
+        let nx8 = self.width.div_ceil(8);
+        let mut y4s = self.start / 4;
         if P::SIMD_FILTERS {
             let mut lanes = LumaLanes::new();
-            let bsv = |y4: usize, x8: usize| st.bs_v[y4 * st.bs_v_stride + x8];
-            while y4s + 4 <= ye / 4 {
+            let bsv = |y4: usize, x8: usize| self.state.bs_v[y4 * self.state.bs_v_stride + x8];
+            while y4s + 4 <= self.end / 4 {
                 for x8 in 1..nx8 {
                     let g = [
                         bsv(y4s, x8),
@@ -448,8 +484,9 @@ pub(crate) fn deblock_band<P: Pixel>(
                         let (beta, tc, np, nq) = if bs == 0 {
                             (0, 0, true, true)
                         } else {
-                            let (bp, bq) = (blk(x - 1, y), blk(x, y));
-                            let (beta, tc) = luma_params(bs as i32, bp, bq, offs.at(x, y), bd_y);
+                            let (bp, bq) = (self.block(x - 1, y), self.block(x, y));
+                            let (beta, tc) =
+                                luma_params(bs as i32, bp, bq, self.offsets.at(x, y), bd);
                             (
                                 beta,
                                 tc,
@@ -461,14 +498,15 @@ pub(crate) fn deblock_band<P: Pixel>(
                         lanes.set(k, beta, tc, np, nq);
                     }
                     if any {
-                        P::simd_luma_v16(d, y4s * 4 * stride + x, stride, &lanes, max_y);
+                        P::simd_luma_v16(d, y4s * 4 * stride + x, stride, &lanes, max);
                     }
                 }
                 y4s += 4;
             }
         }
-        for y4 in y4s..ye / 4 {
-            let row = &st.bs_v[y4 * st.bs_v_stride..y4 * st.bs_v_stride + nx8];
+        for y4 in y4s..self.end / 4 {
+            let row =
+                &self.state.bs_v[y4 * self.state.bs_v_stride..y4 * self.state.bs_v_stride + nx8];
             for (x8, &bs) in row.iter().enumerate().skip(1) {
                 if bs == 0 {
                     continue;
@@ -479,33 +517,32 @@ pub(crate) fn deblock_band<P: Pixel>(
                     y * stride + x,
                     stride,
                     bs as i32,
-                    blk(x - 1, y),
-                    blk(x, y),
-                    offs.at(x, y),
-                    bd_y,
-                    max_y,
+                    self.block(x - 1, y),
+                    self.block(x, y),
+                    self.offsets.at(x, y),
+                    bd,
+                    max,
                 );
             }
         }
     }
-    for (c, pl) in frame.planes.iter_mut().enumerate().skip(1) {
-        let off = if c == 1 {
-            pps.cb_qp_offset
-        } else {
-            pps.cr_qp_offset
-        };
+
+    #[inline(always)]
+    fn chroma_vertical<P: Pixel>(&self, pl: &mut Plane<P>, bd: u32, off: i32) {
+        let max = (1 << bd) - 1;
         let stride = pl.stride;
         let d = pl.data.as_mut_slice();
-        let cw = w / 2;
-        let mut yms = ys / 8;
+        let cw = self.width / 2;
+        let mut yms = self.start / 8;
         if P::SIMD_FILTERS {
             let mut lanes = LumaLanes::new();
-            while yms + 4 <= ye / 8 {
+            while yms + 4 <= self.end / 8 {
                 let mut xc = 8;
                 while xc < cw {
                     let lx = xc * 2;
-                    let bsv =
-                        |k: usize| st.bs_v[(((yms + k) * 8) >> 2) * st.bs_v_stride + (lx >> 3)];
+                    let bsv = |k: usize| {
+                        self.state.bs_v[(((yms + k) * 8) >> 2) * self.state.bs_v_stride + (lx >> 3)]
+                    };
                     if (0..4).all(|k| bsv(k) != 2) {
                         xc += 8;
                         continue;
@@ -514,9 +551,9 @@ pub(crate) fn deblock_band<P: Pixel>(
                     for k in 0..4 {
                         let ly = (yms + k) * 8;
                         let (tc, np, nq) = if bsv(k) == 2 {
-                            let (bp, bq) = (blk(lx - 1, ly), blk(lx, ly));
+                            let (bp, bq) = (self.block(lx - 1, ly), self.block(lx, ly));
                             (
-                                chroma_tc(bp, bq, offs.at(lx, ly).1, off, bd_c),
+                                chroma_tc(bp, bq, self.offsets.at(lx, ly).1, off, bd),
                                 bp.flags & F_NOFILTER != 0,
                                 bq.flags & F_NOFILTER != 0,
                             )
@@ -527,45 +564,48 @@ pub(crate) fn deblock_band<P: Pixel>(
                         lanes.set(k, 0, tc, np, nq);
                     }
                     if any {
-                        P::simd_chroma16(true, d, yms * 4 * stride + xc, stride, &lanes, max_c);
+                        P::simd_chroma16(true, d, yms * 4 * stride + xc, stride, &lanes, max);
                     }
                     xc += 8;
                 }
                 yms += 4;
             }
         }
-        for ym in yms..ye / 8 {
+        for ym in yms..self.end / 8 {
             let ly = ym * 8;
-            let row = &st.bs_v[(ly >> 2) * st.bs_v_stride..];
+            let row = &self.state.bs_v[(ly >> 2) * self.state.bs_v_stride..];
             let mut xc = 8;
             while xc < cw {
                 let lx = xc * 2;
                 if row[lx >> 3] == 2 {
-                    let tc_off = offs.at(lx, ly).1;
+                    let tc_off = self.offsets.at(lx, ly).1;
                     filter_chroma(
                         d,
                         ym * 4 * stride + xc,
                         1,
                         stride,
-                        blk(lx - 1, ly),
-                        blk(lx, ly),
+                        self.block(lx - 1, ly),
+                        self.block(lx, ly),
                         tc_off,
                         off,
-                        bd_c,
-                        max_c,
+                        bd,
+                        max,
                     );
                 }
                 xc += 8;
             }
         }
     }
-    {
-        let pl = &mut frame.planes[0];
+
+    #[inline(always)]
+    fn luma_horizontal<P: Pixel>(&self, pl: &mut Plane<P>, bd: u32) {
+        let max = (1 << bd) - 1;
         let stride = pl.stride;
         let d = pl.data.as_mut_slice();
         let mut lanes = LumaLanes::new();
-        for y8 in (ys / 8).max(1)..ye.div_ceil(8) {
-            let row = &st.bs_h[y8 * st.bs_h_stride..y8 * st.bs_h_stride + w / 4];
+        for y8 in (self.start / 8).max(1)..self.end.div_ceil(8) {
+            let row = &self.state.bs_h
+                [y8 * self.state.bs_h_stride..y8 * self.state.bs_h_stride + self.width / 4];
             let y = y8 * 8;
             // Four segments (16 columns) at a time with the SIMD kernel.
             let simd_end = if P::SIMD_FILTERS { row.len() & !3 } else { 0 };
@@ -580,8 +620,8 @@ pub(crate) fn deblock_band<P: Pixel>(
                     let (beta, tc, np, nq) = if bs == 0 {
                         (0, 0, true, true)
                     } else {
-                        let (bp, bq) = (blk(x, y - 1), blk(x, y));
-                        let (beta, tc) = luma_params(bs as i32, bp, bq, offs.at(x, y), bd_y);
+                        let (bp, bq) = (self.block(x, y - 1), self.block(x, y));
+                        let (beta, tc) = luma_params(bs as i32, bp, bq, self.offsets.at(x, y), bd);
                         (
                             beta,
                             tc,
@@ -593,7 +633,7 @@ pub(crate) fn deblock_band<P: Pixel>(
                     lanes.set(k, beta, tc, np, nq);
                 }
                 if any {
-                    P::simd_luma_h16(d, y * stride + g * 4, stride, &lanes, max_y);
+                    P::simd_luma_h16(d, y * stride + g * 4, stride, &lanes, max);
                 }
             }
             for (x4, &bs) in row.iter().enumerate().skip(simd_end) {
@@ -606,29 +646,27 @@ pub(crate) fn deblock_band<P: Pixel>(
                     y * stride + x,
                     stride,
                     bs as i32,
-                    blk(x, y - 1),
-                    blk(x, y),
-                    offs.at(x, y),
-                    bd_y,
-                    max_y,
+                    self.block(x, y - 1),
+                    self.block(x, y),
+                    self.offsets.at(x, y),
+                    bd,
+                    max,
                 );
             }
         }
     }
-    for (c, pl) in frame.planes.iter_mut().enumerate().skip(1) {
-        let off = if c == 1 {
-            pps.cb_qp_offset
-        } else {
-            pps.cr_qp_offset
-        };
+
+    #[inline(always)]
+    fn chroma_horizontal<P: Pixel>(&self, pl: &mut Plane<P>, bd: u32, off: i32) {
+        let max = (1 << bd) - 1;
         let stride = pl.stride;
         let d = pl.data.as_mut_slice();
-        let (cw, chh) = (w / 2, h / 2);
+        let (cw, chh) = (self.width / 2, self.height / 2);
         let mut chroma_lanes = LumaLanes::new();
-        let mut yc = (ys / 2).max(8);
-        while yc < chh.min(ye.div_ceil(2)) {
+        let mut yc = (self.start / 2).max(8);
+        while yc < chh.min(self.end.div_ceil(2)) {
             let ly = yc * 2;
-            let row = &st.bs_h[(ly >> 3) * st.bs_h_stride..];
+            let row = &self.state.bs_h[(ly >> 3) * self.state.bs_h_stride..];
             let simd_end = if P::SIMD_FILTERS { (cw / 4) & !3 } else { 0 };
             for g in (0..simd_end).step_by(4) {
                 if (0..4).all(|k| row[(g + k) * 2] != 2) {
@@ -638,9 +676,9 @@ pub(crate) fn deblock_band<P: Pixel>(
                 for k in 0..4 {
                     let lx = (g + k) * 8;
                     let (tc, np, nq) = if row[lx >> 2] == 2 {
-                        let (bp, bq) = (blk(lx, ly - 1), blk(lx, ly));
+                        let (bp, bq) = (self.block(lx, ly - 1), self.block(lx, ly));
                         (
-                            chroma_tc(bp, bq, offs.at(lx, ly).1, off, bd_c),
+                            chroma_tc(bp, bq, self.offsets.at(lx, ly).1, off, bd),
                             bp.flags & F_NOFILTER != 0,
                             bq.flags & F_NOFILTER != 0,
                         )
@@ -651,24 +689,24 @@ pub(crate) fn deblock_band<P: Pixel>(
                     chroma_lanes.set(k, 0, tc, np, nq);
                 }
                 if any {
-                    P::simd_chroma16(false, d, yc * stride + g * 4, stride, &chroma_lanes, max_c);
+                    P::simd_chroma16(false, d, yc * stride + g * 4, stride, &chroma_lanes, max);
                 }
             }
             for xm in simd_end..cw / 4 {
                 let lx = xm * 8;
                 if row[lx >> 2] == 2 {
-                    let tc_off = offs.at(lx, ly).1;
+                    let tc_off = self.offsets.at(lx, ly).1;
                     filter_chroma(
                         d,
                         yc * stride + xm * 4,
                         stride,
                         1,
-                        blk(lx, ly - 1),
-                        blk(lx, ly),
+                        self.block(lx, ly - 1),
+                        self.block(lx, ly),
                         tc_off,
                         off,
-                        bd_c,
-                        max_c,
+                        bd,
+                        max,
                     );
                 }
             }
