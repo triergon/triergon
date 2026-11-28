@@ -647,6 +647,7 @@ impl InputCursor {
         let count = work.take(maximum) as usize; // bounded by the original window length
         let complete = count == self.remaining();
         let range = self.consumed..self.consumed + count;
+        // Taking and restoring the window measured +0.0524% instructions on a PGS workload.
         let bytes = if complete {
             self.window
                 .take()
