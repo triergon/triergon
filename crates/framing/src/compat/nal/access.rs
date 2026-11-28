@@ -67,22 +67,13 @@ impl Default for AccessUnitLimits {
 enum Framing {
     Nal(NalPacketSession),
     Adts(AacAdtsParameters),
-    /// ADTS whose next published frame opens its raw data block with `program`,
-    /// the configuration's program config element.
+    /// ADTS with an explicit program config element to send at a discontinuity.
     AdtsProgram {
         parameters: AacAdtsParameters,
         program: AacProgramElement,
+        pending: bool,
     },
     Packet,
-}
-
-impl Framing {
-    /// Plain ADTS from now on, once a frame has carried the program config element.
-    fn program_sent(&mut self) {
-        if let Self::AdtsProgram { parameters, .. } = *self {
-            *self = Self::Adts(parameters);
-        }
-    }
 }
 
 /// The framing of one track's packets for its decoder.
@@ -114,6 +105,17 @@ pub struct AccessUnitsSetup {
 }
 
 impl AccessUnits {
+    /// Restarts packet framing after a seek or other discontinuity while
+    /// retaining the track's parsed configuration. AVC parameter-set tracking
+    /// restarts, and an AAC program element is offered to the next published frame.
+    pub fn reset(&mut self) {
+        match &mut self.framing {
+            Framing::Nal(session) => session.flush(),
+            Framing::AdtsProgram { pending, .. } => *pending = true,
+            Framing::Adts(_) | Framing::Packet => {}
+        }
+    }
+
     /// Uses the track's configuration record and charges buffers to `pool`.
     /// Fails with `Limit` if the record exceeds `limits`. Packets pass through
     /// when the record is empty. Use [`Self::from_adts_parameters`] for raw AAC
@@ -233,7 +235,12 @@ impl AccessUnits {
                 },
                 None,
             )?),
-            Framing::Adts(parameters) => Job::Adts(AacAdtsWriter::new(
+            Framing::Adts(parameters)
+            | Framing::AdtsProgram {
+                parameters,
+                pending: false,
+                ..
+            } => Job::Adts(AacAdtsWriter::new(
                 &self.pool,
                 AAC_SOURCE,
                 Bytes::copy_from_slice(&self.pool, payload)?,
@@ -243,6 +250,7 @@ impl AccessUnits {
             Framing::AdtsProgram {
                 parameters,
                 program,
+                pending,
             } => {
                 let writer = program_writer(
                     &self.pool,
@@ -251,7 +259,7 @@ impl AccessUnits {
                     payload,
                     self.limits.unit_bytes,
                 )?;
-                Job::AdtsProgram(writer, framing)
+                Job::AdtsProgram(writer, pending)
             }
             Framing::Packet => Job::Packet { done: false },
         };
@@ -315,6 +323,7 @@ impl AccessUnitsSetup {
                         Some(program) => Framing::AdtsProgram {
                             parameters,
                             program,
+                            pending: true,
                         },
                         None => Framing::Adts(parameters),
                     }
@@ -341,7 +350,7 @@ enum Job<'a> {
     Nal(NalPacketJob<'a, ()>),
     Adts(AacAdtsWriter),
     /// The frame that carries the program config element of the track's framing.
-    AdtsProgram(AacAdtsWriter, &'a mut Framing),
+    AdtsProgram(AacAdtsWriter, &'a mut bool),
     Packet {
         done: bool,
     },
@@ -372,9 +381,9 @@ impl<'a, P: PacketInfo> AccessUnitJob<'a, P> {
                 BuildStep::Yield => return Ok(BuildStep::Yield),
                 BuildStep::Complete => return Ok(BuildStep::Complete),
             },
-            Job::AdtsProgram(writer, framing) => match writer.step(work, cancel)? {
+            Job::AdtsProgram(writer, pending) => match writer.step(work, cancel)? {
                 BuildStep::Ready(output) => {
-                    framing.program_sent();
+                    **pending = false;
                     Unit::Framed(output.bytes().clone())
                 }
                 BuildStep::Yield => return Ok(BuildStep::Yield),

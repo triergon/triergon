@@ -12,6 +12,9 @@ no I/O and does not decode audio or video.
 rules to AVC and HEVC and wraps configured raw AAC in ADTS. Other packets retain their
 original payload. `AccessUnitLimits` bounds configuration bytes, NAL units and AAC
 program config elements, including the element's comment.
+Call `AccessUnits::reset` after a seek or discontinuity to retain the parsed
+configuration and restart parameter-set and AAC program-element insertion. An
+AAC program element stays charged to the track's pool until the framer is dropped.
 
 For copy-pressure accounting, `RawAccessUnit::nal_table_bytes` reports the
 charged NAL table capacity, and `RawAnnexBReader::live_storage` exposes the reader's
