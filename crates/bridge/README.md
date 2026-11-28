@@ -26,37 +26,8 @@ An AVC High-profile configuration that ends before its profile fields is
 truncated. A fragmented MP4 sample that extends beyond the source fails
 sample-plan validation before the bridge publishes access units.
 
-```rust
-use std::sync::atomic::AtomicBool;
-use triergon_framing::compat::nal::access::AccessUnits;
-use triergon_core::container::{PacketInfo, TrackInfo};
-use triergon_core::{Budget, Error, Result, WorkBudget};
-use triergon_framing::BuildStep;
-
-fn frame_one(pool: &Budget, track: &dyn TrackInfo, packet: &impl PacketInfo) -> Result<()> {
-    let cancel = AtomicBool::new(false);
-    let mut setup = AccessUnits::for_track(pool, track, Default::default())?;
-    let mut framing = loop {
-        match setup.step(&mut WorkBudget::new(16_384), &cancel)? {
-            BuildStep::Ready(framing) => break framing,
-            BuildStep::Yield => continue,
-            BuildStep::Complete => return Err(Error::Closed),
-        }
-    };
-    let mut job = framing.packet(packet)?;
-    loop {
-        match job.step(&mut WorkBudget::new(16_384), &cancel)? {
-            BuildStep::Ready(unit) => {
-                // Submit unit.payload() to the decoder before releasing the unit.
-                let _ = unit.payload();
-                return Ok(());
-            }
-            BuildStep::Yield => continue,
-            BuildStep::Complete => return Err(Error::Closed),
-        }
-    }
-}
-```
+See the [framing guide](../framing/README.md) for the container-neutral
+access-unit setup and packet loop.
 
 **ADTS program configuration.** An ADTS header has no room for an
 AudioSpecificConfig. For channel configuration 0, `AccessUnits` and `AacBridge`
@@ -65,7 +36,9 @@ program config element, as ISO/IEC 14496-3 1.A.4.3 asks, unless the packet's
 block already opens with one. A job dropped before it publishes leaves the element
 to the next; a framing made afresh, after a seek for example, sends it again.
 `AacPacketJob::step` delivers the framed ADTS packet. Consume the job with
-`into_source` to take back its original MP4 packet.
+`into_source` to take back its original MP4 packet. `MatroskaFeedSetup`
+requires an indexed AAC-LC channel configuration. Use `matroska::access_units`
+to frame a Matroska track whose channel configuration is 0.
 
 **Superseded Matroska AAC IDs.** Discovery, `MatroskaFeedSetup` and
 `matroska::access_units` accept `A_AAC/MPEG2/LC` and `A_AAC/MPEG4/LC`, which
