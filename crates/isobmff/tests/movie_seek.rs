@@ -22,7 +22,7 @@ use triergon_isobmff::{
 fn duration_scan_preserves_seek_restarts_with_a_tight_pool() {
     use triergon_isobmff::{
         CursorStatus,
-        compat::mov::packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits},
     };
     let metadata = Budget::new(1 << 20).unwrap();
     let table = fragment_sample_table(&metadata);
@@ -54,13 +54,9 @@ fn duration_scan_preserves_seek_restarts_with_a_tight_pool() {
     let cancel = AtomicBool::new(false);
     let keeps_restarts = |limit, duration| {
         let pool = Budget::new(limit).unwrap();
-        let Ok(mut cursor) = PacketCursor::new_complete_source(
-            &pool,
-            &tracks,
-            media,
-            PacketLimits::default(),
-            DemuxProfile::NoParseNoFillin,
-        ) else {
+        let Ok(mut cursor) =
+            PacketCursor::new_complete_source(&pool, &tracks, media, PacketLimits::default())
+        else {
             return false;
         };
         if duration {
@@ -99,7 +95,7 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
     use triergon_isobmff::compat::mov::seek::{SeekJob, SeekLimits};
     use triergon_isobmff::{
         CursorStatus,
-        compat::mov::packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, ResumePoint},
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits, ResumePoint},
     };
     let pool = Budget::new(65536).unwrap();
     let table = fragment_sample_table(&pool);
@@ -129,7 +125,6 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
             &tracks,
             std::slice::from_ref(&extent),
             PacketLimits::default(),
-            DemuxProfile::NoParseNoFillin,
             &[ResumePoint {
                 track_id: 7,
                 occurrence: start,
@@ -183,7 +178,6 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
             std::slice::from_ref(&extent),
             target,
             SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin,
         )
         .unwrap();
         assert!((0..512).any(|_| {
@@ -198,7 +192,7 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
 #[test]
 fn leading_empty_fragment_edit_delays_packets_without_shifting_the_seek_query() {
     use triergon_isobmff::compat::mov::{
-        packets::{DemuxProfile, DemuxTrack},
+        packets::DemuxTrack,
         seek::{SeekJob, SeekLimits},
     };
     let pool = Budget::new(65536).unwrap();
@@ -230,7 +224,6 @@ fn leading_empty_fragment_edit_delays_packets_without_shifting_the_seek_query() 
             std::slice::from_ref(&media),
             target,
             SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin,
         )
         .unwrap();
         assert!((0..512).any(|_| {
@@ -249,7 +242,7 @@ fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
     use triergon_isobmff::{
         CursorStatus,
         compat::mov::{
-            packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
+            packets::{DemuxTrack, PacketCursor, PacketLimits},
             seek::{IndexCursor, IndexLimits, SeekLimits},
         },
     };
@@ -273,18 +266,16 @@ fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
     let extent = 1000..1006;
     let media = std::slice::from_ref(&extent);
     let cancel = AtomicBool::new(false);
-    let profile = DemuxProfile::NoParseNoFillin;
+
     let mut work = WorkBudget::new(4096);
     let mut index =
-        IndexCursor::new_complete_source(&pool, track, media, IndexLimits::default(), profile)
-            .unwrap();
+        IndexCursor::new_complete_source(&pool, track, media, IndexLimits::default()).unwrap();
     assert_eq!(index.poll(&mut work, &cancel).unwrap(), CursorStatus::Ready);
     let first = index.take_entry().unwrap();
     assert_eq!((first.flags, first.min_distance), (0, 0));
 
     let mut cursor =
-        PacketCursor::new_complete_source(&pool, &[track], media, PacketLimits::default(), profile)
-            .unwrap();
+        PacketCursor::new_complete_source(&pool, &[track], media, PacketLimits::default()).unwrap();
     cursor.enable_range_seek_checkpoints();
     for _ in 0..3 {
         assert_eq!(
@@ -345,7 +336,7 @@ fn complete_fragment_seek_preserves_the_edited_predecessor_clock_between_runs() 
     use triergon_isobmff::compat::mov::seek::{SeekJob, SeekLimits};
     use triergon_isobmff::{
         CursorStatus,
-        compat::mov::packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits},
     };
     let pool = Budget::new(65536).unwrap();
     let table = fragment_sample_table(&pool);
@@ -369,14 +360,8 @@ fn complete_fragment_seek_preserves_the_edited_predecessor_clock_between_runs() 
     let extent = 1000..1008;
     let media = std::slice::from_ref(&extent);
     let cancel = AtomicBool::new(false);
-    let mut cursor = PacketCursor::new_complete_source(
-        &pool,
-        &tracks,
-        media,
-        PacketLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut cursor =
+        PacketCursor::new_complete_source(&pool, &tracks, media, PacketLimits::default()).unwrap();
     cursor.enable_range_seek_checkpoints();
     let mut clocks = Vec::new();
     for _ in 0..512 {
@@ -398,15 +383,9 @@ fn complete_fragment_seek_preserves_the_edited_predecessor_clock_between_runs() 
             .is_none()
     );
     for (target, expected) in [(22, -4), (30, 26)] {
-        let mut seek = SeekJob::new_complete_source(
-            &pool,
-            tracks[0],
-            media,
-            target,
-            SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin,
-        )
-        .unwrap();
+        let mut seek =
+            SeekJob::new_complete_source(&pool, tracks[0], media, target, SeekLimits::default())
+                .unwrap();
         assert!((0..512).any(|_| {
             seek.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Ready
         }));

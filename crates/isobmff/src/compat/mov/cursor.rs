@@ -31,16 +31,6 @@ mod range_seek;
 use range_seek::Checkpoints;
 pub use range_seek::RangeSeekJob;
 
-/// The FFmpeg configuration a packet cursor reproduces.
-#[derive(Clone, Copy, Debug)]
-pub enum DemuxProfile {
-    /// The `mov` demuxer forced on a seekable input with `-fflags +noparse+nofillin`
-    /// (flags value 48) and no stream-information probe.
-    /// [`PacketCursor::new_front_source`] reproduces the same demuxer reading a
-    /// nonseekable input from its start.
-    NoParseNoFillin,
-}
-
 /// One track's parsed tables, as input to a packet cursor or a seek. Give tracks in
 /// the order of their `trak` boxes in `moov`, the order in which the demuxer lists
 /// streams; the caller pairs each table with its own track's fragments and edits.
@@ -811,7 +801,6 @@ impl<'a> PacketCursor<'a> {
         tracks: &[DemuxTrack<'a>],
         media: &'a [Range<u64>],
         limits: PacketLimits,
-        _profile: DemuxProfile,
     ) -> Result<Self> {
         Self::build(budget, tracks, media, limits, TrackProjection::default())
     }
@@ -874,14 +863,7 @@ impl<'a> PacketCursor<'a> {
         defaults: &[crate::fragment::Trex],
         limits: PacketLimits,
     ) -> Result<Self> {
-        let mut cursor = Self::new_front_source(
-            budget,
-            tracks,
-            media,
-            terminal,
-            limits,
-            DemuxProfile::NoParseNoFillin,
-        )?;
+        let mut cursor = Self::new_front_source(budget, tracks, media, terminal, limits)?;
         for slot in cursor.slots.as_mut_slice() {
             slot.front_fragment = defaults
                 .iter()
@@ -938,9 +920,8 @@ impl<'a> PacketCursor<'a> {
         tracks: &[DemuxTrack<'a>],
         media: &'a [Range<u64>],
         limits: PacketLimits,
-        profile: DemuxProfile,
     ) -> Result<Self> {
-        let mut cursor = Self::new(budget, tracks, media, limits, profile)?;
+        let mut cursor = Self::new(budget, tracks, media, limits)?;
         cursor.complete_source = true;
         Ok(cursor)
     }
@@ -955,7 +936,6 @@ impl<'a> PacketCursor<'a> {
         media: &'a [Range<u64>],
         terminal: Option<crate::payload::TerminalMdat>,
         limits: PacketLimits,
-        profile: DemuxProfile,
     ) -> Result<Self> {
         let media_count = media
             .len()
@@ -974,7 +954,7 @@ impl<'a> PacketCursor<'a> {
         {
             return Err(Error::Invalid("front terminal overlaps finite media"));
         }
-        let mut cursor = Self::new(budget, tracks, media, limits, profile)?;
+        let mut cursor = Self::new(budget, tracks, media, limits)?;
         cursor.front_source = true;
         cursor.terminal = terminal;
         Ok(cursor)
@@ -999,14 +979,7 @@ impl<'a> PacketCursor<'a> {
                 "front encoded edits require regular tracks and one media extent",
             ));
         };
-        let mut cursor = Self::new_front_source(
-            budget,
-            tracks,
-            media,
-            None,
-            limits,
-            DemuxProfile::NoParseNoFillin,
-        )?;
+        let mut cursor = Self::new_front_source(budget, tracks, media, None, limits)?;
         if tracks.iter().any(|track| !track.fragments.is_empty()) {
             return Err(Error::Unsupported(
                 "front encoded edits require regular tracks and one media extent",
@@ -1027,10 +1000,9 @@ impl<'a> PacketCursor<'a> {
         media: &'a [Range<u64>],
         bounds: crate::interleave::ForwardRegularMdat,
         limits: PacketLimits,
-        profile: DemuxProfile,
     ) -> Result<Self> {
         bounds.require_initial_extent(media)?;
-        let mut cursor = Self::new_front_source(budget, tracks, media, None, limits, profile)?;
+        let mut cursor = Self::new_front_source(budget, tracks, media, None, limits)?;
         if tracks
             .iter()
             .any(|track| !track.fragments.is_empty() || track.edits.is_some())
@@ -1081,13 +1053,7 @@ impl<'a> PacketCursor<'a> {
         if plans.len() != tracks.len() {
             return Err(Error::Invalid("encoded edit track coverage"));
         }
-        let mut cursor = Self::new_complete_source(
-            budget,
-            tracks,
-            media,
-            limits,
-            DemuxProfile::NoParseNoFillin,
-        )?;
+        let mut cursor = Self::new_complete_source(budget, tracks, media, limits)?;
         cursor.bind_encoded_edits(budget, plans)?;
         Ok(cursor)
     }
@@ -1212,11 +1178,9 @@ impl<'a> PacketCursor<'a> {
         tracks: &[DemuxTrack<'a>],
         media: &'a [Range<u64>],
         limits: PacketLimits,
-        profile: DemuxProfile,
         starts: &[ResumePoint],
     ) -> Result<Self> {
-        Self::new_complete_source(budget, tracks, media, limits, profile)?
-            .with_resume_points(starts, limits)
+        Self::new_complete_source(budget, tracks, media, limits)?.with_resume_points(starts, limits)
     }
     pub(crate) fn with_resume_points(
         mut self,

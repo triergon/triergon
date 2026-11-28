@@ -9,8 +9,7 @@ use crate::{
     compat::mov::{
         clocks::MediaClock,
         cursor::{
-            ClockOrigin, DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence,
-            ResumePoint,
+            ClockOrigin, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, ResumePoint,
         },
     },
     seek::{OpusRecoveryLanding, OpusRecoverySeek},
@@ -191,13 +190,11 @@ impl<'a> IndexCursor<'a> {
         track: DemuxTrack<'a>,
         media: &'a [Range<u64>],
         limits: IndexLimits,
-        profile: DemuxProfile,
     ) -> Result<Self> {
         // A regular table with an explicitly bounded sync prefix may start
         // before any usable sync marker. The first index distance is zero;
         // this does not grant a seek point.
-        let cursor =
-            PacketCursor::new_complete_source(pool, &[track], media, limits.packets, profile)?;
+        let cursor = PacketCursor::new_complete_source(pool, &[track], media, limits.packets)?;
         Ok(Self::from_cursor(
             cursor,
             limits.max_entries,
@@ -530,7 +527,6 @@ struct Context<'a> {
     track: DemuxTrack<'a>,
     media: &'a [Range<u64>],
     limits: SeekLimits,
-    profile: DemuxProfile,
     encoded_edits: Option<EncodedEdits<'a>>,
 }
 type EncodedEdits<'a> = &'a [Option<crate::compat::mov::encoded_edits::EncodedEditPlan>];
@@ -620,7 +616,6 @@ impl<'a> SeekJob<'a> {
                 context.track,
                 context.media,
                 context.limits.index,
-                context.profile,
             )?
         };
         Ok(Self {
@@ -867,7 +862,6 @@ impl<'a> SeekPlan<'a> {
                     &[c.track],
                     c.media,
                     c.limits.index.packets,
-                    c.profile,
                 )?
             };
             (SeekReplay::Validated(cursor), 0)
@@ -992,7 +986,6 @@ struct GlobalSeekSetup<'a> {
     tracks: BudgetVec<DemuxTrack<'a>>,
     media: &'a [Range<u64>],
     limits: SeekLimits,
-    profile: DemuxProfile,
     encoded_edits: Option<EncodedEdits<'a>>,
     projection: TrackProjection,
     reference_index: usize,
@@ -1060,7 +1053,6 @@ impl<'a> GlobalSeekJob<'a> {
         track_id: u32,
         timestamp: i64,
         limits: SeekLimits,
-        profile: DemuxProfile,
     ) -> Result<Self> {
         Self::build(
             pool,
@@ -1068,7 +1060,6 @@ impl<'a> GlobalSeekJob<'a> {
             media,
             (track_id, timestamp),
             limits,
-            profile,
             GlobalSeekMode::SameBase,
         )
     }
@@ -1082,7 +1073,6 @@ impl<'a> GlobalSeekJob<'a> {
         track_id: u32,
         timestamp: i64,
         limits: SeekLimits,
-        profile: DemuxProfile,
     ) -> Result<Self> {
         Self::build(
             pool,
@@ -1090,7 +1080,6 @@ impl<'a> GlobalSeekJob<'a> {
             media,
             (track_id, timestamp),
             limits,
-            profile,
             GlobalSeekMode::Rescaled,
         )
     }
@@ -1113,7 +1102,6 @@ impl<'a> GlobalSeekJob<'a> {
             media,
             reference,
             limits,
-            DemuxProfile::NoParseNoFillin,
             GlobalSeekMode::Encoded(plans),
         )
     }
@@ -1136,7 +1124,6 @@ impl<'a> GlobalSeekJob<'a> {
             media,
             reference,
             limits,
-            DemuxProfile::NoParseNoFillin,
             GlobalSeekMode::Projected {
                 plans,
                 projection: TrackProjection::new(tracks.len(), include)?,
@@ -1150,7 +1137,6 @@ impl<'a> GlobalSeekJob<'a> {
         media: &'a [Range<u64>],
         request: (u32, i64),
         limits: SeekLimits,
-        profile: DemuxProfile,
         mode: GlobalSeekMode<'a>,
     ) -> Result<Self> {
         let (track_id, timestamp) = request;
@@ -1205,7 +1191,6 @@ impl<'a> GlobalSeekJob<'a> {
             tracks: owned,
             media,
             limits,
-            profile,
             encoded_edits,
             projection,
             reference_index,
@@ -1427,7 +1412,6 @@ impl<'a> GlobalSeekSetup<'a> {
             track: self.tracks.as_slice()[at],
             media: self.media,
             limits: self.limits,
-            profile: self.profile,
             encoded_edits: self.encoded_edits.map(|plans| &plans[at..at + 1]),
         }
     }
@@ -1485,7 +1469,6 @@ impl<'a> GlobalSeekPlan<'a> {
                 self.setup.tracks.as_slice(),
                 self.setup.media,
                 self.setup.limits.index.packets,
-                self.setup.profile,
             )?
         };
         cursor.with_resume_points(self.anchors.as_slice(), self.setup.limits.index.packets)

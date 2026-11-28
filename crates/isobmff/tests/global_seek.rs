@@ -5,24 +5,15 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error, TimeBase, WorkBudget};
 use triergon_isobmff::{
     BuildStatus, CursorStatus,
-    compat::mov::{
-        packets::DemuxProfile,
-        seek::{
-            GlobalSeekJob, GlobalSeekPlan, IndexCursor, IndexEntry, IndexLimits, SeekJob,
-            SeekLimits,
-        },
+    compat::mov::seek::{
+        GlobalSeekJob, GlobalSeekPlan, IndexCursor, IndexEntry, IndexLimits, SeekJob, SeekLimits,
     },
 };
 fn entries(pool: &Budget, movie: &support::Movie) -> Vec<IndexEntry> {
     let tracks = movie.demux();
-    let mut c = IndexCursor::new_complete_source(
-        pool,
-        tracks[0],
-        &movie.media,
-        IndexLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut c =
+        IndexCursor::new_complete_source(pool, tracks[0], &movie.media, IndexLimits::default())
+            .unwrap();
     let mut out = Vec::new();
     for _ in 0..4096 {
         match c
@@ -45,7 +36,6 @@ fn global<'a>(pool: &Budget, movie: &'a support::Movie, id: u32, ticks: i64) -> 
         id,
         ticks,
         SeekLimits::default(),
-        DemuxProfile::NoParseNoFillin,
     )
     .unwrap();
     assert_eq!(
@@ -296,7 +286,6 @@ fn unsupported_rescale_never_guesses_a_demux_time() {
             1,
             1500,
             SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin
         ),
         Err(Error::Unsupported(_))
     ));
@@ -320,7 +309,6 @@ fn repeated_edit_seek_lands_on_the_last_key_at_or_before_the_target_in_index_ord
             &movie.media,
             target,
             SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin,
         )
         .unwrap();
         let mut ready = false;
@@ -385,7 +373,6 @@ fn seek_lowers_the_target_by_the_composition_shift() {
                     &movie.media,
                     target,
                     SeekLimits::default(),
-                    DemuxProfile::NoParseNoFillin,
                 )
                 .unwrap();
                 let ready = (0..8192).any(|_| {
@@ -424,14 +411,9 @@ fn fragmented_range_seek_uses_the_index_composition_shift() {
     let tracks = movie.demux();
     let track = tracks[0].track_id;
     let cancel = AtomicBool::new(false);
-    let mut cursor = PacketCursor::new_complete_source(
-        &pool,
-        &tracks,
-        &movie.media,
-        PacketLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut cursor =
+        PacketCursor::new_complete_source(&pool, &tracks, &movie.media, PacketLimits::default())
+            .unwrap();
     cursor.enable_range_seek_checkpoints();
     let mut ended = false;
     for _ in 0..100 {

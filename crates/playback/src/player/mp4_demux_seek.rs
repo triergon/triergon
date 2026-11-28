@@ -17,7 +17,7 @@ use triergon_isobmff::{
     compat::mov::{
         clock::MediaClock,
         edits::EncodedEditPlan,
-        packets::{DemuxProfile, DemuxTrack},
+        packets::DemuxTrack,
         seek::{GlobalSeekJob, SeekLanding, SeekLimits},
     },
 };
@@ -289,7 +289,6 @@ pub(super) fn demux_global_seek<'a>(
             request.video,
             request.timestamp,
             request.limits,
-            DemuxProfile::NoParseNoFillin,
         )?
     })
 }

@@ -39,7 +39,7 @@ pub mod mov {
         //! [`PacketCursor`] reproduces the demuxer's packet order across tracks.
         //! Use [`PacketProjector`] for a single sample and [`StreamView`] for stream metadata.
         pub use super::cursor::{
-            DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, ResumePoint,
+            DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, ResumePoint,
         };
         pub use super::view::{PacketProjector, PacketView, StreamView};
     }

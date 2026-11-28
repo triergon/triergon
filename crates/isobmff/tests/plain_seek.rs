@@ -9,7 +9,7 @@ use triergon_core::{Budget, Error, WorkBudget};
 use triergon_isobmff::{
     BuildStatus, CursorStatus,
     compat::mov::{
-        packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
+        packets::{DemuxTrack, PacketCursor, PacketLimits},
         seek::{
             GlobalSeekJob, GlobalSeekPlan, IndexCursor, IndexEntry, IndexLimits, SeekJob,
             SeekLanding, SeekLimits,
@@ -101,15 +101,9 @@ fn seek_checks_the_selected_chunk_independently() {
     let landing = seek(&pool, track, &movie.media, 3000, 1).unwrap();
     assert_eq!(landing.selected.occurrence.source.range, 711..723);
 
-    let mut job = SeekJob::new_complete_source(
-        &pool,
-        track,
-        &movie.media,
-        3000,
-        SeekLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut job =
+        SeekJob::new_complete_source(&pool, track, &movie.media, 3000, SeekLimits::default())
+            .unwrap();
     while job.poll(&mut WorkBudget::new(1), &cancel()).unwrap() == BuildStatus::Yield {}
     let mut packets = job.finish().unwrap().cursor().unwrap();
     for ordinal in [4, 5] {
@@ -130,13 +124,7 @@ fn index(
     track: DemuxTrack<'_>,
     media: &[Range<u64>],
 ) -> Result<Vec<IndexEntry>, Error> {
-    let mut cursor = IndexCursor::new_complete_source(
-        pool,
-        track,
-        media,
-        IndexLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )?;
+    let mut cursor = IndexCursor::new_complete_source(pool, track, media, IndexLimits::default())?;
     let mut entries = Vec::new();
     loop {
         match cursor.poll(&mut WorkBudget::new(4096), &cancel())? {
@@ -154,15 +142,8 @@ fn seek(
     target: i64,
     quantum: u64,
 ) -> Result<SeekLanding, Error> {
-    let mut job = SeekJob::new_complete_source(
-        pool,
-        track,
-        media,
-        target,
-        SeekLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut job =
+        SeekJob::new_complete_source(pool, track, media, target, SeekLimits::default()).unwrap();
     loop {
         match job.poll(&mut WorkBudget::new(quantum), &cancel())? {
             BuildStatus::Yield => {}
@@ -185,7 +166,6 @@ fn global_seek<'a>(
         track_id,
         target,
         SeekLimits::default(),
-        DemuxProfile::NoParseNoFillin,
     )
     .unwrap();
     loop {
@@ -409,7 +389,6 @@ fn compare(name: &str, pool: &Budget, movie: &support::Movie) -> Compared {
                 &tracks,
                 &movie.media,
                 PacketLimits::default(),
-                DemuxProfile::NoParseNoFillin,
                 plan.anchors(),
             )
             .unwrap();

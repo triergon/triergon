@@ -22,9 +22,7 @@ use triergon_isobmff::{
     compat::mov::{
         clock::{MediaClock, SourceTimeBase},
         edits::FragmentAacTrimJob,
-        packets::{
-            DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, StreamView,
-        },
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, StreamView},
     },
     config::{ConfigurationLimits, EntryConfiguration, codec_id},
     interleave::{PhysicalInterleaveLimits, PhysicalSampleCursor, SourceTrack},
@@ -756,7 +754,6 @@ impl<'a> Mp4IndexJob<'a> {
                     movie.media(),
                     bounds,
                     packet_limits,
-                    DemuxProfile::NoParseNoFillin,
                 )?
             } else if demux_front && !movie.trex().is_empty() {
                 PacketCursor::new_front_fragmented(
@@ -774,7 +771,6 @@ impl<'a> Mp4IndexJob<'a> {
                     movie.media(),
                     movie.terminal_mdat(),
                     packet_limits,
-                    DemuxProfile::NoParseNoFillin,
                 )?
             } else if movie.read_scope() == crate::mp4::open::MetadataReadScope::CompleteEntity {
                 PacketCursor::new_complete_source(
@@ -782,16 +778,9 @@ impl<'a> Mp4IndexJob<'a> {
                     demux_tracks.as_slice(),
                     movie.media(),
                     packet_limits,
-                    DemuxProfile::NoParseNoFillin,
                 )?
             } else {
-                PacketCursor::new(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    DemuxProfile::NoParseNoFillin,
-                )?
+                PacketCursor::new(b, demux_tracks.as_slice(), movie.media(), packet_limits)?
             })
         } else {
             None

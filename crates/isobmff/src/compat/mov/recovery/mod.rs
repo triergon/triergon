@@ -213,7 +213,6 @@ impl RunRecoveryTable {
             &[self.track(header.source().track_id, header.demux_projection_base()?)],
             media,
             limits,
-            crate::compat::mov::cursor::DemuxProfile::NoParseNoFillin,
         )?;
         Ok(RecoveryPacketCursor {
             inner,
@@ -240,7 +239,6 @@ impl RunRecoveryTable {
             self.track(header.source().track_id, header.demux_projection_base()?),
             media,
             limits,
-            crate::compat::mov::cursor::DemuxProfile::NoParseNoFillin,
         )?;
         inner.allow_recovery_initial_nonkey();
         Ok(RecoveryIndexCursor {

@@ -5,7 +5,7 @@ use crate::{
     BuildStatus, CursorStatus, Next, Sample,
     compat::mov::{
         clocks::{MediaClock, SchedulingClock, composition_shift_rows},
-        cursor::{ClockOrigin, DemuxProfile, DemuxTrack, PacketOccurrence},
+        cursor::{ClockOrigin, DemuxTrack, PacketOccurrence},
         view::PacketProjector,
     },
     table::SampleCursor,
@@ -51,7 +51,6 @@ impl<'a> SeekJob<'a> {
         media: &'a [Range<u64>],
         timestamp: i64,
         limits: SeekLimits,
-        profile: DemuxProfile,
     ) -> Result<Self> {
         let validated = super::SeekJob::build(
             Context {
@@ -59,7 +58,6 @@ impl<'a> SeekJob<'a> {
                 track,
                 media,
                 limits,
-                profile,
                 encoded_edits: None,
             },
             timestamp,
@@ -92,14 +90,7 @@ impl<'a> SeekJob<'a> {
             },
             ..SeekLimits::default()
         };
-        let mut seek = Self::new_complete_source(
-            pool,
-            track,
-            media,
-            timestamp,
-            limits,
-            DemuxProfile::NoParseNoFillin,
-        )?;
+        let mut seek = Self::new_complete_source(pool, track, media, timestamp, limits)?;
         seek.validated.index = super::IndexCursor::from_cursor(
             cursor,
             max_entries,

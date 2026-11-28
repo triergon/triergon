@@ -18,7 +18,7 @@ use triergon_isobmff::{
     BuildStatus, CursorStatus, Limits, Next, Sample,
     boxes::{BoxEvent, BoxHeader, BoxReader, BoxView, MediaDataPolicy},
     compat::mov::{
-        packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, StreamView},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, StreamView},
         recovery::{
             DescriptionContext, DescriptionRead, DescriptionRecoveryBuilder, PartialSampleReader,
             PayloadBounds, RecoveryTrackHeader,
@@ -1003,7 +1003,6 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                     tracks.as_slice(),
                     model.media.as_slice(),
                     PacketLimits::default(),
-                    DemuxProfile::NoParseNoFillin,
                 )?;
                 loop {
                     match cursor.poll(&mut WorkBudget::new(self.quantum), &self.cancel)? {
@@ -1039,7 +1038,6 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 u32::try_from(r.track).map_err(|_| Error::Unsupported("native signed track ID"))?,
                 r.ticks,
                 SeekLimits::default(),
-                DemuxProfile::NoParseNoFillin,
             )?;
             while job.poll(&mut WorkBudget::new(self.quantum), &self.cancel)? != BuildStatus::Ready
             {
@@ -1080,7 +1078,6 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 tracks.as_slice(),
                 model.media.as_slice(),
                 PacketLimits::default(),
-                DemuxProfile::NoParseNoFillin,
             )?;
             let result = self.deliver_rows(
                 model,
@@ -1211,7 +1208,6 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                     *track,
                     model.media.as_slice(),
                     limits,
-                    DemuxProfile::NoParseNoFillin,
                 )?
             };
             demux_index_stream(i, track.track_id, stats, trace.as_deref_mut(), || {

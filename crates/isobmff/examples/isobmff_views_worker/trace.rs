@@ -9,7 +9,7 @@ use triergon_isobmff::{
     BuildStatus, CursorStatus, Limits, Next,
     boxes::{BoxHeader, BoxView, HeaderRead},
     compat::mov::{
-        packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
+        packets::{DemuxTrack, PacketCursor, PacketLimits},
         recovery::{
             DescriptionContext, DescriptionRead, DescriptionRecoveryBuilder,
             DescriptionRecoveryTable, RecoveryTrackHeader,
@@ -584,13 +584,8 @@ fn receiver(input: &[u8], window: usize, quantum: u64, out: &mut Output<'_, '_>)
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut cursor = PacketCursor::new_complete_source(
-        &pool,
-        &tracks,
-        movie.media(),
-        PacketLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )?;
+    let mut cursor =
+        PacketCursor::new_complete_source(&pool, &tracks, movie.media(), PacketLimits::default())?;
     loop {
         match cursor.poll(&mut WorkBudget::new(quantum), &cancel)? {
             CursorStatus::Yield => (),

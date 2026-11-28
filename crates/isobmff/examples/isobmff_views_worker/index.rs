@@ -9,7 +9,7 @@ use triergon_harness_protocol::digest::{fold_bytes, signed};
 use triergon_isobmff::{
     BuildStatus, CursorStatus, Limits, Next, Sample,
     compat::mov::{
-        packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
+        packets::{DemuxTrack, PacketCursor, PacketLimits},
         seek::{SeekJob, SeekLimits},
     },
     interleave::SourceTrack,
@@ -27,7 +27,6 @@ use triergon_harness_runner::{Operation, Outcome, Totals};
 
 const MAX_LOOKUPS: usize = 64;
 const MAX_SAMPLES: u64 = 1_000_000;
-const PROFILE: DemuxProfile = DemuxProfile::NoParseNoFillin;
 
 enum Query {
     Track {
@@ -297,7 +296,6 @@ impl Source<'_> {
             tracks,
             movie.media(),
             PacketLimits::default(),
-            PROFILE,
         )?;
         loop {
             match cursor.poll(&mut self.work(), &self.cancel) {
@@ -375,7 +373,6 @@ impl Source<'_> {
                 movie.media(),
                 ticks,
                 limits,
-                PROFILE,
             )?
         };
         while seek.poll(&mut self.work(), &self.cancel)? == BuildStatus::Yield {}

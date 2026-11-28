@@ -8,7 +8,6 @@ use triergon_isobmff::{
     CursorStatus, Next,
     compat::mov::{
         clock::ClockOrigin,
-        packets::DemuxProfile,
         seek::{IndexCursor, IndexLimits},
     },
     interleave::{SourceTrack, TrackSampleCursor},
@@ -75,7 +74,6 @@ fn check(bytes: &[u8], positions: [i64; 6], distances: [i32; 6]) {
             tracks[0],
             &movie.media,
             IndexLimits::default(),
-            DemuxProfile::NoParseNoFillin,
         )
         .unwrap();
         assert_eq!(
