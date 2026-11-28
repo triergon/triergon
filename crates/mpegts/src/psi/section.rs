@@ -248,11 +248,11 @@ impl SectionAssembler {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let length = self
+            let builder = self
                 .buffer
-                .as_ref()
-                .ok_or(Error::Invalid("PSI builder missing"))?
-                .len();
+                .as_mut()
+                .ok_or(Error::Invalid("PSI builder missing"))?;
+            let length = builder.len();
             if self.target == Some(length) {
                 let builder = self
                     .buffer
@@ -366,10 +366,6 @@ impl SectionAssembler {
                 offset: physical,
                 bytes: count,
             };
-            let builder = self
-                .buffer
-                .as_mut()
-                .ok_or(Error::Invalid("PSI builder missing"))?;
             if length == self.limits.section_bytes {
                 return Err(limit(length.saturating_add(1), self.limits.section_bytes));
             }
@@ -383,11 +379,7 @@ impl SectionAssembler {
             work.take(count as u64 - 1);
             payload.position += count;
             if length + count == 3 {
-                let data = self
-                    .buffer
-                    .as_ref()
-                    .ok_or(Error::Invalid("PSI builder missing"))?
-                    .as_slice();
+                let data = builder.as_slice();
                 let count = (usize::from(data[1] & 15) << 8) | usize::from(data[2]);
                 let total = 3 + count;
                 if (data[0] == PAT_TABLE_ID && count < 9)
