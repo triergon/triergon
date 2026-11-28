@@ -414,6 +414,15 @@ fn seek<F: Format>(
 }
 
 #[test]
+fn a_flac_seek_ignores_a_point_whose_offset_overflows() {
+    let mut file = flac_head(3 * 4096, &[(0, u64::MAX)]);
+    file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
+    let (reading, detail) = seek::<Flac>(&file, (0, 1), SeekPolicy::PreviousRandomAccess);
+    assert_eq!(detail.receipt.method, SeekMethod::BoundedScan);
+    assert_eq!(reading.packets[0].pts, 0);
+}
+
+#[test]
 fn a_flac_seek_lands_on_the_frame_holding_the_target() {
     let frames: Vec<Vec<u8>> = (0..400)
         .map(|i| flac_frame(i, 900 + (i as usize * 7) % 300))
@@ -725,6 +734,62 @@ fn a_blocking_seek_keeps_the_opened_event_for_the_next_event_call() {
     assert!(matches!(
         reader.next_event(&cancel).unwrap(),
         Some(Event::Packet(_))
+    ));
+}
+
+#[test]
+fn an_unretained_trailing_tag_with_unknown_length_is_skipped_to_the_end() {
+    let mut file = mp3_stream(4);
+    file.extend_from_slice(b"APETAGEX");
+    file.extend([0; 256]);
+    let pool = Budget::new(4096).unwrap();
+    let limits = Limits {
+        retained_metadata_bytes: 0,
+        ..Limits::default()
+    };
+    let mut reader = Reader::<MpegAudio>::new(
+        &pool,
+        triergon_core::SourceId(1),
+        capabilities(&file, false),
+        limits,
+        64,
+    )
+    .unwrap();
+    assert_eq!(
+        read(&mut reader, &pool, &file, 4096, 64)
+            .unwrap()
+            .packets
+            .len(),
+        4
+    );
+    assert_eq!(reader.tags()[0].kind, TagKind::Ape);
+}
+
+#[test]
+fn an_end_without_a_seek_receipt_is_truncated() {
+    let mut file = mp3_stream(4);
+    file.extend_from_slice(b"TAG");
+    file.extend([0; 125]);
+    let mut reader = BlockingReader::<MpegAudio, _>::open_seekable(
+        std::io::Cursor::new(file),
+        Limits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let error = reader
+        .seek(
+            SeekRequest {
+                track: triergon_elementary::TRACK,
+                target: Time::new(60, 1).unwrap(),
+                policy: SeekPolicy::PreviousRandomAccess,
+            },
+            &cancel,
+        )
+        .unwrap_err();
+    assert_eq!(error, Error::Truncated);
+    assert!(matches!(
+        reader.next_event(&cancel).unwrap(),
+        Some(Event::Other(ReaderEvent::Opened))
     ));
 }
 

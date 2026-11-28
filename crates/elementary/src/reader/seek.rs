@@ -93,7 +93,7 @@ impl<F: Format> Reader<F> {
     }
 
     /// A sync found after a jump.
-    // Inlining the compact seek probe costs 0.063% on six-channel FLAC.
+    // A compact seek plan in the sync loop costs 0.063% on six-channel FLAC.
     #[inline(never)]
     pub(super) fn seek_found(
         &mut self,

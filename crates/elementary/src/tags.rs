@@ -5,7 +5,7 @@ use triergon_core::Bytes;
 /// Which tag a [`Tag`] holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TagKind {
-    /// ID3v2 (any version), including its footer.
+    /// ID3v2, including the optional footer when its header signals one.
     Id3v2,
     /// The 128-byte ID3v1 tag at the end of the source.
     Id3v1,
@@ -121,11 +121,7 @@ mod tests {
         tag[5] = 0x10;
         assert_eq!(id3v2(&tag), Leading::Tag(10 + 255 + 10));
         tag[3] = 3;
-        assert_eq!(
-            id3v2(&tag),
-            Leading::Tag(10 + 255),
-            "only v2.4 has a footer"
-        );
+        assert_eq!(id3v2(&tag), Leading::Tag(10 + 255), "ID3v2.3 has no footer");
         assert_eq!(id3v2(b"ID"), Leading::Short);
         assert_eq!(id3v2(b"ID3\x04"), Leading::Short);
         assert_eq!(id3v2(b"ID3\x04\x00\x00\x80\x00\x00\x00"), Leading::No);
