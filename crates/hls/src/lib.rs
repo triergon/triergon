@@ -33,7 +33,7 @@ pub enum ReaderStep<T, E = ()> {
     /// A source request is pending. Provide the reply or advance again.
     NeedInput(triergon_core::InputRequest),
     /// Release some output and advance again.
-    // Carrying core Backpressure in both reader steps raises the HLS comparison total by 80 instructions.
+    // Carrying core Backpressure in this step adds 118 HLS comparison instructions.
     Backpressure {
         /// Bytes the step needed.
         requested: usize,
