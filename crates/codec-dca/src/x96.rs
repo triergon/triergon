@@ -124,6 +124,43 @@ impl X96Side {
     }
 }
 
+/// A repeatable uniform source for zero-bit bands (Table 6-10).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Noise(u32);
+
+impl Noise {
+    pub(crate) const INITIAL: Self = Self(0x2545_f491);
+
+    fn sample(&mut self) -> f32 {
+        let mut bits = self.0;
+        bits ^= bits << 13;
+        bits ^= bits >> 17;
+        bits ^= bits << 5;
+        self.0 = bits;
+        (bits >> 8) as f32 * (1.0 / 16_777_216.0) - 0.5
+    }
+
+    #[inline(never)]
+    fn fill_zero_bit_bands(
+        &mut self,
+        h: &X96Header,
+        side: &X96Side,
+        buf: &mut SubBuf,
+        span: core::ops::Range<usize>,
+    ) {
+        for ch in 0..h.nch {
+            for band in h.sbs..h.sbe[ch] {
+                if side.abits[ch][band] == 0 {
+                    let scale = side.scale[ch][band];
+                    for sample in &mut buf.row_mut(ch, band)[span.clone()] {
+                        *sample = sat24(self.sample() * scale);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Decode one X96 subframe (residual subband samples of bands 0..64) into `buf`
 /// rows `ch`, samples `t0 .. t0 + nssc * 8`.
 #[expect(
@@ -140,6 +177,7 @@ pub(crate) fn decode_subframe(
     lossless: bool,
     buf: &mut SubBuf,
     t0: usize,
+    noise: Option<&mut Noise>,
 ) -> Result<(), DecodeError> {
     let nch = h.nch;
     let nsamp = nssc * 8;
@@ -285,6 +323,9 @@ pub(crate) fn decode_subframe(
     }
     if br.overrun() {
         return Err(DecodeError::Invalid("X96 audio data past frame end"));
+    }
+    if let Some(noise) = noise {
+        noise.fill_zero_bit_bands(h, side, buf, HIST + t0..HIST + t0 + nsamp);
     }
     // Inverse ADPCM over the subframe.
     for ch in 0..nch {

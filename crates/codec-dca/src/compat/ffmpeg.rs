@@ -4,13 +4,13 @@
 #[rustfmt::skip]
 mod pr_table;
 
-/// Synthesis and history conventions for DTS core and X96 frames.
+/// Synthesis, history and zero-bit band conventions for DTS core and X96 frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Policy {
-    /// Uses the Annex D.8 prototype and X96 LFE filter and preserves sample history.
+    /// Uses the Annex D.8 prototype, X96 LFE filter and noise fill, and preserves history.
     #[default]
     Specification,
-    /// Selects the reference prototype, X96 LFE filter and history rules.
+    /// Selects the reference prototype and history rules, and leaves zero-bit X96 bands silent.
     Reference,
 }
 

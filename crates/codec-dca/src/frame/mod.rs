@@ -65,6 +65,7 @@ pub(crate) struct FrameDecoder {
     max_blocks: usize,
     x96buf: Option<SubBuf>,
     x96side: Box<x96::X96Side>,
+    x96_noise: x96::Noise,
     x96: Option<Charged<Box<X96Bank>>>,
     lfe2x: Lfe2x,
     lfe48: BudgetVec<f32>,
@@ -112,6 +113,7 @@ impl FrameDecoder {
             max_blocks: 0,
             x96buf: None,
             x96side: Box::new(x96::X96Side::new()),
+            x96_noise: x96::Noise::INITIAL,
             x96: None,
             lfe2x: Lfe2x::default(),
             lfe48: BudgetVec::new(budget),
@@ -137,6 +139,7 @@ impl FrameDecoder {
         }
         self.lfe_state.reset();
         self.lfe2x.reset();
+        self.x96_noise = x96::Noise::INITIAL;
         self.prev = None;
         self.max_blocks = 0;
     }
@@ -194,20 +197,24 @@ impl FrameDecoder {
             xch = true;
         }
         self.prev_xch = xch;
-        let mut have_x96 = false;
+        let mut x96_noise = None;
         if f.h.extension_present
             && f.h.extension_type == ExtensionAudio::X96
             && let Some(pos) = find_x96(f.data, core_end)
         {
-            have_x96 = self.decode_x96(&f, pos)?;
+            x96_noise = self.decode_x96(&f, pos)?;
         }
 
+        let have_x96 = x96_noise.is_some();
         // Storage is sized before the first history update, so a refused charge drops
         // the frame like any other failure.
         let (plane_of, lfe_plane) = self.output_layout(out, &f, xch, have_x96)?;
         self.prepare_synthesis(&f, nslots, have_x96)?;
         self.postprocess_subbands(&f, xch, have_x96)?;
         self.synthesize(out, &f, nslots, have_x96, &plane_of)?;
+        if let Some(noise) = x96_noise {
+            self.x96_noise = noise;
+        }
         if let Some(lp) = lfe_plane {
             self.synthesize_lfe(out, lp, &f, have_x96);
         }
@@ -390,19 +397,24 @@ impl FrameDecoder {
     }
 
     /// X96 extension (clause 6.2.4): the residual of a 64-band synthesis at twice the core
-    /// rate. Returns whether the frame carries one.
+    /// rate. Returns the next noise state if the frame carries a supported extension.
     #[inline(always)]
-    fn decode_x96(&mut self, f: &CoreFrame<'_>, pos: usize) -> Result<bool, DecodeError> {
+    fn decode_x96(
+        &mut self,
+        f: &CoreFrame<'_>,
+        pos: usize,
+    ) -> Result<Option<x96::Noise>, DecodeError> {
         let (h, set) = (&f.h, &f.set);
         let mut xb = BitReader::new(f.data);
         xb.seek(pos + 32);
         let Some(xh) = x96::X96Header::parse(&mut xb, set.nch, h.crc_present)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let buf = self
             .x96buf
             .get_or_insert_with(|| SubBuf::new(&self.budget, 5, 64));
         buf.start_frame(0..set.nch, h.blocks, f.keep && self.prev_x96)?;
+        let mut noise = self.x96_noise;
         let mut xt0 = 0;
         for &nssc in &f.sf_nssc[..f.nsubfs] {
             x96::decode_subframe(
@@ -415,10 +427,11 @@ impl FrameDecoder {
                 h.rate == 0x1F,
                 buf,
                 xt0,
+                (self.policy == Policy::Specification).then_some(&mut noise),
             )?;
             xt0 += nssc * 8;
         }
-        Ok(true)
+        Ok(Some(noise))
     }
 }
 

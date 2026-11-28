@@ -70,11 +70,14 @@ the reference policy for PCM comparisons.
 The default uses the Annex D.8 prototype for 32-band perfect reconstruction (FILTS = 1)
 and the Table 6-11 interpolation filter for X96 LFE. It carries the predictor history
 across frame-size growth and retains decimated LFE samples across frames.
+Zero-bit X96 bands receive deterministic uniform noise scaled by their transmitted
+scale factor (Table 6-10).
 
 Use `Decoder::new().with_policy(compat::ffmpeg::Policy::Reference)` for reference PCM.
 The policy selects the reference decoder's effective prototype (a difference of up to
 5.9e-6), a two-tap X96 LFE interpolator (0.75/0.25), a predictor history reset on
 frame-size growth, and periodic LFE history refill after short frames.
+It leaves zero-bit X96 bands silent.
 
 ### Decoder conventions
 
@@ -116,8 +119,7 @@ and [harness/codecs/dca/STATUS.md](../../harness/codecs/dca/STATUS.md) records h
 tables were derived. Results are in [docs/status.md](../../docs/status.md). Where the
 output differs from FFmpeg's:
 
-- X96 bands with ABITS96 = 0 decode as silence; FFmpeg fills them with noise from an
-  unidentified generator.
+- The default zero-bit X96 noise sequence can differ between decoders.
 - X96 residuals at scale index 61/62 with extreme overload differ from FFmpeg.
 - Termination frames (FTYPE = 0) decode here; FFmpeg's parser merges them with the next
   frame.
