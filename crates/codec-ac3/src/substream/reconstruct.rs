@@ -118,13 +118,13 @@ impl Substream {
     /// Returns the end of the extended bins.
     fn apply_spx(&mut self, ch: usize, rng: &mut Rng, noise: NoiseMode) -> usize {
         let tc = &mut self.coef[ch];
-        let copystart = spx_band_start(self.spxstrtf);
-        let copyend = spx_band_start(self.spx_begin);
+        let copystart = spx_band_start(self.spectral.copy_start);
+        let copyend = spx_band_start(self.spectral.begin);
         let mut copy = copystart;
         let mut insert = copyend;
         let mut wrap = [false; 18];
-        for bnd in 0..self.nspxbnds {
-            let bandsize = self.spxbndsz[bnd];
+        for bnd in 0..self.spectral.bands {
+            let bandsize = self.spectral.band_lengths[bnd];
             if copy + bandsize > copyend {
                 copy = copystart;
                 wrap[bnd] = true;
@@ -141,8 +141,8 @@ impl Substream {
         // Banded RMS energy of the translated coefficients.
         let mut rms = [0f32; 18];
         let mut m = copyend;
-        for bnd in 0..self.nspxbnds {
-            let bs = self.spxbndsz[bnd];
+        for bnd in 0..self.spectral.bands {
+            let bs = self.spectral.band_lengths[bnd];
             let acc: f32 = tc[m..m + bs].iter().map(|v| v * v).sum();
             rms[bnd] = (acc / bs as f32).sqrt();
             m += bs;
@@ -159,30 +159,30 @@ impl Substream {
                 tc[border + 2] *= att[0];
             };
             notch(tc, copyend);
-            let mut border = copyend + self.spxbndsz[0];
-            for bnd in 1..self.nspxbnds {
+            let mut border = copyend + self.spectral.band_lengths[0];
+            for bnd in 1..self.spectral.bands {
                 if wrap[bnd] {
                     notch(tc, border);
                 }
-                border += self.spxbndsz[bnd];
+                border += self.spectral.band_lengths[bnd];
             }
             self.features.spx_atten = true;
         }
         // Noise blending and coordinate scaling.
         let mut m = copyend;
-        for bnd in 0..self.nspxbnds {
-            let bs = self.spxbndsz[bnd];
-            let co = self.spxco[ch][bnd] * 32.0;
+        for bnd in 0..self.spectral.bands {
+            let bs = self.spectral.band_lengths[bnd];
+            let co = self.spectral.coordinates[ch][bnd] * 32.0;
             let band = &mut tc[m..m + bs];
             if rng.compatible() {
-                let signal = self.sblend[ch][bnd] * co;
-                let amplitude = (self.nblend[ch][bnd] * co) * rms[bnd];
+                let signal = self.spectral.signal_blend[ch][bnd] * co;
+                let amplitude = (self.spectral.noise_blend[ch][bnd] * co) * rms[bnd];
                 for v in band {
                     *v = *v * signal + rng.compatible_spx_noise(amplitude);
                 }
             } else {
-                let nscale = rms[bnd] * self.nblend[ch][bnd];
-                let sscale = self.sblend[ch][bnd];
+                let nscale = rms[bnd] * self.spectral.noise_blend[ch][bnd];
+                let sscale = self.spectral.signal_blend[ch][bnd];
                 for v in band {
                     let n = if noise == NoiseMode::Normal {
                         rng.uniform() * SQRT3

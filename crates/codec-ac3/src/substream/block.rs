@@ -135,7 +135,7 @@ impl Substream {
                 4
             }
         } else if self.eac3 && self.spxinu {
-            if self.spxbegf < 2 { 3 } else { 4 }
+            if self.spectral.begin_code < 2 { 3 } else { 4 }
         } else {
             4
         }

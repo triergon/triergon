@@ -116,6 +116,20 @@ const _: () = assert!(size_of::<Option<FrameConfig>>() == 4);
 
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
+struct SpectralExtension {
+    copy_start: usize,
+    begin_code: usize,
+    begin: usize,
+    end: usize,
+    bands: usize,
+    band_lengths: [usize; 18],
+    coordinates: [[f32; 18]; 5],
+    noise_blend: [[f32; 18]; 5],
+    signal_blend: [[f32; 18]; 5],
+}
+
+#[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Substream {
     phsflginu_pos: Option<usize>,
     pub downmix: DownmixCodes,
@@ -126,15 +140,7 @@ pub(crate) struct Substream {
     hth_idx: usize,
     pub num_blocks: usize,
     dynrng: [f32; 2],
-    spxstrtf: usize,
-    spxbegf: usize,
-    spx_begin: usize,
-    spx_end: usize,
-    nspxbnds: usize,
-    spxbndsz: [usize; 18],
-    spxco: [[f32; 18]; 5],
-    nblend: [[f32; 18]; 5],
-    sblend: [[f32; 18]; 5],
+    spectral: SpectralExtension,
     ncplsubnd: usize,
     ncplbnd: usize,
     /// Coupling coordinates in Q29 (1.0 = 2^29); every coordinate is exact in it.
@@ -285,16 +291,18 @@ impl Substream {
             dynrng: [1.0; 2],
             spxinu: false,
             chinspx: [false; 5],
-            spxstrtf: 0,
-            spxbegf: 0,
-            spx_begin: 0,
-            spx_end: 0,
+            spectral: SpectralExtension {
+                copy_start: 0,
+                begin_code: 0,
+                begin: 0,
+                end: 0,
+                bands: 0,
+                band_lengths: [0; 18],
+                coordinates: [[0.0; 18]; 5],
+                noise_blend: [[0.0; 18]; 5],
+                signal_blend: [[0.0; 18]; 5],
+            },
             spxbndstrc: [false; 18],
-            nspxbnds: 0,
-            spxbndsz: [0; 18],
-            spxco: [[0.0; 18]; 5],
-            nblend: [[0.0; 18]; 5],
-            sblend: [[0.0; 18]; 5],
             cplinu: false,
             chincpl: [false; 5],
             phsflginu: false,
@@ -469,12 +477,12 @@ mod noise_tests {
         sub.nfchans = 2;
         sub.spxinu = true;
         sub.chinspx[..2].fill(true);
-        sub.spx_begin = 1;
-        sub.nspxbnds = 1;
-        sub.spxbndsz[0] = 12;
-        sub.spxco[0][0] = 1.0 / 32.0;
-        sub.spxco[1][0] = 1.0 / 32.0;
-        sub.nblend[1][0] = 1.0;
+        sub.spectral.begin = 1;
+        sub.spectral.bands = 1;
+        sub.spectral.band_lengths[0] = 12;
+        sub.spectral.coordinates[0][0] = 1.0 / 32.0;
+        sub.spectral.coordinates[1][0] = 1.0 / 32.0;
+        sub.spectral.noise_blend[1][0] = 1.0;
         let copy_start = spx_band_start(0);
         let extension_start = spx_band_start(1);
         sub.icoef[0][copy_start..extension_start].fill(1 << 23);

@@ -118,40 +118,40 @@ impl Substream {
                 self.chinspx[ch] = br.bit();
             }
         }
-        self.spxstrtf = br.read(2) as usize;
+        self.spectral.copy_start = br.read(2) as usize;
         let spxbegf = br.read(3) as usize;
         let spxendf = br.read(3) as usize;
-        self.spxbegf = spxbegf;
-        self.spx_begin = if spxbegf < 6 {
+        self.spectral.begin_code = spxbegf;
+        self.spectral.begin = if spxbegf < 6 {
             spxbegf + 2
         } else {
             spxbegf * 2 - 3
         };
-        self.spx_end = if spxendf < 3 {
+        self.spectral.end = if spxendf < 3 {
             spxendf + 5
         } else {
             spxendf * 2 + 3
         };
-        if self.spx_begin >= self.spx_end {
+        if self.spectral.begin >= self.spectral.end {
             return Err(bad("spx begin >= end"));
         }
-        if self.spxstrtf >= self.spx_begin {
+        if self.spectral.copy_start >= self.spectral.begin {
             return Err(bad("spx copy start >= begin"));
         }
         if br.bit() {
-            for bnd in self.spx_begin + 1..self.spx_end {
+            for bnd in self.spectral.begin + 1..self.spectral.end {
                 self.spxbndstrc[bnd] = br.bit();
             }
         }
         // Band sizes (Annex E 3.6.2).
-        self.nspxbnds = 1;
-        self.spxbndsz[0] = 12;
-        for bnd in self.spx_begin + 1..self.spx_end {
+        self.spectral.bands = 1;
+        self.spectral.band_lengths[0] = 12;
+        for bnd in self.spectral.begin + 1..self.spectral.end {
             if !self.spxbndstrc[bnd] {
-                self.spxbndsz[self.nspxbnds] = 12;
-                self.nspxbnds += 1;
+                self.spectral.band_lengths[self.spectral.bands] = 12;
+                self.spectral.bands += 1;
             } else {
-                self.spxbndsz[self.nspxbnds - 1] += 12;
+                self.spectral.band_lengths[self.spectral.bands - 1] += 12;
             }
         }
         Ok(())
@@ -175,23 +175,23 @@ impl Substream {
             let spxblnd = br.read(5) as f32;
             let mstrspxco = br.read(2) as usize;
             let noffset = spxblnd / 32.0;
-            let spx_end_mant = spx_band_start(self.spx_end) as f32;
-            let mut spxmant = spx_band_start(self.spx_begin);
-            for bnd in 0..self.nspxbnds {
+            let spx_end_mant = spx_band_start(self.spectral.end) as f32;
+            let mut spxmant = spx_band_start(self.spectral.begin);
+            for bnd in 0..self.spectral.bands {
                 let e = br.read(4) as usize;
                 let m = br.read(2) as f32;
                 let t = if e == 15 { m / 4.0 } else { (m + 4.0) / 8.0 };
-                self.spxco[ch][bnd] = t * EXP_SCALE[(e + 3 * mstrspxco).min(31)];
+                self.spectral.coordinates[ch][bnd] = t * EXP_SCALE[(e + 3 * mstrspxco).min(31)];
                 // Annex E 3.6.4.2.1 blending factors.
-                let bandsize = self.spxbndsz[bnd];
+                let bandsize = self.spectral.band_lengths[bnd];
                 let mut nratio = (spxmant as f32 + 0.5 * bandsize as f32) / spx_end_mant - noffset;
                 nratio = nratio.clamp(0.0, 1.0);
-                self.nblend[ch][bnd] = if compatible_noise {
+                self.spectral.noise_blend[ch][bnd] = if compatible_noise {
                     (3.0 * nratio).sqrt()
                 } else {
                     nratio.sqrt()
                 };
-                self.sblend[ch][bnd] = (1.0 - nratio).sqrt();
+                self.spectral.signal_blend[ch][bnd] = (1.0 - nratio).sqrt();
                 spxmant += bandsize;
             }
         }
@@ -226,7 +226,7 @@ impl Substream {
         };
         self.cplbegf = br.read(4) as i32;
         if eac3 && self.spxinu {
-            let s = self.spxbegf as i32;
+            let s = self.spectral.begin_code as i32;
             self.cplendf = if s < 6 { s - 2 } else { s * 2 - 7 };
         } else {
             self.cplendf = br.read(4) as i32;
