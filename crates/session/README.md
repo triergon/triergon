@@ -84,6 +84,12 @@ configuration (Matroska CodecPrivate, ISO BMFF codec records, Ogg headers). For 
 a track with an AudioSpecificConfig takes raw LC packets. An AAC track without
 configuration takes ADTS packets. Use `aac_access_units_in` when the packet's sample
 description supplies a different configuration.
+
+Feed the original container packets to a configured raw AAC-LC `TrackDecoder`.
+For AAC framed by `triergon_framing::access::AccessUnits`, use
+`audio_decoder(AudioCodec::Aac, &[])` or `audio_decoder_in` to decode its ADTS
+access units.
+
 `TrackDecoder::decode(packet, frame)` drops what the container marks for
 discarding: the packet's `Trim`, samples before time zero (Matroska CodecDelay, Ogg
 pre-skip) and the decoder's start delay (`AudioDecoder::delay`, the Opus pre-skip), a
@@ -91,7 +97,7 @@ start trim carrying into the next packet when it is longer than one.
 `AudioSession::feed_packet` does the same for a clock-paced session. Both sessions'
 `feed_packet` methods accept decoder-ready packets and round their presentation
 times down to nanoseconds. `examples/decode_audio.rs` decodes the first audio track
-of any file `triergon::open_blocking` opens.
+of any file `triergon::open_seekable` opens.
 
 The `mix` module holds the stereo downmix and the s16 conversion.
 
@@ -100,8 +106,9 @@ The `mix` module holds the stereo downmix and the s16 conversion.
 - **Queues.** `QueueLimits::VIDEO` holds 120 units / 32 MiB (16 MiB per unit);
   `QueueLimits::AUDIO` 256 units / 4 MiB (1 MiB per unit). A full queue
   returns `FeedError::Backpressure` and the caller keeps the unit. Empty or
-  oversized units, and units fed after `end_of_stream`, are `FeedError::Invalid`;
-  feeding with no decoder or after a failure is `FeedError::Idle`.
+  oversized units, units too large for an empty queue, units fed to a queue of
+  zero slots, and units fed after `end_of_stream`, are `FeedError::Invalid`.
+  Feeding with no decoder or after a failure is `FeedError::Idle`.
 - **Video timing.** Each picture keeps the PTS its access unit carried through
   decoder reordering. The session holds at most one converted picture ahead
   of the clock and publishes it when `clock_ns >= pts` (or immediately when

@@ -20,9 +20,9 @@ pub(crate) fn packet_pts(packet: &impl PacketInfo) -> Result<Option<i64>, FeedEr
 /// Capacity of one lane's pending input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueLimits {
-    /// Access units queued at most.
+    /// Access units queued at most. Zero refuses every access unit.
     pub units: usize,
-    /// Bytes of access units queued at most.
+    /// Bytes of access units queued at most. Each unit must fit this bound.
     pub bytes: usize,
     /// A single access unit larger than this is refused as invalid.
     pub unit_bytes: usize,
@@ -48,8 +48,8 @@ impl QueueLimits {
 pub enum FeedError {
     /// The queue is full; retry the same access unit after output progresses.
     Backpressure,
-    /// The lane has ended, the access unit is empty or oversized, or its timestamp
-    /// does not fit the session clock.
+    /// The lane has ended, the access unit cannot fit an empty queue, the unit
+    /// is empty, or its timestamp does not fit the session clock.
     Invalid,
     /// No session accepts input (nothing loaded or the lane has no codec).
     Idle,
@@ -78,7 +78,7 @@ pub(crate) struct Unit {
 pub(crate) struct UnitQueue {
     limits: QueueLimits,
     units: VecDeque<Unit>,
-    bytes: usize,
+    available: usize,
 }
 
 impl UnitQueue {
@@ -86,7 +86,7 @@ impl UnitQueue {
         Self {
             limits,
             units: VecDeque::new(),
-            bytes: 0,
+            available: limits.bytes,
         }
     }
     pub(crate) fn push(&mut self, data: &[u8], pts: Option<i64>) -> Result<(), FeedError> {
@@ -101,20 +101,28 @@ impl UnitQueue {
         if data.is_empty() || data.len() > self.limits.unit_bytes {
             return Err(FeedError::Invalid);
         }
-        if self.units.len() >= self.limits.units || self.bytes + data.len() > self.limits.bytes {
-            return Err(FeedError::Backpressure);
+        if self.units.len() < self.limits.units
+            && let Some(available) = self.available.checked_sub(data.len())
+        {
+            self.available = available;
+            self.units.push_back(Unit {
+                data: data.to_vec(),
+                pts,
+                discard,
+            });
+            return Ok(());
         }
-        self.bytes += data.len();
-        self.units.push_back(Unit {
-            data: data.to_vec(),
-            pts,
-            discard,
-        });
-        Ok(())
+        Err(
+            if self.limits.units == 0 || data.len() > self.limits.bytes {
+                FeedError::Invalid
+            } else {
+                FeedError::Backpressure
+            },
+        )
     }
     pub(crate) fn pop(&mut self) -> Option<Unit> {
         let unit = self.units.pop_front()?;
-        self.bytes -= unit.data.len();
+        self.available += unit.data.len();
         Some(unit)
     }
     /// The front unit, if there is one and `due` accepts its timestamp.
@@ -133,7 +141,7 @@ impl UnitQueue {
     }
     pub(crate) fn clear(&mut self) {
         self.units.clear();
-        self.bytes = 0;
+        self.available = self.limits.bytes;
     }
 }
 
@@ -164,5 +172,18 @@ mod tests {
         queue.clear();
         assert!(queue.is_empty());
         queue.push(&[4; 8], None).unwrap();
+    }
+
+    #[test]
+    fn units_that_cannot_fit_an_empty_queue_are_invalid() {
+        for (units, bytes) in [(0, 2), (1, 1), (1, 0)] {
+            let mut queue = UnitQueue::new(QueueLimits {
+                units,
+                bytes,
+                unit_bytes: 2,
+            });
+            assert_eq!(queue.push(&[1, 2], None), Err(FeedError::Invalid));
+            assert!(queue.is_empty());
+        }
     }
 }

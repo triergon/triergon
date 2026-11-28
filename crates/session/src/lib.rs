@@ -184,6 +184,8 @@ pub fn audio_configuration(
 /// stream header, for Opus the `OpusHead` packet, for Vorbis the three header packets
 /// with Xiph lacing (the canonical forms of `triergon-framing`). AC-3, E-AC-3, AAC
 /// (ADTS), DTS and MPEG audio take none and ignore it.
+///
+/// Each decoder allocates from a pool sized to its own default storage limit.
 #[cfg(feature = "codecs")]
 pub fn audio_decoder(
     codec: AudioCodec,
