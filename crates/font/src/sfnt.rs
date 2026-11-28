@@ -248,17 +248,16 @@ pub(crate) fn fvar_axes(data: &[u8], fvar: Option<Table>) -> u16 {
         return 0;
     };
     let [axes_n, instances_n, instance_size_n] = [axes, instances, instance_size].map(usize::from);
-    let fits =
-        usize::from(offset) + usize::from(axis_size) * axes_n + instance_size_n * instances_n
-            <= bytes.len();
-    let valid = version == 0x0001_0000
-        && axis_size == 20
-        && axes != 0
-        && axes <= 0x3ffe
-        && (instance_size_n == 4 + 4 * axes_n || instance_size_n == 6 + 4 * axes_n)
-        && instances <= 0x7eff
-        && fits;
-    if valid { axes } else { 0 }
+    if version != 0x0001_0000
+        || axis_size != 20
+        || !(1..=0x3ffe).contains(&axes)
+        || (instance_size_n != 4 + 4 * axes_n && instance_size_n != 6 + 4 * axes_n)
+        || instances > 0x7eff
+    {
+        return 0;
+    }
+    let end = usize::from(offset) + 20 * axes_n + instance_size_n * instances_n;
+    if end <= bytes.len() { axes } else { 0 }
 }
 
 #[cfg(test)]
@@ -355,5 +354,9 @@ mod tests {
         assert_eq!(axes(&header(0x0001_0000, 20, 12)[..60]), 0);
         assert_eq!(axes(&header(0x0001_0000, 20, 12)[..19]), 0);
         assert_eq!(fvar_axes(&[], None), 0);
+        let mut oversized = header(0x0001_0000, 20, 12);
+        oversized[4..6].fill(0xff);
+        oversized[8..16].fill(0xff);
+        assert_eq!(axes(&oversized), 0);
     }
 }

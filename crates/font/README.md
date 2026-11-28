@@ -101,7 +101,8 @@ units, y up, as FreeType loads it with `FT_LOAD_NO_SCALE`, with its advance:
   fixed point as FreeType's CFF engine evaluates them, and outlines and advances
   go through the FontMatrix. A CFF2 face is read at its default instance:
   `blend` applies the region scalars FreeType builds at the origin of the axes
-  of an `fvar` it accepts, and zero without one.
+  of a valid `fvar` header, and zero without one. Axis and instance counts
+  are validated before their array sizes are calculated.
 
 `type2::float_operand` reads Type 2 operands as signed font units, including
 16.16 fractions. `type2::dict_integer` reads the signed integers used by CFF
