@@ -691,6 +691,7 @@ fn audio_decoder(
         "flac-crc-reject" => ours_argv.extend(["--crc", "reject"].map(String::from)),
         "ac3-crc-reject" | "eac3-crc-reject" => ours_argv.push("--reject-crc".into()),
         "ac3-nodither" if no_noise => ours_argv.push("--no-noise".into()),
+        "dts" | "dts-packed" => ours_argv.push("--reference-prototype".into()),
         _ => {}
     }
     if lane == AAC_CONTAINER_PRIMING {
@@ -1067,8 +1068,13 @@ fn output_path(
     } else {
         vec![worker, op.clone(), path.to_owned(), python::path(&o)]
     };
-    if lane == "aac" && vector.get("reference_extensions") == Some(&Value::Bool(true)) {
-        ours_argv.extend(["--extensions".into(), "reference".into()]);
+    if lane == "aac" {
+        let flag = if vector.get("reference_extensions") == Some(&Value::Bool(true)) {
+            "--extensions"
+        } else {
+            "--policy"
+        };
+        ours_argv.extend([flag.into(), "reference".into()]);
     }
     let po = run_text(&ours_argv, RUN_TIMEOUT)?;
     let coreless = lane == "session-dts" && vector.get("coreless") == Some(&Value::Bool(true));

@@ -444,6 +444,14 @@ fn raw(op: &str, data: &[u8], path: Option<&String>, options: &[String]) {
                 .boxed();
             decode_audio_units(ElementaryAudio::Aac, data, &mut out, decoder);
         }
+        [flag, policy] if op == "audio-aac" && flag == "--policy" && policy == "reference" => {
+            use triergon_codec_aac::compat::ffmpeg::{Policy, extensions};
+            let decoder = triergon_codec_aac::Decoder::new()
+                .with_policy(Policy::Reference)
+                .with_extension_policy(extensions::Policy::Conceal)
+                .boxed();
+            decode_audio_units(ElementaryAudio::Aac, data, &mut out, decoder);
+        }
         _ => {
             eprintln!("unknown raw output options");
             std::process::exit(2);
