@@ -12,8 +12,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use triergon_core::{
-    Budget, BudgetVec, Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities,
-    SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
+    Budget, BudgetVec, Bytes, Error, InputRequest, InputToken, InputWindow, Result,
+    SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
 };
 
 const ZEROS: [u8; 256] = [0; 256];
@@ -77,6 +77,12 @@ impl RawAccessUnit {
     /// delimiters included.
     pub fn nals(&self) -> &[NalUnit<AnnexBPrefix>] {
         self.nals.as_slice()
+    }
+
+    /// Bytes charged for the NAL table, including its spare capacity. The
+    /// individual NALs' byte allocations are accounted for separately.
+    pub fn nal_table_bytes(&self) -> usize {
+        self.nals.capacity() * size_of::<NalUnit<AnnexBPrefix>>()
     }
 
     /// The bytes of [`range`](Self::range) in order, as slices: all source
@@ -155,6 +161,30 @@ fn avc_role(
 struct PendingNal {
     nal: NalUnit<AnnexBPrefix>,
     role: Option<Role>,
+}
+
+/// Storage held by a [`RawAnnexBReader`] during an access-unit build.
+#[derive(Debug)]
+pub struct RawAnnexBStorage<'a> {
+    /// Bytes charged for the current NAL's mutable buffer and the access-unit table.
+    pub capacity_bytes: usize,
+    nals: &'a [NalUnit<AnnexBPrefix>],
+    lookahead: Option<&'a Bytes>,
+    input: Option<&'a Bytes>,
+}
+
+impl<'a> RawAnnexBStorage<'a> {
+    /// The charged byte views in contiguous index order: completed NALs in the
+    /// access-unit table, then the staged lookahead NAL and the input window
+    /// when present. Count shared allocations only once.
+    pub fn backing(&self, index: usize) -> Option<&'a Bytes> {
+        match index.checked_sub(self.nals.len()) {
+            None => self.nals.get(index).map(NalUnit::bytes),
+            Some(0) => self.lookahead.or(self.input),
+            Some(1) if self.lookahead.is_some() => self.input,
+            Some(_) => None,
+        }
+    }
 }
 
 /// Groups the NAL units of an Annex B elementary stream into access units. It
@@ -495,6 +525,19 @@ impl RawAnnexBReader {
             .and_then(|bytes| bytes.checked_add(nal_capacity))
             .ok_or(Error::Overflow)?;
         Ok((capacity, self.unit.as_slice()))
+    }
+
+    /// Takes a read-only inventory of charged storage, including buffered input
+    /// and lookahead. Excludes the reader itself and any published access units.
+    pub fn live_storage(&self) -> RawAnnexBStorage<'_> {
+        let (nal_capacity, input) = self.nal.live_storage();
+        RawAnnexBStorage {
+            capacity_bytes: nal_capacity
+                + self.unit.capacity() * size_of::<NalUnit<AnnexBPrefix>>(),
+            nals: self.unit.as_slice(),
+            lookahead: self.pending.as_ref().map(|pending| pending.nal.bytes()),
+            input,
+        }
     }
 
     /// The request for the bytes the reader takes next, as

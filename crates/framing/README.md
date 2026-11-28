@@ -13,6 +13,10 @@ rules to AVC and HEVC and wraps configured raw AAC in ADTS. Other packets retain
 original payload. `AccessUnitLimits` bounds configuration bytes, NAL units and AAC
 program config elements, including the element's comment.
 
+For copy-pressure accounting, `RawAccessUnit::nal_table_bytes` reports the
+charged NAL table capacity, and `RawAnnexBReader::live_storage` exposes the reader's
+mutable capacity and borrowed backing views, including lookahead and buffered input.
+
 ## Usage
 
 Every record job, packet job and incremental reader takes a core `Budget` pool, a

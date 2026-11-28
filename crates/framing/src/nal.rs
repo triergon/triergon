@@ -31,7 +31,7 @@ pub use declared_config::{
     DeclaredConfigNalView, DeclaredConfigParser, DeclaredConfiguration,
 };
 pub use header::{Codec, NalHeader, ParameterSetKind};
-pub use raw_annex_b::{RawAccessUnit, RawAnnexBLimits, RawAnnexBReader};
+pub use raw_annex_b::{RawAccessUnit, RawAnnexBLimits, RawAnnexBReader, RawAnnexBStorage};
 pub use reader::{
     AnnexBPrefix, Framing, LengthSize, NalFacts, NalFraming, NalReader, NalUnit, ReaderLimits,
 };

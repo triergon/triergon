@@ -190,6 +190,36 @@ fn storage_audit_refuses_buffered_input() {
     ));
 }
 
+#[test]
+fn live_storage_accounts_for_a_published_table_and_buffered_lookahead() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let slice = [0, 0, 1, 0x28, 1, 0x80];
+    let source = Bytes::copy_from_slice(&pool, &slice.repeat(4)).unwrap();
+    let mut drive = Drive::new(
+        &pool,
+        Codec::Hevc,
+        &source,
+        source.len(),
+        true,
+        RawAnnexBLimits::default(),
+    );
+    let unit = drive.next(4096).unwrap().unwrap();
+    assert_eq!(unit.nals().len(), 1);
+    assert!(unit.nal_table_bytes() > size_of_val(unit.nals()));
+    let storage = drive.reader.live_storage();
+    assert_eq!(storage.backing(0).unwrap().as_ref(), &slice[3..]);
+    assert!(storage.backing(1).unwrap().shares_storage_with(&source));
+    assert!(storage.backing(2).is_none());
+    assert_eq!(
+        pool.used() - Budget::control_storage_bytes(),
+        unit.nal_table_bytes()
+            + unit.nals()[0].bytes().retained_storage_bytes()
+            + storage.capacity_bytes
+            + storage.backing(0).unwrap().retained_storage_bytes()
+            + source.retained_storage_bytes()
+    );
+}
+
 fn compare(codec: Codec, input: &[u8], expected: &str) {
     for (quantum, work, known_length) in [(1, 1, false), (7, 31, true), (4096, 4096, true)] {
         let pool = Budget::new(1 << 20).unwrap();

@@ -5,7 +5,7 @@ use crate::nal::{ANNEX_B_LEADING_BYTES, Codec, NalHeader};
 use crate::{freeze_whole, retryable};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
-    Budget, BudgetVec, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
+    Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
     SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
     nonzero_prefix_len,
 };
@@ -145,6 +145,10 @@ impl AnnexBNalReader {
             return Err(Error::Invalid("NAL reader has buffered input"));
         }
         Ok(self.buffer.capacity())
+    }
+
+    pub(crate) fn live_storage(&self) -> (usize, Option<&Bytes>) {
+        (self.buffer.capacity(), self.cursor.buffered_owner())
     }
 
     pub(crate) fn provide(&mut self, window: &InputWindow) -> Result<()> {
