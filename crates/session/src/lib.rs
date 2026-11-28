@@ -42,40 +42,12 @@ pub use lane::OnRefusal;
 pub use queue::QueueLimits;
 #[cfg(feature = "codecs")]
 pub use track::{AacAccessUnitConfig, TrackDecoder};
-pub use triergon_codec::{AudioDecoder, DynAudioDecoder, DynVideoDecoder, VideoDecoder};
+pub use triergon_codec::{
+    AudioCodec, AudioDecoder, DynAudioDecoder, DynVideoDecoder, VideoCodec, VideoDecoder,
+};
 pub use triergon_core::Error;
 pub use triergon_pixel::letterbox::Canvas;
 pub use video::{Published, VideoSession};
-
-/// A video codec that a session can decode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VideoCodec {
-    /// H.264 / AVC.
-    H264,
-    /// H.265 / HEVC.
-    Hevc,
-}
-
-/// An audio codec that a session can decode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AudioCodec {
-    /// AC-3 (Dolby Digital).
-    Ac3,
-    /// E-AC-3 (Dolby Digital Plus).
-    Eac3,
-    /// AAC.
-    Aac,
-    /// DTS (the core substream).
-    Dts,
-    /// FLAC.
-    Flac,
-    /// Opus.
-    Opus,
-    /// Vorbis.
-    Vorbis,
-    /// MPEG-1/2 audio Layer I, II or III.
-    MpegAudio,
-}
 
 /// The codecs of one stream: a video lane and, optionally, an audio lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,30 +101,14 @@ pub fn video_decoder_in(
     }
 }
 
-/// The decoder lane for a container track's codec, if this crate decodes it.
+/// The software video decoder for a container track's codec, when available.
 pub fn video_codec(codec: triergon_core::container::CodecId) -> Option<VideoCodec> {
-    use triergon_core::container::CodecId;
-    match codec {
-        CodecId::H264 => Some(VideoCodec::H264),
-        CodecId::Hevc => Some(VideoCodec::Hevc),
-        _ => None,
-    }
+    VideoCodec::try_from(codec).ok()
 }
 
-/// The audio decoder lane for a container track's codec, if this crate decodes it.
+/// The software audio decoder for a container track's codec, when available.
 pub fn audio_codec(codec: triergon_core::container::CodecId) -> Option<AudioCodec> {
-    use triergon_core::container::CodecId;
-    Some(match codec {
-        CodecId::Ac3 => AudioCodec::Ac3,
-        CodecId::Eac3 => AudioCodec::Eac3,
-        CodecId::Aac => AudioCodec::Aac,
-        CodecId::Dts => AudioCodec::Dts,
-        CodecId::Flac => AudioCodec::Flac,
-        CodecId::Opus => AudioCodec::Opus,
-        CodecId::Vorbis => AudioCodec::Vorbis,
-        CodecId::MpegAudio => AudioCodec::MpegAudio,
-        _ => return None,
-    })
+    AudioCodec::try_from(codec).ok()
 }
 
 /// The canonical configuration `audio_decoder` (`codecs` feature) takes, from the
@@ -175,8 +131,11 @@ pub fn audio_configuration(
         AudioCodec::Vorbis => {
             triergon_framing::vorbis::canonical_configuration(track_configuration, out)
         }
-        AudioCodec::Ac3 | AudioCodec::Eac3 | AudioCodec::Aac | AudioCodec::Dts => Ok(()),
-        AudioCodec::MpegAudio => Ok(()),
+        AudioCodec::Ac3
+        | AudioCodec::Eac3
+        | AudioCodec::Aac
+        | AudioCodec::Dts
+        | AudioCodec::MpegAudio => Ok(()),
     }
 }
 

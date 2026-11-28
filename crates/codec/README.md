@@ -9,6 +9,10 @@ budgets, and [triergon-pixel](../pixel/README.md), whose picture views (`Picture
 `Plane`, `Colour`) it re-exports. It contains no decoder; sessions and workers drive the
 nine decoders only through these traits.
 
+Use `AudioCodec::try_from` or `VideoCodec::try_from` to select an available
+software codec from a container's `CodecId`. Unknown or unsupported IDs
+return `Error::Unsupported`.
+
 ## Usage
 
 ```rust

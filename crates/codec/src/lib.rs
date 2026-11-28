@@ -16,6 +16,7 @@ mod division;
 mod error;
 mod layout;
 pub mod mdct;
+mod selection;
 mod window;
 
 /// Selectable channel-layout compatibility rules.
@@ -26,6 +27,7 @@ pub mod compat {
 pub use division::{Divisor, divide, divide_u32};
 pub use error::DecodeError;
 pub use layout::{ChannelLayout, Speaker, flac_order, native_order, vorbis_order};
+pub use selection::{AudioCodec, VideoCodec};
 pub use triergon_core::{Budget, BudgetVec, Charged, Error, Reservation};
 pub use triergon_pixel::{Colour, PictureView, Plane, SampleAspectRatio};
 pub use window::{kbd_window, vorbis_window};
