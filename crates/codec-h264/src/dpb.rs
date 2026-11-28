@@ -603,158 +603,206 @@ pub(crate) fn apply_mmcos(
     operations: &[Mmco],
     max_lt_idx: &mut Option<u32>,
 ) -> bool {
-    let field = nums.structure.is_field();
     let curr = nums.curr_pic_num();
     let mut mmco5 = false;
+    let pic_num =
+        |difference_minus1: u32| curr.wrapping_sub((difference_minus1 as i32).wrapping_add(1));
     for &m in operations {
         match m {
-            Mmco::ShortTermUnused { difference_minus1 }
-            | Mmco::ShortTermToLongTerm {
-                difference_minus1, ..
-            } => {
-                let pn = curr.wrapping_sub((difference_minus1 as i32).wrapping_add(1));
-                // Locate the short-term picture/field with PicNum pn.
-                let mut found = None;
-                for (i, d) in dpb.iter().enumerate() {
-                    let fs = d.store();
-                    if !field {
-                        if !cur.is(i)
-                            && d.is_short_frame()
-                            && nums.pic_num(fs, Structure::Frame) == pn
-                        {
-                            found = Some((i, Structure::Frame));
-                        }
-                    } else {
-                        for par in Structure::FIELDS {
-                            if fs.has_field(par)
-                                && d.mark(par) == Marking::ShortTerm
-                                && nums.pic_num(fs, par) == pn
-                                && !(cur.is(i) && par == nums.structure)
-                            {
-                                found = Some((i, par));
-                            }
-                        }
-                    }
-                }
-                let Some((i, par)) = found else { continue };
-                if let Mmco::ShortTermToLongTerm {
-                    long_term_frame_idx: idx,
-                    ..
-                } = m
+            Mmco::ShortTermUnused { difference_minus1 } => {
+                if let Some((i, par)) =
+                    short_term_picture(dpb, cur, nums, pic_num(difference_minus1))
                 {
-                    // Free any other frame using this LongTermFrameIdx.
-                    for (j, d) in dpb.iter_mut().enumerate() {
-                        if j != i
-                            && d.has(Marking::LongTerm)
-                            && d.store().long_term_frame_idx == idx
-                        {
-                            unmark(d, Marking::LongTerm);
-                        }
-                    }
-                    if let Current::New(new) = cur
-                        && new.marking == Marking::LongTerm
-                        && new.long_term_frame_idx == Some(idx)
-                    {
-                        new.marking = Marking::Unused;
-                    }
-                    // A frame whose other field is long-term with a different index loses it.
-                    let d = &mut dpb[i];
-                    if par.is_field() {
-                        let other = par.opposite();
-                        if d.mark(other) == Marking::LongTerm
-                            && d.store().long_term_frame_idx != idx
-                        {
-                            d.set_marking(Some(other.parity()), Marking::Unused);
-                        }
-                        d.set_marking(Some(par.parity()), Marking::LongTerm);
-                    } else {
-                        d.set_marking(None, Marking::LongTerm);
-                    }
-                    d.picture_mut().long_term_frame_idx = idx;
-                } else if par == Structure::Frame {
-                    dpb[i].set_marking(None, Marking::Unused);
-                } else {
-                    dpb[i].set_marking(Some(par.parity()), Marking::Unused);
+                    dpb[i].set_marking(par.is_field().then(|| par.parity()), Marking::Unused);
                 }
             }
             Mmco::LongTermUnused { long_term_pic_num } => {
-                let lpn = long_term_pic_num as i32;
-                for (i, d) in dpb.iter_mut().enumerate() {
-                    if !field {
-                        if !cur.is(i)
-                            && d.is_long_frame()
-                            && nums.long_term_pic_num(d.store(), Structure::Frame) == lpn
-                        {
-                            d.set_marking(None, Marking::Unused);
-                        }
-                    } else {
-                        for par in Structure::FIELDS {
-                            if d.store().has_field(par)
-                                && d.mark(par) == Marking::LongTerm
-                                && nums.long_term_pic_num(d.store(), par) == lpn
-                                && !(cur.is(i) && par == nums.structure)
-                            {
-                                d.set_marking(Some(par.parity()), Marking::Unused);
-                            }
-                        }
-                    }
+                remove_long_term_picture(dpb, cur, nums, long_term_pic_num)
+            }
+            Mmco::ShortTermToLongTerm {
+                difference_minus1,
+                long_term_frame_idx,
+            } => {
+                if let Some((i, par)) =
+                    short_term_picture(dpb, cur, nums, pic_num(difference_minus1))
+                {
+                    mark_picture_long_term(dpb, cur, i, par, long_term_frame_idx);
                 }
             }
             Mmco::MaxLongTermIdx { plus1 } => {
                 *max_lt_idx = plus1.checked_sub(1);
-                for (i, d) in dpb.iter_mut().enumerate() {
-                    if cur.is(i) {
-                        continue;
-                    }
-                    let over = match *max_lt_idx {
-                        None => true,
-                        Some(mx) => d.store().long_term_frame_idx > mx,
-                    };
-                    if over {
-                        unmark(d, Marking::LongTerm);
-                    }
-                }
+                cap_long_term_pictures(dpb, cur, *max_lt_idx);
             }
             Mmco::AllUnused => {
-                for (i, d) in dpb.iter_mut().enumerate() {
-                    if !cur.is(i) {
-                        d.set_marking(None, Marking::Unused);
-                    }
-                }
+                reset_reference_marking(dpb, cur);
                 *max_lt_idx = None;
                 mmco5 = true;
             }
             Mmco::CurrentToLongTerm {
-                long_term_frame_idx: idx,
-            } => {
-                for (j, d) in dpb.iter_mut().enumerate() {
-                    if !cur.is(j)
-                        && d.has(Marking::LongTerm)
-                        && d.store().long_term_frame_idx == idx
-                    {
-                        unmark(d, Marking::LongTerm);
-                    }
-                }
-                match cur {
-                    Current::New(new) => {
-                        new.marking = Marking::LongTerm;
-                        new.long_term_frame_idx = Some(idx);
-                    }
-                    Current::Stored(at) => {
-                        // The second field of a frame store whose first field is stored.
-                        let d = &mut dpb[*at];
-                        let other = nums.structure.opposite();
-                        if d.mark(other) == Marking::LongTerm
-                            && d.store().long_term_frame_idx != idx
-                        {
-                            d.set_marking(Some(other.parity()), Marking::Unused);
-                        }
-                        d.set_marking(Some(nums.structure.parity()), Marking::LongTerm);
-                        d.picture_mut().long_term_frame_idx = idx;
-                    }
+                long_term_frame_idx,
+            } => mark_current_long_term(dpb, cur, nums, long_term_frame_idx),
+        }
+    }
+    mmco5
+}
+
+/// Locate the short-term frame or field by PicNum (8.2.5.4.1 and 8.2.5.4.3).
+#[inline]
+fn short_term_picture(
+    dpb: &[Entry<'_, FrameStore>],
+    cur: &Current<'_>,
+    nums: &PicNums,
+    pn: i32,
+) -> Option<(usize, Structure)> {
+    let field = nums.structure.is_field();
+    // Locate the short-term picture/field with PicNum pn.
+    let mut found = None;
+    for (i, d) in dpb.iter().enumerate() {
+        let fs = d.store();
+        if !field {
+            if !cur.is(i) && d.is_short_frame() && nums.pic_num(fs, Structure::Frame) == pn {
+                found = Some((i, Structure::Frame));
+            }
+        } else {
+            for par in Structure::FIELDS {
+                if fs.has_field(par)
+                    && d.mark(par) == Marking::ShortTerm
+                    && nums.pic_num(fs, par) == pn
+                    && !(cur.is(i) && par == nums.structure)
+                {
+                    found = Some((i, par));
                 }
             }
         }
     }
-    mmco5
+    found
+}
+
+/// Mark the long-term picture with this LongTermPicNum unused (8.2.5.4.2).
+#[inline]
+fn remove_long_term_picture(
+    dpb: &mut [Entry<'_, FrameStore>],
+    cur: &Current<'_>,
+    nums: &PicNums,
+    long_term_pic_num: u32,
+) {
+    let field = nums.structure.is_field();
+    let lpn = long_term_pic_num as i32;
+    for (i, d) in dpb.iter_mut().enumerate() {
+        if !field {
+            if !cur.is(i)
+                && d.is_long_frame()
+                && nums.long_term_pic_num(d.store(), Structure::Frame) == lpn
+            {
+                d.set_marking(None, Marking::Unused);
+            }
+        } else {
+            for par in Structure::FIELDS {
+                if d.store().has_field(par)
+                    && d.mark(par) == Marking::LongTerm
+                    && nums.long_term_pic_num(d.store(), par) == lpn
+                    && !(cur.is(i) && par == nums.structure)
+                {
+                    d.set_marking(Some(par.parity()), Marking::Unused);
+                }
+            }
+        }
+    }
+}
+
+/// Assign LongTermFrameIdx to a short-term reference (8.2.5.4.3).
+#[inline]
+fn mark_picture_long_term(
+    dpb: &mut [Entry<'_, FrameStore>],
+    cur: &mut Current<'_>,
+    i: usize,
+    par: Structure,
+    idx: u32,
+) {
+    // Free any other frame using this LongTermFrameIdx.
+    for (j, d) in dpb.iter_mut().enumerate() {
+        if j != i && d.has(Marking::LongTerm) && d.store().long_term_frame_idx == idx {
+            unmark(d, Marking::LongTerm);
+        }
+    }
+    if let Current::New(new) = cur
+        && new.marking == Marking::LongTerm
+        && new.long_term_frame_idx == Some(idx)
+    {
+        new.marking = Marking::Unused;
+    }
+    // A frame whose other field is long-term with a different index loses it.
+    let d = &mut dpb[i];
+    if par.is_field() {
+        let other = par.opposite();
+        if d.mark(other) == Marking::LongTerm && d.store().long_term_frame_idx != idx {
+            d.set_marking(Some(other.parity()), Marking::Unused);
+        }
+        d.set_marking(Some(par.parity()), Marking::LongTerm);
+    } else {
+        d.set_marking(None, Marking::LongTerm);
+    }
+    d.picture_mut().long_term_frame_idx = idx;
+}
+
+/// Mark long-term references whose index exceeds the new maximum unused (8.2.5.4.4).
+#[inline]
+fn cap_long_term_pictures(
+    dpb: &mut [Entry<'_, FrameStore>],
+    cur: &Current<'_>,
+    max_lt_idx: Option<u32>,
+) {
+    for (i, d) in dpb.iter_mut().enumerate() {
+        if cur.is(i) {
+            continue;
+        }
+        let over = match max_lt_idx {
+            None => true,
+            Some(mx) => d.store().long_term_frame_idx > mx,
+        };
+        if over {
+            unmark(d, Marking::LongTerm);
+        }
+    }
+}
+
+/// Mark all references other than the current picture unused (8.2.5.4.5).
+#[inline]
+fn reset_reference_marking(dpb: &mut [Entry<'_, FrameStore>], cur: &Current<'_>) {
+    for (i, d) in dpb.iter_mut().enumerate() {
+        if !cur.is(i) {
+            d.set_marking(None, Marking::Unused);
+        }
+    }
+}
+
+/// Make the current picture long term (8.2.5.4.6).
+#[inline]
+fn mark_current_long_term(
+    dpb: &mut [Entry<'_, FrameStore>],
+    cur: &mut Current<'_>,
+    nums: &PicNums,
+    idx: u32,
+) {
+    for (j, d) in dpb.iter_mut().enumerate() {
+        if !cur.is(j) && d.has(Marking::LongTerm) && d.store().long_term_frame_idx == idx {
+            unmark(d, Marking::LongTerm);
+        }
+    }
+    match cur {
+        Current::New(new) => {
+            new.marking = Marking::LongTerm;
+            new.long_term_frame_idx = Some(idx);
+        }
+        Current::Stored(at) => {
+            // The second field of a frame store whose first field is stored.
+            let d = &mut dpb[*at];
+            let other = nums.structure.opposite();
+            if d.mark(other) == Marking::LongTerm && d.store().long_term_frame_idx != idx {
+                d.set_marking(Some(other.parity()), Marking::Unused);
+            }
+            d.set_marking(Some(nums.structure.parity()), Marking::LongTerm);
+            d.picture_mut().long_term_frame_idx = idx;
+        }
+    }
 }
