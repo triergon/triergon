@@ -35,6 +35,9 @@ fn decode(configuration: &[u8], packets: &[&[u8]]) -> Result<(), DecodeError> {
 trims. In a chained Ogg file each link's headers either continue the decoder (when they
 repeat) or start a new one.
 
+The `AudioDecoder` report marks packets that reach the end of the input while
+reading a floor or residue and still produce a decoded block.
+
 ## Supported
 
 The whole of Vorbis I: codebooks with lookup types 0, 1 and 2 (ordered, sparse and

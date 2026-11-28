@@ -27,7 +27,9 @@ mod test_bits;
 
 use triergon_bitstream::LsbReader;
 use triergon_codec::mdct::Imdct;
-use triergon_codec::{AudioDecoder, BudgetVec, Decoded, Reservation, native_order, vorbis_order};
+use triergon_codec::{
+    AudioDecoder, BudgetVec, Concealment, Decoded, Reservation, native_order, vorbis_order,
+};
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 use triergon_framing::vorbis::{VorbisHeaders, VorbisIdentification};
 
@@ -250,6 +252,14 @@ impl Decoder {
     ///
     /// Refuses an invalid audio packet or a storage charge the pool cannot cover.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
+        self.decode_packet(au, out).map(drop)
+    }
+
+    fn decode_packet(
+        &mut self,
+        au: &[u8],
+        out: &mut AudioFrame,
+    ) -> Result<Concealment, DecodeError> {
         let r = &mut LsbReader::new(au);
         let mode = self.read_mode(r).inspect_err(|_| out.clear())?;
         let block = mode.block;
@@ -267,7 +277,8 @@ impl Decoder {
             for floor in floors.iter_mut() {
                 floor.curve = Curve::Unused;
             }
-            return self.synthesize(block, out).inspect_err(|_| out.clear());
+            self.synthesize(block, out).inspect_err(|_| out.clear())?;
+            return Ok(Concealment::INPUT_TRUNCATED);
         }
         floors_read.inspect_err(|_| out.clear())?;
         // Spectral lines past `coded` are zero in every channel until the transform.
@@ -282,7 +293,12 @@ impl Decoder {
             }
         }
         apply_floors(setup, mapping, block, floors, spectra, coded);
-        self.synthesize(block, out).inspect_err(|_| out.clear())
+        self.synthesize(block, out).inspect_err(|_| out.clear())?;
+        Ok(if r.overrun() {
+            Concealment::INPUT_TRUNCATED
+        } else {
+            Concealment::default()
+        })
     }
 
     /// Clears the overlap after a discontinuity. The next packet primes it again.
@@ -477,8 +493,10 @@ impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
     fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
-        Decoder::decode(self, au, out)?;
-        Ok(Decoded::default())
+        Ok(Decoded {
+            downmix: None,
+            concealment: self.decode_packet(au, out)?,
+        })
     }
 
     fn reset(&mut self) {

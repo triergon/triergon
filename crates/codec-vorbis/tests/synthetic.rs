@@ -1,6 +1,6 @@
 //! Decoder behaviour on authored streams: budgets, malformed packets, recovery.
 
-use triergon_codec::{AudioFrame, Budget};
+use triergon_codec::{AudioDecoder, AudioFrame, Budget, Concealment};
 use triergon_codec_vorbis::{DecodeError, Decoder, Limits};
 
 #[path = "support/bits.rs"]
@@ -213,6 +213,20 @@ fn decoding_resumes_after_the_output_frame_is_refused() {
         reference.decode(&packet(mode), &mut expected).unwrap();
         assert_eq!(frame.samples_per_channel, expected.samples_per_channel);
         assert_eq!(frame.planes, expected.planes);
+    }
+}
+
+#[test]
+fn reports_exhaustion_in_the_floor_and_residue_of_successful_packets() {
+    let mut decoder = decoder(2, Limits::default()).unwrap();
+    let mut frame = AudioFrame::default();
+    let coded = audio(2, 1, 180, &[1; 96]);
+    let clean = AudioDecoder::decode(&mut decoder, &coded, &mut frame).unwrap();
+    assert!(clean.concealment.is_clean());
+    for truncated in [&coded[..1], &coded[..5]] {
+        let decoded = AudioDecoder::decode(&mut decoder, truncated, &mut frame).unwrap();
+        assert_eq!(decoded.concealment, Concealment::INPUT_TRUNCATED);
+        assert_ne!(frame.samples_per_channel, 0);
     }
 }
 
