@@ -42,7 +42,7 @@ fn real_mp4_avc_packets_frame_as_annex_b_from_their_source_bytes() {
 }
 
 #[test]
-fn av1_bridge_matches_delimiter_framing_from_real_mp4_and_webm_packets() {
+fn av1_bridge_matches_delimiter_framing_from_mp4_and_webm_packets() {
     use triergon_bridge::av1::{Av1BridgeSetup, Av1Input};
     use triergon_framing::{
         BuildStep,

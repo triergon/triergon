@@ -1,4 +1,6 @@
-//! Typed AV1 packet delivery with an explicit container configuration binding.
+//! AV1 packet framing bound to a container track and configuration.
+
+use crate::matroska::Association;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
@@ -24,10 +26,7 @@ pub enum Av1Input<'a> {
 
 #[derive(Debug)]
 enum Binding {
-    Matroska {
-        configuration: Configuration,
-        track: usize,
-    },
+    Matroska(Association),
     Mp4 {
         source: SourceId,
         track: u32,
@@ -108,7 +107,8 @@ impl Av1BridgeSetup {
         }
     }
 
-    /// Bind the selected track before the first packet of a Matroska generation.
+    /// Setup for the selected track in this Matroska configuration. With an empty
+    /// effective CodecPrivate, access units use their in-band AV1 configuration.
     pub fn for_matroska(
         pool: &Budget,
         source: SourceId,
@@ -134,10 +134,10 @@ impl Av1BridgeSetup {
         }
         Ok(Self {
             pool: pool.clone(),
-            binding: Some(Binding::Matroska {
+            binding: Some(Binding::Matroska(Association {
                 configuration: configuration.clone(),
                 track,
-            }),
+            })),
             phase: configuration
                 .initialization_bytes(track)
                 .map_or(Phase::Unconfigured, Phase::Record),
@@ -233,7 +233,7 @@ impl Av1BridgeSetup {
                                     .slice(usize::from(boxed.header().header_size)..bytes.len())?,
                             );
                         }
-                        return Ok(BuildStep::Yield);
+                        continue;
                     }
                 },
                 Phase::Record(record) => {
@@ -277,17 +277,7 @@ impl Av1Bridge {
     /// configuration or source.
     pub fn packet<'a>(&'a self, packet: Av1Input<'a>) -> Result<Av1TemporalUnitJob<'a>> {
         let (bytes, random_access) = match (&self.binding, packet) {
-            (
-                Binding::Matroska {
-                    configuration,
-                    track,
-                },
-                Av1Input::Matroska(packet),
-            ) if packet.packet.track == *track
-                && packet.configuration.revision() == configuration.revision()
-                && packet.configuration.generation() == configuration.generation()
-                && std::ptr::eq(packet.configuration.tracks(), configuration.tracks()) =>
-            {
+            (Binding::Matroska(binding), Av1Input::Matroska(packet)) if binding.matches(packet) => {
                 (packet.packet.data.as_ref(), packet.packet.keyframe)
             }
             (

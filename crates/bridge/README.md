@@ -29,6 +29,11 @@ sample-plan validation before the bridge publishes access units.
 See the [framing guide](../framing/README.md) for the container-neutral
 access-unit setup and packet loop.
 
+**AV1.** `Av1BridgeSetup` reads the selected Matroska record or MP4 sample
+entry within work budgets. Matroska packets with empty CodecPrivate carry
+their own AV1 configuration. Each bridge accepts packets from the track
+and configuration that created it.
+
 **ADTS program configuration.** An ADTS header has no room for an
 AudioSpecificConfig. For channel configuration 0, `AccessUnits` and `AacBridge`
 open the raw data block of the first frame they publish with the configuration's
