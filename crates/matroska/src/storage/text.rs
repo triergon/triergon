@@ -28,7 +28,6 @@ pub(crate) struct TextCheck {
     want: usize,
     end: Option<usize>,
     ascii: bool,
-    bad_terminator: bool,
     bad_utf8: bool,
     bad_ascii: bool,
 }
@@ -45,7 +44,6 @@ impl TextCheck {
             want: 0,
             end: None,
             ascii,
-            bad_terminator: false,
             bad_utf8: false,
             bad_ascii: false,
         })
@@ -61,11 +59,6 @@ impl TextCheck {
                 return Err(Error::Cancelled);
             }
             if self.at == self.range.end {
-                // Match metadata::text/string_span precedence even when
-                // a malformed scalar or ASCII byte precedes the first zero.
-                if self.bad_terminator {
-                    return Err(Error::Invalid("metadata string terminator"));
-                }
                 if self.bad_utf8 || self.have != 0 {
                     return Err(Error::Invalid("UTF-8 metadata"));
                 }
@@ -83,11 +76,6 @@ impl TextCheck {
             let stop = self.at + count;
             let batch = source.get(self.at..stop).ok_or(Error::Truncated)?;
             if self.end.is_some() {
-                // The source owner is immutable. OR is an independent-byte
-                // reduction, including all remaining terminator bytes; there
-                // is no early acceptance of an invalid nonzero suffix.
-                let nonzero = batch.iter().fold(0_u8, |bits, &byte| bits | byte);
-                self.bad_terminator |= nonzero != 0;
                 self.at = stop;
                 continue;
             }
@@ -114,7 +102,6 @@ impl TextCheck {
                 }
                 self.at += 1;
                 if self.end.is_some() {
-                    self.bad_terminator |= byte != 0;
                     continue;
                 }
                 if byte == 0 {

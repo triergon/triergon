@@ -809,13 +809,13 @@ fn compatibility_packet_shape_explicitly_refuses_side_data_instead_of_discarding
 fn malformed_mapping_name_rejects_the_entire_initial_configuration_transaction() {
     let mapping = e(
         0x41e4,
-        &[u(0x41f0, 4), u(0x41e7, 1), e(0x41a4, b"bad\0tail")].concat(),
+        &[u(0x41f0, 4), u(0x41e7, 1), e(0x41a4, b"bad\x01\0tail")].concat(),
     );
     let raw = file(&[u(0x55ee, 4), mapping].concat(), &[e(0xa0, &block())]);
     let mut events = Vec::new();
     assert!(matches!(
         drive(&raw, false, &mut events),
-        Err(Error::Invalid("metadata string terminator"))
+        Err(Error::Invalid("ASCII metadata"))
     ));
     assert!(
         !events

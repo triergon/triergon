@@ -3,10 +3,10 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, WorkBudget};
 
 #[test]
-fn bounded_text_keeps_terminator_utf8_ascii_error_precedence() {
+fn bounded_text_reports_errors_in_the_value_before_its_terminator() {
     for (raw, ascii, message) in [
-        (vec![0xff, 0, 1], true, "metadata string terminator"),
-        (vec![0xc2, 0, 1], false, "metadata string terminator"),
+        (vec![0xff, 0, 1], true, "UTF-8 metadata"),
+        (vec![0xc2, 0, 1], false, "UTF-8 metadata"),
         (vec![0xff], true, "UTF-8 metadata"),
         (vec![0xc2], false, "UTF-8 metadata"),
         (vec![1], true, "ASCII metadata"),
@@ -132,7 +132,18 @@ fn long_ascii_and_zero_suffix_keep_exact_work_owner_and_source_range() {
 }
 
 #[test]
-fn utf8_scalar_across_batch_boundary_keeps_ascii_and_terminator_error_precedence() {
+fn text_discards_all_bytes_after_its_first_nul() {
+    let raw = b"value\0\xff\x01";
+    for ascii in [false, true] {
+        for quantum in [1, 7, 8192] {
+            let (text, end, spent) = text_result(raw, ascii, quantum).unwrap();
+            assert_eq!((text.as_str(), end, spent), ("value", 5, raw.len() as u64));
+        }
+    }
+}
+
+#[test]
+fn utf8_scalar_across_batch_boundary_keeps_prefix_error_precedence() {
     for quantum in [1, 7, 256, 8192] {
         let mut unicode = vec![b'A'; 255];
         unicode.extend("😀é".as_bytes());
@@ -155,7 +166,7 @@ fn utf8_scalar_across_batch_boundary_keeps_ascii_and_terminator_error_precedence
         bad.push(1);
         assert!(matches!(
             text_result(&bad, true, quantum),
-            Err(Error::Invalid("metadata string terminator"))
+            Err(Error::Invalid("UTF-8 metadata"))
         ));
         let mut control = vec![b'A'; 255];
         control.push(0x1f);

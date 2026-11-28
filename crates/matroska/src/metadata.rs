@@ -190,10 +190,10 @@ impl<'a> Element<'a> {
             _ => Err(Error::Invalid("metadata float width")),
         }
     }
-    /// The payload as a string, without its zero padding. An empty ChapLanguage
+    /// The string before the first zero byte. An empty ChapLanguage
     /// reads as `eng` and an empty TagLanguage as `und`. Fails with
-    /// [`Error::Invalid`] for invalid UTF-8, nonzero bytes after the first zero, or a
-    /// byte outside printable ASCII in an ASCII field.
+    /// [`Error::Invalid`] for invalid UTF-8 in the value or a byte outside printable
+    /// ASCII in an ASCII value.
     pub fn text(self) -> Result<&'a str> {
         let raw = self.raw();
         if raw.is_empty() {
@@ -438,9 +438,6 @@ fn ascii(id: u64) -> bool {
 }
 fn text(data: &[u8], ascii_only: bool) -> Result<&str> {
     let end = data.iter().position(|v| *v == 0).unwrap_or(data.len());
-    if data[end..].iter().any(|v| *v != 0) {
-        return Err(Error::Invalid("metadata string terminator"));
-    }
     let text = std::str::from_utf8(&data[..end]).map_err(|_| Error::Invalid("UTF-8 metadata"))?;
     if ascii_only && !text.bytes().all(|v| (0x20..=0x7e).contains(&v)) {
         return Err(Error::Invalid("ASCII metadata"));

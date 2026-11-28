@@ -193,7 +193,7 @@ fn invalid_cardinality_uids_utf8_binary_and_lengths_fail() {
                 0x7373,
                 &e(
                     0x67c8,
-                    &[e(0x45a3, b"X"), e(0x447a, b"en\0hidden")].concat()
+                    &[e(0x45a3, b"X"), e(0x447a, b"en\x01\0hidden")].concat()
                 )
             )
         )
@@ -511,4 +511,10 @@ fn catalogue_job_keeps_cumulative_node_limits_and_prior_document_after_rejected_
         assert_eq!(catalogue.documents().len(), 1);
         assert_eq!(catalogue.documents()[0].source_offset(), Some(0));
     }
+}
+#[test]
+fn borrowed_metadata_text_ignores_the_terminated_suffix() {
+    let raw = b"value\0\xff\x01";
+    assert_eq!(text(raw, true).unwrap(), "value");
+    assert_eq!(text(raw, false).unwrap(), "value");
 }
