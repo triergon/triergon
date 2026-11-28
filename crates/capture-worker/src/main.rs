@@ -292,7 +292,7 @@ fn worker_main() -> ExitCode {
             println!(
                 "{}",
                 BenchLine {
-                    schema: false,
+                    schema: false, // The capture result line has no schema field.
                     iterations,
                     elapsed_ns: elapsed,
                     packets: count as u64 * iterations,
@@ -345,7 +345,7 @@ extern "C" fn main(
 }
 
 /// The visible planes of an 8-bit 4:2:0 view, tightly packed (Y, then Cb, then Cr), as
-/// `Picture::visible_yuv420` lays them out.
+/// `CodedPicture::visible_yuv420` lays them out.
 fn visible_yuv420(view: &PictureView<'_>, out: &mut Vec<u8>) {
     for (i, plane) in view.planes.iter().enumerate() {
         let (width, height) = match i {

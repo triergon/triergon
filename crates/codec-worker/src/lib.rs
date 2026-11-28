@@ -48,9 +48,9 @@ impl<E: std::fmt::Debug> From<E> for Refusal {
     }
 }
 
-/// A refused H.264 or HEVC access unit as a `decode error` line prints it. The video
-/// lanes' recorded diagnostics name the invalid-data and limit classes `InvalidData` and
-/// `ResourceLimit`; every other error, like every audio refusal, prints its `Debug` form.
+/// A refused H.264 or HEVC access unit in a decode trace. The trace names
+/// `Invalid` and `Policy` as `InvalidData` and `ResourceLimit` to keep its bytes
+/// stable. Other errors use their `Debug` form.
 struct VideoRefusal(String);
 
 impl From<triergon_codec::DecodeError> for VideoRefusal {
