@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher, RandomState};
+use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -29,8 +30,20 @@ use triergon_core::{Budget, BudgetVec, Error, Reservation, Result};
 /// What libass counts for an entry beyond its value: eight words.
 const ITEM_BYTES: usize = sizes::item(size_of::<usize>());
 
-/// No entry: the end of the use queue or of a hash chain.
-const NONE: u32 = u32::MAX;
+/// A one-based address in the cache slab.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SlotId(NonZeroU32);
+
+impl SlotId {
+    fn new(index: usize) -> Option<Self> {
+        NonZeroU32::new(u32::try_from(index).ok()?.checked_add(1)?).map(Self)
+    }
+
+    fn index(self) -> usize {
+        self.0.get() as usize - 1
+    }
+}
 
 /// A value a cache keeps, shared with whatever holds it; the entry is held
 /// while anything besides the cache does.
@@ -76,7 +89,7 @@ struct Node<T> {
 /// the cache lets go of the others itself.
 #[derive(Debug, Default)]
 struct ReleaseLog {
-    records: Mutex<Vec<(u32, u32)>>,
+    records: Mutex<Vec<(SlotId, u32)>>,
     /// Whether `records` holds any, kept with them, so that the cache looks
     /// without locking the log.
     pending: AtomicBool,
@@ -85,11 +98,11 @@ struct ReleaseLog {
 impl ReleaseLog {
     /// The records, locked. A poisoned log only means a holder panicked
     /// while pushing, which leaves the records whole.
-    fn lock(&self) -> MutexGuard<'_, Vec<(u32, u32)>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<(SlotId, u32)>> {
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn push(&self, record: (u32, u32)) {
+    fn push(&self, record: (SlotId, u32)) {
         let mut records = self.lock();
         // The cache keeps room for a record per entry, so this does not
         // allocate.
@@ -97,7 +110,7 @@ impl ReleaseLog {
         self.pending.store(true, Ordering::Relaxed);
     }
 
-    fn pop(&self) -> Option<(u32, u32)> {
+    fn pop(&self) -> Option<(SlotId, u32)> {
         if !self.pending.load(Ordering::Relaxed) {
             return None;
         }
@@ -111,7 +124,7 @@ impl ReleaseLog {
 #[derive(Debug)]
 struct Released {
     log: Arc<ReleaseLog>,
-    slot: u32,
+    slot: SlotId,
     generation: u32,
     /// Whether the cache holds the value only weakly, cut while held: its
     /// last holder then tells the cache.
@@ -180,14 +193,14 @@ struct Entry<K, T> {
     key: K,
     hash: u64,
     /// The next entry of the same hash.
-    chain: u32,
+    chain: Option<SlotId>,
     value: Value<T>,
     /// What libass counts for it.
     size: usize,
     /// Neighbours in the use queue, older and newer; an entry cut while held
     /// is in no queue.
-    older: u32,
-    newer: u32,
+    older: Option<SlotId>,
+    newer: Option<SlotId>,
 }
 
 /// A slot of the slab entries live in, and how many entries it has held, so
@@ -200,7 +213,7 @@ struct Slot<K, T> {
 
 #[derive(Debug)]
 enum SlotState<K, T> {
-    Free { next: u32 },
+    Free { next: Option<SlotId> },
     Used(Entry<K, T>),
 }
 
@@ -307,13 +320,13 @@ impl Hasher for Prehashed {
 pub(super) struct Cache<K, T> {
     slots: BudgetVec<Slot<K, T>>,
     /// The first free slot.
-    free: u32,
+    free: Option<SlotId>,
     /// The first entry of each hash.
-    index: HashMap<u64, u32, BuildHasherDefault<Prehashed>>,
+    index: HashMap<u64, SlotId, BuildHasherDefault<Prehashed>>,
     hasher: KeyHasher,
     /// The use queue, oldest and newest.
-    oldest: u32,
-    newest: u32,
+    oldest: Option<SlotId>,
+    newest: Option<SlotId>,
     released: Arc<ReleaseLog>,
     /// The release records the log has room for.
     records: usize,
@@ -329,7 +342,7 @@ pub(super) struct Cache<K, T> {
 
 impl<K: CacheKey, T> Cache<K, T> {
     /// The bytes an index bucket takes: a hash, a slot and a control byte.
-    const BUCKET_BYTES: usize = size_of::<(u64, u32)>() + 1;
+    const BUCKET_BYTES: usize = size_of::<(u64, SlotId)>() + 1;
 
     /// The control bytes an index adds past its buckets, at most: a group
     /// of the widest probe.
@@ -341,11 +354,11 @@ impl<K: CacheKey, T> Cache<K, T> {
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
             slots: BudgetVec::new(budget),
-            free: NONE,
+            free: None,
             index: HashMap::default(),
             hasher: KeyHasher::new(),
-            oldest: NONE,
-            newest: NONE,
+            oldest: None,
+            newest: None,
             released: Arc::default(),
             records: 0,
             values: 0,
@@ -418,7 +431,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// Adds an entry for `key` without a value as the newest in the queue,
     /// without cutting, with room charged for `value_bytes` more; its slot
     /// and the slot's generation.
-    fn add(&mut self, key: K, size: usize, value_bytes: usize) -> Result<(u32, u32)> {
+    fn add(&mut self, key: K, size: usize, value_bytes: usize) -> Result<(SlotId, u32)> {
         let hash = self.hash(&key.view());
         debug_assert!(self.find(&key.view()).is_none(), "a key kept twice");
         let size = if size == 1 {
@@ -429,19 +442,19 @@ impl<K: CacheKey, T> Cache<K, T> {
         let total = size
             .and_then(|size| self.size.checked_add(size).map(|total| (size, total)))
             .ok_or(Error::Overflow)?;
-        self.reserve(value_bytes)?;
+        let at = self.reserve(value_bytes)?;
         let (size, total) = total;
-        let at = self.take_slot();
-        let chain = self.index.insert(hash, at).unwrap_or(NONE);
-        let slot = &mut self.slots[at as usize];
+        self.take_slot(at);
+        let chain = self.index.insert(hash, at);
+        let slot = &mut self.slots[at.index()];
         slot.state = SlotState::Used(Entry {
             key,
             hash,
             chain,
             value: Value::Absent,
             size,
-            older: NONE,
-            newer: NONE,
+            older: None,
+            newer: None,
         });
         let generation = slot.generation;
         self.size = total;
@@ -478,8 +491,9 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// keys hold the entries they name.
     fn shrink(&mut self) {
         self.take_released();
-        while self.size > self.limit && self.oldest != NONE {
-            let at = self.oldest;
+        while self.size > self.limit
+            && let Some(at) = self.oldest
+        {
             self.unqueue(at);
             let entry = self.entry_mut(at);
             let held = match &entry.value {
@@ -510,7 +524,7 @@ impl<K: CacheKey, T> Cache<K, T> {
             if let Some(Slot {
                 generation: current,
                 state: SlotState::Used(entry),
-            }) = self.slots.get(at as usize)
+            }) = self.slots.get(at.index())
                 && *current == generation
                 && matches!(entry.value, Value::Lent(_))
             {
@@ -525,19 +539,19 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// # Errors
     ///
     /// `Overflow` when every slot number is taken, and the budget's errors.
-    fn reserve(&mut self, value_bytes: usize) -> Result<()> {
-        if self.free == NONE {
-            // A new slot's number must not be `NONE`.
-            if u32::try_from(self.slots.len()).map_or(true, |len| len == NONE) {
-                return Err(Error::Overflow);
-            }
+    fn reserve(&mut self, value_bytes: usize) -> Result<SlotId> {
+        let at = if let Some(free) = self.free {
+            free
+        } else {
+            let at = SlotId::new(self.slots.len()).ok_or(Error::Overflow)?;
             if self.slots.len() == self.slots.capacity() {
                 // By half: a run holds its entries, so the slab grows to the
                 // longest run, and keeps the slack.
                 self.slots
                     .try_reserve_exact((self.slots.len() / 2).max(16))?;
             }
-        }
+            at
+        };
         self.index.try_reserve(1).map_err(|_| Error::Allocation)?;
         let records = self.slots.capacity() + 1;
         if self.records < records {
@@ -548,14 +562,15 @@ impl<K: CacheKey, T> Cache<K, T> {
             self.records = log.capacity();
         }
         let bytes = self.charged_bytes().saturating_add(value_bytes);
-        self.charge.resize_to(bytes)
+        self.charge.resize_to(bytes)?;
+        Ok(at)
     }
 
     /// What the cache charges beyond its slots: its index, by buckets as
     /// the map lays them out; its values' shared allocations; and its
     /// release log.
     fn charged_bytes(&self) -> usize {
-        let log = self.records.saturating_mul(size_of::<(u32, u32)>());
+        let log = self.records.saturating_mul(size_of::<(SlotId, u32)>());
         // The map's buckets are a power of two, all but an eighth of them
         // usable past eight, all but one below.
         let capacity = self.index.capacity();
@@ -577,39 +592,36 @@ impl<K: CacheKey, T> Cache<K, T> {
     }
 
     /// A free slot, from the free list or new.
-    fn take_slot(&mut self) -> u32 {
+    fn take_slot(&mut self, at: SlotId) {
         if let Some(Slot {
             state: SlotState::Free { next },
             ..
-        }) = self.slots.get(self.free as usize)
+        }) = self.slots.get(at.index())
         {
-            let at = self.free;
             self.free = *next;
-            return at;
+            return;
         }
-        let at = self.slots.len() as u32;
         let free = Slot {
             generation: 0,
-            state: SlotState::Free { next: NONE },
+            state: SlotState::Free { next: None },
         };
         // Reserved in `reserve`.
         let _ = self.slots.try_push(free);
-        at
     }
 
     fn hash(&self, key: &K::View<'_>) -> u64 {
         self.hasher.hash_one(key)
     }
 
-    fn find(&self, key: &K::View<'_>) -> Option<u32> {
+    fn find(&self, key: &K::View<'_>) -> Option<SlotId> {
         let hash = self.hash(key);
-        let mut at = *self.index.get(&hash)?;
-        while at != NONE {
+        let mut next = self.index.get(&hash).copied();
+        while let Some(at) = next {
             let entry = self.entry(at);
             if K::same(&entry.key.view(), key) {
                 return Some(at);
             }
-            at = entry.chain;
+            next = entry.chain;
         }
         None
     }
@@ -617,58 +629,58 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// The entry at `at`, a slot the index, a chain or the use queue links:
     /// those link only slots in use, which the slab's numbering cannot show
     /// the compiler.
-    fn entry(&self, at: u32) -> &Entry<K, T> {
-        match &self.slots[at as usize].state {
+    fn entry(&self, at: SlotId) -> &Entry<K, T> {
+        match &self.slots[at.index()].state {
             SlotState::Used(entry) => entry,
             SlotState::Free { .. } => unreachable!("a free slot linked"),
         }
     }
 
     /// [`Cache::entry`], to change.
-    fn entry_mut(&mut self, at: u32) -> &mut Entry<K, T> {
-        match &mut self.slots[at as usize].state {
+    fn entry_mut(&mut self, at: SlotId) -> &mut Entry<K, T> {
+        match &mut self.slots[at.index()].state {
             SlotState::Used(entry) => entry,
             SlotState::Free { .. } => unreachable!("a free slot linked"),
         }
     }
 
     /// Makes `at` the newest in the use queue.
-    fn queue(&mut self, at: u32) {
+    fn queue(&mut self, at: SlotId) {
         let newest = self.newest;
         let entry = self.entry_mut(at);
         entry.older = newest;
-        entry.newer = NONE;
-        if newest == NONE {
-            self.oldest = at;
+        entry.newer = None;
+        if let Some(newest) = newest {
+            self.entry_mut(newest).newer = Some(at);
         } else {
-            self.entry_mut(newest).newer = at;
+            self.oldest = Some(at);
         }
-        self.newest = at;
+        self.newest = Some(at);
     }
 
     /// Takes `at` out of the use queue, if it is in it.
-    fn unqueue(&mut self, at: u32) {
+    fn unqueue(&mut self, at: SlotId) {
         let entry = self.entry_mut(at);
         let (older, newer) = (entry.older, entry.newer);
-        entry.older = NONE;
-        entry.newer = NONE;
-        if self.oldest == at {
+        entry.older = None;
+        entry.newer = None;
+        if self.oldest == Some(at) {
             self.oldest = newer;
-        } else if older != NONE {
+        } else if let Some(older) = older {
             self.entry_mut(older).newer = newer;
         } else {
             // Not queued.
             return;
         }
-        if self.newest == at {
+        if self.newest == Some(at) {
             self.newest = older;
-        } else {
+        } else if let Some(newer) = newer {
             self.entry_mut(newer).older = older;
         }
     }
 
     /// Takes the entry at `at` out of the cache, its key and value with it.
-    fn remove(&mut self, at: u32) {
+    fn remove(&mut self, at: SlotId) {
         self.unqueue(at);
         let (hash, chain) = {
             let entry = self.entry(at);
@@ -676,27 +688,27 @@ impl<K: CacheKey, T> Cache<K, T> {
         };
         // Unlink it from its hash's chain.
         if self.index.get(&hash) == Some(&at) {
-            if chain == NONE {
-                self.index.remove(&hash);
-            } else {
+            if let Some(chain) = chain {
                 self.index.insert(hash, chain);
+            } else {
+                self.index.remove(&hash);
             }
         } else {
-            let mut before = self.index.get(&hash).copied().unwrap_or(NONE);
-            while before != NONE {
-                let next = self.entry(before).chain;
-                if next == at {
-                    self.entry_mut(before).chain = chain;
+            let mut before = self.index.get(&hash).copied();
+            while let Some(previous) = before {
+                let next = self.entry(previous).chain;
+                if next == Some(at) {
+                    self.entry_mut(previous).chain = chain;
                     break;
                 }
                 before = next;
             }
         }
-        let slot = &mut self.slots[at as usize];
+        let slot = &mut self.slots[at.index()];
         // A record of the entry let go of before is stale from now on.
         slot.generation = slot.generation.wrapping_add(1);
         let state = std::mem::replace(&mut slot.state, SlotState::Free { next: self.free });
-        self.free = at;
+        self.free = Some(at);
         if let SlotState::Used(entry) = state {
             if !matches!(entry.value, Value::Absent) {
                 self.values -= 1;
