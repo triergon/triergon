@@ -564,11 +564,10 @@ struct State {
     /// Operators and operands run.
     operations: u32,
     masked: bool,
-    /// CFF2: the regions `blend` reads, whether `vsindex` ran, whether a
-    /// `blend` ran.
+    /// The CFF2 regions `blend` reads.
     regions: usize,
-    indexed: bool,
-    blended: bool,
+    /// A variation index can only be selected before its first use.
+    index_locked: bool,
 }
 
 /// How running a piece of charstring ended.
@@ -595,8 +594,7 @@ impl<'a> Run<'_, 'a, '_> {
             operations: 0,
             masked: false,
             regions: self.program.regions(self.program.vsindex),
-            indexed: false,
-            blended: false,
+            index_locked: false,
         };
         match self.code(&mut s, charstring, 0, accents)? {
             // CFF2 has no endchar; a CFF charstring must end with it, and a
@@ -828,7 +826,7 @@ impl<'a> Run<'_, 'a, '_> {
     /// CFF2's `vsindex`: once, before any `blend`, with an index of at least
     /// zero, truncated. probe: cff2-blend, cff2-vsindex
     fn vsindex(&mut self, s: &mut State) -> Step<()> {
-        if s.len == 0 || s.indexed || s.blended {
+        if s.len == 0 || s.index_locked {
             return Err(Fault::Glyph);
         }
         let ivd = s.stack[s.len - 1].trunc();
@@ -836,7 +834,7 @@ impl<'a> Run<'_, 'a, '_> {
             return Err(Fault::Glyph);
         }
         s.regions = self.program.regions(ivd as i64);
-        s.indexed = true;
+        s.index_locked = true;
         s.len = 0;
         Ok(())
     }
@@ -858,7 +856,7 @@ impl<'a> Run<'_, 'a, '_> {
             .filter(|&v| v <= s.len)
             .ok_or(Fault::Glyph)?;
         s.len = s.len - operands + n;
-        s.blended = true;
+        s.index_locked = true;
         Ok(())
     }
 
