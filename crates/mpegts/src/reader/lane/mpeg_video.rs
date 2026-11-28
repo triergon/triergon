@@ -11,6 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::bits_at;
 use triergon_core::{BudgetVec, Bytes, Error, Result, Time, WorkBudget};
 
+// H.262 Table 6-1 start-code suffixes.
+const PICTURE_START: u8 = 0x00;
+const SEQUENCE_HEADER: u8 = 0xb3;
+const EXTENSION_START: u8 = 0xb5;
+const SEQUENCE_END: u8 = 0xb7;
+const GROUP_START: u8 = 0xb8;
+
 const PROFILE: Error =
     Error::Unsupported("MPEG video requires one supported picture in an aligned finite PES");
 
@@ -101,7 +108,7 @@ impl Reader {
                 self.span += 1;
                 self.offset = 0;
             }
-            if self.scan == 4 && self.header[..4] != [0, 0, 1, 0xb3] {
+            if self.scan == 4 && self.header[..4] != [0, 0, 1, SEQUENCE_HEADER] {
                 return Err(PROFILE);
             }
             if at >= self.start + 6 && self.prefix == 1 {
@@ -231,7 +238,7 @@ impl Reader {
     fn unit(&mut self, code: u8, data: &[u8], length: usize, stream_type: u8) -> Result<()> {
         let bits = |at, width| bits_at(data, at, width).ok_or(Error::Truncated);
         match (&self.phase, code) {
-            (Phase::Sequence, 0xb3) => {
+            (Phase::Sequence, SEQUENCE_HEADER) => {
                 if length != 8 || bits(50, 1)? != 1 || bits(62, 2)? != 0 {
                     return Err(PROFILE);
                 }
@@ -254,7 +261,7 @@ impl Reader {
                 }
                 self.phase = Phase::AfterSequence;
             }
-            (Phase::AfterSequence, 0xb5) if stream_type == stream_type::MPEG2_VIDEO => {
+            (Phase::AfterSequence, EXTENSION_START) if stream_type == stream_type::MPEG2_VIDEO => {
                 // Main Profile, progressive 4:2:0, base dimensions and frame rate.
                 if length != 6
                     || bits(0, 4)? != 1
@@ -270,13 +277,13 @@ impl Reader {
                 self.mpeg2 = true;
                 self.phase = Phase::Setup;
             }
-            (Phase::AfterSequence | Phase::Setup, 0xb8) => {
+            (Phase::AfterSequence | Phase::Setup, GROUP_START) => {
                 if length != 4 || bits(12, 1)? != 1 || bits(27, 5)? != 0 {
                     return Err(PROFILE);
                 }
                 self.phase = Phase::Group;
             }
-            (Phase::AfterSequence | Phase::Setup | Phase::Group, 0x00)
+            (Phase::AfterSequence | Phase::Setup | Phase::Group, PICTURE_START)
                 if stream_type == stream_type::MPEG1_VIDEO || self.mpeg2 =>
             {
                 // H.262 §6.2.3: predictive headers carry forward and, for B,
@@ -300,7 +307,7 @@ impl Reader {
                     Phase::Slices
                 };
             }
-            (Phase::Coding, 0xb5) => {
+            (Phase::Coding, EXTENSION_START) => {
                 if length != 5
                     || bits(0, 4)? != 8
                     || bits(22, 2)? != 3
@@ -321,7 +328,9 @@ impl Reader {
                 self.last_slice = code;
                 self.slices += 1;
             }
-            (Phase::Slices, 0xb7) if self.slices != 0 && length == 0 => self.phase = Phase::End,
+            (Phase::Slices, SEQUENCE_END) if self.slices != 0 && length == 0 => {
+                self.phase = Phase::End
+            }
             _ => return Err(PROFILE),
         }
         Ok(())

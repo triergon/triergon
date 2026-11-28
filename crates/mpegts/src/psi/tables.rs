@@ -109,7 +109,7 @@ impl PatReader {
         if !section.bytes().belongs_to(budget) {
             return Err(Error::Invalid("foreign PAT byte pool"));
         }
-        let header = header(section, 0)?;
+        let header = header(section, fields::PAT_TABLE_ID)?;
         let length = section.bytes().len();
         if !(length - 12).is_multiple_of(4) {
             return Err(Error::Invalid("PAT entry alignment"));
@@ -304,7 +304,7 @@ impl PmtReader {
         if !section.bytes().belongs_to(budget) {
             return Err(Error::Invalid("foreign PMT byte pool"));
         }
-        let header = header(section, 2)?;
+        let header = header(section, fields::PMT_TABLE_ID)?;
         let source = section.bytes().clone();
         let data = source.as_ref();
         if data.len() < 16

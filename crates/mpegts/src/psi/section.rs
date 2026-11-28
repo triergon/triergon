@@ -1,5 +1,6 @@
 //! Incremental PSI section assembly, including pointer fields, stuffing and CRCs.
 
+use super::fields::{PAT_TABLE_ID, PMT_TABLE_ID};
 use crate::{
     AssemblyStep, ParseLimits, SourceRange, checked_pid, commit_range, limit, prepare_range,
 };
@@ -263,7 +264,7 @@ impl SectionAssembler {
                         return Err(rejected.error);
                     }
                 };
-                let crc = if matches!(source.as_ref()[0], 0 | 2) {
+                let crc = if matches!(source.as_ref()[0], PAT_TABLE_ID | PMT_TABLE_ID) {
                     Some(self.crc.remainder())
                 } else {
                     None
@@ -388,9 +389,9 @@ impl SectionAssembler {
                     .as_slice();
                 let count = (usize::from(data[1] & 15) << 8) | usize::from(data[2]);
                 let total = 3 + count;
-                if (data[0] == 0 && count < 9)
-                    || (data[0] == 2 && count < 13)
-                    || (matches!(data[0], 0 | 2) && total > 1024)
+                if (data[0] == PAT_TABLE_ID && count < 9)
+                    || (data[0] == PMT_TABLE_ID && count < 13)
+                    || (matches!(data[0], PAT_TABLE_ID | PMT_TABLE_ID) && total > 1024)
                     || (data[1] & 128 != 0 && count < 9)
                 {
                     return Err(Error::Invalid("PSI section length"));

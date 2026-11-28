@@ -2,6 +2,9 @@
 //! reserved bits, and a 12-bit length below four. The reserved bits are ignored.
 use crate::transport::pid::MASK;
 
+pub(crate) const PAT_TABLE_ID: u8 = 0;
+pub(crate) const PMT_TABLE_ID: u8 = 2;
+
 /// The 13-bit PID of a two-byte field.
 #[inline]
 pub(crate) fn pid(field: [u8; 2]) -> u16 {

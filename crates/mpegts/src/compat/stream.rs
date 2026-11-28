@@ -167,7 +167,7 @@ impl ProgramReader {
     /// its last PMT; a PMT section in progress is dropped.
     fn read_pat(&mut self, section: &Section) -> Result<()> {
         let data = section.bytes().as_ref();
-        if data.len() < 12 || data[0] != 0 {
+        if data.len() < 12 || data[0] != fields::PAT_TABLE_ID {
             return Ok(());
         }
         let crc = data[data.len() - 4..].try_into().ok();
@@ -208,7 +208,7 @@ impl ProgramReader {
         let data = section.bytes().as_ref();
         let route = &mut self.pmts.as_mut_slice()[index];
         if data.len() < 16
-            || data[0] != 2
+            || data[0] != fields::PMT_TABLE_ID
             || u16::from_be_bytes([data[3], data[4]]) != route.program
         {
             return Ok(None);
