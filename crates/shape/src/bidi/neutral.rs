@@ -30,7 +30,8 @@
 use super::charge;
 use super::class::{BidiClass, Bracket, Level, fill};
 use super::explicit::{MAX_ISOLATE_DEPTH, Partner};
-use super::sequence::{NONE, Paragraph};
+use super::sequence::{Paragraph, SequenceId};
+use std::num::NonZeroU32;
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
 /// The opening brackets a depth keeps unpaired at most.
@@ -51,8 +52,8 @@ struct Depth {
     open: u8,
     /// The last level at this depth until a shallower character follows.
     level: u8,
-    /// Where its stack starts in [`Storage::slots`], [`NONE`] until it is used.
-    start: u32,
+    /// Where its stack starts in [`Storage::slots`], `None` until it is used.
+    start: Option<NonZeroU32>,
     /// The paragraph it was last used in, so that a new paragraph starts it
     /// afresh without clearing every depth.
     paragraph: u32,
@@ -64,7 +65,7 @@ impl Depth {
     const UNUSED: Self = Self {
         open: 0,
         level: Self::NO_LEVEL,
-        start: NONE,
+        start: None,
         paragraph: 0,
     };
 
@@ -133,18 +134,19 @@ impl Storage {
 
     /// Where the stack of `depth` starts, giving deep stacks room of their own.
     fn start(&mut self, depth: usize) -> Result<usize> {
-        if self.depths[depth].start == NONE {
-            let start = if depth < SHARED_DEPTHS {
-                depth * SHARED_ROW
-            } else {
-                let start = self.slots.len();
-                self.slots
-                    .try_resize(start + MAX_OPEN_BRACKETS, ('\0', 0))?;
-                start
-            };
-            self.depths[depth].start = start as u32;
+        if let Some(start) = self.depths[depth].start {
+            return Ok(start.get() as usize - 1);
         }
-        Ok(self.depths[depth].start as usize)
+        let start = if depth < SHARED_DEPTHS {
+            depth * SHARED_ROW
+        } else {
+            let start = self.slots.len();
+            self.slots
+                .try_resize(start + MAX_OPEN_BRACKETS, ('\0', 0))?;
+            start
+        };
+        self.depths[depth].start = NonZeroU32::new(start as u32 + 1);
+        Ok(start)
     }
 }
 
@@ -152,7 +154,7 @@ impl Storage {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct BracketRuns<'a> {
     pub(super) levels: &'a [Level],
-    pub(super) sequence_of: &'a [u32],
+    pub(super) sequence_of: &'a [SequenceId],
     pub(super) absorbed: &'a [bool],
     pub(super) brackets: &'a [Option<Bracket>],
 }
@@ -184,7 +186,7 @@ pub(super) fn resolve_brackets(
             // Marks after a bracket in its sequence follow it, and so do the
             // characters W1 joined to its run.
             for at in bracket + 1..end {
-                if sequence_of[at] == NONE {
+                if sequence_of[at] == SequenceId::NONE {
                     continue;
                 }
                 let joined =
@@ -223,7 +225,7 @@ fn pair(
     let mut deepest = 0;
     let mut last = None;
     for (at, &class) in types.iter().enumerate() {
-        if sequence_of[at] == NONE {
+        if sequence_of[at] == SequenceId::NONE {
             continue;
         }
         let depth = usize::from(depths[at]);

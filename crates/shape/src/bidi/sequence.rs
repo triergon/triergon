@@ -25,8 +25,22 @@ use super::explicit::{MAX_ISOLATE_DEPTH, Partner};
 use super::{charge, neutral, weak};
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
-/// The absent index in a sequence's links and in the bracket stacks.
-pub(super) const NONE: u32 = u32::MAX;
+/// A sequence in the paragraph, or a character excluded by X9.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SequenceId(u32);
+
+impl SequenceId {
+    pub(super) const NONE: Self = Self(u32::MAX);
+
+    const fn of(index: usize) -> Self {
+        Self(index as u32)
+    }
+
+    const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
 
 /// One isolating run sequence.
 #[derive(Clone, Copy, Debug)]
@@ -38,8 +52,8 @@ struct Sequence {
     last: u32,
     /// Where N1 stops joining neutrals: its first character after the first
     /// paragraph separator, when an isolate initiator open across the
-    /// separator ended it there, else [`NONE`].
-    break_at: u32,
+    /// separator ended it there, else `None`.
+    break_at: Option<std::num::NonZeroU32>,
     sos: BidiClass,
     eos: BidiClass,
     /// Where its characters start in [`Storage::order`], and how many there are.
@@ -51,8 +65,8 @@ struct Sequence {
 #[derive(Debug)]
 pub(super) struct Storage {
     sequences: BudgetVec<Sequence>,
-    /// The sequence of each character, [`NONE`] for those X9 removed.
-    sequence_of: BudgetVec<u32>,
+    /// The sequence of each character, [`SequenceId::NONE`] for those X9 removed.
+    sequence_of: BudgetVec<SequenceId>,
     /// The kept characters, sequence by sequence, each in logical order.
     order: BudgetVec<u32>,
     /// One sequence's classes as the rules resolve them.
@@ -167,7 +181,7 @@ pub(super) fn resolve(
         let sequence = storage.sequences[s];
         let positions = sequence_positions(&storage.order, sequence);
         let ends = (sequence.sos, sequence.eos);
-        let stop = (sequence.break_at != NONE).then_some(sequence.break_at as usize);
+        let stop = sequence.break_at.map(|offset| offset.get() as usize - 1);
         if let Some(range) = contiguous(positions) {
             neutral::resolve(&mut types[range.clone()], sequence.level, ends, stop, work)?;
             for (&class, level) in types[range.clone()].iter().zip(&mut levels[range]) {
@@ -336,32 +350,32 @@ fn sequences(
     charge(work, 2 * types.len())?;
     let sequences = &mut storage.sequences;
     sequences.clear();
-    sized(&mut storage.sequence_of, types.len(), NONE)?;
+    sized(&mut storage.sequence_of, types.len(), SequenceId::NONE)?;
     let direction = BidiClass::of_level;
     // The open sequence of each depth, and one past the deepest open depth.
-    let mut open = [NONE; MAX_ISOLATE_DEPTH as usize + 1];
+    let mut open = [SequenceId::NONE; MAX_ISOLATE_DEPTH as usize + 1];
     let mut deepest = 0;
     for (at, &class) in types.iter().enumerate() {
         if class == BidiClass::Bn && at < paragraph.explicit_end {
-            storage.sequence_of[at] = NONE;
+            storage.sequence_of[at] = SequenceId::NONE;
             continue;
         }
         let depth = usize::from(paragraph.depths[at]);
         let level = levels[at].0;
         while deepest > depth + 1 {
             deepest -= 1;
-            if let Some(s) = sequences.get_mut(open[deepest] as usize) {
+            if let Some(s) = sequences.get_mut(open[deepest].index()) {
                 s.eos = direction(s.level.max(s.base));
             }
-            open[deepest] = NONE;
+            open[deepest] = SequenceId::NONE;
         }
         let after_separator = at >= paragraph.explicit_end;
-        let sos = match sequences.get_mut(open[depth] as usize) {
+        let sos = match sequences.get_mut(open[depth].index()) {
             Some(s) if s.level == level && after_separator && paragraph.open_across(s.last, at) => {
                 // The text after the separator continues a sequence that
                 // ends with an isolate initiator open across it, but N1 does
                 // not join neutrals across.
-                s.break_at = s.len;
+                s.break_at = std::num::NonZeroU32::new(s.len + 1);
                 None
             }
             Some(s) if s.level == level => None,
@@ -381,13 +395,13 @@ fn sequences(
             None => Some(direction(level.max(paragraph.base(at)))),
         };
         if let Some(sos) = sos {
-            open[depth] = sequences.len() as u32;
+            open[depth] = SequenceId::of(sequences.len());
             sequences
                 .try_push(Sequence {
                     level,
                     base: paragraph.base(at),
                     last: at as u32,
-                    break_at: NONE,
+                    break_at: None,
                     sos,
                     eos: sos,
                     start: 0,
@@ -396,14 +410,14 @@ fn sequences(
                 .map_err(|e| e.error)?;
         }
         let s = open[depth];
-        let sequence = &mut sequences[s as usize];
+        let sequence = &mut sequences[s.index()];
         sequence.len += 1;
         sequence.last = at as u32;
         storage.sequence_of[at] = s;
         deepest = deepest.max(depth + 1);
     }
     for &s in &open[..deepest] {
-        if let Some(s) = sequences.get_mut(s as usize) {
+        if let Some(s) = sequences.get_mut(s.index()) {
             s.eos = direction(s.level.max(s.base));
         }
     }
@@ -416,10 +430,10 @@ fn sequences(
     }
     sized(&mut storage.order, start as usize, 0)?;
     for (at, &s) in storage.sequence_of.iter().enumerate() {
-        if s == NONE {
+        if s == SequenceId::NONE {
             continue;
         }
-        let sequence = &mut sequences[s as usize];
+        let sequence = &mut sequences[s.index()];
         storage.order[(sequence.start + sequence.len) as usize] = at as u32;
         sequence.len += 1;
     }
