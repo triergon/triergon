@@ -1,9 +1,9 @@
 use super::*;
+use crate::pes_fixture::PesFixture;
 use triergon_mpegts::psi::stream_type;
-use triergon_mpegts::transport::parse_transport;
 use triergon_mpegts::{
-    AssemblyStep, PacketFormat, ParseLimits, SourceEpochs,
-    compat::pes::{DemuxClock, DemuxObserver, DemuxScope, SourceContext},
+    AssemblyStep, ParseLimits, SourceEpochs,
+    compat::pes::{DemuxObserver, DemuxScope},
 };
 
 const DELIMITER: &[u8] = &[0, 0, 0, 1, 9, 0xf0];
@@ -48,67 +48,24 @@ const EPOCHS: SourceEpochs = SourceEpochs {
 /// as it needs, through a transport observer and `push`. The PES header applies no
 /// timestamps, so the reader's clock anchors stay as the test sets them.
 fn push_span(reader: &mut AvcTsReader, bytes: &[u8]) {
-    let mut observer = DemuxObserver::new_registered(
-        DemuxScope {
-            program: 31,
-            pid: 256,
-            stream_type: stream_type::H264,
-            stream_id: stream_id::VIDEO_FIRST,
-            entity: SOURCE,
-            epochs: EPOCHS,
-        },
+    let scope = DemuxScope {
+        program: 31,
+        pid: 256,
+        stream_type: stream_type::H264,
+        stream_id: stream_id::VIDEO_FIRST,
+        entity: SOURCE,
+        epochs: EPOCHS,
+    };
+    let observer = DemuxObserver::new_registered(
+        scope,
         RegisteredCarriage::Avc,
         reader.pool.clone(),
         ParseLimits::default(),
     )
     .unwrap();
-    let length = u16::try_from(3 + bytes.len()).unwrap().to_be_bytes();
-    let pes = [&[0, 0, 1, 0xe0, length[0], length[1], 0x80, 0, 0], bytes].concat();
-    let cancel = AtomicBool::new(false);
-    let mut work = WorkBudget::new(1 << 20);
-    for (index, payload) in pes.chunks(184).enumerate() {
-        let mut raw = [0xff; 188];
-        raw[..4].copy_from_slice(&[
-            0x47,
-            if index == 0 { 0x41 } else { 1 },
-            0,
-            0x10 | (index as u8 & 15),
-        ]);
-        if payload.len() < 184 {
-            raw[3] |= 0x20;
-            raw[4] = (183 - payload.len()) as u8;
-            raw[5] = 0;
-        }
-        raw[188 - payload.len()..].copy_from_slice(payload);
-        let mut carrier = parse_transport(
-            Bytes::copy_from_slice(&reader.pool, &raw).unwrap(),
-            PacketFormat::Ts188,
-            index as u64 * 188,
-        )
-        .unwrap();
-        carrier.source_id = Some(SOURCE);
-        observer
-            .push(
-                carrier,
-                SourceContext {
-                    source_event_ordinal: index as u64,
-                    epochs: EPOCHS,
-                    byte_run_epoch: None,
-                },
-            )
-            .unwrap();
-        if let AssemblyStep::Output(mut packet) = observer.poll(&mut work, &cancel).unwrap() {
-            packet.time_header_applies = false;
-            let clock = DemuxClock::new(31)
-                .unwrap()
-                .project_header(256, EPOCHS, None, &mut work, &cancel)
-                .unwrap()
-                .unwrap();
-            assert!(reader.push(&mut Some(packet), clock).unwrap());
-            return;
-        }
-    }
-    panic!("the fixture PES did not complete");
+    let (mut packet, clock) =
+        PesFixture::new(reader.pool.clone(), scope, observer).packet(bytes, None, None);
+    assert!(reader.push(&mut packet, clock).unwrap());
 }
 
 fn drain(reader: &mut AvcTsReader, out: &mut Vec<AvcTsAccessUnit>) {

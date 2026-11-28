@@ -16,6 +16,8 @@ mod dolby;
 mod hevc;
 pub mod packet;
 mod pes;
+#[cfg(test)]
+mod pes_fixture;
 mod pmt;
 pub mod progressive;
 pub mod segment;

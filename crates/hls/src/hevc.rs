@@ -504,10 +504,10 @@ fn picture_entry(unit: &RawAccessUnit, entry: Entry) -> Result<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use triergon_mpegts::transport::parse_transport;
+    use crate::pes_fixture::PesFixture;
     use triergon_mpegts::{
-        PacketFormat, ParseLimits, SourceEpochs,
-        compat::pes::{DemuxClock, DemuxObserver, DemuxScope, SourceContext},
+        ParseLimits, SourceEpochs,
+        compat::pes::{DemuxObserver, DemuxScope},
         psi::stream_type,
     };
 
@@ -530,96 +530,39 @@ mod tests {
     const HEVC: &[u8] = include_bytes!("../../framing/fixtures/raw-annex-b/hevc-aud0.hevc");
     const PARAMETER_END: usize = 84;
 
-    struct PesFixture {
-        pool: Budget,
-        observer: DemuxObserver,
-        clock: DemuxClock,
-        carrier: u8,
+    fn fixture() -> PesFixture {
+        let pool = Budget::new(1 << 20).unwrap();
+        let scope = DemuxScope {
+            program: 1,
+            pid: 257,
+            stream_type: stream_type::HEVC,
+            stream_id: stream_id::VIDEO_FIRST,
+            entity: SOURCE,
+            epochs: EPOCHS,
+        };
+        let observer = DemuxObserver::new_registered(
+            scope,
+            RegisteredCarriage::Hevc,
+            pool.clone(),
+            ParseLimits::default(),
+        )
+        .unwrap();
+        PesFixture::new(pool, scope, observer)
     }
 
     impl PesFixture {
-        fn new() -> Self {
-            let pool = Budget::new(1 << 20).unwrap();
-            let observer = DemuxObserver::new_registered(
-                DemuxScope {
-                    program: 1,
-                    pid: 257,
-                    stream_type: stream_type::HEVC,
-                    stream_id: stream_id::VIDEO_FIRST,
-                    entity: SOURCE,
-                    epochs: EPOCHS,
-                },
-                RegisteredCarriage::Hevc,
-                pool.clone(),
-                ParseLimits::default(),
-            )
-            .unwrap();
-            Self {
-                pool,
-                observer,
-                clock: DemuxClock::new(1).unwrap(),
-                carrier: 0,
-            }
-        }
-
-        fn reader(&self) -> HlsHevc {
-            HlsHevc::new(&self.pool, CONFIG, AvcTsLimits::default()).unwrap()
-        }
-
         fn pes(
             &mut self,
             bytes: &[u8],
             pts: u64,
             dts: u64,
         ) -> (Option<DemuxPacket>, DemuxTimeView) {
-            let length = u16::try_from(13 + bytes.len()).unwrap().to_be_bytes();
-            let mut pes = vec![0, 0, 1, 0xe0, length[0], length[1], 0x80, 0xc0, 10];
-            pes.extend_from_slice(&timestamp(3, pts));
-            pes.extend_from_slice(&timestamp(1, dts));
-            pes.extend_from_slice(bytes);
-            let mut ts = [0xff; 188];
-            let adaptation = 183 - pes.len();
-            ts[..6].copy_from_slice(&[0x47, 0x41, 1, 0x30 | self.carrier, adaptation as u8, 0]);
-            ts[5 + adaptation..].copy_from_slice(&pes);
-            let mut transport = parse_transport(
-                Bytes::copy_from_slice(&self.pool, &ts).unwrap(),
-                PacketFormat::Ts188,
-                u64::from(self.carrier) * 188,
-            )
-            .unwrap();
-            transport.source_id = Some(SOURCE);
-            self.observer
-                .push(
-                    transport,
-                    SourceContext {
-                        source_event_ordinal: u64::from(self.carrier),
-                        epochs: EPOCHS,
-                        byte_run_epoch: None,
-                    },
-                )
-                .unwrap();
-            self.carrier += 1;
-            let mut work = WorkBudget::new(4096);
-            let AssemblyStep::Output(packet) = self.observer.poll(&mut work, &NO).unwrap() else {
-                panic!("finite fixture PES did not emit");
-            };
-            let view = self
-                .clock
-                .project_header(257, EPOCHS, packet.time_header(), &mut work, &NO)
-                .unwrap()
-                .unwrap();
-            (Some(packet), view)
+            self.packet(bytes, Some(pts), Some(dts))
         }
     }
 
-    fn timestamp(tag: u8, ticks: u64) -> [u8; 5] {
-        [
-            (tag << 4) | ((ticks >> 30) as u8) << 1 | 1,
-            (ticks >> 22) as u8,
-            ((ticks >> 15) as u8) << 1 | 1,
-            (ticks >> 7) as u8,
-            (ticks as u8) << 1 | 1,
-        ]
+    fn reader(fixture: &PesFixture) -> HlsHevc {
+        HlsHevc::new(&fixture.pool, CONFIG, AvcTsLimits::default()).unwrap()
     }
 
     fn drain(reader: &mut HlsHevc, pictures: &mut Vec<HlsHevcPicture>) -> Result<AssemblyStep<()>> {
@@ -650,8 +593,8 @@ mod tests {
         let middle = [&first[split..], &second[..2]].concat();
         let tail = [&second[2..], third.as_slice(), fourth.as_slice()].concat();
 
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = fixture();
+        let mut reader = reader(&fixture);
         let (mut a, clock_a) = fixture.pes(&first[..split], (1 << 33) - 600, (1 << 33) - 900);
         let (mut b, clock_b) = fixture.pes(&middle, 9000, 0);
         let (mut c, clock_c) = fixture.pes(&tail, 6000, 3000);
@@ -716,8 +659,8 @@ mod tests {
             [&HEVC[..PARAMETER_END], &[0, 0, 1, 40, 1, 0x20]].concat(),
             vec![0, 0, 1, 40, 1, 0xa0],
         ] {
-            let mut fixture = PesFixture::new();
-            let mut reader = fixture.reader();
+            let mut fixture = fixture();
+            let mut reader = reader(&fixture);
             let (mut packet, clock) = fixture.pes(&data, 0, 0);
             assert!(reader.push(&mut packet, clock).unwrap());
             reader.finish();
@@ -732,8 +675,8 @@ mod tests {
 
     #[test]
     fn cra_entry_refuses_dependent_leading_rasl() {
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = fixture();
+        let mut reader = reader(&fixture);
         let data = [
             &HEVC[..PARAMETER_END],
             &[0, 0, 1, 42, 1, 0xa0, 0, 0, 1, 16, 1, 0xc0],
@@ -754,8 +697,8 @@ mod tests {
 
     #[test]
     fn hevc_anchor_backpressure_preserves_the_pes_and_its_clock() {
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = fixture();
+        let mut reader = reader(&fixture);
         let data = [&HEVC[..PARAMETER_END], &[0, 0, 1, 40, 1, 0xa0]].concat();
         let (mut packet, clock) = fixture.pes(&data, 600, 300);
         assert!(reader.push(&mut packet, clock).unwrap());
@@ -788,8 +731,8 @@ mod tests {
 
     #[test]
     fn cancellation_retires_an_accepted_pes() {
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = fixture();
+        let mut reader = reader(&fixture);
         let (mut packet, clock) = fixture.pes(&HEVC[..PARAMETER_END], 0, 0);
         assert!(reader.push(&mut packet, clock).unwrap());
         let before = fixture.pool.used();

@@ -544,11 +544,11 @@ const TIMESTAMP: &str = "HLS AAC PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pes_fixture::PesFixture;
     use triergon_core::SourceId;
-    use triergon_mpegts::transport::parse_transport;
     use triergon_mpegts::{
-        PacketFormat, ParseLimits, SourceEpochs,
-        compat::pes::{DemuxClock, DemuxObserver, DemuxScope, SourceContext},
+        ParseLimits, SourceEpochs,
+        compat::pes::{DemuxObserver, DemuxScope},
         psi::stream_type,
     };
 
@@ -567,113 +567,39 @@ mod tests {
     };
     const SOURCE: SourceId = SourceId(5);
 
-    struct PesFixture {
-        pool: Budget,
-        pes: DemuxObserver,
-        clock: DemuxClock,
-        carrier: u8,
+    fn aac_fixture() -> PesFixture {
+        let pool = Budget::new(16 * 1024).unwrap();
+        let scope = DemuxScope {
+            program: 1,
+            pid: 257,
+            stream_type: stream_type::AAC_ADTS,
+            stream_id: stream_id::AUDIO_FIRST,
+            entity: SOURCE,
+            epochs: EPOCHS,
+        };
+        let observer = DemuxObserver::new_registered(
+            scope,
+            RegisteredCarriage::AacAdts,
+            pool.clone(),
+            ParseLimits::default(),
+        )
+        .unwrap();
+        PesFixture::new(pool, scope, observer)
     }
 
     impl PesFixture {
-        fn new() -> Self {
-            let pool = Budget::new(16 * 1024).unwrap();
-            let pes = DemuxObserver::new_registered(
-                DemuxScope {
-                    program: 1,
-                    pid: 257,
-                    stream_type: stream_type::AAC_ADTS,
-                    stream_id: stream_id::AUDIO_FIRST,
-                    entity: SOURCE,
-                    epochs: EPOCHS,
-                },
-                RegisteredCarriage::AacAdts,
-                pool.clone(),
-                ParseLimits::default(),
-            )
-            .unwrap();
-            Self {
-                pool,
-                pes,
-                clock: DemuxClock::new(1).unwrap(),
-                carrier: 0,
-            }
-        }
-
         fn chunk(
             &mut self,
             bytes: &[u8],
             pts: u32,
             dts: Option<u32>,
         ) -> (Option<DemuxPacket>, DemuxTimeView) {
-            // Authored finite PES, carried in one TS packet with adaptation
-            // padding. The transport observer supplies the charged spans.
-            let optional = if dts.is_some() { 10 } else { 5 };
-            let pes_length = (3 + optional + bytes.len()) as u16;
-            let pes_length = pes_length.to_be_bytes();
-            let mut pes = vec![
-                0,
-                0,
-                1,
-                0xc0,
-                pes_length[0],
-                pes_length[1],
-                0x80,
-                if dts.is_some() { 0xc0 } else { 0x80 },
-                optional as u8,
-            ];
-            pes.extend_from_slice(&timestamp(if dts.is_some() { 3 } else { 2 }, pts));
-            if let Some(dts) = dts {
-                pes.extend_from_slice(&timestamp(1, dts));
-            }
-            pes.extend_from_slice(bytes);
-            let mut raw = [0xff; 188];
-            let adaptation = 183 - pes.len();
-            raw[..6].copy_from_slice(&[0x47, 0x41, 1, 0x30 | self.carrier, adaptation as u8, 0]);
-            raw[5 + adaptation..].copy_from_slice(&pes);
-            let mut carrier = parse_transport(
-                Bytes::copy_from_slice(&self.pool, &raw).unwrap(),
-                PacketFormat::Ts188,
-                u64::from(self.carrier) * 188,
-            )
-            .unwrap();
-            carrier.source_id = Some(SOURCE);
-            self.pes
-                .push(
-                    carrier,
-                    SourceContext {
-                        source_event_ordinal: u64::from(self.carrier),
-                        epochs: EPOCHS,
-                        byte_run_epoch: None,
-                    },
-                )
-                .unwrap();
-            self.carrier += 1;
-            let cancel = AtomicBool::new(false);
-            let mut work = WorkBudget::new(4096);
-            let AssemblyStep::Output(packet) = self.pes.poll(&mut work, &cancel).unwrap() else {
-                panic!("fixture PES must emit")
-            };
-            let clock = self
-                .clock
-                .project_header(257, EPOCHS, packet.time_header(), &mut work, &cancel)
-                .unwrap()
-                .unwrap();
-            (Some(packet), clock)
-        }
-
-        fn reader(&self) -> HlsAac {
-            HlsAac::new(&self.pool, CONFIG, MAXIMUM_ADTS_BYTES).unwrap()
+            self.packet(bytes, Some(u64::from(pts)), dts.map(u64::from))
         }
     }
 
-    fn timestamp(tag: u8, ticks: u32) -> [u8; 5] {
-        [
-            (tag << 4) | (((ticks >> 30) as u8) << 1) | 1,
-            (ticks >> 22) as u8,
-            (((ticks >> 15) as u8) << 1) | 1,
-            (ticks >> 7) as u8,
-            ((ticks as u8) << 1) | 1,
-        ]
+    fn reader(fixture: &PesFixture) -> HlsAac {
+        HlsAac::new(&fixture.pool, CONFIG, MAXIMUM_ADTS_BYTES).unwrap()
     }
 
     // Indexed AAC LC frames with one raw data block. The framing operation
@@ -734,7 +660,7 @@ mod tests {
 
         for compact in [false, true] {
             for timestamp in [false, true] {
-                let mut fixture = PesFixture::new();
+                let mut fixture = aac_fixture();
                 let (packet, mut clock) = fixture.chunk(&F48, 90_000, None);
                 let mut packet = packet.unwrap();
                 if !timestamp {
@@ -831,12 +757,12 @@ mod tests {
 
     #[test]
     fn fragmented_frames_share_one_bounded_pes_copy_with_exact_work_and_clocks() {
-        let mut fixture = PesFixture::new();
+        let mut fixture = aac_fixture();
         let frame = long_frame();
         let wire = frame.repeat(3);
         let parts: Vec<_> = wire.chunks(120).collect();
         let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
-        let mut reader = fixture.reader();
+        let mut reader = reader(&fixture);
         assert!(reader.push(&mut packet, clock).unwrap());
         let (frames, spent) = collect(&mut reader, 4096);
         assert_eq!(frames.len(), 3);
@@ -868,12 +794,12 @@ mod tests {
 
     #[test]
     fn coalescing_waits_for_complete_work_and_retains_publication_under_pressure() {
-        let mut fixture = PesFixture::new();
+        let mut fixture = aac_fixture();
         let frame = long_frame();
         let wire = frame.repeat(3);
         let parts: Vec<_> = wire.chunks(120).collect();
         let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
-        let mut reader = fixture.reader();
+        let mut reader = reader(&fixture);
         assert!(reader.push(&mut packet, clock).unwrap());
         let cancel = AtomicBool::new(false);
         let required = wire.len() as u64 + 2 * 5 + 2;
@@ -904,12 +830,12 @@ mod tests {
     #[test]
     fn optional_allocation_and_freeze_failures_keep_every_original_span() {
         for available in [0, 720] {
-            let mut fixture = PesFixture::new();
+            let mut fixture = aac_fixture();
             let frame = long_frame();
             let wire = frame.repeat(3);
             let parts: Vec<_> = wire.chunks(120).collect();
             let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
-            let mut reader = fixture.reader();
+            let mut reader = reader(&fixture);
             assert!(reader.push(&mut packet, clock).unwrap());
             let cancel = AtomicBool::new(false);
             assert!(matches!(
@@ -1008,13 +934,13 @@ mod tests {
     #[test]
     fn bounded_coalescing_preserves_delayed_span_errors() {
         for (foreign, missing) in [(true, false), (false, false), (false, true)] {
-            let mut fixture = PesFixture::new();
+            let mut fixture = aac_fixture();
             let (mut packet, clock) = fragmented_packet(&mut fixture, &[&F48[..8], &F48[8..]]);
             if missing {
                 packet.as_mut().unwrap().payload_len += 1;
             } else {
                 let (tail, _) = if foreign {
-                    PesFixture::new().chunk(&F48, 180_000, None)
+                    aac_fixture().chunk(&F48, 180_000, None)
                 } else {
                     fixture.chunk(&F48, 180_000, None)
                 };
@@ -1025,7 +951,7 @@ mod tests {
                 }
                 packet.spans.try_push(tail.spans.pop().unwrap()).unwrap();
             }
-            let mut reader = fixture.reader();
+            let mut reader = reader(&fixture);
             assert!(reader.push(&mut packet, clock).unwrap());
             let cancel = AtomicBool::new(false);
             let mut work = WorkBudget::new(128);
@@ -1048,7 +974,7 @@ mod tests {
     #[test]
     fn tiny_work_keeps_copy_accounting_and_joined_tails_respect_the_frame_bound() {
         for (maximum, quantum) in [(MAXIMUM_ADTS_BYTES, 1), (240, 4096)] {
-            let mut fixture = PesFixture::new();
+            let mut fixture = aac_fixture();
             let frame = long_frame();
             let wire = frame.repeat(3);
             let parts: Vec<_> = wire.chunks(120).collect();
@@ -1075,10 +1001,10 @@ mod tests {
 
     #[test]
     fn coalesced_tail_keeps_a_split_prefix_and_the_next_pes_anchor() {
-        let mut fixture = PesFixture::new();
+        let mut fixture = aac_fixture();
         let wire = [&F48[..], &F48[..], &F48[..5]].concat();
         let (mut packet, clock) = fragmented_packet(&mut fixture, &[&wire[..8], &wire[8..]]);
-        let mut reader = fixture.reader();
+        let mut reader = reader(&fixture);
         assert!(reader.push(&mut packet, clock).unwrap());
         let (mut frames, _) = collect(&mut reader, 4096);
         assert_eq!(frames.len(), 2);
@@ -1102,7 +1028,7 @@ mod tests {
 
     #[test]
     fn complete_frames_share_bounded_storage_without_new_capacity() {
-        let mut fixture = PesFixture::new();
+        let mut fixture = aac_fixture();
         let (mut packet, clock) = fixture.chunk(&[&F48[..], &F44_CRC[..]].concat(), 90_000, None);
         let backing = packet.as_ref().unwrap().spans.as_slice()[0]
             .backing_bytes()
@@ -1145,7 +1071,7 @@ mod tests {
     #[test]
     fn complete_frame_uses_buffer_when_storage_or_work_exceeds_the_fast_path() {
         for (maximum, units) in [(F48.len(), 13), (MAXIMUM_ADTS_BYTES, 12)] {
-            let mut fixture = PesFixture::new();
+            let mut fixture = aac_fixture();
             let (mut packet, clock) = fixture.chunk(&F48, 90_000, None);
             let backing = packet.as_ref().unwrap().spans.as_slice()[0]
                 .backing_bytes()
@@ -1178,8 +1104,8 @@ mod tests {
 
     #[test]
     fn a_valid_header_at_a_split_prefix_continuation_still_uses_the_buffer() {
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = aac_fixture();
+        let mut reader = reader(&fixture);
         // The staged header describes 15 bytes; the next span coincidentally
         // begins with a different complete ADTS frame.
         let prefix = [0xff, 0xf1, 0x4c, 0x40, 1];
@@ -1207,7 +1133,7 @@ mod tests {
 
     #[test]
     fn complete_frame_limit_is_checked_before_aliasing() {
-        let mut fixture = PesFixture::new();
+        let mut fixture = aac_fixture();
         let mut reader = HlsAac::new(&fixture.pool, CONFIG, F44_CRC.len() - 1).unwrap();
         let (mut packet, clock) = fixture.chunk(&F44_CRC, 90_000, None);
         assert!(reader.push(&mut packet, clock).unwrap());
@@ -1224,8 +1150,8 @@ mod tests {
 
     #[test]
     fn pes_anchors_belong_to_first_frame_start_and_bytes_survive_reader() {
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = aac_fixture();
+        let mut reader = reader(&fixture);
         let (mut first, clock_a) = fixture.chunk(&[&F48[..], &F44_CRC[..3]].concat(), 90_000, None);
         let (mut second, clock_b) = fixture.chunk(
             &[&F44_CRC[3..], &F48, &F48].concat(),
@@ -1268,8 +1194,8 @@ mod tests {
 
     #[test]
     fn headerless_continuation_keeps_unused_anchor() {
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = aac_fixture();
+        let mut reader = reader(&fixture);
         let mut out = Vec::new();
         for (part, pts) in [(&F48[..8], 90_000), (&F48[8..], 180_000)] {
             let (mut packet, clock) = fixture.chunk(part, pts, None);
@@ -1285,17 +1211,7 @@ mod tests {
         let headerless = packet.as_mut().unwrap();
         headerless.time_header_applies = false;
         headerless.payload_kind = DemuxPayloadKind::HeaderlessContinuation;
-        let absent = fixture
-            .clock
-            .project_header(
-                257,
-                EPOCHS,
-                None,
-                &mut WorkBudget::new(1),
-                &AtomicBool::new(false),
-            )
-            .unwrap()
-            .unwrap();
+        let absent = fixture.project(None, &mut WorkBudget::new(1), &AtomicBool::new(false));
         assert!(reader.push(&mut packet, absent).unwrap());
         reader.finish();
         assert!(matches!(
@@ -1310,8 +1226,8 @@ mod tests {
 
     #[test]
     fn exhausted_span_releases_its_owner_after_the_boundary_charge() {
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = aac_fixture();
+        let mut reader = reader(&fixture);
         let (mut packet, clock) = fixture.chunk(&F48[..8], 90_000, Some(89_000));
         let (tail, _) = fixture.chunk(&F48[8..], 180_000, None);
         let mut tail = tail.unwrap();
@@ -1356,11 +1272,11 @@ mod tests {
             (true, Error::ForeignPool),
             (false, Error::Invalid("HLS AAC PES payload extent")),
         ] {
-            let mut fixture = PesFixture::new();
-            let mut reader = fixture.reader();
+            let mut fixture = aac_fixture();
+            let mut reader = reader(&fixture);
             let (mut packet, clock) = fixture.chunk(&F48, 90_000, None);
             let (tail, _) = if foreign {
-                PesFixture::new().chunk(&F48, 180_000, None)
+                aac_fixture().chunk(&F48, 180_000, None)
             } else {
                 fixture.chunk(&F48, 180_000, None)
             };
@@ -1384,8 +1300,8 @@ mod tests {
 
     #[test]
     fn retained_frame_retries_publication_after_pool_pressure() {
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = aac_fixture();
+        let mut reader = reader(&fixture);
         let (mut packet, clock) = fixture.chunk(&F48, 90_000, None);
         assert!(reader.push(&mut packet, clock).unwrap());
         let cancel = AtomicBool::new(false);
@@ -1434,8 +1350,8 @@ mod tests {
                 Error::Unsupported("ADTS multiple raw-data-block layout"),
             ),
         ] {
-            let mut fixture = PesFixture::new();
-            let mut reader = fixture.reader();
+            let mut fixture = aac_fixture();
+            let mut reader = reader(&fixture);
             let (mut packet, clock) = fixture.chunk(bytes, 90_000, None);
             assert!(reader.push(&mut packet, clock).unwrap());
             reader.finish();
@@ -1449,8 +1365,8 @@ mod tests {
                 error
             );
         }
-        let mut fixture = PesFixture::new();
-        let mut reader = fixture.reader();
+        let mut fixture = aac_fixture();
+        let mut reader = reader(&fixture);
         let (mut packet, clock) = fixture.chunk(&F48, 90_000, None);
         assert!(reader.push(&mut packet, clock).unwrap());
         assert!(matches!(

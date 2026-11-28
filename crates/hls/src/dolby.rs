@@ -286,13 +286,10 @@ const TIMESTAMP: &str = "HLS Dolby PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use triergon_core::Bytes;
-    use triergon_mpegts::transport::parse_transport;
+    use crate::pes_fixture::PesFixture;
     use triergon_mpegts::{
-        PacketFormat, ParseLimits, SourceEpochs,
-        compat::pes::{
-            DemuxClock, DemuxObserver, DemuxScope, PrivateAudioDescriptors, SourceContext,
-        },
+        ParseLimits, SourceEpochs,
+        compat::pes::{DemuxObserver, DemuxScope, PrivateAudioDescriptors},
         psi::stream_type,
     };
 
@@ -302,26 +299,24 @@ mod tests {
         configuration: 2,
     };
 
-    struct PesFixture {
-        pool: Budget,
+    struct DolbyFixture {
+        pes: PesFixture,
         reader: HlsDolby,
-        observer: DemuxObserver,
-        clock: DemuxClock,
-        carrier: u8,
     }
 
-    impl PesFixture {
+    impl DolbyFixture {
         fn new(carriage: PrivateAudioCarriage, stream_type: u8) -> Self {
             let pool = Budget::new(16 * 1024).unwrap();
+            let scope = DemuxScope {
+                program: 1,
+                pid: 257,
+                stream_type,
+                stream_id: stream_id::PRIVATE_STREAM_1,
+                entity: SOURCE,
+                epochs: EPOCHS,
+            };
             let observer = DemuxObserver::new_private_audio(
-                DemuxScope {
-                    program: 1,
-                    pid: 257,
-                    stream_type,
-                    stream_id: stream_id::PRIVATE_STREAM_1,
-                    entity: SOURCE,
-                    epochs: EPOCHS,
-                },
+                scope,
                 carriage,
                 PrivateAudioDescriptors::default(),
                 pool.clone(),
@@ -332,8 +327,8 @@ mod tests {
                 &pool,
                 AdmittedCarriage {
                     track: TrackKey::Ts {
-                        program: 1,
-                        pid: 257,
+                        program: scope.program,
+                        pid: scope.pid,
                     },
                     configuration_epoch: EPOCHS.configuration,
                     carriage: Carriage::PrivateAudio(carriage),
@@ -341,11 +336,8 @@ mod tests {
             )
             .unwrap();
             Self {
-                pool,
+                pes: PesFixture::new(pool, scope, observer),
                 reader,
-                observer,
-                clock: DemuxClock::new(1).unwrap(),
-                carrier: 0,
             }
         }
 
@@ -355,86 +347,9 @@ mod tests {
             pts: u32,
             dts: Option<u32>,
         ) -> (Option<DemuxPacket>, DemuxTimeView) {
-            let optional = if dts.is_some() { 10 } else { 5 };
-            let length = u16::try_from(3 + optional + bytes.len())
-                .unwrap()
-                .to_be_bytes();
-            let mut pes = vec![
-                0,
-                0,
-                1,
-                0xbd,
-                length[0],
-                length[1],
-                0x80,
-                if dts.is_some() { 0xc0 } else { 0x80 },
-                optional as u8,
-            ];
-            pes.extend_from_slice(&timestamp(if dts.is_some() { 3 } else { 2 }, pts));
-            if let Some(dts) = dts {
-                pes.extend_from_slice(&timestamp(1, dts));
-            }
-            pes.extend_from_slice(bytes);
-            let cancel = AtomicBool::new(false);
-            let mut work = WorkBudget::new(4096);
-            for (i, payload) in pes.chunks(TS_PAYLOAD_BYTES).enumerate() {
-                let mut raw = [0xff; 188];
-                raw[..4].copy_from_slice(&[
-                    0x47,
-                    if i == 0 { 0x41 } else { 1 },
-                    1,
-                    0x10 | (self.carrier & 15),
-                ]);
-                if payload.len() < TS_PAYLOAD_BYTES {
-                    raw[3] |= 0x20;
-                    raw[4] = (183 - payload.len()) as u8;
-                    raw[5] = 0;
-                }
-                raw[188 - payload.len()..].copy_from_slice(payload);
-                let ordinal = u64::from(self.carrier);
-                self.carrier += 1;
-                let mut packet = parse_transport(
-                    Bytes::copy_from_slice(&self.pool, &raw).unwrap(),
-                    PacketFormat::Ts188,
-                    ordinal * 188,
-                )
-                .unwrap();
-                packet.source_id = Some(SOURCE);
-                self.observer
-                    .push(
-                        packet,
-                        SourceContext {
-                            source_event_ordinal: ordinal,
-                            epochs: EPOCHS,
-                            byte_run_epoch: None,
-                        },
-                    )
-                    .unwrap();
-                match self.observer.poll(&mut work, &cancel).unwrap() {
-                    AssemblyStep::Output(packet) => {
-                        let clock = self
-                            .clock
-                            .project_header(257, EPOCHS, packet.time_header(), &mut work, &cancel)
-                            .unwrap()
-                            .unwrap();
-                        return (Some(packet), clock);
-                    }
-                    AssemblyStep::NeedPayload => {}
-                    other => panic!("unexpected PES fixture step {other:?}"),
-                }
-            }
-            panic!("fixture PES must emit")
+            self.pes
+                .packet(bytes, Some(u64::from(pts)), dts.map(u64::from))
         }
-    }
-
-    fn timestamp(tag: u8, ticks: u32) -> [u8; 5] {
-        [
-            (tag << 4) | (((ticks >> 30) as u8) << 1) | 1,
-            (ticks >> 22) as u8,
-            (((ticks >> 15) as u8) << 1) | 1,
-            (ticks >> 7) as u8,
-            ((ticks as u8) << 1) | 1,
-        ]
     }
 
     fn eac3(stream_type: u8, substream: u8, rate_blocks: u8) -> [u8; 16] {
@@ -467,7 +382,7 @@ mod tests {
 
     #[test]
     fn split_syncframe_keeps_its_anchor_and_next_start_uses_current_pes() {
-        let mut fixture = PesFixture::new(
+        let mut fixture = DolbyFixture::new(
             PrivateAudioCarriage::PrivateType87Eac3,
             stream_type::ATSC_EAC3,
         );
@@ -510,7 +425,7 @@ mod tests {
 
     #[test]
     fn ac3_across_ts_spans_retries_after_pool_pressure() {
-        let mut fixture = PesFixture::new(
+        let mut fixture = DolbyFixture::new(
             PrivateAudioCarriage::PrivateType81Ac3,
             stream_type::ATSC_AC3,
         );
@@ -520,7 +435,11 @@ mod tests {
         assert_eq!(packet.as_ref().unwrap().spans.len(), 2);
         assert!(fixture.reader.push(&mut packet, clock).unwrap());
         fixture.reader.finish();
-        let pressure = fixture.pool.reserve(fixture.pool.available()).unwrap();
+        let pressure = fixture
+            .pes
+            .pool
+            .reserve(fixture.pes.pool.available())
+            .unwrap();
         let cancel = AtomicBool::new(false);
         assert!(matches!(
             fixture.reader.poll(&mut WorkBudget::new(512), &cancel),
@@ -561,7 +480,7 @@ mod tests {
                 Error::Unsupported("HLS E-AC-3 additional substream"),
             ),
         ] {
-            let mut fixture = PesFixture::new(
+            let mut fixture = DolbyFixture::new(
                 PrivateAudioCarriage::PrivateType87Eac3,
                 stream_type::ATSC_EAC3,
             );
@@ -583,7 +502,7 @@ mod tests {
 
     #[test]
     fn rejects_damaged_and_stale_pes_without_taking_the_mailbox() {
-        let mut fixture = PesFixture::new(
+        let mut fixture = DolbyFixture::new(
             PrivateAudioCarriage::PrivateType87Eac3,
             stream_type::ATSC_EAC3,
         );
