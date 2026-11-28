@@ -999,26 +999,11 @@ fn deblock_mb(
             }
         }
     }
-    // Internal vertical edges.
-    let mut bs_int_v = [[0u8; 4]; 4];
     if !int_zero {
-        for e in 1..4 {
-            if t8 && e != 2 {
-                continue;
-            }
-            for blk in 0..4 {
-                bs_int_v[e][blk] = ibs_v[e][blk];
-            }
-            if bs_int_v[e] == [0; 4] {
-                continue;
-            }
-            let pr = LineParams::uniform::<4>(bs_int_v[e], qp_q, a_off, b_off);
-            luma_edge_v(ys, ybase_q + e * 4, lstride, &pr, &mut lanes);
-        }
-        if chroma && bs_int_v[2] != [0; 4] {
-            let pr = LineParams::chroma(bs_int_v[2], qpc_q, a_off, b_off);
-            chroma_edge_v([cbs, crs], cbase_q + 4, cstride, &pr, &mut lanes);
-        }
+        internal_edges::<true>(
+            ibs_v, t8, chroma, qp_q, qpc_q, a_off, b_off, ybase_q, lstride, cbase_q, cstride, ys,
+            cbs, crs, &mut lanes,
+        );
     }
 
     // ---------------------------------------------------------------- horizontal edges
@@ -1088,25 +1073,50 @@ fn deblock_mb(
             }
         }
     }
-    // Internal horizontal edges.
     if !int_zero {
-        let mut bs_int_h = [[0u8; 4]; 4];
-        for e in 1..4 {
-            if t8 && e != 2 {
-                continue;
-            }
-            for bx in 0..4 {
-                bs_int_h[e][bx] = ibs_h[e][bx];
-            }
-            if bs_int_h[e] == [0; 4] {
-                continue;
-            }
-            let pr = LineParams::uniform::<4>(bs_int_h[e], qp_q, a_off, b_off);
-            luma_edge_h(ys, ybase_q + e * 4 * lstride, lstride, &pr, &mut lanes);
+        internal_edges::<false>(
+            ibs_h, t8, chroma, qp_q, qpc_q, a_off, b_off, ybase_q, lstride, cbase_q, cstride, ys,
+            cbs, crs, &mut lanes,
+        );
+    }
+}
+
+/// Filter a macroblock's three internal edges in one direction (8.7.2).
+#[inline(always)]
+fn internal_edges<const VERTICAL: bool>(
+    strengths: [[u8; 4]; 4],
+    t8: bool,
+    chroma: bool,
+    qp: i32,
+    qpc: [i32; 2],
+    alpha: i32,
+    beta: i32,
+    ybase: usize,
+    ystride: usize,
+    cbase: usize,
+    cstride: usize,
+    y: &mut [u8],
+    cb: &mut [u8],
+    cr: &mut [u8],
+    lanes: &mut Lanes,
+) {
+    for (edge, strength) in strengths.into_iter().enumerate().skip(1) {
+        if (t8 && edge != 2) || strength == [0; 4] {
+            continue;
         }
-        if chroma && bs_int_h[2] != [0; 4] {
-            let pr = LineParams::chroma(bs_int_h[2], qpc_q, a_off, b_off);
-            chroma_edge_h([cbs, crs], cbase_q + 4 * cstride, cstride, &pr, &mut lanes);
+        let params = LineParams::uniform::<4>(strength, qp, alpha, beta);
+        if VERTICAL {
+            luma_edge_v(y, ybase + edge * 4, ystride, &params, lanes);
+        } else {
+            luma_edge_h(y, ybase + edge * 4 * ystride, ystride, &params, lanes);
+        }
+    }
+    if chroma && strengths[2] != [0; 4] {
+        let params = LineParams::chroma(strengths[2], qpc, alpha, beta);
+        if VERTICAL {
+            chroma_edge_v([cb, cr], cbase + 4, cstride, &params, lanes);
+        } else {
+            chroma_edge_h([cb, cr], cbase + 4 * cstride, cstride, &params, lanes);
         }
     }
 }
