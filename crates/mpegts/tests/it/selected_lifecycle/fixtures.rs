@@ -106,32 +106,9 @@ fn pmt(program: u16, pid: u16, kind: u8, version: u8, current: bool) -> Vec<u8> 
     data.extend_from_slice(&[0xf0, 0]);
     section(data)
 }
-fn time5(t: u64) -> [u8; 5] {
-    assert!(t < 1 << 33);
-    [
-        0x21 | ((t >> 29) as u8 & 0x0e),
-        (t >> 22) as u8,
-        1 | ((t >> 14) as u8 & 0xfe),
-        (t >> 7) as u8,
-        1 | ((t << 1) as u8 & 0xfe),
-    ]
-}
 fn pes(t: u64, body: &[u8], unbounded: bool) -> Vec<u8> {
-    let length = if unbounded { 0 } else { 8 + body.len() };
-    let mut data = vec![
-        0,
-        0,
-        1,
-        0xe0,
-        (length >> 8) as u8,
-        length as u8,
-        0x80,
-        0x80,
-        5,
-    ];
-    data.extend_from_slice(&time5(t));
-    data.extend_from_slice(body);
-    data
+    assert!(t < 1 << 33);
+    crate::support::video_pes(t, body, !unbounded)
 }
 fn packet(pid: u16, cc: u8, payload: &[u8]) -> Vec<u8> {
     assert!(!payload.is_empty() && payload.len() <= 182);

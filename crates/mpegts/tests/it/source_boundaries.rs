@@ -1,4 +1,5 @@
 //! Source-boundary policy without comparison-only APIs.
+use crate::support::video_pes;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure, SourceId,
@@ -869,31 +870,6 @@ fn carrier(
         }
     }
     out.extend_from_slice(payload);
-}
-
-/// A PES of stream 0xE0 with a PTS and `body`; `bounded` declares its length.
-fn video_pes(pts: u64, body: &[u8], bounded: bool) -> Vec<u8> {
-    let length = if bounded { body.len() + 8 } else { 0 };
-    let mut pes = vec![
-        0,
-        0,
-        1,
-        0xe0,
-        (length >> 8) as u8,
-        length as u8,
-        0x80,
-        0x80,
-        5,
-    ];
-    pes.extend_from_slice(&[
-        0x21 | ((pts >> 29) as u8 & 0x0e),
-        (pts >> 22) as u8,
-        ((pts >> 14) as u8 & 0xfe) | 1,
-        (pts >> 7) as u8,
-        ((pts << 1) as u8 & 0xfe) | 1,
-    ]);
-    pes.extend_from_slice(body);
-    pes
 }
 
 /// Program 1 with AVC on PID 256, its PCR PID: a finite PES at 90000, then a carrier that

@@ -85,6 +85,25 @@ pub fn timestamp(prefix: u8, value: u64) -> [u8; 5] {
     ]
 }
 
+/// A PES of stream 0xE0 with a PTS and `body`; `bounded` declares its length.
+pub fn video_pes(pts: u64, body: &[u8], bounded: bool) -> Vec<u8> {
+    let length = if bounded { body.len() + 8 } else { 0 };
+    let mut pes = vec![
+        0,
+        0,
+        1,
+        0xe0,
+        (length >> 8) as u8,
+        length as u8,
+        0x80,
+        0x80,
+        5,
+    ];
+    pes.extend_from_slice(&timestamp(2, pts));
+    pes.extend_from_slice(body);
+    pes
+}
+
 /// Drain one-unit grants to the expected input or end checkpoint.
 /// `None` accepts either checkpoint.
 pub fn drain<T>(
