@@ -64,21 +64,9 @@ pub(crate) const MAX_SFB: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Ltp {
-    pub present: bool,
     pub lag: u16,
     pub coef: u8,
     pub long_used: [bool; MAX_LTP_LONG_SFB],
-}
-
-impl Default for Ltp {
-    fn default() -> Self {
-        Ltp {
-            present: false,
-            lag: 0,
-            coef: 0,
-            long_used: [false; MAX_LTP_LONG_SFB],
-        }
-    }
 }
 
 /// Window family of `ics_info()` (ISO/IEC 14496-3 4.6.11.3.2).
@@ -94,7 +82,7 @@ pub(crate) enum WindowShape {
 // Pinning the original 64-bit field order changed instruction counts by 0.000000%.
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct IcsInfo {
-    pub ltp: [Ltp; 2],
+    pub ltp: [Option<Ltp>; 2],
     pub swb: &'static [u16],
     pub max_sfb: usize,
     pub num_windows: usize,
@@ -182,7 +170,7 @@ impl Default for IcsInfo {
             predictor_data_present: false,
             predictor_reset_group: None,
             prediction_used: [false; 41],
-            ltp: [Ltp::default(); 2],
+            ltp: [None; 2],
             swb: swb_long(4),
             num_swb: 49,
         }
@@ -295,8 +283,7 @@ pub(crate) fn parse_ics_info(
     };
     info.predictor_data_present = false;
     info.predictor_reset_group = None;
-    info.ltp[0].present = false;
-    info.ltp[1].present = false;
+    info.ltp = [None; 2];
     if info.window_sequence == WindowSequence::EightShort {
         info.max_sfb = br.read(4) as usize;
         let grouping = br.read(7);
@@ -337,14 +324,9 @@ pub(crate) fn parse_ics_info(
                     rest.fill(false);
                 }
                 ObjectType::Ltp => {
-                    info.ltp[0].present = br.bit();
-                    if info.ltp[0].present {
-                        parse_ltp(br, info.max_sfb, &mut info.ltp[0]);
-                    }
-                    if common_window {
-                        info.ltp[1].present = br.bit();
-                        if info.ltp[1].present {
-                            parse_ltp(br, info.max_sfb, &mut info.ltp[1]);
+                    for ltp in &mut info.ltp[..1 + usize::from(common_window)] {
+                        if br.bit() {
+                            *ltp = Some(parse_ltp(br, info.max_sfb));
                         }
                     }
                 }
@@ -359,15 +341,16 @@ pub(crate) fn parse_ics_info(
     Ok(())
 }
 
-fn parse_ltp(br: &mut CachedBitReader<'_>, max_sfb: usize, ltp: &mut Ltp) {
-    ltp.lag = br.read(11) as u16;
-    ltp.coef = br.read(3) as u8;
-    let n = max_sfb.min(MAX_LTP_LONG_SFB);
-    let (used, rest) = ltp.long_used.split_at_mut(n);
-    for u in used {
-        *u = br.bit();
+fn parse_ltp(br: &mut CachedBitReader<'_>, max_sfb: usize) -> Ltp {
+    let lag = br.read(11) as u16;
+    let coef = br.read(3) as u8;
+    let mut long_used = [false; MAX_LTP_LONG_SFB];
+    long_used[..max_sfb.min(MAX_LTP_LONG_SFB)].fill_with(|| br.bit());
+    Ltp {
+        lag,
+        coef,
+        long_used,
     }
-    rest.fill(false);
 }
 
 /// Reads an individual channel stream, with shared window information for a channel pair.

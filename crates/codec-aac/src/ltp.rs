@@ -6,7 +6,7 @@
 //! analysis filtered when TNS is active, and added to the bands flagged in ltp_long_used.
 
 use crate::filterbank::Filterbank;
-use crate::ics::{ChannelData, CoreCfg, TnsKind, WindowSequence, WindowShape};
+use crate::ics::{ChannelData, CoreCfg, TnsKind, WindowShape};
 use crate::tables::{LTP_COEF, MAX_LTP_LONG_SFB};
 use triergon_codec::{Budget, BudgetVec, Error};
 
@@ -41,10 +41,9 @@ pub(crate) fn apply(
     cfg: &CoreCfg,
 ) {
     let info = cd.info;
-    let ltp = info.ltp[0];
-    if info.window_sequence == WindowSequence::EightShort || !ltp.present {
+    let Some(ltp) = info.ltp[0] else {
         return;
-    }
+    };
     let coef = LTP_COEF[ltp.coef as usize];
     let lag = ltp.lag as usize;
     let n = if lag < 1024 { lag + 1024 } else { 2048 };
