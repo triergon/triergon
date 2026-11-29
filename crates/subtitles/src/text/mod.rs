@@ -167,12 +167,7 @@ impl Extractor {
             if !bytes.belongs_to(&self.pool) {
                 return Err(Error::ForeignPool);
             }
-            if bytes.len() > maximum {
-                return Err(Error::Limit {
-                    requested: bytes.len(),
-                    maximum,
-                });
-            }
+            crate::bound_bytes(bytes.len(), maximum)?;
         }
         Ok(())
     }

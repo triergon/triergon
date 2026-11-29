@@ -47,12 +47,7 @@ impl Charset {
     /// labels select ASCII, ISO-8859-1 or the Microsoft code-page tables
     /// directly; undefined bytes are refused.
     pub fn from_label(label: &[u8]) -> Result<Self> {
-        if label.len() > 256 {
-            return Err(Error::Limit {
-                requested: label.len(),
-                maximum: 256,
-            });
-        }
+        crate::bound_bytes(label.len(), 256)?;
         for (name, value) in [
             ("utf-8", Self::Utf8),
             ("utf8", Self::Utf8),
@@ -215,12 +210,7 @@ impl CharsetJob {
             if !bytes.belongs_to(pool) {
                 return Err(Error::ForeignPool);
             }
-            if bytes.len() > maximum {
-                return Err(Error::Limit {
-                    requested: bytes.len(),
-                    maximum,
-                });
-            }
+            crate::bound_bytes(bytes.len(), maximum)?;
         }
         let range = 0..source.len();
         Ok(Self {
@@ -487,11 +477,6 @@ fn counted(length: usize, character: char, limits: &Limits) -> Result<usize> {
     let length = length
         .checked_add(character.len_utf8())
         .ok_or(Error::Overflow)?;
-    if length > limits.max_decoded_bytes {
-        return Err(Error::Limit {
-            requested: length,
-            maximum: limits.max_decoded_bytes,
-        });
-    }
+    crate::bound_bytes(length, limits.max_decoded_bytes)?;
     Ok(length)
 }

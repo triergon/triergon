@@ -62,6 +62,7 @@ fn cancelled(cancel: &AtomicBool) -> Result<()> {
     }
 }
 
+#[inline]
 fn bound_bytes(requested: usize, maximum: usize) -> Result<()> {
     if requested > maximum {
         Err(Error::Limit { requested, maximum })

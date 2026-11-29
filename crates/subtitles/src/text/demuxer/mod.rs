@@ -215,12 +215,7 @@ impl Reader {
         limits: Limits,
         timestamp_width: TimestampFieldWidth,
     ) -> Result<Self> {
-        if document.len() > limits.max_document_bytes {
-            return Err(Error::Limit {
-                requested: document.len(),
-                maximum: limits.max_document_bytes,
-            });
-        }
+        crate::bound_bytes(document.len(), limits.max_document_bytes)?;
         let phase = match utf16::Decoder::for_document(pool, &document, syntax, limits) {
             Some(decoder) => Phase::Decode(decoder),
             None => Self::parse_phase(pool, &document, syntax, limits),

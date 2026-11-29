@@ -68,12 +68,7 @@ impl MultibyteCharset {
     /// or windows-950. `Error::Limit` for a label over 256 bytes,
     /// `Error::Unsupported` for any other.
     pub fn from_label(label: &[u8]) -> Result<Self> {
-        if label.len() > 256 {
-            return Err(Error::Limit {
-                requested: label.len(),
-                maximum: 256,
-            });
-        }
+        crate::bound_bytes(label.len(), 256)?;
         for (name, profile) in [
             ("gbk", Self::GBK),
             ("big5", Self::BIG5),

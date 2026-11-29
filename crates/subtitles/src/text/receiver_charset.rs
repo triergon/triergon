@@ -45,12 +45,7 @@ pub fn receiver_charset(label: &[u8]) -> Result<Charset> {
 
 /// [`receiver_charset`] for every label but euc-kr.
 fn other_receiver_charset(label: &[u8]) -> Result<Charset> {
-    if label.len() > 256 {
-        return Err(Error::Limit {
-            requested: label.len(),
-            maximum: 256,
-        });
-    }
+    crate::bound_bytes(label.len(), 256)?;
     let is = |name: &[u8]| label.eq_ignore_ascii_case(name);
     let profile = if is(b"gbk") || is(b"cp936") || is(b"windows-936") {
         Profile::Gbk.multibyte()

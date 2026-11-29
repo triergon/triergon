@@ -133,12 +133,7 @@ impl Decoder {
             line_break
         };
         let length = self.output.len() + encoded.len();
-        if length > self.maximum {
-            return Err(Error::Limit {
-                requested: length,
-                maximum: self.maximum,
-            });
-        }
+        crate::bound_bytes(length, self.maximum)?;
         #[cfg(feature = "reference-trace")]
         if scalar == '\n' {
             self.output.try_reserve(encoded.len())?;

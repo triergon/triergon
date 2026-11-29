@@ -76,12 +76,7 @@ impl Configuration {
             if !bytes.belongs_to(pool) {
                 return Err(Error::ForeignPool);
             }
-            if bytes.len() > limits.max_config_bytes {
-                return Err(Error::Limit {
-                    requested: bytes.len(),
-                    maximum: limits.max_config_bytes,
-                });
-            }
+            crate::bound_bytes(bytes.len(), limits.max_config_bytes)?;
         }
         Ok(Self {
             raw: raw.cloned(),

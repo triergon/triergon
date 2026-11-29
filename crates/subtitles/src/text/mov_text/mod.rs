@@ -237,12 +237,7 @@ impl Decoder {
             if !owner.belongs_to(&self.pool) {
                 return Err(Error::ForeignPool);
             }
-            if owner.len() > maximum {
-                return Err(Error::Limit {
-                    requested: owner.len(),
-                    maximum,
-                });
-            }
+            crate::bound_bytes(owner.len(), maximum)?;
         }
         i32::try_from(input.payload.len()).map_err(|_| Error::Overflow)?;
         Ok(())
