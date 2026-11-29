@@ -84,9 +84,11 @@ enum IoCall {
     Read(u64, usize),
     Seek(SeekFrom),
 }
+type Calls = Rc<RefCell<Vec<IoCall>>>;
+const FRAME_ONLY_REQUIRED: &str = "Block additions/CodecState require next_typed_packet";
 struct Recorded {
     source: Cursor<Vec<u8>>,
-    calls: Rc<RefCell<Vec<IoCall>>>,
+    calls: Calls,
     short: usize,
     fail_at: Option<u64>,
 }
@@ -108,11 +110,7 @@ impl Seek for Recorded {
         self.source.seek(position)
     }
 }
-fn open(
-    raw: Vec<u8>,
-    short: usize,
-    fail_at: Option<u64>,
-) -> (BlockingReader<Recorded>, Rc<RefCell<Vec<IoCall>>>) {
+fn open(raw: Vec<u8>, short: usize, fail_at: Option<u64>) -> (BlockingReader<Recorded>, Calls) {
     let calls = Rc::new(RefCell::new(Vec::new()));
     let source = Recorded {
         source: Cursor::new(raw),
@@ -138,9 +136,7 @@ fn original_next(
         .is_some_and(|group| group.additions().len() != 0 || group.codec_state().is_some())
     {
         reader.reader.latch_failure();
-        return Err(Error::Unsupported(
-            "Block additions/CodecState require next_typed_packet",
-        ));
+        return Err(Error::Unsupported(FRAME_ONLY_REQUIRED));
     }
     Ok(Some(packet.packet))
 }
@@ -172,10 +168,7 @@ fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
             }
             (Err(a), Err(b)) => {
                 assert_eq!(format!("{a:?}"), format!("{b:?}"));
-                refused_frame = matches!(
-                    a,
-                    Error::Unsupported("Block additions/CodecState require next_typed_packet")
-                );
+                refused_frame = a == Error::Unsupported(FRAME_ONLY_REQUIRED);
                 break;
             }
             other => panic!("projection differs {other:?}"),
@@ -217,6 +210,26 @@ fn legacy_projection_full_state_and_additions_keep_late_refusal_and_coverage() {
         }
     }
 }
+fn compare_frame_refusal(
+    raw: Vec<u8>,
+    cancel: &AtomicBool,
+) -> [(BlockingReader<Recorded>, Calls); 2] {
+    let (mut old, old_io) = open(raw.clone(), 1, None);
+    let (mut new, new_io) = open(raw, 1, None);
+    assert_eq!(
+        next_view(&mut old, true, cancel).unwrap(),
+        next_view(&mut new, false, cancel).unwrap()
+    );
+    for result in [original_next(&mut old, cancel), new.next_packet(cancel)] {
+        assert_eq!(result.unwrap_err(), Error::Unsupported(FRAME_ONLY_REQUIRED));
+    }
+    assert_eq!(
+        old.reader.stream.codec_state_coverage_end,
+        new.reader.stream.codec_state_coverage_end
+    );
+    [(old, old_io), (new, new_io)]
+}
+
 #[test]
 fn legacy_projection_refusal_keeps_following_seek_io_receipt_and_source_state() {
     let raw = fixture(&[
@@ -224,29 +237,8 @@ fn legacy_projection_refusal_keeps_following_seek_io_receipt_and_source_state() 
         group(&element(0xa4, b"new-state")),
         simple(1, 2, 0x80, b"C"),
     ]);
-    let (mut old, old_io) = open(raw.clone(), 1, None);
-    let (mut new, new_io) = open(raw, 1, None);
     let cancel = AtomicBool::new(false);
-    assert_eq!(
-        next_view(&mut old, true, &cancel).unwrap(),
-        next_view(&mut new, false, &cancel).unwrap()
-    );
-    assert!(matches!(
-        original_next(&mut old, &cancel),
-        Err(Error::Unsupported(
-            "Block additions/CodecState require next_typed_packet"
-        ))
-    ));
-    assert!(matches!(
-        new.next_packet(&cancel),
-        Err(Error::Unsupported(
-            "Block additions/CodecState require next_typed_packet"
-        ))
-    ));
-    assert_eq!(
-        old.reader.stream.codec_state_coverage_end,
-        new.reader.stream.codec_state_coverage_end
-    );
+    let [(mut old, old_io), (mut new, new_io)] = compare_frame_refusal(raw, &cancel);
     assert!(!new.reader.failed());
     let a = old.seek_previous(0, 0, &cancel).unwrap();
     let b = new.seek_previous(0, 0, &cancel).unwrap();
@@ -540,31 +532,10 @@ fn indexed_second_cluster_additions() -> Vec<u8> {
 #[test]
 fn legacy_projection_additions_refusal_preserves_noninitial_cue_zero_state_epoch_io() {
     let raw = indexed_second_cluster_additions();
-    let (mut old, old_io) = open(raw.clone(), 1, None);
-    let (mut new, new_io) = open(raw, 1, None);
     let cancel = AtomicBool::new(false);
-    assert_eq!(
-        next_view(&mut old, true, &cancel).unwrap(),
-        next_view(&mut new, false, &cancel).unwrap()
-    );
-    assert!(matches!(
-        original_next(&mut old, &cancel),
-        Err(Error::Unsupported(
-            "Block additions/CodecState require next_typed_packet"
-        ))
-    ));
-    assert!(matches!(
-        new.next_packet(&cancel),
-        Err(Error::Unsupported(
-            "Block additions/CodecState require next_typed_packet"
-        ))
-    ));
+    let [(mut old, old_io), (mut new, new_io)] = compare_frame_refusal(raw, &cancel);
     assert!(!old.reader.stream.codec_state_seen);
     assert!(!new.reader.stream.codec_state_seen);
-    assert_eq!(
-        old.reader.stream.codec_state_coverage_end,
-        new.reader.stream.codec_state_coverage_end
-    );
     let a = old.seek_previous(0, 11_000_000, &cancel).unwrap();
     let b = new.seek_previous(0, 11_000_000, &cancel).unwrap();
     assert!(a.used_index && b.used_index);
