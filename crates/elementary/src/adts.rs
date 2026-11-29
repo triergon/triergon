@@ -1,9 +1,9 @@
 //! AAC in ADTS (ISO/IEC 13818-7 section 6.2, ISO/IEC 14496-3 1.A.2).
 //!
-//! Packets are whole ADTS frames, header and CRC included, as FFmpeg's demuxer
-//! delivers them; [`triergon_core::container::CodecId::Aac`] covers both raw and ADTS
-//! access units. Bytes between frames are dropped and a frame cut short by the end of
-//! the input is still delivered, also as FFmpeg does.
+//! Packets carry the ADTS header, any CRC and the frame payload.
+//! [`triergon_core::container::CodecId::Aac`] covers raw and ADTS access units.
+//! The reader drops bytes between frames and delivers a final frame cut short
+//! by the end of input.
 use crate::stream::Limits;
 use crate::syntax::{Gap, Length, Probe, Syntax, TrackFacts};
 use triergon_core::container::CodecId;
