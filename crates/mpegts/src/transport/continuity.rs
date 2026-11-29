@@ -1,4 +1,5 @@
 //! Per-PID continuity, including H.222.0's whole-packet/PCR duplicate exception.
+use super::carrier::TS188_BYTES;
 use crate::checked_pid;
 use crate::transport::TransportPacket;
 use triergon_core::{Error, Result};
@@ -38,7 +39,7 @@ pub struct Continuity {
     counter: Option<u8>,
     payload: bool,
     duplicated: bool,
-    previous: [u8; 188],
+    previous: [u8; TS188_BYTES],
 }
 
 impl Continuity {
@@ -52,7 +53,7 @@ impl Continuity {
             counter: None,
             payload: false,
             duplicated: false,
-            previous: [0; 188],
+            previous: [0; TS188_BYTES],
         })
     }
     /// Forgets the previous packet, so the next observed packet is [`ContinuityOutcome::First`].

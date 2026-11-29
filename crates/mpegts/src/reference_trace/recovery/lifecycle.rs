@@ -1,6 +1,6 @@
 //! Independent source-bound lifecycle.
 use super::*;
-use crate::psi::{PatTable, ProgramMap, TableStep};
+use crate::psi::{PatTable, ProgramMap, TableStep, fields};
 use triergon_core::SourceId;
 
 /// Scalar acknowledgement of a borrowed complete source PAT. Raw sections,
@@ -147,7 +147,7 @@ impl<'a> PatSelection<'a> {
             match &mut self.step {
                 PatStep::Header => {
                     let h = self.table.header;
-                    if h.table_id != 0
+                    if h.table_id != fields::PAT_TABLE_ID
                         || !h.current_next
                         || h.version > 31
                         || self.context.byte_run_epoch.is_some()
@@ -399,7 +399,7 @@ impl<'a> PmtBindingJob<'a> {
                         return Err(Error::ForeignPool);
                     }
                     let h = self.map.header;
-                    if h.table_id != 2
+                    if h.table_id != fields::PMT_TABLE_ID
                         || !h.current_next
                         || h.section_number != 0
                         || h.last_section_number != 0

@@ -87,7 +87,7 @@ impl ProgramReader {
         if self.active.is_some() {
             return Err(Error::Invalid("PSI output not taken"));
         }
-        let route = if packet.pid == 0 {
+        let route = if packet.pid == pid::PAT {
             Route::Pat
         } else if let Some(index) = self
             .pmts

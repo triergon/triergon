@@ -248,7 +248,9 @@ impl TransportStream {
                 };
                 (packet.continuity_counter, payload.len())
             }
-            FramedCarrier::Plain(packet) => (packet.counter(), 188 - packet.payload_start()),
+            FramedCarrier::Plain(packet) => {
+                (packet.counter(), TS188_BYTES - packet.payload_start())
+            }
         };
         let route = &mut self.routes.as_mut_slice()[index];
         let continuity = &mut route.continuity;

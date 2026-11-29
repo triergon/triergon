@@ -8,6 +8,7 @@ use crate::SourceRange;
 use crate::pes::stream_id;
 use crate::psi::stream_type;
 use crate::transport::TransportPacket;
+use crate::transport::carrier::TS188_BYTES;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Refused, Result, WorkBudget};
 
@@ -546,7 +547,7 @@ impl DemuxObserver {
 
     fn transport_bounds_to(packet: &TransportPacket, checked_end: Option<u64>) -> Result<()> {
         let prefix = packet.prefix.as_ref().map_or(0, Bytes::len);
-        if (prefix != 0 && prefix != 4) || packet.source.len() != 188 + prefix {
+        if (prefix != 0 && prefix != 4) || packet.source.len() != TS188_BYTES + prefix {
             return Err(Error::Invalid("invalid TS carrier layout for PES input"));
         }
         if let Some(payload) = packet.payload.as_ref() {

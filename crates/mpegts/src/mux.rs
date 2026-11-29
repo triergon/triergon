@@ -7,11 +7,13 @@
 //! following a non-key picture.
 
 use crate::pes::stream_id;
+use crate::psi::fields::{PAT_TABLE_ID, PMT_TABLE_ID};
 use crate::psi::{PsiCrc32, descriptor_tag, stream_type};
-use crate::transport::{carrier::TS188_BYTES, pid};
+use crate::transport::{SYNC, carrier::TS188_BYTES, pid};
 use triergon_core::{Error, Result};
 
 const PACKET: usize = TS188_BYTES;
+const SDT_ACTUAL_TABLE_ID: u8 = 0x42;
 const PCR_HZ_PER_90K: i64 = 300;
 const PAT_PERIOD: i64 = 27_000_000 / 10;
 const SDT_PERIOD: i64 = 27_000_000 / 2;
@@ -106,12 +108,12 @@ impl Muxer {
         }
 
         let mut pat = Vec::new();
-        section(&mut pat, 0x00, cfg.transport_stream_id, |b| {
+        section(&mut pat, PAT_TABLE_ID, cfg.transport_stream_id, |b| {
             b.extend_from_slice(&cfg.program_number.to_be_bytes());
             b.extend_from_slice(&(0xE000 | cfg.pmt_pid).to_be_bytes());
         });
         let mut pmt = Vec::new();
-        section(&mut pmt, 0x02, cfg.program_number, |b| {
+        section(&mut pmt, PMT_TABLE_ID, cfg.program_number, |b| {
             b.extend_from_slice(&(0xE000 | cfg.video_pid).to_be_bytes()); // PCR_PID
             b.extend_from_slice(&0xF000u16.to_be_bytes()); // program_info_length 0
             b.push(cfg.stream_type);
@@ -119,24 +121,29 @@ impl Muxer {
             b.extend_from_slice(&0xF000u16.to_be_bytes()); // ES_info_length 0
         });
         let mut sdt = Vec::new();
-        section(&mut sdt, 0x42, cfg.transport_stream_id, |b| {
-            b.extend_from_slice(&cfg.original_network_id.to_be_bytes());
-            b.push(0xFF); // reserved_future_use
-            b.extend_from_slice(&cfg.program_number.to_be_bytes()); // service_id
-            b.push(0xFC); // reserved, no EIT schedule / present-following
-            let descriptor = 3 + provider.len() + service.len();
-            let loop_len = 2 + descriptor;
-            b.extend_from_slice(&((4u16 << 13) | loop_len as u16).to_be_bytes()); // running, not scrambled
-            b.extend_from_slice(&[
-                descriptor_tag::DVB_SERVICE,
-                descriptor as u8,
-                0x01,
-                provider.len() as u8,
-            ]);
-            b.extend_from_slice(&provider);
-            b.push(service.len() as u8);
-            b.extend_from_slice(&service);
-        });
+        section(
+            &mut sdt,
+            SDT_ACTUAL_TABLE_ID,
+            cfg.transport_stream_id,
+            |b| {
+                b.extend_from_slice(&cfg.original_network_id.to_be_bytes());
+                b.push(0xFF); // reserved_future_use
+                b.extend_from_slice(&cfg.program_number.to_be_bytes()); // service_id
+                b.push(0xFC); // reserved, no EIT schedule / present-following
+                let descriptor = 3 + provider.len() + service.len();
+                let loop_len = 2 + descriptor;
+                b.extend_from_slice(&((4u16 << 13) | loop_len as u16).to_be_bytes()); // running, not scrambled
+                b.extend_from_slice(&[
+                    descriptor_tag::DVB_SERVICE,
+                    descriptor as u8,
+                    0x01,
+                    provider.len() as u8,
+                ]);
+                b.extend_from_slice(&provider);
+                b.push(service.len() as u8);
+                b.extend_from_slice(&service);
+            },
+        );
         Ok(Muxer {
             video_pid: cfg.video_pid,
             pat,
@@ -201,14 +208,14 @@ impl Muxer {
     fn write_section(pid: u16, counter: &mut u8, section: &[u8], out: &mut Vec<u8>) {
         let cc = Self::next_cc(counter);
         let start = out.len();
-        out.extend_from_slice(&[0x47, 0x40 | (pid >> 8) as u8, pid as u8, 0x10 | cc, 0x00]);
+        out.extend_from_slice(&[SYNC, 0x40 | (pid >> 8) as u8, pid as u8, 0x10 | cc, 0x00]);
         let (first, mut rest) = section.split_at(section.len().min(PACKET - 5));
         out.extend_from_slice(first);
         out.resize(start + PACKET, 0xFF);
         while !rest.is_empty() {
             let cc = Self::next_cc(counter);
             let start = out.len();
-            out.extend_from_slice(&[0x47, (pid >> 8) as u8, pid as u8, 0x10 | cc]);
+            out.extend_from_slice(&[SYNC, (pid >> 8) as u8, pid as u8, 0x10 | cc]);
             let (part, tail) = rest.split_at(rest.len().min(PACKET - 4));
             out.extend_from_slice(part);
             out.resize(start + PACKET, 0xFF);
@@ -238,7 +245,7 @@ impl Muxer {
             let cc = Self::next_cc(&mut self.cc[CC_VIDEO]);
             let pusi = if first { 0x40 } else { 0x00 };
             out.extend_from_slice(&[
-                0x47,
+                SYNC,
                 pusi | (self.video_pid >> 8) as u8,
                 self.video_pid as u8,
                 0x10 | cc,
@@ -306,7 +313,11 @@ fn section(out: &mut Vec<u8>, table_id: u8, extension: u16, body: impl FnOnce(&m
     body(out);
     let length = out.len() - 3 + 4;
     // SDT uses reserved_future_use = 1 after the syntax indicator; PAT/PMT '0'.
-    let high = if table_id == 0x42 { 0xF0 } else { 0xB0 };
+    let high = if table_id == SDT_ACTUAL_TABLE_ID {
+        0xF0
+    } else {
+        0xB0
+    };
     out[1] = high | (length >> 8) as u8;
     out[2] = length as u8;
     let crc = PsiCrc32::of(out);

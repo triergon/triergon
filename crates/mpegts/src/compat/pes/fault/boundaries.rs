@@ -9,6 +9,7 @@ use crate::psi::stream_type;
 use crate::stream::entity::TraceOrigin;
 use crate::stream::{FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault};
 use crate::transport::TransportPacket;
+use crate::transport::carrier::TS188_BYTES;
 use crate::transport::{SYNC, SYNC_BYTE};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
@@ -216,7 +217,7 @@ impl TransportFaultRecovery {
                 let scope = self.scope();
                 (!self.inner.recovery_idle()
                     || packet.prefix.is_some()
-                    || packet.source.len() != 188
+                    || packet.source.len() != TS188_BYTES
                     || !packet.payload_unit_start
                     || context.byte_run_epoch.is_some()
                     || scope.pid != packet.pid
@@ -234,7 +235,7 @@ impl TransportFaultRecovery {
             }
         }
         let end = packet.source_offset.checked_add(packet.source.len() as u64);
-        let ts188 = packet.prefix.is_none() && packet.source.len() == 188;
+        let ts188 = packet.prefix.is_none() && packet.source.len() == TS188_BYTES;
         if boundary {
             self.inner.push_clock_boundary(packet, context)?;
             self.boundaries.timeline = Some(context);
@@ -331,7 +332,7 @@ impl TransportFaultRecovery {
                     && rejected.source_offset() == fault.location.offset
                     && rejected.error() == fault.error
                     && rejected.secondary_error().is_none()
-                    && rejected.bytes().len() == 188
+                    && rejected.bytes().len() == TS188_BYTES
                     && rejected.bytes().as_ref()[0] != SYNC
                     && rejected.bytes().belongs_to(self.inner.recovery_budget())
             }),
@@ -407,8 +408,10 @@ impl TransportFaultRecovery {
         };
         let tail_bytes = end.location.offset.checked_sub(tail.fault.location.offset);
         let extent = match tail.fault.error {
-            Error::Truncated => tail_bytes.is_some_and(|bytes| (1..188).contains(&bytes)),
-            Error::Invalid(SYNC_BYTE) => tail_bytes == Some(188),
+            Error::Truncated => {
+                tail_bytes.is_some_and(|bytes| (1..TS188_BYTES as u64).contains(&bytes))
+            }
+            Error::Invalid(SYNC_BYTE) => tail_bytes == Some(TS188_BYTES as u64),
             _ => false,
         };
         if tail.end.is_some()

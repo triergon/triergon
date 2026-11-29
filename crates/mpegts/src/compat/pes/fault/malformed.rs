@@ -4,11 +4,12 @@
 use super::{SourceContext, TransportFaultRecovery};
 use crate::compat::pes::observer::DemuxScope;
 use crate::pes::{START_CODE_PREFIX, stream_id};
-use crate::psi::{DescriptorNamespace, stream_type};
+use crate::psi::{DescriptorNamespace, fields, stream_type};
 use crate::stream::{
     FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault, TransportStream,
 };
-use crate::transport::{CarrierHeader, TransportPacket};
+use crate::transport::carrier::TS188_BYTES;
+use crate::transport::{CarrierHeader, TransportPacket, pid};
 use crate::{PacketFormat, ParseLimits};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
@@ -464,7 +465,7 @@ impl MalformedInputCompletion {
         let control = !packet.transport_error
             && packet.scrambling == 0
             && (packet.payload.is_none() || (packet.is_null() && !packet.payload_unit_start));
-        let psi = packet.pid == 0 || self.pmt_pid == Some(packet.pid);
+        let psi = packet.pid == pid::PAT || self.pmt_pid == Some(packet.pid);
         let kind = if !control
             && !psi
             && selected
@@ -532,7 +533,11 @@ impl MalformedInputCompletion {
             return;
         };
         let raw = payload.as_ref();
-        let expected = if control.packet.pid == 0 { 0 } else { 2 };
+        let expected = if control.packet.pid == pid::PAT {
+            fields::PAT_TABLE_ID
+        } else {
+            fields::PMT_TABLE_ID
+        };
         let bytes = section.bytes().as_ref();
         let ranges = section.source_ranges();
         let matches = control.packet.payload_unit_start
@@ -601,7 +606,7 @@ impl MalformedInputCompletion {
         };
         let raw = rejected.bytes().as_ref();
         let kind = match CarrierHeader::parse(raw) {
-            Ok(header) if raw.len() == 188 && !header.tei && header.scrambling == 0 => {
+            Ok(header) if raw.len() == TS188_BYTES && !header.tei && header.scrambling == 0 => {
                 match header.afc {
                     0 => Some(MalformedInputKind::ReservedAdaptationControl),
                     3 if raw[4] > 183 => Some(MalformedInputKind::AdaptationLengthOverrun),
