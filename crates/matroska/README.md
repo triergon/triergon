@@ -177,8 +177,8 @@ input follows bounded SeekHead chains to load late Tracks, Cues, chapters, tags
 and attachments; it never scans media to build an index.
 Both blocking openers accept a complete Segment with Tracks and no Clusters.
 Its metadata is available and packet reads return end of input (RFC 9559 §4.5).
-A seekable source that reports a position different from the requested byte
-offset returns `Error::Transport`.
+A blocking input that reports the wrong seek position or produces bytes beyond
+its declared length returns `Error::Transport`.
 A child whose declared body crosses its complete parent's boundary is invalid.
 When the source ends before the parent is complete, the error is `Error::Truncated`.
 Unknown-size elements are accepted for Segment and Cluster. Lace descriptors

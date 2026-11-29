@@ -18,6 +18,31 @@ fn reposition<R: Seek>(source: &mut R, offset: u64) -> io::Result<u64> {
 }
 
 #[test]
+fn bytes_beyond_the_declared_length_are_a_sticky_transport_failure() {
+    let pool = Budget::new(4096).unwrap();
+    let mut input = InputCursor::new(
+        &pool,
+        SourceId(30),
+        SourceCapabilities {
+            length: Some(0),
+            random_access: false,
+        },
+        1,
+    )
+    .unwrap();
+    let mut feeder = InputFeeder::new(&b"x"[..], 1).unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(matches!(
+        feeder.feed_sequential(&mut input, &cancel),
+        Err(Error::Transport)
+    ));
+    assert!(matches!(
+        input.read_into(&mut [0], &mut WorkBudget::new(1), &cancel),
+        Err(Error::Transport)
+    ));
+}
+
+#[test]
 fn blocking_feeder_retries_freeze_without_reading_again_and_observes_known_eof() {
     use std::io::Read;
     struct OnceBlocked {

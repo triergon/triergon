@@ -263,7 +263,7 @@ impl<R: Read> InputFeeder<R> {
                         .checked_add(count as u64)
                         .ok_or(Error::Overflow)?;
                     input.fail(request.source, request.token, SourceFailure::Transport)?;
-                    return Err(Error::Invalid("source exceeds declared length"));
+                    return Err(Error::Transport);
                 }
                 input.finish(request.source, request.token)?;
                 return Ok(FeedStep::End);
