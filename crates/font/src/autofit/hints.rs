@@ -251,11 +251,10 @@ pub(super) struct Point {
 }
 
 impl Point {
-    pub(super) fn font_units(&self, dim: Dimension) -> (i64, i64) {
-        let (x, y) = (i64::from(self.fx), i64::from(self.fy));
+    pub(super) fn font_units(&self, dim: Dimension) -> (i16, i16) {
         match dim {
-            Dimension::Horizontal => (x, y),
-            Dimension::Vertical => (y, x),
+            Dimension::Horizontal => (self.fx, self.fy),
+            Dimension::Vertical => (self.fy, self.fx),
         }
     }
 
@@ -937,7 +936,7 @@ impl GlyphHints {
             if p.flags.intersects(touch.union(PointFlags::WEAK)) {
                 continue;
             }
-            let u = p.font_units(dim).0;
+            let u = i64::from(p.font_units(dim).0);
             let ou = p.original(dim);
             let position = if i64::from(first.fpos) - u >= 0 {
                 first.pos.shifted(ou.distance_from(first.opos))
