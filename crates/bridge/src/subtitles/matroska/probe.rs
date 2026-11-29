@@ -121,9 +121,9 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
         output_index: usize,
         sequence: u64,
     ) -> Result<Option<MatroskaDvbPacket>> {
-        self.track.check_dvb()?;
+        let config = self.track.check_dvb()?;
         self.packet(output_index, sequence)?
-            .map(|input| self.track.bind_dvb(input))
+            .map(|input| self.track.bind_dvb(config, input))
             .transpose()
     }
 
@@ -185,11 +185,11 @@ impl MatroskaBitmapLiveClock<'_> {
         output: &Output,
         sequence: u64,
     ) -> Result<Option<MatroskaDvbPacket>> {
-        self.track.check_dvb()?;
+        let config = self.track.check_dvb()?;
         let Some((packet, next)) = self.prepare(output, sequence)? else {
             return Ok(None);
         };
-        let packet = self.track.bind_dvb(packet)?;
+        let packet = self.track.bind_dvb(config, packet)?;
         self.timeline = next;
         Ok(Some(packet))
     }

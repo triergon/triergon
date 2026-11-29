@@ -243,9 +243,9 @@ impl MatroskaBitmapTrack {
     /// Bind bare Matroska segments for the DVB receiver and retain container
     /// timing, selection, preroll classification and BlockGroup metadata.
     pub fn dvb_packet(&self, output: &Output, sequence: u64) -> Result<Option<MatroskaDvbPacket>> {
-        self.check_dvb()?;
+        let config = self.check_dvb()?;
         self.packet(output, sequence)?
-            .map(|input| self.bind_dvb(input))
+            .map(|input| self.bind_dvb(config, input))
             .transpose()
     }
 
@@ -256,9 +256,9 @@ impl MatroskaBitmapTrack {
 
     pub(super) fn bind_dvb(
         &self,
+        config: &dvb::SourceConfiguration,
         input: BitmapInput<MatroskaBitmapSource>,
     ) -> Result<MatroskaDvbPacket> {
-        let config = self.check_dvb()?;
         let position = input
             .metadata
             .packet
