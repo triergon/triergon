@@ -1,7 +1,7 @@
 //! The demuxer's PES packets for any stream type ([`PesCutter`]), its clock
 //! ([`DemuxClock::place`]) and packet format detection.
 use super::support::timestamp;
-use triergon_core::{Budget, Bytes};
+use triergon_core::{Budget, Bytes, Error};
 use triergon_mpegts::compat::pes::{CutPes, DemuxBoundary, DemuxClock, PesCutter};
 use triergon_mpegts::transport::{TransportPacket, parse_transport};
 use triergon_mpegts::{PacketFormat, ParseLimits};
@@ -286,4 +286,27 @@ fn teletext_upper_tick_cannot_overflow() {
         triergon_mpegts::compat::pes::pcr_bounded_pts(Some(0), pcr),
         pcr
     );
+}
+
+#[test]
+fn can_finish_pending_pes_after_a_refused_freeze() {
+    let pool = Budget::new(4096).unwrap();
+    let mut cutter = PesCutter::new(PID, pool.clone(), ParseLimits::default()).unwrap();
+    let raw = packet(PID, true, &pes(None, None, b"open", false), None);
+    let carrier = parse_transport(
+        Bytes::copy_from_slice(&pool, &raw).unwrap(),
+        PacketFormat::Ts188,
+        0,
+    )
+    .unwrap();
+    cutter.push(&carrier).unwrap();
+    let pressure = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(cutter.finish(), Err(Error::Backpressure { .. })));
+    assert!(cutter.pop().is_none());
+    drop(pressure);
+    cutter.finish().unwrap();
+    let packet = cutter.pop().unwrap();
+    assert_eq!(packet.boundary, DemuxBoundary::LogicalEof);
+    assert_eq!(packet.data.as_ref(), b"open");
+    assert!(cutter.pop().is_none());
 }

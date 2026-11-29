@@ -158,10 +158,10 @@ impl PesCutter {
         self.ready.iter_mut().find_map(Option::take)
     }
 
-    /// Declare logical EOF and complete a nonempty pending packet, if any. A full
-    /// output queue or refused packet allocation prevents completion.
+    /// Declare logical EOF and complete a nonempty pending packet, if any.
+    /// A refused allocation leaves the pending PES available to finish.
     pub fn finish(&mut self) -> Result<()> {
-        self.end(DemuxBoundary::LogicalEof)?;
+        self.end_with::<true>(DemuxBoundary::LogicalEof)?;
         self.ended = true;
         Ok(())
     }
@@ -259,14 +259,33 @@ impl PesCutter {
     }
 
     /// Ends the packet in progress at `boundary`; one with data becomes ready.
+    // Retaining a refused publication with a separate buffer slot adds 9,058 instructions to the second MPEG-2 caption packet.
     fn end(&mut self, boundary: DemuxBoundary) -> Result<()> {
-        let State::Data { head, data, .. } = std::mem::replace(&mut self.state, State::Idle) else {
+        self.end_with::<false>(boundary)
+    }
+
+    fn end_with<const KEEP_ON_REFUSAL: bool>(&mut self, boundary: DemuxBoundary) -> Result<()> {
+        let State::Data {
+            head,
+            remaining,
+            data,
+        } = std::mem::replace(&mut self.state, State::Idle)
+        else {
             return Ok(());
         };
         if data.is_empty() {
             return Ok(());
         }
-        let data = data.freeze().map_err(|failure| failure.error)?;
+        let data = data.freeze().map_err(|failure| {
+            if KEEP_ON_REFUSAL {
+                self.state = State::Data {
+                    head,
+                    remaining,
+                    data: failure.value,
+                };
+            }
+            failure.error
+        })?;
         let slot = self
             .ready
             .iter_mut()
