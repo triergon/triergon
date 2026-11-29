@@ -231,8 +231,9 @@ A forward MP4 fragment without `tfdt` starts where its track's indexed samples e
 so source timestamps continue across fragments; a truncated fragment sample ends
 source delivery with a data refusal after the complete samples.
 Progressive playback of a front-`moov` file continues through later
-`moof`/`mdat` pairs with at most 64 pending fragment slots. A size-zero
-terminal `mdat` ends only on a matching `SourceReply::End`. A track whose
+`moof`/`mdat` pairs with at most 64 pending fragment slots. Exceeding the configured
+root, media-extent, pending-fragment or sample count returns `Error::Policy`.
+A size-zero terminal `mdat` ends only on a matching `SourceReply::End`. A track whose
 later fragment lies before an earlier one in the file still leaves in decode order:
 a forward-only source holds that media extent, at most 32 KiB, and refuses a
 larger one. An in-band second `moov` is not

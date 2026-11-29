@@ -351,10 +351,7 @@ impl ProgressiveState {
                         .checked_add(1)
                         .ok_or(Error::Overflow)?;
                     if seen > maximum {
-                        return Err(Error::Limit {
-                            requested: seen,
-                            maximum,
-                        });
+                        return Err(Error::Policy("progressive MP4 media extent count"));
                     }
                     if next_root.is_some() {
                         let [current] = engine.plan.media.as_mut_slice() else {
@@ -455,10 +452,7 @@ impl ProgressiveState {
             Step::Ready(BoxEvent::Header(h)) => {
                 self.roots = self.roots.checked_add(1).ok_or(Error::Overflow)?;
                 if self.roots > self.limits.roots {
-                    return Err(Error::Limit {
-                        requested: usize::try_from(self.roots).map_err(|_| Error::Overflow)?,
-                        maximum: usize::try_from(self.limits.roots).map_err(|_| Error::Overflow)?,
-                    });
+                    return Err(Error::Policy("progressive MP4 root count"));
                 }
                 self.header = Some(h);
             }
@@ -504,10 +498,7 @@ impl ProgressiveState {
             } else {
                 if self.cursors.len() >= self.limits.fragments_per_batch {
                     self.pending_cursor = Some(cursor);
-                    return Err(Error::Limit {
-                        requested: self.retained + 1,
-                        maximum: self.limits.fragments_per_batch,
-                    });
+                    return Err(Error::Policy("progressive MP4 pending fragment count"));
                 }
                 // Reserve before publishing either the cursor or its
                 // track ordinal/end. Growth refusal keeps the exact
@@ -619,10 +610,7 @@ impl ProgressiveState {
             Next::Item(raw) => {
                 if raw.header().kind == *b"traf" {
                     if self.retained >= self.limits.fragments_per_batch {
-                        return Err(Error::Limit {
-                            requested: self.retained + 1,
-                            maximum: self.limits.fragments_per_batch,
-                        });
+                        return Err(Error::Policy("progressive MP4 pending fragment count"));
                     }
                     self.scan = Some(raw.children(0, self.limits.format)?);
                     self.traf = Some(raw);
@@ -732,10 +720,7 @@ impl ProgressiveState {
             }
             self.media.require_sample(sample)?;
             if self.rows.len() >= self.limits.samples_per_batch {
-                return Err(Error::Limit {
-                    requested: self.rows.len() + 1,
-                    maximum: self.limits.samples_per_batch,
-                });
+                return Err(Error::Policy("progressive MP4 batch sample count"));
             }
             let cursor = self.cursors.as_mut_slice()[at]
                 .as_mut()

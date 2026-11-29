@@ -287,10 +287,7 @@ fn pending_storage_limit_keeps_prefix_and_caller_packet_owner() {
     let mut out = Vec::new();
     assert!(matches!(
         read(&mut p, &mut out),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("progressive MP4 pending fragment count"))
     ));
     assert_eq!(packets(&out).len(), 3);
     drop(p);

@@ -163,10 +163,7 @@ fn pending_moofs_limit_is_explicit_and_retained_prefix_remains_readable() {
     }
     assert!(matches!(
         failure,
-        Some(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Some(Error::Policy("progressive MP4 pending fragment count"))
     ));
     assert_eq!(packets(&out).len(), 3);
     assert_eq!(packets(&out)[0].source.payload.len(), 12);
