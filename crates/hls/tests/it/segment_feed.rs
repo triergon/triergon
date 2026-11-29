@@ -168,7 +168,8 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
             Selection::All,
             PlayerPolicy::default(),
         )
-        .unwrap();
+        .unwrap()
+        .into_queued();
         player.set_clock_view(ClockChoice::Demux).unwrap();
         let mut video = None;
         let mut audio = None;

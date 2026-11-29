@@ -7,7 +7,8 @@ use triergon_mpegts::{
 };
 use triergon_playback::ProgramOptions;
 use triergon_playback::{
-    ByteSource, ClockChoice, Event, Format, Player, PlayerPolicy, Progress, Selection, SourceOwner,
+    ByteSource, ClockChoice, Event, Format, PlayerPolicy, Progress, QueuedPlayer, Selection,
+    SourceOwner,
     compat::pes::{
         Carriage, PidSelection,
         startup::{Startup, StartupStep},
@@ -19,7 +20,12 @@ const RAW: &[u8] = include_bytes!("../../../../harness/fixtures/ts-program/repla
 
 const SOURCE: SourceId = SourceId(42);
 
-fn open_program(pool: &Budget, raw: &[u8], length: usize, quantum: usize) -> Player<ByteSource> {
+fn open_program(
+    pool: &Budget,
+    raw: &[u8],
+    length: usize,
+    quantum: usize,
+) -> QueuedPlayer<ByteSource> {
     let input = InputCursor::new(
         pool,
         SOURCE,
@@ -67,7 +73,8 @@ fn open_program(pool: &Budget, raw: &[u8], length: usize, quantum: usize) -> Pla
                     Selection::All,
                     PlayerPolicy::default(),
                 )
-                .unwrap();
+                .unwrap()
+                .into_queued();
             player.set_clock_view(ClockChoice::Demux).unwrap();
             return player;
         }

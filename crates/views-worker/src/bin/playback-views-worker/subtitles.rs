@@ -6,14 +6,12 @@ mod text_control;
 use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::subtitles::text::{TextBridge, TextSource, TextStep};
-use triergon_core::{
-    Budget, Bytes, InputCursor, Rounding, SourceId, Time, TimeBase, WorkBudget,
-};
+use triergon_core::{Budget, Bytes, InputCursor, Rounding, SourceId, Time, TimeBase, WorkBudget};
 use triergon_harness_runner::{Outcome, measure_outcome};
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy, psi::DescriptorNamespace};
 use triergon_playback::ProgramOptions;
 use triergon_playback::{
-    ByteSource, Engine, Event, Format, Output, Player, PlayerPolicy, Progress, Selection,
+    ByteSource, Engine, Event, Format, Output, PlayerPolicy, Progress, QueuedPlayer, Selection,
     SourceOwner, TrackKey,
     mp4::{
         Mp4Event, Mp4IndexJob, Mp4Open, OpenLimits, OpenProgress, PlanLimits, ProgressiveLimits,
@@ -230,7 +228,7 @@ fn micros(time: Option<Time>) -> Result<u64> {
         .map_or(ABSENT, |time| time as u64))
 }
 
-fn player(case: &Case<'_>, pool: &Budget, raw: &Bytes) -> Result<Player<ByteSource>> {
+fn player(case: &Case<'_>, pool: &Budget, raw: &Bytes) -> Result<QueuedPlayer<ByteSource>> {
     let capabilities = crate::fixture::capabilities(raw, true);
     let source = SourceOwner::new(ByteSource::new(ID, raw.clone(), WINDOW)?);
     let input = InputCursor::new(pool, ID, capabilities, WINDOW)?;
@@ -269,7 +267,7 @@ fn player(case: &Case<'_>, pool: &Budget, raw: &Bytes) -> Result<Player<ByteSour
             } else {
                 Engine::mp4(opened.input, plan, PACKET_LIMIT)?
             };
-            return Ok(Player::new(
+            return Ok(QueuedPlayer::new_queued(
                 engine,
                 opened.source,
                 Selection::All,
@@ -298,7 +296,7 @@ fn player(case: &Case<'_>, pool: &Budget, raw: &Bytes) -> Result<Player<ByteSour
             },
         )?,
     };
-    Ok(Player::new(
+    Ok(QueuedPlayer::new_queued(
         engine,
         source,
         Selection::All,
@@ -306,7 +304,7 @@ fn player(case: &Case<'_>, pool: &Budget, raw: &Bytes) -> Result<Player<ByteSour
     )?)
 }
 
-fn next(player: &mut Player<ByteSource>) -> Result<Option<Output>> {
+fn next(player: &mut QueuedPlayer<ByteSource>) -> Result<Option<Output>> {
     for _ in 0..MAX_POLLS {
         if let Some(output) = player.pop() {
             return Ok(Some(output));
@@ -339,7 +337,7 @@ fn cue_from(bridge: &mut TextBridge, source: TextSource, records: &mut Records) 
 fn text_track(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     let mut target = None;

@@ -25,6 +25,8 @@ pub use player::{
     ClockChoice, Delivery, Output, OutputScope, Player, PlayerPolicy, Progress, SeekIntent,
     Selection, State, TrackKey,
 };
+pub use player::{Playback, queue};
+pub use queue::QueuedPlayer;
 pub use triergon_core::source::{ByteSource, Source, SourceOwner, SourceReply};
 pub use triergon_core::{Error, Result};
 

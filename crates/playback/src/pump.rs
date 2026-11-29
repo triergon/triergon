@@ -3,7 +3,7 @@
 //! it, and the output's storage, until it reports the feed's token complete; a full or
 //! failed sink hands the same feed back.
 use crate::{
-    Output, Player, Progress, Result, SeekIntent, Selection, TrackKey,
+    Output, Progress, QueuedPlayer, Result, SeekIntent, Selection, TrackKey,
     mp4::catalogue::CatalogueChange,
     mp4::{Mp4Catalogue, Mp4DemuxSeekCommand, Mp4SyncSeekCommand, RetiredCatalogue},
 };
@@ -140,7 +140,7 @@ enum Run {
 /// Moves a player's outputs into a sink, with a bounded number of feeds in flight.
 #[derive(Debug)]
 pub struct Pump<S: Source, T: Sink> {
-    player: Player<S>,
+    player: QueuedPlayer<S>,
     sink: Option<T>,
     identity: usize,
     credits: BudgetVec<Option<FeedToken>>,
@@ -151,10 +151,15 @@ pub struct Pump<S: Source, T: Sink> {
 impl<S: Source, T: Sink> Pump<S, T> {
     /// A pump with up to `maximum_in_flight` feeds in flight. Fails with `Invalid`
     /// unless that is 1 to [`MAXIMUM_IN_FLIGHT`].
-    pub fn new(player: Player<S>, sink: T, maximum_in_flight: usize) -> Result<Self> {
+    pub fn new(
+        player: impl Into<QueuedPlayer<S>>,
+        sink: T,
+        maximum_in_flight: usize,
+    ) -> Result<Self> {
         if maximum_in_flight == 0 || maximum_in_flight > MAXIMUM_IN_FLIGHT {
             return Err(Error::Invalid("pump in-flight policy"));
         }
+        let player = player.into();
         let pool = player.budget();
         #[allow(
             deprecated,
@@ -181,7 +186,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
         })
     }
     /// The player the pump drives.
-    pub fn player(&self) -> &Player<S> {
+    pub fn player(&self) -> &QueuedPlayer<S> {
         &self.player
     }
     /// The sink the pump feeds.

@@ -102,12 +102,12 @@ fn mp4_seek_preparation_rejects_the_other_clock() {
     ));
 }
 
-fn demux_range_player(bytes: &[u8]) -> (Player<Observed>, mp4::Movie, Calls, Budget) {
+fn demux_range_player(bytes: &[u8]) -> (QueuedPlayer<Observed>, mp4::Movie, Calls, Budget) {
     let (opened, calls, pool) = observed_mp4_open(bytes);
     let mut job = compat::mov::index(&opened.movie, PlanLimits::default()).unwrap();
     assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(17), &off()).unwrap()));
     let engine = Engine::mp4(opened.input, job.finish().unwrap(), 1 << 20).unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         opened.source,
         Selection::All,
@@ -966,7 +966,7 @@ fn range_media_projection_checks_excluded_sample_extents() {
     assert_eq!(refusal, Some(C::Invalid("sample outside media extent")));
 }
 
-fn encoded_range_player(raw: &[u8]) -> (Player<ByteSource>, mp4::Movie) {
+fn encoded_range_player(raw: &[u8]) -> (QueuedPlayer<ByteSource>, mp4::Movie) {
     let (opened, plans) = encoded_range_open(raw);
     let cancel = off();
     let mut index =
@@ -975,7 +975,7 @@ fn encoded_range_player(raw: &[u8]) -> (Player<ByteSource>, mp4::Movie) {
     let plan = index.finish().unwrap();
     drop(plans);
     let engine = Engine::mp4(opened.input, plan, 1 << 20).unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         opened.source,
         Selection::All,
@@ -1685,7 +1685,7 @@ fn direct_read_exposes_pending_input_after_one_transport_poll() {
         )
         .unwrap(),
     );
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(source),
         Selection::All,

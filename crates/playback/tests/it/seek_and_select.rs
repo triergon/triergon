@@ -189,7 +189,7 @@ fn matroska_seek_keeps_audio_preroll_before_the_video_keyframe() {
     );
 }
 
-fn matroska_player(raw: &[u8]) -> Player<ByteSource> {
+fn matroska_player(raw: &[u8]) -> QueuedPlayer<ByteSource> {
     let pool = pool();
     let bytes = triergon_core::Bytes::copy_from_slice(&pool, raw).unwrap();
     let caps = triergon_core::SourceCapabilities {
@@ -199,7 +199,7 @@ fn matroska_player(raw: &[u8]) -> Player<ByteSource> {
     let reader =
         triergon_matroska::Reader::new(&pool, ID, caps, triergon_matroska::Limits::default(), 4096)
             .unwrap();
-    Player::new(
+    QueuedPlayer::new_queued(
         Engine::matroska(reader),
         SourceOwner::new(ByteSource::new(ID, bytes, 4096).unwrap()),
         Selection::All,

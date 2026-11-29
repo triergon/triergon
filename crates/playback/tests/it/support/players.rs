@@ -53,13 +53,13 @@ pub(crate) fn mp4(
     view: View,
     quantum: usize,
     units: u64,
-) -> Result<(Player<ByteSource>, Budget)> {
+) -> Result<(QueuedPlayer<ByteSource>, Budget)> {
     let (opened, b) = open(raw, quantum, units)?;
     let mut job = index_job(&opened.movie, view, PlanLimits::default())?;
     for _ in 0..2_000_000 {
         if job.poll(&mut WorkBudget::new(units), &off())? {
             let plan = job.finish()?;
-            let player = Player::new(
+            let player = QueuedPlayer::new_queued(
                 Engine::mp4(opened.input, plan, 1 << 20)?,
                 opened.source,
                 Selection::All,
@@ -76,7 +76,7 @@ pub(crate) fn ts(
     format: PacketFormat,
     quantum: usize,
     policy: SourceTimePolicy,
-) -> Result<(Player<ByteSource>, Budget)> {
+) -> Result<(QueuedPlayer<ByteSource>, Budget)> {
     let b = pool();
     let input = InputCursor::new(
         &b,
@@ -93,7 +93,7 @@ pub(crate) fn ts(
         quantum,
     )?);
     Ok((
-        Player::new(
+        QueuedPlayer::new_queued(
             Engine::ts(
                 input,
                 format,
@@ -112,7 +112,7 @@ pub(crate) fn ts(
     ))
 }
 
-pub(crate) fn first_packet<S: Source>(p: &mut Player<S>) -> Output {
+pub(crate) fn first_packet<S: Source>(p: &mut QueuedPlayer<S>) -> Output {
     for _ in 0..2_000_000 {
         p.advance(&mut WorkBudget::new(17), &off()).unwrap();
         while let Some(o) = p.pop() {
@@ -272,7 +272,7 @@ pub(crate) fn probe(
     panic!("probe stalled");
 }
 
-pub(crate) fn observed_ts() -> (Player<Observed>, Budget, Calls, Arc<AtomicBool>) {
+pub(crate) fn observed_ts() -> (QueuedPlayer<Observed>, Budget, Calls, Arc<AtomicBool>) {
     let raw = include_bytes!("../../fixtures/ts/ts188-basic.ts");
     let b = pool();
     let (source, calls, fail) = observed(&b, raw, 7, false);
@@ -286,7 +286,7 @@ pub(crate) fn observed_ts() -> (Player<Observed>, Budget, Calls, Arc<AtomicBool>
         64,
     )
     .unwrap();
-    let p = Player::new(
+    let p = QueuedPlayer::new_queued(
         Engine::ts(
             input,
             PacketFormat::Ts188,

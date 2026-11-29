@@ -95,7 +95,7 @@ fn matroska_file(tracks: &[Vec<u8>], blocks: &[Vec<u8>]) -> Vec<u8> {
 fn matroska_outputs(
     pool: &triergon_core::Budget,
     data: &[u8],
-) -> (Player<ByteSource>, Vec<Output>) {
+) -> (QueuedPlayer<ByteSource>, Vec<Output>) {
     let engine = Engine::matroska(
         triergon_matroska::Reader::new(
             pool,
@@ -110,7 +110,7 @@ fn matroska_outputs(
         .unwrap(),
     );
     let source = ByteSource::new(ID, Bytes::copy_from_slice(pool, data).unwrap(), 7).unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(source),
         Selection::All,
@@ -640,7 +640,7 @@ fn matroska_bitmap_probe_matches_ffmpeg_startup_clocks() {
         );
         let source =
             ByteSource::new(ID, Bytes::copy_from_slice(&pool, fixture).unwrap(), 7).unwrap();
-        let mut player = Player::new(
+        let mut player = QueuedPlayer::new_queued(
             engine,
             SourceOwner::new(source),
             Selection::All,

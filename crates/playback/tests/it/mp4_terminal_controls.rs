@@ -83,7 +83,7 @@ fn make_mode(
     quantum: u64,
     eof: bool,
     native: bool,
-) -> (Player<SourceWithEnd>, Budget, Arc<Signals>) {
+) -> (QueuedPlayer<SourceWithEnd>, Budget, Arc<Signals>) {
     try_make_mode(raw, known, chunk, quantum, eof, native).unwrap()
 }
 fn try_make_mode(
@@ -93,7 +93,7 @@ fn try_make_mode(
     quantum: u64,
     eof: bool,
     native: bool,
-) -> Result<(Player<SourceWithEnd>, Budget, Arc<Signals>)> {
+) -> Result<(QueuedPlayer<SourceWithEnd>, Budget, Arc<Signals>)> {
     let view = if native {
         TestView::Native
     } else {
@@ -115,7 +115,7 @@ fn try_make_source_mode(
     eof: bool,
     view: TestView,
     random_access: bool,
-) -> Result<(Player<SourceWithEnd>, Budget, Arc<Signals>)> {
+) -> Result<(QueuedPlayer<SourceWithEnd>, Budget, Arc<Signals>)> {
     let native = view != TestView::Source;
     let b = Budget::new(64 << 20).unwrap();
     let signals = Arc::new(Signals::default());
@@ -193,7 +193,7 @@ fn try_make_source_mode(
     }
     .unwrap();
     Ok((
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -213,7 +213,7 @@ fn make(
     chunk: usize,
     quantum: u64,
     eof: bool,
-) -> (Player<SourceWithEnd>, Budget, Arc<Signals>) {
+) -> (QueuedPlayer<SourceWithEnd>, Budget, Arc<Signals>) {
     make_mode(raw, known, chunk, quantum, eof, true)
 }
 fn check(out: &[Output], case: &gold::Case) {

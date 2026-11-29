@@ -15,7 +15,7 @@ use triergon_isobmff::{
     Next,
     config::{AacConfigurationJob, ConfigurationLimits},
 };
-use triergon_playback::{Output, Player, PlayerPolicy, Selection, mp4::Mp4Packet};
+use triergon_playback::{Output, PlayerPolicy, QueuedPlayer, Selection, mp4::Mp4Packet};
 
 const ID: SourceId = SourceId(41);
 const PROGRAM_MOV: &[u8] =
@@ -90,7 +90,8 @@ fn access_units_open_the_first_frame_of_a_program_configuration_with_its_element
     let id = track.id();
     let mut setup = AccessUnits::for_track(&pool, &track, AccessUnitLimits::default()).unwrap();
     let mut units = ready(|work| setup.step(work, &off()).unwrap());
-    let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
+    let mut player =
+        QueuedPlayer::new_queued(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
     let out = collect(&mut player, 17).unwrap();
     let element = fixture_element();
     assert_eq!(element.len(), 13);
@@ -158,7 +159,8 @@ fn fixture_bridge(pool: &Budget, packet: &Mp4Packet) -> AacBridge {
 fn aac_bridge_opens_its_first_published_frame_with_the_program_config_element() {
     let pool = Budget::new(64 << 20).unwrap();
     let (engine, source) = mp4_fixture_engine(&pool, ID, PROGRAM_MOV, false);
-    let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
+    let mut player =
+        QueuedPlayer::new_queued(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
     let out = collect(&mut player, 17).unwrap();
     let audio: Vec<_> = packets(&out)
         .into_iter()

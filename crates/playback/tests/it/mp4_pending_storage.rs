@@ -123,11 +123,14 @@ fn prepare(raw: &[u8]) -> Prepared {
     let plan = index.finish().unwrap();
     (opened, plan, b, signals)
 }
-fn player(raw: &[u8], limits: ProgressiveLimits) -> (Player<Transport>, Budget, Arc<Signals>) {
+fn player(
+    raw: &[u8],
+    limits: ProgressiveLimits,
+) -> (QueuedPlayer<Transport>, Budget, Arc<Signals>) {
     let (opened, plan, b, signals) = prepare(raw);
     let engine = Engine::mp4_progressive(opened.input, plan, 1 << 20, limits).unwrap();
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -295,7 +298,7 @@ fn pending_storage_limit_keeps_prefix_and_caller_packet_owner() {
     drop(out);
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
-type Parked = (Player<Transport>, Budget, Arc<Signals>, Vec<Output>);
+type Parked = (QueuedPlayer<Transport>, Budget, Arc<Signals>, Vec<Output>);
 fn parked() -> Parked {
     let (mut p, b, signals) = player(gold::CASES[0].bytes, ProgressiveLimits::default());
     signals.gate.store(1095, Ordering::Relaxed);

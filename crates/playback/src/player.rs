@@ -12,6 +12,8 @@ use triergon_isobmff::compat::mov::packets::PacketCursor;
 use triergon_mpegts::stream::TraceEvent;
 
 mod mp4_demux_seek;
+pub mod queue;
+use queue::OutputBuffer;
 mod mp4_range;
 mod mp4_sync_seek;
 pub use mp4_demux_seek::{Mp4DemuxSeekCommand, Mp4DemuxSeekJob, Mp4DemuxSeekRequest};
@@ -337,9 +339,13 @@ const _: () = assert!(size_of::<PendingEvent>() <= 768);
 #[cfg(all(target_arch = "arm", target_os = "linux"))]
 const _: () = assert!(size_of::<PendingEvent>() <= 648);
 
-/// Drives an engine over its source and admits events into a bounded FIFO.
+/// Drives an engine over its source, delivering into the caller's output slot.
+pub type Player<S> = Playback<S, ()>;
+
+/// Shared playback state for the direct reader and the queued reader.
+#[doc(hidden)]
 #[derive(Debug)]
-pub struct Player<S: Source> {
+pub struct Playback<S: Source, B: OutputBuffer = ()> {
     engine: Option<Engine>,
     source: Option<SourceOwner<S>>,
     pool: Budget,
@@ -350,10 +356,7 @@ pub struct Player<S: Source> {
     policy: PlayerPolicy,
     selection: Selection,
     clock: ClockChoice,
-    queue: BudgetVec<Option<Output>>,
-    head: usize,
-    count: usize,
-    bytes: usize,
+    output: B,
     pending: Option<PendingEvent>,
     request: Option<InputRequest>,
     seek: Option<ActiveSeek>,
@@ -361,9 +364,8 @@ pub struct Player<S: Source> {
     events: u64,
     cancel: AtomicBool,
 }
-impl<S: Source> Player<S> {
-    /// Binds the engine, source and track selection. The first queued advance
-    /// allocates the FIFO before reading. Direct reads use the caller's slot.
+impl<S: Source> Playback<S, ()> {
+    /// Binds the engine, source and track selection for direct output.
     /// Fails with `Invalid` for invalid bounds, track selection or engine state.
     pub fn new(
         engine: Engine,
@@ -381,7 +383,6 @@ impl<S: Source> Player<S> {
         engine.validate_binding()?;
         let pool = engine.pool().clone();
         let session = engine.generation();
-        let queue = BudgetVec::new(&pool);
         // MP4 catalogues are already known. Streaming catalogues are validated when
         // emitted, while All always preserves every selected-program source packet.
         if matches!(engine, Engine::Mp4(_)) {
@@ -398,10 +399,7 @@ impl<S: Source> Player<S> {
             policy,
             selection,
             clock: ClockChoice::Source,
-            queue,
-            head: 0,
-            count: 0,
-            bytes: 0,
+            output: (),
             pending: None,
             request: None,
             seek: None,
@@ -410,17 +408,36 @@ impl<S: Source> Player<S> {
             cancel: AtomicBool::new(false),
         })
     }
-    fn allocate_slots(queue: &mut BudgetVec<Option<Output>>, slots: usize) -> Result<()> {
-        queue.try_reserve_exact(slots)?;
-        for _ in 0..slots {
-            queue.try_push(None).map_err(|failure| failure.error)?;
+    /// Adds an empty FIFO. The next queued advance reserves its storage before
+    /// reading. An input request or event already pending remains available.
+    #[must_use]
+    pub fn into_queued(mut self) -> queue::QueuedPlayer<S> {
+        Playback {
+            engine: self.engine.take(),
+            source: self.source.take(),
+            pool: self.pool.clone(),
+            session: self.session,
+            generation: self.generation,
+            epoch: self.epoch,
+            state: std::mem::replace(&mut self.state, State::Stopped),
+            policy: self.policy,
+            selection: self.selection,
+            clock: self.clock,
+            output: queue::OutputQueue::new(&self.pool),
+            pending: self.pending.take(),
+            request: self.request.take(),
+            seek: self.seek,
+            seek_read: self.seek_read,
+            events: self.events,
+            cancel: AtomicBool::new(self.cancel.load(Ordering::Relaxed)),
         }
-        Ok(())
     }
+}
 
+impl<S: Source, B: OutputBuffer> Playback<S, B> {
     /// Chooses the packet clock. Fails with `Invalid` after the first event.
     pub fn set_clock_view(&mut self, clock: ClockChoice) -> Result<()> {
-        if self.count != 0 || self.pending.is_some() || self.events != 0 {
+        if self.pending.is_some() || self.events != 0 {
             return Err(Error::Invalid("clock view must be frozen before delivery"));
         }
         self.clock = clock;
@@ -441,10 +458,6 @@ impl<S: Source> Player<S> {
     /// The player's state.
     pub fn state(&self) -> State {
         self.state
-    }
-    /// The number of queued outputs.
-    pub fn queued(&self) -> usize {
-        self.count
     }
     /// The engine; `None` after the player stopped.
     pub fn engine(&self) -> Option<&Engine> {
@@ -480,32 +493,10 @@ impl<S: Source> Player<S> {
         };
         Ok(())
     }
-    /// The next queued output; `None` when the queue is empty or the player is paused.
-    pub fn pop(&mut self) -> Option<Output> {
-        if self.count == 0 || self.state == State::Paused {
-            return None;
-        }
-        let out = self.queue.as_mut_slice()[self.head].take()?;
-        self.head = self.queue_index(1);
-        self.count -= 1;
-        self.bytes -= out.bytes;
-        Some(out)
-    }
-    fn queue_index(&self, offset: usize) -> usize {
-        let at = self.head + offset;
-        if at < self.policy.slots {
-            at
-        } else {
-            at - self.policy.slots
-        }
-    }
     fn drain(&mut self) {
-        for s in self.queue.as_mut_slice() {
-            *s = None;
+        if let Some(queue) = self.output.queue_mut() {
+            queue.clear();
         }
-        self.head = 0;
-        self.count = 0;
-        self.bytes = 0;
         self.pending = None;
         self.request = None;
     }
@@ -683,13 +674,15 @@ impl<S: Source> Player<S> {
         selection: Selection,
         work: &mut WorkBudget,
         cancel: &'a AtomicBool,
-    ) -> Result<Option<CatalogueCommit<'a, S>>> {
+    ) -> Result<Option<CatalogueCommit<'a, S, B>>> {
         self.prepare_catalogue_change(next, CatalogueChange::Replace(selection), work, cancel)
     }
 
     fn prepare_retired_queue(&self) -> Result<BudgetVec<Option<Output>>> {
         let mut queue = BudgetVec::new(&self.pool);
-        Self::allocate_slots(&mut queue, self.count)?;
+        if let Some(output) = self.output.queue() {
+            queue::allocate_slots(&mut queue, output.len())?;
+        }
         Ok(queue)
     }
 
@@ -766,7 +759,7 @@ impl<S: Source> Player<S> {
         change: CatalogueChange<'a>,
         work: &mut WorkBudget,
         cancel: &'a AtomicBool,
-    ) -> Result<Option<CatalogueCommit<'a, S>>> {
+    ) -> Result<Option<CatalogueCommit<'a, S, B>>> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
@@ -861,8 +854,8 @@ impl<S: Source> Player<S> {
         epoch: u64,
         mut queue: BudgetVec<Option<Output>>,
     ) -> RetiredCatalogue {
-        for (i, slot) in queue.as_mut_slice().iter_mut().enumerate() {
-            *slot = self.queue.as_mut_slice()[(self.head + i) % self.policy.slots].take();
+        if let Some(output) = self.output.queue_mut() {
+            output.retire_into(&mut queue);
         }
         let retired = RetiredCatalogue {
             engine: self.engine.replace(next.engine),
@@ -875,9 +868,6 @@ impl<S: Source> Player<S> {
         if let Some(mut old) = self.source.replace(next.source) {
             old.close();
         }
-        self.head = 0;
-        self.count = 0;
-        self.bytes = 0;
         self.seek_read = 0;
         self.selection = selection;
         self.epoch = epoch;
@@ -952,21 +942,6 @@ impl<S: Source> Player<S> {
         }
         Ok(accepted)
     }
-    /// Reads, classifies and queues within `work`.
-    pub fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Progress> {
-        self.drive::<false>(work, cancel, None, None)
-    }
-
-    /// Queues a ready event in this call if its work and FIFO charges fit.
-    /// Otherwise the event is retained for retry.
-    pub fn advance_ready(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Progress> {
-        self.drive::<true>(work, cancel, None, None)
-    }
-
     /// Fills an empty slot, transferring the oldest queued output first.
     /// Returns `Queued` once the slot is filled, `OutputFull` for an occupied
     /// slot, or `NeedInput` when the source is waiting. Direct reads use the
@@ -997,7 +972,9 @@ impl<S: Source> Player<S> {
         if slot.is_some() {
             return Ok(Progress::OutputFull);
         }
-        if let Some(output) = self.pop() {
+        if self.state != State::Paused
+            && let Some(output) = self.output.queue_mut().and_then(queue::OutputQueue::pop)
+        {
             *slot = Some(output);
             return Ok(Progress::Queued);
         }
@@ -1092,11 +1069,13 @@ impl<S: Source> Player<S> {
         if w.remaining() == 0 {
             return Ok(Progress::Yield);
         }
-        if self.count == self.policy.slots {
-            return Ok(Progress::OutputFull);
-        }
-        if slot.is_none() && self.queue.is_empty() {
-            Self::allocate_slots(&mut self.queue, self.policy.slots)?;
+        if let Some(queue) = self.output.queue_mut() {
+            if queue.len() == self.policy.slots {
+                return Ok(Progress::OutputFull);
+            }
+            if slot.is_none() {
+                queue.prepare(self.policy.slots)?;
+            }
         }
         if let Some(PendingEvent { event, source }) = self.pending.take() {
             return match self.admit(&event, w, *events) {
@@ -1213,7 +1192,11 @@ impl<S: Source> Player<S> {
                 maximum: self.policy.queued_payload_bytes,
             });
         }
-        let available = self.policy.queued_payload_bytes - self.bytes;
+        let occupied = self
+            .output
+            .queue()
+            .map_or(0, queue::OutputQueue::payload_bytes);
+        let available = self.policy.queued_payload_bytes - occupied;
         if bytes > available {
             return Err(Error::Backpressure(triergon_core::Backpressure {
                 requested: bytes,
@@ -1387,11 +1370,10 @@ impl<S: Source> Player<S> {
         }
         let destination = if let Some(slot) = slot {
             slot
+        } else if let Some(queue) = self.output.queue_mut() {
+            queue.reserve_output(bytes)
         } else {
-            let at = self.queue_index(self.count);
-            self.count += 1;
-            self.bytes += bytes;
-            &mut self.queue.as_mut_slice()[at]
+            return Progress::OutputFull;
         };
         *destination = Some(Output {
             scope: OutputScope {
@@ -1409,7 +1391,7 @@ impl<S: Source> Player<S> {
         Progress::Queued
     }
 }
-impl<S: Source> Drop for Player<S> {
+impl<S: Source, B: OutputBuffer> Drop for Playback<S, B> {
     fn drop(&mut self) {
         self.shutdown(State::Stopped);
     }

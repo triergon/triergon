@@ -130,7 +130,7 @@ fn make(
     raw: &[u8],
     known: Option<u64>,
     allow_end: bool,
-) -> (Player<FiniteSource>, Budget, Arc<Signals>) {
+) -> (QueuedPlayer<FiniteSource>, Budget, Arc<Signals>) {
     let (opened, b, signals) = opened(raw, known, allow_end);
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
     for _ in 0..200_000 {
@@ -142,7 +142,7 @@ fn make(
     let engine =
         Engine::mp4_progressive(opened.input, plan, 1 << 20, ProgressiveLimits::default()).unwrap();
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -195,7 +195,12 @@ fn check_fragment(out: &[Output], name: &str) {
         assert!(p.occurrence.is_none());
     }
 }
-fn parked() -> (Player<FiniteSource>, Budget, Arc<Signals>, Vec<Output>) {
+fn parked() -> (
+    QueuedPlayer<FiniteSource>,
+    Budget,
+    Arc<Signals>,
+    Vec<Output>,
+) {
     let (mut p, b, signals) = make(REGULAR, None, false);
     let mut out = Vec::new();
     for _ in 0..200_000 {

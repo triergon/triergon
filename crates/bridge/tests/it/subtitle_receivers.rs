@@ -80,7 +80,7 @@ fn matroska_utf8_bridge_retains_source_packet_fields() {
         )
         .unwrap(),
     );
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(ByteSource::new(ID, Bytes::copy_from_slice(&b, raw).unwrap(), 7).unwrap()),
         Selection::All,

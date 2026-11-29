@@ -11,7 +11,7 @@ use triergon_core::{Budget, BudgetVec, Bytes, TimeBase, WorkBudget, container::C
 use triergon_isobmff::{Limits, Next, movie::EntryLayout};
 use triergon_mpegts::stream::TraceEvent;
 use triergon_playback::{
-    ByteSource, Event, Player,
+    ByteSource, Event, QueuedPlayer,
     mp4::{Mp4Event, Mp4Packet},
 };
 use triergon_subtitles::{
@@ -23,7 +23,7 @@ use triergon_subtitles::{
 pub(super) fn teletext(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     let (map, pid) = super::bitmap::ts_map(player, case.ordinal, CodecId::DvbTeletext)?;
@@ -200,7 +200,11 @@ impl Captions {
     }
 }
 
-fn mov(case: &Case<'_>, player: &mut Player<ByteSource>, records: &mut Records) -> Result<()> {
+fn mov(
+    case: &Case<'_>,
+    player: &mut QueuedPlayer<ByteSource>,
+    records: &mut Records,
+) -> Result<()> {
     let mut ids = Vec::new();
     let mut receiver = None;
     while let Some(output) = next(player)? {
@@ -252,7 +256,7 @@ fn mov(case: &Case<'_>, player: &mut Player<ByteSource>, records: &mut Records) 
 fn mkv(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     let mut receiver = None;
@@ -306,7 +310,7 @@ fn mkv(
 fn ts(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     let mut selected = None;
@@ -380,7 +384,7 @@ fn ts(
 pub(super) fn closed(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     match case.container {

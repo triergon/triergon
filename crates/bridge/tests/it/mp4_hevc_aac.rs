@@ -38,7 +38,7 @@ fn hevc_mp4_packets_frame_as_annex_b_from_their_source_bytes() {
     }
 }
 
-fn aac_fixture_player() -> (Player<ByteSource>, Budget, Bytes, u64) {
+fn aac_fixture_player() -> (QueuedPlayer<ByteSource>, Budget, Bytes, u64) {
     use triergon_isobmff::config::ConfigurationLimits;
     use triergon_isobmff::{CursorStatus, compat::mov::encoded::*};
     let raw = include_bytes!("../../../playback/tests/fixtures/mp4/encoded-avc-aac-front.mp4");
@@ -99,7 +99,7 @@ fn aac_fixture_player() -> (Player<ByteSource>, Budget, Bytes, u64) {
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
     while !index.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
     let plan = index.finish().unwrap();
-    let player = Player::new(
+    let player = QueuedPlayer::new_queued(
         Engine::mp4(opened.input, plan, 1 << 20).unwrap(),
         opened.source,
         Selection::All,

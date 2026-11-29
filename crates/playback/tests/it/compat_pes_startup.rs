@@ -146,7 +146,8 @@ fn m2ts_context_needs_a_complete_window_and_positive_eof_reply() {
             Selection::All,
             PlayerPolicy::default(),
         )
-        .unwrap();
+        .unwrap()
+        .into_queued();
     p.set_clock_view(ClockChoice::Demux).unwrap();
     let out = collect(&mut p, 1).unwrap();
     let native: Vec<_> = out
@@ -262,7 +263,8 @@ fn demux_m2ts_seek_requires_new_context_and_keeps_old_output_scope() {
             Selection::All,
             PlayerPolicy::default(),
         )
-        .unwrap();
+        .unwrap()
+        .into_queued();
     let old = loop {
         p.advance(&mut WorkBudget::new(1), &off()).unwrap();
         if let Some(o) = p.pop()
@@ -371,7 +373,9 @@ fn prefix_setup(
     (startup, budget, next)
 }
 
-fn open_prefix(mut startup: startup::Startup<SequentialStartup>) -> Player<SequentialStartup> {
+fn open_prefix(
+    mut startup: startup::Startup<SequentialStartup>,
+) -> QueuedPlayer<SequentialStartup> {
     for _ in 0..30_000 {
         if startup.advance(&mut WorkBudget::new(31), &off()).unwrap() == startup::StartupStep::Ready
         {
@@ -393,7 +397,8 @@ fn open_prefix(mut startup: startup::Startup<SequentialStartup>) -> Player<Seque
                     Selection::All,
                     PlayerPolicy::default(),
                 )
-                .unwrap();
+                .unwrap()
+                .into_queued();
             player.set_clock_view(ClockChoice::Demux).unwrap();
             return player;
         }

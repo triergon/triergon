@@ -81,7 +81,7 @@ fn track_views_report_each_format_s_own_tracks() {
 
     let raw = include_bytes!("../fixtures/mkv/observed-11.mkv");
     let (selected, b, _) = probe(raw, 7, true);
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         Engine::matroska(
             triergon_matroska::Reader::new(
                 &b,
@@ -199,7 +199,7 @@ fn packet_views_carry_the_source_clock_and_the_demux_clock_beside_it() {
         )
         .unwrap(),
     );
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         selected.source,
         Selection::All,

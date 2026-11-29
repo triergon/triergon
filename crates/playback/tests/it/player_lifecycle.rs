@@ -321,7 +321,7 @@ fn actual_queue_pressure_stops_read_and_release_resumes_whole_operation() {
         64,
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         Engine::ts(
             input,
             PacketFormat::Ts188,

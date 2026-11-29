@@ -9,8 +9,8 @@ use triergon_mpegts::stream::{FaultKind, TraceEvent, TraceFault};
 use triergon_mpegts::{PacketFormat, ParseLimits, clock::SourceTimePolicy};
 use triergon_playback::ProgramOptions;
 use triergon_playback::{
-    ByteSource, Engine, Event, Output, Player, PlayerPolicy, Progress, Selection, SourceOwner,
-    TsEvent,
+    ByteSource, Engine, Event, Output, PlayerPolicy, Progress, QueuedPlayer, Selection,
+    SourceOwner, TsEvent,
 };
 use triergon_subtitles::dvb::Size;
 
@@ -23,7 +23,7 @@ fn play(
     source: &[u8],
     read: usize,
     policy: SourceTimePolicy,
-) -> (Player<ByteSource>, Option<Output>, Vec<Output>) {
+) -> (QueuedPlayer<ByteSource>, Option<Output>, Vec<Output>) {
     let id = SourceId(331);
     let input = InputCursor::new(
         budget,
@@ -48,7 +48,7 @@ fn play(
     .unwrap();
     let source =
         ByteSource::new(id, Bytes::copy_from_slice(budget, source).unwrap(), read).unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(source),
         Selection::All,

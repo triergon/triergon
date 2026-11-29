@@ -13,8 +13,8 @@ use triergon_mpegts::{
 use triergon_playback::ProgramOptions;
 use triergon_playback::compat;
 use triergon_playback::{
-    ByteSource, ClockChoice, Delivery, Engine, Event, Player, PlayerPolicy, Progress, Selection,
-    SourceOwner, TrackKey, TsEvent,
+    ByteSource, ClockChoice, Delivery, Engine, Event, PlayerPolicy, Progress, QueuedPlayer,
+    Selection, SourceOwner, TrackKey, TsEvent,
 };
 use triergon_playback::{compat::pes::Carriage, compat::pes::PidSelection};
 
@@ -80,7 +80,7 @@ fn player(
     selections: &[PidSelection],
     selection: Selection,
     quantum: usize,
-) -> (Player<ByteSource>, Budget) {
+) -> (QueuedPlayer<ByteSource>, Budget) {
     player_with_namespace(raw, selections, selection, quantum, NAMESPACE)
 }
 
@@ -90,7 +90,7 @@ fn player_with_namespace(
     selection: Selection,
     quantum: usize,
     namespace: DescriptorNamespace,
-) -> (Player<ByteSource>, Budget) {
+) -> (QueuedPlayer<ByteSource>, Budget) {
     let budget = budget();
     let source = ByteSource::new(
         ENTITY,
@@ -98,7 +98,7 @@ fn player_with_namespace(
         quantum,
     )
     .unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine(&budget, selections, namespace).unwrap(),
         SourceOwner::new(source),
         selection,
@@ -127,7 +127,7 @@ fn key(pid: u16) -> TrackKey {
     TrackKey::Ts { program: 1, pid }
 }
 
-fn segment_player(raw: &[u8], quantum: usize) -> (Player<ByteSource>, Budget) {
+fn segment_player(raw: &[u8], quantum: usize) -> (QueuedPlayer<ByteSource>, Budget) {
     let budget = budget();
     let cursor = InputCursor::new(
         &budget,
@@ -154,7 +154,7 @@ fn segment_player(raw: &[u8], quantum: usize) -> (Player<ByteSource>, Budget) {
         quantum,
     )
     .unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(source),
         Selection::All,

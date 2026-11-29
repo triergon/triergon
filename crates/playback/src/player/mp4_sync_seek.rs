@@ -1,6 +1,6 @@
 //! Range seeks through the checked physical plan in the exact source clock.
 
-use super::{ClockChoice, Player, SeekIntent, Selection, TrackKey};
+use super::{ClockChoice, OutputBuffer, Playback, SeekIntent, Selection, TrackKey};
 use crate::{
     Engine, Result, Source,
     engine::{Mp4RangeLanding, Mp4SyncLanding},
@@ -103,7 +103,7 @@ impl Mp4SyncSeekCommand {
     }
 }
 
-impl<S: Source> Player<S> {
+impl<S: Source, B: OutputBuffer> Playback<S, B> {
     /// Plans a source-clock seek of the indexed MP4 engine. Fails with `Invalid` for
     /// another engine or on the demux clock.
     pub fn prepare_mp4_sync_seek(

@@ -86,13 +86,13 @@ pub fn byte_input(
 }
 
 /// Advance a player to its end one work unit at a time, appending what it delivers.
-pub fn read<S: Source>(player: &mut Player<S>, out: &mut Vec<Output>) -> Result<()> {
+pub fn read<S: Source>(player: &mut QueuedPlayer<S>, out: &mut Vec<Output>) -> Result<()> {
     read_units(player, 1, out)
 }
 
 /// Advance a player to its end `units` at a time, appending what it delivers.
 pub fn read_units<S: Source>(
-    player: &mut Player<S>,
+    player: &mut QueuedPlayer<S>,
     units: u64,
     out: &mut Vec<Output>,
 ) -> Result<()> {
@@ -106,7 +106,7 @@ pub fn read_units<S: Source>(
 }
 
 /// Advance a player to its end and return what it delivered.
-pub fn collect<S: Source>(player: &mut Player<S>, units: u64) -> Result<Vec<Output>> {
+pub fn collect<S: Source>(player: &mut QueuedPlayer<S>, units: u64) -> Result<Vec<Output>> {
     let mut out = Vec::new();
     read_units(player, units, &mut out)?;
     Ok(out)

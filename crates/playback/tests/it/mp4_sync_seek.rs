@@ -135,7 +135,7 @@ fn indexed_mp4_seek_budget_covers_preroll_and_stops_at_the_target() {
         let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
         bounded("MP4 plan", || index.poll(&mut WorkBudget::new(64), &off())).unwrap();
         let engine = Engine::mp4(opened.input, index.finish().unwrap(), 1 << 20).unwrap();
-        let mut player = Player::new(
+        let mut player = QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -252,7 +252,7 @@ fn indexed_mp4_seek_reads_aac_preroll_and_matches_the_encoded_suffix() {
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
     bounded("MP4 plan", || index.poll(&mut WorkBudget::new(64), &off())).unwrap();
     let engine = Engine::mp4(opened.input, index.finish().unwrap(), 1 << 20).unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         opened.source,
         Selection::All,

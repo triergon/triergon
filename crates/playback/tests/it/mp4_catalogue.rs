@@ -217,10 +217,10 @@ fn player(
     id: SourceId,
     case: &gold::Case,
     policy: PlayerPolicy,
-) -> (Player<Transport>, Arc<Signals>) {
+) -> (QueuedPlayer<Transport>, Arc<Signals>) {
     let (opened, plan, signals) = prepared(b, id, case, View::Source);
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             Engine::mp4(opened.input, plan, 1 << 20).unwrap(),
             opened.source,
             Selection::All,
@@ -242,7 +242,7 @@ fn candidate(
         signals,
     )
 }
-fn first_packet(p: &mut Player<Transport>) -> Output {
+fn first_packet(p: &mut QueuedPlayer<Transport>) -> Output {
     for _ in 0..200_000 {
         p.advance(&mut WorkBudget::new(1), &off()).unwrap();
         while let Some(value) = p.pop() {
@@ -253,7 +253,7 @@ fn first_packet(p: &mut Player<Transport>) -> Output {
     }
     panic!("bounded fixture produced no packet");
 }
-fn fill(p: &mut Player<Transport>, count: usize) {
+fn fill(p: &mut QueuedPlayer<Transport>, count: usize) {
     for _ in 0..200_000 {
         if p.queued() == count {
             return;
@@ -1524,7 +1524,7 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
         mp4::ProgressiveLimits::default(),
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         front.source,
         Selection::All,
@@ -1707,7 +1707,7 @@ fn progressive_demux_seek_matches_pinned_fragment_replay_after_reopening_ranges(
         mp4::ProgressiveLimits::default(),
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         front.source,
         Selection::All,

@@ -81,11 +81,12 @@ assert!(payload > 0);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-**The loop.** `Player::read_output` fills one caller-owned slot (`Player::new`
-allocates no queue); `Player::advance` with `Player::pop` is the same delivery
-through a bounded FIFO, and `pump::Pump` hands outputs to a `Sink` that owns them
-until its callbacks retire. Check each output with `Player::may_deliver` and read
-`Output::delivery` before using it.
+**The loop.** `Player::read_output` fills one caller-owned slot.
+Use `QueuedPlayer::advance` and `QueuedPlayer::pop` for a bounded FIFO.
+`Player::into_queued` adds an empty FIFO and retains any pending event or input
+request. `pump::Pump` drives a queued player and hands feeds to a `Sink` that
+owns them until its callbacks retire. Check each output with
+`Player::may_deliver` and read `Output::delivery` before using it.
 
 **Packets and tracks.** `Output::packet` (or `Event::packet`) shows a Matroska
 frame or an MP4 sample as a `Packet<'_>`: a borrow, never a copy.

@@ -52,7 +52,7 @@ type Calls = Arc<Mutex<Vec<&'static str>>>;
 fn make(
     raw: &[u8],
     limits: ProgressiveLimits,
-) -> (Player<Transport>, Budget, Arc<AtomicUsize>, Calls) {
+) -> (QueuedPlayer<Transport>, Budget, Arc<AtomicUsize>, Calls) {
     let b = Budget::new(64 << 20).unwrap();
     let gate = Arc::new(AtomicUsize::new(usize::MAX));
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -87,7 +87,7 @@ fn make(
     let plan = j.finish().unwrap();
     let engine = Engine::mp4_progressive(opened.input, plan, 1 << 20, limits).unwrap();
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -173,7 +173,7 @@ fn pending_moofs_limit_is_explicit_and_retained_prefix_remains_readable() {
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
 fn parked() -> (
-    Player<Transport>,
+    QueuedPlayer<Transport>,
     Budget,
     Arc<AtomicUsize>,
     Calls,

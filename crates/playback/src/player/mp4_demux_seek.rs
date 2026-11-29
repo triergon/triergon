@@ -1,7 +1,7 @@
 //! Demux-clock seeks of a complete MP4 source: the MOV demux view's seek across
 //! all tracks, planned from the tables and applied to a player.
 
-use super::{ClockChoice, Player, SeekIntent, Selection, TrackKey};
+use super::{ClockChoice, OutputBuffer, Playback, SeekIntent, Selection, TrackKey};
 use crate::{
     Engine, MAXIMUM_TRACKS, Result, Source,
     engine::Mp4RangeLanding,
@@ -123,7 +123,7 @@ impl Mp4DemuxSeekCommand {
     }
 }
 
-impl<S: Source> Player<S> {
+impl<S: Source, B: OutputBuffer> Playback<S, B> {
     /// Reuse the complete Movie from the same open transaction. The seek job
     /// uses its compact sample tables and never reads payload bytes.
     pub fn prepare_mp4_demux_seek<'a>(

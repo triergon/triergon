@@ -29,8 +29,8 @@ mod worker {
     };
     use triergon_playback::ProgramOptions;
     use triergon_playback::{
-        ByteSource, ClockChoice, Delivery, Engine, Event, Format, Output, Player, PlayerPolicy,
-        Progress, Selection, SourceOwner, TrackKey,
+        ByteSource, ClockChoice, Delivery, Engine, Event, Format, Output, PlayerPolicy, Progress,
+        QueuedPlayer, Selection, SourceOwner, TrackKey,
         compat::{
             mov,
             pes::{
@@ -447,7 +447,7 @@ mod worker {
     }
 
     fn next_output(
-        player: &mut Player<ByteSource>,
+        player: &mut QueuedPlayer<ByteSource>,
         pathway: Pathway,
         geometry: Geometry,
         cancel: &AtomicBool,
@@ -484,7 +484,7 @@ mod worker {
     }
 
     fn drain(
-        player: &mut Player<ByteSource>,
+        player: &mut QueuedPlayer<ByteSource>,
         pathway: Pathway,
         geometry: Geometry,
         cancel: &AtomicBool,
@@ -534,7 +534,7 @@ mod worker {
     }
 
     fn deliver(
-        mut player: Player<ByteSource>,
+        mut player: QueuedPlayer<ByteSource>,
         pathway: Pathway,
         geometry: Geometry,
         cancel: &AtomicBool,
@@ -586,7 +586,7 @@ mod worker {
         Ok((Engine::matroska(reader), source))
     }
 
-    fn first_track(player: &Player<ByteSource>, kind: MediaKind) -> Option<TrackKey> {
+    fn first_track(player: &QueuedPlayer<ByteSource>, kind: MediaKind) -> Option<TrackKey> {
         let engine = player.engine()?;
         (0..engine.track_count())
             .filter_map(|i| engine.track(i))
@@ -608,7 +608,8 @@ mod worker {
             ..Geometry::FILE
         };
         let (engine, source) = matroska(pool, bytes, geometry)?;
-        let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
+        let mut player =
+            QueuedPlayer::new_queued(engine, source, Selection::All, PlayerPolicy::default())?;
         let seed_path = if matches!(pathway, Pathway::Pump) {
             Pathway::Fifo
         } else {
@@ -677,7 +678,8 @@ mod worker {
         };
         let (plan, mode) = mp4_plan(&opened, geometry, index, plans.as_slice(), cancel)?;
         let (engine, source, _) = mp4_engine(opened, plan, mode)?;
-        let player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
+        let player =
+            QueuedPlayer::new_queued(engine, source, Selection::All, PlayerPolicy::default())?;
         deliver(player, pathway, geometry, cancel, None, rows)
     }
 
@@ -694,7 +696,8 @@ mod worker {
         let opened = open_mp4(pool, raw, SOURCE, g, Index::Demux, cancel)?;
         let (plan, mode) = mp4_plan(&opened, g, Index::Demux, &[], cancel)?;
         let (engine, source, _) = mp4_engine(opened, plan, mode)?;
-        let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
+        let mut player =
+            QueuedPlayer::new_queued(engine, source, Selection::All, PlayerPolicy::default())?;
         prefix(&mut player, count, g, cancel, rows)?;
         let opened = open_mp4(pool, next, NEXT, g, Index::Demux, cancel)?;
         let (plan, mode) = mp4_plan(&opened, g, Index::Demux, &[], cancel)?;
@@ -713,7 +716,7 @@ mod worker {
     }
 
     fn prefix(
-        player: &mut Player<ByteSource>,
+        player: &mut QueuedPlayer<ByteSource>,
         count: u64,
         g: Geometry,
         cancel: &AtomicBool,
@@ -740,7 +743,7 @@ mod worker {
         OpusRoll,
     }
 
-    fn first_packet(player: &mut Player<ByteSource>, cancel: &AtomicBool) -> Result<()> {
+    fn first_packet(player: &mut QueuedPlayer<ByteSource>, cancel: &AtomicBool) -> Result<()> {
         while let Some(output) = next_output(player, Pathway::Direct, Geometry::FILE, cancel)? {
             if output.packet().is_some() {
                 return Ok(());
@@ -780,7 +783,8 @@ mod worker {
         let (plan, catalogue_mode) = mp4_plan(&opened, front, index, plans, cancel)?;
         let base = plan.track(video)?.snapshot.base.require()?;
         let (engine, owner, movie) = mp4_engine(opened, plan, catalogue_mode)?;
-        let mut player = Player::new(engine, owner, Selection::All, PlayerPolicy::default())?;
+        let mut player =
+            QueuedPlayer::new_queued(engine, owner, Selection::All, PlayerPolicy::default())?;
         if !source {
             player.set_clock_view(ClockChoice::Demux)?;
         }
@@ -1050,7 +1054,8 @@ mod worker {
                 (engine, selected.source)
             }
         };
-        let mut player = Player::new(engine, owner, selection, PlayerPolicy::default())?;
+        let mut player =
+            QueuedPlayer::new_queued(engine, owner, selection, PlayerPolicy::default())?;
         if !matches!(container, Container::Mk) {
             player.set_clock_view(ClockChoice::Demux)?;
         }
@@ -1162,17 +1167,20 @@ mod worker {
             ) => {
                 let mut startup = Startup::new(selected)?;
                 while startup.advance(&mut geometry.work(), cancel)? != StartupStep::Ready {}
-                startup.finish()?.into_player(
-                    ProgramOptions {
-                        program: 1,
-                        limits,
-                        clock: policy,
-                        namespace: DescriptorNamespace::Unspecified,
-                    },
-                    &[PidSelection::registered(*pid, *carriage)],
-                    Selection::All,
-                    PlayerPolicy::default(),
-                )?
+                startup
+                    .finish()?
+                    .into_player(
+                        ProgramOptions {
+                            program: 1,
+                            limits,
+                            clock: policy,
+                            namespace: DescriptorNamespace::Unspecified,
+                        },
+                        &[PidSelection::registered(*pid, *carriage)],
+                        Selection::All,
+                        PlayerPolicy::default(),
+                    )?
+                    .into_queued()
             }
             (
                 PesOpen::PrivateAudio,
@@ -1193,7 +1201,7 @@ mod worker {
                     },
                     &[PidSelection::private_audio(*pid, *carriage)],
                 )?;
-                Player::new(
+                QueuedPlayer::new_queued(
                     engine,
                     selected.source,
                     Selection::All,
@@ -1202,7 +1210,7 @@ mod worker {
             }
             (PesOpen::Segment, _) if format == PacketFormat::Ts188 => {
                 let engine = pes::open_segment(selected.input, limits, policy, NAMESPACE)?;
-                Player::new(
+                QueuedPlayer::new_queued(
                     engine,
                     selected.source,
                     Selection::All,

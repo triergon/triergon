@@ -19,7 +19,9 @@ use triergon_mpegts::{
     psi::stream_type,
     stream::{FaultKind, TraceEvent},
 };
-use triergon_playback::{ByteSource, Event, Output, Player, TrackKey, TsEvent, mp4::Mp4Event};
+use triergon_playback::{
+    ByteSource, Event, Output, QueuedPlayer, TrackKey, TsEvent, mp4::Mp4Event,
+};
 use triergon_subtitles::{
     compat::{
         dvb::Decoder as DvbDecoder,
@@ -406,7 +408,7 @@ fn mkv_dvb(
 
 fn mkv_dvb_clock(
     track: &MatroskaBitmapTrack,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     let source_packet = |output: &Output, sequence| match output.event() {
@@ -471,7 +473,7 @@ fn mkv_dvb_clock(
 fn mp4_dvd(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     let mut ids = Vec::new();
@@ -544,7 +546,7 @@ fn mp4_dvd(
 fn matroska(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     let accepted = match case.codec {
@@ -665,7 +667,7 @@ fn matroska(
 }
 
 pub(super) fn ts_map(
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     ordinal: usize,
     codec: CodecId,
 ) -> Result<(Output, u16)> {
@@ -709,7 +711,11 @@ pub(super) fn ts_payload(output: &Output, program: u16, pid: u16) -> bool {
 }
 
 #[inline(never)]
-fn ts_dvb(case: &Case<'_>, player: &mut Player<ByteSource>, records: &mut Records) -> Result<()> {
+fn ts_dvb(
+    case: &Case<'_>,
+    player: &mut QueuedPlayer<ByteSource>,
+    records: &mut Records,
+) -> Result<()> {
     let (map, pid) = ts_map(player, case.ordinal, CodecId::DvbSubtitle)?;
     let mut receiver = if let Some(service) = case.option("dvb_substream") {
         DvbTsBridge::new_for_service(
@@ -770,7 +776,7 @@ fn ts_dvb(case: &Case<'_>, player: &mut Player<ByteSource>, records: &mut Record
 fn ts_pgs(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     let (map, pid) = ts_map(player, case.ordinal, CodecId::Pgs)?;
@@ -810,7 +816,7 @@ fn ts_pgs(
 pub(super) fn play(
     case: &Case<'_>,
     pool: &Budget,
-    player: &mut Player<ByteSource>,
+    player: &mut QueuedPlayer<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
     match case.kind {

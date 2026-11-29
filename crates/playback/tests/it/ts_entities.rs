@@ -33,7 +33,7 @@ fn ts_entity_transition_preserves_partial_pes_and_requires_explicit_logical_eof(
         },
     )
     .unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(ByteSource::new(ID, Bytes::copy_from_slice(&b, a).unwrap(), 7).unwrap()),
         Selection::All,

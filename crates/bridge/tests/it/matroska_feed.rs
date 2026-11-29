@@ -15,8 +15,8 @@ use triergon_framing::{
 };
 use triergon_matroska::{Configuration, ElementEvent, Event as MkvEvent};
 use triergon_playback::{
-    ByteSource, Delivery, Engine, Event, Output, Player, PlayerPolicy, Progress, Selection,
-    SourceOwner, TrackKey,
+    ByteSource, Delivery, Engine, Event, Output, Player, PlayerPolicy, Progress, QueuedPlayer,
+    Selection, SourceOwner, TrackKey,
 };
 
 const ID: SourceId = SourceId(172);
@@ -56,11 +56,11 @@ const LIMITS: MatroskaFeedLimits = MatroskaFeedLimits {
     },
 };
 
-fn player(quantum: usize) -> (Player<ByteSource>, Budget) {
+fn player(quantum: usize) -> (QueuedPlayer<ByteSource>, Budget) {
     player_with_input(INPUT, quantum)
 }
 
-fn player_with_input(input: &[u8], quantum: usize) -> (Player<ByteSource>, Budget) {
+fn player_with_input(input: &[u8], quantum: usize) -> (QueuedPlayer<ByteSource>, Budget) {
     player_with_policy(input, quantum, PlayerPolicy::default())
 }
 
@@ -68,7 +68,7 @@ fn player_with_policy(
     input: &[u8],
     quantum: usize,
     policy: PlayerPolicy,
-) -> (Player<ByteSource>, Budget) {
+) -> (QueuedPlayer<ByteSource>, Budget) {
     player_with_ownership(
         input,
         quantum,
@@ -82,10 +82,10 @@ fn player_with_ownership(
     quantum: usize,
     policy: PlayerPolicy,
     ownership: triergon_matroska::PayloadOwnership,
-) -> (Player<ByteSource>, Budget) {
+) -> (QueuedPlayer<ByteSource>, Budget) {
     let (engine, source, pool) = matroska_source(input, quantum, ownership);
     (
-        Player::new(engine, source, Selection::All, policy).unwrap(),
+        QueuedPlayer::new_queued(engine, source, Selection::All, policy).unwrap(),
         pool,
     )
 }
@@ -158,12 +158,12 @@ fn frame<'a>(feed: &'a MatroskaTrackFeed, packet: &'a Output) -> MatroskaFeedPac
     panic!("frame stalled")
 }
 
-fn collect(player: &mut Player<ByteSource>) -> Vec<Output> {
+fn collect(player: &mut QueuedPlayer<ByteSource>) -> Vec<Output> {
     collect_with_work(player, 17)
 }
 
 fn collect_with_work<S: triergon_playback::Source>(
-    player: &mut Player<S>,
+    player: &mut QueuedPlayer<S>,
     work_units: u64,
 ) -> Vec<Output> {
     let cancel = AtomicBool::new(false);
@@ -242,7 +242,7 @@ fn superseded_aac_lc_tracks_discover_and_frame_every_packet() {
             .expect("superseded AAC discovery stalled");
         assert_eq!(cutoff, MatroskaDiscoveryCutoff::StreamsReady);
         let mut discovered = discovery.finish().unwrap();
-        let tail = collect_with_work(&mut discovered.player, 1);
+        let tail = crate::collect_direct(&mut discovered.player, 1).unwrap();
         let mut feed = None;
         let mut gold =
             include_bytes!("../../../playback/tests/fixtures/mkv-feed/aac-lc.feed").as_slice();
@@ -1053,7 +1053,7 @@ fn direct_player_defers_queue_storage_and_retries_fifo_pressure() {
         matroska_source(INPUT, 4096, triergon_matroska::PayloadOwnership::OwnedExact);
     let policy = PlayerPolicy::default();
     let before_open = pool.used();
-    let mut direct = Player::new(engine, source, Selection::All, policy).unwrap();
+    let mut direct = QueuedPlayer::new_queued(engine, source, Selection::All, policy).unwrap();
     let queue_charge = policy.slots * size_of::<Option<Output>>();
     assert_eq!(pool.used(), before_open);
 
@@ -1323,7 +1323,7 @@ fn hevc_repeated_configuration_preserves_packet_clocks() {
         assert_eq!(cutoff, MatroskaDiscoveryCutoff::StreamsReady);
         let mut discovered = discovery.finish().unwrap();
         let mut events: Vec<_> = discovered.prefix.into_outputs().collect();
-        events.extend(collect_with_work(&mut discovered.player, 17));
+        events.extend(crate::collect_direct(&mut discovered.player, 17).unwrap());
         let configuration = events
             .iter()
             .find_map(|output| match output.event() {
@@ -1694,7 +1694,7 @@ fn player_refuses_a_matroska_reader_that_has_read_input() {
         )
     };
     let player = |engine, pool: &Budget| {
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             source(pool),
             Selection::All,

@@ -62,7 +62,7 @@ pub(crate) fn player(
     raw: &[u8],
     live: bool,
     limits: ProgressiveLimits,
-) -> (Player<Observed>, Budget, Arc<AtomicUsize>, Calls) {
+) -> (QueuedPlayer<Observed>, Budget, Arc<AtomicUsize>, Calls) {
     let b = pool();
     let gate = Arc::new(AtomicUsize::new(usize::MAX));
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -101,7 +101,7 @@ pub(crate) fn player(
         Engine::mp4(opened.input, plan, 1 << 20).unwrap()
     };
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,

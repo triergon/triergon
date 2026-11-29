@@ -2,12 +2,13 @@
 //! `moov` does not start a new catalogue: the caller opens the new entity and hands
 //! it over, and decides outside this crate which entity follows which.
 use crate::{
-    Engine, Output, Player, Result, SeekIntent, Selection, Source, SourceOwner,
+    Engine, Output, Playback, Result, SeekIntent, Selection, Source, SourceOwner,
     engine::Mp4RangeLanding,
     engine::mp4::progressive::ProgressiveLimits,
     mp4::open::{Movie, OpenedMp4},
     mp4::plan::PreparedMp4,
     player::PendingEvent,
+    queue::OutputBuffer,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Error, InputRequest, SourceId};
@@ -165,8 +166,8 @@ pub(crate) enum CatalogueChange<'a> {
 /// Prepared reservations and exclusive borrows make commit allocation-free.
 /// Dropping this transaction leaves both player and candidate unchanged.
 #[derive(Debug)]
-pub struct CatalogueCommit<'a, S: Source> {
-    pub(crate) player: &'a mut Player<S>,
+pub struct CatalogueCommit<'a, S: Source, B: OutputBuffer = ()> {
+    pub(crate) player: &'a mut Playback<S, B>,
     pub(crate) next: &'a mut Option<Mp4Catalogue<S>>,
     pub(crate) selection: Selection,
     pub(crate) epoch: u64,
@@ -174,7 +175,7 @@ pub struct CatalogueCommit<'a, S: Source> {
     pub(crate) cancel: &'a AtomicBool,
     pub(crate) seek: Option<(SeekIntent, Mp4RangeLanding<'a>)>,
 }
-impl<S: Source> CatalogueCommit<'_, S> {
+impl<S: Source, B: OutputBuffer> CatalogueCommit<'_, S, B> {
     /// Where the replacement's outputs will begin. Fails with `Invalid` when the
     /// candidate is gone.
     pub fn boundary(&self) -> Result<CatalogueBoundary> {
@@ -194,7 +195,7 @@ impl<S: Source> CatalogueCommit<'_, S> {
             .engine)
     }
     /// Cancellation here cancels only the replacement attempt. Ordinary
-    /// Player::advance cancellation still tears down the active player.
+    /// playback cancellation still tears down the active player.
     pub fn commit(self) -> Result<RetiredCatalogue> {
         self.commit_with_boundary().map(|(retired, _)| retired)
     }

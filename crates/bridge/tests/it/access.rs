@@ -4,7 +4,7 @@ use triergon_core::container::{CodecId, PacketInfo, TrackInfo};
 use triergon_core::{Budget, SourceId, WorkBudget};
 use triergon_framing::BuildStep;
 use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits};
-use triergon_playback::{Event, Player, PlayerPolicy, Selection, mp4::Mp4Event};
+use triergon_playback::{Event, PlayerPolicy, QueuedPlayer, Selection, mp4::Mp4Event};
 
 const ID: SourceId = SourceId(173);
 
@@ -29,7 +29,8 @@ fn access_units_frame_mp4_avc_as_annex_b_and_aac_as_adts() {
         units.iter().map(|(_, codec, _)| *codec).collect::<Vec<_>>(),
         [CodecId::H264, CodecId::Aac]
     );
-    let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
+    let mut player =
+        QueuedPlayer::new_queued(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
     let out = collect(&mut player, 17).unwrap();
     let mut session = None;
     let (mut video, mut audio) = (0, 0);
@@ -89,7 +90,8 @@ fn access_units_take_a_packet_of_a_track_without_a_record_as_it_is() {
         BuildStep::Complete
     ));
     let id = audio.id();
-    let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
+    let mut player =
+        QueuedPlayer::new_queued(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
     let out = collect(&mut player, 17).unwrap();
     let packet = out
         .iter()

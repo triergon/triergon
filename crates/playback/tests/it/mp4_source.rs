@@ -234,7 +234,7 @@ fn front_moov_mp4_streams_samples_without_source_seek_or_preloading_mdat() {
         let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
         bounded("MP4 plan", || index.poll(&mut WorkBudget::new(1), &off())).unwrap();
         let plan = index.finish().unwrap();
-        let mut player = Player::new(
+        let mut player = QueuedPlayer::new_queued(
             Engine::mp4(opened.input, plan, 1 << 20).unwrap(),
             opened.source,
             Selection::All,

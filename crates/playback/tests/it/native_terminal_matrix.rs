@@ -280,7 +280,7 @@ fn index(opened: &OpenedMp4<ByteSource>, g: Geometry) -> Result<PreparedMp4> {
     job.finish()
 }
 
-fn attach(opened: OpenedMp4<ByteSource>, plan: PreparedMp4) -> Result<Player<ByteSource>> {
+fn attach(opened: OpenedMp4<ByteSource>, plan: PreparedMp4) -> Result<QueuedPlayer<ByteSource>> {
     let engine = if front(&opened) {
         let limits = ProgressiveLimits::default();
         compat::mov::open_front(opened.input, plan, 1 << 20, limits)?
@@ -288,7 +288,7 @@ fn attach(opened: OpenedMp4<ByteSource>, plan: PreparedMp4) -> Result<Player<Byt
         Engine::mp4(opened.input, plan, 1 << 20)?
     };
     let policy = PlayerPolicy::default();
-    Player::new(engine, opened.source, Selection::All, policy)
+    QueuedPlayer::new_queued(engine, opened.source, Selection::All, policy)
 }
 
 /// Open, index, attach and read one input, appending the planned tracks and

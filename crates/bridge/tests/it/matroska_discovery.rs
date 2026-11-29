@@ -203,7 +203,7 @@ fn matroska_discovery_stops_on_canvas_or_limits_and_replays_the_same_source() {
                 .count(),
             prefix_packets
         );
-        let rest = collect(&mut player, 1).unwrap();
+        let rest = crate::collect_direct(&mut player, 1).unwrap();
         assert_eq!(transferred.load(Ordering::Relaxed), fixture.len());
         let all = prefix.iter().chain(&rest);
         assert_eq!(
@@ -345,7 +345,7 @@ fn matroska_discovery_observes_timed_audio_without_caller_confirmation() {
         };
         let prefix: Vec<_> = done.prefix.as_slice().iter().filter_map(track).collect();
         assert_eq!(prefix, expected_prefix);
-        let rest = collect(&mut done.player, 1).unwrap();
+        let rest = crate::collect_direct(&mut done.player, 1).unwrap();
         assert_eq!(
             prefix.len() + rest.iter().filter_map(track).count(),
             expected_count
@@ -446,7 +446,7 @@ fn matroska_discovery_observes_video_and_keeps_decode_order() {
         if packets == 5 {
             assert_eq!(video, [Some(0), Some(250_000_000), Some(167_000_000)]);
         }
-        let rest = collect(&mut done.player, 1).unwrap();
+        let rest = crate::collect_direct(&mut done.player, 1).unwrap();
         assert_eq!(prefix.len() + rest.iter().filter_map(packet).count(), total);
     }
 }

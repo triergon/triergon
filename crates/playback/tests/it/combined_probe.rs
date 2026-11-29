@@ -145,7 +145,7 @@ fn off() -> AtomicBool {
 }
 
 /// Advance a player to its end, `units` at a time, and return what it delivered.
-fn collect<S: Source>(player: &mut Player<S>, units: u64) -> Result<Vec<Output>> {
+fn collect<S: Source>(player: &mut QueuedPlayer<S>, units: u64) -> Result<Vec<Output>> {
     let mut out = Vec::new();
     for _ in 0..2_000_000 {
         let progress = player.advance(&mut WorkBudget::new(units), &off())?;
@@ -200,7 +200,7 @@ fn combined_playback_probe_opens_sequential_mp4() {
     let opened = open.finish().unwrap();
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
     assert!((0..100_000).any(|_| index.poll(&mut WorkBudget::new(1), &off()).unwrap()));
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         Engine::mp4(opened.input, index.finish().unwrap(), 1 << 20).unwrap(),
         opened.source,
         Selection::All,

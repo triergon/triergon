@@ -54,7 +54,7 @@ fn full_demux_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields() 
             &[compat::pes::PidSelection::registered(pid, carriage)],
         )
         .unwrap();
-        let mut p = Player::new(
+        let mut p = QueuedPlayer::new_queued(
             engine,
             SourceOwner::new(
                 ByteSource::new(ID, Bytes::copy_from_slice(&b, raw).unwrap(), 1).unwrap(),
@@ -142,7 +142,7 @@ fn demux_carriage_refusal_keeps_source_and_is_not_a_demux_codec_error() {
         )],
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(ByteSource::new(ID, Bytes::copy_from_slice(&b, raw).unwrap(), 7).unwrap()),
         Selection::All,
@@ -229,7 +229,7 @@ fn demux_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
         )],
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(
             ByteSource::new(ID, Bytes::copy_from_slice(&b, &raw).unwrap(), 7).unwrap(),
@@ -296,7 +296,7 @@ fn private_audio_player(
     carriage: triergon_mpegts::compat::pes::PrivateAudioCarriage,
     selection: Selection,
     quantum: usize,
-) -> (Player<ByteSource>, Budget) {
+) -> (QueuedPlayer<ByteSource>, Budget) {
     let budget = pool();
     let input = InputCursor::new(
         &budget,
@@ -322,7 +322,8 @@ fn private_audio_player(
     let source = SourceOwner::new(
         ByteSource::new(ID, Bytes::copy_from_slice(&budget, raw).unwrap(), quantum).unwrap(),
     );
-    let player = Player::new(engine, source, selection, PlayerPolicy::default()).unwrap();
+    let player =
+        QueuedPlayer::new_queued(engine, source, selection, PlayerPolicy::default()).unwrap();
     (player, budget)
 }
 
@@ -483,7 +484,8 @@ fn private_audio_policy_and_pid_selection_replay_the_same_packets_after_seek() {
         )
         .unwrap();
         let mut player =
-            Player::new(engine, io.source, Selection::All, PlayerPolicy::default()).unwrap();
+            QueuedPlayer::new_queued(engine, io.source, Selection::All, PlayerPolicy::default())
+                .unwrap();
         player.set_clock_view(ClockChoice::Demux).unwrap();
         player
     };

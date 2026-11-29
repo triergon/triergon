@@ -106,7 +106,7 @@ fn av1_bridge_matches_delimiter_framing_from_mp4_and_webm_packets() {
             )
             .unwrap(),
         );
-        let mut mkv = Player::new(
+        let mut mkv = QueuedPlayer::new_queued(
             engine,
             selected.source,
             Selection::All,

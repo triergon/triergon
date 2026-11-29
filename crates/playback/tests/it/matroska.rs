@@ -18,7 +18,7 @@ fn matroska_reader_replays_the_sequential_probe_prefix() {
         )
         .unwrap(),
     );
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         selected.source,
         Selection::All,

@@ -48,7 +48,7 @@ fn ts_player(
     format: PacketFormat,
     namespace: DescriptorNamespace,
     selection: Selection,
-) -> Player<ByteSource> {
+) -> QueuedPlayer<ByteSource> {
     let capabilities = SourceCapabilities {
         length: Some(raw.len() as u64),
         random_access: true,
@@ -66,7 +66,7 @@ fn ts_player(
     )
     .unwrap();
     let source = ByteSource::new(ID, Bytes::copy_from_slice(pool, raw).unwrap(), 512).unwrap();
-    Player::new(
+    QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(source),
         selection,
@@ -75,7 +75,7 @@ fn ts_player(
     .unwrap()
 }
 
-fn mp4_player(pool: &Budget, raw: &[u8], selection: Selection) -> Result<Player<ByteSource>> {
+fn mp4_player(pool: &Budget, raw: &[u8], selection: Selection) -> Result<QueuedPlayer<ByteSource>> {
     let capabilities = SourceCapabilities {
         length: Some(raw.len() as u64),
         random_access: true,
@@ -95,7 +95,7 @@ fn mp4_player(pool: &Budget, raw: &[u8], selection: Selection) -> Result<Player<
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default())?;
     while !index.poll(&mut WorkBudget::new(64), &off())? {}
     let engine = Engine::mp4(opened.input, index.finish()?, 1 << 20)?;
-    Player::new(engine, opened.source, selection, PlayerPolicy::default())
+    QueuedPlayer::new_queued(engine, opened.source, selection, PlayerPolicy::default())
 }
 
 fn subtitle_only(track: TrackKey) -> Selection {

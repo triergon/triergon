@@ -54,7 +54,7 @@ fn sequential_ts_probe_replays_owned_prefix_without_transport_rewind() {
             },
         )
         .unwrap();
-        let mut player = Player::new(
+        let mut player = QueuedPlayer::new_queued(
             engine,
             selected.source,
             Selection::All,
