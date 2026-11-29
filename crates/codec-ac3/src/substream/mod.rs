@@ -23,7 +23,6 @@ use crate::header::{
 };
 use crate::imdct::Imdct;
 use crate::noise::Rng;
-use crate::quant::GroupTables;
 use crate::trace::{FrameTrace, Trace};
 use triergon_bitstream::BitReader;
 
@@ -426,7 +425,6 @@ impl Substream {
         imdct: &mut Imdct,
         rng: &mut Rng,
         options: DecoderOptions,
-        groups: &GroupTables,
         sink: &mut BlockSink<'_>,
         trace: &mut Trace,
         mixed_transform_pending: &mut bool,
@@ -471,7 +469,7 @@ impl Substream {
         self.dynrng = [1.0; 2];
         let frame_bits = frame_bytes * 8;
         for blk in 0..self.num_blocks {
-            self.parse_block(&mut br, blk, rng, options, groups, trace)
+            self.parse_block(&mut br, blk, rng, options, trace)
                 .map_err(|reason| BlockFailure {
                     blocks_written: blk,
                     reason,
@@ -532,7 +530,6 @@ mod noise_tests {
                 compat: Policy::Reference,
                 ..DecoderOptions::default()
             },
-            &crate::quant::GROUP_TABLES,
         );
         assert_eq!(reader.position(), 0);
         assert_eq!(sub.icoef[CPL][37], 4762085);

@@ -38,7 +38,6 @@ use compat::ffmpeg::Policy;
 use downmix::downmix_info;
 use header::AudioCodingMode;
 use header::{Eac3Prefix, SyncframeCrc, check_crc, peek_eac3_prefix};
-use quant::{GROUP_TABLES, GroupTables};
 use substream::{BlockFailure, BlockSink, LFE, NCH, PlaneMap, Substream};
 use triergon_codec::SampleFormat;
 use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
@@ -172,7 +171,6 @@ pub struct Decoder {
     opts: DecoderOptions,
     buf: Box<[u8]>,
     imdct: Box<imdct::Imdct>,
-    groups: &'static GroupTables,
     rng: noise::Rng,
     indep: Box<Substream>,
     /// Dependent substreams by substream id, created and charged when a stream first
@@ -227,7 +225,6 @@ impl Decoder {
             opts,
             buf: vec![0u8; MAX_FRAME_BYTES + PAD].into_boxed_slice(),
             imdct: imdct::Imdct::new(),
-            groups: &GROUP_TABLES,
             rng: noise::Rng::new(opts.reference_noise()),
             indep: Box::new(Substream::new()),
             deps: [const { None }; 8],
@@ -415,7 +412,6 @@ impl Decoder {
                 &mut self.imdct,
                 &mut self.rng,
                 self.opts,
-                self.groups,
                 &mut sink,
                 &mut self.trace,
                 &mut self.mixed_transform_pending,

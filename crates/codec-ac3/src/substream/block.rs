@@ -7,7 +7,6 @@ use crate::bitalloc::BaRerun;
 use crate::error::DecodeError;
 use crate::header::AudioCodingMode;
 use crate::noise::Rng;
-use crate::quant::GroupTables;
 use crate::trace::Trace;
 use triergon_bitstream::BitReader;
 
@@ -20,7 +19,6 @@ impl Substream {
         blk: usize,
         rng: &mut Rng,
         options: DecoderOptions,
-        groups: &GroupTables,
         trace: &mut Trace,
     ) -> Result<(), DecodeError> {
         self.parse_block_switch_and_dither(br, trace);
@@ -65,7 +63,7 @@ impl Substream {
         }
         self.run_bit_allocation(cplinu)?;
 
-        self.unpack_mantissas(br, blk, rng, options, groups);
+        self.unpack_mantissas(br, blk, rng, options);
         Ok(())
     }
 

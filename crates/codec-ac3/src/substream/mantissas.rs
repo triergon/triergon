@@ -5,7 +5,7 @@ use super::{Aht, CPL, LFE, NCH, NoiseMode, Substream};
 use crate::DecoderOptions;
 use crate::compat::ffmpeg::Policy;
 use crate::noise::Rng;
-use crate::quant::{EXP_SCALE, GroupTables};
+use crate::quant::{EXP_SCALE, GROUP_TABLES};
 use crate::spec_tables::{
     VQ_HEBAP1, VQ_HEBAP2, VQ_HEBAP3, VQ_HEBAP4, VQ_HEBAP5, VQ_HEBAP6, VQ_HEBAP7,
 };
@@ -57,28 +57,23 @@ impl Substream {
         blk: usize,
         rng: &mut Rng,
         options: DecoderOptions,
-        groups: &GroupTables,
     ) {
         let mut grouped = Groups::new();
         let mut coupling_read = false;
         for ch in 0..self.nfchans {
-            self.unpack_channel::<NCH>(br, ch, blk, rng, options, groups, &mut grouped);
+            self.unpack_channel::<NCH>(br, ch, blk, rng, options, &mut grouped);
             if self.cplinu && self.chincpl[ch] && !coupling_read {
                 // Coupling data follow the first channel that uses them.
-                self.unpack_channel::<CPL>(br, CPL, blk, rng, options, groups, &mut grouped);
+                self.unpack_channel::<CPL>(br, CPL, blk, rng, options, &mut grouped);
                 coupling_read = true;
             }
         }
         if self.lfeon {
-            self.unpack_channel::<LFE>(br, LFE, blk, rng, options, groups, &mut grouped);
+            self.unpack_channel::<LFE>(br, LFE, blk, rng, options, &mut grouped);
         }
     }
 
     #[inline(always)]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the bit reader, dither and three shared grouped quantizers are borrowed in place"
-    )]
     // Passing channel decisions as closures adds 1.895820% instructions on 5.1 E-AC-3.
     fn unpack_channel<const SLOT: usize>(
         &mut self,
@@ -87,7 +82,6 @@ impl Substream {
         blk: usize,
         rng: &mut Rng,
         options: DecoderOptions,
-        groups: &GroupTables,
         grouped: &mut Groups,
     ) {
         if self.aht[ch].enabled() {
@@ -110,7 +104,6 @@ impl Substream {
             &self.exps[ch][start..end],
             dither,
             rng,
-            groups,
             grouped,
             &mut self.icoef[ch][start..end],
         );
@@ -283,10 +276,6 @@ static AHT_IDCT: std::sync::LazyLock<[[f32; 6]; 6]> =
 
 /// Unpack the mantissas of a run of bins (7.3) as Q23 integers shifted by the exponent.
 /// Local state, zipped bins and 32-bit reads save up to 3% of ARMv7 instructions.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the local copies of the reader and group state, passed in and back"
-)]
 #[inline]
 fn read_mantissas(
     br: &mut BitReader<'_>,
@@ -294,10 +283,10 @@ fn read_mantissas(
     exps: &[u8],
     dither: bool,
     rng: &mut Rng,
-    t: &GroupTables,
     groups: &mut Groups,
     out: &mut [i32],
 ) {
+    let t = &GROUP_TABLES;
     let mut r = *br;
     let mut g = *groups;
     for ((&b, &e), out) in bap.iter().zip(exps).zip(out) {
