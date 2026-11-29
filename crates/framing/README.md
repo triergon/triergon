@@ -135,10 +135,8 @@ latency counts intact for a retry.
 FLAC, Opus and Vorbis canonical configuration writers keep the previous output if
 the pool refuses the replacement.
 
-Byte capacity refusals report `Error::Limit`. Configured frame, packet,
-descriptor and segment counts report `Error::Policy`. The Annex B and
-length-prefixed NAL readers report their unit counts through `Error::Limit`,
-as does the raw Annex B access-unit NAL count.
+Byte capacity refusals report `Error::Limit`. Configured NAL, OBU, frame,
+packet, descriptor and segment counts report `Error::Policy`.
 
 **Reference compatibility.** The format modules follow the specifications.
 `compat::nal` reproduces FFmpeg's `mp4toannexb` packet receiver where a consumer needs

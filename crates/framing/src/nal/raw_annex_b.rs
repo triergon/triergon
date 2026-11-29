@@ -1,12 +1,12 @@
 //! Ordered access-unit bytes for an Annex B source, without a container clock.
 
-use crate::check_limit;
 use crate::retryable;
 use crate::{
     avc::picture::AvcPictures,
     hevc,
     nal::{AnnexBPrefix, Codec, NalHeader, NalUnit, ReaderLimits, reader::AnnexBNalReader},
 };
+use crate::{check_count, check_limit};
 use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
@@ -367,7 +367,7 @@ impl RawAnnexBReader {
     /// [`read_slice_header`](crate::avc::read_slice_header) for an H.264 parameter set
     /// or slice header it refuses (emulation prevention is read strictly);
     /// [`Error::Truncated`] for an H.265 slice of only its header; [`Error::Limit`]
-    /// past an access-unit limit; the errors of
+    /// past an access-unit byte limit, or [`Error::Policy`] past its NAL count; the errors of
     /// [`NalReader::step`](crate::nal::NalReader::step) for the framing.
     /// [`Error::Backpressure`] and [`Error::Allocation`] are retryable: the reader
     /// keeps its progress. Every other error is final and returned again by each later
@@ -470,8 +470,11 @@ impl RawAnnexBReader {
             let length = end.checked_sub(self.unit_start).ok_or(Error::Overflow)?;
             let extent = usize::try_from(length).map_err(|_| Error::Overflow)?;
             check_limit(extent, self.maximum_access_unit_bytes)?;
-            // Reclassifying NAL counts raised raw HEVC playback by 0.069%.
-            check_limit(self.unit.len() + 1, self.maximum_access_unit_nals)?;
+            check_count(
+                self.unit.len() + 1,
+                self.maximum_access_unit_nals,
+                "raw Annex B access-unit NAL count",
+            )?;
 
             self.append(role, end)?;
         }

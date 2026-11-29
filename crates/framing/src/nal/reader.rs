@@ -329,12 +329,12 @@ impl NalReader {
     ///
     /// Fails with [`Error::Invalid`] for a length field of zero, anything but zero
     /// bytes before the first start code, a nonzero byte after `00 00 00`, an Annex B
-    /// unit of no bytes and a refused NAL header; [`Error::Truncated`] when the source
+    /// unit of no bytes and a refused NAL header. Returns [`Error::Truncated`] when the source
     /// ends inside a length field, a length-prefixed unit or the zeros before a first
     /// start code, when a length field declares more bytes than a source of known
-    /// length has left, and for a unit shorter than its header; [`Error::Limit`] past
-    /// `maximum_nal_bytes`, `maximum_padding_bytes` or `maximum_nal_units`;
-    /// [`Error::Cancelled`] when `cancel` is set.
+    /// length has left, and for a unit shorter than its header. Returns [`Error::Limit`]
+    /// past `maximum_nal_bytes` or `maximum_padding_bytes`, [`Error::Policy`] past
+    /// `maximum_nal_units`, and [`Error::Cancelled`] when `cancel` is set.
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<NalUnit>> {
         match &mut self.0 {
             Framed::Length(reader) => reader.step(work, cancel),

@@ -780,10 +780,7 @@ fn unit_count_limit_does_not_erase_previously_emitted_output() {
         parser
             .step(&mut WorkBudget::new(100), &AtomicBool::new(false))
             .unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("Annex B NAL unit count")
     );
     assert_eq!(first.bytes().as_ref(), &[0x67, 0x80]);
 }

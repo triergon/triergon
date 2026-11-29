@@ -33,7 +33,10 @@ fn independent_resume_preserves_elementary_offsets_and_nal_limit() {
             stale.token.generation()
         );
         if maximum == 5 {
-            assert!(matches!(drive.next(1), Err(Error::Limit { .. })));
+            assert!(matches!(
+                drive.next(1),
+                Err(Error::Policy("Annex B NAL unit count"))
+            ));
         } else {
             let first = drive.next(1).unwrap().unwrap();
             assert_eq!(first.range, 13..19);
@@ -403,10 +406,7 @@ fn starvation_transport_and_limits_never_publish_a_partial_access_unit() {
             ..RawAnnexBLimits::default()
         },
     );
-    let limit = Error::Limit {
-        requested: 5,
-        maximum: 4,
-    };
+    let limit = Error::Policy("raw Annex B access-unit NAL count");
     assert_eq!(drive.next(1).unwrap_err(), limit);
     assert_eq!(drive.next(1).unwrap_err(), limit);
     drop(drive);
