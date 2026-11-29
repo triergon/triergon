@@ -8,6 +8,7 @@ use super::math::{self, Round, Vector};
 use super::zone::{ON_CURVE, TOUCHED_X, TOUCHED_Y, Zone};
 use super::{Push, WORK_LIMIT};
 use crate::fixed;
+use crate::fixed_list::FixedList;
 use crate::outline::Point;
 use triergon_core::{BudgetVec, Error, Result, WorkBudget};
 
@@ -243,7 +244,7 @@ struct Frame {
     program: Program,
     ip: usize,
     end: usize,
-    body: Code,
+    restart: u32,
     remaining: i32,
 }
 
@@ -293,11 +294,16 @@ impl Machine<'_> {
 
     fn execute(&mut self, program: Program, mut ip: usize, mut end: usize) -> Run {
         let mut program = program;
-        let mut calls: [Option<Frame>; MAX_CALL_DEPTH] = [None; MAX_CALL_DEPTH];
-        let mut depth: usize = 0;
+        let mut calls = FixedList::<_, MAX_CALL_DEPTH>::new(Frame {
+            program: Program::Font,
+            ip: 0,
+            end: 0,
+            restart: 0,
+            remaining: 0,
+        });
         loop {
             if ip >= end {
-                if depth == 0 {
+                if calls.is_empty() {
                     return Ok(());
                 }
                 // A function without ENDF ends with its program.
@@ -343,15 +349,15 @@ impl Machine<'_> {
                 0x59 => {}
                 0x2C | 0x89 => next = self.define(op, program, code, next, end)?,
                 0x2D => {
-                    let Some(frame) = depth.checked_sub(1).and_then(|d| calls[d].as_mut()) else {
+                    let Some(frame) = calls.as_mut_slice().last_mut() else {
                         return Err(Stop::Program);
                     };
                     if frame.remaining > 1 {
                         frame.remaining -= 1;
-                        next = frame.body.start as usize;
+                        next = frame.restart as usize;
                     } else {
                         let frame = *frame;
-                        depth -= 1;
+                        calls.pop();
                         program = frame.program;
                         next = frame.ip;
                         end = frame.end;
@@ -372,17 +378,15 @@ impl Machine<'_> {
                 }
             }
             if let Some((body, count)) = call.filter(|&(_, count)| count > 0) {
-                if depth == MAX_CALL_DEPTH {
-                    return Err(Stop::Program);
-                }
-                calls[depth] = Some(Frame {
+                if !calls.try_push(Frame {
                     program,
                     ip: next,
                     end,
-                    body,
+                    restart: body.start,
                     remaining: count,
-                });
-                depth += 1;
+                }) {
+                    return Err(Stop::Program);
+                }
                 program = body.program;
                 next = body.start as usize;
                 end = body.end as usize;
