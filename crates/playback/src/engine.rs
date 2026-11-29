@@ -210,11 +210,9 @@ impl Engine {
         policy: SourceTimePolicy,
         namespace: DescriptorNamespace,
     ) -> Result<Self> {
-        let engine = TsEngine::program(input, format, program, limits, policy, namespace)?;
-        Ok(Self::Ts(TsEngine {
-            entities: Entities::Sequence,
-            ..engine
-        }))
+        let mut engine = TsEngine::program(input, format, program, limits, policy, namespace)?;
+        engine.entities = Entities::Sequence;
+        Ok(Self::Ts(engine))
     }
 
     /// Whether the engine delivers demux PES: a TS engine with selected PIDs, or one

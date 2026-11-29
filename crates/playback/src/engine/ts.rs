@@ -25,6 +25,27 @@ use ts::psi::DescriptorNamespace;
 use ts::transport::pid;
 const UNDISCOVERED_PROGRAM: u16 = 0;
 
+// One extra slot denotes the end of a bounded track scan.
+const _: () = {
+    assert!(MAXIMUM_TRACKS < u8::MAX as usize);
+    assert!(MAXIMUM_SELECTIONS < u8::MAX as usize);
+};
+
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct TrackSlot(std::num::NonZeroU8);
+
+impl TrackSlot {
+    fn at(index: usize) -> Self {
+        debug_assert!(index <= MAXIMUM_TRACKS.max(MAXIMUM_SELECTIONS));
+        Self(std::num::NonZeroU8::MIN.saturating_add(index as u8))
+    }
+
+    fn index(self) -> usize {
+        usize::from(self.0.get()) - 1
+    }
+}
+
 /// TS delivery mode and track discovery policy.
 // Preserve the byte encoding used on the per-carrier path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,8 +151,8 @@ pub struct TsEngine {
     pub(super) pes_clock: Option<DemuxClock>,
     pub(super) policy: SourceTimePolicy,
     pub(super) stream: TransportStream,
-    pub(super) pes_active: Option<usize>,
-    pub(super) pes_updates_from: Option<usize>,
+    pes_active: Option<TrackSlot>,
+    pes_updates_from: Option<TrackSlot>,
     pub(super) pes_pending: Option<FeedPacket>,
     pub(super) pending: Option<TraceEvent>,
     pub(super) entities: Entities,
@@ -140,7 +161,7 @@ pub struct TsEngine {
     pub(crate) binding: Binding,
     pub(super) pes_tracks: PesTracks,
     pub(super) facts: BudgetVec<TrackFact>,
-    pub(super) pes_adopting: usize,
+    pes_adopting: u8,
     pub(super) event_ordinal: u64,
     pub(super) suppressed_events: u64,
     pub(super) tsid: Option<u16>,
@@ -454,7 +475,7 @@ impl TsEngine {
             match observer.append_ready_continuation(&mut packet, context, work, cancel)? {
                 ReadyContinuation::Buffered => return Ok(true),
                 ReadyContinuation::Complete => {
-                    self.pes_active = Some(index);
+                    self.pes_active = Some(TrackSlot::at(index));
                     return Ok(false);
                 }
                 ReadyContinuation::Unhandled => {}
@@ -465,10 +486,10 @@ impl TsEngine {
                 observer.push(packet, context)
             };
             match pushed {
-                Ok(()) => self.pes_active = Some(index),
+                Ok(()) => self.pes_active = Some(TrackSlot::at(index)),
                 Err(rejected) => {
                     track.refuse(rejected.error);
-                    self.pes_updates_from = Some(index);
+                    self.pes_updates_from = Some(TrackSlot::at(index));
                 }
             }
             return Ok(false);
@@ -546,7 +567,7 @@ impl TsEngine {
                     match packet.append_ready_continuation(observer, context, work, cancel)? {
                         ReadyContinuation::Unhandled => return Ok(FeedContinuation::Emit),
                         ReadyContinuation::Buffered => {}
-                        ReadyContinuation::Complete => *active = Some(index),
+                        ReadyContinuation::Complete => *active = Some(TrackSlot::at(index)),
                     }
                 }
                 let charged = work.try_charge(1);
@@ -607,7 +628,7 @@ impl TsEngine {
             .enumerate()
             .skip(at)
             .find_map(|(i, track)| track.update.take().map(|update| (i, track.pid(), update)))?;
-        self.pes_updates_from = Some(index + 1);
+        self.pes_updates_from = Some(TrackSlot::at(index + 1));
         Some(match update {
             TrackUpdate::Configuration(configuration) => FeedStep::Configuration(configuration),
             TrackUpdate::Refusal(error) => FeedStep::Refusal {
@@ -650,7 +671,7 @@ impl TsEngine {
                 observer.end_of_source()?;
             }
         }
-        self.pes_active = Some(0);
+        self.pes_active = Some(TrackSlot::at(0));
         T::project(storage, FeedStep::Yield)
     }
 
@@ -663,7 +684,7 @@ impl TsEngine {
                 "M2TS carrier grid lost during PES playback",
             ));
         }
-        self.pes_updates_from = Some(0);
+        self.pes_updates_from = Some(TrackSlot::at(0));
     }
 
     // One function on purpose: the measured per-carrier loop, compiled once for a
@@ -676,7 +697,7 @@ impl TsEngine {
         c: &AtomicBool,
         storage: &mut T::Storage,
     ) -> Result<T> {
-        if let Some(at) = self.pes_updates_from.take()
+        if let Some(at) = self.pes_updates_from.take().map(TrackSlot::index)
             && self
                 .pes_tracks
                 .as_slice()
@@ -689,7 +710,7 @@ impl TsEngine {
         if self.pes_pending.is_some() {
             return self.project_pending_packet(w, c, storage);
         }
-        while let Some(index) = self.pes_active {
+        while let Some(index) = self.pes_active.map(TrackSlot::index) {
             let Some(track) = self.pes_tracks.as_mut_slice().get_mut(index) else {
                 self.pes_active = None;
                 break;
@@ -725,13 +746,13 @@ impl TsEngine {
                     }
                     Err(error) => {
                         track.refuse(error);
-                        self.pes_updates_from = Some(index);
-                        self.pes_active = self.life.drains().then_some(index + 1);
+                        self.pes_updates_from = Some(TrackSlot::at(index));
+                        self.pes_active = self.life.drains().then_some(TrackSlot::at(index + 1));
                         return T::project(storage, FeedStep::Yield);
                     }
                 }
             }
-            self.pes_active = self.life.drains().then_some(index + 1);
+            self.pes_active = self.life.drains().then_some(TrackSlot::at(index + 1));
         }
         let progressive = T::PROGRESSIVE;
         let feed_only = T::SEGMENT || progressive;
@@ -856,10 +877,13 @@ impl TsEngine {
                 self.pes_tracks = self.discover_tracks(map)?;
             }
             if !matches!(self.binding, Binding::GridLost)
-                && let Some(track) = self.pes_tracks.as_slice().get(self.pes_adopting)
+                && let Some(track) = self
+                    .pes_tracks
+                    .as_slice()
+                    .get(usize::from(self.pes_adopting))
             {
                 let observer = self.observer_for(track.selection, map, *configuration_epoch);
-                let track = &mut self.pes_tracks.as_mut_slice()[self.pes_adopting];
+                let track = &mut self.pes_tracks.as_mut_slice()[usize::from(self.pes_adopting)];
                 match observer {
                     Ok((mut observer, carriage)) => {
                         if let Binding::Bound(context) = &self.binding {
@@ -880,7 +904,7 @@ impl TsEngine {
                     Err(error) => track.refuse(error),
                 }
                 self.pes_adopting += 1;
-                if self.pes_adopting < self.pes_tracks.as_slice().len() {
+                if usize::from(self.pes_adopting) < self.pes_tracks.as_slice().len() {
                     return Ok(true);
                 }
             }
@@ -908,7 +932,8 @@ impl TsEngine {
                 .pes_tracks
                 .as_slice()
                 .iter()
-                .position(|track| track.update.is_some());
+                .position(|track| track.update.is_some())
+                .map(TrackSlot::at);
             self.pcr_pid = Some(map.pcr_pid);
         }
         if let TraceEvent::Pat(table) = event {
@@ -997,16 +1022,16 @@ impl TsEngine {
                 };
                 match ready {
                     ReadyContinuation::Buffered => {}
-                    ReadyContinuation::Complete => self.pes_active = Some(index),
+                    ReadyContinuation::Complete => self.pes_active = Some(TrackSlot::at(index)),
                     ReadyContinuation::Unhandled => match observer.push_borrowed(
                         packet,
                         context,
                         self.binding.is_bound().then_some(&self.input),
                     ) {
-                        Ok(()) => self.pes_active = Some(index),
+                        Ok(()) => self.pes_active = Some(TrackSlot::at(index)),
                         Err(error) => {
                             track.refuse(error);
-                            self.pes_updates_from = Some(index);
+                            self.pes_updates_from = Some(TrackSlot::at(index));
                         }
                     },
                 }
