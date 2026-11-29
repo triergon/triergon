@@ -131,10 +131,7 @@ impl Substream {
             self.read_aht_channel(br, ch, rng, input_noise, options.compat);
             self.aht[ch] = Aht::Ready;
         }
-        self.apply_aht(ch, blk);
-        if specification && ch < CPL && self.dithflag[ch] && noise == NoiseMode::Normal {
-            self.dither_aht_bins(ch, rng);
-        }
+        self.apply_aht(ch, blk, rng, noise, specification);
     }
 
     fn read_aht_channel(
@@ -247,21 +244,24 @@ impl Substream {
         }
     }
 
-    fn apply_aht(&mut self, ch: usize, blk: usize) {
+    fn apply_aht(
+        &mut self,
+        ch: usize,
+        blk: usize,
+        rng: &mut Rng,
+        noise: NoiseMode,
+        specification: bool,
+    ) {
         let (start, end) = (self.strtmant[ch], self.endmant[ch]);
         let src = &self.aht_coef[ch][blk];
+        let dither = ch < CPL && self.dithflag[ch] && noise == NoiseMode::Normal;
         for bin in start..end {
-            self.icoef[ch][bin] = round_to_i32(src[bin]) >> self.exps[ch][bin];
-        }
-    }
-
-    /// Section 7.3.4 controls zero-bit dither per output block and channel.
-    // Selecting the dither policy per bin adds 10.902558% instructions on E-AC-3 stereo SPX.
-    fn dither_aht_bins(&mut self, ch: usize, rng: &mut Rng) {
-        for bin in self.strtmant[ch]..self.endmant[ch] {
-            if self.bap[ch][bin] == 0 {
-                self.icoef[ch][bin] = rng.dither_q23() >> self.exps[ch][bin];
-            }
+            let coefficient = if specification && self.bap[ch][bin] == 0 {
+                if dither { rng.dither_q23() } else { 0 }
+            } else {
+                round_to_i32(src[bin])
+            };
+            self.icoef[ch][bin] = coefficient >> self.exps[ch][bin];
         }
     }
 }
