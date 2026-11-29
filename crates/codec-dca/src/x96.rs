@@ -7,9 +7,9 @@ use crate::books;
 use crate::header::read_quantizer_selectors;
 use crate::subframe::{
     HIST, SubBuf, SubframeParams, adpcm, apply_joint, check_subsubframe_sync, read_indices,
-    read_joint_information, read_prediction, sat24,
+    read_joint_information, read_prediction, read_scale_index, sat24, scale_value,
 };
-use crate::tables::{SCALE_6BIT, STEP_LOSSLESS, STEP_LOSSY};
+use crate::tables::{STEP_LOSSLESS, STEP_LOSSY};
 use crate::vq::HF_VQ;
 
 /// SYNC96 (Table 6-1).
@@ -245,15 +245,8 @@ fn read_side_information(
         let scale_book = h.scale_books[ch];
         let mut sum = 0i32;
         for n in h.first_band..h.end_bands[ch] {
-            if scale_book < 5 {
-                sum += br.huff(books::SCALE_BOOKS[scale_book as usize]);
-            } else {
-                sum = br.read(6) as i32;
-            }
-            if !(0..63).contains(&sum) {
-                return Err(DecodeError::Invalid("X96 scale factor index"));
-            }
-            side.scale[ch][n] = SCALE_6BIT[sum as usize] as f32;
+            let index = read_scale_index::<true>(br, scale_book, &mut sum);
+            side.scale[ch][n] = scale_value::<true>(scale_book, index)?;
         }
     }
     read_joint_information::<64, true>(

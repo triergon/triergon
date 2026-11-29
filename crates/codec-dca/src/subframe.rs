@@ -176,32 +176,39 @@ pub(crate) struct SubframeParams {
     pub lfe_mode: LfeInterpolation,
 }
 
+/// Reads a cumulative scale-book index or its uncoded absolute form.
 #[inline]
-fn read_scale_index(br: &mut BitReader<'_>, scale_book: u8, sum: &mut i32) -> i32 {
-    match scale_book {
-        0..=4 => {
-            *sum += br.huff(books::SCALE_BOOKS[scale_book as usize]);
-        }
+pub(crate) fn read_scale_index<const X96: bool>(
+    br: &mut BitReader<'_>,
+    book: u8,
+    sum: &mut i32,
+) -> i32 {
+    match book {
+        0..=4 => *sum += br.huff(books::SCALE_BOOKS[usize::from(book)]),
         5 => *sum = br.read(6) as i32,
-        _ => *sum = br.read(7) as i32,
+        _ => *sum = br.read(if X96 { 6 } else { 7 }) as i32,
     }
     *sum
 }
 
+/// Looks up the core scale table selected by the book, or the X96 6-bit table.
 #[inline]
-fn scale_value(scale_book: u8, idx: i32) -> Result<f32, DecodeError> {
-    let v = if scale_book == 6 {
-        if !(0..125).contains(&idx) {
-            return Err(DecodeError::Invalid("7-bit scale factor index"));
-        }
-        SCALE_7BIT[idx as usize]
+pub(crate) fn scale_value<const X96: bool>(book: u8, index: i32) -> Result<f32, DecodeError> {
+    let index = index as usize;
+    let value = if !X96 && book == 6 {
+        SCALE_7BIT[..125]
+            .get(index)
+            .ok_or(DecodeError::Invalid("7-bit scale factor index"))?
     } else {
-        if !(0..63).contains(&idx) {
-            return Err(DecodeError::Invalid("6-bit scale factor index"));
-        }
-        SCALE_6BIT[idx as usize]
+        SCALE_6BIT[..63]
+            .get(index)
+            .ok_or(DecodeError::Invalid(if X96 {
+                "X96 scale factor index"
+            } else {
+                "6-bit scale factor index"
+            }))?
     };
-    Ok(v as f32)
+    Ok(*value as f32)
 }
 
 /// Decode one subframe of a channel set into `buf` rows `slot0 + ch`, samples
@@ -323,17 +330,17 @@ fn read_side_information(
         let nvq = (hdr.first_vq_band[ch] as usize).min(32);
         for n in 0..nvq {
             if side.allocation[ch][n] > 0 {
-                let i = read_scale_index(br, scale_book, &mut sum);
-                side.scale[ch][n][0] = scale_value(scale_book, i)?;
+                let i = read_scale_index::<false>(br, scale_book, &mut sum);
+                side.scale[ch][n][0] = scale_value::<false>(scale_book, i)?;
                 if side.transitions[ch][n] > 0 {
-                    let i = read_scale_index(br, scale_book, &mut sum);
-                    side.scale[ch][n][1] = scale_value(scale_book, i)?;
+                    let i = read_scale_index::<false>(br, scale_book, &mut sum);
+                    side.scale[ch][n][1] = scale_value::<false>(scale_book, i)?;
                 }
             }
         }
         for n in nvq..hdr.coded_bands[ch] as usize {
-            let i = read_scale_index(br, scale_book, &mut sum);
-            side.scale[ch][n][0] = scale_value(scale_book, i)?;
+            let i = read_scale_index::<false>(br, scale_book, &mut sum);
+            side.scale[ch][n][0] = scale_value::<false>(scale_book, i)?;
         }
     }
     read_joint_information::<32, false>(
@@ -379,11 +386,7 @@ pub(crate) fn read_joint_information<const BANDS: usize, const X96: bool>(
     for (ch, (&source, &selector)) in sources.iter().zip(&selectors).enumerate() {
         if let Some(source) = source.checked_sub(1) {
             for band in end(slot0 + ch)..end(usize::from(source)) {
-                let index = if X96 && selector >= 5 {
-                    br.read(6) as i32
-                } else {
-                    read_scale_index(br, selector, &mut 0)
-                } + 64;
+                let index = read_scale_index::<X96>(br, selector, &mut 0) + 64;
                 scales[ch][band] =
                     *JOINT_SCALE
                         .get(index as usize)
