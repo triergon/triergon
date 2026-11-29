@@ -17,10 +17,10 @@ use crate::{
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, WorkBudget};
 
-/// How often the owned-prefix shortcut replaced the ordinary scan (tests only).
 #[cfg(test)]
-pub(crate) static OWNED_PREFIX_HITS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+std::thread_local! {
+    pub(crate) static OWNED_PREFIX_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EpochReference {
@@ -71,10 +71,6 @@ enum StateJob {
 /// Where the reconstruction stands. A phase owns what it reads: the Block being
 /// examined, the jobs that take its CodecState, the configuration at the boundary.
 // Encoding the tag in a job's niche adds up to 0.139% seek instructions.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one phase at a time, inline in the reconstruction; boxing it would allocate per group"
-)]
 #[derive(Debug)]
 #[repr(u8)]
 enum Phase {
@@ -281,7 +277,7 @@ impl EpochRestoreJob {
             return Ok(false);
         }
         #[cfg(test)]
-        OWNED_PREFIX_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        OWNED_PREFIX_HITS.with(|hits| hits.set(hits.get() + 1));
         self.remaining -= found.consumed;
         self.reference_checked = reference.is_some();
         self.phase = Phase::Replay(self.configuration.clone());

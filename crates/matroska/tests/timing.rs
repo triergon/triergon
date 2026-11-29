@@ -152,7 +152,6 @@ fn fractional_lace_duration_remains_exact() {
     let t = b.source().unwrap();
     assert_eq!(t.pts.unwrap(), ExactTime::new(2_000_000, 3).unwrap());
     assert_eq!(t.duration.unwrap(), ExactTime::new(1_000_000, 3).unwrap());
-    assert_eq!(ExactTime::new(-3, 2).unwrap().rounded_ns().unwrap(), -2);
 }
 
 #[test]

@@ -274,7 +274,11 @@ fn retained_packet_view_survives_reads_and_reader_drop_without_header_bytes() {
         .unwrap();
     assert!(first.data.retained_capacity() >= first.data.len());
     assert_eq!(first.data.as_ref(), [1, 2, 3]);
-    let _ = reader.next_packet(&AtomicBool::new(false)).unwrap();
+    let second = reader
+        .next_packet(&AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.pts_ns, Some(1_000_000));
     drop(reader);
     assert_eq!(first.data.as_ref(), [1, 2, 3]);
 }
@@ -990,7 +994,7 @@ fn forged_cue_targets_and_index_limits_are_rejected_without_stale_packets() {
 }
 
 #[test]
-fn extreme_cue_timestamps_never_overflow_during_lookup() {
+fn extreme_future_cue_does_not_prevent_a_seek_to_the_first_block() {
     let tracks = element(
         0x1654ae6b,
         &element(
@@ -1024,7 +1028,10 @@ fn extreme_cue_timestamps_never_overflow_during_lookup() {
     .concat();
     let bytes = mkv(&body);
     let mut reader = BlockingReader::open(Cursor::new(bytes).into(), Limits::default()).unwrap();
-    let _ = reader.seek_previous(0, 0, &AtomicBool::new(false));
+    let cancel = AtomicBool::new(false);
+    let receipt = reader.seek_previous(0, 0, &cancel).unwrap();
+    assert_eq!(receipt.actual_ns, 0);
+    assert!(reader.next_packet(&cancel).unwrap().unwrap().keyframe);
 }
 
 #[test]

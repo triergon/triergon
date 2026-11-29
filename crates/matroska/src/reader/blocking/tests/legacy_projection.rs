@@ -123,7 +123,7 @@ fn open(raw: Vec<u8>, short: usize, fail_at: Option<u64>) -> (BlockingReader<Rec
         calls,
     )
 }
-fn original_next(
+fn next_via_typed_packets(
     reader: &mut BlockingReader<Recorded>,
     cancel: &AtomicBool,
 ) -> Result<Option<crate::packet::Packet>> {
@@ -142,11 +142,11 @@ fn original_next(
 }
 fn next_view(
     reader: &mut BlockingReader<Recorded>,
-    original: bool,
+    via_typed: bool,
     cancel: &AtomicBool,
 ) -> Result<Option<PacketView>> {
-    if original {
-        original_next(reader, cancel).map(|p| p.map(view))
+    if via_typed {
+        next_via_typed_packets(reader, cancel).map(|p| p.map(view))
     } else {
         reader.next_packet(cancel).map(|p| p.map(view))
     }
@@ -156,6 +156,7 @@ fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
     let (mut new, new_io) = open(raw, short, fail_at);
     let cancel = AtomicBool::new(false);
     let mut refused_frame = false;
+    let mut complete = false;
     for _ in 0..1024 {
         let a = next_view(&mut old, true, &cancel);
         let b = next_view(&mut new, false, &cancel);
@@ -163,17 +164,23 @@ fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
             (Ok(a), Ok(b)) => {
                 assert_eq!(a, b);
                 if a.is_none() {
+                    complete = true;
                     break;
                 }
             }
             (Err(a), Err(b)) => {
                 assert_eq!(format!("{a:?}"), format!("{b:?}"));
                 refused_frame = a == Error::Unsupported(FRAME_ONLY_REQUIRED);
+                complete = true;
                 break;
             }
             other => panic!("projection differs {other:?}"),
         }
     }
+    assert!(
+        complete,
+        "packet comparison reached neither EOF nor a refusal"
+    );
     assert_eq!(*old_io.borrow(), *new_io.borrow());
     assert_eq!(
         old.reader.stream.codec_state_coverage_end,
@@ -183,7 +190,7 @@ fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
     assert_eq!(old.reader.position(), new.reader.position());
 }
 #[test]
-fn legacy_projection_plain_laced_and_empty_group_keep_packets_io_and_eof() {
+fn packet_views_match_for_plain_laced_and_empty_group_input() {
     let raw = fixture(&[
         simple(1, 0, 0x80, b"A"),
         simple(1, 1, 0x84, &[1, b'B', b'C']),
@@ -195,7 +202,7 @@ fn legacy_projection_plain_laced_and_empty_group_keep_packets_io_and_eof() {
     }
 }
 #[test]
-fn legacy_projection_full_state_and_additions_keep_late_refusal_and_coverage() {
+fn packet_only_reads_stop_at_codec_state_and_additions() {
     for extra in [element(0xa4, b"new-state"), additions()] {
         for short in [1, 8192] {
             compare_all(
@@ -220,7 +227,10 @@ fn compare_frame_refusal(
         next_view(&mut old, true, cancel).unwrap(),
         next_view(&mut new, false, cancel).unwrap()
     );
-    for result in [original_next(&mut old, cancel), new.next_packet(cancel)] {
+    for result in [
+        next_via_typed_packets(&mut old, cancel),
+        new.next_packet(cancel),
+    ] {
         assert_eq!(result.unwrap_err(), Error::Unsupported(FRAME_ONLY_REQUIRED));
     }
     assert_eq!(
@@ -231,7 +241,7 @@ fn compare_frame_refusal(
 }
 
 #[test]
-fn legacy_projection_refusal_keeps_following_seek_io_receipt_and_source_state() {
+fn packet_only_refusal_preserves_the_next_seek() {
     let raw = fixture(&[
         simple(1, 0, 0x80, b"A"),
         group(&element(0xa4, b"new-state")),
@@ -271,7 +281,7 @@ fn a_frame_only_refusal_keeps_the_following_packet_on_a_sequential_source() {
     );
 }
 #[test]
-fn legacy_projection_pending_seek_refusal_is_nonsticky_and_same_seek_can_finish() {
+fn packet_only_reads_wait_for_the_pending_seek_to_finish() {
     use triergon_core::container::{SeekPolicy, SeekRequest as ContainerSeekRequest, TrackId};
 
     let (mut reader, _) = open(plain(), 1, None);
@@ -302,7 +312,7 @@ fn legacy_projection_pending_seek_refusal_is_nonsticky_and_same_seek_can_finish(
     );
 }
 #[test]
-fn legacy_projection_mixed_methods_preserve_retained_all_track_snapshot_after_reset() {
+fn mixed_packet_reads_keep_held_track_configuration_after_reset() {
     let pool = Budget::new(1024 * 1024).unwrap();
     let baseline = pool.used();
     let mut reader =
@@ -418,7 +428,7 @@ fn both_packet_projections_borrow_configuration_until_publication() {
     assert_eq!(size_of::<SimplePacketJob>(), size_of_val(a));
 }
 #[test]
-fn legacy_projection_switch_during_real_pressure_does_not_change_walk_graph_before_ready() {
+fn switching_packet_views_during_pressure_keeps_the_same_owners() {
     let mut reader = paused_plain::<FrameProjection>();
     let pool = reader.budget().clone();
     let blocker = pool.reserve(pool.available()).unwrap();
@@ -445,7 +455,7 @@ fn legacy_projection_switch_during_real_pressure_does_not_change_walk_graph_befo
     assert_eq!(packet.configuration.tracks().len(), 2);
 }
 #[test]
-fn legacy_projection_borrowed_lace_promotion_restores_owned_full_snapshot() {
+fn typed_reads_after_lace_promotion_keep_the_track_configuration() {
     let raw = fixture(&[
         simple(1, 0, 0x84, &[1, b'A', b'B']),
         simple(1, 2, 0x80, b"C"),
@@ -467,7 +477,7 @@ fn legacy_projection_borrowed_lace_promotion_restores_owned_full_snapshot() {
     assert_eq!(packet.configuration.tracks().len(), 2);
 }
 #[test]
-fn legacy_projection_zero_one_work_and_cancel_keep_pending_packet_unpublished() {
+fn cancellation_prevents_publication_of_a_pending_packet() {
     let mut reader = paused_plain::<FrameProjection>();
     let position = reader.reader.position();
     assert!(matches!(
@@ -485,7 +495,7 @@ fn legacy_projection_zero_one_work_and_cancel_keep_pending_packet_unpublished() 
     ));
 }
 #[test]
-fn legacy_projection_late_source_failure_and_truncation_match_original_consumer() {
+fn packet_views_agree_on_late_source_failure_and_truncation() {
     let raw = plain();
     compare_all(raw.clone(), 1, Some((raw.len() - 1) as u64));
     for cut in [raw.len() - 1, raw.len() - 3] {
@@ -530,7 +540,7 @@ fn indexed_second_cluster_additions() -> Vec<u8> {
     mkv(&[tracks, cues, first, second].concat())
 }
 #[test]
-fn legacy_projection_additions_refusal_preserves_noninitial_cue_zero_state_epoch_io() {
+fn cue_seek_with_zero_codec_state_survives_packet_addition_refusal() {
     let raw = indexed_second_cluster_additions();
     let cancel = AtomicBool::new(false);
     let [(mut old, old_io), (mut new, new_io)] = compare_frame_refusal(raw, &cancel);

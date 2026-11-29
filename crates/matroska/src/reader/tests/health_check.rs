@@ -183,51 +183,7 @@ fn fixture() -> Vec<u8> {
     .concat())
 }
 
-fn event(step: &Step<Event, Backpressure>) -> String {
-    match step {
-        Step::NeedInput(req) => format!(
-            "need:{}/{}/{}",
-            req.offset,
-            req.maximum,
-            req.token.request()
-        ),
-        Step::Yield => "yield".into(),
-        Step::Backpressure(Backpressure {
-            requested,
-            available,
-        }) => format!("pressure:{requested}/{available}"),
-        Step::End(_) => "end".into(),
-        Step::Ready(Event::Envelope(ElementEvent::Start(h))) => {
-            format!("start:{}/{}/{}", h.id, h.start, h.data)
-        }
-        Step::Ready(Event::Envelope(ElementEvent::End { id, offset, .. })) => {
-            format!("close:{id}/{offset}")
-        }
-        Step::Ready(Event::Envelope(ElementEvent::Skipped(h))) => {
-            format!("skip:{}/{}", h.id, h.start)
-        }
-        Step::Ready(Event::Envelope(ElementEvent::Leaf { header, data })) => {
-            format!(
-                "leaf:{}/{}/{:?}",
-                header.id,
-                data.retained_capacity(),
-                data.as_ref()
-            )
-        }
-        Step::Ready(Event::Configuration(c)) => {
-            format!("configuration:{}/{}", c.tracks().len(), c.revision())
-        }
-        Step::Ready(Event::Document(_)) => "document".into(),
-        Step::Ready(Event::Packet(p)) => format!(
-            "packet:{:?}/{}/{:?}",
-            p.packet.pts_ns,
-            p.packet.data.retained_capacity(),
-            p.packet.data.as_ref()
-        ),
-        Step::Ready(Event::Seek(_)) => panic!("sequential fixture must not seek"),
-    }
-}
-fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
+fn check_source(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
     let raw = fixture();
     let pool = Budget::new(256 * 1024).unwrap();
     let base = pool.used();
@@ -255,7 +211,6 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
         raw.len()
     };
     let mut aliases = Vec::new();
-    let mut rows = Vec::new();
     let mut packets = Vec::new();
     let mut done = false;
     for index in 0..100_000 {
@@ -267,18 +222,6 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
         if allowance == 0 {
             assert_eq!(r.position(), before);
         }
-        let text = match &step {
-            Ok(step) => event(step),
-            Err(error) => format!("error:{error:?}"),
-        };
-        rows.push(format!(
-            "{}/{}/{}/{}/{}",
-            r.position(),
-            work.spent(),
-            r.stream.metadata_used,
-            pool.used(),
-            text
-        ));
         match step {
             Ok(Step::NeedInput(req)) => {
                 let at = req.offset as usize;
@@ -306,6 +249,7 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
                 }
             }
             Ok(Step::Ready(Event::Packet(packet))) => packets.push(packet),
+            Ok(Step::Ready(Event::Seek(_))) => panic!("sequential fixture must not seek"),
             Ok(Step::End(_)) => {
                 assert!(tail.is_none());
                 done = true;
@@ -332,29 +276,26 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
             assert_eq!(p.packet.pts_ns, Some(index as i64 * 1_000_000));
         }
     }
-    eprintln!(
-        "INNER_GUARD_TRACE quantum={quantum} chunk={chunk} shared={shared} tail={tail:?} rows={rows:?}"
-    );
     drop(r);
     assert!(pool.used() >= base);
     drop((packets, aliases));
     assert_eq!(pool.used(), base);
 }
 #[test]
-fn health_check_metadata_commits_zero_work_fragmented_hidden_owners_trace() {
+fn fragmented_metadata_and_packet_owners_obey_work_and_pool_bounds() {
     for shared in [false, true] {
         for quantum in [1, 7, 8192] {
             for chunk in [1, 7, 64, 8192] {
-                trace(quantum, chunk, shared, None);
+                check_source(quantum, chunk, shared, None);
             }
         }
     }
 }
 #[test]
-fn health_check_late_transport_and_eof_trace_remain_distinct() {
+fn transport_failure_and_truncation_keep_their_errors_after_packets() {
     for tail in [false, true] {
         for quantum in [1, 7, 8192] {
-            trace(quantum, 7, true, Some(tail));
+            check_source(quantum, 7, true, Some(tail));
         }
     }
 }

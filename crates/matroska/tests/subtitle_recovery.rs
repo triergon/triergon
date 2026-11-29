@@ -26,7 +26,7 @@ fn unsigned(value: &str) -> Option<u64> {
 }
 
 #[test]
-fn seek_subtitle_recovery_observed_unknown_end_prefix_and_entire_native_suffix() {
+fn playback_seek_replays_unknown_subtitle_ends_and_the_complete_suffix() {
     let cancel = AtomicBool::new(false);
     let mut reader = reader();
     let receipt = reader.seek_for_playback(0, 8_000_000_000, &cancel).unwrap();
@@ -105,7 +105,7 @@ fn seek_subtitle_recovery_source_unknown_end_is_not_a_missing_timestamp() {
 }
 
 #[test]
-fn seek_subtitle_recovery_previous_rap_operation_keeps_its_existing_boundary() {
+fn previous_keyframe_seek_starts_at_the_video_landing() {
     let cancel = AtomicBool::new(false);
     let mut reader = reader();
     let receipt = reader.seek_previous(0, 8_000_000_000, &cancel).unwrap();

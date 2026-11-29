@@ -2,7 +2,6 @@
 use crate::ebml_kit::{element as e, mkv};
 use crate::reader::*;
 use crate::reader_kit::source_reader;
-use crate::storage::usage::Storage;
 use crate::test_kit::window;
 use triergon_core::Bytes;
 
@@ -119,7 +118,6 @@ fn run(raw: &[u8], quantum: u64, chunk: usize, shared: bool) -> (Vec<Vec<u8>>, O
     let mut r = reader(&pool, raw, shared);
     let mut aliases = Vec::new();
     let mut packets = Vec::new();
-    let mut rows = Vec::new();
     let mut error = None;
     let mut done = false;
     for at in 0..300_000 {
@@ -131,53 +129,13 @@ fn run(raw: &[u8], quantum: u64, chunk: usize, shared: bool) -> (Vec<Vec<u8>>, O
         if units == 0 {
             assert_eq!(r.position(), before);
         }
-        let event = match &step {
-            Ok(Step::Ready(Event::Packet(p))) => format!(
-                "packet:{}/{:?}/{:?}/{}/{:?}/{:?}/{:?}/{:?}",
-                p.packet.track,
-                p.packet.pts_ns,
-                p.packet.duration_ns,
-                p.packet.keyframe,
-                p.packet.data.as_ref(),
-                p.configuration.initialization(p.packet.track).unwrap().data,
-                p.group.as_ref().map(|g| g.raw_body().to_vec()),
-                p.packet.timing
-            ),
-            Ok(Step::Ready(Event::Envelope(ElementEvent::Start(h)))) => {
-                format!("start:{}", h.id)
-            }
-            Ok(Step::Ready(Event::Envelope(ElementEvent::End { id, offset, .. }))) => {
-                format!("end:{id}/{offset}")
-            }
-            Ok(Step::Ready(Event::Envelope(ElementEvent::Leaf { header, .. }))) => {
-                format!("leaf:{}", header.id)
-            }
-            Ok(Step::Ready(Event::Envelope(ElementEvent::Skipped(h)))) => {
-                format!("skip:{}", h.id)
-            }
-            Ok(Step::Ready(Event::Configuration(c))) => format!("config:{}", c.revision()),
-            Ok(Step::Ready(Event::Document(_))) => "document".into(),
-            Ok(Step::Ready(Event::Seek(_))) => panic!("unexpected seek"),
-            Ok(Step::NeedInput(q)) => format!("need:{}/{}", q.offset, q.maximum),
-            Ok(Step::Yield) => "yield".into(),
-            Ok(Step::End(_)) => "finished".into(),
-            Ok(Step::Backpressure(Backpressure {
-                requested,
-                available,
-            })) => format!("pressure:{requested}/{available}"),
-            Err(error) => format!("error:{error:?}"),
-        };
-        rows.push(format!(
-            "{}/{}/{}/{}/{}",
-            r.position(),
-            work.spent(),
-            pool.used(),
-            r.stream.state.storage_slots().unwrap(),
-            event
-        ));
         match step {
             Ok(Step::NeedInput(q)) => supply(&mut r, q, raw, chunk, &mut aliases),
-            Ok(Step::Ready(Event::Packet(p))) => packets.push(p),
+            Ok(Step::Ready(Event::Packet(p))) => {
+                assert!(p.configuration.initialization(p.packet.track).is_some());
+                packets.push(p);
+            }
+            Ok(Step::Ready(Event::Seek(_))) => panic!("unexpected seek"),
             Ok(Step::End(_)) => {
                 done = true;
                 break;
@@ -196,13 +154,12 @@ fn run(raw: &[u8], quantum: u64, chunk: usize, shared: bool) -> (Vec<Vec<u8>>, O
         .iter()
         .map(|p| p.packet.data.as_ref().to_vec())
         .collect();
-    eprintln!("SIMPLE_DIRECT_TRACE q={quantum} chunk={chunk} shared={shared} rows={rows:?}");
     drop((r, packets, aliases));
     assert_eq!(pool.used(), base);
     (out, error)
 }
 #[test]
-fn simple_direct_mixed_plain_lace_group_state_and_prefix_exact_traces() {
+fn fragmented_plain_and_laced_packets_preserve_configuration_and_payloads() {
     let raw = mixed();
     for shared in [false, true] {
         for q in [1, 7, 8192] {
@@ -227,7 +184,7 @@ fn simple_direct_mixed_plain_lace_group_state_and_prefix_exact_traces() {
     }
 }
 #[test]
-fn simple_direct_header_track_failures_keep_original_charged_boundaries() {
+fn malformed_simple_blocks_preserve_their_failure_and_charge_boundaries() {
     for body in [
         vec![0, 0, 0, 0],
         block(4, 0, 0x80, b"unknown"),

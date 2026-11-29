@@ -128,43 +128,10 @@ fn supply(reader: &mut Reader, request: InputRequest, bytes: &Bytes) {
             .unwrap();
     }
 }
-fn event_facts(event: &Event) -> String {
-    match event {
-        Event::Envelope(ElementEvent::Leaf { header, data }) => {
-            format!("leaf:{header:?}:{:?}", data.as_ref())
-        }
-        Event::Envelope(other) => format!("envelope:{other:?}"),
-        Event::Configuration(config) => format!(
-            "configuration:{}:{}:{:?}",
-            config.generation(),
-            config.revision(),
-            config
-                .tracks()
-                .iter()
-                .map(|t| (t.number, t.kind, t.codec_private.as_ref(), t.name.as_str()))
-                .collect::<Vec<_>>()
-        ),
-        Event::Document(document) => format!("document:{}:{:?}", document.kind(), document.raw()),
-        Event::Packet(packet) => format!(
-            "packet:{:?}:{}:{:?}:{:?}:{}:{}:{:?}:{}:{}:{:?}",
-            packet.packet.timing,
-            packet.packet.track,
-            packet.packet.pts_ns,
-            packet.packet.duration_ns,
-            packet.packet.keyframe,
-            packet.packet.discard_padding_ns,
-            packet.packet.data.as_ref(),
-            packet.configuration.generation(),
-            packet.configuration.revision(),
-            packet.group.as_ref().map(crate::BlockGroupSource::raw_body)
-        ),
-        Event::Seek(receipt) => format!("seek:{receipt:?}"),
-    }
-}
-fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
+fn read_and_seek(kind: u8, quantum: u64, seek: bool) {
     let (pool, baseline, bytes, mut reader) = make(kind);
     let input_charge = pool.used();
-    let mut trace = Vec::new();
+    let (mut recovering, mut received_receipt) = (false, false);
     let mut sought = false;
     let mut restarted = false;
     let mut held = None;
@@ -173,43 +140,16 @@ fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
     let mut finished = false;
     for turn in 0..100_000 {
         if seek && !sought && reader.is_ready() {
-            let r = reader
+            reader
                 .seek_for_playback(0, if kind == 3 { 80_000_000 } else { 40_000_000 })
                 .unwrap();
-            trace.push(format!(
-                "begin:{}:{}:{}:{}",
-                r.source.0,
-                r.token.generation(),
-                r.token.request(),
-                r.offset
-            ));
             sought = true;
         }
         let q = if turn % 2 == 0 { 0 } else { quantum };
         let mut work = WorkBudget::new(q);
         let result = reader.step(&mut work, &AtomicBool::new(false));
         assert!(work.spent() <= q);
-        let facts = match &result {
-            Ok(Step::Ready(e)) => event_facts(e),
-            Ok(Step::NeedInput(r)) => format!(
-                "need:{}:{}:{}:{}:{}",
-                r.source.0,
-                r.token.generation(),
-                r.token.request(),
-                r.offset,
-                r.maximum
-            ),
-            other => format!("{other:?}"),
-        };
-        trace.push(format!(
-            "q={q};spent={};pos={};used={};ready={};recovering={};prefix={};{facts}",
-            work.spent(),
-            reader.position(),
-            pool.used(),
-            reader.is_ready(),
-            reader.seek().is_some_and(Seek::recovering),
-            reader.stream.replay_prefix.is_some()
-        ));
+        recovering |= reader.seek().is_some_and(Seek::recovering);
         match result.unwrap() {
             Step::NeedInput(request) => {
                 if sought && !restarted && kind != 3 {
@@ -218,17 +158,12 @@ fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
                     assert_ne!(new.token, stale.token);
                     assert!(reader.finish(stale.source, stale.token).is_err());
                     restarted = true;
-                    trace.push(format!(
-                        "restart:{}:{}:{}",
-                        new.token.generation(),
-                        new.token.request(),
-                        new.offset
-                    ));
                 } else {
                     supply(&mut reader, request, &bytes);
                 }
             }
             Step::Ready(Event::Configuration(config)) => configurations.push(config),
+            Step::Ready(Event::Seek(_)) => received_receipt = true,
             Step::Ready(Event::Packet(packet)) => {
                 packets += 1;
                 if held.is_none() {
@@ -253,8 +188,9 @@ fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
             2
         }
     );
+    assert_eq!(received_receipt, seek);
     if kind == 3 && seek {
-        assert!(trace.iter().any(|line| line.contains("recovering=true")));
+        assert!(recovering);
     }
     reader.reset().unwrap();
     assert!(pool.used() > input_charge);
@@ -269,24 +205,20 @@ fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
     assert_eq!(pool.used(), input_charge);
     drop((reader, bytes));
     assert_eq!(pool.used(), baseline);
-    trace
 }
 #[test]
-fn demux_slot_plain_exact_source_work_read_and_alias_traces() {
+fn demux_work_and_retained_packets_survive_fragmented_input() {
     for kind in [0, 1, 2, 3] {
         for quantum in [1, 7, 8192] {
-            let public = trace(kind, quantum, false);
-            println!("DEMUX_SLOT_TRACE plain-{kind}-{quantum} {public:?}");
+            read_and_seek(kind, quantum, false);
         }
     }
 }
 #[test]
-fn demux_slot_reentrant_seek_and_recovery_traces() {
+fn replacing_a_seek_preserves_one_receipt_and_complete_packets() {
     for kind in [0, 1, 3] {
         for quantum in [1, 7, 8192] {
-            let public = trace(kind, quantum, true);
-            assert!(public.iter().any(|line| line.contains("seek:")));
-            println!("DEMUX_SLOT_TRACE seek-{kind}-{quantum} {public:?}");
+            read_and_seek(kind, quantum, true);
         }
     }
 }

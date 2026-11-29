@@ -33,7 +33,7 @@ fn a_failed_range_requires_a_new_job() {
 }
 
 #[test]
-fn source_range_job_uses_the_existing_core_cursor_and_preserves_generation() {
+fn source_range_reads_keep_the_cursor_generation() {
     let raw = element(0x1c53bb6b, &element(0xbb, &[]));
     let pool = Budget::new(64 * 1024).unwrap();
     let mut input = InputCursor::new(

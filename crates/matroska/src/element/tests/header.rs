@@ -119,79 +119,35 @@ fn header_loop_widths_fragmentation_and_literal_work_keep_source_and_owners() {
                 let cancel = AtomicBool::new(false);
                 let mut held = Vec::new();
                 let mut blocks = Vec::new();
-                let mut trace = Vec::new();
                 for turn in 0..10000 {
                     let allowance = if turn % 3 == 0 { 0 } else { quantum };
                     let mut work = WorkBudget::new(allowance);
-                    let before = reader.position();
                     let step = reader.step(&mut work, &cancel).unwrap();
                     assert!(work.spent() <= allowance);
-                    let fact = match step {
+                    match step {
                         ParseStep::NeedInput(request) => {
                             let core = reader.request();
                             assert_eq!(request.source, core.source);
                             assert_eq!(request.token, core.token);
                             assert_eq!(request.offset, core.offset);
-                            let text = format!(
-                                "N:{}:{}:{}:{}",
-                                request.offset,
-                                request.maximum,
-                                request.token.generation(),
-                                request.token.request()
-                            );
                             provide_prefix(&mut reader, &source, chunk);
-                            text
                         }
                         ParseStep::Event(ElementEvent::Start(h)) => {
                             if h.id == 0x18538067 {
                                 assert_eq!(h.size, None);
                             }
-                            format!(
-                                "S:{}:{}:{}:{:?}:{}",
-                                h.id, h.start, h.data, h.size, h.generation
-                            )
                         }
                         ParseStep::Event(ElementEvent::Leaf { header: h, data }) => {
                             assert_eq!(h.size, Some(data.len() as u64));
                             if h.id == 0xa3 {
                                 blocks.push(data.as_ref().to_vec());
                             }
-                            let text = format!(
-                                "L:{}:{}:{}:{:?}:{}:{:?}",
-                                h.id,
-                                h.start,
-                                h.data,
-                                h.size,
-                                h.generation,
-                                data.as_ref()
-                            );
                             held.push(data);
-                            text
                         }
-                        ParseStep::Event(ElementEvent::Skipped(h)) => {
-                            format!("K:{}:{}:{}:{:?}", h.id, h.start, h.data, h.size)
-                        }
-                        ParseStep::Event(ElementEvent::End {
-                            id,
-                            offset,
-                            generation,
-                        }) => format!("E:{id}:{offset}:{generation}"),
-                        ParseStep::Yield => "Y".to_owned(),
                         ParseStep::Backpressure { .. } => panic!("ample authored pool"),
-                        ParseStep::Finished => {
-                            trace.push(format!(
-                                "F:{before}:{}:{}",
-                                reader.position(),
-                                work.spent()
-                            ));
-                            break;
-                        }
-                    };
-                    trace.push(format!(
-                        "{fact}:{before}:{}:{}",
-                        reader.position(),
-                        work.spent()
-                    ));
+                        ParseStep::Finished => break,
+                        _ => (),
+                    }
                     assert!(turn < 9999, "bounded authored stream must finish");
                 }
                 assert_eq!(blocks, [vec![0x81, 0, 0, 0x80, b'a', b'b', b'c']]);
@@ -200,7 +156,6 @@ fn header_loop_widths_fragmentation_and_literal_work_keep_source_and_owners() {
                 assert!(pool.used() > base);
                 drop(held);
                 assert_eq!(pool.used(), base);
-                println!("HEADER_LOOP_TRACE width={width} chunk={chunk} work={quantum} {trace:?}");
             }
         }
     }
@@ -223,12 +178,11 @@ fn header_loop_malformed_or_partial_header_keeps_exact_error_position() {
             let base = pool.used();
             let mut reader = reader(&pool);
             let cancel = AtomicBool::new(false);
-            let mut trace = Vec::new();
             let error = (0..128)
                 .find_map(|_| {
                     let mut work = WorkBudget::new(quantum);
                     let step = reader.step(&mut work, &cancel);
-                    trace.push(format!("{}:{}", reader.position(), work.spent()));
+                    assert!(work.spent() <= quantum);
                     match step {
                         Err(error) => Some(error),
                         Ok(ParseStep::NeedInput(_)) => {
@@ -248,9 +202,6 @@ fn header_loop_malformed_or_partial_header_keeps_exact_error_position() {
             assert_eq!(reader.position(), position);
             drop(reader);
             assert_eq!(pool.used(), base);
-            println!(
-                "HEADER_LOOP_ERROR source={source:?} work={quantum} invalid={invalid:?} {trace:?}"
-            );
         }
     }
 }

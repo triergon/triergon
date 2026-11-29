@@ -21,6 +21,7 @@ fn header_restoration_reports_the_total_bytes_over_its_limit() {
 #[test]
 fn stored_transform_has_exact_capacity_and_retains_owned_alias() {
     let pool = Budget::new(64 * 1024).unwrap();
+    let baseline = pool.used();
     let source = SharedBytes::copy_from_slice(&pool, &ABC).unwrap();
     let mut job =
         RestoreJob::new(source, RestorePlan::zlib(), Limits::default(), 33, &pool).unwrap();
@@ -42,10 +43,11 @@ fn stored_transform_has_exact_capacity_and_retains_owned_alias() {
     assert_eq!(result.retained_capacity(), 3);
     // A separate retained alias must remain charged after the job is dropped.
     let alias = result.clone();
-    let before = pool.used();
-    drop(job);
-    assert!(pool.used() <= before);
+    drop((job, result));
+    assert!(pool.used() > baseline);
     assert_eq!(alias.as_ref(), b"abc");
+    drop(alias);
+    assert_eq!(pool.used(), baseline);
 }
 
 const FIXED_ABC: [u8; 11] = [
@@ -228,12 +230,6 @@ fn dormant_restore_workspace_does_not_exceed_one_kibibyte() {
 #[cfg(target_pointer_width = "64")]
 fn inline_transform_workspace_stays_within_the_observed_host_ceiling() {
     let bytes = size_of::<Transform>();
-    println!(
-        "Transform={bytes} Inflater={} Stored={} Copy={}",
-        size_of::<Inflater>(),
-        size_of::<StoredJob>(),
-        size_of::<CopyJob>()
-    );
     assert!(
         bytes <= 3104,
         "the observed inline transform ceiling must not grow"

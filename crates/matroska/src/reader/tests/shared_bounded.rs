@@ -92,7 +92,7 @@ fn leaf(reader: &mut Reader, quantum: u64) -> (SharedBytes, u64) {
 }
 
 #[test]
-fn owned_exact_default_and_explicit_policy_keep_the_legacy_hidden_parent_rule() {
+fn owned_exact_allocates_a_span_when_the_input_retains_hidden_capacity() {
     let pool = Budget::new(4096).unwrap();
     let plain = Reader::new(
         &pool,

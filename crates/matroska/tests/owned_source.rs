@@ -181,23 +181,24 @@ fn explicit_seek_preserves_old_retained_packet_and_current_input_owner() {
 }
 
 #[test]
-fn every_physical_prefix_keeps_the_existing_error_or_complete_packet_outcome() {
+fn owned_and_borrowed_sources_agree_at_each_physical_cut() {
     let raw = source();
     type PacketObservation = (Vec<u8>, Option<i64>);
-    type DrainOutcome = (Vec<PacketObservation>, Option<String>);
+    type DrainOutcome = (Vec<PacketObservation>, Option<Error>);
     fn drain<R: Read>(opened: Result<BlockingReader<R>>) -> DrainOutcome {
         let mut packets = Vec::new();
         let mut reader = match opened {
             Ok(reader) => reader,
-            Err(error) => return (packets, Some(format!("{error:?}"))),
+            Err(error) => return (packets, Some(error)),
         };
-        loop {
+        for _ in 0..=2 {
             match reader.next_packet(&AtomicBool::new(false)) {
                 Ok(Some(packet)) => packets.push((packet.data.as_ref().to_vec(), packet.pts_ns)),
                 Ok(None) => return (packets, None),
-                Err(error) => return (packets, Some(format!("{error:?}"))),
+                Err(error) => return (packets, Some(error)),
             }
         }
+        panic!("more than two packets in the authored input");
     }
     for end in 0..=raw.len() {
         let before = drain(BlockingReader::open(

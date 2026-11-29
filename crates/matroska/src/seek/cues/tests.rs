@@ -105,7 +105,7 @@ fn run(points: &[(u8, usize)], live: usize, chunk: u64) -> String {
 }
 
 #[test]
-fn cue_arena_peak_work_and_pressure_match_the_preimage() {
+fn cue_arena_keeps_its_work_and_storage_bounds_across_schedules() {
     let expected = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../harness/traces/cues-preimage.txt"
@@ -144,7 +144,7 @@ fn cue_arena_peak_work_and_pressure_match_the_preimage() {
         assert_eq!(rows, expected);
     } else {
         // Pool bytes include storage headers sized by the pointer width, and the
-        // preimage was recorded on a 64-bit target. Entries, work and yields of
+        // expected pool charges are from a 64-bit target. Entries, work and yields of
         // the runs that never meet pressure do not depend on them; where the pool
         // is bounded, the pressure point itself does.
         let unpressured = |row: &str| {

@@ -152,9 +152,11 @@ fn cancellation_interrupts_dynamic_lookup_fill_without_a_completed_table() {
     let mut builder = Build::new(false);
     let cancel = AtomicBool::new(false);
     for _ in 0..80 {
-        builder
-            .advance(&mut tree, &lengths, &mut WorkBudget::new(1), &cancel)
-            .unwrap();
+        assert!(
+            !builder
+                .advance(&mut tree, &lengths, &mut WorkBudget::new(1), &cancel)
+                .unwrap()
+        );
     }
     cancel.store(true, Ordering::Relaxed);
     let mut work = WorkBudget::new(1);

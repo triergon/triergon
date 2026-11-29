@@ -3,15 +3,6 @@ use super::*;
 use crate::packet::lace::LaceJob;
 
 #[test]
-fn packet_batch_dormant_workspace_stays_within_four_kibibytes() {
-    assert!(
-        size_of::<PacketBatchJob>() <= 4096,
-        "ordinary packets cannot carry all exclusive metadata jobs: {} bytes",
-        size_of::<PacketBatchJob>()
-    );
-}
-
-#[test]
 fn all_lace_modes_keep_empty_frames_and_last_frame_bounds_under_work_one() {
     for quantum in [1, 7, 8192] {
         // Xiph: 256 frames, alternating sizes 0/1; final size is inferred.
@@ -264,13 +255,7 @@ fn exclusive_metadata_transitions_keep_owner_graph_and_configuration_atomic() {
 }
 
 #[test]
-fn simple_direct_layout() {
-    eprintln!(
-        "SIMPLE_DIRECT_LAYOUT small={} batch={} reader={}",
-        size_of::<SimplePacketJob>(),
-        size_of::<PacketBatchJob>(),
-        size_of::<crate::Reader>()
-    );
+fn packet_jobs_and_reader_have_bounded_inline_storage() {
     assert!(size_of::<SimplePacketJob>() <= 768);
     assert!(size_of::<PacketBatchJob>() <= 3408);
     assert!(size_of::<crate::Reader>() <= 10048);
@@ -279,9 +264,4 @@ fn simple_direct_layout() {
 #[test]
 fn simple_progress_is_bounded_without_input_owner_or_request() {
     assert!(size_of::<SimpleProgress>() <= 24);
-    eprintln!(
-        "SIMPLE_PROGRESS_LAYOUT progress={} result={}",
-        size_of::<SimpleProgress>(),
-        size_of::<Result<SimpleProgress>>()
-    );
 }

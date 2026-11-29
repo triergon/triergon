@@ -87,7 +87,7 @@ fn compare_sources(
 }
 
 fn hits() -> usize {
-    crate::seek::epoch::OWNED_PREFIX_HITS.load(std::sync::atomic::Ordering::Relaxed)
+    crate::seek::epoch::OWNED_PREFIX_HITS.with(std::cell::Cell::get)
 }
 
 #[test]

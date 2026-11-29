@@ -3,18 +3,6 @@
 use super::*;
 
 #[test]
-fn packet_ready_layout() {
-    println!(
-        "PACKET_READY_LAYOUT reader={} batch={} event={} batch_result={} compact_result={}",
-        size_of::<crate::Reader>(),
-        size_of::<PacketBatchJob>(),
-        size_of::<crate::reader::Event>(),
-        size_of::<Result<ParseStep<TypedPacket>>>(),
-        size_of::<Result<ParseStep<()>>>()
-    );
-}
-
-#[test]
 fn cancellation_observed_by_ready_poll_poisoning_cannot_be_bypassed_by_take() {
     let pool = Budget::new(128 * 1024).unwrap();
     let baseline = pool.used();

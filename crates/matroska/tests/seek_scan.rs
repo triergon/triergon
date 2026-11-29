@@ -10,13 +10,13 @@ mod seek_scan_kit;
 use ebml_kit::{ABC, cluster, element as e, uint as u};
 use seek_scan_kit::{
     Feed, Fixture, PacketView, Receipt, drain, entry, file, group, immutable_fixture, new_reader,
-    open, repeated, seek, seek_error, simple, view,
+    open, repeated, seek, seek_error, simple,
 };
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Backpressure, Budget, Step, WorkBudget};
+use triergon_core::{Budget, Step, WorkBudget};
 use triergon_matroska::{
-    ElementEvent, Error, Event, InitializationOrigin, Limits, MatroskaSeekReceipt,
-    PayloadOwnership, Reader, ReaderOptions, SourcePosition, TypedPacket, timing,
+    Error, Event, InitializationOrigin, Limits, MatroskaSeekReceipt, PayloadOwnership, Reader,
+    ReaderOptions, SourcePosition, TypedPacket, timing,
 };
 
 struct Run {
@@ -133,7 +133,6 @@ fn scan_prefix_resource_scan_does_not_materialize_a_fragmented_32k_opaque_frame(
     // One64-byte source window plus existing metadata fits comfortably in8KiB;
     // no scan output needs an additional32KiB owner.
     let growth = eligible.scan_peak.saturating_sub(eligible.initial_peak);
-    eprintln!("SCAN_PREFIX_MATERIALIZATION scan_growth={growth} limit=8192");
     assert!(growth <= 8192, "unused scan payload materialized: {growth}");
 }
 
@@ -157,10 +156,6 @@ fn scan_prefix_resource_linear_work_excludes_frame_staging_and_publication() {
     // generously cover bounded envelope/prefix/track/timing checks;32 units
     // cover differing file/Cluster boundaries. No emitted scan packet exists.
     let bound = 64 * 16 + 32;
-    eprintln!(
-        "SCAN_PREFIX_WORK small={} large={} growth={growth} bound={bound}",
-        small.work, large.work
-    );
     assert!(
         growth <= bound,
         "scan performs unused frame work: {growth} > {bound}"
@@ -231,7 +226,7 @@ fn scan_prefix_physical_equal_time_and_other_tracks_use_identical_receipts() {
 }
 
 #[test]
-fn scan_prefix_plain_previous_uses_the_real_block_and_unchanged_epoch_receipt() {
+fn previous_seek_reports_the_real_block_and_its_epoch() {
     let entries = [entry(1, 1, &[]), entry(2, 17, &[])].concat();
     let fixture = file(
         &entries,
@@ -746,72 +741,32 @@ fn scan_prefix_real_subtitle_recovery_prefix_preserves_all_native_suffix_rows() 
     );
 }
 
-// Traces of a seek job that keeps its slot in the reader.
-fn inplace_trace_step(step: &Step<Event, Backpressure>) -> String {
-    match step {
-        Step::NeedInput(r) => format!(
-            "input:{}:{}:{}:{}:{}",
-            r.source.0,
-            r.token.generation(),
-            r.token.request(),
-            r.offset,
-            r.maximum
-        ),
-        Step::Yield => "yield".to_owned(),
-        Step::End(_) => "finished".to_owned(),
-        Step::Backpressure(Backpressure {
-            requested,
-            available,
-        }) => format!("pressure:{requested}:{available}"),
-        Step::Ready(Event::Packet(p)) => format!("packet:{:?}", view(p.clone())),
-        Step::Ready(Event::Configuration(c)) => format!(
-            "configuration:{}:{}:{:?}",
-            c.generation(),
-            c.revision(),
-            c.tracks()
-                .iter()
-                .map(|t| (t.number, t.kind, t.codec_private.to_vec()))
-                .collect::<Vec<_>>()
-        ),
-        Step::Ready(Event::Seek(r)) => format!("seek:{:?}", Receipt::from(*r)),
-        Step::Ready(Event::Document(d)) => format!("document:{}:{:?}", d.kind(), d.raw()),
-        Step::Ready(Event::Envelope(ElementEvent::Leaf { header, data })) => {
-            format!("leaf:{header:?}:{:?}", data.as_ref())
-        }
-        Step::Ready(Event::Envelope(e)) => format!("envelope:{e:?}"),
-    }
-}
-
-fn inplace_trace_seek(
-    reader: &mut Reader,
-    feed: &mut Feed<'_>,
-    quanta: &[u64],
-) -> (Receipt, Vec<String>) {
-    let mut trace = Vec::new();
-    for index in 0..200_000 {
-        let mut work = WorkBudget::new(quanta[index % quanta.len()]);
-        let before = reader.position();
+fn seek_with_quanta(reader: &mut Reader, feed: &mut Feed<'_>, quanta: &[u64]) -> Receipt {
+    for &quantum in quanta.iter().cycle().take(200_000) {
+        let mut work = WorkBudget::new(quantum);
         let step = reader.step(&mut work, &AtomicBool::new(false)).unwrap();
-        trace.push(format!(
-            "{before}:{}:{}:{}:{}",
-            reader.position(),
-            work.spent(),
-            reader.budget().used(),
-            inplace_trace_step(&step)
-        ));
+        assert!(work.spent() <= quantum);
         match step {
-            Step::NeedInput(request) => feed.supply(reader, request).unwrap(),
-            Step::Ready(Event::Seek(receipt)) => return (receipt.into(), trace),
+            Step::NeedInput(request) => {
+                let current = reader.request();
+                assert_eq!(
+                    (request.source, request.token, request.offset),
+                    (current.source, current.token, current.offset)
+                );
+                assert!(request.maximum <= current.maximum);
+                feed.supply(reader, request).unwrap();
+            }
+            Step::Ready(Event::Seek(receipt)) => return receipt.into(),
             Step::Ready(Event::Packet(_)) => panic!("packet before seek receipt"),
             Step::Yield | Step::Ready(_) => (),
-            other => panic!("seek trace did not finish: {other:?}"),
+            other => panic!("seek did not finish: {other:?}"),
         }
     }
-    panic!("trace stalled")
+    panic!("seek stalled");
 }
 
 #[test]
-fn scan_in_place_exact_request_work_and_owner_trace() {
+fn fragmented_scan_replays_the_selected_packet_and_its_suffix() {
     let fixture = file(
         &[entry(1, 1, &[]), entry(17, 17, &[])].concat(),
         &[],
@@ -849,18 +804,24 @@ fn scan_in_place_exact_request_work_and_owner_trace() {
         feed.hold = true;
         open(&mut reader, &mut feed).unwrap();
         reader.seek_previous(0, 8_000_000).unwrap();
-        let (receipt, trace) = inplace_trace_seek(&mut reader, &mut feed, &quanta);
+        let receipt = seek_with_quanta(&mut reader, &mut feed, &quanta);
         assert_eq!(receipt.actual, 7_000_000);
         assert!(!receipt.indexed);
         let packets = drain(&mut reader, &mut feed, 7).unwrap();
-        println!("SCAN_INPLACE_TRACE|requests-{chunk}|{receipt:?}|{trace:?}|{packets:?}");
+        assert_eq!(
+            packets
+                .iter()
+                .map(|p| p.payload.as_slice())
+                .collect::<Vec<_>>(),
+            [b"best", b"last"]
+        );
         drop((reader, feed));
         assert_eq!(pool.used(), baseline);
     }
 }
 
 #[test]
-fn scan_in_place_codec_epoch_and_reentrant_seek_trace() {
+fn repeated_seeks_restore_the_initialization_at_each_landing() {
     let fixture = file(
         &entry(1, 1, &u(0x55ee, 1)),
         &[],
@@ -878,10 +839,11 @@ fn scan_in_place_codec_epoch_and_reentrant_seek_trace() {
     open(&mut reader, &mut feed).unwrap();
     for target in [1_000_000, 0, 2_000_000, 1_000_000] {
         reader.seek_for_playback(0, target).unwrap();
-        let (receipt, trace) = inplace_trace_seek(&mut reader, &mut feed, &[0, 1, 7]);
+        let receipt = seek_with_quanta(&mut reader, &mut feed, &[0, 1, 7]);
         let packets = drain(&mut reader, &mut feed, 1).unwrap();
-        assert!(!packets.is_empty());
-        println!("SCAN_INPLACE_TRACE|epoch-{target}|{receipt:?}|{trace:?}|{packets:?}");
+        assert_eq!(receipt.requested, target);
+        assert_eq!(packets[0].pts, Some(receipt.actual));
+        assert_eq!(packets[0].tracks[0].initialization, b"new-state");
     }
     drop((reader, feed));
     assert_eq!(pool.used(), baseline);

@@ -415,14 +415,6 @@ fn compact_envelope_progress_has_no_leaf_owner_and_uses_bounded_existing_state()
     // At most one 8-byte word beyond the header (a `usize` on 64-bit targets; on 32-bit
     // targets the event keeps the header's 8-byte alignment).
     assert!(size_of::<CompactElementEvent>() <= size_of::<ElementHeader>() + size_of::<u64>());
-    println!(
-        "COMPACT_ENVELOPE_LAYOUT old={} new={} body={} header={} transfer={}",
-        size_of::<EnvelopeProgress>(),
-        size_of::<CompactEnvelopeProgress>(),
-        size_of::<BodyState>(),
-        size_of::<ElementHeader>(),
-        size_of::<BodyTransfer>()
-    );
 }
 
 #[test]

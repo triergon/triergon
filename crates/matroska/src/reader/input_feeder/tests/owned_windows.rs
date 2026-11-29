@@ -73,7 +73,7 @@ fn expanded_header_is_the_existing_charged_owner_without_new_storage() {
 }
 
 #[test]
-fn body_request_keeps_the_original_exact_capacity_path() {
+fn body_request_has_a_separate_exact_capacity_owner() {
     let (_, source, mut feeder, mut input) = setup(90);
     assert!(matches!(
         supply(&mut feeder, &mut input, 19, false),

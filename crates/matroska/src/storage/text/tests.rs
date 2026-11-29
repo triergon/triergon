@@ -33,35 +33,9 @@ fn bounded_text_reports_errors_in_the_value_before_its_terminator() {
 
 #[test]
 fn bounded_text_keeps_the_exact_unicode_source_span_after_owner_drop() {
-    let pool = Budget::new(4096).unwrap();
-    let baseline = pool.used();
     let raw = "Aé😀\0\0".as_bytes();
-    let source = SharedBytes::copy_from_slice(&pool, raw).unwrap();
-    let pointer = source.as_ptr();
-    let mut job = TextJob::new(source, 0..raw.len(), false).unwrap();
-    let mut result = None;
-    for _ in 0..100 {
-        match job
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Event(value) => {
-                result = Some(value);
-                break;
-            }
-            ParseStep::Yield => (),
-            _ => panic!("bounded text"),
-        }
-    }
-    let result = result.unwrap();
-    assert_eq!(result.range, 0.."Aé😀".len());
-    let alias = result.text.clone();
-    drop((job, result));
-    assert_eq!(alias.as_str(), "Aé😀");
-    assert_eq!(alias.as_ptr(), pointer);
-    assert!(pool.used() > baseline);
-    drop(alias);
-    assert_eq!(pool.used(), baseline);
+    let (text, end, spent) = text_result(raw, false, 1).unwrap();
+    assert_eq!((text.as_str(), end, spent), ("Aé😀", 7, raw.len() as u64));
 }
 
 fn text_result(raw: &[u8], ascii: bool, quantum: u64) -> Result<(String, usize, u64)> {
@@ -93,6 +67,7 @@ fn text_result(raw: &[u8], ascii: bool, quantum: u64) -> Result<(String, usize, 
             Ok(ParseStep::Yield) => (),
             Ok(ParseStep::Event(value)) => {
                 assert_eq!(value.text.as_ptr(), pointer);
+                assert_eq!(value.range.start, 0);
                 let result = (value.text.as_str().to_owned(), value.range.end, spent);
                 drop(job);
                 assert!(

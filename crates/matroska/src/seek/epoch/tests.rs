@@ -60,7 +60,7 @@ fn epoch_setup(pool: &Budget) -> (ElementReader, EpochRestoreJob, Vec<u8>, u64) 
 }
 
 #[test]
-fn seek_optimization_epoch_skips_unused_simpleblock_allocation_but_charges_all_source_bytes() {
+fn epoch_skips_unused_simpleblock_allocation_but_charges_all_source_bytes() {
     let pool = Budget::new(16 * 1024).unwrap();
     let baseline = pool.used();
     let (mut reader, mut job, raw, target) = epoch_setup(&pool);
@@ -105,7 +105,7 @@ fn job_boundary_start_for_test(raw: &[u8]) -> u64 {
 }
 
 #[test]
-fn seek_optimization_epoch_zero_work_and_cancel_preserve_cursor_and_sticky_failure() {
+fn epoch_zero_work_and_cancel_preserve_cursor_and_sticky_failure() {
     let pool = Budget::new(16 * 1024).unwrap();
     let (mut reader, mut job, _, _) = epoch_setup(&pool);
     let position = reader.position();
@@ -234,7 +234,7 @@ fn checkpoint_file(indexed: bool, states: bool, bad_crc: bool, false_state: bool
 }
 
 #[test]
-fn seek_optimization_validated_unchanged_target_prefix_is_not_read_twice_for_epoch_proof() {
+fn epoch_validated_unchanged_target_prefix_is_not_read_twice_for_epoch_proof() {
     let fixture = checkpoint_file(true, false, false, false);
     let expected = fixture.target_prefix + fixture.prefix + fixture.target_header;
     let mut reader =
@@ -265,7 +265,7 @@ fn seek_optimization_validated_unchanged_target_prefix_is_not_read_twice_for_epo
 }
 
 #[test]
-fn seek_optimization_missing_index_reuses_all_track_configuration_at_validated_scan_boundary() {
+fn epoch_missing_index_reuses_all_track_configuration_at_validated_scan_boundary() {
     let fixture = checkpoint_file(false, true, false, false);
     let expected = fixture.all_clusters;
     let pool = Budget::new(256 * 1024).unwrap();
@@ -303,7 +303,7 @@ fn seek_optimization_missing_index_reuses_all_track_configuration_at_validated_s
 }
 
 #[test]
-fn seek_optimization_unchanged_target_proof_still_restores_prior_states_on_every_track() {
+fn epoch_unchanged_target_proof_still_restores_prior_states_on_every_track() {
     let fixture = checkpoint_file(true, true, false, false);
     let mut reader =
         crate::BlockingReader::open(Cursor::new(fixture.raw).into(), Limits::default()).unwrap();
@@ -325,7 +325,7 @@ fn seek_optimization_unchanged_target_proof_still_restores_prior_states_on_every
 }
 
 #[test]
-fn seek_optimization_prefix_bad_crc_and_false_initial_state_never_publish_a_receipt() {
+fn epoch_prefix_bad_crc_and_false_initial_state_never_publish_a_receipt() {
     for (bad_crc, false_state) in [(true, false), (false, true)] {
         let fixture = checkpoint_file(true, true, bad_crc, false_state);
         let mut reader =
@@ -340,7 +340,7 @@ fn seek_optimization_prefix_bad_crc_and_false_initial_state_never_publish_a_rece
 }
 
 #[test]
-fn seek_optimization_foreign_pool_configuration_is_rejected_before_range_io() {
+fn epoch_foreign_pool_configuration_is_rejected_before_range_io() {
     let pool = Budget::new(16 * 1024).unwrap();
     let (_, target, _, _) = epoch_target(&pool);
     let other = Budget::new(16 * 1024).unwrap();
@@ -356,7 +356,7 @@ fn seek_optimization_foreign_pool_configuration_is_rejected_before_range_io() {
 }
 
 #[test]
-fn seek_optimization_skipped_payload_keeps_the_full_remaining_scan_limit() {
+fn epoch_skipped_payload_keeps_the_full_remaining_scan_limit() {
     let pool = Budget::new(16 * 1024).unwrap();
     let (mut reader, mut target, raw, _) = epoch_target(&pool);
     target.remaining = 64;

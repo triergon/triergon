@@ -387,11 +387,6 @@ fn unlaced_batch_needs_no_heap_pointer_arena() {
     let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
     let mut job = batch(source, true, 0, config, &pool);
     let before = pool.used();
-    println!(
-        "Packet={} PacketBatch={}",
-        size_of::<Packet>(),
-        size_of::<PacketBatchJob>()
-    );
     let cancel = AtomicBool::new(false);
     assert!(matches!(
         job.step(&mut WorkBudget::new(0), &cancel).unwrap(),

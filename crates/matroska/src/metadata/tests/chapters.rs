@@ -34,10 +34,6 @@ fn one_uid_namespace_does_not_force_extra_full_walks_of_unrelated_opaque_nodes()
     assert_eq!(document.raw(), raw.as_slice());
     assert_eq!(document.source_offset(), Some(71));
     assert_eq!(document.node_count(), 2005);
-    println!(
-        "one UID namespace: nodes={} work={spent}",
-        document.node_count()
-    );
     // This includes syntax, amortized charged arena copies, scalar checks and
     // complete validation. Unrelated Void nodes cannot cause absent UID kinds
     // to walk the full arena again. No time or wall-clock threshold is used.
@@ -260,7 +256,6 @@ fn flat_chapter_work_does_not_rescan_all_siblings_for_each_atom() {
     assert_eq!(b.raw(), large.as_slice());
     assert_eq!(a.node_count(), 4 * 64 + 3);
     assert_eq!(b.node_count(), 4 * 512 + 3);
-    println!("chapter work64={small_work} work512={large_work}");
     // Eight times the input permits sixteen times the real work, including UID
     // sorting and arena growth. Repeated full sibling scans exceed this bound.
     assert!(

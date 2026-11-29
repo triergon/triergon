@@ -109,7 +109,7 @@ fn consistent_relative_and_number_resolve_the_actual_group() {
     check_plain("group-both-rap3", 4);
 }
 #[test]
-fn first_reference_controls_keep_the_existing_source_policy() {
+fn relative_and_number_references_can_select_the_first_random_access_block() {
     for name in [
         "simple-relative-rap1",
         "simple-number-rap1",
@@ -297,7 +297,7 @@ fn an_earlier_invalid_lace_is_still_validated_before_the_referenced_rap() {
     assert!(!events.iter().any(|e| matches!(e, Event::Seek(_))));
 }
 #[test]
-fn caller_retention_cancel_transport_and_reset_keep_the_existing_lifecycle() {
+fn cue_validation_keeps_held_packets_through_cancel_transport_and_reset() {
     let bytes = raw("simple-both-rap3");
     let pool = Budget::new(8 * 1024 * 1024).unwrap();
     let baseline = pool.used();
