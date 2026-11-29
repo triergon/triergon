@@ -137,22 +137,17 @@ impl Builder {
     }
     /// Takes an attachment out of `offered`; the next poll commits it.
     /// `Error::Invalid` without a header, after `finish`, while a record is
-    /// pending, for an empty offer or a zero UID; `Error::Limit` past
-    /// `max_attachments` or a byte limit.
+    /// pending, for an empty offer or a zero UID. Returns `Error::Policy` past
+    /// `max_attachments` and `Error::Limit` past a byte limit.
     pub fn provide_attachment(&mut self, offered: &mut Option<Attachment>) -> Result<()> {
         let records = Self::accepting_record(&mut self.phase)?;
         let context = &records.context;
         let attachment = offered
             .as_ref()
             .ok_or(Error::Invalid("empty subtitle attachment offer"))?;
-        limit(
-            context
-                .attachments
-                .len()
-                .checked_add(1)
-                .ok_or(Error::Overflow)?,
-            self.limits.max_attachments,
-        )?;
+        if context.attachments.len() >= self.limits.max_attachments {
+            return Err(Error::Policy("subtitle context attachment count"));
+        }
         if attachment.uid == 0 {
             return Err(Error::Invalid("zero Matroska attachment UID"));
         }
@@ -190,22 +185,17 @@ impl Builder {
     }
     /// Takes a metadata record out of `offered`; the next poll commits it.
     /// `Error::Invalid` without a header, after `finish`, while a record is
-    /// pending or for an empty offer; `Error::Limit` past `max_metadata` or a
-    /// byte limit.
+    /// pending or for an empty offer. Returns `Error::Policy` past
+    /// `max_metadata` and `Error::Limit` past a byte limit.
     pub fn provide_metadata(&mut self, offered: &mut Option<Metadata>) -> Result<()> {
         let records = Self::accepting_record(&mut self.phase)?;
         let context = &records.context;
         let metadata = offered
             .as_ref()
             .ok_or(Error::Invalid("empty subtitle metadata offer"))?;
-        limit(
-            context
-                .metadata
-                .len()
-                .checked_add(1)
-                .ok_or(Error::Overflow)?,
-            self.limits.max_metadata,
-        )?;
+        if context.metadata.len() >= self.limits.max_metadata {
+            return Err(Error::Policy("subtitle context metadata count"));
+        }
         location(metadata.position, context.header.identity.source)?;
         let mut total = Self::field(&self.pool, &metadata.key, self.limits.max_label_bytes)?;
         add(

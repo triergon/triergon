@@ -1262,7 +1262,7 @@ fn record_limit_failure_is_sticky_frees_construction_and_publishes_nothing() {
             Err(e) => break e,
         }
     };
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("tx3g modifier record count"));
     assert_eq!(job.poll(&mut WorkBudget::new(4096), &c), Err(error));
     assert!(job.take_output(&c).is_err());
     assert_eq!(pool.used(), baseline);
@@ -1294,7 +1294,7 @@ fn derived_run_limit_preserves_real_boundaries_and_never_coalesces_to_pass() {
             Err(e) => break e,
         }
     };
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("tx3g resolved run count"));
 }
 #[test]
 fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {

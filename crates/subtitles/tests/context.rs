@@ -616,10 +616,7 @@ fn attachment_count_limit_is_not_an_unsupported_format_skip() {
     let mut offered = Some(attachment(&pool));
     assert_eq!(
         b.provide_attachment(&mut offered),
-        Err(Error::Limit {
-            requested: 1,
-            maximum: 0
-        })
+        Err(Error::Policy("subtitle context attachment count"))
     );
     assert!(offered.is_some());
 }
@@ -636,10 +633,7 @@ fn metadata_count_limit_preserves_the_pending_offer() {
     let mut offered = Some(metadata(&pool, b"x"));
     assert_eq!(
         b.provide_metadata(&mut offered),
-        Err(Error::Limit {
-            requested: 1,
-            maximum: 0
-        })
+        Err(Error::Policy("subtitle context metadata count"))
     );
     assert!(offered.is_some());
 }

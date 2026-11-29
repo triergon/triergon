@@ -475,21 +475,27 @@ fn tx3g_config_foreign_and_finite_limits_preserve_input() {
         ),
         Err(Error::ForeignPool)
     ));
-    for limits in [
-        ConfigLimits {
-            max_fonts: 1,
-            ..ConfigLimits::default()
-        },
-        ConfigLimits {
-            max_boxes: 0,
-            ..ConfigLimits::default()
-        },
+    for (limits, policy) in [
+        (
+            ConfigLimits {
+                max_fonts: 1,
+                ..ConfigLimits::default()
+            },
+            "tx3g font count",
+        ),
+        (
+            ConfigLimits {
+                max_boxes: 0,
+                ..ConfigLimits::default()
+            },
+            "tx3g configuration box count",
+        ),
     ] {
         let mut job = ConfigJob::new(&pool, &raw, ConfigLayout::SampleEntryBody, limits).unwrap();
-        assert!(matches!(
+        assert_eq!(
             job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
-            Err(Error::Limit { .. })
-        ));
+            Err(Error::Policy(policy)),
+        );
     }
 }
 #[test]

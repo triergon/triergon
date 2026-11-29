@@ -134,6 +134,10 @@ converts a sample to the ASS event and header FFmpeg's mov_text decoder emits, w
 FFmpeg's override tags in FFmpeg's order and digits; a font name it would write that is
 not UTF-8, or holds U+FFFE, refuses the sample as such text does.
 
+The strict tx3g configuration and semantic readers and the context builder
+report exceeded record counts as `Error::Policy` and byte limits as
+`Error::Limit`.
+
 **Charsets.** Selected explicitly with `text::Encoding` or a label resolver;
 there is no detection from content, language or file name.
 

@@ -24,9 +24,9 @@ pub struct SemanticLimits {
     /// Bounds of the sample description parse.
     pub config: ConfigLimits,
     /// Records read from the sample's modifier boxes, each `krok` header
-    /// counting as one; more is `Error::Limit`. Default 65536.
+    /// counting as one; more is `Error::Policy`. Default 65536.
     pub max_records: usize,
-    /// Resolved runs; more is `Error::Limit`. Default 65536.
+    /// Resolved runs; more is `Error::Policy`. Default 65536.
     pub max_runs: usize,
 }
 impl Default for SemanticLimits {

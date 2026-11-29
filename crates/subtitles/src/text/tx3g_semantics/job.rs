@@ -264,7 +264,7 @@ impl SemanticJob {
     /// A malformed sample or description fails with `Error::Invalid`,
     /// `Error::Truncated` or `Error::Unsupported`, a modifier time past the
     /// known sample duration with `Error::Invalid`, and too many records or
-    /// runs with `Error::Limit`. Such an error releases the job's storage and
+    /// runs with `Error::Policy`. Such an error releases the job's storage and
     /// every later call returns it; cancellation does not, and the job
     /// resumes. After [`Self::take_output`] the call fails with
     /// `Error::Invalid`.
@@ -562,10 +562,7 @@ impl Boxes {
                 pending.paid = true;
             }
             if found.records >= max_records {
-                return Err(Error::Limit {
-                    requested: found.records.checked_add(1).ok_or(Error::Overflow)?,
-                    maximum: max_records,
-                });
+                return Err(Error::Policy("tx3g modifier record count"));
             }
             found.commit(&pending.item)?;
             self.record = None;
@@ -1007,10 +1004,7 @@ impl Runs {
                 }
                 let resolved = &mut found.semantics.runs;
                 if resolved.len() >= max_runs {
-                    return Err(Error::Limit {
-                        requested: resolved.len() + 1,
-                        maximum: max_runs,
-                    });
+                    return Err(Error::Policy("tx3g resolved run count"));
                 }
                 resolved.try_push(run.clone()).map_err(|e| e.error)?;
                 self.position = run.characters.end;

@@ -26,9 +26,9 @@ pub struct ConfigLimits {
     /// Description bytes; more is `Error::Limit` from [`ConfigJob::new`].
     /// Default 1 MiB.
     pub max_bytes: usize,
-    /// `ftab` entries; more is `Error::Limit`. Default 4096.
+    /// `ftab` entries; more is `Error::Policy`. Default 4096.
     pub max_fonts: usize,
-    /// Child boxes, `ftab` included; more is `Error::Limit`. Default 4096.
+    /// Child boxes, `ftab` included; more is `Error::Policy`. Default 4096.
     pub max_boxes: usize,
 }
 impl Default for ConfigLimits {
@@ -295,9 +295,9 @@ impl ConfigJob {
     /// Fails with `Error::Truncated` when the bytes end inside a field, box or
     /// font name, `Error::Invalid` when a fixed field is out of range, a box is
     /// smaller than its header, a font name does not decode, or the `ftab` is
-    /// missing, repeated or has bytes after its entries, and `Error::Limit` past
-    /// `limits`. Every later call returns such an error; cancellation and
-    /// backpressure are not kept.
+    /// missing, repeated or has bytes after its entries, and `Error::Policy` when
+    /// a font or child-box count exceeds its limit. Every later call repeats
+    /// these errors. Cancellation and backpressure can be retried.
     /// After [`Self::take_output`] the call fails with `Error::Invalid`.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ConfigStatus> {
         cancelled(cancel)?;
@@ -427,10 +427,7 @@ impl Children {
                     }
                     let modifier = box_header(*bytes, *start, header, raw.len())?;
                     if self.boxes.len() >= limits.max_boxes {
-                        return Err(Error::Limit {
-                            requested: self.boxes.len() + 1,
-                            maximum: limits.max_boxes,
-                        });
+                        return Err(Error::Policy("tx3g configuration box count"));
                     }
                     self.step = Child::BoxCommit {
                         kind: modifier.kind,
@@ -482,10 +479,7 @@ impl Children {
                     } else {
                         let left = usize::from(u16::from_be_bytes(*bytes));
                         if left > limits.max_fonts {
-                            return Err(Error::Limit {
-                                requested: left,
-                                maximum: limits.max_fonts,
-                            });
+                            return Err(Error::Policy("tx3g font count"));
                         }
                         self.step = Child::FontHeader {
                             end: *end,
