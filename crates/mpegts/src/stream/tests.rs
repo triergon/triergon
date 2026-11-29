@@ -412,26 +412,18 @@ impl PayloadFeed {
             .unwrap()
     }
 
-    fn finish_native(&mut self) -> crate::compat::pes::DemuxPacket {
+    fn finish<T>(
+        &mut self,
+        poll: impl FnOnce(&mut DemuxObserver, &mut WorkBudget, &AtomicBool) -> Result<AssemblyStep<T>>,
+    ) -> T {
         self.observer.end_of_source().unwrap();
-        let AssemblyStep::Output(packet) = self
-            .observer
-            .poll(&mut WorkBudget::new(4096), &AtomicBool::new(false))
-            .unwrap()
-        else {
-            panic!("expected the unbounded PES");
-        };
-        packet
-    }
-
-    fn finish_compact(&mut self) -> crate::compat::pes::CompactDemuxPacket {
-        self.observer.end_of_source().unwrap();
-        let AssemblyStep::Output(packet) = self
-            .observer
-            .poll_compact_payload(&mut WorkBudget::new(4096), &AtomicBool::new(false))
-            .unwrap()
-        else {
-            panic!("expected compact PES output");
+        let step = poll(
+            &mut self.observer,
+            &mut WorkBudget::new(4096),
+            &AtomicBool::new(false),
+        );
+        let AssemblyStep::Output(packet) = step.unwrap() else {
+            panic!("expected the final PES");
         };
         packet
     }
@@ -471,9 +463,12 @@ fn mixed_payload_polling_rejects_before_work_or_state_changes() {
         }
         assert!(feed.try_run(&mut work, &cancel).unwrap());
         if compact {
-            assert_eq!(feed.finish_compact().spans.len(), 3);
+            assert_eq!(
+                feed.finish(DemuxObserver::poll_compact_payload).spans.len(),
+                3
+            );
         } else {
-            assert_eq!(feed.finish_native().spans.len(), 3);
+            assert_eq!(feed.finish(DemuxObserver::poll).spans.len(), 3);
         }
     }
 }
@@ -495,8 +490,8 @@ fn compact_run_keeps_owned_records_work_and_charges_without_carrier_handles() {
     assert_eq!(owned.stream.feed_omissions, compact.stream.feed_omissions);
     assert_eq!(owned.input.position(), compact.input.position());
     assert_eq!(owned.input.budget().used(), compact.input.budget().used());
-    let ordinary = owned.finish_native();
-    let packet = compact.finish_compact();
+    let ordinary = owned.finish(DemuxObserver::poll);
+    let packet = compact.finish(DemuxObserver::poll_compact_payload);
     assert_eq!(ordinary.spans.len(), 3);
     assert_eq!(packet.spans.retained_handles(), 2);
     assert_eq!(ordinary.payload_len, packet.payload_len);
@@ -742,8 +737,8 @@ fn payload_run_preserves_work_boundary_and_span_provenance() {
     assert_eq!(batched.input.position(), single.input.position());
     assert_eq!(batched.input.budget().used(), before);
 
-    let ordinary = single.finish_native();
-    let run = batched.finish_native();
+    let ordinary = single.finish(DemuxObserver::poll);
+    let run = batched.finish(DemuxObserver::poll);
     assert_eq!(run.payload_len, ordinary.payload_len);
     assert_eq!(run.spans.len(), 3);
     assert_eq!(run.spans.len(), ordinary.spans.len());
@@ -812,8 +807,8 @@ fn compact_growth_matches_owned_admission_work_and_every_carrier() {
     }
     assert_eq!(owned.input.budget().used(), compact.input.budget().used());
     assert_eq!(owned.stream.feed_omissions, compact.stream.feed_omissions);
-    let owned = owned.finish_native();
-    let compact = compact.finish_compact();
+    let owned = owned.finish(DemuxObserver::poll);
+    let compact = compact.finish(DemuxObserver::poll_compact_payload);
     assert_eq!(owned.payload_len, compact.payload_len);
     assert_eq!(owned.spans.len(), compact.spans.len());
     assert_eq!(owned.spans.capacity(), compact.spans.capacity());
@@ -855,8 +850,8 @@ fn payload_run_pays_for_full_arena_growth_and_keeps_span_provenance() {
     assert_eq!(batched.input.position(), serial.input.position());
     assert_eq!(batched.input.budget().used(), serial.input.budget().used());
 
-    let serial = serial.finish_native();
-    let batched = batched.finish_native();
+    let serial = serial.finish(DemuxObserver::poll);
+    let batched = batched.finish(DemuxObserver::poll);
     assert_eq!(batched.payload_len, serial.payload_len);
     for packet in [&serial, &batched] {
         let header = packet.time_header().unwrap();
@@ -966,7 +961,7 @@ fn payload_run_storage_remains_charged_until_the_retained_packet_drops() {
     let mut work = WorkBudget::new(2 * PAYLOAD_RUN_WORK + 1);
     assert!(feed.try_run(&mut work, &AtomicBool::new(false)).unwrap());
     assert_eq!(work.remaining(), 1);
-    let packet = feed.finish_native();
+    let packet = feed.finish(DemuxObserver::poll);
     drop(feed);
     assert_eq!(packet.spans.len(), 3);
     assert_eq!(
