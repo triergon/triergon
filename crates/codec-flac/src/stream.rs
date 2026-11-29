@@ -4,14 +4,14 @@ use crate::{DecodeError, Error, FrameInfo};
 use triergon_codec::ChannelLayout;
 use triergon_framing::flac::{self, FlacFrameHeader, FlacStreamInfo};
 
-/// What the configuration fixes for every frame.
+/// Fixed stream parameters, or a sample size learned from an accepted headerless frame.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Stream {
-    info: Option<FlacStreamInfo>,
-    /// STREAMINFO's layout, which a frame with as many channels uses.
-    layout: ChannelLayout,
-    /// The stream's sample size: STREAMINFO's, else that of the first frame.
-    bits_per_sample: Option<u8>,
+pub(crate) enum Stream {
+    Configured {
+        info: FlacStreamInfo,
+        layout: ChannelLayout,
+    },
+    Headerless(Option<u8>),
 }
 
 impl Stream {
@@ -19,11 +19,7 @@ impl Stream {
     /// picked up at a frame header, whose frames then carry their own parameters.
     pub(crate) fn from_configuration(configuration: &[u8]) -> Result<Stream, DecodeError> {
         if configuration.is_empty() {
-            return Ok(Stream {
-                info: None,
-                layout: ChannelLayout::EMPTY,
-                bits_per_sample: None,
-            });
+            return Ok(Self::Headerless(None));
         }
         let invalid = |error| match error {
             Error::Invalid(detail) => DecodeError::Invalid(detail),
@@ -53,11 +49,7 @@ impl Stream {
             .find(|block| block.kind == flac::VORBIS_COMMENT)
             .and_then(|block| masked_layout(block.body, info.channels))
             .map_or_else(|| default_layout(info.channels), Ok)?;
-        Ok(Stream {
-            info: Some(info),
-            layout,
-            bits_per_sample: Some(info.bits_per_sample),
-        })
+        Ok(Self::Configured { info, layout })
     }
 
     /// The format of the frame `header` starts, as FFmpeg resolves it: the header's rate
@@ -65,7 +57,10 @@ impl Stream {
     /// the stream's refused; STREAMINFO's maximum block size enforced; the stream layout
     /// while the channel count matches STREAMINFO, the default layout otherwise.
     pub(crate) fn frame(&self, header: &FlacFrameHeader) -> Result<FrameInfo, DecodeError> {
-        let info = self.info.as_ref();
+        let (info, fixed_bits) = match self {
+            Self::Configured { info, .. } => (Some(info), Some(info.bits_per_sample)),
+            Self::Headerless(bits) => (None, *bits),
+        };
         let sample_rate = header
             .sample_rate
             .or(info.map(|info| info.sample_rate))
@@ -73,12 +68,9 @@ impl Stream {
             .ok_or(DecodeError::Invalid("frame without a sample rate"))?;
         let bits_per_sample = header
             .bits_per_sample
-            .or(self.bits_per_sample)
+            .or(fixed_bits)
             .ok_or(DecodeError::Invalid("frame without a sample size"))?;
-        if self
-            .bits_per_sample
-            .is_some_and(|stream| stream != bits_per_sample)
-        {
+        if fixed_bits.is_some_and(|stream| stream != bits_per_sample) {
             return Err(DecodeError::Unsupported(
                 "sample size change within a stream",
             ));
@@ -91,8 +83,8 @@ impl Stream {
             ));
         }
         let channels = header.channels.channels();
-        let layout = match info {
-            Some(info) if info.channels == channels => self.layout,
+        let layout = match self {
+            Self::Configured { info, layout } if info.channels == channels => *layout,
             _ => default_layout(channels)?,
         };
         Ok(FrameInfo {
@@ -105,10 +97,14 @@ impl Stream {
     }
 
     pub(crate) fn accept(&mut self, bits_per_sample: u8) {
-        self.bits_per_sample = Some(bits_per_sample);
+        if let Self::Headerless(bits) = self {
+            *bits = Some(bits_per_sample);
+        }
     }
 
     pub(crate) fn reset(&mut self) {
-        self.bits_per_sample = self.info.map(|info| info.bits_per_sample);
+        if let Self::Headerless(bits) = self {
+            *bits = None;
+        }
     }
 }
