@@ -374,3 +374,37 @@ fn finite_pes_uses_its_prepaid_owner_under_final_carrier_pressure() {
     assert!(cutter.pop().is_none());
     drop(pressure);
 }
+
+#[test]
+fn a_refused_next_start_preserves_the_preceding_unbounded_pes() {
+    let budget = Budget::new(4096).unwrap();
+    let mut cutter = PesCutter::new(PID, budget.clone(), ParseLimits::default()).unwrap();
+    let transport = |body: &[u8], bounded, offset| {
+        let wire = packet(PID, true, &pes(None, None, body, bounded), None);
+        parse_transport(
+            Bytes::copy_from_slice(&budget, &wire).unwrap(),
+            PacketFormat::Ts188,
+            offset,
+        )
+        .unwrap()
+    };
+    let first = transport(b"open", false, 0);
+    let next = transport(b"finite", true, 188);
+    cutter.push(&first).unwrap();
+
+    let pressure = budget.reserve(budget.available()).unwrap();
+    assert!(matches!(
+        cutter.push(&next),
+        Err(Error::Backpressure { .. })
+    ));
+    assert!(cutter.pop().is_none());
+    drop(pressure);
+    cutter.push(&next).unwrap();
+    let previous = cutter.pop().unwrap();
+    assert_eq!(previous.data.as_ref(), b"open");
+    assert_eq!(previous.boundary, DemuxBoundary::NextPesStart);
+    let current = cutter.pop().unwrap();
+    assert_eq!(current.data.as_ref(), b"finite");
+    assert_eq!(current.boundary, DemuxBoundary::FiniteLength);
+    assert!(cutter.pop().is_none());
+}

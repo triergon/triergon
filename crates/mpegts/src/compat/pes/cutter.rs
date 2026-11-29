@@ -128,6 +128,7 @@ impl PesCutter {
     /// Feed a carrier. The selected PID contributes payload and the PCR PID can
     /// supply a clock. Pending output or a push after logical EOF returns `Invalid`.
     /// Malformed PES, an over-limit extent and allocation failures propagate.
+    /// A refused publication at a new unit start keeps the preceding PES pending.
     /// A finite PES charges its declared payload capacity and shared owner
     /// together before admitting its first payload bytes. If reserving the
     /// body fails, the carrier that completed the header can be retried.
@@ -150,7 +151,7 @@ impl PesCutter {
             return Ok(());
         };
         if packet.payload_unit_start {
-            self.end(DemuxBoundary::NextPesStart)?;
+            self.end_with::<true>(DemuxBoundary::NextPesStart)?;
             self.used = 0;
             self.state = State::Header(HeaderTarget::PACKET_PREFIX);
         }
@@ -217,7 +218,7 @@ impl PesCutter {
                         *remaining -= count;
                         if *remaining == 0 {
                             // Bytes after the declared length are not PES data.
-                            return self.end(DemuxBoundary::FiniteLength);
+                            return self.end_with::<false>(DemuxBoundary::FiniteLength);
                         }
                     }
                     return Ok(());
@@ -292,12 +293,7 @@ impl PesCutter {
         })
     }
 
-    /// Ends the packet in progress at `boundary`; one with data becomes ready.
-    // Retaining a refused publication with a separate buffer slot adds 9,058 instructions to the second MPEG-2 caption packet.
-    fn end(&mut self, boundary: DemuxBoundary) -> Result<()> {
-        self.end_with::<false>(boundary)
-    }
-
+    // A separate refused-output slot adds 9,058 instructions to the second MPEG-2 caption packet.
     fn end_with<const KEEP_ON_REFUSAL: bool>(&mut self, boundary: DemuxBoundary) -> Result<()> {
         let State::Data {
             head,
