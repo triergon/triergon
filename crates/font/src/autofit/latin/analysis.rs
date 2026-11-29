@@ -247,22 +247,10 @@ fn grow_segments(segments: &mut [Segment], points: &[Point]) {
     for segment in segments {
         let (first, last) = (points[segment.first], points[segment.last]);
         let (before, after) = (points[first.prev].v, points[last.next].v);
-        let grow = |height: i16, by: i64| (i64::from(height) + (by >> 1)) as i16;
-        if first.v < last.v {
-            if before < first.v {
-                segment.height = grow(segment.height, first.v - before);
-            }
-            if after > last.v {
-                segment.height = grow(segment.height, after - last.v);
-            }
-        } else {
-            if before > first.v {
-                segment.height = grow(segment.height, before - first.v);
-            }
-            if after < last.v {
-                segment.height = grow(segment.height, last.v - after);
-            }
-        }
+        let direction = if first.v < last.v { 1 } else { -1 };
+        let before = ((first.v - before) * direction).max(0) >> 1;
+        let after = ((after - last.v) * direction).max(0) >> 1;
+        segment.height = (i64::from(segment.height) + before + after) as i16;
     }
 }
 
