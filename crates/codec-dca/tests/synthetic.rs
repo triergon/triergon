@@ -124,6 +124,23 @@ fn silence_decodes_to_zero() {
 }
 
 #[test]
+fn standalone_extension_sync_is_unsupported() {
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    let stream = scenario("basic");
+    decoder
+        .decode(harness::split(&stream)[0], &mut out)
+        .unwrap();
+
+    let extension = [0x64, 0x58, 0x20, 0x25, 0, 1, 0x40, 1, 0x60, 0, 0, 0];
+    assert_eq!(
+        decoder.decode(&extension, &mut out),
+        Err(DecodeError::Unsupported("DTS-HD extension substream")),
+    );
+    assert_eq!(out.samples_per_channel, 0);
+}
+
+#[test]
 fn refused_frames_empty_the_output_and_keep_the_decoder_usable() {
     let mut dec = Decoder::new();
     let mut out = AudioFrame {

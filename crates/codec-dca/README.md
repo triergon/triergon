@@ -3,8 +3,9 @@
 DTS Coherent Acoustics core decoder (ETSI TS 102 114), including the XCh and X96
 extensions carried inside the core frame, on [triergon-codec](../codec/README.md) alone.
 It decodes one core frame at a time to planar `f32` in FFmpeg's native channel order.
-It does not decode DTS-HD extension substreams (XBR, XLL, LBR, or XXCh/X96 in an
-extension substream); the caller strips those.
+The caller separates DTS-HD extension substreams (XBR, XLL, LBR, or XXCh/X96 in an
+extension substream) from the core. A standalone extension substream returns
+`DecodeError::Unsupported("DTS-HD extension substream")`.
 
 ## Usage
 

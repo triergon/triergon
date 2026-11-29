@@ -135,9 +135,19 @@ impl Decoder {
         // A failed frame is dropped without touching the synthesis, LFE or ADPCM history,
         // so the next frame continues as if the failed one were absent (FFmpeg's
         // behaviour; checked with the synthetic `bad_dsync5` stream).
-        let packing = Packing::detect(au).ok_or(DecodeError::Invalid("no DTS core sync"))?;
+        let packing = Packing::detect(au).ok_or_else(|| non_core_input(au))?;
         let frame = pack::normalize(au, packing, &mut self.scratch)?;
         self.frames.decode_normalized(frame, out)
+    }
+}
+
+#[cold]
+fn non_core_input(au: &[u8]) -> DecodeError {
+    // ETSI TS 102 114 §7.5.1 distinguishes the extension substream sync word.
+    if au.starts_with(&[0x64, 0x58, 0x20, 0x25]) {
+        DecodeError::Unsupported("DTS-HD extension substream")
+    } else {
+        DecodeError::Invalid("no DTS core sync")
     }
 }
 
