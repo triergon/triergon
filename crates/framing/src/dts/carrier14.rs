@@ -365,7 +365,6 @@ impl Dts14CarrierReader {
         }
         result
     }
-    // Splitting out the boundary check measured +9.11% on packed DTS carrier views.
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -431,40 +430,7 @@ impl Dts14CarrierReader {
                         if !work.try_charge(1) {
                             return Ok(Step::Yield);
                         }
-                        let packet = buffer.as_slice();
-                        // The extent comes from the same 120-bit header probe as the
-                        // frame reader's, and only for a frame of whole words; neither
-                        // a 96-byte cutoff nor the pattern alone proves a boundary,
-                        // and the coded audio is never checked.
-                        if matches!(extent, Extent::Unprobed) && packet.len() >= 18 {
-                            *extent = probe_extent(packet, self.order)?;
-                        }
-                        if packet.len() >= 6 && conventional_sync(&self.look, self.order) {
-                            if !conventional_sync(packet, self.order) {
-                                return Err(Error::Unsupported(
-                                    "mixed opaque/conventional DTS carrier",
-                                ));
-                            }
-                            match *extent {
-                                Extent::Known(end) if packet.len() == end => {
-                                    *step = BodyStep::Freeze;
-                                    continue;
-                                }
-                                Extent::Known(end) if packet.len() < end => {}
-                                Extent::Known(_) => {
-                                    return Err(Error::Unsupported(
-                                        "late DTS carrier synchronization",
-                                    ));
-                                }
-                                Extent::Unknown => {
-                                    return Err(Error::Unsupported(
-                                        "unresolved DTS carrier extent",
-                                    ));
-                                }
-                                Extent::Unprobed => {}
-                            }
-                        }
-                        *step = BodyStep::Append(Append { at: 0, count: 2 });
+                        *step = check_boundary(buffer, &self.look, self.order, extent)?;
                     }
                     BodyStep::Append(append) => {
                         if !work.try_charge(1) {
@@ -474,10 +440,7 @@ impl Dts14CarrierReader {
                         if at < count {
                             if buffer.len() >= self.limits.maximum_packet_bytes {
                                 return Err(Error::Limit {
-                                    requested: buffer
-                                        .len()
-                                        .checked_add(1)
-                                        .ok_or(Error::Overflow)?,
+                                    requested: buffer.len() + 1,
                                     maximum: self.limits.maximum_packet_bytes,
                                 });
                             }
@@ -666,6 +629,32 @@ impl Dts14CarrierReader {
     }
 }
 
+/// A carrier sync ends a packet only at the extent its header declares.
+fn check_boundary(
+    packet: &[u8],
+    lookahead: &[u8; 6],
+    order: DtsWordOrder,
+    extent: &mut Extent,
+) -> Result<BodyStep> {
+    if matches!(extent, Extent::Unprobed) && packet.len() >= 18 {
+        *extent = probe_extent(packet, order)?;
+    }
+    let append = BodyStep::Append(Append { at: 0, count: 2 });
+    if packet.len() < 6 || !conventional_sync(lookahead, order) {
+        return Ok(append);
+    }
+    if !conventional_sync(packet, order) {
+        return Err(Error::Unsupported("mixed opaque/conventional DTS carrier"));
+    }
+    match *extent {
+        Extent::Known(end) if packet.len() == end => Ok(BodyStep::Freeze),
+        Extent::Known(end) if packet.len() < end => Ok(append),
+        Extent::Known(_) => Err(Error::Unsupported("late DTS carrier synchronization")),
+        Extent::Unknown => Err(Error::Unsupported("unresolved DTS carrier extent")),
+        Extent::Unprobed => Ok(append),
+    }
+}
+
 /// Where the frame of a packet ends, from the header in its first 18 bytes when
 /// the packet starts with the sync pattern.
 fn probe_extent(packet: &[u8], order: DtsWordOrder) -> Result<Extent> {
@@ -673,7 +662,7 @@ fn probe_extent(packet: &[u8], order: DtsWordOrder) -> Result<Extent> {
         return Ok(Extent::Unknown);
     }
     let prefix: [u8; 18] = packet[..18].try_into().map_err(|_| Error::Truncated)?;
-    let bits = header_payload(&prefix, order)?;
+    let bits = header_payload(&prefix, order);
     Ok(match probe_core_header(&bits) {
         Ok(header) if header.frame_bytes % 7 == 0 => Extent::Known(
             (header.frame_bytes / 7)

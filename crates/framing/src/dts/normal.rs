@@ -424,10 +424,7 @@ impl DtsNormalSourceReader {
                         *step = BodyStep::CopyHeader { copied: 0 };
                     }
                     BodyStep::CopyHeader { copied } => {
-                        let count = usize::try_from(work.take(
-                            u64::try_from(self.prefix_len - copied).map_err(|_| Error::Overflow)?,
-                        ))
-                        .map_err(|_| Error::Overflow)?;
+                        let count = work.take((self.prefix_len - copied) as u64) as usize;
                         if count == 0 {
                             return Ok(Step::Yield);
                         }

@@ -368,7 +368,6 @@ impl Dts14SyncReader {
         result
     }
 
-    // Splitting out the probe and geometry check measured +1.27% on DTS14 frame views.
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -394,17 +393,8 @@ impl Dts14SyncReader {
                     if !work.try_charge(1) {
                         return Ok(Step::Yield);
                     }
-                    let header = probe_core_header(&header_payload(&self.prefix, self.order)?)?;
-                    if header.frame_bytes % 7 != 0 {
-                        return Err(Error::Unsupported("DTS14 unresolved nonzero-tail geometry"));
-                    }
-                    check_limit(
-                        header.frame_bytes,
-                        self.limits.maximum_canonical_frame_bytes,
-                    )?;
-                    check_limit(self.prefix.len(), self.limits.maximum_physical_frame_bytes)?;
                     self.frame = Frame::Body {
-                        header,
+                        header: self.probe_header()?,
                         buffer: BudgetVec::new(&self.pool),
                         step: BodyStep::Reserve,
                     };
@@ -422,17 +412,11 @@ impl Dts14SyncReader {
                         *step = BodyStep::CopyHeader { copied: 0 };
                     }
                     BodyStep::CopyHeader { copied } => {
-                        let count = usize::try_from(
-                            work.take(
-                                u64::try_from(self.prefix.len() - copied)
-                                    .map_err(|_| Error::Overflow)?,
-                            ),
-                        )
-                        .map_err(|_| Error::Overflow)?;
+                        let count = work.take((self.prefix.len() - copied) as u64) as usize;
                         if count == 0 {
                             return Ok(Step::Yield);
                         }
-                        let end = copied.checked_add(count).ok_or(Error::Overflow)?;
+                        let end = copied + count;
                         buffer.extend_reserved(&self.prefix[copied..end])?;
                         *step = if end == self.prefix.len() {
                             BodyStep::Scan
@@ -615,6 +599,19 @@ impl Dts14SyncReader {
             }
         }
     }
+    fn probe_header(&self) -> Result<DtsCoreHeader> {
+        let header = probe_core_header(&header_payload(&self.prefix, self.order))?;
+        if header.frame_bytes % 7 != 0 {
+            return Err(Error::Unsupported("DTS14 unresolved nonzero-tail geometry"));
+        }
+        check_limit(
+            header.frame_bytes,
+            self.limits.maximum_canonical_frame_bytes,
+        )?;
+        check_limit(self.prefix.len(), self.limits.maximum_physical_frame_bytes)?;
+        Ok(header)
+    }
+
     /// Reads the prefix on. `None` once it is complete; otherwise the step to
     /// return.
     fn read_header(
@@ -694,13 +691,13 @@ fn normal_sync(source: &[u8; 6], order: DtsWordOrder) -> bool {
     prefix >> 4 == ((u64::from(CORE_SYNC) << 6) | 0x3f)
 }
 
-pub(crate) fn header_payload(source: &[u8; 18], order: DtsWordOrder) -> Result<[u8; 15]> {
+pub(crate) fn header_payload(source: &[u8; 18], order: DtsWordOrder) -> [u8; 15] {
     // Fixed 120-bit stack probe. Complete source words stay in the raw owner.
     let mut output = [0_u8; 15];
     for bit in 0..120_usize {
         let at = (bit / 14) * 2;
         let value = (order.word([source[at], source[at + 1]]) >> (13 - bit % 14)) & 1;
-        output[bit / 8] |= u8::try_from(value).map_err(|_| Error::Overflow)? << (7 - bit % 8);
+        output[bit / 8] |= (value as u8) << (7 - bit % 8);
     }
-    Ok(output)
+    output
 }

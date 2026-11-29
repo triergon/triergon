@@ -132,7 +132,7 @@ impl ClockState {
         let prefix: [u8; 18] = packet.source_bytes().as_ref()[..18]
             .try_into()
             .map_err(|_| Error::Truncated)?;
-        let bits = header_payload(&prefix, self.order)?;
+        let bits = header_payload(&prefix, self.order);
         let Ok((header, profile)) = clock_header(bits) else {
             self.unknown = true;
             return Err(Error::Unsupported(
