@@ -6,7 +6,7 @@
 //! ([`PesParser`]) and decodes it. Matroska tracks feed the same decoder
 //! through [`MatroskaDvbPacket`](crate::subtitles::matroska::MatroskaDvbPacket).
 use crate::subtitles::ts::{PesBinding, PesData, Taken, TakenPes};
-use crate::subtitles::{BitmapQueueAction, MAXIMUM_QUEUE_RECTANGLES, queue_canvas_dimensions};
+use crate::subtitles::{BitmapQueueAction, BitmapQueueLimits};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, Rounding, TimeBase, WorkBudget};
 use triergon_mpegts::psi::{CodecIdentification, ElementaryStream, descriptor_tag};
@@ -78,17 +78,18 @@ pub struct DvbQueuePicture<'a> {
     /// The display size the rectangles are placed on, when plausible.
     pub canvas: Option<Size>,
     subtitle: Subtitle<'a>,
+    maximum_rectangles: usize,
 }
 
 impl<'a> DvbQueuePicture<'a> {
     /// Indexed rectangles and their ARGB palettes, in the decoder's order.
     pub fn rectangles(self) -> impl Iterator<Item = Rect<'a>> {
-        self.subtitle.rects().take(MAXIMUM_QUEUE_RECTANGLES)
+        self.subtitle.rects().take(self.maximum_rectangles)
     }
 }
 
 impl<'a> BitmapQueueAction<DvbQueuePicture<'a>> {
-    pub(crate) fn from_subtitle(subtitle: Subtitle<'a>) -> Self {
+    pub(crate) fn from_subtitle(subtitle: Subtitle<'a>, limits: BitmapQueueLimits) -> Self {
         let start_ns = subtitle.pts.map_or(0, |us| us.saturating_mul(1000));
         if subtitle.rects().len() == 0 {
             return Self::Clear { at_ns: start_ns };
@@ -97,8 +98,9 @@ impl<'a> BitmapQueueAction<DvbQueuePicture<'a>> {
             start_ns,
             canvas: subtitle
                 .display_size
-                .filter(|size| queue_canvas_dimensions(size.width, size.height)),
+                .filter(|size| limits.accepts_canvas(size.width, size.height)),
             subtitle,
+            maximum_rectangles: limits.maximum_rectangles.get(),
         })
     }
 }
@@ -254,7 +256,12 @@ impl DvbTsBridge {
     /// (`Limit`) is dropped with its error; one refused for memory
     /// (`Backpressure`) stays pending. Cancellation ends the bridge and drops
     /// the pending PES.
-    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<DvbStep<'_>> {
+    pub fn poll(
+        &mut self,
+        limits: BitmapQueueLimits,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<DvbStep<'_>> {
         if cancel.load(Ordering::Relaxed) {
             self.decoder.abandon();
             self.pending = None;
@@ -304,7 +311,9 @@ impl DvbTsBridge {
         match status {
             Ok(Status::Ready(subtitle)) => {
                 self.pending = None;
-                Ok(DvbStep::Action(DvbQueueAction::from_subtitle(subtitle)))
+                Ok(DvbStep::Action(DvbQueueAction::from_subtitle(
+                    subtitle, limits,
+                )))
             }
             Ok(Status::Yield) => Ok(DvbStep::Yield),
             Ok(Status::Nothing) => {

@@ -2,6 +2,7 @@
 //! MP4 video, each through its playback bridge. Fixtures and expected values:
 //! `fixtures/subtitles/README.md`.
 use crate::support::{collect, off, run_open};
+use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::{
     bitmap::{DvdReceiver, DvdReceiverStep, PgsBridge, PgsQueueAction, PgsStep},
     caption::{CaptionBridge, CaptionStep, CaptionUnit, CaptionVideo},
@@ -233,17 +234,19 @@ fn ts_pgs_reaches_the_pgs_bridge() {
             match pgs.step(&mut WorkBudget::new(64), &off()).unwrap() {
                 PgsStep::Yield => {}
                 PgsStep::NeedPacket => break,
-                PgsStep::Output(output) => match output.packet_clock_action() {
-                    Some(PgsQueueAction::Show(picture)) => {
-                        let rect = picture.rectangles().next().unwrap();
-                        actions.push((
-                            picture.start_ns,
-                            Some((rect.x, rect.y, rect.width, rect.height)),
-                        ));
+                PgsStep::Output(output) => {
+                    match output.packet_clock_action(BitmapQueueLimits::default()) {
+                        Some(PgsQueueAction::Show(picture)) => {
+                            let rect = picture.rectangles().next().unwrap();
+                            actions.push((
+                                picture.start_ns,
+                                Some((rect.x, rect.y, rect.width, rect.height)),
+                            ));
+                        }
+                        Some(PgsQueueAction::Clear { at_ns }) => actions.push((at_ns, None)),
+                        None => {}
                     }
-                    Some(PgsQueueAction::Clear { at_ns }) => actions.push((at_ns, None)),
-                    None => {}
-                },
+                }
                 PgsStep::Finished => panic!("unexpected PGS step"),
             }
         }

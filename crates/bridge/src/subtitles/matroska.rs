@@ -4,6 +4,7 @@ mod probe;
 
 use crate::matroska::{Association, MatroskaPacketTiming};
 use crate::subtitles::{
+    BitmapQueueLimits,
     bitmap::{BitmapInput, BitmapScope},
     ts::dvb::{DvbQueueAction, microseconds},
 };
@@ -56,6 +57,7 @@ impl MatroskaDvbPacket {
     pub fn decode<'d>(
         &self,
         decoder: &'d mut Decoder,
+        limits: BitmapQueueLimits,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<MatroskaDvbStep<'d>> {
@@ -96,7 +98,7 @@ impl MatroskaDvbPacket {
             return Ok(MatroskaDvbStep::Decoded);
         }
         Ok(MatroskaDvbStep::Action(DvbQueueAction::from_subtitle(
-            subtitle,
+            subtitle, limits,
         )))
     }
 }

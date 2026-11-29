@@ -14,7 +14,7 @@ pub mod mp4_dvd;
 pub mod text;
 pub mod ts;
 
-use std::convert::Infallible;
+use std::{convert::Infallible, num::NonZeroUsize};
 use triergon_core::{BudgetVec, Result, WorkBudget};
 
 /// Progress of a receiver driven by complete packets or access units.
@@ -42,8 +42,6 @@ fn copy_prefix(output: &mut BudgetVec<u8>, bytes: &[u8], work: &mut WorkBudget) 
 }
 
 /// A packet-clock bitmap queue's action. A clear removes the current picture.
-/// The bitmap adapters accept canvases from 160 to 8,192 pixels per side and
-/// inspect at most eight rectangles in decoder order.
 #[derive(Clone, Copy, Debug)]
 pub enum BitmapQueueAction<P> {
     /// Clear the current picture.
@@ -55,9 +53,30 @@ pub enum BitmapQueueAction<P> {
     Show(P),
 }
 
-const MAXIMUM_QUEUE_RECTANGLES: usize = 8;
-const MAXIMUM_QUEUE_SIDE: u32 = 8192;
+/// Geometry a consumer accepts from a packet-clock bitmap queue.
+#[derive(Clone, Copy, Debug)]
+pub struct BitmapQueueLimits {
+    /// The smallest accepted canvas side, in pixels.
+    pub minimum_canvas_side: u32,
+    /// The largest accepted canvas or PGS rectangle side, in pixels.
+    pub maximum_side: u32,
+    /// Rectangles inspected in decoder order.
+    pub maximum_rectangles: NonZeroUsize,
+}
 
-fn queue_canvas_dimensions(width: u32, height: u32) -> bool {
-    (160..=MAXIMUM_QUEUE_SIDE).contains(&width) && (160..=MAXIMUM_QUEUE_SIDE).contains(&height)
+impl Default for BitmapQueueLimits {
+    fn default() -> Self {
+        Self {
+            minimum_canvas_side: 160,
+            maximum_side: 8192,
+            maximum_rectangles: const { NonZeroUsize::new(8).unwrap() },
+        }
+    }
+}
+
+impl BitmapQueueLimits {
+    fn accepts_canvas(self, width: u32, height: u32) -> bool {
+        let sides = self.minimum_canvas_side..=self.maximum_side;
+        sides.contains(&width) && sides.contains(&height)
+    }
 }

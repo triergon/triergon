@@ -1,5 +1,6 @@
 use super::{ABSENT, CANCEL, Case, Codec, GRANT, PACKET_LIMIT, Records, next};
 use playback_worker::runner::Result;
+use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::{
     bitmap::{
         BitmapInput, DvdBridgeConfig, DvdReceiver, DvdReceiverStep, PgsBridge, PgsOutput,
@@ -244,7 +245,7 @@ fn drain_pgs<M>(bridge: &mut PgsBridge<M>, records: &mut Records) -> Result<()> 
 }
 
 fn checked_pgs_queue<M>(output: &PgsOutput<M>) -> Result<Option<i64>> {
-    let action = output.packet_clock_action();
+    let action = output.packet_clock_action(BitmapQueueLimits::default());
     let Some(event) = output.decoded.subtitle() else {
         return if action.is_none() {
             Ok(None)
@@ -382,7 +383,12 @@ fn mkv_dvb(
         println!("# Matroska DVB source DTS None");
     }
     loop {
-        match packet.decode(decoder, &mut WorkBudget::new(GRANT), &CANCEL)? {
+        match packet.decode(
+            decoder,
+            BitmapQueueLimits::default(),
+            &mut WorkBudget::new(GRANT),
+            &CANCEL,
+        )? {
             MatroskaDvbStep::Yield => {}
             MatroskaDvbStep::Action(action) => {
                 dvb(records, action);
@@ -678,7 +684,11 @@ fn ts_dvb(case: &Case<'_>, player: &mut Player<ByteSource>, records: &mut Record
     while let Some(output) = next(player)? {
         if ts_payload(&output, case.program, pid) && receiver.push(&mut Some(output))? {
             loop {
-                match receiver.poll(&mut WorkBudget::new(GRANT), &CANCEL)? {
+                match receiver.poll(
+                    BitmapQueueLimits::default(),
+                    &mut WorkBudget::new(GRANT),
+                    &CANCEL,
+                )? {
                     DvbStep::Yield => {}
                     DvbStep::Action(action) => dvb(records, action),
                     DvbStep::Refused(error) => {
@@ -700,7 +710,11 @@ fn ts_dvb(case: &Case<'_>, player: &mut Player<ByteSource>, records: &mut Record
     }
     receiver.finish_input();
     if !matches!(
-        receiver.poll(&mut WorkBudget::new(GRANT), &CANCEL)?,
+        receiver.poll(
+            BitmapQueueLimits::default(),
+            &mut WorkBudget::new(GRANT),
+            &CANCEL
+        )?,
         DvbStep::Finished
     ) {
         return Err("DVB bridge did not drain".into());

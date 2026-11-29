@@ -2,6 +2,7 @@ use crate::subtitle_receivers::dvd_next;
 use crate::support::sequential::*;
 use crate::support::*;
 use std::sync::atomic::AtomicBool;
+use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::{
     bitmap as bitmap_bridge, matroska as matroska_feed, ts::dvb as dvb_ts,
 };
@@ -132,7 +133,9 @@ fn vobsub_track_without_codec_private_decodes_with_the_receiver_defaults() {
         .provide(input)
         .unwrap_or_else(|e| panic!("{:?}", e.error));
     let output = dvd_next(&mut receiver, 1).unwrap();
-    let picture = output.packet_clock_picture().unwrap();
+    let picture = output
+        .packet_clock_picture(BitmapQueueLimits::default())
+        .unwrap();
     assert_eq!(picture.start_ns, 9_000_000);
     assert_eq!(picture.canvas, None);
     assert_eq!(picture.picture.row(1).unwrap(), &[1]);
@@ -288,7 +291,9 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
             match pgs.step(&mut WorkBudget::new(1), &off()).unwrap() {
                 PgsStep::Yield => {}
                 PgsStep::Output(output) => {
-                    if let Some(PgsQueueAction::Show(picture)) = output.packet_clock_action() {
+                    if let Some(PgsQueueAction::Show(picture)) =
+                        output.packet_clock_action(BitmapQueueLimits::default())
+                    {
                         assert_eq!(picture.start_ns, 0);
                         assert_eq!(output.packet.input().duration, Some(25_000_000));
                         assert_eq!(pgs_count, pgs_segments.len());
@@ -318,7 +323,9 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
     dvd.provide(dvd_input)
         .unwrap_or_else(|e| panic!("{:?}", e.error));
     let dvd_output = dvd_next(&mut dvd, 1).unwrap();
-    let queued = dvd_output.packet_clock_picture().unwrap();
+    let queued = dvd_output
+        .packet_clock_picture(BitmapQueueLimits::default())
+        .unwrap();
     assert_eq!(queued.start_ns, 9_000_000);
     assert_eq!(queued.canvas, Some([720, 480]));
     assert_eq!(queued.picture.row(1).unwrap(), &[1]);
@@ -357,7 +364,15 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
             assert_eq!(source.container_position().unwrap().source, ID);
         }
         let mut work = WorkBudget::new(u64::MAX);
-        match input.decode(&mut decoder, &mut work, &off()).unwrap() {
+        match input
+            .decode(
+                &mut decoder,
+                BitmapQueueLimits::default(),
+                &mut work,
+                &off(),
+            )
+            .unwrap()
+        {
             MatroskaDvbStep::Action(dvb_ts::DvbQueueAction::Show(picture)) => {
                 assert_eq!(picture.start_ns, 19_000_000);
                 assert_eq!(
@@ -374,7 +389,14 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
                 let mut preroll = dvb_track.dvb_decoder().unwrap();
                 let mut work = WorkBudget::new(u64::MAX);
                 assert!(matches!(
-                    input.decode(&mut preroll, &mut work, &off()).unwrap(),
+                    input
+                        .decode(
+                            &mut preroll,
+                            BitmapQueueLimits::default(),
+                            &mut work,
+                            &off()
+                        )
+                        .unwrap(),
                     MatroskaDvbStep::Decoded
                 ));
             }
@@ -396,6 +418,7 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
     assert!(matches!(
         shown.decode(
             &mut decoder,
+            BitmapQueueLimits::default(),
             &mut WorkBudget::new(u64::MAX),
             &AtomicBool::new(true)
         ),
@@ -404,7 +427,12 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
     assert!(decoder.has_kept_packet());
     assert!(matches!(
         cleared
-            .decode(&mut decoder, &mut WorkBudget::new(u64::MAX), &off())
+            .decode(
+                &mut decoder,
+                BitmapQueueLimits::default(),
+                &mut WorkBudget::new(u64::MAX),
+                &off()
+            )
             .unwrap(),
         MatroskaDvbStep::Action(dvb_ts::DvbQueueAction::Clear { at_ns: 94_000_000 })
     ));
@@ -635,7 +663,7 @@ fn matroska_bitmap_probe_matches_ffmpeg_startup_clocks() {
                             PgsStep::Yield => {}
                             PgsStep::Output(event) => {
                                 if let Some(PgsQueueAction::Show(picture)) =
-                                    event.packet_clock_action()
+                                    event.packet_clock_action(BitmapQueueLimits::default())
                                 {
                                     shown_at.push(picture.start_ns);
                                 }

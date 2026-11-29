@@ -1,8 +1,6 @@
 //! Owned packet handoff to the PGS and DVD receivers. Each output keeps its
 //! packet's owner, and unknown clocks stay unknown.
-use super::{
-    BitmapQueueAction, MAXIMUM_QUEUE_RECTANGLES, MAXIMUM_QUEUE_SIDE, queue_canvas_dimensions,
-};
+use super::{BitmapQueueAction, BitmapQueueLimits};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -180,20 +178,21 @@ pub type PgsQueueAction<'a> = BitmapQueueAction<PgsQueuePicture<'a>>;
 pub struct PgsQueuePicture<'a> {
     /// The start on the packet clock in nanoseconds: the PTS, else the DTS, else zero.
     pub start_ns: i64,
-    /// The presentation canvas in pixels, when each side lies within 160 to 8,192.
+    /// The presentation canvas in pixels, when accepted by the queue.
     pub canvas: Option<[u16; 2]>,
     rectangles: &'a [compat::pgs::Rect],
+    maximum_side: u32,
 }
 
 impl<'a> PgsQueuePicture<'a> {
-    /// The displayable rectangles: nonempty, at most 8,192 pixels on a side, and with
-    /// every pixel present.
+    /// The displayable rectangles: nonempty, within the side limit, with every
+    /// pixel present.
     pub fn rectangles(self) -> impl Iterator<Item = &'a compat::pgs::Rect> {
-        self.rectangles.iter().filter(|r| {
+        self.rectangles.iter().filter(move |r| {
             r.width > 0
                 && r.height > 0
-                && u32::from(r.width) <= MAXIMUM_QUEUE_SIDE
-                && u32::from(r.height) <= MAXIMUM_QUEUE_SIDE
+                && u32::from(r.width) <= self.maximum_side
+                && u32::from(r.height) <= self.maximum_side
                 && r.stride >= r.width
                 && r.pixels().len()
                     >= usize::from(r.stride) * (usize::from(r.height) - 1) + usize::from(r.width)
@@ -205,7 +204,7 @@ impl<M> PgsOutput<M> {
     /// Project the receiver's first event to the packet-clock bitmap
     /// queue. A zero-rectangle event clears the track. An absent event or an
     /// event whose rectangles cannot be displayed leaves the queue unchanged.
-    pub fn packet_clock_action(&self) -> Option<PgsQueueAction<'_>> {
+    pub fn packet_clock_action(&self, limits: BitmapQueueLimits) -> Option<PgsQueueAction<'_>> {
         let event = self.decoded.subtitle()?;
         let start_ns = packet_queue_start_ns(self.packet.input().clock);
         let rectangles = event.rectangles();
@@ -213,12 +212,14 @@ impl<M> PgsOutput<M> {
             return Some(PgsQueueAction::Clear { at_ns: start_ns });
         }
         let [width, height] = self.decoded.canvas;
-        let canvas =
-            queue_canvas_dimensions(u32::from(width), u32::from(height)).then_some([width, height]);
+        let canvas = limits
+            .accepts_canvas(u32::from(width), u32::from(height))
+            .then_some([width, height]);
         let picture = PgsQueuePicture {
             start_ns,
             canvas,
-            rectangles: &rectangles[..rectangles.len().min(MAXIMUM_QUEUE_RECTANGLES)],
+            rectangles: &rectangles[..rectangles.len().min(limits.maximum_rectangles.get())],
+            maximum_side: limits.maximum_side,
         };
         picture
             .rectangles()
@@ -499,11 +500,11 @@ impl<M> DvdOutput<M> {
     /// then zero. The queue ends a picture when its track is superseded or
     /// cleared. Use `presentation` for DVD's explicit display offsets. The
     /// canvas is the configuration's, when the queue can place pictures on it.
-    pub fn packet_clock_picture(&self) -> Option<DvdQueuePicture<'_>> {
+    pub fn packet_clock_picture(&self, limits: BitmapQueueLimits) -> Option<DvdQueuePicture<'_>> {
         let picture = self.picture.as_ref()?;
         Some(DvdQueuePicture {
             start_ns: packet_queue_start_ns(self.packet.input().clock),
-            canvas: self.canvas.filter(|&[w, h]| queue_canvas_dimensions(w, h)),
+            canvas: self.canvas.filter(|&[w, h]| limits.accepts_canvas(w, h)),
             picture,
         })
     }

@@ -1,5 +1,6 @@
 use crate::support::sequential::*;
 use crate::support::*;
+use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::{bitmap as bitmap_bridge, text as text_bridge};
 use triergon_core::{Budget, Bytes, Error as C, SourceCapabilities, Time, WorkBudget};
 use triergon_playback::{ByteSource, mp4::Mp4Event};
@@ -302,7 +303,9 @@ fn pgs_compatibility_bridge_keeps_the_first_event_and_fences_packet_owners() {
     assert_eq!(event.pts_microseconds, Some(100_000));
     assert_eq!(event.rectangles().len(), 1);
     assert_eq!(event.rectangles()[0].pixels().as_ref(), &[1, 2]);
-    let Some(PgsQueueAction::Show(picture)) = retained.packet_clock_action() else {
+    let Some(PgsQueueAction::Show(picture)) =
+        retained.packet_clock_action(BitmapQueueLimits::default())
+    else {
         panic!("PGS queue picture");
     };
     assert_eq!(picture.start_ns, 100_000_000);
@@ -383,7 +386,7 @@ fn pgs_packet_clock_queue_distinguishes_a_clear_from_no_output() {
                 _ => panic!("expected demux PES output"),
             }
         };
-        let action = output.packet_clock_action();
+        let action = output.packet_clock_action(BitmapQueueLimits::default());
         if index == 0 {
             assert!(action.is_none());
         } else {
@@ -622,13 +625,20 @@ fn dvd_presentation_preserves_precise_pts_and_explicit_clear() {
         );
         assert!(!presentation.picture.forced);
         assert_eq!(presentation.picture.row(1).unwrap(), &[1]);
-        let queued = out.packet_clock_picture().unwrap();
+        let queued = out
+            .packet_clock_picture(BitmapQueueLimits::default())
+            .unwrap();
         assert_eq!(queued.canvas, Some([720, 480]));
         assert_eq!(queued.start_ns, start_ns);
         assert_eq!(queued.picture.palette(), presentation.picture.palette());
         // The queue places nothing on a canvas it cannot use.
         out.canvas = Some([159, 480]);
-        assert_eq!(out.packet_clock_picture().unwrap().canvas, None);
+        assert_eq!(
+            out.packet_clock_picture(BitmapQueueLimits::default())
+                .unwrap()
+                .canvas,
+            None
+        );
         drop((out, receiver));
         assert_eq!(b.used(), Budget::control_storage_bytes());
     }
@@ -680,7 +690,10 @@ fn dvd_stop_only_packet_produces_no_packet_clock_picture() {
         .unwrap_or_else(|e| panic!("{:?}", e.error));
     let out = dvd_next(&mut receiver, 32).unwrap();
     assert!(out.picture.is_none());
-    assert!(out.packet_clock_picture().is_none());
+    assert!(
+        out.packet_clock_picture(BitmapQueueLimits::default())
+            .is_none()
+    );
 }
 
 #[test]

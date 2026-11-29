@@ -178,8 +178,9 @@ fn submit_teletext(
 }
 ```
 
-**Bitmaps.** The packet-clock queue adapters expose up to eight rectangles
-in decoder order with a canvas from 160 to 8,192 pixels per side. A missing
+**Bitmaps.** Supply `BitmapQueueLimits` to the PGS and DVD queue projections
+and to DVB decoding. The defaults expose up to eight rectangles in decoder
+order with a canvas from 160 to 8,192 pixels per side. A missing
 presentation and decode clock gives a packet-clock time of zero.
 `PgsOutput::packet_clock_action` and `DvdOutput::packet_clock_picture` return
 an optional action or picture directly. `Mp4DvdSetup` reads the

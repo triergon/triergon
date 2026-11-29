@@ -1,4 +1,5 @@
 use std::sync::atomic::AtomicBool;
+use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::ts::dvb::{
     DvbQueueAction, DvbServiceSelection, DvbStep, DvbTsBridge,
 };
@@ -97,7 +98,14 @@ fn decode(bridge: &mut DvbTsBridge, pes: Output) -> Seen {
     let cancel = AtomicBool::new(false);
     assert!(bridge.push(&mut Some(pes)).unwrap());
     for polls in 0..100_000 {
-        match bridge.poll(&mut WorkBudget::new(1), &cancel).unwrap() {
+        match bridge
+            .poll(
+                BitmapQueueLimits::default(),
+                &mut WorkBudget::new(1),
+                &cancel,
+            )
+            .unwrap()
+        {
             DvbStep::Yield => {}
             DvbStep::NeedPacket => return Seen::Nothing,
             DvbStep::Refused(error) => return Seen::Refused(error),
@@ -208,7 +216,13 @@ fn selected_ts_service_reaches_the_bitmap_queue() {
         }
         bridge.finish_input();
         assert!(matches!(
-            bridge.poll(&mut WorkBudget::new(1), &cancel).unwrap(),
+            bridge
+                .poll(
+                    BitmapQueueLimits::default(),
+                    &mut WorkBudget::new(1),
+                    &cancel
+                )
+                .unwrap(),
             DvbStep::Finished
         ));
         drop(bridge);
@@ -340,7 +354,13 @@ fn ts_bridge_accepts_a_continuation_after_a_refused_or_partial_pes() {
         assert_eq!(shown, 1);
         bridge.finish_input();
         assert!(matches!(
-            bridge.poll(&mut WorkBudget::new(1), &cancel).unwrap(),
+            bridge
+                .poll(
+                    BitmapQueueLimits::default(),
+                    &mut WorkBudget::new(1),
+                    &cancel
+                )
+                .unwrap(),
             DvbStep::Finished
         ));
     }
@@ -369,7 +389,13 @@ fn ts_bridge_reports_a_pes_the_player_discarded() {
         Seen::Discarded(triergon_core::Error::Invalid(_))
     ));
     assert!(matches!(
-        bridge.poll(&mut WorkBudget::new(1), &cancel).unwrap(),
+        bridge
+            .poll(
+                BitmapQueueLimits::default(),
+                &mut WorkBudget::new(1),
+                &cancel
+            )
+            .unwrap(),
         DvbStep::NeedPacket
     ));
 }
@@ -392,7 +418,11 @@ fn ts_bridge_retries_a_pes_refused_for_memory() {
         let taken = pool.reserve(pool.available() - room).unwrap();
         let mut taken = Some(taken);
         let pixels = loop {
-            match bridge.poll(&mut WorkBudget::new(u64::MAX), &cancel) {
+            match bridge.poll(
+                BitmapQueueLimits::default(),
+                &mut WorkBudget::new(u64::MAX),
+                &cancel,
+            ) {
                 Ok(DvbStep::Action(DvbQueueAction::Show(picture))) => {
                     break picture.rectangles().next().unwrap().pixels.to_vec();
                 }
@@ -469,7 +499,11 @@ fn refused_with_limit(bridge: &mut DvbTsBridge) -> bool {
     let cancel = AtomicBool::new(false);
     let mut refused = false;
     for _ in 0..1000 {
-        match bridge.poll(&mut WorkBudget::new(u64::MAX), &cancel) {
+        match bridge.poll(
+            BitmapQueueLimits::default(),
+            &mut WorkBudget::new(u64::MAX),
+            &cancel,
+        ) {
             Ok(DvbStep::Yield | DvbStep::Action(_)) => {}
             Err(triergon_core::Error::Limit { .. }) => refused = true,
             Ok(DvbStep::NeedPacket) => return refused,
