@@ -193,8 +193,7 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
             return Err(Error::Closed);
         };
         let selected = engine.plan.track(request.video)?;
-        if selected.snapshot.handler != *b"vide"
-            || !selected.snapshot.enabled
+        if !selected.is_enabled_video()
             || !self.player.selection.includes(TrackKey::Mp4(request.video))
         {
             return Err(Error::Invalid(
@@ -425,13 +424,8 @@ pub struct Mp4RangeSeek<'a> {
 }
 
 impl Mp4RangeSeek<'_> {
-    /// The index entry the seek lands on; the same as `landing`.
-    pub fn receipt(&self) -> &SeekLanding {
-        self.landing()
-    }
-
     /// The index entry the seek lands on.
-    pub fn landing(&self) -> &SeekLanding {
+    pub fn receipt(&self) -> &SeekLanding {
         &self.landing
     }
 

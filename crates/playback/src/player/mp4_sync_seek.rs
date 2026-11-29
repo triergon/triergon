@@ -105,7 +105,7 @@ impl Mp4SyncSeekCommand {
 
 impl<S: Source> Player<S> {
     /// Plans a source-clock seek of the indexed MP4 engine. Fails with `Invalid` for
-    /// another engine and with `Unsupported` on the demux clock.
+    /// another engine or on the demux clock.
     pub fn prepare_mp4_sync_seek(
         &self,
         request: Mp4SyncSeekRequest,
@@ -148,9 +148,7 @@ impl<S: Source> Player<S> {
 
     fn check_sync_seek_clock(&self) -> Result<()> {
         if self.clock != ClockChoice::Source {
-            return Err(Error::Unsupported(
-                "indexed seek needs exact range-backed MP4",
-            ));
+            return Err(Error::Invalid("indexed seek requires the source clock"));
         }
         Ok(())
     }
@@ -189,7 +187,7 @@ impl<'a> Mp4SyncSeekJob<'a> {
             return Err(Error::Invalid("indexed seek needs the selected video"));
         }
         let track = mp4.plan.track(request.video)?;
-        if track.snapshot.handler != *b"vide" || !track.snapshot.enabled {
+        if !track.is_enabled_video() {
             return Err(Error::Invalid("indexed seek track is not enabled video"));
         }
         let video_base = track.snapshot.base.require()?;

@@ -169,9 +169,7 @@ impl<S: Source> Player<S> {
 
     fn check_demux_seek_clock(&self) -> Result<()> {
         if self.clock != ClockChoice::Demux {
-            return Err(Error::Unsupported(
-                "demux seek requires a complete MP4 range plan",
-            ));
+            return Err(Error::Invalid("demux seek requires the demux clock"));
         }
         Ok(())
     }
@@ -219,10 +217,7 @@ impl<'a> Mp4DemuxSeekJob<'a> {
         }
         selection.validate(engine)?;
         let selected = plan.track(request.video)?;
-        if selected.snapshot.handler != *b"vide"
-            || !selected.snapshot.enabled
-            || !selection.includes(TrackKey::Mp4(request.video))
-        {
+        if !selected.is_enabled_video() || !selection.includes(TrackKey::Mp4(request.video)) {
             return Err(Error::Invalid(
                 "demux seek requires a selected MP4 video track",
             ));

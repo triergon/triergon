@@ -687,7 +687,7 @@ impl<S: Source> Player<S> {
             (Engine::Mp4(mp4), TrackKey::Mp4(id)) => mp4
                 .plan
                 .track(id)
-                .is_ok_and(|t| t.snapshot.handler == *b"vide" && t.snapshot.enabled),
+                .is_ok_and(crate::mp4::plan::PlanTrack::is_enabled_video),
             (Engine::Mp4(_), _) => false,
             _ => engine
                 .facts()?

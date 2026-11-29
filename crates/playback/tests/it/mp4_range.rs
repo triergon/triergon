@@ -73,6 +73,35 @@ fn observed_mp4_open(bytes: &[u8]) -> (mp4::OpenedMp4<Observed>, Calls, Budget) 
     .unwrap()
 }
 
+#[test]
+fn mp4_seek_preparation_rejects_the_other_clock() {
+    let data = include_bytes!("../fixtures/mp4/r-description-change.mov");
+    let (source, _) = mp4(data, View::Source, 7, 1).unwrap();
+    let (opened, _) = open(data, 7, 1).unwrap();
+    let request = Mp4DemuxSeekRequest {
+        video: 1,
+        timestamp: 0,
+        limits: triergon_isobmff::compat::mov::seek::SeekLimits::default(),
+    };
+    assert!(matches!(
+        source.prepare_mp4_demux_seek(&opened.movie, request, Selection::All),
+        Err(C::Invalid("demux seek requires the demux clock"))
+    ));
+    let (mut demux, _) = mp4(data, View::Demux, 7, 1).unwrap();
+    demux.set_clock_view(ClockChoice::Demux).unwrap();
+    let zero = Time::new(0, 1).unwrap();
+    let request = mp4::Mp4SyncSeekRequest {
+        video: 1,
+        source_time: zero,
+        audio_preroll: zero,
+        maximum_scanned_rows: 1000,
+    };
+    assert!(matches!(
+        demux.prepare_mp4_sync_seek(request, Selection::All),
+        Err(C::Invalid("indexed seek requires the source clock"))
+    ));
+}
+
 fn native_range_player(bytes: &[u8]) -> (Player<Observed>, mp4::Movie, Calls, Budget) {
     let (opened, calls, pool) = observed_mp4_open(bytes);
     let mut job = compat::mov::index(&opened.movie, PlanLimits::default()).unwrap();
@@ -821,8 +850,8 @@ fn range_media_projection_keeps_packets_and_both_seek_paths() {
             .unwrap();
         assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(3), &off()).unwrap()));
         let mut command = job.finish().unwrap();
-        assert_eq!(command.landing().selected.occurrence.track_id, 1);
-        assert_eq!(command.landing().selected.timestamp, 25_600);
+        assert_eq!(command.receipt().selected.occurrence.track_id, 1);
+        assert_eq!(command.receipt().selected.timestamp, 25_600);
         assert!(
             player
                 .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
@@ -895,8 +924,8 @@ fn range_projection_does_not_admit_a_demux_clock_for_data_tracks() {
         .unwrap();
     assert!((0..100_000).any(|_| seek.poll(&mut WorkBudget::new(3), &off()).unwrap()));
     let mut command = seek.finish().unwrap();
-    assert_eq!(command.landing().selected.occurrence.track_id, 1);
-    assert_eq!(command.landing().selected.timestamp, 25_600);
+    assert_eq!(command.receipt().selected.occurrence.track_id, 1);
+    assert_eq!(command.receipt().selected.timestamp, 25_600);
     assert!(
         player
             .apply_seek(&mut command, &mut WorkBudget::new(1), &off())

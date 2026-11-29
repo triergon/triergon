@@ -364,7 +364,7 @@ fn seek_to(
     while !job.poll(&mut work(), cancel)? {}
     let mut command = job.finish()?;
     if recovery {
-        let landing = command.landing();
+        let landing = command.receipt();
         let opus = landing.opus_recovery.ok_or("missing Opus recovery")?;
         let sample_clock = TimeBase::new(1, 48_000)?;
         let samples = opus

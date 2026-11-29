@@ -148,6 +148,10 @@ pub struct PlanTrack {
 const _: () = assert!(size_of::<PlanTrack>() <= 176);
 
 impl PlanTrack {
+    pub(crate) fn is_enabled_video(&self) -> bool {
+        self.snapshot.enabled && iso::media_kind(&self.snapshot.handler) == MediaKind::Video
+    }
+
     fn first_description(&self) -> Option<&SampleDescription> {
         self.descriptions.as_slice().first()
     }

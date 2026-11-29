@@ -114,7 +114,9 @@ or `ClockChoice::Demux`). MP4 packets carry demux times only on a plan indexed b
 **Seeking.** `Player::seek_and_select` seeks to a time on a video track: Matroska
 through its Cues, MP4 and TS by replaying from the start. MP4 plans a seek from
 its tables first: `Player::prepare_mp4_sync_seek` (source clock) or
-`prepare_mp4_demux_seek` (demux clock) give a job to `poll`. Apply the returned
+`prepare_mp4_demux_seek` (demux clock) give a job to `poll`. The two methods
+return `Error::Invalid` if the player uses the other clock. Use the seek
+command's `receipt` to inspect a range or demux landing. Apply the returned
 command with `Player::apply_mp4_sync_seek` or `Player::apply_mp4_demux_seek`,
 respectively. `mp4::Mp4RangePlayer` plays and seeks a complete file by byte ranges.
 A seek starts a new generation: outputs from before it fail `may_deliver`, and
