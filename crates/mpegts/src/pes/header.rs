@@ -109,10 +109,20 @@ impl HeaderBuffer {
 
     #[inline]
     pub(crate) fn append(&mut self, bytes: &[u8]) {
-        let end = self.used + bytes.len();
-        self.bytes[self.used..end].copy_from_slice(bytes);
-        self.used = end;
+        self.used = append_header(&mut self.bytes, self.used, bytes);
     }
+}
+
+/// Append the bytes admitted by the current grammar boundary.
+#[inline]
+pub(crate) fn append_header(
+    header: &mut [u8; super::HEADER_MAX],
+    used: usize,
+    bytes: &[u8],
+) -> usize {
+    let end = used + bytes.len();
+    header[used..end].copy_from_slice(bytes);
+    end
 }
 
 /// A PES that does not begin with the start code prefix.

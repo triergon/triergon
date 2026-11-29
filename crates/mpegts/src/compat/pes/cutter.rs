@@ -7,7 +7,8 @@
 //! a repeated or missing transport packet changes the data as it arrives.
 use super::observer::DemuxBoundary;
 use crate::pes::{
-    BodyCut, HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, stream_id, timestamp_bits,
+    BodyCut, HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, append_header, stream_id,
+    timestamp_bits,
 };
 use crate::transport::TransportPacket;
 use crate::{ParseLimits, checked_pid, limit};
@@ -180,8 +181,7 @@ impl PesCutter {
                     let boundary = *boundary;
                     let target = boundary.bytes();
                     let count = (target - self.used).min(bytes.len());
-                    self.header[self.used..self.used + count].copy_from_slice(&bytes[..count]);
-                    self.used += count;
+                    self.used = append_header(&mut self.header, self.used, &bytes[..count]);
                     bytes = &bytes[count..];
                     if self.used < target {
                         return Ok(());
