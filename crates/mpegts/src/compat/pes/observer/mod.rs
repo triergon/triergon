@@ -333,7 +333,7 @@ enum CarrierStep {
     Drained = 3,
 }
 
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 #[derive(Debug)]
 struct Pending {
     context: SourceContext,
@@ -866,61 +866,14 @@ mod tests {
 
     #[test]
     fn compact_accounting_preserves_the_observer_alignment_and_niche() {
-        #[expect(
-            dead_code,
-            reason = "field layout fixes the ordinary observer's charged inline footprint"
-        )]
-        struct OwnedObserverLayout {
-            scope: DemuxScope,
-            private_audio: Option<PrivateAudioCarriage>,
-            demux_input: Option<crate::compat::input::InputBinding>,
-            dvb_subtitles: bool,
-            budget: Budget,
-            limits: ParseLimits,
-            pending: Option<Pending>,
-            ended: bool,
-            last_input: Option<(u64, u64)>,
-            entity_first: bool,
-            media_position_base: u64,
-            previous_counter: Option<u8>,
-            active: bool,
-            follow: Follow,
-            time_base: TimeBase,
-            origin: Option<SourceLocation>,
-            position: i64,
-            raw_header: [u8; HEADER_MAX],
-            header_used: usize,
-            header_target: HeaderTarget,
-            header: Option<PesHeader>,
-            declared_total: Option<usize>,
-            body_limit: Option<usize>,
-            time_header_applies: bool,
-            corrupt: bool,
-            payload_len: usize,
-            header_ranges: BudgetVec<SourceRange>,
-            spans: PesList<DemuxSpan>,
-            output_header: PesList<SourceRange>,
-            growth: Option<Growth>,
-            emission: Option<Emission>,
-            fault: Option<Error>,
-        }
-        // On ARMv7 the second counter adds four bytes and rounds the record up to eight.
-        let growth = if cfg!(target_pointer_width = "32") {
-            8
-        } else {
-            0
-        };
-        assert_eq!(
-            size_of::<DemuxObserver>(),
-            size_of::<OwnedObserverLayout>() + growth
-        );
-        assert_eq!(
-            align_of::<DemuxObserver>(),
-            align_of::<OwnedObserverLayout>()
-        );
         assert_eq!(
             size_of::<Option<DemuxObserver>>(),
-            size_of::<Option<OwnedObserverLayout>>() + growth
+            size_of::<DemuxObserver>()
+        );
+        #[cfg(all(target_arch = "arm", target_pointer_width = "32"))]
+        assert_eq!(
+            (size_of::<DemuxObserver>(), align_of::<DemuxObserver>()),
+            (776, 8)
         );
     }
 

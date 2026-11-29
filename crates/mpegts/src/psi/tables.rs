@@ -250,7 +250,7 @@ enum Loop {
 /// Incremental parser of one PMT section's descriptor and elementary stream loops.
 // Pinning the descriptor-loop field order measured +0.000585% at worst on transport.
 #[derive(Debug)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PmtReader {
     descriptor_loop: Loop,
     streams: BudgetVec<ElementaryStream>,

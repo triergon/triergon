@@ -433,7 +433,7 @@ pub(super) enum PesRun {
     Active(SourceEpochs, u64),
 }
 
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(super) struct Lane {
     limits: ReaderLimits,
     build: Option<Build>,

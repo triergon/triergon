@@ -86,7 +86,7 @@ pub(crate) const FIRST_MAP_CONFIGURATION_EPOCH: u64 = 2;
 /// PAT and PMT and assembles the PES of one program, reporting every packet, section,
 /// table, PES and fault as a `TraceEvent` in source order. The program is given or
 /// discovered from a single-program PAT.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 #[derive(Debug)]
 pub struct TransportStream {
     feed_omissions: Option<u64>,
