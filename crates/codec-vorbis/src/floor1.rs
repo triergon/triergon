@@ -5,7 +5,6 @@ use triergon_codec::{Budget, BudgetVec, divide};
 
 use crate::DecodeError;
 use crate::codebook::Codebook;
-use crate::setup::ilog;
 use crate::tables::INVERSE_DB;
 
 /// X positions a floor 1 may list, the two implicit ends included.
@@ -29,7 +28,9 @@ pub(crate) struct Floor1 {
     /// Class of each partition, in order.
     partitions: BudgetVec<u8>,
     classes: [Class; 16],
-    multiplier: i32,
+    multiplier: u8,
+    y_bits: u8,
+    y_range: u16,
     /// Number of X positions.
     count: usize,
     x: [i32; MAX_POINTS],
@@ -77,7 +78,8 @@ impl Floor1 {
                 };
             }
         }
-        let multiplier = r.read(2) as i32 + 1;
+        let multiplier = r.read(2) as u8 + 1;
+        let (y_range, y_bits) = [(256, 8), (128, 7), (86, 7), (64, 6)][usize::from(multiplier - 1)];
         let range_bits = r.read(4);
         let mut x = [0; MAX_POINTS];
         x[1] = 1 << range_bits;
@@ -122,15 +124,13 @@ impl Floor1 {
             partitions,
             classes,
             multiplier,
+            y_bits,
+            y_range,
             count,
             x,
             order,
             neighbors,
         })
-    }
-
-    fn range(&self) -> i32 {
-        [256, 128, 86, 64][self.multiplier as usize - 1]
     }
 
     /// Reads the Y values of one channel (section 7.2.3). False if the channel is unused
@@ -151,7 +151,7 @@ impl Floor1 {
         y: &mut Points,
     ) -> Option<()> {
         let r = &mut LsbWindow::new(r);
-        let bits = ilog(self.range() as u32 - 1);
+        let bits = u32::from(self.y_bits);
         y[0] = r.read(bits) as i32;
         y[1] = r.read(bits) as i32;
         let mut points = y[2..].iter_mut();
@@ -175,7 +175,7 @@ impl Floor1 {
 
     /// Multiplies `spectrum` by the curve of the decoded `y` (section 7.2.4).
     pub(crate) fn apply(&self, y: &Points, spectrum: &mut [f32]) {
-        let range = self.range();
+        let range = i32::from(self.y_range);
         let count = self.count;
         // Step 1: unwrap the coded differences against the line prediction.
         let mut level = [0i32; MAX_POINTS];
@@ -216,7 +216,7 @@ impl Floor1 {
             };
         }
         // Step 2: draw the lines between the points that carry information, in X order.
-        let scale = |level: i32| level.clamp(0, range - 1) * self.multiplier;
+        let scale = |level: i32| level.clamp(0, range - 1) * i32::from(self.multiplier);
         let mut from = (0, scale(level[usize::from(self.order[0])]));
         for &i in &self.order[1..count] {
             let i = usize::from(i);
