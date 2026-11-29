@@ -92,17 +92,19 @@ jobs:
         run: |
           tar --zstd -xf "$RUNNER_TEMP/parity.tar.zst"
           sha256sum target/harness/identity.json
+      - name: Build the comparison driver
+        run: cargo build --locked --profile checked -p xtask
       - name: Prepare pinned fixtures
         run: |
-          cargo xtask prepare-check parity --fixtures-only ||
-            cargo xtask prepare-check parity --fixtures-only
+          target/checked/xtask prepare-check parity --fixtures-only ||
+            target/checked/xtask prepare-check parity --fixtures-only
       - name: Verify the committed MP4 range manifest
         run: git diff --exit-code -- harness/features/mp4-range/corpus.json
       - name: Verify workspace
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        run: cargo xtask check parity --shard "$SHARD/$SHARDS"
+        run: target/checked/xtask check parity --shard "$SHARD/$SHARDS"
 
   # The tests of the crates whose budget arithmetic tests pin storage sizes, on the
   # 32-bit ARMv7 gate target under user-mode QEMU, where pointers and every owner
