@@ -43,13 +43,13 @@ struct Build {
 impl Build {
     /// Retain the section, its source ranges and program entries in wire order.
     fn append(&mut self, version: &Version) -> Result<()> {
+        const MISSING: Error = Error::Invalid("complete PAT missing section");
         let number = usize::from(self.number);
-        let section = version
-            .sections
-            .as_slice()
-            .get(number)
-            .ok_or(Error::Invalid("complete PAT missing section"))?;
+        let section = version.sections.as_slice().get(number).ok_or(MISSING)?;
         if self.sources.len() == number {
+            if usize::from(section.header.section_number) != number {
+                return Err(MISSING);
+            }
             self.sources
                 .try_push(section.source.clone())
                 .map_err(|error| error.error)?;
@@ -170,7 +170,7 @@ impl PatCollector {
     /// Returns a [`PatTable`] when the section completes the current version, `Yield` when `work`
     /// is spent, and `Done` when the section is consumed without completing a table: a non-current
     /// section, a repeat, or a section that leaves its version incomplete.
-    /// Fails with `Invalid` for conflicting sections of one version, `Policy` beyond the
+    /// Fails with `Invalid` for conflicting or missing sections of one version, `Policy` beyond the
     /// program count or for a third concurrent version, `Cancelled` when `cancel`
     /// is set, or when the budget refuses the table.
     pub fn poll(

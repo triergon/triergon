@@ -114,6 +114,8 @@ The owned `DemuxPacket` and
 `spans` holds the owned span table or the compact payload in the respective form.
 `DemuxClock::project_feed` places either feed packet on the same program clock.
 
+The PAT collector publishes only after accounting for every numbered section.
+
 In the active program, `ProgramStream::language` returns the first well-formed
 ISO 639 code from the PMT in source order. The descriptor iterator preserves
 every coded language and its role.

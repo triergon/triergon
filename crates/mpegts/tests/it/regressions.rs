@@ -6,7 +6,9 @@ use triergon_core::{
     Step, Time, WorkBudget,
 };
 use triergon_mpegts::pes::PesAssembler;
-use triergon_mpegts::psi::{PatReader, PmtReader, PsiCrc32, SectionAssembler, TableStep};
+use triergon_mpegts::psi::{
+    PatCollector, PatReader, PmtReader, PsiCrc32, SectionAssembler, TableStep,
+};
 use triergon_mpegts::transport::{
     Continuity, ContinuityOutcome, FrameState, TransportFramer, parse_transport,
 };
@@ -154,6 +156,27 @@ fn crc_and_pat_preserve_source_and_network_program_identity() {
     drop(reader);
     drop(original);
     assert_eq!(result.source.as_ref(), PAT);
+}
+
+#[test]
+fn pat_collector_refuses_a_complete_version_with_the_wrong_section_number() {
+    let pool = pool();
+    let limits = ParseLimits::default();
+    let original = section(&pool, PAT, 1);
+    let mut reader = PatReader::new(&original, &pool, limits).unwrap();
+    let TableStep::Output(mut section) = reader.poll(&mut WorkBudget::new(8), &cancel()).unwrap()
+    else {
+        panic!("PAT section did not complete");
+    };
+    section.header.section_number = 1;
+    let mut collector = PatCollector::new(pool, limits).unwrap();
+    collector.submit(section).unwrap();
+    assert_eq!(
+        collector
+            .poll(&mut WorkBudget::new(8), &cancel())
+            .unwrap_err(),
+        Error::Invalid("complete PAT missing section")
+    );
 }
 
 #[test]
