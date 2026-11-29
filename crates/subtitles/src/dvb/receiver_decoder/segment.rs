@@ -227,6 +227,12 @@ impl<'a> RegionComposition<'a> {
         })
     }
 
+    /// The receiver's admitted area, in pixels.
+    pub(super) fn pixel_count(&self) -> Option<usize> {
+        let size = usize::from(self.width) * usize::from(self.height);
+        (size != 0 && size <= 1280 * 1024).then_some(size)
+    }
+
     /// Object placements; character objects carry two colour bytes more.
     pub(super) fn objects(&self) -> impl Iterator<Item = ObjectPlacement> + 'a {
         let mut rest = self.objects;

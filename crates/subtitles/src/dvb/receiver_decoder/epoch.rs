@@ -10,9 +10,6 @@ use crate::dvb::Depth;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Error, Result};
 
-/// The largest region the receiver allocates.
-pub(super) const MAX_REGION_PIXELS: usize = 1280 * 1024;
-
 #[derive(Debug)]
 pub(super) struct Region {
     id: u8,
@@ -67,16 +64,13 @@ impl Region {
 
     /// Give the region a new size: zero pixels, and nothing drawn. A size
     /// that cannot be allocated changes nothing.
-    fn resize(&mut self, width: u16, height: u16) -> Result<()> {
-        let size = usize::from(width) * usize::from(height);
+    fn resize(&mut self, size: usize) -> Result<()> {
         if size > self.pixels.capacity() {
             self.pixels = BudgetVec::try_filled(self.pixels.budget(), 0, size)?;
         } else {
             self.pixels.try_resize(size, 0)?;
             self.pixels.as_mut_slice().fill(0);
         }
-        self.width = width;
-        self.height = height;
         self.drawn = false;
         self.values = 1;
         Ok(())
@@ -272,17 +266,16 @@ impl Epoch {
     /// The work of [`compose_region`](Self::compose_region): one unit per
     /// pixel cleared for a new size and per pixel filled.
     pub(super) fn composition_work(&self, composition: &RegionComposition<'_>) -> u64 {
-        let size = u64::from(composition.width) * u64::from(composition.height);
-        if size == 0 || size > MAX_REGION_PIXELS as u64 {
+        let Some(size) = composition.pixel_count() else {
             return 0;
-        }
+        };
         let resized = self
             .regions
             .as_slice()
             .iter()
             .find(|r| r.id == composition.id)
             .is_none_or(|r| (r.width, r.height) != (composition.width, composition.height));
-        size * (u64::from(resized) + u64::from(composition.fill))
+        size as u64 * (u64::from(resized) + u64::from(composition.fill))
     }
 
     /// Create or update a region. A new size clears its pixels and makes it
@@ -291,10 +284,9 @@ impl Epoch {
     /// the receiver's pixel limit, stops the packet; one that cannot be
     /// allocated is refused and changes nothing.
     pub(super) fn compose_region(&mut self, composition: &RegionComposition<'_>) -> Result<Flow> {
-        let size = usize::from(composition.width) * usize::from(composition.height);
-        if size == 0 || size > MAX_REGION_PIXELS {
+        let Some(size) = composition.pixel_count() else {
             return Ok(Flow::Stop);
-        }
+        };
         let placements = composition.objects().count();
         // A composition that cannot be allocated is refused before it changes
         // anything.
@@ -317,7 +309,9 @@ impl Epoch {
             .objects
             .try_reserve_exact(placements.saturating_sub(region.objects.len()))?;
         if (region.width, region.height) != (composition.width, composition.height) {
-            region.resize(composition.width, composition.height)?;
+            region.resize(size)?;
+            region.width = composition.width;
+            region.height = composition.height;
         }
         region.depth = composition.depth;
         region.values = region

@@ -4,8 +4,7 @@
 //! allocation when their geometry depends on current regions.
 
 use super::epoch::{
-    CLUT_BYTES, Epoch, Holdings, MAX_REGION_PIXELS, OBJECT_SET_BYTES, PLACEMENT_BYTES,
-    REGION_BYTES, RegionHoldings,
+    CLUT_BYTES, Epoch, Holdings, OBJECT_SET_BYTES, PLACEMENT_BYTES, REGION_BYTES, RegionHoldings,
 };
 use super::palette::Census;
 use super::segment::{PageComposition, Placement, RegionComposition, Segments};
@@ -203,12 +202,10 @@ impl Plan<'_> {
     }
 
     /// `false` where the composition stops the packet.
-    // Sharing the region-size calculation with allocation adds 200 instructions on a large DVB exposure.
     fn compose(&mut self, region: &RegionComposition<'_>) -> Result<bool> {
-        let size = usize::from(region.width) * usize::from(region.height);
-        if size == 0 || size > MAX_REGION_PIXELS {
+        let Some(size) = region.pixel_count() else {
             return Ok(false);
-        }
+        };
         let placements = region.objects().count();
         let values = usize::from(region.depth.maximum()) + 1;
         if placements != 0 && !self.held.object_set {
@@ -222,12 +219,7 @@ impl Plan<'_> {
             self.tally
                 .reserve(&mut held.objects, target, PLACEMENT_BYTES);
             held.objects.0 = placements;
-            if size > held.pixels.1 {
-                // A new allocation, filled before the old one is freed.
-                self.tally.allocate(size);
-                self.tally.free(held.pixels.1);
-                held.pixels.1 = size;
-            }
+            self.tally.reserve(&mut held.pixels, size, 1);
             held.pixels.0 = size;
             held.values = held.values.max(values);
         } else {
