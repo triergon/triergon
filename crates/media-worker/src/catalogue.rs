@@ -166,7 +166,7 @@ impl<'a> Dictionary<'a> {
     }
     /// Folds the entries in key order into `digest` and, with `out`, writes them as
     /// JSON pairs.
-    fn output(&self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
+    fn output(&mut self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
         match self {
             Self::Empty => {
                 fold(digest, 0);
@@ -183,14 +183,12 @@ impl<'a> Dictionary<'a> {
                 }
             }
             Self::Rows(rows) => {
-                let mut order: Vec<_> = (0..rows.len()).collect();
-                order.sort_unstable_by(|a, b| rows[*a].0.cmp(&rows[*b].0));
+                rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 fold(digest, rows.len() as u64);
                 if let Some(o) = out.as_deref_mut() {
                     o.push('[');
                 }
-                for (i, n) in order.into_iter().enumerate() {
-                    let (k, v) = &rows[n];
+                for (i, (k, v)) in rows.iter().enumerate() {
                     fold_bytes(digest, k.as_bytes());
                     fold_bytes(digest, v.as_bytes());
                     if let Some(o) = out.as_deref_mut() {
@@ -432,7 +430,7 @@ impl<'a> CatalogueView<'a> {
     }
     /// Folds the catalogue into `digest` and, with `out`, appends it as the trace's
     /// `catalogue` member.
-    pub fn output(&self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
+    pub fn output(&mut self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
         if let Some(o) = out.as_deref_mut() {
             o.push_str(",\"catalogue\":{\"global\":");
         }
@@ -441,7 +439,7 @@ impl<'a> CatalogueView<'a> {
         if let Some(o) = out.as_deref_mut() {
             o.push_str(",\"tracks\":[");
         }
-        for (i, (_, disposition, tags)) in self.tracks.iter().enumerate() {
+        for (i, (_, disposition, tags)) in self.tracks.iter_mut().enumerate() {
             fold(digest, u64::from(*disposition));
             if let Some(o) = out.as_deref_mut() {
                 if i != 0 {
@@ -458,7 +456,7 @@ impl<'a> CatalogueView<'a> {
         if let Some(o) = out.as_deref_mut() {
             o.push_str("],\"chapters\":[");
         }
-        for (i, c) in self.chapters.iter().enumerate() {
+        for (i, c) in self.chapters.iter_mut().enumerate() {
             let id = c.source.uid()?;
             let start = i64::try_from(c.source.start_ns()?)?;
             let end = c
@@ -489,7 +487,7 @@ impl<'a> CatalogueView<'a> {
         if let Some(o) = out.as_deref_mut() {
             o.push_str("],\"attachments\":[");
         }
-        for (i, a) in self.attachments.iter().enumerate() {
+        for (i, a) in self.attachments.iter_mut().enumerate() {
             if let Some(o) = out.as_deref_mut() {
                 if i != 0 {
                     o.push(',');
@@ -527,7 +525,7 @@ mod tests {
         assert_eq!(track.language.as_ref(), legacy);
         assert_eq!(track.language_bcp47.as_deref(), bcp47);
         assert_eq!(track.effective_language(), bcp47.unwrap_or(legacy));
-        let view = CatalogueView::new(&demux).unwrap();
+        let mut view = CatalogueView::new(&demux).unwrap();
         let mut actual = String::new();
         view.tracks[0].2.output(Some(&mut actual), &mut 0).unwrap();
         let expected = language_tag.map_or_else(
