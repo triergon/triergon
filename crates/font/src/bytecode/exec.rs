@@ -581,14 +581,13 @@ impl Machine<'_> {
 
     /// Touches point `p` in the directions the freedom vector has.
     fn touch(&mut self, zone: usize, p: usize) {
-        let (fx, fy) = (self.state.freedom.x != 0, self.state.freedom.y != 0);
-        let flags = &mut self.zone_mut(zone).flags.as_mut_slice()[p];
-        if fx {
-            *flags |= TOUCHED_X;
-        }
-        if fy {
-            *flags |= TOUCHED_Y;
-        }
+        let mask = self.touch_mask();
+        self.zone_mut(zone).flags.as_mut_slice()[p] |= mask;
+    }
+
+    fn touch_mask(&self) -> u8 {
+        let freedom = self.state.freedom;
+        (u8::from(freedom.x != 0) * TOUCHED_X) | (u8::from(freedom.y != 0) * TOUCHED_Y)
     }
 
     fn set_vector(&mut self, projection: bool, v: Vector) {
@@ -784,14 +783,8 @@ impl Machine<'_> {
             0x27 => self.align_points(),
             0x29 => {
                 if let Some(p) = self.pop_point(0) {
-                    let mut clear = 0;
-                    if self.state.freedom.x != 0 {
-                        clear |= TOUCHED_X;
-                    }
-                    if self.state.freedom.y != 0 {
-                        clear |= TOUCHED_Y;
-                    }
-                    self.zone_mut(0).flags.as_mut_slice()[p] &= !clear;
+                    let mask = self.touch_mask();
+                    self.zone_mut(0).flags.as_mut_slice()[p] &= !mask;
                 }
             }
             0x2E | 0x2F => {
