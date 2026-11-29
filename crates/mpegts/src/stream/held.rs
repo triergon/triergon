@@ -333,9 +333,11 @@ impl TransportStream {
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<Option<Pes>>> {
         if retain {
-            assembler.poll_source::<true>(work, cancel)
+            assembler.poll(work, cancel).map(|step| step.map(Some))
         } else {
-            assembler.poll_source::<false>(work, cancel)
+            assembler
+                .poll_source::<()>(work, cancel)
+                .map(|step| step.map(|()| None))
         }
     }
 

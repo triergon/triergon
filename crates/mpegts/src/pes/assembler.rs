@@ -153,6 +153,43 @@ pub(crate) const UNBOUNDED_NON_VIDEO: Error = Error::Invalid("unbounded non-vide
 /// Payload after the declared end of a finite PES, in the carrier that completes it.
 pub(crate) const FINITE_SURPLUS: Error = Error::Invalid("bytes beyond finite PES");
 
+/// Body assembly either retains the original spans or validates without publishing them.
+pub(crate) trait BodyOutput: Sized {
+    const RETAIN: bool;
+    fn emit(assembler: &mut PesAssembler, header: PesHeader) -> Self;
+}
+
+impl BodyOutput for Pes {
+    const RETAIN: bool = true;
+
+    #[inline]
+    fn emit(assembler: &mut PesAssembler, header: PesHeader) -> Self {
+        Self {
+            pid: assembler.pid,
+            header,
+            epochs: assembler.epochs,
+            elementary_offset: assembler.elementary_offset,
+            byte_run_epoch: assembler.byte_run_epoch,
+            payload_len: assembler.payload_len,
+            header_source_ranges: std::mem::replace(
+                &mut assembler.header_ranges,
+                BudgetVec::new(&assembler.budget),
+            ),
+            spans: std::mem::replace(&mut assembler.spans, BudgetVec::new(&assembler.budget)),
+        }
+    }
+}
+
+impl BodyOutput for () {
+    const RETAIN: bool = false;
+
+    #[inline]
+    fn emit(assembler: &mut PesAssembler, _header: PesHeader) {
+        assembler.header_ranges.clear();
+        assembler.validated_spans = 0;
+    }
+}
+
 impl PesAssembler {
     /// An assembler for `pid`, charging retained tables to `budget` and bounded by `limits`.
     ///
@@ -367,7 +404,7 @@ impl PesAssembler {
         if self.total != Some(self.seen) {
             return Ok(None);
         }
-        self.emit::<true>()
+        self.emit::<Pes>().map(Some)
     }
 
     /// Capacity before a finite PES completes and needs ordinary publication.
@@ -406,7 +443,7 @@ impl PesAssembler {
         self.record_body_carriers(1, count);
         let completed = self.total == Some(self.seen);
         if completed {
-            self.emit::<false>()?;
+            self.emit::<()>()?;
         }
         Ok(Some(completed))
     }
@@ -453,23 +490,18 @@ impl PesAssembler {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<Pes>> {
-        Ok(match self.poll_source::<true>(work, cancel)? {
-            AssemblyStep::Output(Some(pes)) => AssemblyStep::Output(pes),
-            AssemblyStep::Output(None) => return Err(Error::Internal("missing source PES")),
-            AssemblyStep::Yield => AssemblyStep::Yield,
-            AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
-            AssemblyStep::Finished => AssemblyStep::Finished,
-        })
+        self.poll_source::<Pes>(work, cancel)
     }
-    pub(crate) fn poll_source<const RETAIN: bool>(
+
+    pub(crate) fn poll_source<O: BodyOutput>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Option<Pes>>> {
+    ) -> Result<AssemblyStep<O>> {
         if let Some(error) = self.fault {
             return Err(error);
         }
-        let result = self.poll_inner::<RETAIN>(work, cancel);
+        let result = self.poll_inner::<O>(work, cancel);
         if let Err(error) = result.as_ref()
             && !crate::retryable(*error)
         {
@@ -486,30 +518,13 @@ impl PesAssembler {
         self.fault = Some(FINITE_SURPLUS);
     }
 
-    // Selecting the emitted type through a trait added 0.425% to LATM seek instructions.
-    fn emit<const RETAIN: bool>(&mut self) -> Result<Option<Pes>> {
+    fn emit<O: BodyOutput>(&mut self) -> Result<O> {
         let next = self
             .elementary_offset
             .checked_add(self.payload_len as u64)
             .ok_or(Error::Overflow)?;
         let header = self.header.take().ok_or(Error::Truncated)?;
-        let result = RETAIN.then(|| Pes {
-            pid: self.pid,
-            header,
-            epochs: self.epochs,
-            elementary_offset: self.elementary_offset,
-            byte_run_epoch: self.byte_run_epoch,
-            payload_len: self.payload_len,
-            header_source_ranges: std::mem::replace(
-                &mut self.header_ranges,
-                BudgetVec::new(&self.budget),
-            ),
-            spans: std::mem::replace(&mut self.spans, BudgetVec::new(&self.budget)),
-        });
-        if !RETAIN {
-            self.header_ranges.clear();
-            self.validated_spans = 0;
-        }
+        let result = O::emit(self, header);
         self.elementary_offset = next;
         self.active = false;
         self.raw_header.reset();
@@ -700,11 +715,11 @@ impl PesAssembler {
         clippy::expect_used,
         reason = "error returns in the body loop +0.09 to +0.13%, cold refusals +0.179%"
     )]
-    fn poll_inner<const RETAIN: bool>(
+    fn poll_inner<O: BodyOutput>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Option<Pes>>> {
+    ) -> Result<AssemblyStep<O>> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -720,7 +735,7 @@ impl PesAssembler {
                 // A completed finite PES consumes its current payload. Release the
                 // input slot before publishing, so the caller can supply the next.
                 self.payload = None;
-                return self.emit::<RETAIN>().map(AssemblyStep::Output);
+                return self.emit::<O>().map(AssemblyStep::Output);
             }
             if self.active
                 && self.header.is_none()
@@ -806,7 +821,7 @@ impl PesAssembler {
                     if !self.active {
                         Ok(AssemblyStep::Finished)
                     } else if self.total.is_none() && self.header.is_some() {
-                        self.emit::<RETAIN>().map(AssemblyStep::Output)
+                        self.emit::<O>().map(AssemblyStep::Output)
                     } else {
                         Err(Error::Truncated)
                     }
@@ -818,7 +833,7 @@ impl PesAssembler {
                 if pending.pusi {
                     if self.active {
                         if self.total.is_none() && self.header.is_some() {
-                            return self.emit::<RETAIN>().map(AssemblyStep::Output);
+                            return self.emit::<O>().map(AssemblyStep::Output);
                         }
                         return Err(Error::Truncated);
                     }
@@ -907,7 +922,7 @@ impl PesAssembler {
             // A carrier's body is consumed monotonically. Its first byte
             // opens one span, and later grants extend the same span.
             let merge = pending.body_span;
-            let spans = if RETAIN {
+            let spans = if O::RETAIN {
                 self.spans.len()
             } else {
                 self.validated_spans
@@ -916,7 +931,7 @@ impl PesAssembler {
                 if spans == self.limits.source_spans {
                     return Err(Error::Policy("MPEG-TS source span count"));
                 }
-                if RETAIN
+                if O::RETAIN
                     && (matches!(self.span_growth, SpanGrowth::Audit(_))
                         || (self.unbounded_adts
                             && self.header.as_ref().is_some_and(|header| {
@@ -929,7 +944,7 @@ impl PesAssembler {
                 }
             }
             let count = (maximum as u64).min(work.remaining()) as usize;
-            if !RETAIN {
+            if !O::RETAIN {
                 if !merge {
                     self.validated_spans += 1;
                 }

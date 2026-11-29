@@ -327,7 +327,7 @@ impl PayloadFeed {
             )
             .unwrap();
         assert!(matches!(
-            assembler.poll_source::<false>(&mut work, &cancel).unwrap(),
+            assembler.poll_source::<()>(&mut work, &cancel).unwrap(),
             AssemblyStep::NeedPayload
         ));
         let mut observer = DemuxObserver::new_registered(
@@ -644,7 +644,7 @@ fn rejected_pes_payload_stays_available_for_a_drained_retry() {
     assert!(matches!(
         feed.stream.routes.as_mut_slice()[0]
             .assembler
-            .poll_source::<false>(&mut work, &AtomicBool::new(false))
+            .poll_source::<()>(&mut work, &AtomicBool::new(false))
             .unwrap(),
         AssemblyStep::NeedPayload
     ));
