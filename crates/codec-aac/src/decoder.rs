@@ -1,7 +1,7 @@
 //! raw_data_block() decoding: element parsing, channel mapping, per-channel state and
 //! output assembly.
 
-use crate::cce::CouplingPoint;
+use crate::cce::{Channel, CouplingPoint};
 use crate::compat::ffmpeg::{
     Policy, extensions::Policy as ExtensionPolicy, layout::Policy as RawLayout,
 };
@@ -989,9 +989,11 @@ impl Core {
                     &mut element.ch[channel],
                     &mut frame.planes[usize::from(plane)],
                     &self.cce,
-                    element.kind,
-                    element.bs_tag,
-                    channel,
+                    Channel {
+                        kind: element.kind,
+                        tag: element.bs_tag,
+                        index: channel,
+                    },
                 );
             }
         }
@@ -1019,9 +1021,11 @@ impl Core {
                         &mut e.ch[channel],
                         out,
                         &self.cce,
-                        kind,
-                        e.bs_tag,
-                        channel,
+                        Channel {
+                            kind,
+                            tag: e.bs_tag,
+                            index: channel,
+                        },
                     );
                 } else if e.kind == ElementId::Cpe {
                     out[..1024].fill(0.0);
@@ -1100,27 +1104,21 @@ impl Core {
 
 /// Per-channel processing after spectral decoding and stereo tools:
 /// prediction / LTP / coupling / TNS / filterbank.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the channel, its element's identity and the shared filterbank and coupling state"
-)]
-pub(crate) fn process_channel(
+fn process_channel(
     fb: &mut Filterbank,
     cfg: &CoreCfg,
     cd: &mut ChannelData,
     st: &mut ChannelState,
     out: &mut [f32],
     cce: &[Charged<Box<crate::cce::CceState>>],
-    kind: ElementId,
-    tag: u8,
-    ch_in_elem: usize,
+    channel: Channel,
 ) {
     if let Prediction::Ltp(l) = &mut st.prediction {
         ltp::apply(l, fb, cd, st.prev_shape, cfg);
     }
-    crate::cce::apply_spectral(cce, kind, tag, ch_in_elem, cd, CouplingPoint::BeforeTns);
+    crate::cce::apply_spectral(cce, channel, cd, CouplingPoint::BeforeTns);
     apply_tns(cd, cfg);
-    crate::cce::apply_spectral(cce, kind, tag, ch_in_elem, cd, CouplingPoint::AfterTns);
+    crate::cce::apply_spectral(cce, channel, cd, CouplingPoint::AfterTns);
     let info = cd.info;
     fb.synth(
         &cd.coef,
@@ -1133,7 +1131,7 @@ pub(crate) fn process_channel(
     if let Prediction::Ltp(l) = &mut st.prediction {
         ltp::update(l, out, &st.overlap);
     }
-    crate::cce::apply_time(cce, kind, tag, ch_in_elem, &mut out[..1024]);
+    crate::cce::apply_time(cce, channel, &mut out[..1024]);
     st.prev_shape = info.window_shape;
 }
 

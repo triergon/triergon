@@ -19,12 +19,42 @@ const CC_SCALE: [f64; 4] = [
     2.0,
 ];
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Target {
-    pub is_cpe: bool,
-    pub tag: u8,
-    pub l: bool,
-    pub r: bool,
+/// The element and channel addressed by a coupling target.
+#[derive(Clone, Copy)]
+pub(crate) struct Channel {
+    pub(crate) kind: ElementId,
+    pub(crate) tag: u8,
+    pub(crate) index: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+enum Gains {
+    #[default]
+    Single,
+    Shared,
+    Right,
+    Left,
+    Separate,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Target {
+    tag: u8,
+    gains: Gains,
+}
+
+impl Target {
+    fn read(br: &mut CachedBitReader<'_>) -> Self {
+        let pair = br.bit();
+        let tag = br.read(4) as u8;
+        let gains = if pair {
+            [Gains::Shared, Gains::Right, Gains::Left, Gains::Separate][br.read(2) as usize]
+        } else {
+            Gains::Single
+        };
+        Self { tag, gains }
+    }
 }
 
 /// Where the coupling signal is added to its target.
@@ -38,15 +68,15 @@ pub(crate) enum CouplingPoint {
 
 #[derive(Debug)]
 pub(crate) struct CceState {
-    pub tag: u8,
-    pub point: Option<CouplingPoint>,
-    pub targets: BudgetVec<Target>,
+    tag: u8,
+    pub(crate) point: Option<CouplingPoint>,
+    targets: BudgetVec<Target>,
     /// gains[list][g * MAX_SFB + sfb]; for independent coupling only [list][0] is used.
-    pub gains: BudgetVec<[f32; 8 * MAX_SFB]>,
-    pub cd: Charged<Box<ChannelData>>,
-    pub overlap: [f32; 1024],
-    pub prev_shape: WindowShape,
-    pub time: [f32; 1024],
+    gains: BudgetVec<[f32; 8 * MAX_SFB]>,
+    cd: Charged<Box<ChannelData>>,
+    overlap: [f32; 1024],
+    prev_shape: WindowShape,
+    time: [f32; 1024],
 }
 
 impl CceState {
@@ -95,18 +125,8 @@ pub(crate) fn parse_cce<F: Framing>(
     c.targets.try_resize(n, Target::default())?;
     let mut lists = 0;
     for target in c.targets.iter_mut() {
-        lists += 1;
-        let is_cpe = br.bit();
-        let tag = br.read(4) as u8;
-        let (mut l, mut r) = (false, false);
-        if is_cpe {
-            l = br.bit();
-            r = br.bit();
-            if l && r {
-                lists += 1;
-            }
-        }
-        *target = Target { is_cpe, tag, l, r };
+        *target = Target::read(br);
+        lists += 1 + usize::from(target.gains == Gains::Separate);
     }
     let after_tns = br.bit();
     let point = match (independent, after_tns) {
@@ -170,27 +190,24 @@ pub(crate) fn parse_cce<F: Framing>(
     Ok(())
 }
 
-/// For each target channel (element index ei, channel ch) find the gain list index.
-fn list_for(c: &CceState, kind: ElementId, tag: u8, ch: usize) -> Option<usize> {
-    let mut idx = 0;
-    for t in c.targets.iter() {
-        let tkind = if t.is_cpe {
-            ElementId::Cpe
-        } else {
+/// Gain list of the first target matching the element and tag.
+fn list_for(c: &CceState, channel: Channel) -> Option<usize> {
+    let mut index = 0;
+    for target in c.targets.iter() {
+        let kind = if target.gains == Gains::Single {
             ElementId::Sce
+        } else {
+            ElementId::Cpe
         };
-        if tkind == kind && t.tag == tag {
-            if !t.is_cpe {
-                return if ch == 0 { Some(idx) } else { None };
-            }
-            return match (t.l, t.r) {
-                (true, true) => Some(idx + ch),
-                (true, false) => (ch == 0).then_some(idx),
-                (false, true) => (ch == 1).then_some(idx),
-                (false, false) => Some(idx),
+        if target.tag == channel.tag && kind == channel.kind {
+            return match target.gains {
+                Gains::Single | Gains::Left => (channel.index == 0).then_some(index),
+                Gains::Right => (channel.index == 1).then_some(index),
+                Gains::Shared => Some(index),
+                Gains::Separate => Some(index + channel.index),
             };
         }
-        idx += if t.is_cpe && t.l && t.r { 2 } else { 1 };
+        index += 1 + usize::from(target.gains == Gains::Separate);
     }
     None
 }
@@ -198,9 +215,7 @@ fn list_for(c: &CceState, kind: ElementId, tag: u8, ch: usize) -> Option<usize> 
 /// Spectral-domain (dependently switched) coupling into a target channel.
 pub(crate) fn apply_spectral(
     cce: &[Charged<Box<CceState>>],
-    kind: ElementId,
-    tag: u8,
-    ch: usize,
+    channel: Channel,
     cd: &mut ChannelData,
     point: CouplingPoint,
 ) {
@@ -208,7 +223,7 @@ pub(crate) fn apply_spectral(
         if c.point != Some(point) {
             continue;
         }
-        let Some(list) = list_for(c, kind, tag, ch) else {
+        let Some(list) = list_for(c, channel) else {
             continue;
         };
         let gains = &c.gains[list];
@@ -230,18 +245,12 @@ pub(crate) fn apply_spectral(
 }
 
 /// Time-domain (independently switched) coupling into a target channel's output.
-pub(crate) fn apply_time(
-    cce: &[Charged<Box<CceState>>],
-    kind: ElementId,
-    tag: u8,
-    ch: usize,
-    out: &mut [f32],
-) {
+pub(crate) fn apply_time(cce: &[Charged<Box<CceState>>], channel: Channel, out: &mut [f32]) {
     for c in cce {
         if c.point != Some(CouplingPoint::AfterFilterbank) {
             continue;
         }
-        let Some(list) = list_for(c, kind, tag, ch) else {
+        let Some(list) = list_for(c, channel) else {
             continue;
         };
         let gain = c.gains[list][0];
