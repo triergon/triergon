@@ -60,6 +60,15 @@ impl TransportStorageCursor {
             let index = blocked.ok_or(Error::Invalid("PES storage audit outside drain"))?;
             Ok(&routes.get(index).ok_or(CHANGED)?.assembler)
         };
+        let pat_version = |version: usize| {
+            stream
+                .collector
+                .retained_sections()
+                .get(version)
+                .copied()
+                .flatten()
+                .ok_or(Error::Invalid("PAT storage audit version"))
+        };
         let item = match *self {
             Self::BlockedSpan(index) => {
                 if let Some(bytes) = blocked_assembler()?.span_backing(index) {
@@ -115,8 +124,7 @@ impl TransportStorageCursor {
                 }
             }
             Self::PatSection(version, index) => {
-                let table = stream.collector.retained_sections()[version]
-                    .ok_or(Error::Invalid("PAT storage audit version"))?;
+                let table = pat_version(version)?;
                 if let Some(section) = table.as_slice().get(index) {
                     *self = Self::PatBacking(version, index);
                     let bytes = table_storage(&section.programs)?
@@ -130,8 +138,7 @@ impl TransportStorageCursor {
             }
             Self::PatBacking(version, index) => {
                 *self = Self::PatSection(version, index + 1);
-                let table = stream.collector.retained_sections()[version]
-                    .ok_or(Error::Invalid("PAT storage audit version"))?;
+                let table = pat_version(version)?;
                 Some(StorageItem::Bytes(
                     &table.as_slice().get(index).ok_or(CHANGED)?.source,
                 ))
