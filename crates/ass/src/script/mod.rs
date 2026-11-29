@@ -153,7 +153,7 @@ impl Script {
     pub fn parse(budget: &Budget, data: &[u8], options: &Options<'_>) -> Result<Self> {
         let mut script = Self::new(budget, options)?;
         let mut work = options.limits.work();
-        script.process_text(until_nul(data), &mut work)?;
+        script.process_text(data, &mut work)?;
         for (i, event) in script.events.as_mut_slice().iter_mut().enumerate() {
             event.read_order = i as i32;
         }
@@ -172,7 +172,7 @@ impl Script {
     /// As [`Script::parse`], except that no script type is required.
     pub fn process_data(&mut self, data: &[u8]) -> Result<()> {
         let mut work = self.limits.work();
-        self.process_text(until_nul(data), &mut work)
+        self.process_text(data, &mut work)
     }
 
     /// A Matroska codec private (`ass_process_codec_private`): the header and
@@ -183,7 +183,7 @@ impl Script {
     /// As [`Script::process_data`].
     pub fn process_codec_private(&mut self, data: &[u8]) -> Result<()> {
         let mut work = self.limits.work();
-        self.process_text(until_nul(data), &mut work)?;
+        self.process_text(data, &mut work)?;
         if self.event_format.is_none() {
             self.event_format_fallback()?;
         }
@@ -199,7 +199,7 @@ impl Script {
     pub fn process_styles(&mut self, data: &[u8]) -> Result<()> {
         let mut work = self.limits.work();
         let section = std::mem::replace(&mut self.section, Section::Styles);
-        let result = self.process_text(until_nul(data), &mut work);
+        let result = self.process_text(data, &mut work);
         self.section = section;
         result
     }
@@ -227,7 +227,7 @@ impl Script {
         if self.event_format.is_none() {
             return Ok(());
         }
-        let data = until_nul(data);
+        let data = until_nul(work_prefix(data, &work));
         charge(&mut work, data.len())?;
         let mut rest = data;
         let Some(token) = next_token(&mut rest, false) else {
@@ -377,25 +377,30 @@ impl Script {
     fn process_text(&mut self, text: &[u8], work: &mut WorkBudget) -> Result<()> {
         let mut rest = text;
         loop {
-            loop {
-                if let [b'\r' | b'\n', tail @ ..] = rest {
+            match rest {
+                [] | [0, ..] => break,
+                [b'\r' | b'\n', tail @ ..] => {
+                    charge(work, 1)?;
                     rest = tail;
-                } else if let [0xef, 0xbb, 0xbf, tail @ ..] = rest {
+                }
+                [0xef, 0xbb, 0xbf, tail @ ..] => {
+                    charge(work, 3)?;
                     rest = tail;
-                } else {
-                    break;
+                }
+                _ => {
+                    let prefix = work_prefix(rest, work);
+                    let end = prefix
+                        .iter()
+                        .position(|&c| matches!(c, 0 | b'\r' | b'\n'))
+                        .unwrap_or(prefix.len());
+                    charge(work, end + 1)?;
+                    self.process_line(&prefix[..end], work)?;
+                    if !matches!(rest.get(end), Some(b'\r' | b'\n')) {
+                        break;
+                    }
+                    rest = &rest[end + 1..];
                 }
             }
-            if rest.is_empty() {
-                break;
-            }
-            let end = rest
-                .iter()
-                .position(|&c| c == b'\r' || c == b'\n')
-                .unwrap_or(rest.len());
-            charge(work, end + 1)?;
-            self.process_line(&rest[..end], work)?;
-            rest = &rest[end..];
         }
         if self.pending_font.is_some() {
             self.decode_font()?;
@@ -604,6 +609,13 @@ impl Script {
     }
 }
 
+/// The input a scan can read, with one extra byte to distinguish a
+/// terminator from a line or packet that exceeds the remaining work.
+fn work_prefix<'a>(text: &'a [u8], work: &WorkBudget) -> &'a [u8] {
+    let remaining = usize::try_from(work.remaining()).unwrap_or(usize::MAX);
+    &text[..text.len().min(remaining.saturating_add(1))]
+}
+
 /// Whether two format lines name the same fields, ignoring ASCII case and
 /// blanks around them, with `Actor` read as `Name`.
 fn same_format(mut a: &[u8], mut b: &[u8]) -> bool {
@@ -657,6 +669,24 @@ mod tests {
         drop(blocker);
         script.process_data(b"Style: Default, Arial").unwrap();
         assert_eq!(script.default_style(), script.styles().len() - 1);
+    }
+
+    #[test]
+    fn skipped_line_and_byte_order_mark_bytes_count_against_the_work_limit() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let options = Options {
+            limits: crate::Limits {
+                work: 5,
+                ..crate::Limits::default()
+            },
+            ..Options::default()
+        };
+        let mut script = Script::new(&budget, &options).unwrap();
+        assert_eq!(
+            script.process_data(b"\r\n\xef\xbb\xbf\r\n"),
+            Err(triergon_core::Error::Policy("ass work")),
+        );
+        assert_eq!(script.process_data(b"\r\n\xef\xbb\xbf\0skip"), Ok(()));
     }
 
     #[test]

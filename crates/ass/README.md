@@ -273,7 +273,7 @@ convention asks:
 
 A `Script` charges its styles, events, strings, format lines, fonts and ReadOrder
 bitmap to its `Budget`; an `Outline` charges its points to its own. `Limits`
-bounds the work of one call (`work`, default 2²⁸ units: input bytes and lines,
+bounds the work of one call (`work`, default 2²⁸ units: input bytes and lines, including line delimiters and byte order marks,
 format fields, style lookups, ReadOrder scans, tags, glyphs and drawing points;
 a `Context` takes one call's work for its whole walk), the styles held
 (`styles`, default 2¹⁶) and the events held (`events`, default 2²²). Exceeding
