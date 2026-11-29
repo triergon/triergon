@@ -426,6 +426,8 @@ struct Admitted {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<PendingEvent>() <= 768);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<PendingEvent>() <= 648);
 
 /// Drives an engine over its source and admits events into a bounded FIFO.
 #[derive(Debug)]

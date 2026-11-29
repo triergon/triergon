@@ -146,6 +146,8 @@ pub struct PlanTrack {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<PlanTrack>() <= 176);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<PlanTrack>() <= 136);
 
 impl PlanTrack {
     pub(crate) fn is_enabled_video(&self) -> bool {
@@ -260,6 +262,8 @@ pub struct PreparedMp4 {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<PreparedMp4>() <= 672);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<PreparedMp4>() <= 440);
 
 impl PreparedMp4 {
     pub(crate) fn cached_payload(&self, range: &Range<u64>) -> Result<Option<Bytes>> {

@@ -88,6 +88,8 @@ pub struct Mp4Engine {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<Mp4Engine>() <= 7_344);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<Mp4Engine>() <= 5_768);
 
 impl Mp4Engine {
     /// An engine over `plan`, which must have been indexed from `input`'s source,

@@ -154,6 +154,8 @@ pub struct TsEngine {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<TsEngine>() <= 5_440);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<TsEngine>() <= 4_104);
 
 impl TsEngine {
     pub(super) fn start_draining(&mut self) {
