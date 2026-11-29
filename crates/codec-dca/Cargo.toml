@@ -15,6 +15,7 @@ name = "write_stream"
 required-features = ["fixture-writer"]
 
 [dependencies]
+triergon-bitstream = { path = "../bitstream" }
 triergon-codec = { path = "../codec" }
 
 [dev-dependencies]
