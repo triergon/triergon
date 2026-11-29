@@ -15,7 +15,7 @@ use crate::work_credit::WorkCredit;
 use config::Configuration;
 use packet::PacketJob;
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Bytes, Error, Refused, Result, TimeBase, WorkBudget};
+use triergon_core::{Backpressure, Budget, Bytes, Error, Refused, Result, TimeBase, WorkBudget};
 
 /// The decoder options that change its output.
 #[derive(Clone, Copy, Debug, Default)]
@@ -102,7 +102,7 @@ pub enum Status {
     /// The work budget ran out; poll again.
     Yield,
     /// The pool could not hold the output; poll again once memory is free.
-    NeedOutput,
+    Backpressure(Backpressure),
     /// No packet is being decoded; provide the next.
     NeedInput,
     /// The packet is decoded; take it with
@@ -245,8 +245,8 @@ impl Decoder {
     }
 
     /// Reads the extradata, then decodes the pending packet, spending
-    /// `caller`. `Error::Cancelled` is resumable; any other error is
-    /// returned by every later call until [`reset`](Self::reset).
+    /// `caller`. Cancellation and backpressure keep the input pending.
+    /// Other errors are returned by every later call until [`reset`](Self::reset).
     pub fn poll(&mut self, caller: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         cancelled(cancel)?;
         if let Some(error) = self.failed {
@@ -260,7 +260,7 @@ impl Decoder {
         }
         let result = self.inner(caller, cancel);
         match result {
-            Err(Error::Backpressure { .. }) => Ok(Status::NeedOutput),
+            Err(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
             Err(Error::Cancelled) => Err(Error::Cancelled),
             Err(error) => {
                 self.job = None;

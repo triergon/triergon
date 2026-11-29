@@ -10,7 +10,7 @@ use super::charset::{
 use super::{Cue, Encoding, Extractor, Format, Input, Limits, Status};
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
-use triergon_core::{Budget, Error, Result, WorkBudget};
+use triergon_core::{Backpressure, Budget, Error, Result, WorkBudget};
 
 /// A multibyte repertoire of the subtitle receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,9 +89,10 @@ pub enum Outcome {
 /// What [`AssPacketJob::poll`] reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PacketStatus {
-    /// The work budget ran out, or the pool could not hold the cue; poll
-    /// again.
+    /// The work budget ran out. Poll again with more work.
     Yield,
+    /// The pool is short of room. The packet stays pending.
+    Backpressure(Backpressure),
     /// The view is ready; take it with
     /// [`take_output`](AssPacketJob::take_output).
     Ready,
@@ -198,6 +199,13 @@ impl AssPacketJob {
     /// conversion's units and one per converted byte scanned for commas and
     /// NUL. `Error::Invalid` once the view is taken.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PacketStatus> {
+        match self.advance(work, cancel) {
+            Err(Error::Backpressure(pressure)) => Ok(PacketStatus::Backpressure(pressure)),
+            result => result,
+        }
+    }
+
+    fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PacketStatus> {
         cancelled(cancel)?;
         match &self.state {
             State::Taken => return Err(Error::Invalid("receiver output already taken")),
@@ -211,8 +219,13 @@ impl AssPacketJob {
             match &mut self.state {
                 State::Extract(extractor) => match extractor.step(work, cancel)? {
                     Status::Ready(cue) => self.state = State::Packet(cue, Step::Label),
-                    Status::Yield | Status::NeedOutput => return Ok(PacketStatus::Yield),
-                    _ => return Err(Error::Invalid("receiver expected opaque cue")),
+                    Status::Yield => return Ok(PacketStatus::Yield),
+                    Status::Backpressure(pressure) => {
+                        return Ok(PacketStatus::Backpressure(pressure));
+                    }
+                    Status::NeedInput | Status::End => {
+                        return Err(Error::Internal("opaque ASS input missing"));
+                    }
                 },
                 State::Packet(source, step) => {
                     let label = Label {

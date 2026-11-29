@@ -198,7 +198,7 @@ impl Builder {
             Phase::Collecting(records) => records,
         };
         if records.stage == Stage::Ready {
-            return Ok(Status::NeedOutput);
+            return Ok(Status::Ready);
         }
         if !records.commit(work)? {
             return Ok(Status::Yield);

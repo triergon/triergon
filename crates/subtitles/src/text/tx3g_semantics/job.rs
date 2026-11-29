@@ -256,7 +256,7 @@ impl SemanticJob {
             return Err(error);
         }
         match self.inner(work, cancel) {
-            Err(Error::Backpressure { .. }) => Ok(SemanticStatus::NeedOutput),
+            Err(Error::Backpressure(pressure)) => Ok(SemanticStatus::Backpressure(pressure)),
             Err(error) if error != Error::Cancelled => {
                 self.state = State::Failed(error);
                 Err(error)

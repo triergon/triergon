@@ -238,7 +238,7 @@ fn semantics(
         match job.poll(&mut WorkBudget::new(SLICE), &cancel)? {
             SemanticStatus::Yield => {}
             SemanticStatus::Ready => return job.take_output(&cancel),
-            SemanticStatus::NeedOutput => {
+            SemanticStatus::Backpressure(_) => {
                 return Err(triergon_core::Error::Invalid("semantic output budget"));
             }
         }

@@ -218,7 +218,7 @@ impl Session {
             return Err(Error::Cancelled);
         }
         if self.output.is_some() {
-            return Ok(Status::NeedOutput);
+            return Ok(Status::Ready);
         }
         let parts = match &mut self.job {
             None => {

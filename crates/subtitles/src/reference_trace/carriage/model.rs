@@ -279,10 +279,8 @@ pub enum Status {
     NeedInput,
     /// The work budget ran out; poll again.
     Yield,
-    /// A snapshot is ready; take it.
+    /// A snapshot is ready and is waiting for `take_output`.
     Ready,
-    /// The snapshot has not been taken.
-    NeedOutput,
     /// Input has finished and every snapshot was taken.
     End,
 }

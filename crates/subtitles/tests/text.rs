@@ -688,7 +688,9 @@ fn output_pressure_yields_then_resumes_identical_utf16_cue() {
         let mut work = WorkBudget::new(4096);
         match parser.step(&mut work, &AtomicBool::new(false)).unwrap() {
             Status::Yield => assert!(work.spent() != 0),
-            Status::NeedOutput => {
+            Status::Backpressure(pressure) => {
+                assert_eq!(pressure.available, 0);
+                assert!(pressure.requested > 0);
                 blocked = true;
                 break;
             }

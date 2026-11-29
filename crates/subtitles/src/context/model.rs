@@ -67,7 +67,8 @@ pub struct Metadata {
     pub position: Option<SourceLocation>,
 }
 
-/// Resource bounds of one context. Exceeding one is `Error::Limit`.
+/// Resource bounds of one context. Exceeded record counts give
+/// `Error::Policy`, and exceeded byte limits give `Error::Limit`.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Attachments per context; 128 by default.
@@ -178,10 +179,8 @@ pub enum Status {
     NeedInput,
     /// The work budget ran out; poll again.
     Yield,
-    /// The context is published; take it with `take_output`.
+    /// The context is published and is waiting for `take_output`.
     Ready,
-    /// The published context has not been taken.
-    NeedOutput,
     /// The context was taken; a new header starts another.
     End,
 }

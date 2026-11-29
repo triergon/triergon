@@ -269,10 +269,7 @@ fn run_case(index: usize) {
                 Status::Yield => assert!(work.spent() > 0),
                 Status::Ready => {
                     let mut blocked = WorkBudget::new(4096);
-                    assert_eq!(
-                        session.poll(&mut blocked, &cancel).unwrap(),
-                        Status::NeedOutput
-                    );
+                    assert_eq!(session.poll(&mut blocked, &cancel).unwrap(), Status::Ready);
                     assert_eq!(blocked.spent(), 0);
                     assert!(held.is_none());
                     held = session.take_output();

@@ -264,10 +264,12 @@ fn pressure_resumes_without_recharging_a_fully_funded_allocation() {
         .unwrap();
     let block = pool.reserve(pool.available()).unwrap();
     let cancel = AtomicBool::new(false);
-    assert_eq!(
-        d.poll(&mut WorkBudget::new(1_000_000), &cancel).unwrap(),
-        Status::NeedOutput
-    );
+    let Status::Backpressure(pressure) = d.poll(&mut WorkBudget::new(1_000_000), &cancel).unwrap()
+    else {
+        panic!("expected output pressure");
+    };
+    assert_eq!(pressure.available, 0);
+    assert!(pressure.requested > 0);
     let spent = d.work_spent();
     assert_eq!(
         d.poll(&mut WorkBudget::new(0), &cancel).unwrap(),

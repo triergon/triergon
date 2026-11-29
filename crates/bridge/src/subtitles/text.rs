@@ -513,7 +513,7 @@ impl TextBridge {
             Err(error) => return self.refuse(error),
         };
         Ok(match status {
-            text::Status::Yield | text::Status::NeedOutput => TextStep::Yield,
+            text::Status::Yield | text::Status::Backpressure(_) => TextStep::Yield,
             text::Status::NeedInput => {
                 self.pending = None;
                 TextStep::NeedPacket

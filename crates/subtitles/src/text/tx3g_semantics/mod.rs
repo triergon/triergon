@@ -8,7 +8,7 @@ use super::{
     tx3g_config::{ConfigLimits, Configuration, StyleRecord},
 };
 use std::ops::Range;
-use triergon_core::{BudgetVec, Bytes, Error, Result, Time};
+use triergon_core::{Backpressure, BudgetVec, Bytes, Error, Result, Time};
 
 mod job;
 mod parse;
@@ -46,7 +46,7 @@ pub enum SemanticStatus {
     Yield,
     /// The memory budget could not hold the next allocation; poll again once
     /// memory is free.
-    NeedOutput,
+    Backpressure(Backpressure),
     /// The semantics are complete; take them with
     /// [`SemanticJob::take_output`].
     Ready,

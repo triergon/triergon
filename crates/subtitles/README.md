@@ -16,9 +16,10 @@ glyphs, scale or composite bitmaps, or schedule presentation; those belong to th
 Decoders charge storage to a shared `Budget` and spend a caller `WorkBudget` as
 they advance. Cooperative text, DVB and PGS calls take a cancellation flag. Owned
 `Bytes` stay valid after the decoder is reset or dropped. Borrowed views stay
-tied to the decoder. `NeedInput`, `Yield` and `NeedOutput` request more input,
-more work or more room for output respectively. `Ready` reports a completed
-result and `End` reports that the operation has finished.
+tied to the decoder. `NeedInput` requests input and `Yield` requests more
+work. A core `Backpressure` carries the requested and available bytes when
+the pool is short of room. `Ready` reports a completed result and `End` reports
+that the operation has finished.
 
 ```rust
 use std::sync::atomic::AtomicBool;

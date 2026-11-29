@@ -468,7 +468,7 @@ fn output_pressure_never_overwrites_or_spends_work() {
         let mut work = WorkBudget::new(7);
         assert_eq!(
             b.poll(&mut work, &AtomicBool::new(false)).unwrap(),
-            Status::NeedOutput
+            Status::Ready
         );
         assert_eq!(work.spent(), 0);
     }

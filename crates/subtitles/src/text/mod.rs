@@ -38,7 +38,7 @@ pub use self::model::{
 
 use self::session::Session;
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Error, Refused, Result, WorkBudget};
+use triergon_core::{Backpressure, Budget, Error, Refused, Result, WorkBudget};
 
 // Failure must return the exact input even when no output budget is available.
 // The Result envelope permits one extra 16-byte alignment unit for its tag.
@@ -59,7 +59,7 @@ pub enum Status {
     /// The pending input's cue; the extractor takes the next input.
     Ready(Cue),
     /// The pool could not hold the output; step again once memory is free.
-    NeedOutput,
+    Backpressure(Backpressure),
     /// Input is finished and none is pending.
     End,
 }
@@ -186,9 +186,9 @@ impl Extractor {
         self.finished = false;
     }
 
-    /// Reads the pending input, spending `work`. `Error::Cancelled` is
-    /// resumable; any other error is returned by every later call until
-    /// [`reset`](Self::reset).
+    /// Reads the pending input, spending `work`. Cancellation and
+    /// backpressure keep the input pending. Other errors are returned by
+    /// every later call until [`reset`](Self::reset).
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         crate::cancelled(cancel)?;
         let Some(pending) = self.pending.as_mut() else {
@@ -211,7 +211,7 @@ impl Extractor {
                 self.pending = None;
                 Ok(Status::Ready(cue))
             }
-            Err(Error::Backpressure { .. }) => Ok(Status::NeedOutput),
+            Err(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
             Err(Error::Cancelled) => Err(Error::Cancelled),
             Err(error) => {
                 // Cues already returned keep their storage; the session's

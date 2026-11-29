@@ -160,7 +160,7 @@ fn output_pressure_retains_immutable_owners_and_never_overwrites_the_slot() {
         let mut work = WorkBudget::new(4096);
         assert_eq!(
             session.poll(&mut work, &AtomicBool::new(false)).unwrap(),
-            Status::NeedOutput
+            Status::Ready
         );
         assert_eq!(work.spent(), 0);
     }

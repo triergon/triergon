@@ -376,7 +376,9 @@ fn pressure_retry_never_consumes_unbudgeted_work_or_discards_source() {
     let mut pressure = false;
     for _ in 0..1000 {
         match j.poll(&mut WorkBudget::new(1), &c) {
-            Err(Error::Backpressure { .. }) => {
+            Ok(PacketStatus::Backpressure(details)) => {
+                assert_eq!(details.available, 0);
+                assert!(details.requested > 0);
                 pressure = true;
                 break;
             }

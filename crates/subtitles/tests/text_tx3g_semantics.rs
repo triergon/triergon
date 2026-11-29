@@ -1317,8 +1317,11 @@ fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
     let c = AtomicBool::new(false);
     for _ in 0..200 {
         match job.poll(&mut WorkBudget::new(1), &c) {
-            Ok(SemanticStatus::Yield | SemanticStatus::NeedOutput)
-            | Err(Error::Backpressure { .. }) => {}
+            Ok(SemanticStatus::Yield) => {}
+            Ok(SemanticStatus::Backpressure(pressure)) => {
+                assert_eq!(pressure.available, 0);
+                assert!(pressure.requested > 0);
+            }
             other => panic!("unexpected pressure result {other:?}"),
         }
     }
