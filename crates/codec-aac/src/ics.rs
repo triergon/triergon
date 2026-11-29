@@ -203,8 +203,6 @@ pub(crate) struct Tns {
 /// One decoded channel of a syntactic element for the current frame.
 #[derive(Debug)]
 pub(crate) struct ChannelData {
-    /// Whether the decoded channel uses pulse data.
-    pub pulse_used: bool,
     pub info: IcsInfo,
     pub global_gain: u8,
     /// band_type[g * MAX_SFB + sfb]
@@ -220,7 +218,6 @@ pub(crate) struct ChannelData {
 impl ChannelData {
     pub(crate) fn new() -> ChannelData {
         ChannelData {
-            pulse_used: false,
             info: IcsInfo::default(),
             global_gain: 0,
             band_type: [0; 8 * MAX_SFB],
@@ -396,7 +393,6 @@ pub(crate) fn parse_ics(
     if br.bit() {
         return Err(DecodeError::Unsupported(Feature::SsrGainControl));
     }
-    ch.pulse_used = npulse > 0;
     decode_spectrum(br, ch, &pulse[..npulse], random)?;
     if br.overrun() {
         return Err(DecodeError::Invalid("channel stream overrun"));
