@@ -1,7 +1,7 @@
 //! The setup header (Vorbis I section 4.2.4).
 
 use triergon_bitstream::LsbReader;
-use triergon_codec::{Budget, BudgetVec, Charged};
+use triergon_codec::{Budget, BudgetVec};
 
 use crate::codebook::Codebook;
 use crate::floor0::Floor0;
@@ -20,17 +20,19 @@ pub(crate) fn push<T>(list: &mut BudgetVec<T>, value: T) -> Result<(), Error> {
     list.try_push(value).map_err(|refused| refused.error)
 }
 
-#[derive(Debug)]
-pub(crate) enum Floor {
-    Lsp(Floor0),
-    Linear(Charged<Box<Floor1>>),
+/// A validated floor index in the bank for its syntax.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FloorIndex {
+    Lsp(u8),
+    Linear(u8),
 }
 
 /// Everything the setup header configures.
 #[derive(Debug)]
 pub(crate) struct Setup {
     pub(crate) codebooks: BudgetVec<Codebook>,
-    pub(crate) floors: BudgetVec<Floor>,
+    pub(crate) lsp_floors: BudgetVec<Floor0>,
+    pub(crate) linear_floors: BudgetVec<Floor1>,
     pub(crate) residues: BudgetVec<Residue>,
     pub(crate) mappings: BudgetVec<Mapping>,
     pub(crate) modes: BudgetVec<Mode>,
@@ -57,17 +59,27 @@ impl Setup {
                 return Err(DecodeError::Invalid("time domain transform"));
             }
         }
+        let mut lsp_floors = BudgetVec::new(budget);
+        let mut linear_floors = BudgetVec::new(budget);
         let floors = read_list(r, budget, 6, |r| match r.read(16) {
-            0 => Ok(Floor::Lsp(Floor0::read(r, &codebooks, blocksizes, budget)?)),
-            1 => Ok(Floor::Linear(Charged::boxed(
-                budget,
-                Floor1::read(r, &codebooks, budget)?,
-            )?)),
+            0 => {
+                let index = lsp_floors.len() as u8;
+                push(
+                    &mut lsp_floors,
+                    Floor0::read(r, &codebooks, blocksizes, budget)?,
+                )?;
+                Ok(FloorIndex::Lsp(index))
+            }
+            1 => {
+                let index = linear_floors.len() as u8;
+                push(&mut linear_floors, Floor1::read(r, &codebooks, budget)?)?;
+                Ok(FloorIndex::Linear(index))
+            }
             _ => Err(DecodeError::Invalid("floor type")),
         })?;
         let residues = read_list(r, budget, 6, |r| Residue::read(r, &codebooks, budget))?;
         let mappings = read_list(r, budget, 6, |r| {
-            Mapping::read(r, channels, floors.len(), residues.len(), budget)
+            Mapping::read(r, channels, &floors, residues.len(), budget)
         })?;
         let modes = read_list(r, budget, 6, |r| Mode::read(r, mappings.len()))?;
         if !r.bit() || r.overrun() {
@@ -75,7 +87,8 @@ impl Setup {
         }
         Ok(Setup {
             codebooks,
-            floors,
+            lsp_floors,
+            linear_floors,
             residues,
             mappings,
             modes,

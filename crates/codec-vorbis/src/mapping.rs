@@ -5,7 +5,7 @@ use triergon_bitstream::LsbReader;
 use triergon_codec::{Budget, BudgetVec};
 
 use crate::DecodeError;
-use crate::setup::{ilog, push};
+use crate::setup::{FloorIndex, ilog, push};
 use crate::window::Block;
 
 /// One square-polar coupling step.
@@ -18,7 +18,7 @@ pub(crate) struct Coupling {
 /// The floor and residue configuration numbers of one submap.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Submap {
-    pub(crate) floor: u8,
+    pub(crate) floor: FloorIndex,
     pub(crate) residue: u8,
 }
 
@@ -36,7 +36,7 @@ impl Mapping {
     pub(crate) fn read(
         r: &mut LsbReader<'_>,
         channels: usize,
-        floors: usize,
+        floors: &[FloorIndex],
         residues: usize,
         budget: &Budget,
     ) -> Result<Mapping, DecodeError> {
@@ -81,14 +81,12 @@ impl Mapping {
         submaps.try_reserve_exact(submap_count)?;
         for _ in 0..submap_count {
             r.read(8); // Reserved time configuration placeholder (Vorbis I 4.2.4).
-            let submap = Submap {
-                floor: r.read(8) as u8,
-                residue: r.read(8) as u8,
-            };
-            if usize::from(submap.floor) >= floors || usize::from(submap.residue) >= residues {
-                return Err(DecodeError::Invalid("mapping floor or residue number"));
-            }
-            push(&mut submaps, submap)?;
+            let floor = floors.get(r.read(8) as usize).copied();
+            let residue = r.read(8) as u8;
+            let floor = floor
+                .filter(|_| usize::from(residue) < residues)
+                .ok_or(DecodeError::Invalid("mapping floor or residue number"))?;
+            push(&mut submaps, Submap { floor, residue })?;
         }
         if r.overrun() {
             return Err(DecodeError::Invalid("truncated mapping"));

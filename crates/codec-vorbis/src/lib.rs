@@ -39,7 +39,7 @@ use floor0::Coefficients;
 use floor1::Points;
 use mapping::{Mapping, Mode, decouple};
 use residue::Member;
-use setup::{Floor, Setup, ilog};
+use setup::{FloorIndex, Setup, ilog};
 use spectra::Spectra;
 use window::{Block, Blocks, Slopes, fold, overlap_add};
 
@@ -70,10 +70,14 @@ impl Default for Limits {
 enum ChannelFloor {
     Unused,
     Lsp {
+        index: u8,
         amplitude: u64,
         coefficients: Coefficients,
     },
-    Linear(Points),
+    Linear {
+        index: u8,
+        points: Points,
+    },
 }
 
 /// A Vorbis I decoder.
@@ -268,7 +272,8 @@ impl Decoder {
         let floors_read = decode_floors(setup, mapping, r, floors);
         if r.overrun() && self.policy == Policy::Specification {
             floors.fill(ChannelFloor::Unused);
-            self.synthesize(mode, 0, out).inspect_err(|_| out.clear())?;
+            self.synthesize(block, 0, out)
+                .inspect_err(|_| out.clear())?;
             return Ok(Concealment::INPUT_TRUNCATED);
         }
         floors_read.inspect_err(|_| out.clear())?;
@@ -301,7 +306,7 @@ impl Decoder {
                 Policy::Reference => decouple::<true>(magnitude, angle),
             }
         }
-        self.synthesize(mode, coded, out)
+        self.synthesize(block, coded, out)
             .inspect_err(|_| out.clear())?;
         Ok(if exhausted {
             Concealment::INPUT_TRUNCATED
@@ -338,11 +343,10 @@ impl Decoder {
     /// Applies each floor curve, inverse MDCT and overlap-add (sections 4.3.6–4.3.8).
     fn synthesize(
         &mut self,
-        mode: Mode,
+        block: Block,
         coded: usize,
         out: &mut AudioFrame,
     ) -> Result<(), DecodeError> {
-        let block = mode.block;
         let half = self.blocksizes[block] / 2;
         let quarter = half / 2;
         let len = self
@@ -355,38 +359,37 @@ impl Decoder {
         out.sample_format = SampleFormat::Float;
         let imdct = &mut self.imdct[block];
         let dct = &mut self.dct[..half];
-        let mapping = &self.setup.mappings[usize::from(mode.mapping)];
-        let curves = mapping.mux.iter().map(|&submap| {
-            &self.setup.floors[usize::from(mapping.submaps[usize::from(submap)].floor)]
-        });
-        let floors = self.floors.iter().zip(curves);
-        for ((spectrum, saved), ((floor, curve), &plane)) in self
+        for ((spectrum, saved), (floor, &plane)) in self
             .spectra
             .channels_mut()
             .zip(self.overlap.channels_mut())
-            .zip(floors.zip(&self.planes))
+            .zip(self.floors.iter().zip(&self.planes))
         {
             let lapped = self.previous.map(|previous| {
                 let len = self.blocksizes[previous] / 4;
                 (&saved[..len], self.slopes.between(previous, block))
             });
             let out = &mut out.planes[usize::from(plane)];
-            let active = match (floor, curve) {
-                (
-                    ChannelFloor::Lsp {
-                        amplitude,
+            let active = match floor {
+                ChannelFloor::Lsp {
+                    index,
+                    amplitude,
+                    coefficients,
+                } => {
+                    self.setup.lsp_floors[usize::from(*index)].apply(
+                        block,
+                        *amplitude,
                         coefficients,
-                    },
-                    Floor::Lsp(lsp),
-                ) => {
-                    lsp.apply(block, *amplitude, coefficients, &mut spectrum[..coded]);
+                        &mut spectrum[..coded],
+                    );
                     true
                 }
-                (ChannelFloor::Linear(points), Floor::Linear(linear)) => {
-                    linear.apply(points, &mut spectrum[..coded]);
+                ChannelFloor::Linear { index, points } => {
+                    self.setup.linear_floors[usize::from(*index)]
+                        .apply(points, &mut spectrum[..coded]);
                     true
                 }
-                _ => false,
+                ChannelFloor::Unused => false,
             };
             if !active {
                 if let Some((previous, slope)) = lapped {
@@ -423,22 +426,24 @@ fn decode_floors(
     floors: &mut [ChannelFloor],
 ) -> Result<(), DecodeError> {
     for (floor, &submap) in floors.iter_mut().zip(mapping.mux.iter()) {
-        let number = mapping.submaps[usize::from(submap)].floor;
-        *floor = match &setup.floors[usize::from(number)] {
-            Floor::Lsp(lsp) => {
+        *floor = match mapping.submaps[usize::from(submap)].floor {
+            FloorIndex::Lsp(index) => {
+                let lsp = &setup.lsp_floors[usize::from(index)];
                 let mut coefficients = [0.0; floor0::MAX_ORDER];
                 match lsp.decode(r, &setup.codebooks, &mut coefficients)? {
                     Some(amplitude) => ChannelFloor::Lsp {
+                        index,
                         amplitude,
                         coefficients,
                     },
                     None => ChannelFloor::Unused,
                 }
             }
-            Floor::Linear(linear) => {
+            FloorIndex::Linear(index) => {
+                let linear = &setup.linear_floors[usize::from(index)];
                 let mut points = [0; floor1::MAX_POINTS];
                 if linear.decode(r, &setup.codebooks, &mut points) {
-                    ChannelFloor::Linear(points)
+                    ChannelFloor::Linear { index, points }
                 } else {
                     ChannelFloor::Unused
                 }
