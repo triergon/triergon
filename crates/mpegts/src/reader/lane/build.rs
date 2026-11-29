@@ -101,6 +101,28 @@ impl Build {
             recovered_adts_bytes: false,
         }
     }
+    fn finish_piece_walk(
+        &mut self,
+        pieces: &[Piece],
+        consumed_end: u64,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        while let Some(piece) = pieces.get(self.retire) {
+            if piece.range.end > consumed_end || piece.serial > self.last_anchor {
+                break;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if !work.try_charge(1) {
+                return Ok(false);
+            }
+            self.retire += 1;
+        }
+        Ok(work.try_charge(1))
+    }
+
     pub(super) fn copy(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         if self.bytes.is_some() {
             return Ok(true);
@@ -227,19 +249,7 @@ impl Lane {
             }
             build.origin += 1;
         }
-        while let Some(piece) = pieces.get(build.retire) {
-            if piece.range.end > range.end || piece.serial > build.last_anchor {
-                break;
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(LaneStep::Yield);
-            }
-            build.retire += 1;
-        }
-        if !work.try_charge(1) {
+        if !build.finish_piece_walk(pieces, range.end, work, cancel)? {
             return Ok(LaneStep::Yield);
         }
         let (epochs, byte_run, pes_offset) = build
@@ -369,19 +379,7 @@ impl Lane {
             }
             build.origin += 1;
         }
-        while let Some(piece) = self.pieces.as_slice().get(build.retire) {
-            if piece.range.end > consumed_end || piece.serial > build.last_anchor {
-                break;
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(LaneStep::Yield);
-            }
-            build.retire += 1;
-        }
-        if !work.try_charge(1) {
+        if !build.finish_piece_walk(self.pieces.as_slice(), consumed_end, work, cancel)? {
             return Ok(LaneStep::Yield);
         }
         let epochs = build
