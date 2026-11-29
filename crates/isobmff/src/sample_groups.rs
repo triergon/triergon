@@ -253,10 +253,10 @@ pub struct RecoveryDescriptionLookup<'a> {
     failed: Option<Error>,
 }
 impl RecoveryDescriptionLookup<'_> {
-    /// Advances the lookup. Fails with `Error::Truncated` for an entry shorter than 2
-    /// bytes or cut off, `Error::Unsupported` when the entry sought is longer than 2
-    /// bytes, and `Error::Invalid` for bytes after the last entry. An error is kept and
-    /// returned by every later poll.
+    /// Advances the lookup. A complete entry shorter than two bytes or bytes after the
+    /// last entry are `Error::Invalid`. A cut-off entry is `Error::Truncated`, and an
+    /// extension to the requested entry is `Error::Unsupported`. Later polls return
+    /// the same error.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
         if let Some(error) = self.failed {
             return Err(error);
@@ -292,7 +292,9 @@ impl RecoveryDescriptionLookup<'_> {
             let end = at.checked_add(length).ok_or(Error::Overflow)?;
             let index = self.row.checked_add(1).ok_or(Error::Overflow)?;
             if length < 2 {
-                return Err(Error::Truncated);
+                return Err(Error::Invalid(
+                    "recovery description shorter than its distance",
+                ));
             }
             if index == self.target {
                 if length != 2 {

@@ -435,6 +435,21 @@ fn unknown_recovery_syntax_lengths_parameters_and_dangling_indexes_are_not_repai
         Err(Error::Truncated)
     ));
     let variable = wire::descriptions(&pool, Kind::Roll, 1, 0, 0, &[-1], 0);
+    let mut short_entry = variable.payload().to_vec();
+    short_entry[16..20].copy_from_slice(&1u32.to_be_bytes());
+    short_entry.pop();
+    let malformed = RecoveryDescriptions::parse(
+        wire::boxed(&pool, b"sgpd", &short_entry, 0),
+        Syntax::Versions0And1,
+        RecoveryLimits::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        entry(&malformed, 1, 1),
+        Err(Error::Invalid(
+            "recovery description shorter than its distance"
+        ))
+    ));
     let mut extended = variable.payload().to_vec();
     extended[16..20].copy_from_slice(&3u32.to_be_bytes());
     extended.push(0);

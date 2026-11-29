@@ -366,6 +366,8 @@ media header time and the creation tag the metadata view reports.
   return `Error::Unsupported`. Structural damage returns `Invalid` or `Truncated`.
   A child that crosses a complete parent's boundary is `Invalid`. A root box
   that crosses the source boundary is `Truncated` under the strict media policy.
+  Descriptor fields that cross a complete descriptor's boundary and recovery
+  descriptions shorter than their distance field are `Invalid`.
   Readers keep a failure sticky; build a new reader to continue.
 - **Not handled.** External data references (`dref` URLs), encryption,
   metadata (`udta`/`meta`) interpretation, decoder recovery and muxing.

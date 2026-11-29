@@ -112,9 +112,13 @@ impl EsdsWalk {
     }
     fn byte(&mut self) -> Result<u8> {
         if self.at >= self.ends[self.depth] {
-            return Err(Error::Truncated);
+            return Err(Error::Invalid("descriptor field exceeds its parent"));
         }
-        let value = *self.raw.as_ref().get(self.at).ok_or(Error::Truncated)?;
+        let value = *self
+            .raw
+            .as_ref()
+            .get(self.at)
+            .ok_or(Error::Invalid("descriptor field exceeds esds"))?;
         self.at += 1;
         Ok(value)
     }
@@ -169,15 +173,13 @@ impl EsdsWalk {
                     let bytes = bytes.checked_add(1).ok_or(Error::Overflow)?;
                     if b & 128 != 0 {
                         if bytes == 4 {
-                            return Err(Error::Unsupported(
-                                "encoded unterminated descriptor length",
-                            ));
+                            return Err(Error::Invalid("encoded unterminated descriptor length"));
                         }
                         self.phase = DescriptorPhase::Length { tag, value, bytes };
                     } else {
                         let end = self.at.checked_add(value).ok_or(Error::Overflow)?;
                         if end > self.ends[self.depth] {
-                            return Err(Error::Truncated);
+                            return Err(Error::Invalid("descriptor length exceeds its parent"));
                         }
                         self.phase =
                             if (tag == 3 && self.depth == 0) || (tag == 4 && self.depth == 1) {
@@ -233,7 +235,7 @@ impl EsdsWalk {
         mut skip: usize,
     ) -> Result<()> {
         if self.at >= end {
-            return Err(Error::Truncated);
+            return Err(Error::Invalid("descriptor prefix exceeds its length"));
         }
         let b = self.byte()?;
         let next = index.checked_add(1).ok_or(Error::Overflow)?;
@@ -926,6 +928,27 @@ mod aac_entry_tests {
             job.poll(&mut WorkBudget::new(1024), &cancel).unwrap_err(),
             Error::Cancelled
         );
+    }
+
+    #[test]
+    fn rejects_descriptor_fields_that_cross_their_parent() {
+        let pool = Budget::new(4096).unwrap();
+        for (tail, detail) in [
+            (&[3][..], "descriptor field exceeds its parent"),
+            (&[3, 4, 0][..], "descriptor length exceeds its parent"),
+            (&[3, 1, 0][..], "descriptor prefix exceeds its length"),
+            (
+                &[3, 128, 128, 128, 128][..],
+                "encoded unterminated descriptor length",
+            ),
+        ] {
+            let raw = Bytes::copy_from_slice(&pool, &[&[0; 4], tail].concat()).unwrap();
+            let mut walk = EsdsWalk::new(raw, 8).unwrap();
+            assert_eq!(
+                walk.poll(&mut WorkBudget::new(32)),
+                Err(Error::Invalid(detail))
+            );
+        }
     }
 
     #[test]
