@@ -117,7 +117,7 @@ impl Substream {
         }
     }
 
-    // Sharing the full channel unpacker adds 0.795946% instructions on stereo AC-3.
+    // Sharing the full channel unpacker adds 1.190721% instructions on E-AC-3 7.1.
     #[inline(never)]
     fn decode_aht(
         &mut self,
