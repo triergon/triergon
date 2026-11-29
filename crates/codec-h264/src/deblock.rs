@@ -909,7 +909,7 @@ fn internal_bs(ctx: &BsCtx<'_>, q: usize, t8: bool) -> ([[u8; 4]; 4], [[u8; 4]; 
 }
 
 // Factoring the vertical load and store ranges through an array helper added 2.7 KiB here on AArch64.
-// Outlining both external edges adds 0.061525% instructions on progressive AVC.
+// Outlining both external edges adds 0.810157% instructions on progressive AVC.
 fn deblock_mb(
     pic: &PicView<'_>,
     uni: &[Option<Uni>],
@@ -983,17 +983,17 @@ fn deblock_mb(
         };
         if sp.disable_idc != 2 || same_slice(p) {
             let bs4 = ctx.edge_bs(p, [3, 7, 11, 15], addr, [0, 4, 8, 12], true);
-            if bs4 != [0; 4] {
-                let mp = &pic.mbs[p];
-                let pr =
-                    LineParams::uniform::<4>(bs4, (mp.qp as i32 + qp_q + 1) >> 1, a_off, b_off);
-                luma_edge_v(ys, ybase_q, lstride, &pr, &mut lanes);
-                if chroma {
-                    let qpav = qp_avg(mp.qpc, qpc_q);
-                    let pr = LineParams::chroma(bs4, qpav, a_off, b_off);
-                    chroma_edge_v([cbs, crs], cbase_q, cstride, &pr, &mut lanes);
-                }
-            }
+            filter_external::<true>(
+                pic,
+                sp,
+                p,
+                addr,
+                bs4,
+                [ybase_q, cbase_q],
+                [lstride, cstride],
+                [ys, cbs, crs],
+                &mut lanes,
+            );
         }
     } else if left_exists {
         mixed_left_edge(
@@ -1021,24 +1021,18 @@ fn deblock_mb(
                 if sp.disable_idc == 2 && !same_slice(p) {
                     continue;
                 }
-                let mut bs = [0u8; 4];
-                for bx in 0..4 {
-                    bs[bx] = ctx.bs(p, 12 + bx, addr, bx, true, false, true);
-                }
-                if bs == [0; 4] {
-                    continue;
-                }
-                let qpav = (pic.mbs[p].qp as i32 + qp_q + 1) >> 1;
-                let pr = LineParams::uniform::<4>(bs, qpav, a_off, b_off);
-                let q0 = vy.base + (yi + ye) * vy.stride + mbx * 16;
-                luma_edge_h(ys, q0, 2 * vy.stride, &pr, &mut lanes);
-                if chroma {
-                    let mp = &pic.mbs[p];
-                    let qpav = qp_avg(mp.qpc, qpc_q);
-                    let pr = LineParams::chroma(bs, qpav, a_off, b_off);
-                    let q0 = vc.base + (cyi + ye) * vc.stride + mbx * 8;
-                    chroma_edge_h([cbs, crs], q0, 2 * vc.stride, &pr, &mut lanes);
-                }
+                let bs = std::array::from_fn(|bx| ctx.bs(p, 12 + bx, addr, bx, true, false, true));
+                filter_external::<false>(
+                    pic,
+                    sp,
+                    p,
+                    addr,
+                    bs,
+                    [ybase_q + ye * vy.stride, cbase_q + ye * vc.stride],
+                    [2 * vy.stride, 2 * vc.stride],
+                    [ys, cbs, crs],
+                    &mut lanes,
+                );
             }
         } else {
             let prow_pic = yi - dy;
@@ -1061,17 +1055,17 @@ fn deblock_mb(
                         false,
                     )
                 };
-                if bs != [0; 4] {
-                    let qpav = (pic.mbs[p].qp as i32 + qp_q + 1) >> 1;
-                    let pr = LineParams::uniform::<4>(bs, qpav, a_off, b_off);
-                    luma_edge_h(ys, ybase_q, lstride, &pr, &mut lanes);
-                    if chroma {
-                        let mp = &pic.mbs[p];
-                        let qpav = qp_avg(mp.qpc, qpc_q);
-                        let pr = LineParams::chroma(bs, qpav, a_off, b_off);
-                        chroma_edge_h([cbs, crs], cbase_q, cstride, &pr, &mut lanes);
-                    }
-                }
+                filter_external::<false>(
+                    pic,
+                    sp,
+                    p,
+                    addr,
+                    bs,
+                    [ybase_q, cbase_q],
+                    [lstride, cstride],
+                    [ys, cbs, crs],
+                    &mut lanes,
+                );
             }
         }
     }
@@ -1080,6 +1074,41 @@ fn deblock_mb(
             ibs_h, t8, chroma, qp_q, qpc_q, a_off, b_off, ybase_q, lstride, cbase_q, cstride, ys,
             cbs, crs, &mut lanes,
         );
+    }
+}
+
+/// Filter an external edge with one boundary strength per four luma samples.
+#[inline(always)]
+fn filter_external<const VERTICAL: bool>(
+    pic: &PicView<'_>,
+    sp: SliceDbk,
+    p: usize,
+    q: usize,
+    bs: [u8; 4],
+    [y, c]: [usize; 2],
+    [dy, dc]: [usize; 2],
+    [ys, cbs, crs]: [&mut [u8]; 3],
+    lanes: &mut Lanes,
+) {
+    if bs == [0; 4] {
+        return;
+    }
+    let (mp, mq) = (&pic.mbs[p], &pic.mbs[q]);
+    let qp = (i32::from(mp.qp) + i32::from(mq.qp) + 1) >> 1;
+    let pr = LineParams::uniform::<4>(bs, qp, sp.alpha_off, sp.beta_off);
+    if VERTICAL {
+        luma_edge_v(ys, y, dy, &pr, lanes);
+    } else {
+        luma_edge_h(ys, y, dy, &pr, lanes);
+    }
+    if pic.chroma {
+        let qp = qp_avg(mp.qpc, mq.qpc.map(i32::from));
+        let pr = LineParams::chroma(bs, qp, sp.alpha_off, sp.beta_off);
+        if VERTICAL {
+            chroma_edge_v([cbs, crs], c, dc, &pr, lanes);
+        } else {
+            chroma_edge_h([cbs, crs], c, dc, &pr, lanes);
+        }
     }
 }
 
