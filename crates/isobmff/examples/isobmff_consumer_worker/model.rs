@@ -1576,7 +1576,7 @@ mod input_refill {
         let trailing = parent(b"\0\0\0\x19moov\0\0\0\x08trak\0\0\0\x08trak\0");
         assert!(matches!(
             child(&trailing, b"trak"),
-            Err(Failure::Core(Error::Truncated))
+            Err(Failure::Core(Error::Invalid("child box exceeds parent")))
         ));
     }
 
