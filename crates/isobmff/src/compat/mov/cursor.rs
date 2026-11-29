@@ -646,44 +646,45 @@ impl TrackProjection {
 /// charged to its budget, and its failures are sticky. Samples may lie at
 /// decreasing file offsets; the caller reads each by its checked range.
 #[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PacketCursor<'a> {
+    checking: Option<Range<u64>>,
+    // Caching the schedule key beside the best slot adds up to 0.115% seek instructions.
+    best: Option<usize>,
+    /// The slot whose head is the ready occurrence.
+    ready: Option<usize>,
+    forward_encoded_end: Option<u64>,
+    checked_duration_us: Option<i64>,
+    terminal: Option<crate::payload::TerminalMdat>,
+    forward_regular: Option<crate::interleave::ForwardRegularMdat>,
     slots: BudgetVec<Slot<'a>>,
-    source_tracks: usize,
+    failed: Option<Error>,
     media: &'a [Range<u64>],
+    source_tracks: usize,
     limits: PacketLimits,
-    phase: Phase,
     at: usize,
-    row: u32,
     previous_ordinal: u64,
     validated: u64,
     generated: u64,
-    checking: Option<Range<u64>>,
     /// The track whose sample extents are being checked.
     spans: Option<TrackSpans<'a>>,
     /// Samples of a span outside one extent left to check one at a time.
     stepping: u64,
     low: usize,
     high: usize,
-    // Caching the schedule key beside the best slot adds up to 0.115% seek instructions.
-    best: Option<usize>,
-    /// The slot whose head is the ready occurrence.
-    ready: Option<usize>,
-    failed: Option<Error>,
-    complete_source: bool,
-    front_source: bool,
-    forward_encoded_end: Option<u64>,
-    terminal: Option<crate::payload::TerminalMdat>,
-    forward_regular: Option<crate::interleave::ForwardRegularMdat>,
-    check_projections: bool,
-    checked_duration_us: Option<i64>,
     duration_checkpoints: usize,
     projection: TrackProjection,
-    recording_seek_checkpoints: bool,
     seek_checkpoints: Option<Arc<Checkpoints<'a>>>,
     /// The demux base of each of the first tracks in microseconds, for the
     /// scheduling clock and the checked duration of every packet; prepared on
     /// first use. Slots and their checkpoint copies stay as they are.
     micros: [Option<TickScale>; SCALED_TRACKS],
+    row: u32,
+    complete_source: bool,
+    front_source: bool,
+    check_projections: bool,
+    recording_seek_checkpoints: bool,
+    phase: Phase,
 }
 
 /// How many tracks keep a prepared microsecond scale; later tracks convert
