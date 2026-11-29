@@ -180,6 +180,29 @@ fn sbgp_versions_keep_parameters_and_compact_uint32_max_sample_runs() {
 }
 
 #[test]
+fn a_zero_count_run_does_not_assign_samples() {
+    let pool = Budget::new(65536).unwrap();
+    let limits = RecoveryLimits::default();
+    let track = RecoveryDescriptions::parse(
+        wire::descriptions(&pool, Kind::Roll, 1, 2, 0, &[-1, -2], 0),
+        Syntax::Versions0And1,
+        limits,
+    )
+    .unwrap();
+    let map = RecoveryMappings::parse(
+        wire::mappings(&pool, Kind::Roll, 0, 0, &[(1, 1), (0, 2), (1, 1)]),
+        limits,
+    )
+    .unwrap();
+    let scope = scope(Kind::Roll, Some(&track), None, Some(&map), None, 1, 2);
+    for ordinal in 1..=2 {
+        let selection = resolve(scope, ordinal, limits, 1).unwrap();
+        assert_eq!(selection.raw_mapping_index, Some(1));
+        assert_eq!(selection.preceding_samples(), Ok(1));
+    }
+}
+
+#[test]
 fn fragment_indexes_select_track_or_current_local_definitions_without_shadowing_or_leakage() {
     let pool = Budget::new(65536).unwrap();
     let track = RecoveryDescriptions::parse(
