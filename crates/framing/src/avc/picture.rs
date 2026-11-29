@@ -771,9 +771,11 @@ impl<'a, const RASTER: bool> Rbsp<'a, RASTER> {
             return self.0.se().map_err(rbsp_error::<RASTER>);
         }
         let code = self.golomb()?;
-        let magnitude = code.div_ceil(2) as i64;
-        let value = if code & 1 == 0 { -magnitude } else { magnitude };
-        i32::try_from(value).map_err(|_| Error::Invalid("AVC signed Exp-Golomb out of range"))
+        // Every se(v) field read here ranges over -(2^31 - 1) to 2^31 - 1 at most
+        // (7.4.2.1.1, 7.4.3), so -2^31 is refused with the values beyond it.
+        let magnitude = i32::try_from(code.div_ceil(2))
+            .map_err(|_| Error::Invalid("AVC signed Exp-Golomb out of range"))?;
+        Ok(if code & 1 == 0 { -magnitude } else { magnitude })
     }
 }
 
@@ -1050,6 +1052,45 @@ mod tests {
                 Err(Error::Invalid("AVC pic_order_cnt_lsb width"))
             );
         }
+    }
+
+    #[test]
+    fn signed_fields_refuse_the_code_below_their_range() {
+        let syntax = Syntax {
+            order: OrderMode::Lsb { bits: 4 },
+            frame_only: true,
+            separate_colour_plane: false,
+            redundant: false,
+        };
+        let tracker = configured(syntax);
+        let (sps, pps) = (tracker.sps[0].unwrap(), tracker.pps[0].unwrap());
+        let read = |bottom| {
+            let nal = slice(
+                Slice {
+                    delta: [0, bottom],
+                    ..BASE
+                },
+                syntax,
+            );
+            read_slice_header(
+                &nal[1..],
+                true,
+                false,
+                &sps,
+                &pps,
+                AvcReading::Strict,
+                AvcSliceDepth::Order,
+            )
+            .map(|header| header.delta_pic_order_cnt_bottom)
+        };
+        // delta_pic_order_cnt_bottom ranges over -(2^31 - 1) to 2^31 - 1 (7.4.3).
+        for bottom in [-i32::MAX, i32::MAX] {
+            assert_eq!(read(bottom), Ok(bottom));
+        }
+        assert_eq!(
+            read(i32::MIN),
+            Err(Error::Invalid("AVC signed Exp-Golomb out of range"))
+        );
     }
 
     #[test]
