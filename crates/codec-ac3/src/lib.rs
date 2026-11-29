@@ -26,10 +26,12 @@ pub use downmix::{DownmixInfo, DownmixType};
 pub use error::{DecodeError, Feature};
 pub use header::{FrameHeader, StreamType, Syntax, access_unit_len, parse_header};
 pub use substream::{DownmixCodes, FrameFeatures, NoiseMode};
-#[cfg(not(feature = "reference-trace"))]
 use trace::Trace;
+/// Syncframe and block bit positions recorded for comparisons.
 #[cfg(feature = "reference-trace")]
-pub use trace::{BlockTrace, FrameTrace, Trace};
+pub mod reference_trace {
+    pub use crate::trace::{BlockTrace, FrameTrace, Trace};
+}
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
 
 use compat::ffmpeg::Policy;

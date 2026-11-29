@@ -6,9 +6,9 @@ use triergon_codec::Error;
 /// A bitstream feature this decoder recognises but does not implement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
-    /// E-AC-3 enhanced channel coupling (A/52:2018 Annex E 3.5). FFmpeg 9.0.2 also refuses it.
+    /// E-AC-3 enhanced channel coupling (A/52:2018 Annex E 3.5).
     EnhancedCoupling,
-    /// bsid values that A/52:2018 says a decoder shall mute on (bsid > 16).
+    /// A bitstream identifier outside the supported AC-3 or E-AC-3 range.
     BitstreamId(u8),
     /// E-AC-3 reduced sample rates (fscod = 3, Annex E Table E2.3). Decoded only with
     /// [`Policy::Specification`](crate::compat::ffmpeg::Policy::Specification).
