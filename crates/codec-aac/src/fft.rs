@@ -67,9 +67,8 @@ fn twiddle(k: usize, n: usize) -> (f32, f32) {
 }
 
 impl Fft {
-    pub(crate) fn new(n: usize) -> Fft {
-        assert!(n.is_power_of_two() && n >= 4);
-        let bits = n.trailing_zeros();
+    fn new(bits: u32) -> Fft {
+        let n = 1usize << bits;
         let bitrev = (0..n)
             .map(|i| ((i as u32).reverse_bits() >> (32 - bits)) as u16)
             .collect();
@@ -169,6 +168,16 @@ fn bfly4(r: [f32; 4], i: [f32; 4]) -> ([f32; 4], [f32; 4]) {
     )
 }
 
+/// Transform lengths used by the QMF banks and core filterbank.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(crate) enum DctLength {
+    QmfAnalysis = 4,
+    QmfSynthesis = 5,
+    ShortWindow = 6,
+    LongWindow = 9,
+}
+
 /// DCT-IV of even length `m` via an m/2-point complex FFT.
 #[derive(Debug)]
 pub(crate) struct Dct4 {
@@ -195,10 +204,12 @@ struct DctKernel {
 }
 
 impl Dct4 {
-    pub(crate) fn new(m: usize, scale: f64) -> Dct4 {
-        let h = m / 2;
+    pub(crate) fn new(length: DctLength, scale: f64) -> Dct4 {
+        let order = length as u32;
+        let h = 1usize << order;
+        let m = 2 * h;
         let pi = std::f64::consts::PI;
-        let fft = Fft::new(h);
+        let fft = Fft::new(order);
         let mut src = vec![0u16; h];
         for n in 0..h {
             src[fft.perm(n)] = n as u16;
@@ -298,11 +309,11 @@ pub(crate) struct Mdct {
 
 impl Mdct {
     /// `scale` multiplies the transform sum.
-    pub(crate) fn new(n: usize, scale: f64) -> Mdct {
-        let m = n / 2;
+    pub(crate) fn new(length: DctLength, scale: f64) -> Mdct {
+        let m = 2usize << length as u32;
         Mdct {
             m,
-            dct: Dct4::new(m, scale),
+            dct: Dct4::new(length, scale),
             tmp: vec![0.0; m],
             tmp2: vec![0.0; m],
         }
@@ -365,7 +376,7 @@ mod tests {
             let x: Vec<Cpx> = (0..n).map(|_| Cpx::new(lcg(&mut s), lcg(&mut s))).collect();
             let mut yr: Vec<f32> = x.iter().map(|c| c.re).collect();
             let mut yi: Vec<f32> = x.iter().map(|c| c.im).collect();
-            Fft::new(n).run(&mut yr, &mut yi);
+            Fft::new(n.trailing_zeros()).run(&mut yr, &mut yi);
             let y: Vec<Cpx> = yr.iter().zip(&yi).map(|(&r, &i)| Cpx::new(r, i)).collect();
             for k in 0..n {
                 let (mut re, mut im) = (0f64, 0f64);
@@ -384,11 +395,12 @@ mod tests {
 
     #[test]
     fn imdct_matches_definition() {
-        for &n in &[256usize, 2048] {
-            let m = n / 2;
+        for length in [DctLength::ShortWindow, DctLength::LongWindow] {
+            let m = 2usize << length as u32;
+            let n = 2 * m;
             let mut s = 1u32;
             let x: Vec<f32> = (0..m).map(|_| lcg(&mut s)).collect();
-            let mut md = Mdct::new(n, 1.0);
+            let mut md = Mdct::new(length, 1.0);
             let mut out = vec![0.0f32; n];
             md.imdct(&x, &mut out);
             let n0 = (n as f64 / 2.0 + 1.0) / 2.0;

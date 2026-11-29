@@ -1,7 +1,7 @@
 //! Filterbank: block switching, sine/KBD windows, IMDCT and overlap-add
 //! (ISO/IEC 14496-3 4.6.11), plus the forward MDCT used by LTP.
 
-use crate::fft::Mdct;
+use crate::fft::{DctLength, Mdct};
 use crate::ics::{WindowSequence, WindowShape};
 
 /// Rising half (n < N/2) of the KBD window of length `n2 * 2` (ISO/IEC 14496-3 4.6.11.3.2).
@@ -79,9 +79,9 @@ impl Filterbank {
     pub(crate) fn new() -> Filterbank {
         Filterbank {
             win: Windows::new(),
-            imdct_long: Mdct::new(2048, 2.0 / 2048.0 * OUT_SCALE),
-            imdct_short: Mdct::new(256, 2.0 / 256.0 * OUT_SCALE),
-            mdct_long: Mdct::new(2048, 2.0 * 32768.0),
+            imdct_long: Mdct::new(DctLength::LongWindow, 2.0 / 2048.0 * OUT_SCALE),
+            imdct_short: Mdct::new(DctLength::ShortWindow, 2.0 / 256.0 * OUT_SCALE),
+            mdct_long: Mdct::new(DctLength::LongWindow, 2.0 * 32768.0),
             buf: vec![0.0; 2048],
             tmp: vec![0.0; 256],
         }

@@ -21,7 +21,7 @@
 
 use super::kernels;
 use super::tables::QMF_WINDOW;
-use crate::fft::{Cpx, Dct4};
+use crate::fft::{Cpx, Dct4, DctLength};
 use std::sync::LazyLock;
 use triergon_codec::{Budget, BudgetVec, Error};
 
@@ -119,8 +119,8 @@ pub(crate) struct Modulation {
 impl Modulation {
     pub(crate) fn new() -> Modulation {
         Modulation {
-            analysis: Dct4::new(32, 2.0),
-            synthesis: Dct4::new(64, 1.0 / 64.0),
+            analysis: Dct4::new(DctLength::QmfAnalysis, 2.0),
+            synthesis: Dct4::new(DctLength::QmfSynthesis, 1.0 / 64.0),
         }
     }
 }

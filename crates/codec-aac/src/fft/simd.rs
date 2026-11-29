@@ -186,8 +186,8 @@ mod tests {
 
     #[test]
     fn radix4_stages_equal_the_scalar_arithmetic() {
-        for n in [16, 32, 64, 512] {
-            let fft = Fft::new(n);
+        for n in [16usize, 32, 64, 512] {
+            let fft = Fft::new(n.trailing_zeros());
             for Stage { h, w } in &fft.stages {
                 let (mut re, mut im) = (values(10, n), values(11, n));
                 let (mut sr, mut si) = (re.clone(), im.clone());
