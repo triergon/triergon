@@ -218,32 +218,33 @@ impl Synthesis {
         // An even age reads the first half of its vector, an odd age the second. Each
         // sum runs over the ages in order.
         let ages = self.history[self.newest..][..16].as_chunks::<2>().0;
-        let (low, high) = pcm.split_at_mut(16);
-        for (group, taps) in TAPS.iter().enumerate() {
-            let base = group * LANES;
-            let taps = taps.as_chunks::<2>().0;
-            let mut sums = Taps {
-                low: [0.0; LANES],
-                high: [0.0; LANES],
-            };
-            for ([even, odd], [even_taps, odd_taps]) in ages.iter().zip(taps) {
-                accumulate(&mut sums, even_taps, &even.even, base);
-                accumulate(&mut sums, odd_taps, &odd.odd, base);
-            }
-            low[base..][..LANES].copy_from_slice(&sums.low);
-            for (l, &sum) in sums.high.iter().enumerate() {
-                high[15 - base - l] = sum;
-            }
-        }
+        window_group::<0>(ages, &TAPS[0], pcm);
+        window_group::<LANES>(ages, &TAPS[1], pcm);
+    }
+}
+
+/// Sum one output group across the ages of the matrixed vectors.
+#[inline(always)]
+fn window_group<const BASE: usize>(ages: &[[Folded; 2]], taps: &[Taps; 16], pcm: &mut [f32; 32]) {
+    let mut sums = Taps {
+        low: [0.0; LANES],
+        high: [0.0; LANES],
+    };
+    for ([even, odd], [even_taps, odd_taps]) in ages.iter().zip(taps.as_chunks::<2>().0) {
+        accumulate::<BASE>(&mut sums, even_taps, &even.even);
+        accumulate::<BASE>(&mut sums, odd_taps, &odd.odd);
+    }
+    pcm[BASE..BASE + LANES].copy_from_slice(&sums.low);
+    for (lane, sum) in sums.high.into_iter().enumerate() {
+        pcm[31 - BASE - lane] = sum;
     }
 }
 
 /// Add one age's products to the sums of a lane group: lane `l` of `low` reads
 /// `values[base + l]`, of `high` `values[base + l + 1]`.
 #[inline(always)]
-fn accumulate(sums: &mut Taps, taps: &Taps, values: &[f32; 17], base: usize) {
-    // Two array-typed four-lane views add 5.766221% instructions on Layer II.
-    let values = &values[base..base + LANES + 1];
+fn accumulate<const BASE: usize>(sums: &mut Taps, taps: &Taps, values: &[f32; 17]) {
+    let values = &values[BASE..].as_chunks::<{ LANES + 1 }>().0[0];
     for l in 0..LANES {
         sums.low[l] += taps.low[l] * values[l];
         sums.high[l] += taps.high[l] * values[l + 1];
