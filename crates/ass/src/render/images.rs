@@ -376,49 +376,32 @@ fn apply_vector_clip(image: &mut Image, mask: &ClipMask, budget: &Budget) -> Res
     let bottom = (ay + ah).min(by + bh);
     let (w, h) = (right - left, bottom - top);
     let disjoint = ax + aw < bx || ay + ah < by || ax > bx + bw || ay > by + bh || h == 0 || w == 0;
-    if mask.inverse {
-        if disjoint {
-            return Ok(());
+    if disjoint {
+        if !mask.inverse {
+            (image.width, image.height, image.stride) = (0, 0, 0);
         }
-        let mut pixels = copy(image, 0, 0, image.width, image.height, budget)?;
-        pixels.multiply_inverse(clip, bx - ax, by - ay);
-        image.source = Source::Own(Arc::new(pixels));
-        (image.column, image.row) = (0, 0);
+        return Ok(());
+    }
+    let (x, y, width, height) = if mask.inverse {
+        (ax, ay, image.width, image.height)
     } else {
-        if disjoint {
-            image.width = 0;
-            image.height = 0;
-            image.stride = 0;
-            return Ok(());
-        }
-        let (aleft, atop) = ((left - ax) as usize, (top - ay) as usize);
-        let mut pixels = copy(image, aleft, atop, w as usize, h as usize, budget)?;
-        pixels.multiply(clip, bx - left, by - top);
-        let stride = pixels.stride();
-        image.source = Source::Own(Arc::new(pixels));
-        (image.column, image.row) = (0, 0);
-        image.x = left;
-        image.y = top;
-        image.width = w as usize;
-        image.height = h as usize;
-        image.stride = stride;
+        (left, top, w as usize, h as usize)
+    };
+    let (column, row) = ((x - ax) as usize, (y - ay) as usize);
+    let mut pixels = Bitmap::new(budget, width, height, &Limits::default())?;
+    for (dst, src) in pixels.rows_mut().zip(image.rows().skip(row)) {
+        dst[..width].copy_from_slice(&src[column..column + width]);
     }
+    if mask.inverse {
+        pixels.multiply_inverse(clip, bx - x, by - y);
+    } else {
+        pixels.multiply(clip, bx - x, by - y);
+        (image.x, image.y, image.width, image.height) = (x, y, width, height);
+        image.stride = pixels.stride();
+    }
+    image.source = Source::Own(Arc::new(pixels));
+    (image.column, image.row) = (0, 0);
     Ok(())
-}
-
-fn copy(
-    image: &Image,
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
-    budget: &Budget,
-) -> Result<Bitmap> {
-    let mut bitmap = Bitmap::new(budget, width, height, &Limits::default())?;
-    for (dst, src) in bitmap.rows_mut().zip(image.rows().skip(y)) {
-        dst[..width].copy_from_slice(&src[x..x + width]);
-    }
-    Ok(bitmap)
 }
 
 /// The box of a `BorderStyle` 4 event, its positive shadow added around it,
