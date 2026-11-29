@@ -25,7 +25,7 @@ enum Phase {
 struct Pending {
     request: InputRequest,
     inline_fallback: Option<usize>,
-    buffer: Option<BudgetVec<u8>>,
+    buffer: BudgetVec<u8>,
     phase: Phase,
 }
 
@@ -101,8 +101,7 @@ impl<R: Read> InputFeeder<R> {
     pub(crate) fn retained_buffer_bytes(&self) -> usize {
         self.pending
             .as_ref()
-            .and_then(|pending| pending.buffer.as_ref())
-            .map_or(0, BudgetVec::capacity)
+            .map_or(0, |pending| pending.buffer.capacity())
     }
     #[cfg(test)]
     pub(crate) fn reader_mut(&mut self) -> &mut R {
@@ -299,17 +298,14 @@ impl<R: Read> InputFeeder<R> {
             self.pending = Some(Pending {
                 request,
                 inline_fallback,
-                buffer: Some(BudgetVec::new(input.budget())),
+                buffer: BudgetVec::new(input.budget()),
                 phase: Phase::Read,
             });
         }
         let pending = self.pending.as_mut().required("missing blocking read")?;
         if matches!(pending.phase, Phase::Read) {
             let maximum = pending.request.maximum.min(self.maximum);
-            let buffer = pending
-                .buffer
-                .as_mut()
-                .required("missing blocking read buffer")?;
+            let buffer = &mut pending.buffer;
             let reserve = buffer.try_resize(maximum, 0);
             let fallback = pending.inline_fallback.is_some()
                 && (matches!(
@@ -356,25 +352,30 @@ impl<R: Read> InputFeeder<R> {
             pending.phase = Phase::Freeze;
         }
         input.read_into(&mut [], &mut WorkBudget::new(0), cancel)?;
-        let buffer = pending
-            .buffer
-            .take()
-            .required("missing blocking read buffer")?;
+        let Pending {
+            request,
+            buffer,
+            inline_fallback,
+            phase,
+        } = self.pending.take().required("missing blocking read")?;
         let bytes = match buffer.freeze() {
             Ok(bytes) => bytes,
             Err(error) => {
-                pending.buffer = Some(error.value);
+                self.pending = Some(Pending {
+                    request,
+                    buffer: error.value,
+                    inline_fallback,
+                    phase,
+                });
                 return Err(error.error);
             }
         };
-        let window = InputWindow::new(
-            pending.request.source,
-            pending.request.token.clone(),
-            pending.request.offset,
+        input.provide_owned(InputWindow::new(
+            request.source,
+            request.token,
+            request.offset,
             bytes,
-        )?;
-        input.provide_owned(window)?;
-        self.pending = None;
+        )?)?;
         Ok(FeedStep::Provided)
     }
     fn read_owned_header(
