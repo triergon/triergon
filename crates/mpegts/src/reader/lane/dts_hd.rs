@@ -52,11 +52,9 @@ struct Validation {
 }
 
 pub(super) struct Reader {
-    input: aligned_audio::Reader<15, DtsCoreHeader>,
+    pub(super) input: DtsInput<15, DtsCoreHeader>,
     extensions: u8,
-    pes_bytes: usize,
     validation: Option<Validation>,
-    incomplete: bool,
 }
 
 impl Reader {
@@ -68,46 +66,15 @@ impl Reader {
         window: usize,
         descriptor: DvbDtsHd<'_>,
     ) -> Result<Self> {
-        let extensions = descriptor
-            .extensions
-            .iter()
-            .enumerate()
-            .fold(0_u8, |mask, (index, stream)| {
-                mask | (u8::from(stream.is_some()) << index)
-            });
+        let extensions = extension_mask(descriptor);
         if descriptor.core.is_none() || extensions == 0 {
             return Err(Error::Unsupported("DVB DTS-HD core and extension layout"));
         }
         Ok(Self {
-            input: aligned_audio::Reader::new(pool, source, caps, maximum, window)?,
+            input: DtsInput::new(pool, source, caps, maximum, window)?,
             extensions,
-            pes_bytes: 0,
             validation: None,
-            incomplete: false,
         })
-    }
-
-    pub(super) fn check_pes(&self, pes: &Pes) -> Result<()> {
-        if self.incomplete {
-            return Err(Error::Truncated);
-        }
-        check_pes(pes, 15, self.input.maximum())
-    }
-
-    pub(super) fn begin_pes(&mut self, bytes: usize) {
-        self.pes_bytes = bytes;
-    }
-
-    pub(super) fn input_wait_buffer_capacity(&self) -> usize {
-        self.input.input_wait_buffer_capacity()
-    }
-
-    pub(super) fn provide(&mut self, window: InputWindow) -> Result<()> {
-        self.input.provide(window)
-    }
-
-    pub(super) fn finish(&mut self, request: InputRequest) -> Result<()> {
-        self.input.finish(request)
     }
 
     pub(super) fn step(
@@ -115,14 +82,14 @@ impl Reader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<DtsAudioFrame>> {
-        if self.incomplete {
-            return await_logical_end(self.input.input(), work, cancel);
+        if self.input.incomplete {
+            return await_logical_end(self.input.reader.input(), work, cancel);
         }
         let mut validation = if let Some(validation) = self.validation.take() {
             validation
         } else {
-            let size = self.pes_bytes;
-            let frame = match self.input.step(work, cancel, |prefix| {
+            let size = self.input.pes_bytes;
+            let frame = match self.input.reader.step(work, cancel, |prefix| {
                 Ok((dts::probe_core_header(prefix)?, size))
             })? {
                 Step::Ready(frame) => frame,
@@ -138,14 +105,14 @@ impl Reader {
                 crc: None,
             }
         };
-        match validation.check(self.input.maximum(), work, cancel) {
+        match validation.check(self.input.reader.maximum(), work, cancel) {
             Ok(false) => {
                 self.validation = Some(validation);
                 return Ok(Step::Yield);
             }
             Err(Error::Truncated) => {
-                self.incomplete = true;
-                return await_logical_end(self.input.input(), work, cancel);
+                self.input.incomplete = true;
+                return await_logical_end(self.input.reader.input(), work, cancel);
             }
             Err(error) => {
                 self.validation = Some(validation);
@@ -204,18 +171,70 @@ fn await_logical_end<T>(
     }
 }
 
-fn check_pes(pes: &Pes, minimum: usize, maximum: usize) -> Result<()> {
-    if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
-        || pes.header.declared_packet_length == 0
-        || !pes.header.data_alignment_indicator
-        || pes.payload_len < minimum
-    {
-        return Err(Error::Invalid("DTS-HD aligned PES"));
+pub(super) struct DtsInput<const PREFIX: usize, H> {
+    reader: aligned_audio::Reader<PREFIX, H>,
+    pes_bytes: usize,
+    incomplete: bool,
+}
+
+impl<const PREFIX: usize, H: Copy> DtsInput<PREFIX, H> {
+    fn new(
+        pool: &Budget,
+        source: SourceId,
+        caps: SourceCapabilities,
+        maximum: usize,
+        window: usize,
+    ) -> Result<Self> {
+        Ok(Self {
+            reader: aligned_audio::Reader::new(pool, source, caps, maximum, window)?,
+            pes_bytes: 0,
+            incomplete: false,
+        })
     }
-    if pes.payload_len > maximum {
-        return Err(crate::limit(pes.payload_len, maximum));
+
+    pub(super) fn check_pes(&self, pes: &Pes, minimum: usize) -> Result<()> {
+        if self.incomplete {
+            return Err(Error::Truncated);
+        }
+        if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
+            || pes.header.declared_packet_length == 0
+            || !pes.header.data_alignment_indicator
+            || pes.payload_len < minimum
+        {
+            return Err(Error::Invalid("DTS-HD aligned PES"));
+        }
+        let maximum = self.reader.maximum();
+        if pes.payload_len > maximum {
+            return Err(crate::limit(pes.payload_len, maximum));
+        }
+        Ok(())
     }
-    Ok(())
+
+    pub(super) fn begin_pes(&mut self, bytes: usize) {
+        self.pes_bytes = bytes;
+    }
+
+    pub(super) fn input_wait_buffer_capacity(&self) -> usize {
+        self.reader.input_wait_buffer_capacity()
+    }
+
+    pub(super) fn provide(&mut self, window: InputWindow) -> Result<()> {
+        self.reader.provide(window)
+    }
+
+    pub(super) fn finish(&mut self, request: InputRequest) -> Result<()> {
+        self.reader.finish(request)
+    }
+}
+
+fn extension_mask(descriptor: DvbDtsHd<'_>) -> u8 {
+    descriptor
+        .extensions
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (index, stream)| {
+            mask | (u8::from(stream.is_some()) << index)
+        })
 }
 
 struct ExtensionPacket {
@@ -233,11 +252,9 @@ struct Batch {
 
 // Annex F.4.3 allows multiple AUs in one PES only for a single substream.
 pub(super) struct ExtensionReader {
-    input: aligned_audio::Reader<10, ()>,
+    pub(super) input: DtsInput<10, ()>,
     extensions: u8,
-    pes_bytes: usize,
     batch: Option<Batch>,
-    incomplete: bool,
     duration: Option<Time>,
 }
 
@@ -250,47 +267,16 @@ impl ExtensionReader {
         window: usize,
         descriptor: DvbDtsHd<'_>,
     ) -> Result<Self> {
-        let extensions = descriptor
-            .extensions
-            .iter()
-            .enumerate()
-            .fold(0_u8, |mask, (index, stream)| {
-                mask | (u8::from(stream.is_some()) << index)
-            });
+        let extensions = extension_mask(descriptor);
         if extensions == 0 {
             return Err(Error::Invalid("DTS-HD extension substream"));
         }
         Ok(Self {
-            input: aligned_audio::Reader::new(pool, source, caps, maximum, window)?,
+            input: DtsInput::new(pool, source, caps, maximum, window)?,
             extensions,
-            pes_bytes: 0,
             batch: None,
-            incomplete: false,
             duration: None,
         })
-    }
-
-    pub(super) fn check_pes(&self, pes: &Pes) -> Result<()> {
-        if self.incomplete {
-            return Err(Error::Truncated);
-        }
-        check_pes(pes, 12, self.input.maximum())
-    }
-
-    pub(super) fn begin_pes(&mut self, bytes: usize) {
-        self.pes_bytes = bytes;
-    }
-
-    pub(super) fn input_wait_buffer_capacity(&self) -> usize {
-        self.input.input_wait_buffer_capacity()
-    }
-
-    pub(super) fn provide(&mut self, window: InputWindow) -> Result<()> {
-        self.input.provide(window)
-    }
-
-    pub(super) fn finish(&mut self, request: InputRequest) -> Result<()> {
-        self.input.finish(request)
     }
 
     pub(super) fn step(
@@ -298,14 +284,14 @@ impl ExtensionReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<DtsExtensionFrame>> {
-        if self.incomplete {
-            return await_logical_end(self.input.input(), work, cancel);
+        if self.input.incomplete {
+            return await_logical_end(self.input.reader.input(), work, cancel);
         }
         let batch = if let Some(batch) = &mut self.batch {
             batch
         } else {
-            let size = self.pes_bytes;
-            let frame = match self.input.step(work, cancel, |_| Ok(((), size)))? {
+            let size = self.input.pes_bytes;
+            let frame = match self.input.reader.step(work, cancel, |_| Ok(((), size)))? {
                 Step::Ready(frame) => frame,
                 Step::Yield => return Ok(Step::Yield),
                 Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
@@ -328,25 +314,30 @@ impl ExtensionReader {
             if !work.try_charge(1) {
                 return Ok(Step::Yield);
             }
-            match next_extension(bytes, batch.cursor, self.input.maximum(), self.extensions) {
+            match next_extension(
+                bytes,
+                batch.cursor,
+                self.input.reader.maximum(),
+                self.extensions,
+            ) {
                 Ok(pending) => pending,
                 Err(Error::Truncated) => {
                     self.batch = None;
-                    self.incomplete = true;
-                    return await_logical_end(self.input.input(), work, cancel);
+                    self.input.incomplete = true;
+                    return await_logical_end(self.input.reader.input(), work, cancel);
                 }
                 Err(error) => return Err(error),
             }
         };
-        match pending.check(bytes, self.input.maximum(), work, cancel) {
+        match pending.check(bytes, self.input.reader.maximum(), work, cancel) {
             Ok(false) => {
                 batch.current = Some(pending);
                 return Ok(Step::Yield);
             }
             Err(Error::Truncated) => {
                 self.batch = None;
-                self.incomplete = true;
-                return await_logical_end(self.input.input(), work, cancel);
+                self.input.incomplete = true;
+                return await_logical_end(self.input.reader.input(), work, cancel);
             }
             Err(error) => {
                 batch.current = Some(pending);

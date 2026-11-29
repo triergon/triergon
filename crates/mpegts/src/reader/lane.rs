@@ -101,8 +101,10 @@ impl Framer {
             Self::Bytes(ByteFramer::Loas(reader)) => reader.input_wait_buffer_capacity(),
             Self::Bytes(ByteFramer::MpegAudio(reader)) => reader.input_wait_buffer_capacity()?,
             Self::Bytes(ByteFramer::Dts(reader)) => reader.input_wait_buffer_capacity(),
-            Self::Bytes(ByteFramer::DtsHd(reader)) => reader.input_wait_buffer_capacity(),
-            Self::Bytes(ByteFramer::DtsExtension(reader)) => reader.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::DtsHd(reader)) => reader.input.input_wait_buffer_capacity(),
+            Self::Bytes(ByteFramer::DtsExtension(reader)) => {
+                reader.input.input_wait_buffer_capacity()
+            }
             Self::Bytes(ByteFramer::Ac3(reader)) => reader.input_wait_buffer_capacity(),
             Self::Bytes(ByteFramer::Eac3(reader)) => reader.input_wait_storage()?,
             // Direct PES carriages do not keep a pending unit between inputs.
@@ -378,8 +380,8 @@ impl ByteFramer {
             Self::Loas(reader) => reader.provide(window),
             Self::MpegAudio(reader) => reader.provide(window),
             Self::Dts(reader) => reader.provide(window),
-            Self::DtsHd(reader) => reader.provide(window),
-            Self::DtsExtension(reader) => reader.provide(window),
+            Self::DtsHd(reader) => reader.input.provide(window),
+            Self::DtsExtension(reader) => reader.input.provide(window),
             Self::AdtsFragments(reader) => reader.provide_owned(window),
             Self::Ac3(reader) => reader.provide_owned(window),
             Self::Eac3(reader) => reader.provide(window),
@@ -392,8 +394,8 @@ impl ByteFramer {
             Self::Loas(reader) => reader.finish(request),
             Self::MpegAudio(reader) => reader.finish(request),
             Self::Dts(reader) => reader.finish(request),
-            Self::DtsHd(reader) => reader.finish(request),
-            Self::DtsExtension(reader) => reader.finish(request),
+            Self::DtsHd(reader) => reader.input.finish(request),
+            Self::DtsExtension(reader) => reader.input.finish(request),
             Self::AdtsFragments(reader) => reader.finish(request.source, request.token),
             Self::Ac3(reader) => reader.finish(request.source, request.token),
             Self::Eac3(reader) => reader.finish(request),
@@ -675,8 +677,10 @@ impl Lane {
             });
         }
         match &mut self.framer {
-            Some(Framer::Bytes(ByteFramer::DtsHd(reader))) => reader.begin_pes(payload_len),
-            Some(Framer::Bytes(ByteFramer::DtsExtension(reader))) => reader.begin_pes(payload_len),
+            Some(Framer::Bytes(ByteFramer::DtsHd(reader))) => reader.input.begin_pes(payload_len),
+            Some(Framer::Bytes(ByteFramer::DtsExtension(reader))) => {
+                reader.input.begin_pes(payload_len);
+            }
             _ => (),
         }
         self.serial = serial;
@@ -722,8 +726,10 @@ impl Lane {
             return Err(Error::Internal("MPEG-TS PES mailbox occupied"));
         }
         match &self.framer {
-            Some(Framer::Bytes(ByteFramer::DtsHd(reader))) => reader.check_pes(pes)?,
-            Some(Framer::Bytes(ByteFramer::DtsExtension(reader))) => reader.check_pes(pes)?,
+            Some(Framer::Bytes(ByteFramer::DtsHd(reader))) => reader.input.check_pes(pes, 15)?,
+            Some(Framer::Bytes(ByteFramer::DtsExtension(reader))) => {
+                reader.input.check_pes(pes, 12)?;
+            }
             Some(Framer::Bytes(ByteFramer::Dts(_)))
                 if self.track.unlabelled_dts_core
                     && pes.header.stream_id != stream_id::PRIVATE_STREAM_1 =>
