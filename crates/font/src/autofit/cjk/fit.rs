@@ -4,7 +4,7 @@
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition, PointFlags,
+    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition,
     balance_three_stems, place_blue,
 };
 use super::{Axis, Metrics, analysis};
@@ -322,16 +322,8 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
             loop {
                 charge(work, 1)?;
                 let target = &mut points[p];
-                match dim {
-                    Dimension::Horizontal => {
-                        target.x = delta.apply_to(target.x);
-                        target.flags.insert(PointFlags::TOUCH_X);
-                    }
-                    Dimension::Vertical => {
-                        target.y = delta.apply_to(target.y);
-                        target.flags.insert(PointFlags::TOUCH_Y);
-                    }
-                }
+                target.set_fitted(dim, target.fitted(dim).shifted(delta));
+                target.flags.insert(dim.touch());
                 if p == segment.last {
                     break;
                 }

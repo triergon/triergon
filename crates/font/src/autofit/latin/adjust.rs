@@ -11,7 +11,9 @@
 //!
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, EdgeFlags, GlyphHints, Point, PointFlags};
+use super::super::hints::{
+    Dimension, EdgeFlags, GlyphHints, PixelDelta, PixelPosition, Point, PointFlags,
+};
 use super::super::tables::ADJUSTMENTS;
 use super::{Blue, BlueFlags, Metrics, analysis};
 use crate::fixed::wrap32::{self, pix_round, wrap};
@@ -194,8 +196,8 @@ fn compute_vertical_extrema(hints: &mut GlyphHints, work: &mut WorkBudget) -> Re
         }
         let (mut min, mut max) = (wrap32::MAX, wrap32::MIN);
         for point in &points[contour_range(points, first)] {
-            min = min.min(point.y);
-            max = max.max(point.y);
+            min = min.min(point.y.bits());
+            max = max.max(point.y.bits());
         }
         hints.y_minima[c] = min;
         hints.y_maxima[c] = max;
@@ -280,7 +282,7 @@ fn move_contour(hints: &mut GlyphHints, c: usize, by: i64) {
     let points = hints.points.as_mut_slice();
     let range = contour_range(points, hints.contours[c]);
     for point in &mut points[range] {
-        point.y = wrap(point.y + by);
+        point.y = point.y.shifted(PixelDelta::from_bits(by));
     }
 }
 
@@ -334,10 +336,10 @@ fn stretch_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
     let control = |p: usize| points[p].flags.intersects(PointFlags::CONTROL);
     let mut measurement: Option<i64> = None;
     for p in contour_range(points, first) {
-        let (prev, next, y) = (points[p].prev, points[p].next, points[p].y);
+        let (prev, next, y) = (points[p].prev, points[p].next, points[p].y.bits());
         if !control(p)
-            && points[prev].y == y
-            && points[next].y == y
+            && points[prev].y.bits() == y
+            && points[next].y.bits() == y
             && y != min_y
             && y != max_y
             && control(prev)
@@ -352,9 +354,9 @@ fn stretch_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
             while control(next_on) {
                 next_on = points[next_on].next;
             }
-            let found = if points[next_on].y > y && points[prev_on].y > y {
+            let found = if points[next_on].y.bits() > y && points[prev_on].y.bits() > y {
                 Some(wrap(y - min_y))
-            } else if points[next_on].y < y && points[prev_on].y < y {
+            } else if points[next_on].y.bits() < y && points[prev_on].y.bits() < y {
                 Some(wrap(max_y - y))
             } else {
                 None
@@ -378,8 +380,8 @@ fn stretch_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
     for point in &mut points[range] {
         // `height` is not zero: the extrema differ in 32 bits. ARMv7 divides
         // `i32::MIN` by -1 to `i32::MIN`, as the wrap does.
-        let scaled = wrap(wrap(point.y - base) * target_height);
-        point.y = wrap(scaled / height + base);
+        let scaled = wrap(wrap(point.y.bits() - base) * target_height);
+        point.y = PixelPosition::from_bits(scaled / height + base);
     }
     wrap(target_height - height)
 }
@@ -389,10 +391,10 @@ fn stretch_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
 fn align_tilde(hints: &mut GlyphHints, tilde: usize, top: bool) -> i64 {
     let first = hints.contours[tilde];
     let points = hints.points.as_slice();
-    let (mut min_y, mut max_y) = (points[first].y, points[first].y);
+    let (mut min_y, mut max_y) = (points[first].y.bits(), points[first].y.bits());
     for point in &points[contour_range(points, first)] {
-        min_y = min_y.min(point.y);
-        max_y = max_y.max(point.y);
+        min_y = min_y.min(point.y.bits());
+        max_y = max_y.max(point.y.bits());
     }
     let height = wrap(max_y - min_y);
     let centring = if height < 64 * 3 {
@@ -425,8 +427,8 @@ fn overlaps_horizontally(hints: &GlyphHints, c: usize) -> bool {
             (&mut other_min, &mut other_max)
         };
         for point in &points[contour_range(points, first)] {
-            *min = (*min).min(point.x);
-            *max = (*max).max(point.x);
+            *min = (*min).min(point.x.bits());
+            *max = (*max).max(point.x.bits());
         }
     }
     (other_min <= own_max && own_max <= other_max)
@@ -549,7 +551,7 @@ fn separate_side(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{GlyphHints, Point};
+    use super::super::super::hints::{GlyphHints, PixelPosition, Point};
     use super::{Side, adjustment, compute_vertical_extrema, stretch_tilde};
     use triergon_core::{Budget, WorkBudget};
 
@@ -563,7 +565,7 @@ mod tests {
             hints.contours.try_push(start).unwrap();
             for (i, &y) in (start..).zip(ys.iter()) {
                 let point = Point {
-                    y,
+                    y: PixelPosition::from_bits(y),
                     next: if i + 1 == end { start } else { i + 1 },
                     prev: if i == start { end - 1 } else { i - 1 },
                     ..Point::default()
@@ -596,7 +598,7 @@ mod tests {
         // (y - `i32::MAX`) × 64 + `i32::MAX`, in 32 bits.
         let mut hints = hints(&budget, &[&[0, 10]]);
         assert_eq!(stretch_tilde(&mut hints, 0, true), 63);
-        let ys: Vec<i64> = hints.points.iter().map(|p| p.y).collect();
+        let ys: Vec<i64> = hints.points.iter().map(|p| p.y.bits()).collect();
         assert_eq!(ys, [-2_147_483_585, -2_147_482_945]);
     }
 

@@ -52,9 +52,7 @@ pub(in super::super) struct Glyph {
 /// points between those; vertically, diacritics are last kept a pixel away
 /// from their base.
 ///
-/// With [`Scope::Advance`] only the vertical edges are fitted, with each
-/// point's coordinates set as the vertical analysis leaves them, which the
-/// serif test of the horizontal fitting reads.
+/// [`Scope::Advance`] only fits vertical edges and checks serifs in font units.
 pub(in super::super) fn apply(
     hints: &mut GlyphHints,
     metrics: &Metrics,
@@ -75,15 +73,13 @@ pub(in super::super) fn apply(
     }
     if scope == Scope::Advance {
         if horizontal {
-            for p in hints.points.as_mut_slice() {
-                (p.u, p.v) = (i64::from(p.fy), i64::from(p.fx));
-            }
             hint_edges(
                 hints,
                 Dimension::Horizontal,
                 metrics,
                 glyph.ppem,
                 script.top_to_bottom,
+                SerifExtent::FontUnits,
                 work,
             )?;
         }
@@ -98,7 +94,20 @@ pub(in super::super) fn apply(
         if dim == Dimension::Horizontal && !horizontal {
             continue;
         }
-        hint_edges(hints, dim, metrics, glyph.ppem, script.top_to_bottom, work)?;
+        let extent = if horizontal && dim == Dimension::Vertical {
+            SerifExtent::Scaled
+        } else {
+            SerifExtent::FontUnits
+        };
+        hint_edges(
+            hints,
+            dim,
+            metrics,
+            glyph.ppem,
+            script.top_to_bottom,
+            extent,
+            work,
+        )?;
         hints.align_edge_points(dim, work)?;
         hints.align_strong_points(dim, work)?;
         hints.align_weak_points(dim, work)?;
@@ -176,11 +185,18 @@ fn stem_width(
     PixelDelta::from_bits(if width < 0 { -dist } else { dist })
 }
 
+#[derive(Clone, Copy)]
+enum SerifExtent {
+    FontUnits,
+    Scaled,
+}
+
 /// The edges of one dimension and what fitting them reads.
 struct Fitter<'a> {
     edges: EdgeSlice<'a>,
     segments: SegmentSlice<'a>,
     points: &'a [Point],
+    serif_extent: SerifExtent,
     axis: &'a Axis,
     dim: Dimension,
     ppem: u16,
@@ -218,13 +234,17 @@ impl Fitter<'_> {
         )
     }
 
-    /// The extent along the edge of `e`'s first and last segments: the `v`
-    /// of their end points, as the points hold them now.
+    /// The first and last segments' x extent. Fitting y after x reads the
+    /// original pixel coordinates, as the x interpolation left them.
     fn extent(&self, e: EdgeId) -> (i64, i64) {
         let edge = self.edges[e];
         let ends = [self.segments[edge.first], self.segments[edge.last]];
+        let x = |index: usize| match self.serif_extent {
+            SerifExtent::FontUnits => i64::from(self.points[index].fx),
+            SerifExtent::Scaled => self.points[index].ox.bits(),
+        };
         ends.iter()
-            .flat_map(|s| [self.points[s.first].v, self.points[s.last].v])
+            .flat_map(|s| [x(s.first), x(s.last)])
             .fold((i64::MAX, i64::MIN), |(min, max), v| {
                 (min.min(v), max.max(v))
             })
@@ -432,6 +452,7 @@ fn hint_edges(
     metrics: &Metrics,
     ppem: u16,
     top_to_bottom: bool,
+    serif_extent: SerifExtent,
     work: &mut WorkBudget,
 ) -> Result<()> {
     let axis_hints = &mut hints.axis[dim.index()];
@@ -441,6 +462,7 @@ fn hint_edges(
         edges: axis_hints.edges.view_mut(),
         segments: axis_hints.segments.view(),
         points: hints.points.as_slice(),
+        serif_extent,
         axis: &metrics.axis[dim.index()],
         dim,
         ppem,

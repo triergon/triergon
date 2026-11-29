@@ -9,7 +9,7 @@
 //! positions wrap in 32 bits (see [`crate::fixed::wrap32`]).
 
 use crate::Orientation;
-use crate::fixed::wrap32::{abs, div_fix, mul_div, mul_fix, pix_round, to_i32, wrap};
+use crate::fixed::wrap32::{abs, div_fix, mul_div, mul_fix, pix_round};
 use crate::fixed_list::FixedList;
 use crate::outline::{Outline, PointKind};
 use crate::work::charge;
@@ -31,6 +31,12 @@ impl Dimension {
         match self {
             Self::Horizontal => 0,
             Self::Vertical => 1,
+        }
+    }
+    pub(super) const fn touch(self) -> PointFlags {
+        match self {
+            Self::Horizontal => PointFlags::TOUCH_X,
+            Self::Vertical => PointFlags::TOUCH_Y,
         }
     }
 }
@@ -222,17 +228,14 @@ pub(super) struct Point {
     /// The direction of the vector out of it.
     pub(super) out_dir: Direction,
     /// The scaled position before hinting.
-    pub(super) ox: i64,
-    pub(super) oy: i64,
+    pub(super) ox: PixelPosition,
+    pub(super) oy: PixelPosition,
     /// The position in font units, as 16 bits.
     pub(super) fx: i16,
     pub(super) fy: i16,
     /// The current position.
-    pub(super) x: i64,
-    pub(super) y: i64,
-    /// Coordinates along the current fitting dimension.
-    pub(super) u: i64,
-    pub(super) v: i64,
+    pub(super) x: PixelPosition,
+    pub(super) y: PixelPosition,
     /// Indices of the next and previous strong points while loading hints.
     pub(super) next_strong: u32,
     pub(super) previous_strong: u32,
@@ -241,6 +244,35 @@ pub(super) struct Point {
 }
 
 impl Point {
+    pub(super) fn font_units(&self, dim: Dimension) -> (i64, i64) {
+        let (x, y) = (i64::from(self.fx), i64::from(self.fy));
+        match dim {
+            Dimension::Horizontal => (x, y),
+            Dimension::Vertical => (y, x),
+        }
+    }
+
+    fn original(&self, dim: Dimension) -> PixelPosition {
+        match dim {
+            Dimension::Horizontal => self.ox,
+            Dimension::Vertical => self.oy,
+        }
+    }
+
+    pub(super) fn fitted(&self, dim: Dimension) -> PixelPosition {
+        match dim {
+            Dimension::Horizontal => self.x,
+            Dimension::Vertical => self.y,
+        }
+    }
+
+    pub(super) fn set_fitted(&mut self, dim: Dimension, position: PixelPosition) {
+        match dim {
+            Dimension::Horizontal => self.x = position,
+            Dimension::Vertical => self.y = position,
+        }
+    }
+
     fn font_delta_from(&self, origin: &Self) -> (i64, i64) {
         (
             i64::from(self.fx) - i64::from(origin.fx),
@@ -510,10 +542,6 @@ impl PixelDelta {
 
     pub(super) const fn bits(self) -> i64 {
         self.0 as i64
-    }
-
-    pub(super) fn apply_to(self, position: i64) -> i64 {
-        i64::from((position as i32).wrapping_add(self.0))
     }
 }
 
@@ -836,8 +864,8 @@ impl GlyphHints {
                     PointKind::Quadratic => PointFlags::CONIC,
                     PointKind::Cubic => PointFlags::CUBIC,
                 };
-                let ox = scale.x.pixels(x);
-                let oy = scale.y.pixels(y);
+                let ox = scale.x.position(x);
+                let oy = scale.y.position(y);
                 let point = Point {
                     flags,
                     in_dir: Direction::None,
@@ -848,8 +876,6 @@ impl GlyphHints {
                     fy: y as i16,
                     x: ox,
                     y: oy,
-                    u: 0,
-                    v: 0,
                     next_strong: i as u32,
                     previous_strong: i as u32,
                     next: if i + 1 == end { start } else { i + 1 },
@@ -869,8 +895,8 @@ impl GlyphHints {
     /// were loaded from.
     pub(super) fn save(&self, outline: &mut Outline) {
         for (target, point) in outline.points_mut().iter_mut().zip(self.points.as_slice()) {
-            target.point.x = to_i32(point.x);
-            target.point.y = to_i32(point.y);
+            target.point.x = point.x.0;
+            target.point.y = point.y.0;
         }
     }
 
@@ -887,20 +913,12 @@ impl GlyphHints {
             let Some(edge) = segment.edge else {
                 continue;
             };
-            let position = axis.edges[edge].pos.bits();
+            let position = axis.edges[edge].pos;
             let mut p = segment.first;
             loop {
                 charge(work, 1)?;
-                match dim {
-                    Dimension::Horizontal => {
-                        points[p].x = position;
-                        points[p].flags.insert(PointFlags::TOUCH_X);
-                    }
-                    Dimension::Vertical => {
-                        points[p].y = position;
-                        points[p].flags.insert(PointFlags::TOUCH_Y);
-                    }
-                }
+                points[p].set_fitted(dim, position);
+                points[p].flags.insert(dim.touch());
                 if p == segment.last {
                     break;
                 }
@@ -918,10 +936,7 @@ impl GlyphHints {
         dim: Dimension,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        let touch = match dim {
-            Dimension::Horizontal => PointFlags::TOUCH_X,
-            Dimension::Vertical => PointFlags::TOUCH_Y,
-        };
+        let touch = dim.touch();
         let mut edges = self.axis[dim.index()].edges.view_mut();
         let Some(&last) = edges.last() else {
             return Ok(());
@@ -932,17 +947,12 @@ impl GlyphHints {
             if p.flags.intersects(touch.union(PointFlags::WEAK)) {
                 continue;
             }
-            let (u, ou) = match dim {
-                Dimension::Vertical => (i64::from(p.fy), p.oy),
-                Dimension::Horizontal => (i64::from(p.fx), p.ox),
-            };
+            let u = p.font_units(dim).0;
+            let ou = p.original(dim);
             let position = if i64::from(first.fpos) - u >= 0 {
-                first
-                    .pos
-                    .shifted(PixelDelta::from_bits(ou - first.opos.bits()))
+                first.pos.shifted(ou.distance_from(first.opos))
             } else if u - i64::from(last.fpos) >= 0 {
-                last.pos
-                    .shifted(PixelDelta::from_bits(ou - last.opos.bits()))
+                last.pos.shifted(ou.distance_from(last.opos))
             } else {
                 match enclosing(&edges, u) {
                     Ok(on) => edges[on].pos,
@@ -963,10 +973,7 @@ impl GlyphHints {
                     }
                 }
             };
-            match dim {
-                Dimension::Horizontal => p.x = position.bits(),
-                Dimension::Vertical => p.y = position.bits(),
-            }
+            p.set_fitted(dim, position);
             p.flags.insert(touch);
         }
         Ok(())
@@ -980,18 +987,9 @@ impl GlyphHints {
         dim: Dimension,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        let touch = match dim {
-            Dimension::Horizontal => PointFlags::TOUCH_X,
-            Dimension::Vertical => PointFlags::TOUCH_Y,
-        };
+        let touch = dim.touch();
         let points = self.points.as_mut_slice();
         charge(work, 2 * points.len())?;
-        for p in points.iter_mut() {
-            (p.u, p.v) = match dim {
-                Dimension::Horizontal => (p.x, p.ox),
-                Dimension::Vertical => (p.y, p.oy),
-            };
-        }
         for &first_point in self.contours.as_slice() {
             let end_point = points[first_point].prev;
             let touched = |p: &Point| p.flags.intersects(touch);
@@ -1002,16 +1000,17 @@ impl GlyphHints {
             let mut last_touched = first_touched;
             for next in first_touched + 1..=end_point {
                 if touched(&points[next]) {
-                    interpolate(points, last_touched + 1, next - 1, last_touched, next);
+                    interpolate(points, dim, last_touched + 1, next - 1, last_touched, next);
                     last_touched = next;
                 }
             }
             if last_touched == first_touched {
-                shift(points, first_point, end_point, first_touched);
+                shift(points, dim, first_point, end_point, first_touched);
             } else {
                 if last_touched < end_point {
                     interpolate(
                         points,
+                        dim,
                         last_touched + 1,
                         end_point,
                         last_touched,
@@ -1021,18 +1020,13 @@ impl GlyphHints {
                 if first_touched > first_point {
                     interpolate(
                         points,
+                        dim,
                         first_point,
                         first_touched - 1,
                         last_touched,
                         first_touched,
                     );
                 }
-            }
-        }
-        for p in points.iter_mut() {
-            match dim {
-                Dimension::Horizontal => p.x = p.u,
-                Dimension::Vertical => p.y = p.u,
             }
         }
         Ok(())
@@ -1074,49 +1068,52 @@ fn enclosing(edges: &EdgeSlice<'_>, u: i64) -> std::result::Result<EdgeId, EdgeI
     Err(EdgeId(min))
 }
 
-/// Moves points `p1..=p2` but `reference` by the move of `reference` (`u`
-/// hinted, `v` original).
-fn shift(points: &mut [Point], p1: usize, p2: usize, reference: usize) {
-    let delta = wrap(points[reference].u - points[reference].v);
-    if delta == 0 {
-        return;
-    }
-    for (i, p) in points[p1..=p2].iter_mut().enumerate() {
-        if p1 + i != reference {
-            p.u = wrap(p.v + delta);
+fn shift(points: &mut [Point], dim: Dimension, p1: usize, p2: usize, reference: usize) {
+    let p = points[reference];
+    let delta = p.fitted(dim).distance_from(p.original(dim));
+    if delta.bits() != 0 {
+        for p in &mut points[p1..=p2] {
+            p.set_fitted(dim, p.original(dim).shifted(delta));
         }
     }
 }
 
-/// Interpolates points `p1..=p2` between the touched points `ref1` and
-/// `ref2`, or shifts them by the nearer one's move outside their span.
-fn interpolate(points: &mut [Point], p1: usize, p2: usize, ref1: usize, ref2: usize) {
+/// Interpolates between touched points, or applies the nearer point's shift
+/// outside their span.
+fn interpolate(
+    points: &mut [Point],
+    dim: Dimension,
+    p1: usize,
+    p2: usize,
+    ref1: usize,
+    ref2: usize,
+) {
     if p1 > p2 {
         return;
     }
     let (mut a, mut b) = (points[ref1], points[ref2]);
-    if a.v > b.v {
+    if a.original(dim) > b.original(dim) {
         std::mem::swap(&mut a, &mut b);
     }
-    let (v1, v2, u1, u2) = (a.v, b.v, a.u, b.u);
-    let (d1, d2) = (u1 - v1, u2 - v2);
-    let scale = if u1 == u2 || v1 == v2 {
-        None
-    } else {
-        Some(HintScale::ratio(u2 - u1, v2 - v1))
-    };
+    let (v1, v2) = (a.original(dim), b.original(dim));
+    let (u1, u2) = (a.fitted(dim), b.fitted(dim));
+    let (d1, d2) = (u1.distance_from(v1), u2.distance_from(v2));
+    let scale = (v1 != v2 && u1 != u2)
+        .then(|| HintScale::ratio(u2.distance_from(u1).bits(), v2.distance_from(v1).bits()));
     for p in &mut points[p1..=p2] {
-        let u = p.v;
-        p.u = wrap(if u <= v1 {
-            u + d1
-        } else if u >= v2 {
-            u + d2
+        let v = p.original(dim);
+        let position = if v <= v1 {
+            v.shifted(d1)
+        } else if v >= v2 {
+            v.shifted(d2)
         } else {
-            match scale {
-                None => u1,
-                Some(scale) => u1 + scale.pixels(u - v1),
-            }
-        });
+            scale.map_or(u1, |scale| {
+                u1.shifted(PixelDelta::from_bits(
+                    scale.pixels(v.distance_from(v1).bits()),
+                ))
+            })
+        };
+        p.set_fitted(dim, position);
     }
 }
 
@@ -1142,8 +1139,8 @@ fn corner_is_flat(in_x: i64, in_y: i64, out_x: i64, out_y: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Dimension, Direction, GlyphHints, Point as HintPoint, PointFlags, corner_is_flat,
-        direction_of, interpolate, sort_and_quantize_widths,
+        Dimension, Direction, GlyphHints, PixelPosition, Point as HintPoint, PointFlags,
+        corner_is_flat, direction_of, interpolate, sort_and_quantize_widths,
     };
     use crate::outline::{Outline, Point, PointKind};
     use triergon_core::{Budget, WorkBudget};
@@ -1186,12 +1183,15 @@ mod tests {
     #[test]
     fn interpolation_wraps_in_32_bits() {
         let mut points = [HintPoint::default(); 3];
-        (points[0].u, points[0].v) = (-100, -100);
-        (points[1].u, points[1].v) = (i64::from(i32::MAX), 0);
-        points[2].v = 5;
-        interpolate(&mut points, 2, 2, 0, 1);
+        (points[0].x, points[0].ox) = (
+            PixelPosition::from_bits(-100),
+            PixelPosition::from_bits(-100),
+        );
+        points[1].x = PixelPosition::from_bits(i64::from(i32::MAX));
+        points[2].ox = PixelPosition::from_bits(5);
+        interpolate(&mut points, Dimension::Horizontal, 2, 2, 0, 1);
         // Beyond the second reference: 5 + 0x7fffffff, in 32 bits.
-        assert_eq!(points[2].u, i64::from(i32::MIN) + 4);
+        assert_eq!(points[2].x.bits(), i64::from(i32::MIN) + 4);
     }
 
     #[test]
@@ -1234,7 +1234,7 @@ mod tests {
             Direction::Down
         );
         let points = hints.points.as_slice();
-        assert_eq!((points[2].ox, points[2].oy), (2000, 0));
+        assert_eq!((points[2].ox.bits(), points[2].oy.bits()), (2000, 0));
         assert_eq!(
             (points[0].in_dir, points[0].out_dir),
             (Direction::Down, Direction::Right)

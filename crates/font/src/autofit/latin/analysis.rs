@@ -80,13 +80,6 @@ pub(in super::super) fn compute_segments(
     let major_dir = axis.major_dir.axis();
     axis.segments.clear();
     charge(work, 2 * points.len())?;
-    for p in points.iter_mut() {
-        let (x, y) = (i64::from(p.fx), i64::from(p.fy));
-        (p.u, p.v) = match dim {
-            Dimension::Horizontal => (x, y),
-            Dimension::Vertical => (y, x),
-        };
-    }
     let segments = &mut axis.segments;
     for &contour in hints.contours.as_slice() {
         let last = segment_start(points, contour, major_dir);
@@ -98,21 +91,22 @@ pub(in super::super) fn compute_segments(
         let mut current: Option<SegmentId> = None;
         let mut passed = false;
         loop {
+            let p = points[point];
+            let (u, v) = p.font_units(dim);
             if let Some(index) = current {
-                let p = points[point];
-                extent.min_pos = extent.min_pos.min(p.u);
-                extent.max_pos = extent.max_pos.max(p.u);
-                if p.v < extent.min_coord {
-                    extent.min_coord = p.v;
+                extent.min_pos = extent.min_pos.min(u);
+                extent.max_pos = extent.max_pos.max(u);
+                if v < extent.min_coord {
+                    extent.min_coord = v;
                     extent.min_flags = p.flags;
                 }
-                if p.v > extent.max_coord {
-                    extent.max_coord = p.v;
+                if v > extent.max_coord {
+                    extent.max_coord = v;
                     extent.max_flags = p.flags;
                 }
                 if !p.flags.intersects(PointFlags::CONTROL) {
-                    extent.min_on_coord = extent.min_on_coord.min(p.v);
-                    extent.max_on_coord = extent.max_on_coord.max(p.v);
+                    extent.min_on_coord = extent.min_on_coord.min(v);
+                    extent.max_on_coord = extent.max_on_coord.max(v);
                 }
                 if p.flags.intersects(PointFlags::IGNORE)
                     || p.out_dir != segment_dir
@@ -156,7 +150,6 @@ pub(in super::super) fn compute_segments(
                 }
                 passed = true;
             }
-            let p = points[point];
             // A new segment where the out direction is the major one, or
             // at a one-point contour.
             if !p.flags.intersects(PointFlags::IGNORE)
@@ -180,33 +173,33 @@ pub(in super::super) fn compute_segments(
                     })
                     .map_err(|e| e.error)?;
                 extent = Extent {
-                    min_pos: p.u,
-                    max_pos: p.u,
-                    min_coord: p.v,
-                    max_coord: p.v,
+                    min_pos: u,
+                    max_pos: u,
+                    min_coord: v,
+                    max_coord: v,
                     min_flags: p.flags,
                     max_flags: p.flags,
                     min_on_coord: if p.flags.intersects(PointFlags::CONTROL) {
                         32000
                     } else {
-                        p.v
+                        v
                     },
                     max_on_coord: if p.flags.intersects(PointFlags::CONTROL) {
                         -32000
                     } else {
-                        p.v
+                        v
                     },
                 };
                 current = Some(index);
                 if point == p.prev {
                     // A one-point contour, without a direction.
                     let segment = &mut segments[index];
-                    segment.pos = p.u as i16;
+                    segment.pos = u as i16;
                     if p.flags.intersects(PointFlags::CONTROL) {
                         segment.flags.insert(EdgeFlags::ROUND);
                     }
-                    segment.min_coord = p.v as i16;
-                    segment.max_coord = p.v as i16;
+                    segment.min_coord = v as i16;
+                    segment.max_coord = v as i16;
                     segment.height = 0;
                     current = None;
                 }
@@ -214,7 +207,7 @@ pub(in super::super) fn compute_segments(
             point = p.next;
         }
     }
-    grow_segments(segments.as_mut_slice(), points);
+    grow_segments(segments.as_mut_slice(), points, dim);
     Ok(())
 }
 
@@ -242,14 +235,14 @@ fn segment_start(points: &[Point], contour: usize, major_dir: u8) -> usize {
     point
 }
 
-fn grow_segments(segments: &mut [Segment], points: &[Point]) {
+fn grow_segments(segments: &mut [Segment], points: &[Point], dim: Dimension) {
     // Grow segments by half the distance to the points beyond their ends.
     for segment in segments {
         let (first, last) = (points[segment.first], points[segment.last]);
-        let (before, after) = (points[first.prev].v, points[last.next].v);
-        let direction = if first.v < last.v { 1 } else { -1 };
-        let before = ((first.v - before) * direction).max(0) >> 1;
-        let after = ((after - last.v) * direction).max(0) >> 1;
+        let (start, end) = (first.font_units(dim).1, last.font_units(dim).1);
+        let direction = if start < end { 1 } else { -1 };
+        let before = ((start - points[first.prev].font_units(dim).1) * direction).max(0) >> 1;
+        let after = ((points[last.next].font_units(dim).1 - end) * direction).max(0) >> 1;
         segment.height = (i64::from(segment.height) + before + after) as i16;
     }
 }
