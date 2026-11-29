@@ -304,35 +304,43 @@ impl SilkDecoder {
         let len = self.decode_frames(config, layer, pulses, out.len(), scratch);
 
         let [left, right] = &scratch.internal;
-        let [r0, r1] = &mut self.resamplers;
-        let (first, rest) = out.split_at_mut(1);
-        let out_left = &mut *first[0];
-        let produced = r0.process(&left[..len], out_left);
-        if let Some(out_right) = rest.first_mut() {
-            if config.coded_channels == 2 {
-                r1.process(&right[..len], out_right);
-            } else if right_follows_mono {
-                r1.process(&left[..len], out_right);
-            } else {
-                out_right[..produced].copy_from_slice(&out_left[..produced]);
-            }
-        }
-        produced
+        self.resample(
+            [&left[..len], &right[..len]],
+            out,
+            config,
+            right_follows_mono,
+        )
     }
 
     /// Feeds silence to the resampler for the duration of an uncoded SILK layer.
-    pub(crate) fn conceal(&mut self, config: SilkConfig, out: [&mut [f32]; 2]) -> usize {
+    pub(crate) fn conceal(&mut self, config: SilkConfig, mut out: [&mut [f32]; 2]) -> usize {
+        const SILENCE: [f32; MAX_PACKET] = [0.0; MAX_PACKET];
         let follows_mono = self.configure(config.bandwidth, config.coded_channels);
         let len = config.frame_len() * config.layout.frames;
-        let zero = [0.0; MAX_PACKET];
-        let [left, right] = out;
-        let wrote = self.resamplers[0].process(&zero[..len], left);
-        if config.coded_channels == 2 || follows_mono {
-            self.resamplers[1].process(&zero[..len], right);
-        } else {
-            right[..wrote].copy_from_slice(&left[..wrote]);
+        self.resample([&SILENCE[..len]; 2], &mut out, config, follows_mono)
+    }
+
+    fn resample(
+        &mut self,
+        [left, right]: [&[f32]; 2],
+        out: &mut [&mut [f32]],
+        config: SilkConfig,
+        right_follows_mono: bool,
+    ) -> usize {
+        let [r0, r1] = &mut self.resamplers;
+        let (first, rest) = out.split_at_mut(1);
+        let left_out = &mut *first[0];
+        let produced = r0.process(left, left_out);
+        if let Some(right_out) = rest.first_mut() {
+            if config.coded_channels == 2 {
+                r1.process(right, right_out);
+            } else if right_follows_mono {
+                r1.process(left, right_out);
+            } else {
+                right_out[..produced].copy_from_slice(&left_out[..produced]);
+            }
         }
-        wrote
+        produced
     }
 
     /// Emit the 48 kHz samples the resampler still holds back (only after narrowband
