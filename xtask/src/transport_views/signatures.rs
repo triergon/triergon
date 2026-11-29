@@ -60,8 +60,33 @@ pub(super) fn write_manifest(root: &Path) -> Result<(), String> {
         ("directory", Value::str(directory)),
         ("cases", Value::Array(fixtures(&dir)?)),
     ]);
-    json::write(
-        &root.join("harness/features/source-signatures/corpus.json"),
-        &rows,
-    )
+    json::write(&dir.join("source-signatures-draft.json"), &rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn author_preserves_the_pinned_manifest_and_writes_a_draft() {
+        let scratch = crate::process::TempDir::new(None).unwrap();
+        let pinned = scratch
+            .0
+            .join("harness/features/source-signatures/corpus.json");
+        std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+        let original = b"{\"cases\":[{\"expected\":{\"trace_sha256\":\"pin\"}}]}\n";
+        std::fs::write(&pinned, original).unwrap();
+
+        write_manifest(&scratch.0).unwrap();
+
+        assert_eq!(std::fs::read(pinned).unwrap(), original);
+        let draft = scratch
+            .0
+            .join(".research/fixtures-transport-views/source-signatures-draft.json");
+        let draft = json::read(&draft).unwrap();
+        assert_eq!(
+            draft.get("cases").and_then(Value::as_array).unwrap().len(),
+            14
+        );
+    }
 }
