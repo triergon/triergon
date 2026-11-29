@@ -69,20 +69,7 @@ impl<'a> Cases<'a> {
     }
 
     pub(super) fn finish(self, write: bool) -> Result<(), String> {
-        let path = self
-            .root
-            .join(format!("harness/features/{}/corpus.json", self.id));
-        if write {
-            return self.rows.draft(&path, ".");
-        }
-        let (manifest, _) = crate::harness::manifest::read(self.root, &path)?;
-        if !self.rows.verify(&manifest)? {
-            return Err(format!(
-                "{}: fixture cases differ from their recipe",
-                self.id
-            ));
-        }
-        Ok(())
+        super::finish(self.root, self.id, ".", self.rows, write)
     }
 
     pub(super) fn manifest(self) -> Value {

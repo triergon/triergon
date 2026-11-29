@@ -12,6 +12,8 @@ mod video;
 use std::path::Path;
 
 use crate::corpus::Paths;
+use crate::fixtures::Rows;
+use crate::harness::{manifest, view_corpus};
 use crate::json::Value;
 
 pub(crate) use audio::manifest as audio_manifest;
@@ -36,6 +38,25 @@ pub(crate) fn control_manifest(paths: &Paths, id: &str) -> Result<Value, String>
         "time-rescale" => time::cases(root, false)?.manifest(),
         _ => bits::cases(paths, id)?.manifest(),
     })
+}
+
+/// Draft the authored rows or verify them against the registered corpus.
+fn finish(root: &Path, id: &str, directory: &str, rows: Rows, draft: bool) -> Result<(), String> {
+    let path = root.join("harness/features").join(id).join("corpus.json");
+    if draft {
+        return rows.draft(&path, directory);
+    }
+    if !path.exists() {
+        return view_corpus::verify(root, id, rows.manifest(directory));
+    }
+    let (listed, _) = manifest::read(root, &path)?;
+    if listed.get("directory").and_then(Value::as_str) != Some(directory) {
+        return Err(format!("{}: corpus directory changed", path.display()));
+    }
+    if !rows.verify(&listed)? {
+        return Err(format!("{}: generated cases changed", path.display()));
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare(root: &Path, id: &str, write: bool) -> Result<(), String> {

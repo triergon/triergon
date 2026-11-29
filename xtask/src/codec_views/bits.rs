@@ -54,18 +54,8 @@ impl Cases {
         Ok(())
     }
 
-    pub(super) fn finish(self, root: &Path, path: &Path, write: bool) -> R<()> {
-        if write {
-            return self.rows.draft(path, &self.directory);
-        }
-        let (current, _) = crate::harness::manifest::read(root, path)?;
-        if current.get("directory").and_then(Value::as_str) != Some(self.directory.as_str()) {
-            return Err(format!("{}: corpus directory changed", path.display()));
-        }
-        if !self.rows.verify(&current)? {
-            return Err(format!("{}: generated cases changed", path.display()));
-        }
-        Ok(())
+    pub(super) fn finish(self, root: &Path, id: &str, write: bool) -> R<()> {
+        super::finish(root, id, &self.directory, self.rows, write)
     }
 
     pub(super) fn manifest(self) -> Value {
@@ -302,17 +292,13 @@ pub(super) fn cases(paths: &Paths, feature: &str) -> R<Cases> {
     }
 }
 
-fn corpus(root: &Path, id: &str) -> std::path::PathBuf {
-    root.join("harness/features").join(id).join("corpus.json")
-}
-
 pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> R<()> {
-    cases(&Paths::at(root), id)?.finish(root, &corpus(root, id), write)
+    cases(&Paths::at(root), id)?.finish(root, id, write)
 }
 
 pub(crate) fn generate(paths: &Paths) -> R<String> {
     for &id in IDS {
-        cases(paths, id)?.finish(&paths.root, &corpus(&paths.root, id), false)?;
+        cases(paths, id)?.finish(&paths.root, id, false)?;
     }
     Ok("Generated bit reader and arithmetic controls".into())
 }

@@ -5,11 +5,7 @@ use std::path::Path;
 use super::bits::Cases;
 
 pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
-    cases(root)?.finish(
-        root,
-        &root.join("harness/features/core-budgets/corpus.json"),
-        write,
-    )
+    cases(root)?.finish(root, "core-budgets", write)
 }
 
 pub(super) fn cases(root: &Path) -> Result<Cases, String> {
