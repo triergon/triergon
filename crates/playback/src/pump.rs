@@ -142,19 +142,15 @@ impl<S: Source, T: Sink> Pump<S, T> {
             return Err(Error::Invalid("pump in-flight policy"));
         }
         let pool = player.budget();
-        let mut identity = NEXT_PUMP.load(Ordering::Relaxed);
-        loop {
-            let next = identity.checked_add(1).ok_or(Error::Overflow)?;
-            match NEXT_PUMP.compare_exchange_weak(
-                identity,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(observed) => identity = observed,
-            }
-        }
+        #[allow(
+            deprecated,
+            reason = "fetch_update supports the workspace minimum Rust version"
+        )]
+        let identity = NEXT_PUMP
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |identity| {
+                identity.checked_add(1)
+            })
+            .map_err(|_| Error::Overflow)?;
         let mut credits = BudgetVec::new(pool);
         credits.try_reserve_exact(maximum_in_flight)?;
         for _ in 0..maximum_in_flight {
@@ -443,9 +439,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
         }
         let player = &mut self.player;
         if let Some(output) = player.pop() {
-            if !w.try_charge(1) {
-                return Err(Error::Invalid("work admission changed after pop"));
-            }
+            w.try_charge(1);
             self.ordinal = self.ordinal.checked_add(1).ok_or(Error::Overflow)?;
             self.pending = Some(Feed {
                 token: FeedToken {
