@@ -182,6 +182,12 @@ struct CopyStage {
     scanned: bool,
 }
 
+#[derive(Debug)]
+struct PendingText {
+    source: TextSource,
+    copy: Option<CopyStage>,
+}
+
 /// Extracts the cues of one text track's packets in order, one pending packet at a
 /// time. A packet the bridge or its extractor refuses is returned as
 /// [`TextStep::Refused`], and later packets are read as if it had not been sent.
@@ -193,8 +199,7 @@ pub struct TextBridge {
     track: u64,
     generation: u64,
     limits: text::Limits,
-    pending: Option<TextSource>,
-    copy: Option<CopyStage>,
+    pending: Option<PendingText>,
     configuration: Option<TrackText>,
     sequence: u64,
     finishing: bool,
@@ -219,7 +224,6 @@ impl TextBridge {
             generation,
             limits,
             pending: None,
-            copy: None,
             configuration: None,
             sequence: 0,
             finishing: false,
@@ -230,7 +234,6 @@ impl TextBridge {
         self.extractor.reset(generation);
         self.generation = generation;
         self.pending = None;
-        self.copy = None;
         self.configuration = None;
         self.sequence = 0;
         self.finishing = false;
@@ -238,7 +241,7 @@ impl TextBridge {
     /// Marks the end of the track's packets.
     pub fn finish(&mut self) {
         self.finishing = true;
-        if self.copy.is_none() {
+        if !self.copying() {
             self.extractor.finish_input();
         }
     }
@@ -333,7 +336,7 @@ impl TextBridge {
                 error: Error::Invalid("text packet pending or finished"),
             });
         }
-        match self.admit(&source) {
+        let copy = match self.admit(&source) {
             Ok(Admission::Direct(input)) => {
                 if let Err(rejected) = self.extractor.provide(input) {
                     return Err(TextRejection {
@@ -341,36 +344,39 @@ impl TextBridge {
                         error: rejected.error,
                     });
                 }
+                None
             }
-            Ok(Admission::Matroska(mapping)) => {
-                self.copy = Some(CopyStage {
-                    mapping,
-                    buffer: BudgetVec::new(&self.pool),
-                    payload: None,
-                    addition: None,
-                    scan: 0,
-                    scanned: false,
-                });
-            }
+            Ok(Admission::Matroska(mapping)) => Some(CopyStage {
+                mapping,
+                buffer: BudgetVec::new(&self.pool),
+                payload: None,
+                addition: None,
+                scan: 0,
+                scanned: false,
+            }),
             Err(error) => return Err(TextRejection { source, error }),
-        }
-        self.pending = Some(source);
+        };
+        self.pending = Some(PendingText { source, copy });
         Ok(())
     }
+
+    fn copying(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.copy.is_some())
+    }
+
     // Without this boundary and the inline span gather, span copies cost 0.0046% more than byte copies in subtitle views.
     #[inline(never)]
     fn copy_step(&mut self, work: &mut WorkBudget) -> Result<()> {
-        let source = self
+        let pending = self
             .pending
-            .as_ref()
-            .ok_or(Error::Internal("text copy source"))?;
-        let Record::Matroska(packet) = &source.record else {
-            return Err(Error::Internal("text copy kind"));
-        };
-        let stage = self
-            .copy
             .as_mut()
-            .ok_or(Error::Internal("text copy stage"))?;
+            .ok_or(Error::Internal("text copy source"))?;
+        let (Record::Matroska(packet), Some(stage)) = (&pending.source.record, &mut pending.copy)
+        else {
+            return Err(Error::Internal("text copy state"));
+        };
         if !stage.scanned {
             if !work.try_charge(1) {
                 return Ok(());
@@ -472,7 +478,7 @@ impl TextBridge {
             .provide(input)
             .map_err(|failure| failure.error)?;
         self.sequence = sequence;
-        self.copy = None;
+        pending.copy = None;
         if self.finishing {
             self.extractor.finish_input();
         }
@@ -489,7 +495,7 @@ impl TextBridge {
         if work.remaining() == 0 {
             return Ok(TextStep::Yield);
         }
-        if self.copy.is_some() {
+        if self.copying() {
             if let Err(error) = self.copy_step(work) {
                 return self.refuse(error);
             }
@@ -514,6 +520,7 @@ impl TextBridge {
                     .pending
                     .as_ref()
                     .ok_or(Error::Internal("text event without source"))?
+                    .source
                     .clone(),
                 cue,
             }),
@@ -535,10 +542,9 @@ impl TextBridge {
                 | Error::Limit { .. }
                 | Error::Policy(_)
         );
-        let Some(source) = self.pending.take_if(|_| fault) else {
+        let Some(PendingText { source, .. }) = self.pending.take_if(|_| fault) else {
             return Err(error);
         };
-        self.copy = None;
         self.extractor.reset(self.generation);
         if self.finishing {
             self.extractor.finish_input();
