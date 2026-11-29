@@ -25,6 +25,8 @@ pub(super) struct Blocks {
     /// Whether the last run of line-break bytes in the block ended with CR.
     after_cr: bool,
     repeating: bool,
+    /// The remaining bytes of a line-break run already classified.
+    remaining_run: u8,
 }
 
 const CR: u8 = b'\r';
@@ -49,6 +51,7 @@ impl Blocks {
             start: None,
             after_cr: false,
             repeating: false,
+            remaining_run: 0,
         }
     }
 
@@ -64,6 +67,14 @@ impl Blocks {
     /// The next block, or `None` when `work` runs out first. Each byte scanned
     /// costs one unit.
     pub(super) fn next(&mut self, source: &[u8], work: &mut WorkBudget) -> Option<Block> {
+        if self.remaining_run != 0 {
+            let paid = work.take(u64::from(self.remaining_run)) as u8;
+            self.cursor += usize::from(paid);
+            self.remaining_run -= paid;
+            if self.remaining_run != 0 {
+                return None;
+            }
+        }
         loop {
             if self.repeating {
                 self.repeating = false;
@@ -123,9 +134,13 @@ impl Blocks {
                 self.start = None;
                 return Some(Block::Text(Span { start, end: at }));
             };
-            work.take(length as u64);
-            self.cursor = at + length;
-            self.after_cr = source[self.cursor - 1] == CR;
+            self.after_cr = source[at + length - 1] == CR;
+            let paid = work.take(length as u64) as usize;
+            self.cursor = at + paid;
+            if paid < length {
+                self.remaining_run = (length - paid) as u8;
+                return None;
+            }
         }
     }
 }

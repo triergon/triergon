@@ -127,6 +127,7 @@ another charset is FFmpeg's `sub_charenc` case: each cue's text converts on its 
 text and the others keep theirs. If the pool refuses a WebVTT cue entry, release
 storage and poll again. The reader keeps the block until it can store the cue.
 
+A WebVTT block charges each byte of its line breaks, across work slices.
 SubRip documents without cues need no cue storage. If the pool refuses a
 SubRip line or the final text freeze, release other storage and poll again.
 The reader keeps the scanned line and accumulated cue text.

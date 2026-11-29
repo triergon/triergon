@@ -318,6 +318,44 @@ fn a_subrip_document_without_cues_needs_no_output_storage() {
 }
 
 #[test]
+fn a_webvtt_line_break_run_costs_the_same_across_work_slices() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let bytes =
+        Bytes::copy_from_slice(&pool, b"WEBVTT\r\n\r\n00:01.000 --> 00:02.000\r\nA\r\n\r\n")
+            .unwrap();
+    let decode = |quantum| {
+        let mut reader = document::Reader::new(
+            &pool,
+            bytes.clone(),
+            document::Syntax::WebVtt,
+            document::Limits::default(),
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut spent = 0;
+        let mut ready = 0;
+        for _ in 0..256 {
+            let mut work = WorkBudget::new(quantum);
+            let status = reader.poll(&mut work, &cancel).unwrap();
+            spent += work.spent();
+            match status {
+                document::Status::Ready(cue) => {
+                    assert_eq!(cue.text.as_ref(), b"A");
+                    ready += 1;
+                }
+                document::Status::Yield => {}
+                document::Status::End => {
+                    assert_eq!(ready, 1);
+                    return spent;
+                }
+            }
+        }
+        panic!("WebVTT reader did not finish");
+    };
+    assert_eq!(decode(1), decode(1024));
+}
+
+#[test]
 fn reader_limits_cancellation_and_zero_work() {
     let pool = Budget::new(1 << 20).unwrap();
     let source =
