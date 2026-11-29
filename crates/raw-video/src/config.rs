@@ -132,7 +132,7 @@ pub struct RawVideoConfigTracker {
     pool: Budget,
     codec: Codec,
     source: Option<SourceId>,
-    max_parameter_set_bytes: usize,
+    maximum_parameter_set_bytes: usize,
     vps: [Option<Bytes>; 16],
     sps: [Option<Set<Sps>>; 32],
     pps: [Option<Set<u8>>; 256],
@@ -140,26 +140,26 @@ pub struct RawVideoConfigTracker {
 
 impl RawVideoConfigTracker {
     /// A tracker of `codec` parameter sets, retaining up to 16 VPS, 32 SPS and 256 PPS
-    /// charged to `pool`. A larger parameter set than `max_parameter_set_bytes` fails
+    /// charged to `pool`. A larger parameter set than `maximum_parameter_set_bytes` fails
     /// its observation with `Limit`. Fails with `Invalid` when that bound is zero.
-    pub fn new(pool: &Budget, codec: Codec, max_parameter_set_bytes: usize) -> Result<Self> {
-        if max_parameter_set_bytes == 0 {
+    pub fn new(pool: &Budget, codec: Codec, maximum_parameter_set_bytes: usize) -> Result<Self> {
+        if maximum_parameter_set_bytes == 0 {
             return Err(Error::Invalid("zero raw video parameter-set limit"));
         }
         Ok(Self {
             pool: pool.clone(),
             codec,
             source: None,
-            max_parameter_set_bytes,
+            maximum_parameter_set_bytes,
             vps: std::array::from_fn(|_| None),
             sps: std::array::from_fn(|_| None),
             pps: std::array::from_fn(|_| None),
         })
     }
 
-    /// Return the active chain for the first base VCL in this unit. Prefix-only
-    /// units update the tables and return None. A failed observation commits
-    /// neither its parameter sets nor its source binding.
+    /// The active chain for the first base-layer slice in this unit. Prefix-only
+    /// units update the tables and return `None`. A failed observation leaves
+    /// its parameter-set tables and source binding unchanged.
     pub fn observe(&mut self, unit: &RawAccessUnit) -> Result<Option<RawVideoConfiguration>> {
         if unit.codec != self.codec {
             return Err(Error::Invalid("raw video configuration codec mismatch"));
@@ -219,10 +219,10 @@ impl RawVideoConfigTracker {
             (Codec::Avc, avc::PPS) => ParameterSet::AvcPps,
             _ => return Ok(None),
         };
-        if bytes.len() > self.max_parameter_set_bytes {
+        if bytes.len() > self.maximum_parameter_set_bytes {
             return Err(Error::Limit {
                 requested: bytes.len(),
-                maximum: self.max_parameter_set_bytes,
+                maximum: self.maximum_parameter_set_bytes,
             });
         }
         let raw = &bytes[self.codec.minimum_header_bytes()..];
