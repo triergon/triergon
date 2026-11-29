@@ -1267,15 +1267,13 @@ impl CataloguePrepareJob {
     }
 }
 /// Where the commit of a document to the catalogue stands. The document job
-/// runs in `CatalogueJob::job` between Copy and Commit.
+/// runs in `CatalogueJob::job` before Commit.
 #[derive(Debug)]
 enum CommitPhase {
     /// Refusing a second Attachments document.
     Duplicate,
     /// Making room in the catalogue for one more document.
     Prepare,
-    /// Copying the catalogue into the larger `replacement`.
-    Copy,
     /// Adding the validated document to the catalogue.
     Commit(SharedDocument),
     Done,
@@ -1290,8 +1288,7 @@ pub(crate) struct CatalogueJob {
     pool: Budget,
     phase: CommitPhase,
     at: usize,
-    // Reusing the entire preparation job adds up to 2.129% instructions when reading many chapters.
-    replacement: BudgetVec<SharedDocument>,
+    prepare: CataloguePrepareJob,
     /// The document job; it finishes before the phase goes on.
     job: Option<DocumentJob>,
     timestamp_scale: Option<u64>,
@@ -1318,7 +1315,7 @@ impl CatalogueJob {
             pool: pool.clone(),
             phase: CommitPhase::Duplicate,
             at: 0,
-            replacement: BudgetVec::new(pool),
+            prepare: CataloguePrepareJob::new(),
             job: None,
             timestamp_scale: None,
             failed: false,
@@ -1376,37 +1373,10 @@ impl CatalogueJob {
                     self.at += 1;
                 }
                 CommitPhase::Prepare => {
-                    if !work.try_charge(1) {
-                        return Ok(ParseStep::Yield);
+                    match self.prepare.step(catalogue, self.limits, work, cancel)? {
+                        ParseStep::Event(storage) => self.start_document(catalogue, storage)?,
+                        other => return crate::step::pending(other),
                     }
-                    if let Some(target) =
-                        catalogue_growth(catalogue, self.limits.metadata_storage_bytes)?
-                    {
-                        self.replacement.try_reserve_exact(target)?;
-                        self.at = 0;
-                        self.phase = CommitPhase::Copy;
-                        continue;
-                    }
-                    self.start_document(catalogue)?;
-                }
-                CommitPhase::Copy => {
-                    if self.at == catalogue.documents.len() {
-                        // Old shared handles have fixed-size drop; document/data
-                        // owners stay retained by the copied handles. At most the
-                        // explicit 256-document policy can be present here.
-                        let replacement =
-                            std::mem::replace(&mut self.replacement, BudgetVec::new(&self.pool));
-                        catalogue.documents = replacement;
-                        self.start_document(catalogue)?;
-                        continue;
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(ParseStep::Yield);
-                    }
-                    self.replacement
-                        .try_push(catalogue.documents[self.at].clone())
-                        .map_err(|e| e.error)?;
-                    self.at += 1;
                 }
                 CommitPhase::Commit(document) => {
                     if !work.try_charge(1) {
@@ -1449,11 +1419,9 @@ impl CatalogueJob {
             }
         }
     }
-    fn start_document(&mut self, catalogue: &Catalogue) -> Result<()> {
-        let storage = crate::step::byte_allowance(
-            self.limits.metadata_storage_bytes,
-            catalogue.retained_bytes(),
-        )?;
+    // Keep construction of the document workspace out of the catalogue loop.
+    #[inline(never)]
+    fn start_document(&mut self, catalogue: &Catalogue, storage: usize) -> Result<()> {
         let nodes = self
             .limits
             .metadata_nodes
@@ -1517,13 +1485,7 @@ crate::storage::usage::storage!(CataloguePrepareJob, |s| [
     crate::storage::usage::Documents(s.replacement.as_ref().map_or(&[][..], BudgetVec::as_slice))
 ]);
 crate::storage::usage::storage!(CatalogueCommit, |s| [s.document]);
-crate::storage::usage::storage!(CatalogueJob, |s| [
-    s.raw,
-    s.replacement,
-    crate::storage::usage::Documents(s.replacement.as_slice()),
-    s.job,
-    s.phase
-]);
+crate::storage::usage::storage!(CatalogueJob, |s| [s.raw, s.prepare, s.job, s.phase]);
 /// The validated document waiting for its commit.
 impl crate::storage::usage::Storage for CommitPhase {
     fn storage_slots(&self) -> Result<usize> {
