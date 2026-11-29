@@ -1,12 +1,39 @@
-//! Layer II (ISO/IEC 11172-3 2.4.1.6 and 2.4.3.3, ISO/IEC 13818-3 2.4.3.1): 12
-//! granules of three slots per frame, with bit allocation tables chosen by sample rate
-//! and bit rate, scalefactor selection and grouped quantizers.
+//! Layer I and II (ISO/IEC 11172-3 2.4.3.2–3 and ISO/IEC 13818-3 2.4.3.1).
+//! A frame has 12 groups, of one synthesis slot in Layer I or three in Layer II.
 
 use triergon_bitstream::CachedBitReader;
-use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegVersion};
+use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegChannelMode, MpegVersion};
 
-use crate::subband::{dequantize, joint_bound, scalefactor};
 use crate::synthesis::{LeeFactors, Synthesis};
+
+/// Scalefactor `index` of Table B.1 (a 6-bit field): `2^(1 - index / 3)`.
+fn scalefactor(index: u32) -> f32 {
+    const THIRDS: [f32; 3] = [1.0, 0.793_700_5, 0.629_960_5];
+    const TABLE: [f32; 64] = {
+        let mut table = [0.0; 64];
+        let mut index = 0;
+        while index < 64 {
+            let mut power = 2.0f32;
+            let mut halvings = 0;
+            while halvings < index / 3 {
+                power *= 0.5;
+                halvings += 1;
+            }
+            table[index] = power * THIRDS[index % 3];
+            index += 1;
+        }
+        table
+    };
+    TABLE[index as usize & 63]
+}
+
+/// The fraction a code `code` of a quantizer with `levels` steps stands for:
+/// `(2 code - (levels - 1)) / levels`. This is `C (s''' + D)` of Table B.4 (and the
+/// Layer I formula of 2.4.3.2.3) with the most significant bit inverted.
+#[inline(always)]
+fn dequantize(code: u32, levels: u32) -> f32 {
+    (2.0 * code as f32 - (levels - 1) as f32) / levels as f32
+}
 
 /// A quantizer of Table B.4.
 #[derive(Clone, Copy, Debug)]
@@ -39,15 +66,23 @@ impl Quantizer {
         }
     }
 
+    const fn linear(bits: u32) -> Self {
+        Self {
+            levels: (1 << bits) - 1,
+            bits,
+            grouped: false,
+            reciprocal: 0,
+        }
+    }
+
     /// `code / levels`, for a grouped code.
     #[inline(always)]
     fn quotient(self, code: u32) -> u32 {
         ((u64::from(code) * u64::from(self.reciprocal)) >> 32) as u32
     }
 
-    /// Three requantized samples.
-    fn read(self, reader: &mut CachedBitReader<'_>) -> [f32; 3] {
-        if self.grouped {
+    fn read<const SLOTS: usize>(self, reader: &mut CachedBitReader<'_>) -> [f32; SLOTS] {
+        if SLOTS == 3 && self.grouped {
             // Base `levels` digits, least significant first.
             let mut code = reader.read(self.bits);
             core::array::from_fn(|_| {
@@ -97,6 +132,16 @@ const LSF_TOP: [Quantizer; 3] = quantizers([3, 5, 9]);
 #[derive(Debug)]
 struct AllocationTable(&'static [(usize, u32, Quantizers)]);
 
+// The reserved Layer I allocation 15 is read as a 16-bit quantizer.
+const LAYER_I: AllocationTable = AllocationTable(&[(32, 4, &{
+    let mut table = [Quantizer::linear(2); 15];
+    let mut i = 1;
+    while i < table.len() {
+        table[i] = Quantizer::linear(i as u32 + 2);
+        i += 1;
+    }
+    table
+})]);
 /// Table B.2a: 27 subbands.
 const B2A: AllocationTable = AllocationTable(&[
     (3, 4, &WIDE_LOW),
@@ -150,32 +195,41 @@ type Allocation = [[Option<Quantizer>; 32]; 2];
 /// (granules 0-3, 4-7 and 8-11).
 type Scales = [[[f32; 3]; 32]; 2];
 
-/// Decode one whole frame into `planes` (1152 samples each).
-pub(crate) fn decode(
+/// Decodes one frame into the sized output planes.
+pub(crate) fn decode<const SLOTS: usize>(
     header: &MpegAudioHeader,
     frame: &[u8],
     synthesis: &mut [Synthesis; 2],
     planes: &mut [Vec<f32>],
 ) {
+    const { assert!(SLOTS == 1 || SLOTS == 3) };
     let lee = LeeFactors::shared();
     let channels = usize::from(header.channels());
-    let table = AllocationTable::for_frame(header);
+    let table = if SLOTS == 1 {
+        &LAYER_I
+    } else {
+        AllocationTable::for_frame(header)
+    };
     let sblimit = table.subbands().count();
-    let bound = joint_bound(header, sblimit);
+    let bound = if header.channel_mode == MpegChannelMode::JointStereo {
+        (4 * (usize::from(header.mode_extension) + 1)).min(sblimit)
+    } else {
+        sblimit
+    };
     let mut reader = CachedBitReader::at(frame, if header.crc { 48 } else { 32 });
     let allocation = read_allocation(&mut reader, table, channels, bound);
-    let scales = read_scalefactors(&mut reader, &allocation, channels, sblimit);
+    let scales = read_scalefactors::<SLOTS>(&mut reader, &allocation, channels, sblimit);
 
-    let mut subbands = [[[0f32; 32]; 3]; 2];
+    let mut subbands = [[[0f32; 32]; SLOTS]; 2];
     for granule in 0..12 {
-        let part = granule / 4;
+        let part = if SLOTS == 1 { 0 } else { granule / 4 };
         for sb in 0..sblimit {
             let coded = if sb < bound { channels } else { 1 };
-            let mut fractions = [0.0; 3];
+            let mut fractions = [0.0; SLOTS];
             for ch in 0..channels {
                 // Above the bound both channels share the samples of the first.
                 if ch < coded {
-                    fractions = allocation[ch][sb].map_or([0.0; 3], |q| q.read(&mut reader));
+                    fractions = allocation[ch][sb].map_or([0.0; SLOTS], |q| q.read(&mut reader));
                 }
                 for (slot, fraction) in fractions.iter().enumerate() {
                     subbands[ch][slot][sb] = fraction * scales[ch][sb][part];
@@ -183,7 +237,7 @@ pub(crate) fn decode(
             }
         }
         for ((filter, slots), plane) in synthesis.iter_mut().zip(&subbands).zip(planes.iter_mut()) {
-            let pcm = &mut plane.as_chunks_mut::<32>().0[granule * 3..][..3];
+            let pcm = &mut plane.as_chunks_mut::<32>().0[granule * SLOTS..][..SLOTS];
             for (subbands, pcm) in slots.iter().zip(pcm) {
                 filter.run(subbands, pcm, lee);
             }
@@ -214,7 +268,7 @@ fn read_allocation(
 
 /// The scalefactor selection information, then the scalefactors it selects: three,
 /// two (shared by parts 0 and 1, or 1 and 2) or one per subband with samples.
-fn read_scalefactors(
+fn read_scalefactors<const SLOTS: usize>(
     reader: &mut CachedBitReader<'_>,
     allocation: &Allocation,
     channels: usize,
@@ -223,7 +277,7 @@ fn read_scalefactors(
     let mut selection = [[0u32; 32]; 2];
     for sb in 0..sblimit {
         for ch in 0..channels {
-            if allocation[ch][sb].is_some() {
+            if SLOTS == 3 && allocation[ch][sb].is_some() {
                 selection[ch][sb] = reader.read(2);
             }
         }
@@ -236,6 +290,7 @@ fn read_scalefactors(
             }
             let mut read = || scalefactor(reader.read(6));
             scales[ch][sb] = match selection[ch][sb] {
+                _ if SLOTS == 1 => [read(); 3],
                 0 => [read(), read(), read()],
                 1 => {
                     let (first, last) = (read(), read());
@@ -255,6 +310,24 @@ fn read_scalefactors(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalefactors_follow_table_b1() {
+        assert_eq!(scalefactor(0), 2.0);
+        assert_eq!(scalefactor(3), 1.0);
+        assert!((scalefactor(1) - 1.587_401).abs() < 1e-6);
+        assert!((scalefactor(62) - 2f32.powf(1.0 - 62.0 / 3.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn requantized_levels_are_symmetric() {
+        assert_eq!(
+            [0, 1, 2].map(|c| dequantize(c, 3)),
+            [-2.0 / 3.0, 0.0, 2.0 / 3.0]
+        );
+        assert_eq!(dequantize(3, 7), 0.0);
+        assert_eq!(dequantize(0, 7), -dequantize(6, 7));
+    }
 
     #[test]
     fn tables_cover_their_subband_limits() {

@@ -11,10 +11,8 @@
 )]
 
 pub mod compat;
-mod layer1;
-mod layer2;
+mod layer12;
 mod layer3;
-mod subband;
 mod synthesis;
 
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
@@ -159,8 +157,8 @@ impl Decoder {
             concealment.insert(Concealment::INPUT_TRUNCATED);
         }
         match header.layer {
-            MpegLayer::I => layer1::decode(&header, frame, &mut state.synthesis, planes),
-            MpegLayer::II => layer2::decode(&header, frame, &mut state.synthesis, planes),
+            MpegLayer::I => layer12::decode::<1>(&header, frame, &mut state.synthesis, planes),
+            MpegLayer::II => layer12::decode::<3>(&header, frame, &mut state.synthesis, planes),
             MpegLayer::III => {
                 concealment.insert(state.layer3.decode(
                     &header,
