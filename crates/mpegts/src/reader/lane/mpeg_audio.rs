@@ -1,5 +1,5 @@
 //! MPEG audio frames, including bounded free-format spacing discovery.
-use super::aligned_audio;
+use super::{aligned_audio, map_frame_step};
 use crate::reader::MpegAudioFrame;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
@@ -61,18 +61,19 @@ impl Reader {
                 && free.buffer.is_empty()
             {
                 let first = free.first;
-                return Ok(map_frame(self.aligned.step(work, cancel, |prefix| {
+                let step = self.aligned.step(work, cancel, |prefix| {
                     let header = matching_header(prefix, first)
                         .ok_or(Error::Invalid("free-format MPEG audio header changed"))?;
                     Ok((header, free_size(header, base)?))
-                })?));
+                })?;
+                return Ok(map_frame_step(step, MpegAudioFrame::from));
             }
             free
         } else {
             match self.aligned.step(work, cancel, read_length)? {
                 Step::Ready(frame) => {
                     if frame.header.bitrate_kbps != 0 {
-                        return Ok(map_frame(Step::Ready(frame)));
+                        return Ok(Step::Ready(frame.into()));
                     }
                     let buffer = BudgetVec::new(self.aligned.input().budget());
                     self.free.insert(FreeFormat {
@@ -97,17 +98,13 @@ impl Reader {
     }
 }
 
-fn map_frame(step: Step<aligned_audio::Frame<MpegAudioHeader>>) -> Step<MpegAudioFrame> {
-    match step {
-        Step::Ready(frame) => Step::Ready(MpegAudioFrame {
+impl From<aligned_audio::Frame<MpegAudioHeader>> for MpegAudioFrame {
+    fn from(frame: aligned_audio::Frame<MpegAudioHeader>) -> Self {
+        Self {
             bytes: frame.bytes,
             offset: frame.offset,
             header: frame.header,
-        }),
-        Step::Yield => Step::Yield,
-        Step::NeedInput(request) => Step::NeedInput(request),
-        Step::End(location) => Step::End(location),
-        Step::Backpressure(never) => match never {},
+        }
     }
 }
 

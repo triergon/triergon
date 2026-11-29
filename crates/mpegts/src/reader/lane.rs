@@ -287,6 +287,16 @@ impl Framer {
     }
 }
 
+fn map_frame_step<T, U>(step: Step<T>, frame: impl FnOnce(T) -> U) -> Step<U> {
+    match step {
+        Step::Ready(unit) => Step::Ready(frame(unit)),
+        Step::Yield => Step::Yield,
+        Step::NeedInput(request) => Step::NeedInput(request),
+        Step::End(location) => Step::End(location),
+        Step::Backpressure(never) => match never {},
+    }
+}
+
 impl ByteFramer {
     fn is_audio(&self) -> bool {
         matches!(
@@ -306,29 +316,21 @@ impl ByteFramer {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<AccessUnit<RawAccessUnit>>> {
-        fn map<T>(
-            step: Step<T>,
-            wrap: impl FnOnce(T) -> AccessUnit<RawAccessUnit>,
-        ) -> Step<AccessUnit<RawAccessUnit>> {
-            match step {
-                Step::Ready(unit) => Step::Ready(wrap(unit)),
-                Step::Yield => Step::Yield,
-                Step::NeedInput(request) => Step::NeedInput(request),
-                Step::End(location) => Step::End(location),
-                Step::Backpressure(never) => match never {},
-            }
-        }
         Ok(match self {
-            Self::Video(reader) => map(reader.step(work, cancel)?, AccessUnit::Video),
-            Self::Adts(reader) => map(reader.step(work, cancel)?, AccessUnit::Adts),
-            Self::Loas(reader) => map(reader.step(work, cancel, loas::parse)?, |frame| {
-                AccessUnit::Loas(LoasFrame {
-                    bytes: frame.bytes,
-                    offset: frame.offset,
+            Self::Video(reader) => map_frame_step(reader.step(work, cancel)?, AccessUnit::Video),
+            Self::Adts(reader) => map_frame_step(reader.step(work, cancel)?, AccessUnit::Adts),
+            Self::Loas(reader) => {
+                map_frame_step(reader.step(work, cancel, loas::parse)?, |frame| {
+                    AccessUnit::Loas(LoasFrame {
+                        bytes: frame.bytes,
+                        offset: frame.offset,
+                    })
                 })
-            }),
-            Self::MpegAudio(reader) => map(reader.step(work, cancel)?, AccessUnit::MpegAudio),
-            Self::Dts(reader) => map(
+            }
+            Self::MpegAudio(reader) => {
+                map_frame_step(reader.step(work, cancel)?, AccessUnit::MpegAudio)
+            }
+            Self::Dts(reader) => map_frame_step(
                 reader.step(work, cancel, |prefix| {
                     let header = dts::probe_core_header(prefix)?;
                     Ok((header.window, header.frame_bytes))
@@ -342,18 +344,20 @@ impl ByteFramer {
                     })
                 },
             ),
-            Self::DtsHd(reader) => map(reader.step(work, cancel)?, AccessUnit::Dts),
-            Self::DtsExtension(reader) => map(reader.step(work, cancel)?, AccessUnit::DtsExtension),
-            Self::AdtsFragments(reader) => map(reader.step(work, cancel)?, |carrier| match carrier
-                .into_selected_frame()
-            {
-                Ok(frame) => AccessUnit::Adts(frame),
-                Err(fragment) => AccessUnit::AdtsFragment(fragment),
+            Self::DtsHd(reader) => map_frame_step(reader.step(work, cancel)?, AccessUnit::Dts),
+            Self::DtsExtension(reader) => {
+                map_frame_step(reader.step(work, cancel)?, AccessUnit::DtsExtension)
+            }
+            Self::AdtsFragments(reader) => map_frame_step(reader.step(work, cancel)?, |carrier| {
+                match carrier.into_selected_frame() {
+                    Ok(frame) => AccessUnit::Adts(frame),
+                    Err(fragment) => AccessUnit::AdtsFragment(fragment),
+                }
             }),
-            Self::Ac3(reader) => map(reader.step(work, cancel)?, |frame| {
+            Self::Ac3(reader) => map_frame_step(reader.step(work, cancel)?, |frame| {
                 AccessUnit::Ac3(Ac3AccessUnit::single(frame))
             }),
-            Self::Eac3(reader) => map(reader.step(work, cancel)?, AccessUnit::Ac3),
+            Self::Eac3(reader) => map_frame_step(reader.step(work, cancel)?, AccessUnit::Ac3),
         })
     }
     fn provide(&mut self, window: InputWindow) -> Result<()> {
