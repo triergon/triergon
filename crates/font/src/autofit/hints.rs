@@ -169,7 +169,7 @@ pub(super) fn sort_and_quantize_widths(widths: &mut FixedList<i64, 16>, threshol
     }
     let count = widths.len();
     let table = widths.as_mut_slice();
-    table.sort();
+    table.sort_unstable();
     let mut start = 0;
     let mut current = table[0];
     let mut i = 1;
