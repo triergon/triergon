@@ -549,58 +549,42 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    macro_rules! fixture {
-        ($name:literal) => {
-            include_bytes!(concat!(
-                "../tests/fixtures/catalogue-language/",
-                $name,
-                ".mkv"
-            ))
-        };
-    }
-
     #[test]
-    fn native_undefined_language_omission_preserves_source_language_and_bcp47() {
-        for input in [
-            fixture!("und").as_slice(),
-            fixture!("nul-padded").as_slice(),
+    fn source_languages_and_catalogue_tags_preserve_their_distinct_values() {
+        macro_rules! fixture {
+            ($name:literal, $legacy:literal, $bcp47:expr, $dictionary:expr) => {
+                (
+                    include_bytes!(concat!(
+                        "../tests/fixtures/catalogue-language/",
+                        $name,
+                        ".mkv"
+                    ))
+                    .as_slice(),
+                    $legacy,
+                    $bcp47,
+                    $dictionary,
+                )
+            };
+        }
+        for (input, legacy, bcp47, dictionary) in [
+            fixture!("und", "und", None, None),
+            fixture!("nul-padded", "und", None, None),
+            fixture!("legacy-und-ietf", "und", Some("en-GB"), None),
+            fixture!("eng", "eng", None, Some("eng")),
+            fixture!("upper", "UND", None, Some("UND")),
+            fixture!("mixed", "Und", None, Some("Und")),
+            fixture!("unknown", "xyz", None, Some("xyz")),
+            fixture!("no-linguistic", "zxx", None, Some("zxx")),
+            fixture!("multi", "mul", None, Some("mul")),
+            fixture!("absent", "eng", None, Some("eng")),
+            fixture!("empty", "eng", None, Some("eng")),
+            fixture!("ietf-only", "eng", Some("en-GB"), Some("eng")),
+            fixture!("legacy-eng-ietf-und", "eng", Some("und"), Some("eng")),
+            fixture!("tag-overrides-und", "und", None, Some("French")),
+            fixture!("tag-und-overrides-eng", "eng", None, Some("und")),
         ] {
-            check_language(input, "und", None, None);
+            check_language(input, legacy, bcp47, dictionary);
         }
-        check_language(fixture!("legacy-und-ietf"), "und", Some("en-GB"), None);
-    }
-
-    #[test]
-    fn native_defined_language_tags_keep_exact_case_and_codes() {
-        for (input, language) in [
-            (fixture!("eng").as_slice(), "eng"),
-            (fixture!("upper").as_slice(), "UND"),
-            (fixture!("mixed").as_slice(), "Und"),
-            (fixture!("unknown").as_slice(), "xyz"),
-            (fixture!("no-linguistic").as_slice(), "zxx"),
-            (fixture!("multi").as_slice(), "mul"),
-        ] {
-            check_language(input, language, None, Some(language));
-        }
-    }
-
-    #[test]
-    fn native_language_defaults_do_not_replace_source_bcp47() {
-        for input in [fixture!("absent").as_slice(), fixture!("empty").as_slice()] {
-            check_language(input, "eng", None, Some("eng"));
-        }
-        for (input, ietf) in [
-            (fixture!("ietf-only").as_slice(), "en-GB"),
-            (fixture!("legacy-eng-ietf-und").as_slice(), "und"),
-        ] {
-            check_language(input, "eng", Some(ietf), Some("eng"));
-        }
-    }
-
-    #[test]
-    fn explicit_language_tags_override_the_native_track_dictionary() {
-        check_language(fixture!("tag-overrides-und"), "und", None, Some("French"));
-        check_language(fixture!("tag-und-overrides-eng"), "eng", None, Some("und"));
     }
 
     #[test]
