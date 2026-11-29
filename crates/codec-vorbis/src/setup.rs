@@ -51,45 +51,25 @@ impl Setup {
             .strip_prefix(b"\x05vorbis")
             .ok_or(DecodeError::Invalid("setup header"))?;
         let r = &mut LsbReader::new(body);
-        let count = r.read(8) as usize + 1;
-        let mut codebooks = list(budget, count)?;
-        for _ in 0..count {
-            push(&mut codebooks, Codebook::read(r, budget)?)?;
-        }
+        let codebooks = read_list(r, budget, 8, |r| Codebook::read(r, budget))?;
         for _ in 0..=r.read(6) {
             if r.read(16) != 0 {
                 return Err(DecodeError::Invalid("time domain transform"));
             }
         }
-        let count = r.read(6) as usize + 1;
-        let mut floors = list(budget, count)?;
-        for _ in 0..count {
-            let floor = match r.read(16) {
-                0 => Floor::Lsp(Floor0::read(r, &codebooks, blocksizes, budget)?),
-                1 => Floor::Linear(Charged::boxed(
-                    budget,
-                    Floor1::read(r, &codebooks, budget)?,
-                )?),
-                _ => return Err(DecodeError::Invalid("floor type")),
-            };
-            push(&mut floors, floor)?;
-        }
-        let count = r.read(6) as usize + 1;
-        let mut residues = list(budget, count)?;
-        for _ in 0..count {
-            push(&mut residues, Residue::read(r, &codebooks, budget)?)?;
-        }
-        let count = r.read(6) as usize + 1;
-        let mut mappings = list(budget, count)?;
-        for _ in 0..count {
-            let mapping = Mapping::read(r, channels, floors.len(), residues.len(), budget)?;
-            push(&mut mappings, mapping)?;
-        }
-        let count = r.read(6) as usize + 1;
-        let mut modes = list(budget, count)?;
-        for _ in 0..count {
-            push(&mut modes, Mode::read(r, mappings.len())?)?;
-        }
+        let floors = read_list(r, budget, 6, |r| match r.read(16) {
+            0 => Ok(Floor::Lsp(Floor0::read(r, &codebooks, blocksizes, budget)?)),
+            1 => Ok(Floor::Linear(Charged::boxed(
+                budget,
+                Floor1::read(r, &codebooks, budget)?,
+            )?)),
+            _ => Err(DecodeError::Invalid("floor type")),
+        })?;
+        let residues = read_list(r, budget, 6, |r| Residue::read(r, &codebooks, budget))?;
+        let mappings = read_list(r, budget, 6, |r| {
+            Mapping::read(r, channels, floors.len(), residues.len(), budget)
+        })?;
+        let modes = read_list(r, budget, 6, |r| Mode::read(r, mappings.len()))?;
         if !r.bit() || r.overrun() {
             return Err(DecodeError::Invalid("setup header framing"));
         }
@@ -103,9 +83,18 @@ impl Setup {
     }
 }
 
-/// An empty list with room for `count` configurations, charged first.
-fn list<T>(budget: &Budget, count: usize) -> Result<BudgetVec<T>, DecodeError> {
+/// Reads a setup list after charging for its entries.
+fn read_list<T>(
+    r: &mut LsbReader<'_>,
+    budget: &Budget,
+    count_bits: u32,
+    mut read: impl FnMut(&mut LsbReader<'_>) -> Result<T, DecodeError>,
+) -> Result<BudgetVec<T>, DecodeError> {
+    let count = r.read(count_bits) as usize + 1;
     let mut list = BudgetVec::new(budget);
     list.try_reserve_exact(count)?;
+    for _ in 0..count {
+        push(&mut list, read(r)?)?;
+    }
     Ok(list)
 }
