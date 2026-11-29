@@ -125,10 +125,40 @@ pub(crate) fn prepare_media_replay(
 }
 
 #[derive(Debug)]
+enum Media {
+    Extent(std::ops::Range<u64>),
+    Terminal(iso::payload::TerminalMdat),
+}
+
+impl Media {
+    fn new(header: iso::boxes::BoxHeader) -> Result<Self> {
+        if header.end()?.is_some() {
+            Ok(Self::Extent(header.payload_range()?))
+        } else {
+            Ok(Self::Terminal(iso::payload::TerminalMdat::new(header)?))
+        }
+    }
+
+    fn drain_phase(&self) -> Phase {
+        match self {
+            Self::Extent(_) => Phase::Drain,
+            Self::Terminal(_) => Phase::TerminalDrain,
+        }
+    }
+
+    fn require_sample(&self, sample: &iso::Sample) -> Result<()> {
+        match self {
+            Self::Extent(extent) => sample.require_within(extent.clone()),
+            Self::Terminal(terminal) => terminal.require_sample(sample),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct ProgressiveState {
     limits: ProgressiveLimits,
     phase: Phase,
-    next_root: Option<u64>,
+    media: Media,
     roots: u64,
     regular_media_seen: usize,
     reader: Option<BoxReader>,
@@ -153,8 +183,6 @@ pub(crate) struct ProgressiveState {
     sort: Option<SampleSort>,
     rows: BudgetVec<PendingRow>,
     row: usize,
-    extent: Option<std::ops::Range<u64>>,
-    terminal: Option<iso::payload::TerminalMdat>,
 }
 impl ProgressiveState {
     pub(crate) fn new(plan: &PreparedMp4, limits: ProgressiveLimits) -> Result<Self> {
@@ -177,23 +205,14 @@ impl ProgressiveState {
                 "progressive attachment needs actual front-MDAT boundary",
             ));
         };
-        let next_root = h.end()?;
-        let terminal = if next_root.is_none() {
-            Some(iso::payload::TerminalMdat::new(h)?)
-        } else {
-            None
-        };
+        let media = Media::new(h)?;
         // A policy maximum is not retained media. Slots become charged only
         // when a real source cursor needs one; completed holes are reused.
         let cursors = BudgetVec::new(&plan.pool);
         Ok(Self {
             limits,
-            phase: if terminal.is_some() {
-                Phase::TerminalDrain
-            } else {
-                Phase::Drain
-            },
-            next_root,
+            phase: media.drain_phase(),
+            media,
             roots: 0,
             regular_media_seen: 1,
             reader: None,
@@ -218,8 +237,6 @@ impl ProgressiveState {
             sort: None,
             rows: BudgetVec::new(&plan.pool),
             row: 0,
-            extent: None,
-            terminal,
         })
     }
     pub(crate) fn poll(
@@ -256,9 +273,10 @@ impl ProgressiveState {
         w: &mut WorkBudget,
         c: &AtomicBool,
     ) -> Result<EngineStep> {
-        let next_root = self
-            .next_root
-            .ok_or(Error::Invalid("terminal MDAT has no following root"))?;
+        let Media::Extent(extent) = &self.media else {
+            return Err(Error::Internal("finite MP4 media drain"));
+        };
+        let next_root = extent.end;
         if engine.input.position() > next_root {
             return Err(Error::Invalid("sample crossed following root"));
         }
@@ -289,7 +307,7 @@ impl ProgressiveState {
         w: &mut WorkBudget,
         c: &AtomicBool,
     ) -> Result<EngineStep> {
-        if self.terminal.is_none() || self.retained != 0 || self.row != self.rows.len() {
+        if self.retained != 0 || self.row != self.rows.len() {
             return Err(Error::Invalid(
                 "terminal media has unadmitted source samples",
             ));
@@ -344,7 +362,7 @@ impl ProgressiveState {
                             return Err(Error::Invalid("forward regular live media extent"));
                         };
                         *current = h.payload_range()?;
-                        self.phase = Phase::Drain;
+                        self.media = Media::Extent(current.clone());
                     } else {
                         let terminal = iso::payload::TerminalMdat::new(h)?;
                         let row = engine
@@ -357,10 +375,9 @@ impl ProgressiveState {
                         engine.plan.media.clear();
                         engine.plan.forward_regular_extents = None;
                         engine.plan.terminal_mdat = Some(terminal);
-                        self.terminal = Some(terminal);
-                        self.phase = Phase::TerminalDrain;
+                        self.media = Media::Terminal(terminal);
                     }
-                    self.next_root = next_root;
+                    self.phase = self.media.drain_phase();
                     self.regular_media_seen = seen;
                     engine.plan.read_scope =
                         crate::mp4::open::MetadataReadScope::FrontMetadataBeforeMdat(h);
@@ -369,26 +386,23 @@ impl ProgressiveState {
                     return Ok(EngineStep::Yield);
                 }
                 engine.plan.forward_regular_extents = None;
-                self.next_root = h.end()?;
-                self.terminal = if self.next_root.is_none() {
-                    Some(iso::payload::TerminalMdat::new(h)?)
-                } else {
-                    None
-                };
-                self.extent = if self.terminal.is_some() {
-                    None
-                } else {
-                    Some(h.payload_range()?)
-                };
+                self.media = Media::new(h)?;
                 engine.plan.source_rows.clear();
                 engine.plan.demux_rows.clear();
                 engine.plan.media_cache.clear();
                 engine.plan.demux_order_replay = false;
                 engine.plan.media.clear();
-                if let Some(extent) = self.extent.clone() {
-                    engine.plan.media.try_push(extent).map_err(|e| e.error)?;
-                }
-                engine.plan.terminal_mdat = self.terminal;
+                engine.plan.terminal_mdat = match &self.media {
+                    Media::Extent(extent) => {
+                        engine
+                            .plan
+                            .media
+                            .try_push(extent.clone())
+                            .map_err(|e| e.error)?;
+                        None
+                    }
+                    Media::Terminal(terminal) => Some(*terminal),
+                };
                 engine.plan.read_scope =
                     crate::mp4::open::MetadataReadScope::FrontMetadataBeforeMdat(h);
                 *engine.row = 0;
@@ -682,11 +696,14 @@ impl ProgressiveState {
             {
                 let expected = self.demux_next[usize::from(self.cursor_tracks[at])];
                 if head.sample.ordinal != expected {
-                    self.blocked_in_extent |= self.extent.as_ref().is_none_or(|extent| {
-                        head.sample.range.start < extent.end
-                            || (head.sample.range.start == extent.end
-                                && head.sample.range.is_empty())
-                    });
+                    self.blocked_in_extent |= match &self.media {
+                        Media::Extent(extent) => {
+                            head.sample.range.start < extent.end
+                                || (head.sample.range.start == extent.end
+                                    && head.sample.range.is_empty())
+                        }
+                        Media::Terminal(_) => true,
+                    };
                 } else if self.best.is_none_or(|old| {
                     self.cursors.as_slice()[old]
                         .as_ref()
@@ -707,19 +724,14 @@ impl ProgressiveState {
                 .and_then(|cursor| cursor.head.as_ref())
                 .ok_or(Error::Invalid("pending merge head"))?
                 .sample;
-            if let Some(extent) = self.extent.as_ref() {
-                if sample.range.start > extent.end
-                    || (sample.range.start == extent.end && !sample.range.is_empty())
-                {
-                    self.finish_merge(engine.plan)?;
-                    return Ok(EngineStep::Yield);
-                }
-                sample.require_within(extent.clone())?;
-            } else if let Some(terminal) = self.terminal {
-                terminal.require_sample(sample)?;
-            } else {
-                return Err(Error::Invalid("pending media extent"));
+            if let Media::Extent(extent) = &self.media
+                && (sample.range.start > extent.end
+                    || (sample.range.start == extent.end && !sample.range.is_empty()))
+            {
+                self.finish_merge(engine.plan)?;
+                return Ok(EngineStep::Yield);
             }
+            self.media.require_sample(sample)?;
             if self.rows.len() >= self.limits.samples_per_batch {
                 return Err(Error::Limit {
                     requested: self.rows.len() + 1,
@@ -833,13 +845,7 @@ impl ProgressiveState {
             return Ok(EngineStep::Yield);
         }
         if let Some(row) = self.rows.as_slice().get(self.row) {
-            if let Some(extent) = self.extent.as_ref() {
-                row.source.sample.require_within(extent.clone())?;
-            } else if let Some(terminal) = self.terminal {
-                terminal.require_sample(&row.source.sample)?;
-            } else {
-                return Err(Error::Invalid("live media extent"));
-            }
+            self.media.require_sample(&row.source.sample)?;
             // Reserve both owners before committing either a source row
             // or the separate demux clock. Retry keeps the exact head.
             if !engine.plan.demux_order_replay {
@@ -909,12 +915,7 @@ impl ProgressiveState {
             return Ok(EngineStep::Yield);
         }
         self.reader = None;
-        self.extent = None;
-        self.phase = if self.terminal.is_some() {
-            Phase::TerminalDrain
-        } else {
-            Phase::Drain
-        };
+        self.phase = self.media.drain_phase();
         Ok(EngineStep::Yield)
     }
 
