@@ -90,9 +90,9 @@ impl DemuxObserver {
     /// An observer of DVB subtitles on the scope's PID: stream type 0x06 with stream ID 0xBD.
     ///
     /// Fails with `Invalid` for program 0, a PID above 0x1FFE, invalid `limits` or malformed
-    /// descriptors, with `Limit` beyond the descriptor or section limits, and with `Unsupported`
-    /// without a DVB namespace or unless `descriptors` hold exactly one single-service subtitling
-    /// descriptor.
+    /// descriptors, with `Policy` beyond the descriptor count, and with `Limit` beyond the
+    /// section byte limit. Returns `Unsupported` without a DVB namespace or when
+    /// `descriptors` do not hold exactly one single-service subtitling descriptor.
     pub fn new_dvb_subtitles(
         scope: DemuxScope,
         namespace: DescriptorNamespace,
