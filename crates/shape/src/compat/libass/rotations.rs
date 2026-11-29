@@ -1,9 +1,8 @@
 //! The rotation decisions of libass's glyph metrics cache for `@` fonts.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::hash::Hash;
-use triergon_core::{Budget, Error, Reservation, Result};
+use std::hash::{BuildHasher, Hash, RandomState};
+use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_font::GlyphId;
 
 /// The first code point an `@` font draws rotated.
@@ -31,18 +30,28 @@ pub const fn rotates(code: u32) -> bool {
 /// made it fails with the charge's error.
 #[derive(Debug)]
 pub struct GlyphRotations<K> {
-    decisions: HashMap<(K, GlyphId), bool>,
-    charge: Reservation,
+    buckets: BudgetVec<Option<Decision<K>>>,
+    hasher: RandomState,
+    len: usize,
     /// The failed charge of the current shaping call.
     refused: Option<Error>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Decision<K> {
+    hash: u64,
+    key: K,
+    glyph: GlyphId,
+    rotated: bool,
 }
 
 impl<K: Copy + Eq + Hash> GlyphRotations<K> {
     /// No decisions yet, their storage charged to `budget`.
     pub fn new(budget: &Budget) -> Self {
         Self {
-            decisions: HashMap::new(),
-            charge: Reservation::empty(budget),
+            buckets: BudgetVec::new(budget),
+            hasher: RandomState::new(),
+            len: 0,
             refused: None,
         }
     }
@@ -50,45 +59,76 @@ impl<K: Copy + Eq + Hash> GlyphRotations<K> {
     /// The decision kept for `glyph` of face `key`, else `rotate`, kept when
     /// its storage can be charged.
     fn decide(&mut self, key: K, glyph: GlyphId, rotate: bool) -> bool {
-        if let Some(&rotated) = self.decisions.get(&(key, glyph)) {
-            return rotated;
+        let hash = self.hasher.hash_one((key, glyph));
+        let mut at = 0;
+        if !self.buckets.is_empty() {
+            at = Self::position(&self.buckets, hash, |d| d.key == key && d.glyph == glyph);
+            if let Some(decision) = self.buckets[at] {
+                return decision.rotated;
+            }
         }
-        if self.refused.is_none()
-            && let Err(e) = self.reserve()
-        {
-            self.refused = Some(e);
+        if self.refused.is_some() {
+            return rotate;
         }
-        if self.refused.is_none() {
-            self.decisions.insert((key, glyph), rotate);
+        let buckets = self.buckets.len();
+        if self.len + (buckets / 8).max(1) >= buckets {
+            if let Err(error) = self.grow() {
+                self.refused = Some(error);
+                return rotate;
+            }
+            at = Self::position(&self.buckets, hash, |_| false);
         }
+        self.buckets[at] = Some(Decision {
+            hash,
+            key,
+            glyph,
+            rotated: rotate,
+        });
+        self.len += 1;
         rotate
     }
 
-    /// Room for one more decision, charged before the map grows.
-    fn reserve(&mut self) -> Result<()> {
-        let capacity = self.decisions.capacity();
-        if self.decisions.len() < capacity {
-            return Ok(());
+    fn position(
+        buckets: &[Option<Decision<K>>],
+        hash: u64,
+        matches: impl Fn(&Decision<K>) -> bool,
+    ) -> usize {
+        let mask = buckets.len() - 1;
+        let mut at = hash as usize & mask;
+        while let Some(decision) = &buckets[at] {
+            if decision.hash == hash && matches(decision) {
+                break;
+            }
+            at = (at + 1) & mask;
         }
-        // The map at most doubles, and holds at least 3 when it first grows.
-        let grown = capacity.saturating_mul(2).saturating_add(4);
-        self.charge.resize_to(Self::bytes(grown))?;
-        self.decisions
-            .try_reserve(1)
-            .map_err(|_| Error::Allocation)?;
-        self.charge
-            .resize_to(Self::bytes(self.decisions.capacity()))
+        at
     }
 
-    /// The bytes of a map of `capacity`: a slot and a control byte per bucket,
-    /// an eighth of the buckets spare, and a group of trailing control bytes.
-    fn bytes(capacity: usize) -> usize {
-        capacity
-            .saturating_add(1)
-            .saturating_mul(size_of::<((K, GlyphId), bool)>() + 1)
-            .saturating_mul(8)
-            / 7
-            + 16
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self) -> Result<()> {
+        let count = self
+            .buckets
+            .len()
+            .checked_mul(2)
+            .ok_or(Error::Overflow)?
+            .max(4);
+        let mut buckets = BudgetVec::try_filled(self.buckets.budget(), None, count)?;
+        for &decision in self.buckets.iter().flatten() {
+            let at = Self::position(&buckets, decision.hash, |_| false);
+            buckets[at] = Some(decision);
+        }
+        self.buckets = buckets;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn kept(&self, key: K, glyph: GlyphId) -> Option<bool> {
+        self.buckets
+            .iter()
+            .flatten()
+            .find(|d| (d.key, d.glyph) == (key, glyph))
+            .map(|d| d.rotated)
     }
 }
 
@@ -158,25 +198,44 @@ mod tests {
         assert!(!bold.decide(GlyphId(6), Some('\u{3001}')));
         let kept = rotations.borrow();
         assert_eq!(
-            [(1, 5), (2, 5), (2, 6), (1, 6)]
-                .map(|(k, g)| kept.decisions.get(&(k, GlyphId(g))).copied()),
+            [(1, 5), (2, 5), (2, 6), (1, 6)].map(|(k, g)| kept.kept(k, GlyphId(g))),
             [Some(false), Some(true), Some(false), None]
         );
-        assert_eq!(kept.decisions.len(), 3);
+        assert_eq!(kept.len, 3);
         assert!(!rotates(0x2f0) && rotates(0x2f1));
     }
 
     #[test]
     fn a_decision_whose_storage_cannot_be_charged_is_refused() {
-        let budget = Budget::new(Budget::control_storage_bytes() + 64).unwrap();
+        let budget = Budget::new(Budget::control_storage_bytes()).unwrap();
         let rotations = RefCell::new(GlyphRotations::new(&budget));
         let face = FaceRotations::new(&rotations, 0_u32);
         // The first lookup's answer stands, but nothing is kept and the call
         // is refused once.
         assert!(face.decide(GlyphId(1), Some('\u{3042}')));
         assert!(!face.decide(GlyphId(1), None));
-        assert!(rotations.borrow().decisions.is_empty());
+        assert!(rotations.borrow().buckets.is_empty());
         assert!(matches!(face.take_refusal(), Some(Error::Limit { .. })));
         assert_eq!(face.take_refusal(), None);
+    }
+
+    #[test]
+    fn refused_rotation_growth_keeps_only_the_old_buckets_charged() {
+        let bucket = size_of::<(u64, u32, GlyphId, bool)>();
+        let control = Budget::control_storage_bytes();
+        let budget = Budget::new(control + 12 * bucket).unwrap();
+        let mut rotations = GlyphRotations::new(&budget);
+        for id in 0..3 {
+            assert!(rotations.decide(1_u32, GlyphId(id), true));
+        }
+        assert_eq!(budget.used() - control, 4 * bucket);
+        let blocker = budget.reserve(1).unwrap();
+        assert!(rotations.decide(1, GlyphId(3), true));
+        assert!(rotations.refused.take().is_some());
+        assert_eq!(budget.used() - control, 4 * bucket + 1);
+        drop(blocker);
+        assert!(!rotations.decide(1, GlyphId(3), false));
+        assert!(rotations.decide(1, GlyphId(2), false));
+        assert_eq!(budget.used() - control, 8 * bucket);
     }
 }

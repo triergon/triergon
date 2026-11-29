@@ -67,8 +67,7 @@ fn a_glyph_first_found_through_a_rotating_code_point_advances_vertically() {
     assert_eq!(metrics.h_advance(across), Ok(horizontal));
     let kept = rotations.borrow();
     assert_eq!(
-        [(0, 28), (0, 1), (0, 5), (1, 28)]
-            .map(|(face, g)| kept.decisions.get(&(face, GlyphId(g))).copied()),
+        [(0, 28), (0, 1), (0, 5), (1, 28)].map(|(face, g)| kept.kept(face, GlyphId(g))),
         [Some(true), Some(false), Some(false), Some(false)]
     );
 }
