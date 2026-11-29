@@ -210,14 +210,8 @@ impl Substream {
         for ch in 0..nfch {
             mode[ch] = DeltaMode::read(br);
         }
-        let order: [usize; 6] = [CPL, 0, 1, 2, 3, 4];
-        for &ch in &order {
-            if ch == CPL && !cplinu {
-                continue;
-            }
-            if ch != CPL && ch >= nfch {
-                continue;
-            }
+        // Delta allocation syntax codes the coupling channel first and omits LFE.
+        for ch in cplinu.then_some(CPL).into_iter().chain(0..nfch) {
             match mode[ch] {
                 DeltaMode::Reuse => {}
                 DeltaMode::New => {
@@ -240,20 +234,11 @@ impl Substream {
     pub(super) fn run_bit_allocation(&mut self, cplinu: bool) -> Result<(), E> {
         let all_zero_snr = self.allocation.coarse_offset == 0
             && self
-                .coded_channels()
-                .all(|ch| self.allocation.fine_offset[ch] == 0)
-            && (!cplinu || self.allocation.fine_offset[CPL] == 0);
-        let chans: [usize; 7] = [0, 1, 2, 3, 4, CPL, LFE];
-        for &ch in &chans {
-            let present = if ch == CPL {
-                cplinu
-            } else if ch == LFE {
-                self.lfeon
-            } else {
-                ch < self.nfchans
-            };
+                .channels(cplinu)
+                .all(|ch| self.allocation.fine_offset[ch] == 0);
+        for ch in self.channels(cplinu) {
             let level = self.ba_rerun[ch];
-            if !present || level == BaRerun::Nothing {
+            if level == BaRerun::Nothing {
                 continue;
             }
             self.ba_rerun[ch] = BaRerun::Nothing;

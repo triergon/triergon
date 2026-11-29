@@ -399,9 +399,11 @@ impl Substream {
         self.ba_rerun = [BaRerun::Psd; NCH];
     }
 
-    /// Coded channel indices of this substream in coded order (fbw..., LFE).
-    pub(crate) fn coded_channels(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.nfchans).chain(self.lfeon.then_some(LFE))
+    /// Full-bandwidth channels followed by any requested coupling and LFE channels.
+    fn channels(&self, coupling: bool) -> impl Iterator<Item = usize> + use<> {
+        (0..self.nfchans)
+            .chain(coupling.then_some(CPL))
+            .chain(self.lfeon.then_some(LFE))
     }
 
     /// Decode one syncframe already copied (with zero padding) into `buf`.

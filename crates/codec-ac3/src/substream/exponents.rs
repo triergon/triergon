@@ -32,7 +32,7 @@ impl Substream {
         if blk == 0
             && !eac3
             && self
-                .coded_channels()
+                .channels(false)
                 .any(|ch| self.expstr[ch][0] == ExpStrategy::Reuse)
         {
             return Err(bad("exponent reuse in block 0"));

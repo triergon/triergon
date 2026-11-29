@@ -94,7 +94,7 @@ impl Substream {
         } else {
             g0
         };
-        for ch in (0..nfch).chain(self.lfeon.then_some(LFE)) {
+        for ch in self.channels(false) {
             let g = if ch == 1 { g1 } else { g0 };
             let n = top[ch];
             for (d, &s) in self.coef[ch][..n].iter_mut().zip(&self.icoef[ch][..n]) {
@@ -226,11 +226,7 @@ impl Substream {
     }
 
     pub(super) fn synthesize(&mut self, blk: usize, imdct: &mut Imdct, sink: &mut BlockSink<'_>) {
-        let chans: [usize; 6] = [0, 1, 2, 3, 4, LFE];
-        for &ch in &chans {
-            if (ch == LFE && !self.lfeon) || (ch != LFE && ch >= self.nfchans) {
-                continue;
-            }
+        for ch in self.channels(false) {
             let short = ch != LFE && self.blksw[ch];
             let out = sink.block(ch, blk);
             if short {
