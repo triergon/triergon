@@ -152,7 +152,7 @@ fn leaf_allowance(limits: &Limits, catalogue: &Catalogue, id: u64, left: usize) 
     reason = "exclusive bounded inline jobs, whose sizes differ by target; boxing one would allocate"
 )]
 #[derive(Debug)]
-#[repr(u64)]
+#[cfg_attr(target_pointer_width = "64", repr(u64))]
 enum State {
     Envelope,
     Admission(Admission),
@@ -193,7 +193,7 @@ enum State {
 /// Whether a step may run.
 // Behind the inline workspace, byte tags peak at +0.247% media instructions and word tags at +0.158%.
 #[derive(Debug)]
-#[repr(u32)]
+#[cfg_attr(target_pointer_width = "64", repr(u32))]
 enum Gate {
     Open,
     /// An allocation was refused: the storage the reader itself holds is added up
@@ -220,7 +220,7 @@ enum Control {
 }
 // Behind the inline workspace, byte tags peak at +0.247% media instructions and word tags at +0.158%.
 #[derive(Debug)]
-#[repr(u32)]
+#[cfg_attr(target_pointer_width = "64", repr(u32))]
 enum Activity {
     /// Deciding which metadata the SeekHead points at is still unread.
     Opening(Opening),
