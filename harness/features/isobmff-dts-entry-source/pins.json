@@ -1,6 +1,6 @@
 {
   "schema": "triergon.views.pins.v1",
-  "manifest_sha256": "a70a1b2915f707b1afdf9f8f6aa1be8c16eefa68b89eb6172c0b749676a5f0ed",
+  "manifest_sha256": "f1d0e16c38d6adda0e91125ef08858dcd7d9a1c77bae5ef633b2810ba8a0f042",
   "pins": {
     "ddts-largest-duration": {"expected": {"trace_sha256": "0007282e249d1ef3fed3bdf3177c050af0c19704e8f5a32fa00c462b990760d5"}},
     "ddts-truncated-00": {"expected": {"trace_sha256": "a011a27eaac8013dbb431f3458e31680d28e9ed205070d7c894950032b7b792f"}},

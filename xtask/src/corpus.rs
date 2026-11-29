@@ -61,6 +61,14 @@ pub fn generate_all(paths: &Paths) -> Result<Vec<String>, String> {
         colour(paths, &source)?,
         catalogue(paths, &source)?,
         crate::matroska_views::generate(&paths.out)?,
+        crate::codec_views::generate_bits(paths)?,
+        format!(
+            "Generated {} font store scripts",
+            crate::fixtures::font_store::generate(paths)?.len()
+        ),
+        crate::playback_views::generate(paths)?,
+        crate::isobmff_views::seek::generate_controls(paths)?,
+        crate::isobmff_views::packets::generate(paths)?,
         playback_capsules(paths)?,
         subtitle_palette_fixtures(paths)?,
         mp4_range(paths)?,

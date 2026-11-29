@@ -1,6 +1,6 @@
 {
   "schema": "triergon.views.pins.v1",
-  "manifest_sha256": "69b6da6d81fe77a4ace69adef9b16097560fe95ce3a580643cebda4fe539ba9b",
+  "manifest_sha256": "a2735b832867d5f868bb693757728482185bbcc5914fcedccf64ac9cfc122bd7",
   "pins": {
     "bytes-001-aac-id3v2-aac-4": {"expected": {"packets": 1, "bytes": 0, "digest": 91296}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 89374}},
     "blocking-001-aac-id3v2-aac-4": {"expected": {"packets": 1, "bytes": 0, "digest": 2830180}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 89373}},

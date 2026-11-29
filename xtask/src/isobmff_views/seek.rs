@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use crate::corpus::Paths;
 use crate::files::{sha256, write_if_changed};
 use crate::fixtures::bmff::{boxes, find, locate, number, patch_marker};
 use crate::fixtures::{Row, Rows};
@@ -14,6 +15,7 @@ type R<T> = Result<T, String>;
 
 const TRACK: &str = "harness/features/mov-track-seek";
 const SOURCE: &str = "harness/features/isobmff-source-seek";
+const CONTROLS: &str = ".research/isobmff-seek-controls";
 const TESTS: &str = "crates/isobmff/tests/fixtures";
 const MAX_LOOKUPS: usize = 64;
 const PLAIN_AND_INDEX: &[&str] = &[
@@ -195,7 +197,15 @@ pub(crate) fn author(root: &Path, out: &Path) -> R<()> {
         };
         add_track(&mut seek, &input, label, &track, true);
     }
-    tied_composition(root, out, &mut source)?;
+    let (input, composition) = tied_composition(root, out)?;
+    for track in &composition.tracks {
+        add_lookup(
+            &mut source,
+            &input,
+            &format!("tied-composition-t{}", track.id),
+            track,
+        );
+    }
     seek.save(out, TRACK)?;
     source.save(out, SOURCE)
 }
@@ -441,33 +451,28 @@ fn read(root: &Path, file: &str) -> R<Vec<u8>> {
     fs::read(root.join(file)).map_err(|err| format!("{file}: {err}"))
 }
 
-fn tied_composition(root: &Path, out: &Path, cases: &mut Cases) -> R<()> {
+pub(crate) fn generate_controls(paths: &Paths) -> R<String> {
+    let count = variants(&paths.root, &paths.out)?.len();
+    tied_composition(&paths.root, &paths.out)?;
+    Ok(format!("Generated {} ISO BMFF seek controls", count + 1))
+}
+
+fn tied_composition(root: &Path, out: &Path) -> R<(Input, Layout)> {
     let mut data = read(root, &format!("{TESTS}/r-ctts-v0.mov"))?;
     // Samples one and two both present at tick 1000 after this offset change.
     patch_marker(&mut data, b"ctts", 12, &1000_u32.to_be_bytes())?;
     let layout = layout(&data)?.ok_or("missing composition variant movie")?;
-    let file = format!("{SOURCE}/fixtures/tied-composition.mov");
-    let path = out.join(&file);
-    let dir = path
-        .parent()
-        .ok_or("missing composition fixture directory")?;
-    fs::create_dir_all(dir).map_err(|err| err.to_string())?;
-    let sha = write_if_changed(&path, &data)?;
-    let input = Input { file, sha };
-    for track in &layout.tracks {
-        add_lookup(
-            cases,
-            &input,
-            &format!("tied-composition-t{}", track.id),
-            track,
-        );
-    }
-    Ok(())
+    Ok((write_control(out, "tied-composition", &data)?, layout))
+}
+
+fn write_control(out: &Path, label: &str, data: &[u8]) -> R<Input> {
+    fs::create_dir_all(out.join(CONTROLS)).map_err(|error| error.to_string())?;
+    let file = format!("{CONTROLS}/{label}.mov");
+    let sha = write_if_changed(&out.join(&file), data)?;
+    Ok(Input { file, sha })
 }
 
 fn variants(root: &Path, out: &Path) -> R<Vec<(Input, &'static str)>> {
-    let dir = out.join(TRACK).join("fixtures");
-    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let end = read(root, &format!("{TESTS}/r-end-co64.mov"))?;
     let front = read(root, &format!("{TESTS}/r-front-stco.mov"))?;
     let mut overflow = end.clone();
@@ -498,17 +503,6 @@ fn variants(root: &Path, out: &Path) -> R<Vec<(Input, &'static str)>> {
         ("null-index-clock", null),
     ]
     .into_iter()
-    .map(|(label, bytes)| {
-        let file = format!("{TRACK}/fixtures/{label}.mov");
-        let path = out.join(&file);
-        write_if_changed(&path, &bytes)?;
-        Ok((
-            Input {
-                file,
-                sha: sha256(&path)?,
-            },
-            label,
-        ))
-    })
+    .map(|(label, bytes)| Ok((write_control(out, label, &bytes)?, label)))
     .collect()
 }

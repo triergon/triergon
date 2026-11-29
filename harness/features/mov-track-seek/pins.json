@@ -1,6 +1,6 @@
 {
   "schema": "triergon.views.pins.v1",
-  "manifest_sha256": "c723570396477f83aa96206afde69596cbd97f4dbb43c807cecfcc090706fbe5",
+  "manifest_sha256": "109d2d6da3101319f3bb2d4fd2e2e0de6f8aa8fd1356b649b1d109f509a70f46",
   "pins": {
     "fragmented-1200-t1-start-seek-ordinary": {"expected": {"packets": 1, "bytes": 0, "digest": 84412024895}},
     "fragmented-1200-t1-start-eof-seek-ordinary": {"expected": {"packets": 1, "bytes": 0, "digest": 84412024895}},

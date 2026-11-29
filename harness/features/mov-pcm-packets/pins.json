@@ -1,6 +1,6 @@
 {
   "schema": "triergon.views.pins.v1",
-  "manifest_sha256": "9a0c82101c80f5a49766460ba031739a84e2988506d44d0fb8b73dc4dc3a55cd",
+  "manifest_sha256": "58024fa5584436b11a75be8694c29cbda0bc7ba5bbb32a5e49f9a7399b6f6067",
   "pins": {
     "pcm-description-1-2-1-unused3": {"expected": {"packets": 4, "bytes": 64, "digest": 6434039727360913231}},
     "pcm-long-chunk-2049": {"expected": {"packets": 5, "bytes": 8196, "digest": 11231770754571526406}},

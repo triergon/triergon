@@ -480,7 +480,7 @@
     {
       "id": "creation-v0-2147483647",
       "profile": "metadata",
-      "file": "harness/features/mov-encoded-views/variants/creation-v0-2147483647.mov",
+      "file": ".research/isobmff-packet-controls/mov-encoded-views/creation-v0-2147483647.mov",
       "sha256": "20810f3e13f56aec7884439646426c78582fe46dbfe769f9c098f4d5ad3a8531",
       "rights": "authored-synthetic",
       "arguments": [
@@ -497,7 +497,7 @@
     {
       "id": "creation-v0-2147483648",
       "profile": "metadata",
-      "file": "harness/features/mov-encoded-views/variants/creation-v0-2147483648.mov",
+      "file": ".research/isobmff-packet-controls/mov-encoded-views/creation-v0-2147483648.mov",
       "sha256": "54aa1e4cdeeec2bd6dfe831d25c78ddf9fd6730b1f85ceb0748a06995b27e644",
       "rights": "authored-synthetic",
       "arguments": [
@@ -514,7 +514,7 @@
     {
       "id": "creation-v1-4294967296",
       "profile": "metadata",
-      "file": "harness/features/mov-encoded-views/variants/creation-v1-4294967296.mov",
+      "file": ".research/isobmff-packet-controls/mov-encoded-views/creation-v1-4294967296.mov",
       "sha256": "2950c6f64a4e7951d1654ab5b759cee0dfb32ec48a0df3b4c18063df594c0118",
       "rights": "authored-synthetic",
       "arguments": [

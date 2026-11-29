@@ -15,7 +15,9 @@ use crate::corpus::Paths;
 use crate::json::Value;
 
 pub(crate) use audio::manifest as audio_manifest;
-pub(crate) use bits::fetch_opus;
+#[cfg(test)]
+pub(crate) use bits::directory as bits_directory;
+pub(crate) use bits::{fetch_opus, generate as generate_bits};
 pub(crate) use blocks::manifest as checksum_manifest;
 
 pub(crate) fn prepare_audio(root: &Path) -> Result<(), String> {

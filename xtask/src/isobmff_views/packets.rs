@@ -4,18 +4,36 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use crate::corpus::Paths;
 use crate::fixtures::bmff::{atom, locate_ranges, number, replace};
 use crate::json::{self, Value};
 
 const FIXTURES: &str = "crates/isobmff/tests/fixtures";
-const PCM: &str = "harness/features/quicktime-pcm-samples/variants";
-const DTS: &str = "harness/features/isobmff-dts-signalling/variants";
-const RECOVERY: &str = "harness/features/mov-run-recovery/variants";
-const ENCODED: &str = "harness/features/mov-encoded-views/variants";
+const PCM: &str = "quicktime-pcm-samples";
+const DTS: &str = "isobmff-dts-signalling";
+const RECOVERY: &str = "mov-run-recovery";
+const ENCODED: &str = "mov-encoded-views";
 const STSD: &[[u8; 4]] = &[*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd"];
 type Result<T> = std::result::Result<T, String>;
 
 pub(crate) fn author(root: &Path, out: &Path) -> Result<()> {
+    generate(&Paths {
+        root: root.into(),
+        out: out.into(),
+    })?;
+    recovery_corpus(root, out)
+}
+
+fn variant_path(feature: &str, name: &str) -> String {
+    if feature == PCM && matches!(name, "sound-v1" | "sound-v2") {
+        // The library's standalone tests embed these two complete controls.
+        return format!("harness/features/{feature}/variants/{name}.mov");
+    }
+    format!(".research/isobmff-packet-controls/{feature}/{name}.mov")
+}
+
+pub(crate) fn generate(paths: &Paths) -> Result<String> {
+    let root = &paths.root;
     let read = |name: &str| fs::read(root.join(FIXTURES).join(name)).map_err(|e| e.to_string());
     let pcm = read("qt-pcm/pcm-s16be-mono-end.mov")?;
     let dts = read("range-encoded-edits/leading-eac3.mp4")?;
@@ -63,12 +81,15 @@ pub(crate) fn author(root: &Path, out: &Path) -> Result<()> {
         }
         variants.push((ENCODED, format!("creation-v{version}-{seconds}"), data));
     }
-    for (directory, name, bytes) in variants {
-        let directory = out.join(directory);
-        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        crate::files::write_if_changed(&directory.join(format!("{name}.mov")), &bytes)?;
+    let count = variants.len();
+    for (feature, name, bytes) in variants {
+        let path = paths.out.join(variant_path(feature, &name));
+        if let Some(directory) = path.parent() {
+            fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        }
+        crate::files::write_if_changed(&path, &bytes)?;
     }
-    recovery_corpus(root, out)
+    Ok(format!("Generated {count} ISO BMFF packet controls"))
 }
 
 fn recovery_corpus(root: &Path, out: &Path) -> Result<()> {
@@ -122,10 +143,17 @@ fn recovery_corpus(root: &Path, out: &Path) -> Result<()> {
         "physical-large-short",
         "physical-short",
     ] {
-        add(RECOVERY, &format!("{name}.mov"), "physical", out)?;
+        add(
+            ".research/isobmff-packet-controls/mov-run-recovery",
+            &format!("{name}.mov"),
+            "physical",
+            out,
+        )?;
     }
+    let directory = out.join("harness/features").join(RECOVERY);
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     json::write(
-        &out.join(RECOVERY).with_file_name("corpus.json"),
+        &directory.join("corpus.json"),
         &Value::object([
             ("schema", Value::int(1)),
             ("directory", Value::str(".")),

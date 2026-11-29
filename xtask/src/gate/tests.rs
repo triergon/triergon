@@ -472,8 +472,15 @@ fn every_registered_feature_is_planned_or_excluded() {
 }
 
 #[test]
-fn features_with_committed_inputs_are_preflighted_against_them() {
+fn preflight_checks_committed_and_authored_input_paths_and_pins() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let generated = crate::files::scratch("gate-authored-inputs");
+    let paths = crate::corpus::Paths {
+        root: root.to_path_buf(),
+        out: generated.clone(),
+    };
+    crate::codec_views::generate_bits(&paths).unwrap();
+    crate::fixtures::font_store::generate(&paths).unwrap();
     for item in plan() {
         let args = &item.preflight;
         for (index, arg) in args.iter().enumerate() {
@@ -481,8 +488,14 @@ fn features_with_committed_inputs_are_preflighted_against_them() {
                 continue;
             }
             let id = &args[index + 1];
-            let directory = root.join(format!("harness/features/{id}/inputs"));
-            if !directory.is_dir() {
+            let authored = crate::codec_views::bits_directory(id).or_else(|| {
+                (id == "font-store").then(|| crate::fixtures::font_store::INPUTS.to_owned())
+            });
+            let directory = authored.as_ref().map_or_else(
+                || root.join(format!("harness/features/{id}/inputs")),
+                |relative| root.join(relative),
+            );
+            if authored.is_none() && !directory.is_dir() {
                 continue;
             }
             let prefix = format!("{id}=");
@@ -517,10 +530,16 @@ fn features_with_committed_inputs_are_preflighted_against_them() {
                     file.display(),
                     directory.display()
                 );
-                assert_eq!(sha256::file_hex(file).unwrap(), pin, "{}", file.display());
+                let bytes = if authored.is_some() {
+                    generated.join(file.strip_prefix(root).unwrap())
+                } else {
+                    file.clone()
+                };
+                assert_eq!(sha256::file_hex(&bytes).unwrap(), pin, "{}", file.display());
             }
         }
     }
+    fs::remove_dir_all(generated).unwrap();
 }
 
 /// An item's preflight in the AArch64 plan, which leaves no item out.

@@ -1,6 +1,6 @@
 {
   "schema": "triergon.views.pins.v1",
-  "manifest_sha256": "68e91488728c39811d4bfb746da7dcd23f75da6b04f7c778337f57bef183adaf",
+  "manifest_sha256": "a25c3dfd1914d267fd353e568c136b0924419b2196f5f897f727fd2b68c7fac2",
   "pins": {
     "divisor-00001": {"expected": {"trace_sha256": "7b7818e580bf215cc517a62449ff0ef711b75b1a5d2f27c3ed99b69f5521b6c5"}},
     "divisor-04097": {"expected": {"trace_sha256": "64225de8ec83ca9190a2124b89b303dd2dc42f9652d6fb95b5506aff132e56e5"}},

@@ -13,6 +13,11 @@ type R<T> = Result<T, String>;
 
 pub(super) const IDS: &[&str] = &["bit-readers", "rbsp-unescape", "dsp-windows", "dsp-divide"];
 
+pub(crate) fn directory(feature: &str) -> Option<String> {
+    IDS.contains(&feature)
+        .then(|| format!(".research/codec-view-inputs/{feature}"))
+}
+
 pub(super) struct Cases {
     root: std::path::PathBuf,
     directory: String,
@@ -21,7 +26,8 @@ pub(super) struct Cases {
 
 impl Cases {
     pub(super) fn new(root: &Path, feature: &str) -> R<Self> {
-        let directory = format!("harness/features/{feature}/inputs");
+        let directory =
+            directory(feature).unwrap_or_else(|| format!("harness/features/{feature}/inputs"));
         let root = root.join(&directory);
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(Self {
@@ -302,6 +308,13 @@ fn corpus(root: &Path, id: &str) -> std::path::PathBuf {
 
 pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> R<()> {
     cases(&Paths::at(root), id)?.finish(root, &corpus(root, id), write)
+}
+
+pub(crate) fn generate(paths: &Paths) -> R<String> {
+    for &id in IDS {
+        cases(paths, id)?.finish(&paths.root, &corpus(&paths.root, id), false)?;
+    }
+    Ok("Generated bit reader and arithmetic controls".into())
 }
 
 /// Prepare the pinned RFC bitstreams on a checkout without the gate image's inputs.

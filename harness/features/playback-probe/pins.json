@@ -1,6 +1,6 @@
 {
   "schema": "triergon.views.pins.v1",
-  "manifest_sha256": "ddb5d9187da17f240609cfd172358a5c0921da2f0c99d871d36d9fc9f21616cd",
+  "manifest_sha256": "c2d29f68f49ea56504d7104d0b86487d270887d585007bfc1a0268730b5013fa",
   "pins": {
     "playback-001-aac-id3v2-aac-4": {"expected": {"packets": 1, "bytes": 0, "digest": 89373}},
     "raw-001-aac-id3v2-aac-4": {"expected": {"packets": 1, "bytes": 0, "digest": 89373}},
