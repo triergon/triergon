@@ -188,12 +188,13 @@ impl EncodingsJob {
                             0x5034 => {
                                 self.compression_range.get_or_insert(child.payload);
                             }
-                            0x5035 => return Err(Error::Unsupported("encrypted track")),
                             _ => (),
                         },
                         ChildStep::End => {
-                            if self.kind != 0 {
-                                return Err(Error::Unsupported("content encoding type"));
+                            match self.kind {
+                                0 => (),
+                                1 => return Err(Error::Unsupported("encrypted track")),
+                                _ => return Err(Error::Unsupported("content encoding type")),
                             }
                             if self.scope == 0 {
                                 return Err(Error::Invalid("empty content encoding scope"));
@@ -434,6 +435,7 @@ mod tests {
         let encoding = element(
             0x6240,
             &[
+                element(0x5035, b"unused encryption settings"),
                 uint(0x5031, 1),
                 uint(0x5031, 0),
                 uint(0x5032, 1),

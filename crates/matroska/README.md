@@ -136,7 +136,9 @@ TrackNumber, nanosecond target and seek policy until the receipt is returned.
 | Segment metadata | Info (title, apps, scale, IEEE duration, DateUTC), editions and nested chapters with displays, tags with nested SimpleTags and all target UIDs, attachments |
 | Seeking | SeekHead chains, Cues (incl. CueRelativePosition, CueBlockNumber, CueCodecState), bounded fallback scan, all-track preroll |
 
-Refused with `Error::Unsupported`: encryption, bzip2/lzo compression, preset
+Compression entries ignore ContentEncryption children (RFC 9559 §5.1.4.1.31.8).
+
+Refused with `Error::Unsupported`: encrypted tracks, bzip2/lzo compression, preset
 zlib dictionaries, ContentEncoding scope 4, `TrackTimestampScale` other than 1.0,
 multiple EBML documents or Segments, EBMLReadVersion above 1,
 DocTypeReadVersion above 4, EBMLMaxIDLength above 4, EBMLMaxSizeLength above 8,
