@@ -250,19 +250,19 @@ impl Capture {
         if self.width == 0 {
             return false;
         }
-        let (maximum_carriers, nals) = match packet.access_unit() {
+        let nals = match packet.access_unit() {
             AccessUnit::MpegAudio(frame)
                 if matches!(frame.header().layer, MpegLayer::I | MpegLayer::II)
                     && frame.header().bitrate_kbps != 0
                     && frame.header().frame_bytes() == Some(packet.payload().len()) =>
             {
-                (PES_CARRIERS, 0)
+                0
             }
             AccessUnit::Video(unit) => {
                 let Some(nals) = video::nals(unit) else {
                     return false;
                 };
-                (PES_CARRIERS, nals)
+                nals
             }
             _ => return false,
         };
@@ -280,7 +280,7 @@ impl Capture {
         let range = packet.elementary_range();
         if self.pes < self.frames + 1
             || pes.spans().is_empty()
-            || pes.spans().len() > maximum_carriers
+            || pes.spans().len() > PES_CARRIERS
             || pes.header.declared_packet_length == 0
             || usize::from(pes.header.declared_packet_length) + 6
                 != pes.header.as_bytes().len() + pes.payload_len
@@ -289,7 +289,7 @@ impl Capture {
                     || !stream_id::VIDEO.contains(&pes.header.stream_id)))
             || packet.epochs()
                 != (SourceEpochs {
-                    configuration: 2,
+                    configuration: FIRST_MAP_CONFIGURATION_EPOCH,
                     clock: 0,
                 })
             || pes.byte_run_epoch != 0
@@ -333,6 +333,19 @@ impl Capture {
         if consumed != pes.payload_len {
             return false;
         }
+        if !self.record_checkpoint(packet, first, pes.spans().len()) {
+            return false;
+        }
+        let Some(total) = self.nals.checked_add(nals) else {
+            return false;
+        };
+        self.nals = total;
+        self.elementary = range.end;
+        self.frames += 1;
+        true
+    }
+
+    fn record_checkpoint(&mut self, packet: &Packet, first: u64, span_count: usize) -> bool {
         if packet.clock().and_then(|clock| clock.pts.exact()).is_some()
             && let Some(pat) = first
                 .checked_sub((2 * self.width) as u64)
@@ -353,13 +366,13 @@ impl Capture {
                 return false;
             }
             let mut carriers = BudgetVec::new(self.checkpoints.budget());
-            if carriers.try_reserve_exact(2 + pes.spans().len()).is_err()
+            if carriers.try_reserve_exact(2 + span_count).is_err()
                 || carriers.try_push(pat).is_err()
                 || carriers.try_push(pmt).is_err()
             {
                 return false;
             }
-            for index in 0..pes.spans().len() {
+            for index in 0..span_count {
                 let Some(carrier) = self.carrier(first + (index * self.width) as u64) else {
                     return false;
                 };
@@ -380,12 +393,6 @@ impl Capture {
                 return false;
             }
         }
-        let Some(total) = self.nals.checked_add(nals) else {
-            return false;
-        };
-        self.nals = total;
-        self.elementary = range.end;
-        self.frames += 1;
         true
     }
 
