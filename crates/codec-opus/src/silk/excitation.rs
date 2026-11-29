@@ -87,7 +87,8 @@ fn decode_partition(rc: &mut RangeDecoder<'_>, out: &mut [i32], count: u32) {
     // their inverse CDFs in pulse-count order, starting with one pulse.
     let pulses = count as usize;
     let start = pulses * (pulses + 1) / 2 - 1;
-    let left = rc.icdf(&table[start..start + pulses + 1], 8) as u32;
+    // Each inverse CDF ends with zero before the next row.
+    let left = rc.icdf(&table[start..], 8) as u32;
     let (first, second) = out.split_at_mut(out.len() / 2);
     decode_partition(rc, first, left);
     decode_partition(rc, second, count - left);
