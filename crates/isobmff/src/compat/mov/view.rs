@@ -291,18 +291,16 @@ impl PacketProjector {
         }
         self.project_inner(source, Clock::DemuxEdit(edit, decode_start))
     }
-    /// Regular-only reference observation, after a bounded whole-wire-run scan.
-    /// A raw32 signed demux interpretation is deliberately distinct from source
-    /// ctts-v0 unsigned semantics. Never call this for a fragment trun offset.
+    /// Projects a regular sample using the shift from the track's timing runs.
+    /// The MOV view reads the composition offset as a signed 32-bit value.
     pub(crate) fn project_regular(&self, source: &Sample, shift: i64) -> Result<PacketView> {
         if source.fragment_flags.is_some() {
             return Err(Error::Invalid("regular clock applied to fragment"));
         }
         self.project_inner(source, Clock::Regular { shift })
     }
-    /// Reference fragment-only clock view, independently of source knownness.
-    /// Demux controls support raw32 signed CTO in either wire version and
-    /// compensation by the whole track's negative minimum. Not source semantics.
+    /// Projects a fragment sample using a supplied decode clock and the track's
+    /// minimum signed composition offset.
     pub(crate) fn project_fragment(
         &self,
         source: &Sample,
@@ -361,8 +359,7 @@ impl PacketProjector {
             Clock::Regular { .. } | Clock::Fragment { .. } => (None, None),
         };
         let mut flags = u32::from(source.is_container_sync());
-        // Observed on the reference worker: explicit empty stss still makes its
-        // first packet key. This does not grant source random-access/recovery proof.
+        // An explicitly empty `stss` marks the first projected packet as key.
         if self.sync_entries == Some(0) && source.ordinal == 1 {
             flags |= 1;
         }

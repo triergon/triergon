@@ -349,7 +349,8 @@ media header time and the creation tag the metadata view reports.
   §§8.7.3–8.7.5). The selected range must lie in a media extent. Replay from
   a recovered landing checks each subsequent sample before yielding it.
 - **Completion.** Call a builder's `finish` or a cursor's `take` after the
-  matching poll announces that its result is available.
+  matching poll announces that its result is available. A premature call
+  returns `Error::Invalid`.
 - **Refusals.** Unknown box versions, unknown flags, `stz2` widths other than 4, 8
   and 16, non-unit edits and inputs the FFmpeg-compatible views do not reproduce
   return `Error::Unsupported`. Structural damage returns `Invalid` or `Truncated`.

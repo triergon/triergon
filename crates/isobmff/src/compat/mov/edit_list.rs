@@ -465,8 +465,8 @@ impl<'a> EditCursor<'a> {
                     if entry.rate_integer != 1 || entry.rate_fraction != 0 {
                         return Err(Error::Unsupported("non-unit edit occurrence"));
                     }
-                    // Source movie_cursor remains the exact rational edit sum.
-                    // Demux edits accumulate separately rounded media ticks.
+                    // Check the exact source edit sum separately from the projected
+                    // clock, which accumulates rounded media ticks.
                     let movie_start = Time::from_ticks(self.demux_movie_ticks, self.media_base)?;
                     let duration = entry.duration(self.movie_base)?;
                     let demux_delta = duration.to_ticks(self.media_base, Rounding::NearestAway)?;

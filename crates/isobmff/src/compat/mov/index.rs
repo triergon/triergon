@@ -104,9 +104,8 @@ impl RunCarry {
                 if current_demux <= previous_demux {
                     return false;
                 }
-                // Missing-tfdt entries retain unknown source times.
-                // Accept only the existing explicit predecessor witness, tied
-                // to this exact previous sample/duration and representable clocks.
+                // For unknown source time, carry the clock only with a matching
+                // predecessor ordinal, duration and representable ticks.
                 match current.clock_origin {
                     ClockOrigin::PredecessorEnd(witness) => {
                         witness.predecessor_sample == self.source_ordinal
@@ -279,9 +278,8 @@ impl<'a> IndexCursor<'a> {
                 let ready = self.cursor.indexed_occurrence()?;
                 let occurrence = ready.packet;
                 let source_run = ready.source_run;
-                // Public AVIndexEntry has key/discard bits, independently of
-                // AVPacket's disposable hint. Preserve that hint on the retained
-                // occurrence, while the separately typed index keeps its own ABI.
+                // The index records key and discard. The disposable flag stays
+                // with the packet occurrence.
                 let admitted = 5 | if self.dependency_table { 16 } else { 0 };
                 if occurrence.demux.flags & !admitted != 0 {
                     return Err(Error::Unsupported("index packet flags"));
@@ -292,18 +290,14 @@ impl<'a> IndexCursor<'a> {
                     .end
                     .checked_sub(occurrence.source.range.start)
                     .ok_or(Error::Overflow)?;
-                // A conservative positive signed30-bit view. Source size stays
-                // u64 and is never truncated to fit a demux bitfield.
+                // The index size must fit a nonnegative signed 30-bit value.
                 if size > 0x1fff_ffff {
                     return Err(Error::Unsupported("index signed size"));
                 }
                 let key = occurrence.demux.flags & 1 != 0;
                 let run = source_run.map(|(fragment, run, _)| (fragment, run));
-                // Demux controls reset the distance at the first
-                // entry of a following traf, including non-key/discard rows
-                // after rollback or an explicit demux predecessor origin.
-                // Source ordinal continuity and forward supplied-index order
-                // identify this boundary without inventing source timestamps.
+                // Reset the distance at the first sample of a following `traf`
+                // when the fragment order and source ordinals are continuous.
                 let starts_fragment = match (self.run, self.carry, source_run) {
                     (
                         Some((previous_fragment, _)),
@@ -317,10 +311,8 @@ impl<'a> IndexCursor<'a> {
                     }
                     _ => false,
                 };
-                // The f-multitrack input has consecutive [1,2] truns
-                // within each traf. Its second run starts non-key and carries
-                // the last distance at the append boundary: 0,0,1. This does not
-                // establish cross-fragment, mixed-layout or unwitnessed-clock carry.
+                // Consecutive runs in one fragment may carry the previous
+                // distance when their clocks and sample fields agree.
                 let continued_run = match (self.run, self.carry, source_run) {
                     (
                         Some((previous_fragment, previous_run)),
@@ -350,11 +342,8 @@ impl<'a> IndexCursor<'a> {
                 {
                     return Err(Error::Unsupported("index no-key append distance carry"));
                 }
-                // Demux partition controls distinguish within-run counting
-                // from append initialization: [3] gives 0,1,2; [1,2] gives
-                // 0,0,1. Keep the last emitted distance, carry it once at an
-                // accepted append boundary, then increment inside that run.
-                // Flag presence alone does not introduce a per-sample lag.
+                // Carry the last distance at an admitted run boundary and
+                // increment it within the run.
                 let distance = if starts_at_zero {
                     0
                 } else if run.is_some() && run != self.run {
