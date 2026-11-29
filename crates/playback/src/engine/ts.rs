@@ -1111,6 +1111,14 @@ mod projection_tests {
         compat::pes::{ClockOrigin, TimestampOrigin},
     };
 
+    fn project(slot: &mut Option<FeedEvent>, input: FeedEvent) -> EngineStep {
+        let InPlace(signal) = InPlace::<true>::project(slot, TsStep::Output(input)).unwrap();
+        assert!(matches!(signal, FeedSignal::Event));
+        let event = slot.take().unwrap();
+        assert_eq!(event.payload_bytes(), 0);
+        EngineStep::project(&mut (), TsStep::Output(event)).unwrap()
+    }
+
     #[test]
     fn ts_projection_preserves_source_clock_fields_and_refusal_ordinal() {
         let key = ClockKey {
@@ -1150,13 +1158,7 @@ mod projection_tests {
         };
         let expected = format!("{event:?}");
         let mut slot = None;
-        let InPlace(signal) =
-            InPlace::<true>::project(&mut slot, TsStep::Output(FeedEvent::Event(event))).unwrap();
-        assert!(matches!(signal, FeedSignal::Event));
-        let step = slot.take().unwrap();
-        assert_eq!(step.payload_bytes(), 0);
-        let EngineStep::Event(Event::Ts(event)) =
-            EngineStep::project(&mut (), TsStep::Output(step)).unwrap()
+        let EngineStep::Event(Event::Ts(event)) = project(&mut slot, FeedEvent::Event(event))
         else {
             panic!("source event was not delivered");
         };
@@ -1167,23 +1169,19 @@ mod projection_tests {
             pid: 257,
         };
         let error = Error::Unsupported("test carriage");
-        let InPlace(signal) = InPlace::<true>::project(
-            &mut slot,
-            TsStep::Output(FeedEvent::Refusal {
-                track: ProgramTrack::new(7, 257),
-                error,
+        let refusal = FeedEvent::Refusal {
+            track: ProgramTrack::new(7, 257),
+            error,
+            source_event_ordinal: 109,
+        };
+        assert!(matches!(
+            project(&mut slot, refusal),
+            EngineStep::Event(Event::Demux(DemuxEvent::Refusal {
+                track: actual_track,
+                error: actual_error,
                 source_event_ordinal: 109,
-            }),
-        )
-        .unwrap();
-        assert!(matches!(signal, FeedSignal::Event));
-        let step = slot.take().unwrap();
-        assert_eq!(step.payload_bytes(), 0);
-        assert!(
-            matches!(EngineStep::project(&mut (), TsStep::Output(step)), Ok(EngineStep::Event(Event::Demux(DemuxEvent::Refusal {
-            track: actual_track, error: actual_error, source_event_ordinal: 109,
-        }))) if actual_track == track && actual_error == error)
-        );
+            })) if actual_track == track && actual_error == error
+        ));
         assert!(matches!(
             InPlace::<true>::project(&mut slot, TsStep::End),
             Ok(InPlace(FeedSignal::End))
