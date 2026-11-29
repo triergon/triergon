@@ -93,6 +93,8 @@ pub(crate) fn fixtures(paths: &Paths, manifest: bool) -> R<String> {
         let rows = rows(paths, &dir, index)?;
         if manifest {
             rows.draft(&dir.join(format!("{id}-draft.json")), ".")?;
+        } else {
+            crate::harness::view_corpus::verify(&paths.root, id, rows.manifest("."))?;
         }
     }
     Ok(format!(
@@ -534,4 +536,28 @@ fn transport_arguments(read: i128, rewind: &str) -> Vec<String> {
         "1".into(),
         rewind.into(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn preparation_rejects_a_changed_index_seal() {
+        let scratch = crate::process::TempDir::new(None).unwrap();
+        let root = crate::root();
+        std::os::unix::fs::symlink(root.join("crates"), scratch.0.join("crates")).unwrap();
+        let path = format!("harness/features/{WIRE}/pins.json");
+        let mut pins = json::read(&root.join(&path)).unwrap();
+        crate::harness::validation::put(&mut pins, "manifest_sha256", Value::str("0".repeat(64)))
+            .unwrap();
+        json::write(&scratch.0.join(path), &pins).unwrap();
+
+        let error = fixtures(&Paths::at(&scratch.0), false).unwrap_err();
+        assert_eq!(
+            error,
+            format!("{WIRE}: authored manifest differs from its pin file")
+        );
+    }
 }
