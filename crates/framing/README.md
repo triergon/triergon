@@ -199,8 +199,8 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
   configuration's declared bit extent is truncated.
 - AC-3/E-AC-3: input must be aligned big-endian syncframes; no resync search,
   word-swapped or IEC 61937 input, and no CRC or audio-block check. bsid 9/10 and E-AC-3
-  mixing definition 3 are refused. `sample_span()` is the coded duration of one frame,
-  not a presentation time.
+  mixing definition 3 are refused. A terminal parse error releases any buffered input
+  and partial frame. `sample_span()` gives the coded duration of one frame.
 - DTS: `DtsCoreFrameReader` reads aligned canonical big-endian frames, including
   termination frames. It reports HCRC without checking it. Encoder revisions 8–15
   are unsupported. Reserved internal-extension codes are refused.

@@ -533,6 +533,38 @@ fn audio_reserve_and_freeze_pressure_never_reparse_or_lose_input() {
 }
 
 #[test]
+fn invalid_frame_releases_unread_input() {
+    let pool = Budget::new(8192).unwrap();
+    let mut reader = Ac3FrameReader::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: Some(31),
+            random_access: false,
+        },
+        Ac3StreamSelection::Any,
+        limits(),
+    )
+    .unwrap();
+    let base = pool.used();
+    let request = reader.request();
+    let bytes = Bytes::copy_from_slice(&pool, &[0; 31]).unwrap();
+    reader
+        .provide_owned(InputWindow::new(request.source, request.token, 0, bytes).unwrap())
+        .unwrap();
+    assert!(pool.used() > base);
+
+    let cancel = AtomicBool::new(false);
+    let error = reader.step(&mut WorkBudget::new(32), &cancel).unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)));
+    assert_eq!(pool.used(), base);
+    assert_eq!(
+        reader.step(&mut WorkBudget::new(1), &cancel).unwrap_err(),
+        error
+    );
+}
+
+#[test]
 fn incomplete_audio_never_becomes_eof_on_transport_failure_or_cancel() {
     let pool = Budget::new(8192).unwrap();
     let data = first_frame_bytes();
