@@ -359,6 +359,7 @@ impl Receiver {
             if body.end.saturating_sub(at) < 8 {
                 break;
             }
+            // Sharing strict PGS placement parsing adds seven instructions on MPEG-2 and DVB workloads.
             let flags = byte(raw, at + 3);
             let crop = (flags & 0x80 != 0).then(|| Crop {
                 x: word(raw, at + 8),
