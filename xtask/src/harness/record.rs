@@ -65,10 +65,7 @@ pub(crate) fn reference_pins(
             &feature.candidate,
         )?)
     };
-    let operation = contract
-        .get("operation")
-        .and_then(Value::as_str)
-        .ok_or("no operation")?;
+    let operation = contract.text("operation")?;
     let timeout = worker::contract_parity_timeout(contract)?;
     let fold = |binary: &Path,
                 prefix: &str,

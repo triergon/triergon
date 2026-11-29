@@ -112,15 +112,6 @@ impl Options {
     }
 }
 
-fn integer(value: &Value, key: &str) -> R<i128> {
-    match field(value, key)? {
-        Value::Number(n) => n
-            .as_i128()
-            .ok_or_else(|| format!("{key} must be an integer")),
-        _ => Err(format!("{key} must be an integer")),
-    }
-}
-
 fn same_field(a: &Value, b: &Value, key: &str) -> R<()> {
     match (a.get(key), b.get(key)) {
         (Some(a), Some(b)) => require_same(a, b, key),
@@ -150,7 +141,7 @@ fn joined_fields(row: &Value) -> R<Value> {
         let elapsed = run.get("elapsed_ns").ok_or("missing elapsed_ns")?;
         let has_duration = *elapsed != Value::Null;
         if has_duration {
-            u64::try_from(integer(run, "elapsed_ns")?)
+            u64::try_from(run.integer("elapsed_ns")?)
                 .map_err(|_| "reference process duration must fit u64")?;
         }
         let mut parity = parity.clone();
@@ -254,7 +245,7 @@ fn identities(timed: &Value, memory: &Value) -> R<()> {
         ] {
             field(identity, key)?;
         }
-        if integer(identity, "schema")? == 2 {
+        if identity.integer("schema")? == 2 {
             field(identity, "selected_graph")?;
         } else {
             field(identity, "source_hashes")?;
@@ -361,7 +352,7 @@ impl Binding<'_> {
             {
                 return Err("source or worker bookend missing or changed during collection".into());
             }
-            if integer(report, "schema")? != 1 {
+            if report.integer("schema")? != 1 {
                 return Err("unsupported report schema".into());
             }
             if hash(report, "contract_sha256")? != self.contract_sha {
@@ -479,14 +470,14 @@ fn aliases(expected: &[Value], actual: &BTreeMap<&str, &Value>, partial: bool) -
             }
             continue;
         };
-        let index = integer(spec, "index")?;
+        let index = spec.integer("index")?;
         let Some(prior) = expected
             .iter()
             .find(|prior| prior.get("index") == Some(alias))
         else {
             return Err(format!("{id}: alias operation is missing"));
         };
-        if integer(prior, "index")? >= index
+        if prior.integer("index")? >= index
             || prior.get("outcome").and_then(Value::as_str) != Some("output")
         {
             return Err(format!("{id}: invalid measurement alias"));
@@ -644,7 +635,7 @@ fn samples(measurement: &Value, minimum: i128, failed_memory: bool) -> R<&[Value
     let pairs = if failed_memory && measurement.get("pairs").is_none() {
         raw.len() as i128
     } else {
-        integer(measurement, "pairs")?
+        measurement.integer("pairs")?
     };
     // A collection that stopped early by rule set out to run its planned pairs;
     // the evaluator replays the rule.
@@ -766,7 +757,7 @@ fn join_case(
     let clock = measurement(timed, measured, "timing")?;
     let memory = measurement(measured, timed, "memory")?;
     let fields = super::comparison::work_fields(contract)?;
-    let minimum = integer(contract, "minimum_pairs")?;
+    let minimum = contract.integer("minimum_pairs")?;
     let linux = target.contains("linux")
         || identity
             .get("host_platform")
@@ -789,8 +780,7 @@ fn join_case(
                 require_same(&expected, output, "expected output")?;
             } else {
                 for key in ["packets", "bytes"] {
-                    if integer(&expected, key)?.checked_mul(iterations)
-                        != Some(integer(output, key)?)
+                    if expected.integer(key)?.checked_mul(iterations) != Some(output.integer(key)?)
                     {
                         return Err(format!("timing {key} work mismatch"));
                     }
@@ -801,7 +791,7 @@ fn join_case(
     };
     let mut timed_work = None;
     if let Some(clock) = &clock {
-        if text(clock, "status")? != "measured" || integer(clock, "iterations")? < 1 {
+        if text(clock, "status")? != "measured" || clock.integer("iterations")? < 1 {
             return Err("timing is not measured".into());
         }
         if !validation::iterations_valid(contract, field(clock, "iterations")?) {
@@ -832,7 +822,7 @@ fn join_case(
             field(field(&array(clock, "samples")?[0], "reference")?, "data")?,
             &fields,
         )?;
-        let iterations = integer(clock, "iterations")?;
+        let iterations = clock.integer("iterations")?;
         if memory.is_none() {
             check_work(&output, iterations)?;
         }
@@ -856,8 +846,7 @@ fn join_case(
         )?;
         if let Some((timed_output, iterations)) = timed_work {
             for key in ["packets", "bytes"] {
-                if integer(&output, key)?.checked_mul(iterations)
-                    != Some(integer(&timed_output, key)?)
+                if output.integer(key)?.checked_mul(iterations) != Some(timed_output.integer(key)?)
                 {
                     return Err(format!("timing/memory {key} work mismatch"));
                 }
@@ -1067,7 +1056,7 @@ fn grade(root: &Path, options: &Options) -> R<i32> {
         for spec in &expected {
             let id = text(spec, "id")?;
             if text(spec, "outcome")? == "refusal"
-                || usize::try_from(integer(spec, "index")?)
+                || usize::try_from(spec.integer("index")?)
                     .is_ok_and(|index| selection.contains(&index))
             {
                 grade_members.push(spec);

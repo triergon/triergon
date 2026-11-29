@@ -365,12 +365,7 @@ fn framing_script(source: &Path, count: usize) -> R<Vec<u8>> {
         Some("hevc") => 2,
         other => return Err(format!("{}: video codec {other:?}", source.display())),
     };
-    let configuration = crate::ffprobe::data_bytes(
-        stream
-            .get("extradata")
-            .and_then(Value::as_str)
-            .ok_or("ffprobe: no extradata")?,
-    )?;
+    let configuration = crate::ffprobe::data_bytes(stream.text("extradata")?)?;
     let packets = probe
         .get("packets")
         .and_then(Value::as_array)

@@ -1003,11 +1003,7 @@ pub fn closure_facts(linked: &Value) -> R<Value> {
         if !matches!(data, Value::Object(_)) || s(data, "status") != Some("recorded") {
             return Err("unrecorded library closure".into());
         }
-        for row in data
-            .get("libraries")
-            .and_then(Value::as_array)
-            .ok_or("'libraries'")?
-        {
+        for row in data.list("libraries")? {
             let path = s(row, "realpath").ok_or("'realpath'")?;
             let content = row.get("sha256").and_then(Value::as_str);
             let sealed = content.is_some_and(|c| {

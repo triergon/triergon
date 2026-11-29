@@ -249,10 +249,7 @@ pub(crate) fn compare_with_inputs(
     let candidate = validation::candidate_worker(root, &identity, candidate_name)?;
     let binary_sha = crate::files::sha256(&candidate)?;
     report::create_output(output)?;
-    let cases = listing
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("manifest needs cases")?;
+    let cases = listing.list("cases")?;
     let mut rows = Vec::new();
     let mut execution_failed = false;
     for case in cases {

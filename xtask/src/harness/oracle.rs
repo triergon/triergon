@@ -168,11 +168,7 @@ pub(super) fn trace(
 
 fn render(document: &Value) -> Result<String, String> {
     let mut trace = String::new();
-    for row in document
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or("trace oracle needs a data array")?
-    {
+    for row in document.list("data")? {
         let line = row
             .as_str()
             .filter(|line| !line.is_empty() && !line.contains(['\r', '\n']))

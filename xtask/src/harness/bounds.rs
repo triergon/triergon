@@ -209,9 +209,7 @@ impl<'a> Unmeasured<'a> {
             .as_array()
             .ok_or("open_unmeasured must be an array")?;
         let cases: BTreeSet<_> = manifest
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("manifest has no cases")?
+            .list("cases")?
             .iter()
             .filter_map(|case| case.get("id").and_then(Value::as_str))
             .collect();
@@ -376,10 +374,7 @@ pub fn collection_verdict(root: &Path, options: &super::report::Options) -> Resu
     let report = read(&options.output.join("report.json"))?;
     let contract = read(&options.contract)?;
     let (manifest, _) = super::manifest::read(root, &options.manifest)?;
-    let target = report
-        .get("target")
-        .and_then(Value::as_str)
-        .ok_or("the report names no target")?;
+    let target = report.text("target")?;
     let open = open_bounds(&contract, &manifest, target)?;
     let cases: Vec<CaseBounds> = report
         .get("cases")

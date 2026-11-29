@@ -273,9 +273,8 @@ fn package_files(root: &Path, dir: &Path, out: &mut Vec<(String, Value)>) -> Res
 
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("cargo metadata without {key}"))
+        .text(key)
+        .map_err(|_| format!("cargo metadata without {key}"))
 }
 
 /// The selected graph of `package` with its SHA-256 (`canonical` JSON).

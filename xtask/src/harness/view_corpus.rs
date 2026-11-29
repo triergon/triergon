@@ -336,10 +336,7 @@ pub(super) fn canonical(id: &str, manifest: &Value) -> String {
 }
 
 pub(super) fn save(path: &Path, manifest: &Value) -> R<()> {
-    let cases = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("manifest needs cases")?;
+    let cases = manifest.list("cases")?;
     let pins = cases
         .iter()
         .map(|case| {

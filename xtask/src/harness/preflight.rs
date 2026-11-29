@@ -496,10 +496,7 @@ fn correctness_files(root: &Path, lanes: &[String]) -> R<Vec<(PathBuf, Option<St
 fn variant_files(root: &Path, manifest: &str, lane: &str) -> R<Vec<(PathBuf, Option<String>)>> {
     let mut files = vec![(root.join(manifest), None)];
     let doc = json::read(&root.join(manifest))?;
-    let vectors = doc
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("variant manifest needs vectors")?;
+    let vectors = doc.list("vectors")?;
     for vector in vectors
         .iter()
         .filter(|v| v.get("lane").and_then(Value::as_str) == Some(lane))
@@ -553,11 +550,7 @@ fn aac_access_unit_files(root: &Path) -> R<Vec<(PathBuf, Option<String>)>> {
         (feature.join("corpus.json"), None),
         (sources, None),
     ]);
-    for source in manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("no AAC sources")?
-    {
+    for source in manifest.list("vectors")? {
         let field = |key| {
             source
                 .get(key)

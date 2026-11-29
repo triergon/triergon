@@ -499,10 +499,7 @@ pub(crate) fn resolved_case_arguments(
         if let Some(problem) = entity_input_failure(corpus, case, None)? {
             return Err(problem.into());
         }
-        let entities = case
-            .get("entities")
-            .and_then(Value::as_array)
-            .ok_or("missing ordered entities")?;
+        let entities = case.list("entities")?;
         let mut following = entities.iter().skip(1);
         let namespace = arguments
             .get(2)

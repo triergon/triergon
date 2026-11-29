@@ -7,10 +7,7 @@ use super::{diff, gate_build, provenance};
 use crate::json::Value;
 
 pub(super) fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
-    value
-        .get(key)
-        .filter(|v| **v != Value::Null)
-        .ok_or_else(|| format!("missing {key}"))
+    value.field(key)
 }
 
 pub(crate) fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -21,9 +18,7 @@ pub(crate) fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 pub(super) fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
-    field(value, key)?
-        .as_array()
-        .ok_or_else(|| format!("{key} must be an array"))
+    value.list(key)
 }
 
 pub(super) fn members(value: &Value) -> Result<&[(String, Value)], String> {
