@@ -657,24 +657,40 @@ mod tests {
     use super::*;
     use crate::transport::carrier_aligned_request;
     use std::collections::VecDeque;
-    use triergon_core::InputRequest;
-    use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId};
+    use triergon_core::source::ByteSource;
+    use triergon_core::{Budget, Bytes, InputRequest, SourceCapabilities, SourceId};
+
+    fn sequential(pool: &Budget, id: SourceId, length: Option<u64>, window: usize) -> InputCursor {
+        InputCursor::new(
+            pool,
+            id,
+            SourceCapabilities {
+                length,
+                random_access: false,
+            },
+            window,
+        )
+        .unwrap()
+    }
+
+    fn body(
+        pool: &Budget,
+        id: SourceId,
+        wire: &[u8],
+        window: usize,
+    ) -> TsProgressiveReader<ByteSource> {
+        let source =
+            ByteSource::new(id, Bytes::copy_from_slice(pool, wire).unwrap(), window).unwrap();
+        let input = sequential(pool, id, Some(wire.len() as u64), window);
+        TsProgressiveReader::new(input, source, TsProgressiveLimits::default()).unwrap()
+    }
 
     #[test]
     fn refusal_delivery_waits_for_work_and_keeps_its_original_fields() {
         let pool = Budget::new(256 * 1024).unwrap();
         let id = SourceId(73);
-        let caps = SourceCapabilities {
-            length: None,
-            random_access: false,
-        };
-        let input = InputCursor::new(&pool, id, caps, 4096).unwrap();
-        let source = triergon_core::source::ByteSource::new(
-            id,
-            Bytes::copy_from_slice(&pool, &[]).unwrap(),
-            188,
-        )
-        .unwrap();
+        let input = sequential(&pool, id, None, 4096);
+        let source = ByteSource::new(id, Bytes::copy_from_slice(&pool, &[]).unwrap(), 188).unwrap();
         let track = TrackKey::Ts {
             program: 7,
             pid: 257,
@@ -713,16 +729,7 @@ mod tests {
     #[test]
     fn aligned_requests_keep_identity_and_never_round_positive_limits_to_zero() {
         let pool = Budget::new(64 * 1024).unwrap();
-        let input = InputCursor::new(
-            &pool,
-            SourceId(71),
-            SourceCapabilities {
-                length: None,
-                random_access: false,
-            },
-            4096,
-        )
-        .unwrap();
+        let input = sequential(&pool, SourceId(71), None, 4096);
         for offset in [0, 1, 187, 188, u64::MAX - 187, u64::MAX] {
             for maximum in [0, 1, 17, 187, 188, 189, 4096, usize::MAX] {
                 let mut original = input.request();
@@ -790,16 +797,7 @@ mod tests {
         let pool = Budget::new(256 * 1024).unwrap();
         let seen = Rc::new(Cell::new(0));
         let open = || {
-            let input = InputCursor::new(
-                &pool,
-                SourceId(72),
-                SourceCapabilities {
-                    length: None,
-                    random_access: false,
-                },
-                4096,
-            )
-            .unwrap();
+            let input = sequential(&pool, SourceId(72), None, 4096);
             Transport::new(
                 ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
                 SourceOwner::new(Waiting(seen.clone())),
@@ -928,20 +926,7 @@ mod tests {
                 let crc = triergon_mpegts::psi::PsiCrc32::of(&pmt[..22]).to_be_bytes();
                 pmt[22..].copy_from_slice(&crc);
             }
-            let id = SourceId(31);
-            let caps = SourceCapabilities {
-                length: Some(wire.len() as u64),
-                random_access: false,
-            };
-            let source = triergon_core::source::ByteSource::new(
-                id,
-                Bytes::copy_from_slice(&pool, &wire).unwrap(),
-                window,
-            )
-            .unwrap();
-            let input = InputCursor::new(&pool, id, caps, window).unwrap();
-            let limits = TsProgressiveLimits::default();
-            let mut reader = TsProgressiveReader::new(input, source, limits).unwrap();
+            let mut reader = body(&pool, SourceId(31), &wire, window);
             let cancel = AtomicBool::new(false);
             let mut retained = Vec::new();
             for _ in 0..2_000_000 {
@@ -991,26 +976,13 @@ mod tests {
             window: usize,
         ) -> (Vec<(String, u64)>, usize, usize) {
             let pool = Budget::new(8 << 20).unwrap();
-            let id = SourceId(37);
-            let caps = SourceCapabilities {
-                length: Some(wire.len() as u64),
-                random_access: false,
-            };
-            let source = triergon_core::source::ByteSource::new(
-                id,
-                Bytes::copy_from_slice(&pool, wire).unwrap(),
-                window,
-            )
-            .unwrap();
-            let input = InputCursor::new(&pool, id, caps, window).unwrap();
-            let mut reader =
-                TsProgressiveReader::new(input, source, TsProgressiveLimits::default()).unwrap();
+            let mut reader = body(&pool, SourceId(37), wire, window);
             let cancel = AtomicBool::new(false);
             let mut trace = Vec::new();
             let mut held: [VecDeque<TsProgressiveUnit>; 2] = Default::default();
             let mut peak = 0;
             let mut largest = 0;
-            loop {
+            for _ in 0..2_000_000 {
                 let mut work = WorkBudget::new(quantum);
                 let step = reader.advance(&mut work, &cancel).unwrap();
                 let tag = match &step {
@@ -1051,6 +1023,7 @@ mod tests {
                     _ => {}
                 }
             }
+            panic!("progressive input did not complete");
         }
         for wire in [
             include_bytes!("../../playback/tests/fixtures/hls/baseline-stereo.ts").as_slice(),
