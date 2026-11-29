@@ -236,6 +236,36 @@ impl SectionAssembler {
         }
         result
     }
+    fn publish(&mut self) -> Result<Section> {
+        let buffer = std::mem::replace(&mut self.buffer, BudgetVec::new(&self.budget));
+        let source = match buffer.freeze() {
+            Ok(source) => source,
+            Err(rejected) => {
+                self.buffer = rejected.value;
+                return Err(rejected.error);
+            }
+        };
+        let crc = if matches!(source.as_ref()[0], PAT_TABLE_ID | PMT_TABLE_ID) {
+            Some(self.crc.remainder())
+        } else {
+            None
+        };
+        let ranges = std::mem::replace(&mut self.ranges, BudgetVec::new(&self.budget));
+        self.target = None;
+        self.crc = PsiCrc32::default();
+        if let Some(payload) = self.payload.as_mut()
+            && !payload.fresh
+        {
+            payload.stuffing = true;
+        }
+        Ok(Section {
+            pid: self.pid,
+            source,
+            ranges,
+            crc,
+        })
+    }
+
     fn poll_inner(
         &mut self,
         work: &mut WorkBudget,
@@ -247,35 +277,8 @@ impl SectionAssembler {
             }
             let builder = &mut self.buffer;
             let length = builder.len();
-            // Separating section publication added 4,207 instructions to two-rate H.264 captions.
             if self.target == Some(length) {
-                let buffer = std::mem::replace(builder, BudgetVec::new(&self.budget));
-                let source = match buffer.freeze() {
-                    Ok(source) => source,
-                    Err(rejected) => {
-                        *builder = rejected.value;
-                        return Err(rejected.error);
-                    }
-                };
-                let crc = if matches!(source.as_ref()[0], PAT_TABLE_ID | PMT_TABLE_ID) {
-                    Some(self.crc.remainder())
-                } else {
-                    None
-                };
-                let ranges = std::mem::replace(&mut self.ranges, BudgetVec::new(&self.budget));
-                self.target = None;
-                self.crc = PsiCrc32::default();
-                if let Some(payload) = self.payload.as_mut()
-                    && !payload.fresh
-                {
-                    payload.stuffing = true;
-                }
-                return Ok(AssemblyStep::Output(Section {
-                    pid: self.pid,
-                    source,
-                    ranges,
-                    crc,
-                }));
+                return self.publish().map(AssemblyStep::Output);
             }
             let Some(payload) = self.payload.as_mut() else {
                 return if self.ended {
