@@ -142,25 +142,28 @@ const LAYER_I: AllocationTable = AllocationTable(&[(32, 4, &{
     }
     table
 })]);
-// A shared band table with a subband limit adds 0.319575% instructions on 48 kHz Layer II.
+const fn wide(top: usize) -> [(usize, u32, Quantizers); 4] {
+    [
+        (3, 4, &WIDE_LOW),
+        (8, 4, &WIDE_MID),
+        (12, 3, &WIDE_HIGH),
+        (top, 2, &WIDE_TOP),
+    ]
+}
+
+const fn narrow(top: usize) -> [(usize, u32, Quantizers); 2] {
+    [(2, 4, &NARROW_LOW), (top, 3, &NARROW_HIGH)]
+}
+
+// Selecting the subband limit at runtime adds 0.319575% instructions on 48 kHz Layer II.
 /// Table B.2a: 27 subbands.
-const B2A: AllocationTable = AllocationTable(&[
-    (3, 4, &WIDE_LOW),
-    (8, 4, &WIDE_MID),
-    (12, 3, &WIDE_HIGH),
-    (4, 2, &WIDE_TOP),
-]);
+const B2A: AllocationTable = AllocationTable(&wide(4));
 /// Table B.2b: 30 subbands.
-const B2B: AllocationTable = AllocationTable(&[
-    (3, 4, &WIDE_LOW),
-    (8, 4, &WIDE_MID),
-    (12, 3, &WIDE_HIGH),
-    (7, 2, &WIDE_TOP),
-]);
+const B2B: AllocationTable = AllocationTable(&wide(7));
 /// Table B.2c: 8 subbands.
-const B2C: AllocationTable = AllocationTable(&[(2, 4, &NARROW_LOW), (6, 3, &NARROW_HIGH)]);
+const B2C: AllocationTable = AllocationTable(&narrow(6));
 /// Table B.2d: 12 subbands.
-const B2D: AllocationTable = AllocationTable(&[(2, 4, &NARROW_LOW), (10, 3, &NARROW_HIGH)]);
+const B2D: AllocationTable = AllocationTable(&narrow(10));
 /// ISO/IEC 13818-3 Table B.1: 30 subbands.
 const LSF: AllocationTable =
     AllocationTable(&[(4, 4, &LSF_LOW), (7, 3, &NARROW_HIGH), (19, 2, &LSF_TOP)]);
