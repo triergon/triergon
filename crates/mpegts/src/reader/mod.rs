@@ -59,7 +59,6 @@ enum Ending {
 enum PacketTracks {
     All,
     Selected(BudgetVec<u16>),
-    Closed,
 }
 
 /// The input and transport state the reader reads from.
@@ -291,7 +290,6 @@ impl Reader {
         match &self.session.packet_tracks {
             PacketTracks::All => true,
             PacketTracks::Selected(selection) => selection.as_slice().binary_search(&pid).is_ok(),
-            PacketTracks::Closed => false,
         }
     }
 
@@ -468,18 +466,16 @@ impl Reader {
         });
         Ok(())
     }
-    /// Release reader-owned state, including the packet selection. Previously
-    /// returned packets and events remain valid.
+    /// Release reader-owned state, including the packet selection, and close the
+    /// reader permanently. Previously returned packets and events remain valid.
     pub fn close(&mut self) {
         self.stop(Error::Closed);
-        if matches!(self.session.packet_tracks, PacketTracks::Selected(_)) {
-            self.session.packet_tracks = PacketTracks::Closed;
-        }
+        self.session.packet_tracks = PacketTracks::All;
     }
     /// Restart the current entity with fresh transport state and a new generation.
-    /// A closed reader with an explicit packet selection cannot be reset.
+    /// A closed reader returns `Closed`.
     pub fn reset(&mut self) -> Result<InputRequest> {
-        if matches!(self.session.packet_tracks, PacketTracks::Closed) {
+        if matches!(self.run.transport, Transport::Stopped(Error::Closed)) {
             return Err(Error::Closed);
         }
         let next = self.session.open(self.run.source, self.run.caps)?;

@@ -529,7 +529,7 @@ impl StorageScan {
     fn start(reader: &crate::reader::Reader, start: StorageCursor, total: usize) -> Result<Self> {
         let selection = match &reader.session.packet_tracks {
             crate::reader::PacketTracks::Selected(tracks) => table_storage(tracks)?,
-            _ => 0,
+            crate::reader::PacketTracks::All => 0,
         };
         let entities = if let Some(plan) = &reader.run.seek_entities {
             plan.charged_bytes()

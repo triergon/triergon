@@ -208,7 +208,8 @@ PMT event that publishes them. Other events a caller handles:
 | `FramedObservation` with `ObservationKind::AdtsFragment`, `RecoveredAdts`, `LatmPes` | FFmpeg-compatible packet boundaries, only under the opt-in policies below |
 
 Logical EOF drains the framers before the original `Finished` event and the final
-`Step::End`. Packets and events remain usable after close or reset.
+`Step::End`. Closing the reader releases its storage and packet selection
+permanently. Packets and events remain usable after close or reset.
 
 `Reader::step_with_carriers` additionally passes each transport and continuity
 observation to a borrowed callback in source order. `TransportObservation::to_packet`

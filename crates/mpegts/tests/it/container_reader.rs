@@ -690,7 +690,8 @@ fn zero_work_cancel_reset_and_old_completions_preserve_input_identity() {
     );
     reader.reset().unwrap();
     reader.close();
-    assert!(reader.request().is_err());
+    assert_eq!(reader.request().unwrap_err(), Error::Closed);
+    assert_eq!(reader.reset().unwrap_err(), Error::Closed);
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 
