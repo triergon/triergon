@@ -47,7 +47,7 @@ impl<'a> Iterator for AnnexBUnits<'a> {
 /// when no match remains.
 #[must_use]
 pub fn start_code(data: &[u8], from: usize) -> Option<usize> {
-    let mut i = from;
+    let mut i = from.min(data.len());
     while i + 2 < data.len() {
         // A start code ends in a byte of at most 1: skip past any other.
         let last = data[i + 2];
@@ -87,6 +87,7 @@ mod tests {
         let units: Vec<&[u8]> = AnnexBUnits::new(&stream).collect();
         assert_eq!(units, [&[0x67, 1, 2][..], &[0x68, 0, 0, 3, 1], &[0x65, 9]]);
         assert_eq!(AnnexBUnits::new(&[1, 2, 3]).count(), 0);
+        assert_eq!(start_code(&stream, usize::MAX), None);
         assert_eq!(AnnexBUnits::new(&[0, 0, 1, 0, 0, 0, 1]).count(), 0);
         // Every alignment of a start code is found.
         for lead in 0..8 {
