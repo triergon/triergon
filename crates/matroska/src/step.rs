@@ -5,26 +5,30 @@ use crate::{Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Backpressure, InputRequest, Step};
 
-// Evaluate the job while it still owns its live state. Backpressure can be
-// retried; any other error closes the job.
-macro_rules! finish_job_step {
-    ($job:ident, $step:ident, $advance:expr) => {{
-        let result = $advance;
-        match result {
-            Err($crate::Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok($step::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                $job.failed = true;
-                Err(error)
-            }
-            other => other,
+// Backpressure can be retried; any other error closes the job.
+#[inline(always)]
+pub(crate) fn finish<T>(
+    result: Result<T>,
+    failed: &mut bool,
+    backpressure: impl FnOnce(Backpressure) -> T,
+) -> Result<T> {
+    match result {
+        Err(Error::Backpressure(pressure)) => Ok(backpressure(pressure)),
+        Err(error) => {
+            *failed = true;
+            Err(error)
         }
-    }};
+        other => other,
+    }
+}
+
+macro_rules! finish_job_step {
+    ($job:ident, $step:ident, $advance:expr) => {
+        $crate::step::finish($advance, &mut $job.failed, |pressure| $step::Backpressure {
+            requested: pressure.requested,
+            available: pressure.available,
+        })
+    };
 }
 pub(crate) use finish_job_step;
 
