@@ -44,17 +44,28 @@ pub struct Track {
 /// window and its copy reuse the same heap pages from request to request.
 const WINDOW: usize = 64 * 1024;
 
-/// Fills `buffer` from `offset`, stopping at the end of the file.
-fn read_at(file: &mut File, offset: u64, buffer: &mut [u8]) -> Result<usize> {
-    file.seek(SeekFrom::Start(offset))?;
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match file.read(&mut buffer[filled..])? {
-            0 => break,
-            n => filled += n,
-        }
+/// Random-access input: a file or bytes in memory.
+pub trait Input {
+    fn length(&self) -> u64;
+    /// Fill `buffer` from `offset`, or as much of it as the input holds.
+    fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<usize>;
+}
+
+impl Input for File {
+    fn length(&self) -> u64 {
+        self.metadata().map_or(0, |m| m.len())
     }
-    Ok(filled)
+    fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<usize> {
+        self.seek(SeekFrom::Start(offset))?;
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match self.read(&mut buffer[filled..])? {
+                0 => break,
+                n => filled += n,
+            }
+        }
+        Ok(filled)
+    }
 }
 
 /// The first bytes of `file`, enough to tell its format.
@@ -105,18 +116,18 @@ pub enum Selection {
 /// The track, for Matroska the segment's TimestampScale, and the track's codec
 /// when it is H.264 or HEVC.
 fn read(
-    mut input: File,
+    mut input: impl Input,
     selection: Selection,
     ordinal: usize,
 ) -> Result<(Track, Option<u64>, Option<CodecId>)> {
     let pool = Budget::new(1 << 30)?;
-    let length = input.metadata().map_or(0, |metadata| metadata.len());
+    let length = input.length();
     let capabilities = SourceCapabilities {
         length: Some(length),
         random_access: true,
     };
     let mut head = [0; 64];
-    let n = read_at(&mut input, 0, &mut head)?;
+    let n = input.read_at(0, &mut head)?;
     let mut reader = AnyReader::open(&head[..n], &pool, SourceId(1), capabilities)?;
     let cancel = AtomicBool::new(false);
     let mut selected: Option<TrackId> = None;
@@ -148,7 +159,7 @@ fn read(
                     let size =
                         usize::try_from((length - r.offset).min(r.maximum as u64))?.min(WINDOW);
                     window.resize(size, 0);
-                    let got = read_at(&mut input, r.offset, &mut window)?;
+                    let got = input.read_at(r.offset, &mut window)?;
                     let bytes = Bytes::copy_from_slice(&pool, &window[..got])?;
                     reader.provide(&InputWindow::new(r.source, r.token, r.offset, bytes)?)?;
                 }
@@ -214,7 +225,7 @@ fn select(reader: &AnyReader, selection: Selection, ordinal: usize) -> Result<Tr
 fn edited_packets(
     reader: &triergon::isobmff::Reader,
     id: TrackId,
-    input: &mut File,
+    input: &mut impl Input,
 ) -> Result<Option<Track>> {
     let track = reader
         .tracks()
@@ -239,7 +250,7 @@ fn edited_packets(
                 let view = cursor.take_occurrence()?.demux;
                 let mut data =
                     vec![0; usize::try_from(view.source_range.end - view.source_range.start)?];
-                if read_at(input, view.source_range.start, &mut data)? != data.len() {
+                if input.read_at(view.source_range.start, &mut data)? != data.len() {
                     return Err("sample beyond the file".into());
                 }
                 packets.push(Packet {
