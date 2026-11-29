@@ -47,10 +47,8 @@ pub(super) trait PacketProjection {
         limits: Limits,
         pool: &Budget,
     ) -> Result<SimplePacketJob>;
-    fn take_simple(
-        job: &mut SimplePacketJob,
-        configuration: Option<&Configuration>,
-    ) -> Result<Self::Event>;
+    fn take_simple(job: &mut SimplePacketJob, configuration: &Configuration)
+    -> Result<Self::Event>;
 }
 pub(super) struct TypedProjection;
 impl PacketProjection for TypedProjection {
@@ -69,20 +67,17 @@ impl PacketProjection for TypedProjection {
         limits: Limits,
         pool: &Budget,
     ) -> Result<SimplePacketJob> {
-        SimplePacketJob::new(
-            source,
-            cluster_ticks,
-            scale,
-            configuration.clone(),
-            limits,
-            pool,
-        )
+        SimplePacketJob::new(source, cluster_ticks, scale, configuration, limits, pool)
     }
     fn take_simple(
         job: &mut SimplePacketJob,
-        configuration: Option<&Configuration>,
+        configuration: &Configuration,
     ) -> Result<Self::Event> {
-        Ok(Event::Packet(job.take_ready_borrowing(configuration)?))
+        Ok(Event::Packet(TypedPacket {
+            packet: job.take_packet_ready()?,
+            configuration: configuration.clone(),
+            group: None,
+        }))
     }
 }
 // Renaming the type removes six of the media worker's 215 trained symbols.
@@ -110,12 +105,14 @@ impl PacketProjection for LegacyProjection {
         limits: Limits,
         pool: &Budget,
     ) -> Result<SimplePacketJob> {
-        SimplePacketJob::new_borrowed(source, cluster_ticks, scale, configuration, limits, pool)
+        SimplePacketJob::new(source, cluster_ticks, scale, configuration, limits, pool)
     }
+    // Keep frame publication out of the demux loop.
+    #[inline(never)]
     fn take_simple(
         job: &mut SimplePacketJob,
-        _configuration: Option<&Configuration>,
+        _configuration: &Configuration,
     ) -> Result<Self::Event> {
-        Ok(FrameEvent::Packet(job.take_frame_ready()?))
+        Ok(FrameEvent::Packet(job.take_packet_ready()?))
     }
 }

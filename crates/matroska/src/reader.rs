@@ -1173,8 +1173,11 @@ impl Stream {
         if !job.needs_batch() {
             return Err(Error::Invalid("missing SimpleBlock promotion"));
         }
-        job.own_configuration(self.configuration.as_ref())?;
-        let batch = job.take_batch(self.limits);
+        let configuration = self
+            .configuration
+            .as_ref()
+            .required("missing packet configuration")?;
+        let batch = job.take_batch(configuration, self.limits);
         self.state = State::Packet(batch);
         Ok(())
     }
@@ -1455,7 +1458,10 @@ impl Stream {
                         self.last_location.as_ref(),
                         &self.envelope,
                     )?;
-                    let configuration = self.configuration.as_ref();
+                    let configuration = self
+                        .configuration
+                        .as_ref()
+                        .required("missing packet configuration")?;
                     match job.step_compact_borrowing(configuration, prefix, work, cancel)? {
                         SimpleProgress::Promote => {
                             self.promote_simple_packet()?;

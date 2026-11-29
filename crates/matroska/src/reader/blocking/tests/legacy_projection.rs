@@ -402,7 +402,7 @@ fn paused_plain<D: PacketProjection>() -> BlockingReader<Recorded> {
     panic!("plain state not reached")
 }
 #[test]
-fn legacy_projection_omits_only_unused_plain_snapshot_and_preserves_typed_owner_graph() {
+fn both_packet_projections_borrow_configuration_until_publication() {
     let legacy = paused_plain::<FrameProjection>();
     let typed = paused_plain::<TypedProjection>();
     let State::Simple(a) = &legacy.reader.stream.state else {
@@ -412,7 +412,7 @@ fn legacy_projection_omits_only_unused_plain_snapshot_and_preserves_typed_owner_
         panic!("missing typed simple")
     };
     assert!(!snapshot_slot(a));
-    assert!(snapshot_slot(b));
+    assert!(!snapshot_slot(b));
     assert_eq!(legacy.reader.tracks().len(), typed.reader.tracks().len());
     assert!(legacy.reader.stream.configuration.is_some());
     assert_eq!(size_of::<SimplePacketJob>(), size_of_val(a));

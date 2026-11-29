@@ -356,7 +356,12 @@ impl Reader {
     ) -> Option<Result<ParseStep<()>>> {
         match &mut self.stream.state {
             State::Packet(job) => Some(job.step_ready(None, work, cancel)),
-            State::Simple(job) => Some(job.step_ready(None, work, cancel)),
+            State::Simple(job) => Some(job.step_ready(
+                self.stream.configuration.as_ref().unwrap(),
+                None,
+                work,
+                cancel,
+            )),
             _ => None,
         }
     }
