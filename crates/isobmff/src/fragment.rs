@@ -349,12 +349,12 @@ impl FragmentIndex {
         }
         Ok(FragmentLocator {
             index: self,
-            cursor: None,
-            low: 0,
-            high: self.runs.len(),
+            state: LocatorState::Search {
+                low: 0,
+                high: self.runs.len(),
+            },
             target: ordinal,
             passed_sync: None,
-            done: false,
             failed: None,
         })
     }
@@ -987,19 +987,23 @@ pub(crate) struct SkippedRunSample {
     pub(crate) sync: bool,
 }
 
+#[derive(Debug)]
+#[repr(u8)]
+enum LocatorState<'a> {
+    Search { low: usize, high: usize },
+    Walk(FragmentCursor<'a>),
+    Ready(FragmentCursor<'a>),
+}
+
 /// Finds one sample of a [`FragmentIndex`] by ordinal without visiting the runs before
 /// its own; from [`FragmentIndex::locate`].
 #[derive(Debug)]
 pub struct FragmentLocator<'a> {
     index: &'a FragmentIndex,
-    // Holding the search and cursor in a phase enum adds up to 0.247% seek instructions.
-    cursor: Option<FragmentCursor<'a>>,
-    low: usize,
-    high: usize,
+    state: LocatorState<'a>,
     target: u64,
     /// The last sync sample stepped past on the way to the target.
     passed_sync: Option<u64>,
-    done: bool,
     failed: Option<Error>,
 }
 impl FragmentLocator<'_> {
@@ -1008,17 +1012,15 @@ impl FragmentLocator<'_> {
     /// index has no more.
     pub(crate) fn continue_to(&mut self, ordinal: u64) -> bool {
         let end = self.index.first_ordinal.saturating_add(self.index.count);
-        if !self.done
-            || self.failed.is_some()
-            || self.cursor.is_none()
-            || self.target.checked_add(1) != Some(ordinal)
-            || ordinal >= end
-        {
+        let LocatorState::Ready(cursor) = self.state else {
+            return false;
+        };
+        if self.failed.is_some() || self.target.checked_add(1) != Some(ordinal) || ordinal >= end {
             return false;
         }
         self.target = ordinal;
         self.passed_sync = None;
-        self.done = false;
+        self.state = LocatorState::Walk(cursor);
         true
     }
     /// The last sync sample before the target in the target's run that locating
@@ -1038,76 +1040,76 @@ impl FragmentLocator<'_> {
         result
     }
     fn poll_inner(&mut self, work: &mut WorkBudget) -> Result<Next<Sample>> {
-        if self.done {
-            return Ok(Next::End);
-        }
         loop {
-            if self.cursor.is_none() {
-                if !work.try_charge(1) {
-                    return Ok(Next::Yield);
-                }
-                if self.low < self.high {
-                    let middle = self.low + (self.high - self.low) / 2;
-                    let run = &self.index.runs.as_slice()[middle];
-                    let end = run
-                        .ordinal
-                        .checked_add(u64::from(run.wire.count))
-                        .ok_or(Error::Overflow)?;
-                    // Empty runs have no ordinal interval and are skipped too.
-                    if end <= self.target {
-                        self.low = middle + 1;
-                    } else {
-                        self.high = middle;
+            let cursor = match &mut self.state {
+                LocatorState::Ready(_) => return Ok(Next::End),
+                LocatorState::Walk(cursor) => cursor,
+                LocatorState::Search { low, high } => {
+                    if !work.try_charge(1) {
+                        return Ok(Next::Yield);
                     }
+                    if *low < *high {
+                        let middle = *low + (*high - *low) / 2;
+                        let run = &self.index.runs.as_slice()[middle];
+                        let end = run
+                            .ordinal
+                            .checked_add(u64::from(run.wire.count))
+                            .ok_or(Error::Overflow)?;
+                        // Empty runs have no ordinal interval and are skipped too.
+                        if end <= self.target {
+                            *low = middle + 1;
+                        } else {
+                            *high = middle;
+                        }
+                        continue;
+                    }
+                    let run = self
+                        .index
+                        .runs
+                        .as_slice()
+                        .get(*low)
+                        .ok_or(Error::Invalid("fragment locator has no indexed run"))?;
+                    let prefix = self
+                        .target
+                        .checked_sub(run.ordinal)
+                        .and_then(|value| u32::try_from(value).ok())
+                        .filter(|value| *value < run.wire.count)
+                        .ok_or(Error::Invalid("fragment locator indexed ordinal gap"))?;
+                    let (sample, byte, decode) = if run.wire.constant_extents() {
+                        // Already validated default extents need no per-sample walk,
+                        // even for a UINT32_MAX compact run. Flags/CTO are still read
+                        // at the exact target row by the ordinary source cursor.
+                        let bytes = u64::from(prefix)
+                            .checked_mul(u64::from(self.index.defaults.size))
+                            .ok_or(Error::Overflow)?;
+                        let ticks = u64::from(prefix)
+                            .checked_mul(u64::from(self.index.defaults.duration))
+                            .ok_or(Error::Overflow)?;
+                        let byte = run.byte.checked_add(bytes).ok_or(Error::Overflow)?;
+                        let decode = run
+                            .decode
+                            .map(|origin| {
+                                origin.checked_add(i128::from(ticks)).ok_or(Error::Overflow)
+                            })
+                            .transpose()?;
+                        (prefix, byte, decode)
+                    } else {
+                        // Only the target run's variable prefix must be visited.
+                        // The retained cursor advances on each charged source row.
+                        (0, run.byte, run.decode)
+                    };
+                    self.state = LocatorState::Walk(FragmentCursor {
+                        at: FragmentPosition {
+                            index: self.index,
+                            run: *low,
+                            sample,
+                            byte,
+                            decode,
+                        },
+                    });
                     continue;
                 }
-                let run = self
-                    .index
-                    .runs
-                    .as_slice()
-                    .get(self.low)
-                    .ok_or(Error::Invalid("fragment locator has no indexed run"))?;
-                let prefix = self
-                    .target
-                    .checked_sub(run.ordinal)
-                    .and_then(|value| u32::try_from(value).ok())
-                    .filter(|value| *value < run.wire.count)
-                    .ok_or(Error::Invalid("fragment locator indexed ordinal gap"))?;
-                let (sample, byte, decode) = if run.wire.constant_extents() {
-                    // Already validated default extents need no per-sample walk,
-                    // even for a UINT32_MAX compact run. Flags/CTO are still read
-                    // at the exact target row by the ordinary source cursor.
-                    let bytes = u64::from(prefix)
-                        .checked_mul(u64::from(self.index.defaults.size))
-                        .ok_or(Error::Overflow)?;
-                    let ticks = u64::from(prefix)
-                        .checked_mul(u64::from(self.index.defaults.duration))
-                        .ok_or(Error::Overflow)?;
-                    let byte = run.byte.checked_add(bytes).ok_or(Error::Overflow)?;
-                    let decode = run
-                        .decode
-                        .map(|origin| origin.checked_add(i128::from(ticks)).ok_or(Error::Overflow))
-                        .transpose()?;
-                    (prefix, byte, decode)
-                } else {
-                    // Only the target run's variable prefix must be visited.
-                    // The retained cursor advances on each charged source row.
-                    (0, run.byte, run.decode)
-                };
-                self.cursor = Some(FragmentCursor {
-                    at: FragmentPosition {
-                        index: self.index,
-                        run: self.low,
-                        sample,
-                        byte,
-                        decode,
-                    },
-                });
-            }
-            let cursor = self
-                .cursor
-                .as_mut()
-                .ok_or(Error::Invalid("fragment locator cursor missing"))?;
+            };
             // The samples before the target need only stepping past.
             if self
                 .index
@@ -1137,7 +1139,7 @@ impl FragmentLocator<'_> {
             }
             match cursor.poll(work)? {
                 Next::Item(sample) if sample.ordinal == self.target => {
-                    self.done = true;
+                    self.state = LocatorState::Ready(*cursor);
                     return Ok(Next::Item(sample));
                 }
                 Next::Item(_) => {}
