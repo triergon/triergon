@@ -4,13 +4,12 @@ use crate::queue::Queue;
 use crate::{Limits, Packet, Reader, ReaderEvent, Track};
 use std::io::{Read, Seek};
 use std::sync::atomic::AtomicBool;
-use triergon_core::blocking::{Blocking, seekable_capabilities};
+use triergon_core::blocking::{Blocking, SINGLE_SOURCE, seekable_capabilities};
 use triergon_core::container::{ContainerReader, Event, SeekReceipt, SeekRequest};
-use triergon_core::{Budget, Error, Result, SourceCapabilities, SourceId};
+use triergon_core::{Budget, Error, Result, SourceCapabilities};
 
 /// Bytes the reader requests per window.
 const WINDOW: usize = 64 * 1024;
-const SOURCE: SourceId = SourceId(1);
 
 /// Drives a [`Reader`] from a [`Read`] source, seeking it when it is also [`Seek`].
 #[derive(Debug)]
@@ -39,7 +38,7 @@ impl<R: Read + Seek> BlockingReader<R> {
         clock: Option<Policy>,
     ) -> Result<Self> {
         let capabilities = seekable_capabilities(&mut source)?;
-        let reader = Reader::with_clock(pool, SOURCE, capabilities, limits, WINDOW, clock)?;
+        let reader = Reader::with_clock(pool, SINGLE_SOURCE, capabilities, limits, WINDOW, clock)?;
         Self::start(Blocking::seekable(reader, source, pool), pool, limits)
     }
 }
@@ -66,7 +65,7 @@ impl<R: Read> BlockingReader<R> {
             length: None,
             random_access: false,
         };
-        let reader = Reader::with_clock(pool, SOURCE, capabilities, limits, WINDOW, clock)?;
+        let reader = Reader::with_clock(pool, SINGLE_SOURCE, capabilities, limits, WINDOW, clock)?;
         Self::start(Blocking::sequential(reader, source, pool), pool, limits)
     }
 
