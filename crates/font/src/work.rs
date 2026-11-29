@@ -2,11 +2,14 @@
 
 use triergon_core::{Error, Result, WorkBudget};
 
-const WORK_LIMIT: Error = Error::Policy("font work");
+const WORK_LIMIT: &str = "font work";
 
 /// Charges `units` before the work is done; running out is `Error::Policy`.
 pub(crate) fn charge(work: &mut WorkBudget, units: usize) -> Result<()> {
-    charge_units(work, u64::try_from(units).map_err(|_| Error::Overflow)?)
+    work.charge(
+        u64::try_from(units).map_err(|_| Error::Overflow)?,
+        WORK_LIMIT,
+    )
 }
 
 /// Charges `passes × count² + extra` before a pairwise scan.
@@ -21,13 +24,8 @@ pub(crate) fn charge_pairs(
         .checked_mul(count)
         .and_then(|units| units.checked_mul(passes))
         .and_then(|units| units.checked_add(extra as u64))
-        .ok_or(WORK_LIMIT)?;
-    charge_units(work, units)
-}
-
-// Direct shared charges in both callers add up to 0.0930% on the render workloads.
-fn charge_units(work: &mut WorkBudget, units: u64) -> Result<()> {
-    work.charge(units, "font work")
+        .ok_or(Error::Policy(WORK_LIMIT))?;
+    work.charge(units, WORK_LIMIT)
 }
 
 #[cfg(test)]
