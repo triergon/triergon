@@ -116,6 +116,7 @@ impl fmt::Display for Error {
 // Debug prints what a derive would print for `Backpressure` as a struct variant,
 // `Backpressure { requested, available }`, the text error traces carry: formatted
 // through a derived twin of the enum.
+// Direct formatting adds 55 instructions on the VobSub size refusal.
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         Shown::from(*self).fmt(f)

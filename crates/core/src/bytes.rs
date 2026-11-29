@@ -156,6 +156,7 @@ impl Bytes {
         self.range = self.subrange(range)?;
         Ok(self)
     }
+    // Shared range checks and a direct Bytes return add 42 instructions on decorated ASS rendering.
     fn subrange(&self, range: Range<usize>) -> Result<Range<usize>> {
         if range.start > range.end || range.end > self.len() {
             return Err(Error::Invalid("byte span range"));
