@@ -108,18 +108,13 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
             } else {
                 prev_msb
             };
-            let mut poc = [0; 2];
-            if !sh.structure.is_field() {
-                poc[0] = msb.wrapping_add(lsb);
-                poc[1] = poc[0].wrapping_add(sh.delta_poc_bottom);
-            } else if sh.structure == Structure::Top {
-                poc[0] = msb.wrapping_add(lsb);
-                poc[1] = poc[0];
+            let poc = msb.wrapping_add(lsb);
+            let counts = if sh.structure.is_field() {
+                [poc; 2]
             } else {
-                poc[1] = msb.wrapping_add(lsb);
-                poc[0] = poc[1];
-            }
-            (poc, msb)
+                [poc, poc.wrapping_add(sh.delta_poc_bottom)]
+            };
+            (counts, msb)
         }
         PocType::Cycle {
             offset_for_non_ref_pic,
@@ -145,21 +140,17 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
             if nonref {
                 expected = expected.wrapping_add(*offset_for_non_ref_pic);
             }
+            let poc = expected.wrapping_add(sh.delta_poc[0]);
             let to_bottom = *offset_for_top_to_bottom_field;
-            let mut poc = [0; 2];
-            if !sh.structure.is_field() {
-                poc[0] = expected.wrapping_add(sh.delta_poc[0]);
-                poc[1] = poc[0].wrapping_add(to_bottom).wrapping_add(sh.delta_poc[1]);
-            } else if sh.structure == Structure::Top {
-                poc[0] = expected.wrapping_add(sh.delta_poc[0]);
-                poc[1] = poc[0];
-            } else {
-                poc[1] = expected
-                    .wrapping_add(to_bottom)
-                    .wrapping_add(sh.delta_poc[0]);
-                poc[0] = poc[1];
-            }
-            (poc, offset)
+            let counts = match sh.structure {
+                Structure::Frame => [
+                    poc,
+                    poc.wrapping_add(to_bottom).wrapping_add(sh.delta_poc[1]),
+                ],
+                Structure::Top => [poc; 2],
+                Structure::Bottom => [poc.wrapping_add(to_bottom); 2],
+            };
+            (counts, offset)
         }
         PocType::FrameNum => {
             let offset = frame_num_offset();
@@ -206,24 +197,19 @@ impl PicNums {
     }
     /// PicNum of field or frame `par` of a store.
     pub(crate) fn pic_num(&self, fs: &FrameStore, par: Structure) -> i32 {
-        let w = self.frame_num_wrap(fs);
-        if self.structure == Structure::Frame {
-            w
-        } else if par == self.structure {
-            2 * w + 1
-        } else {
-            2 * w
-        }
+        self.picture_number(self.frame_num_wrap(fs), par)
     }
     pub(crate) fn long_term_pic_num(&self, fs: &FrameStore, par: Structure) -> i32 {
-        // long_term_frame_idx is not range checked: the field numbers wrap.
-        let i = fs.long_term_frame_idx as i32;
-        if self.structure == Structure::Frame {
-            i
-        } else if par == self.structure {
-            i.wrapping_mul(2).wrapping_add(1)
+        self.picture_number(fs.long_term_frame_idx as i32, par)
+    }
+
+    fn picture_number(&self, frame_number: i32, par: Structure) -> i32 {
+        if self.structure.is_field() {
+            frame_number
+                .wrapping_mul(2)
+                .wrapping_add(i32::from(par == self.structure))
         } else {
-            i.wrapping_mul(2)
+            frame_number
         }
     }
 }
