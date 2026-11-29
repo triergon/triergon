@@ -660,6 +660,7 @@ struct ExtentValidation<'a> {
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PacketCursor<'a> {
     checking: Option<Range<u64>>,
+    // Storing the schedule key with the best slot adds up to 0.115% seek instructions.
     best: Option<usize>,
     /// The slot whose head is the ready occurrence.
     ready: Option<usize>,
