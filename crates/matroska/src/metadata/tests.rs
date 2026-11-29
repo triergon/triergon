@@ -21,6 +21,49 @@ fn parse(kind: u64, bytes: Vec<u8>) -> Result<Document> {
     Document::parse(kind, bytes, 4096, 32, 16 * 1024 * 1024, 8 * 1024 * 1024)
 }
 
+fn open_document(
+    raw: &[u8],
+    limits: build::DocumentLimits,
+    source_offset: Option<u64>,
+    pool: &Budget,
+) -> Result<build::DocumentJob> {
+    build::DocumentJob::new(
+        CHAPTERS,
+        SharedBytes::copy_from_slice(pool, raw)?,
+        limits,
+        source_offset,
+        pool,
+    )
+}
+
+fn finish_document(job: &mut build::DocumentJob, quantum: u64) -> Result<(SharedDocument, u64)> {
+    let cancel = AtomicBool::new(false);
+    let mut work = WorkBudget::new(0);
+    assert!(matches!(job.step(&mut work, &cancel)?, ParseStep::Yield));
+    assert_eq!(work.spent(), 0);
+
+    let mut spent = 0;
+    for _ in 0..1_000_000 {
+        let mut work = WorkBudget::new(quantum);
+        let step = job.step(&mut work, &cancel);
+        assert!(work.spent() <= quantum);
+        spent += work.spent();
+        match step? {
+            ParseStep::Event(document) => return Ok((document, spent)),
+            ParseStep::Yield => (),
+            other => panic!("bounded document source: {other:?}"),
+        }
+    }
+    panic!("bounded document validation did not finish");
+}
+
+const CHAPTER_LIMITS: build::DocumentLimits = build::DocumentLimits {
+    node_limit: 4096,
+    depth_limit: 32,
+    storage_limit: 64 * 1024,
+    attachment_limit: 4096,
+};
+
 #[test]
 fn completed_ranges_preserve_nested_opaque_and_final_empty_payloads_in_twelve_byte_nodes() {
     let opaque = e(0x4abc, &[0x91, 0x81, 42, 0, 255]);
@@ -333,7 +376,6 @@ fn info_preserves_signed_dates_and_exact_float_values() {
 
 #[test]
 fn document_job_preserves_the_validated_preorder_source_catalogue_under_work_one() {
-    use crate::metadata::{CHAPTERS, Document, build::DocumentJob};
     let chapter = |uid, start, end| {
         e(
             0xb6,
@@ -354,34 +396,8 @@ fn document_job_preserves_the_validated_preorder_source_catalogue_under_work_one
     let expected = Document::parse(CHAPTERS, raw.clone(), 4096, 32, 64 * 1024, 4096).unwrap();
     let pool = Budget::new(128 * 1024).unwrap();
     let baseline = pool.used();
-    let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = DocumentJob::new(
-        CHAPTERS,
-        source,
-        build::DocumentLimits {
-            node_limit: 4096,
-            depth_limit: 32,
-            storage_limit: 64 * 1024,
-            attachment_limit: 4096,
-        },
-        Some(123),
-        &pool,
-    )
-    .unwrap();
-    let mut result = None;
-    for _ in 0..100_000 {
-        let mut work = WorkBudget::new(1);
-        match job.step(&mut work, &AtomicBool::new(false)).unwrap() {
-            ParseStep::Yield => (),
-            ParseStep::Event(value) => {
-                result = Some(value);
-                break;
-            }
-            other => panic!("typed document: {other:?}"),
-        }
-        assert!(work.spent() <= 1);
-    }
-    let result = result.unwrap();
+    let mut job = open_document(&raw, CHAPTER_LIMITS, Some(123), &pool).unwrap();
+    let (result, _) = finish_document(&mut job, 1).unwrap();
     assert_eq!(result.source_offset(), Some(123));
     assert_eq!(result.raw(), raw.as_slice());
     assert_eq!(result.node_count(), expected.node_count());
@@ -408,7 +424,6 @@ fn document_job_preserves_the_validated_preorder_source_catalogue_under_work_one
 
 #[test]
 fn document_job_rejects_uid_reuse_ordered_missing_end_and_nested_start_range_atomically() {
-    use crate::metadata::{CHAPTERS, build::DocumentJob};
     let atom = |uid, start, end: &[u8], nested: &[u8]| {
         e(
             0xb6,
@@ -443,32 +458,11 @@ fn document_job_rejects_uid_reuse_ordered_missing_end_and_nested_start_range_ato
     ];
     for (raw, message) in invalids {
         let pool = Budget::new(128 * 1024).unwrap();
-        let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-        let mut job = DocumentJob::new(
-            CHAPTERS,
-            source,
-            build::DocumentLimits {
-                node_limit: 4096,
-                depth_limit: 32,
-                storage_limit: 64 * 1024,
-                attachment_limit: 4096,
-            },
-            None,
-            &pool,
-        )
-        .unwrap();
-        let mut error = None;
-        for _ in 0..100_000 {
-            match job.step(&mut WorkBudget::new(1), &AtomicBool::new(false)) {
-                Ok(ParseStep::Yield) => (),
-                Err(value) => {
-                    error = Some(value);
-                    break;
-                }
-                other => panic!("invalid catalogue published: {other:?}"),
-            }
-        }
-        assert!(matches!(error,Some(Error::Invalid(value)) if value==message));
+        let mut job = open_document(&raw, CHAPTER_LIMITS, None, &pool).unwrap();
+        assert!(matches!(
+            finish_document(&mut job, 1),
+            Err(Error::Invalid(value)) if value == message
+        ));
     }
 }
 
