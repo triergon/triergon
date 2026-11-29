@@ -1,6 +1,9 @@
 """Physical transport cases expanded over grants, polling and observer forms."""
 
 import json
+from pathlib import Path
+
+from playback import authored
 
 GRANTS = ("1", "7", "184", "whole")
 POLL_ENTRIES = ("poll", "feed", "feed-carriers", "compact", "compact-observed")
@@ -45,11 +48,48 @@ WIRE_AUDIO = {
 WIRE_WINDOWS = ("1", "7", "4096")
 
 
+def packet_cases(root, load, directory):
+    fixtures = {}
+    for line in (directory / "packet-inputs.tsv").read_text().splitlines():
+        file, grid, *alias = line.split("\t")
+        label = alias[0] if alias else Path(file).stem
+        fixtures[file] = (label, grid, authored(root, root / file))
+    for case in load("mpegts-access-units")["cases"]:
+        for source in (case, *case.get("entities", ())):
+            file = source["file"]
+            if not file.startswith(".research/fixtures-mpegts-access-units/"):
+                continue
+            label = Path(file).stem
+            if label not in WIRE_AUDIO:
+                media = {"file": file, "sha256": source["sha256"], "rights": case["rights"]}
+                fixtures.setdefault(file, (label, "grid", media))
+    for file, (label, grid, media) in sorted(fixtures.items()):
+        width = "192" if file.endswith(".m2ts") else "188"
+        for window in WIRE_WINDOWS:
+            flags = ["grid"] if grid == "grid" or grid == window else []
+            yield {"id": f"{label}-w{window}",
+                   "profile": f"ts{width}-w{window}", **media,
+                   "arguments": [width, window, *flags]}
+
+
+def reader_cases(load, directory):
+    fixtures = json.loads((directory / "transport-inputs.json").read_text())
+    requests = {case["id"]: case["requests"] for case in fixtures if "requests" in case}
+    for case in load("mpegts-access-units")["cases"]:
+        case.pop("reference_result_sha256", None)
+        label = case["id"]
+        if label in requests:
+            case["requests"] = requests[label]
+        if "entities" in case:
+            if label.startswith("hls-"):
+                case["single_input_reference_refusal"] = (
+                    "no single-input reference operation for more than one media entity"
+                )
+            case["resolve_entity_paths"] = True
+        yield case
+
+
 def wire_fields(root, load):
-    from pathlib import Path
-
-    from playback import authored
-
     rows = []
     for case in load("ts-packets")["cases"]:
         width, window, *_ = case["arguments"]
@@ -93,8 +133,6 @@ def seek_index(load):
 
 
 def bounded_time(root, paired):
-    from playback import authored
-
     inputs = root / ".research/fixtures-transport-views"
     wrap = root / "crates/playback/tests/fixtures/ts/pts-wrap-forward.ts"
     crossing, linear, half = (inputs / f"clock-{mode}.ts"
@@ -135,8 +173,6 @@ ADMISSION = {
 
 
 def fault_case(root, path, mode, label=None, pid="256"):
-    from playback import authored
-
     label = label or path.stem
     return {"id": label, "profile": label, **authored(root, path),
             "arguments": ["1", pid, mode]}
@@ -184,10 +220,6 @@ def fault_facts(root):
 
 
 def facade(root, load):
-    from pathlib import Path
-
-    from playback import authored
-
     native = json.loads((root / TRANSPORT_DATA / "manifest.json").read_text())["cases"]
     for case in native:
         if case["kind"] != "ts" or case["id"].startswith("hls-"):
@@ -248,8 +280,6 @@ DECLARED_NAMESPACE = {
 
 
 def psi(load):
-    from pathlib import Path
-
     bindings = {}
     for feature in ("mpegts-pes", "mpegts-access-units", "ts-program"):
         for case in load(feature)["cases"]:

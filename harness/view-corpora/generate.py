@@ -142,6 +142,10 @@ def manifest(feature):
         return {"schema": 1, "cases": list(hls.segment_manifest(ROOT))}
     elif feature in hls.FEATURES:
         rows = list(hls.cases(ROOT, load, feature))
+    elif feature == "ts-packets":
+        rows = list(transport.packet_cases(ROOT, load, DIRECTORY))
+    elif feature == "ts-reader-views":
+        rows = list(transport.reader_cases(load, DIRECTORY))
     elif feature == "ts-packet-fields":
         rows = transport.wire_fields(ROOT, load)
     elif feature == "facade-mpegts":
@@ -150,12 +154,14 @@ def manifest(feature):
         rows = list(transport.psi(load))
     elif feature == "mpegts-dts-legacy":
         file = "dts/dts.ts"
+        source = f"fate/{file}"
+        samples = json.loads((ROOT / "harness/fate/samples.json").read_text())
+        pin = next(row["sha256"] for row in samples["samples"] if row["path"] == source)
         directory = ".research/fate-samples"
-        media = playback.authored(ROOT, ROOT / directory / file)
         label = "fate-dts-private-data"
-        media.update(file=file, rights="fetched-not-redistributed", source=f"fate-suite/{file}")
         return {"schema": 1, "directory": directory, "cases": [
-            {"id": label, "profile": label, **media,
+            {"id": label, "profile": label, "file": file, "source": f"fate-suite/{file}",
+             "sha256": pin, "rights": "fetched-not-redistributed",
              "arguments": ["188", "1", "--dts-core=256", "--ignore-pcr-reserved-bits"]},
         ]}
     elif feature in TRANSPORT_CASES:
@@ -216,7 +222,8 @@ def main():
     features = (
         "media-probe", *VIEWS_MODES, *PLAYBACK, *DERIVED, *hls.FEATURES,
         *subtitles.FEATURES, *transport.FEATURES, *TRANSPORT_CASES,
-        "ts-packet-fields", "facade-mpegts", "ts-psi-readers", "mpegts-dts-legacy", "playback-delivery",
+        "ts-packets", "ts-reader-views", "ts-packet-fields", "facade-mpegts", "ts-psi-readers",
+        "mpegts-dts-legacy", "playback-delivery",
         "playback-mov-index",
         "playback-ts-open", *AUTHORED_PLAYBACK, "hls-segments", *isobmff.FEATURES,
         *isobmff_suites.FEATURES,
