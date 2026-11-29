@@ -368,13 +368,12 @@ impl PmtReader {
                     // Each TLV is at most 257 bytes. Service counting is O(1);
                     // no uncharged second descriptor walk or metadata allocation.
                     descriptor.validate_dvb_audio_syntax()?;
-                    if descriptor.tag == descriptor_tag::DVB_SUBTITLING {
-                        descriptor.dvb_subtitling()?;
-                    }
                     if let Loop::Stream(stream) = &mut self.descriptor_loop {
                         stream
                             .dvb
                             .observe(descriptor, self.position - self.descriptor_start)?;
+                    } else if descriptor.tag == descriptor_tag::DVB_SUBTITLING {
+                        descriptor.dvb_subtitling()?;
                     }
                 }
                 if descriptor.tag == descriptor_tag::HEVC_VIDEO
