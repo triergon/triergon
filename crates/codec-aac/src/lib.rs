@@ -86,7 +86,7 @@ impl Default for Decoder {
 }
 
 impl Decoder {
-    /// A decoder with a pool of the default limit.
+    /// Creates a decoder with a pool of the default limit.
     pub fn new() -> Self {
         #[expect(
             clippy::expect_used,
@@ -95,20 +95,22 @@ impl Decoder {
         Self::with_limits(Limits::default()).expect("default storage budget")
     }
 
-    /// A decoder with its own pool of `limits.live_storage_bytes`. Fails only for a
-    /// limit below a pool's own charge.
+    /// Creates a decoder with its own pool of `limits.live_storage_bytes`.
+    ///
+    /// # Errors
+    /// Refuses a limit below the pool's own charge.
     pub fn with_limits(limits: Limits) -> Result<Self, DecodeError> {
         Ok(Self::new_in(&Budget::new(limits.live_storage_bytes)?))
     }
 
-    /// A decoder charging the caller's pool.
+    /// Creates a decoder charging the caller's pool.
     pub fn new_in(budget: &Budget) -> Self {
         Decoder {
             core: decoder::Core::new(budget),
         }
     }
 
-    /// Select layout, priming and extension policies before decoding an ADTS stream.
+    /// Selects layout, priming and extension policies before decoding an ADTS stream.
     #[must_use]
     pub fn with_policy(mut self, policy: Policy) -> Self {
         use compat::ffmpeg::{extensions, priming};
@@ -124,7 +126,7 @@ impl Decoder {
             .with_extension_policy(extensions)
     }
 
-    /// Configure how this ADTS decoder handles an encoder delay signature.
+    /// Configures how this ADTS decoder handles an encoder delay signature.
     /// The policy persists across discontinuities.
     #[must_use]
     pub fn with_priming_policy(mut self, policy: compat::ffmpeg::priming::Policy) -> Self {
@@ -133,7 +135,7 @@ impl Decoder {
         self
     }
 
-    /// Select recovery for damaged SBR and Parametric Stereo extensions.
+    /// Selects recovery for damaged SBR and Parametric Stereo extensions.
     #[must_use]
     pub fn with_extension_policy(mut self, policy: compat::ffmpeg::extensions::Policy) -> Self {
         self.core.extension_policy = policy;
@@ -163,7 +165,7 @@ impl Decoder {
         self.core.decode_info
     }
 
-    /// Reset overlap, prediction, PNS and SBR/PS signal history after a discontinuity.
+    /// Resets overlap, prediction, PNS and SBR/PS signal history after a discontinuity.
     pub fn reset(&mut self) {
         self.core.reset_history();
     }
@@ -279,9 +281,9 @@ impl RawLcDecoder {
         Ok(Self { core })
     }
 
-    /// Set up an explicit program layout from the byte-aligned PCE in an
-    /// AudioSpecificConfig with channel configuration zero. Pass the complete
-    /// `program_config_element()` field through its comment, starting at its tag.
+    /// Creates a decoder with an explicit program layout from the byte-aligned PCE
+    /// of an AudioSpecificConfig with channel configuration zero. The input is the
+    /// complete `program_config_element()`, from its tag through its comment.
     ///
     /// # Errors
     ///

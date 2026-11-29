@@ -74,8 +74,8 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// A decoder for an `OpusHead` identification header (RFC 7845 section 5.1), the
-    /// canonical configuration of every container, with a pool of the default limit.
+    /// Creates a decoder with a pool of the default limit from an `OpusHead`
+    /// identification header (RFC 7845 section 5.1).
     ///
     /// # Errors
     ///
@@ -85,13 +85,16 @@ impl Decoder {
         Decoder::with_limits(configuration, Limits::default())
     }
 
-    /// As [`Decoder::new`], with its own pool of `limits.live_storage_bytes`. Fails as
-    /// `new` does, or for a limit below a pool's own charge.
+    /// Creates a decoder with a pool of `limits.live_storage_bytes`.
+    ///
+    /// # Errors
+    /// Refuses the same configurations as [`Decoder::new`] and a limit below the
+    /// pool's own charge.
     pub fn with_limits(configuration: &[u8], limits: Limits) -> Result<Decoder, DecodeError> {
         Decoder::new_in(configuration, &Budget::new(limits.live_storage_bytes)?)
     }
 
-    /// As [`Decoder::new`], charging the caller's pool.
+    /// Creates a decoder that charges the caller's pool.
     ///
     /// # Errors
     ///
