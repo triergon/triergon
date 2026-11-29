@@ -833,21 +833,16 @@ impl BudgetVec<u8> {
 
 /// Number of bytes before the first zero byte: `bytes.len()` when there is none.
 #[inline]
-#[expect(
-    clippy::expect_used,
-    reason = "chunks_exact(8) yields eight bytes; the loop keeps its measured form"
-)]
 pub fn nonzero_prefix_len(bytes: &[u8]) -> usize {
-    let mut words = bytes.chunks_exact(8);
-    for (index, chunk) in words.by_ref().enumerate() {
-        let word = u64::from_le_bytes(chunk.try_into().expect("eight-byte chunk"));
+    let (words, tail) = bytes.as_chunks::<8>();
+    for (index, &chunk) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(chunk);
         let zeroes = word.wrapping_sub(0x0101_0101_0101_0101) & !word & 0x8080_8080_8080_8080;
         if zeroes != 0 {
             // Borrow can mark a following byte, so use the lowest marked octet.
             return index * 8 + zeroes.trailing_zeros() as usize / 8;
         }
     }
-    let tail = words.remainder();
     bytes.len() - tail.len()
         + tail
             .iter()
