@@ -168,8 +168,12 @@ impl Decoder {
             concealment.insert(Concealment::INPUT_TRUNCATED);
         }
         match header.layer {
-            MpegLayer::I => layer12::decode::<1>(&header, frame, &mut state.synthesis, planes),
-            MpegLayer::II => layer12::decode::<3>(&header, frame, &mut state.synthesis, planes),
+            MpegLayer::I => {
+                layer12::decode::<1>(&header, frame, &mut state.synthesis, planes, self.policy)?
+            }
+            MpegLayer::II => {
+                layer12::decode::<3>(&header, frame, &mut state.synthesis, planes, self.policy)?
+            }
             MpegLayer::III => {
                 concealment.insert(state.layer3.decode(
                     &header,

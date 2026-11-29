@@ -73,8 +73,8 @@ Not supported: free-format frames (bit rate index 0), refused as
   288, block type 0 with window switching) is `DecodeError::Invalid` but its main
   data still joins the reservoir.
 - A frame cut short decodes as if the missing bytes were zero; bytes after a frame are
-  ignored. The reserved emphasis value is accepted, and the forbidden Layer I
-  allocation 15 reads as 16 bits. The mixed-block flag of a start or stop block gives
+  ignored. The reserved emphasis value is accepted. Layer I allocation 15 is
+  refused under the specification policy. The reference policy reads it as 16 bits. The mixed-block flag of a start or stop block gives
   its two lowest subbands the normal window. In the intensity stereo of the low
   sampling frequencies, the largest value of a coded position disables intensity
   coding for that band. `Decoder::with_policy(compat::ffmpeg::Policy::Reference)`

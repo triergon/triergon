@@ -5,6 +5,7 @@ use triergon_bitstream::CachedBitReader;
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegChannelMode, MpegVersion};
 
 use crate::synthesis::{LeeFactors, Synthesis};
+use crate::{DecodeError, compat::ffmpeg::Policy};
 
 /// Scalefactor `index` of Table B.1 (a 6-bit field): `2^(1 - index / 3)`.
 fn scalefactor(index: u32) -> f32 {
@@ -136,7 +137,7 @@ struct AllocationTable {
 
 const LAYER_I: AllocationTable = AllocationTable {
     groups: &[(32, 4, &{
-        // Allocation 15 is reserved. Decode it as a 16-bit quantizer.
+        // The reference policy treats reserved allocation 15 as 16 bits.
         let mut table = [Quantizer::linear(2); 15];
         let mut i = 1;
         while i < table.len() {
@@ -210,7 +211,8 @@ pub(crate) fn decode<const SLOTS: usize>(
     frame: &[u8],
     synthesis: &mut [Synthesis; 2],
     planes: &mut [Vec<f32>],
-) {
+    policy: Policy,
+) -> Result<(), DecodeError> {
     const { assert!(SLOTS == 1 || SLOTS == 3) };
     let lee = LeeFactors::shared();
     let channels = usize::from(header.channels());
@@ -226,7 +228,7 @@ pub(crate) fn decode<const SLOTS: usize>(
         sblimit
     };
     let mut reader = CachedBitReader::at(frame, if header.crc { 48 } else { 32 });
-    let allocation = read_allocation(&mut reader, table, channels, bound);
+    let allocation = read_allocation::<SLOTS>(&mut reader, table, channels, bound, policy)?;
     let scales = read_scalefactors::<SLOTS>(&mut reader, &allocation, channels, sblimit);
 
     let mut subbands = [[[0f32; 32]; SLOTS]; 2];
@@ -252,27 +254,32 @@ pub(crate) fn decode<const SLOTS: usize>(
             }
         }
     }
+    Ok(())
 }
 
 /// The bit allocation: one field per channel below `bound`, one for both above.
-fn read_allocation(
+fn read_allocation<const SLOTS: usize>(
     reader: &mut CachedBitReader<'_>,
     table: &AllocationTable,
     channels: usize,
     bound: usize,
-) -> Allocation {
+    policy: Policy,
+) -> Result<Allocation, DecodeError> {
     let mut allocation: Allocation = [[None; 32]; 2];
     for (sb, (bits, quantizers)) in table.subbands().enumerate() {
         let coded = if sb < bound { channels } else { 1 };
         for ch in 0..coded {
             let code = reader.read(bits) as usize;
+            if SLOTS == 1 && code == 15 && policy == Policy::Specification {
+                return Err(DecodeError::Invalid("Layer I allocation 15"));
+            }
             allocation[ch][sb] = code.checked_sub(1).and_then(|i| quantizers.get(i).copied());
         }
         if coded < channels {
             allocation[1][sb] = allocation[0][sb];
         }
     }
-    allocation
+    Ok(allocation)
 }
 
 /// The scalefactor selection information, then the scalefactors it selects: three,

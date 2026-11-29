@@ -92,6 +92,26 @@ fn a_short_crc_protected_frame_reports_both_conditions() {
 }
 
 #[test]
+fn layer_i_reserved_allocation_requires_reference_policy() {
+    use triergon_codec_mp3::compat::ffmpeg::Policy;
+
+    let mut unit = silent_frame(LAYER1);
+    unit[4] = 0xf0;
+    let mut out = AudioFrame::default();
+    let mut decoder = Decoder::new();
+    decoder.decode(&silent_frame(LAYER1), &mut out).unwrap();
+    assert_eq!(
+        decoder.decode(&unit, &mut out),
+        Err(DecodeError::Invalid("Layer I allocation 15"))
+    );
+    assert_eq!(out.samples_per_channel, 0);
+
+    let mut decoder = decoder.with_policy(Policy::Reference);
+    decoder.decode(&unit, &mut out).unwrap();
+    assert_eq!(out.samples_per_channel, 384);
+}
+
+#[test]
 fn frames_decode_to_their_layer_and_version_shape() {
     let mut decoder = Decoder::new();
     let mut out = AudioFrame::default();
@@ -251,7 +271,8 @@ impl Lcg {
 #[test]
 fn random_bodies_and_truncations_never_panic_and_leave_the_decoder_usable() {
     let mut random = Lcg(7);
-    let mut decoder = Decoder::new();
+    let mut decoder =
+        Decoder::new().with_policy(triergon_codec_mp3::compat::ffmpeg::Policy::Reference);
     let mut out = AudioFrame::default();
     // Every version, layer, bit rate, sample rate, mode and CRC flag.
     for version in [0, 2, 3] {
