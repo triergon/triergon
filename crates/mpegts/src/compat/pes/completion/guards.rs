@@ -408,12 +408,10 @@ fn foreign_pool_carrier_cannot_be_a_source_witness() {
 }
 #[test]
 fn decoded_pid_cannot_replace_actual_wire_pid() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
+    let (_budget, run, mut v) = bad_crc_view();
     let (p, c) = first(&run);
     let mut p = p.clone();
     p.pid = 4096;
-    let mut v = view(&b);
     assert!(
         v.observe(
             &TraceEvent::Transport(p),
@@ -427,12 +425,10 @@ fn decoded_pid_cannot_replace_actual_wire_pid() {
 }
 #[test]
 fn decoded_payload_cannot_replace_physical_bytes() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
+    let (budget, run, mut v) = bad_crc_view();
     let (p, c) = first(&run);
     let mut p = p.clone();
-    p.payload = Some(Bytes::copy_from_slice(&b, b"different").unwrap());
-    let mut v = view(&b);
+    p.payload = Some(Bytes::copy_from_slice(&budget, b"different").unwrap());
     assert!(
         v.observe(
             &TraceEvent::Transport(p),
@@ -446,9 +442,7 @@ fn decoded_payload_cannot_replace_physical_bytes() {
 }
 #[test]
 fn repeated_source_ordinal_is_sticky() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     feed(&mut v, &run.items[0], &mut run.input).unwrap();
     assert!(feed(&mut v, &run.items[0], &mut run.input).is_err());
     assert!(v.fault.is_some());
@@ -470,9 +464,7 @@ fn foreign_entity_is_not_the_original_source() {
 }
 #[test]
 fn missing_physical_carrier_cannot_be_empty_completion() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     let (event, c, origin) = first_event(&run);
     let TraceEvent::Transport(p) = event else {
         panic!("first carrier")
@@ -617,9 +609,7 @@ fn actual_other_core_cursor_cannot_supply_end() {
 }
 #[test]
 fn another_request_on_the_same_cursor_cannot_complete_the_first() {
-    let budget = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &budget);
-    let mut view = view(&budget);
+    let (_budget, mut run, mut view) = bad_crc_view();
     let end = run
         .items
         .iter()
@@ -678,9 +668,7 @@ fn another_request_on_the_same_cursor_cannot_complete_the_first() {
 
 #[test]
 fn source_finished_without_actual_physical_end_is_refused() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     let item = run
         .items
         .iter()
@@ -749,9 +737,7 @@ fn advertised_length_and_drained_bytes_are_not_eof() {
 }
 #[test]
 fn source_finished_is_required_after_sealed_physical_end() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     for item in &run.items {
         if matches!(item, Item::Event(TraceEvent::Finished, _, _)) {
             break;
@@ -762,9 +748,7 @@ fn source_finished_is_required_after_sealed_physical_end() {
 }
 #[test]
 fn zero_end_and_terminal_work_is_retryable() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     for item in &run.items {
         if let Item::End(end) = item {
             assert!(
@@ -837,14 +821,12 @@ fn bounded_retained_history_releases_all_new_backings() {
 }
 #[test]
 fn foreign_epoch_context_cannot_relabel_real_end() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     let (p, mut c) = first(&run);
     c.epochs = SourceEpochs {
         clock: 9,
         configuration: 9,
     };
-    let mut v = view(&b);
     v.observe(
         &TraceEvent::Transport(p.clone()),
         SourceId(1),
@@ -877,14 +859,7 @@ fn real_transport_failure_before_core_end_is_not_eof() {
 fn changed_prefix_cannot_replace_original_physical_source() {
     let budget = Budget::new(8 * 1024 * 1024).unwrap();
     let format = PacketFormat::M2ts192;
-    let mut run = source_in_format(
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/m2ts192-opaque-prefix.m2ts"
-        )),
-        &budget,
-        format,
-    );
+    let mut run = source_in_format(M2TS, &budget, format);
     let Item::Event(event, context, origin) = &mut run.items[0] else {
         panic!("expected an issued carrier");
     };
