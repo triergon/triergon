@@ -46,19 +46,31 @@ impl HintScale {
     }
 }
 
-/// To the nearest whole number, halves up.
-const fn round(x: Fixed) -> Fixed {
-    (x.cast_unsigned().wrapping_add(0x8000) & 0xffff_0000).cast_signed()
-}
+/// A vertical position in device space, in signed 16.16 pixels.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct DeviceY(pub(super) Fixed);
 
-/// `x` less the whole number at or below it.
-const fn fraction(x: Fixed) -> Fixed {
-    x.wrapping_sub((x.cast_unsigned() & 0xffff_0000).cast_signed())
-}
+impl DeviceY {
+    const ZERO: Self = Self(0);
 
-/// The magnitude of `x`; the most negative value stays as it is.
-const fn abs(x: Fixed) -> Fixed {
-    if x < 0 { x.wrapping_neg() } else { x }
+    const fn shifted(self, pixels: Fixed) -> Self {
+        Self(self.0.wrapping_add(pixels))
+    }
+
+    const fn distance_from(self, other: Self) -> Fixed {
+        self.0.wrapping_sub(other.0)
+    }
+
+    /// Rounds to the nearest pixel, with halves rounded up.
+    const fn rounded(self) -> Self {
+        Self((self.0.cast_unsigned().wrapping_add(0x8000) & 0xffff_0000).cast_signed())
+    }
+
+    /// The fraction of a pixel above the whole number at or below it.
+    const fn fraction(self) -> Fixed {
+        self.0 & 0xffff
+    }
 }
 
 /// The integer `v` in 16.16, wrapping in 32 bits.
@@ -72,7 +84,6 @@ const fn int_to_fixed(v: i64) -> Fixed {
 struct EdgeFlags(u8);
 
 impl EdgeFlags {
-    const EMPTY: Self = Self(0);
     const GHOST_BOTTOM: Self = Self(0x1);
     const GHOST_TOP: Self = Self(0x2);
     const PAIR_BOTTOM: Self = Self(0x4);
@@ -99,7 +110,7 @@ struct Edge {
     /// The stem hint the edge comes from.
     index: u8,
     cs: Fixed,
-    ds: Fixed,
+    ds: DeviceY,
     scale: HintScale,
 }
 
@@ -113,7 +124,7 @@ impl Edge {
             // Stems beyond 96 never reach a hint map.
             index: index as u8,
             cs,
-            ds: 0,
+            ds: DeviceY::ZERO,
             scale,
         };
         if stem.used {
@@ -124,7 +135,7 @@ impl Edge {
             };
             edge.flags = edge.flags.with(EdgeFlags::LOCKED);
         } else {
-            edge.ds = scale.apply(edge.cs);
+            edge.ds = DeviceY(scale.apply(edge.cs));
         }
         edge
     }
@@ -157,7 +168,7 @@ impl Edge {
     }
 
     /// A locked, synthetic ghost edge (the em box's and the baseline's).
-    const fn synthetic(ghost: EdgeFlags, cs: Fixed, ds: Fixed, scale: HintScale) -> Self {
+    const fn synthetic(ghost: EdgeFlags, cs: Fixed, ds: DeviceY, scale: HintScale) -> Self {
         Self {
             flags: ghost.with(EdgeFlags::LOCKED).with(EdgeFlags::SYNTHETIC),
             index: 0,
@@ -174,8 +185,8 @@ impl Edge {
 struct Stem {
     min: Fixed,
     max: Fixed,
-    min_ds: Fixed,
-    max_ds: Fixed,
+    min_ds: DeviceY,
+    max_ds: DeviceY,
     used: bool,
 }
 
@@ -338,7 +349,7 @@ struct Zone {
     top: Fixed,
     /// The edge hints align to, from this font or its family.
     flat: Fixed,
-    device_flat: Fixed,
+    device_flat: DeviceY,
     is_bottom: bool,
 }
 
@@ -381,13 +392,13 @@ impl Blues {
                 Edge::synthetic(
                     EdgeFlags::GHOST_BOTTOM,
                     bottom,
-                    round(scale.apply(bottom)).wrapping_sub(MIN_COUNTER),
+                    DeviceY(scale.apply(bottom)).rounded().shifted(-MIN_COUNTER),
                     scale,
                 ),
                 Edge::synthetic(
                     EdgeFlags::GHOST_TOP,
                     top,
-                    round(scale.apply(top)).wrapping_add(MIN_COUNTER),
+                    DeviceY(scale.apply(top)).rounded().shifted(MIN_COUNTER),
                     scale,
                 ),
             ]);
@@ -411,7 +422,7 @@ impl Blues {
                 bottom,
                 top,
                 flat: if is_bottom { top } else { bottom },
-                device_flat: 0,
+                device_flat: DeviceY::ZERO,
                 is_bottom,
             };
             blues.count += 1;
@@ -423,7 +434,7 @@ impl Blues {
             let flat = zone.flat;
             let mut closest = Fixed::MAX;
             let mut consider = |edge: Fixed, zone: &mut Zone| {
-                let diff = abs(flat.wrapping_sub(edge));
+                let diff = flat.wrapping_sub(edge).wrapping_abs();
                 let closer = diff < closest && diff < units_per_pixel;
                 if closer {
                     zone.flat = edge;
@@ -473,7 +484,7 @@ impl Blues {
             } else {
                 device + i64::from(boost)
             };
-            zone.device_flat = round(boosted as Fixed);
+            zone.device_flat = DeviceY(boosted as Fixed).rounded();
         }
         blues
     }
@@ -492,19 +503,19 @@ impl Blues {
             }) else {
                 continue;
             };
-            let rounded = round(edge.ds);
+            let rounded = edge.ds.rounded();
             let fitted = if self.suppress_overshoot {
                 zone.device_flat
             } else if zone.is_bottom && zone.top.wrapping_sub(edge.cs) >= self.shift {
-                rounded.min(zone.device_flat.wrapping_sub(ONE))
+                rounded.min(zone.device_flat.shifted(-ONE))
             } else if !zone.is_bottom && edge.cs.wrapping_sub(zone.bottom) >= self.shift {
-                rounded.max(zone.device_flat.wrapping_add(ONE))
+                rounded.max(zone.device_flat.shifted(ONE))
             } else {
                 rounded
             };
-            let moved = fitted.wrapping_sub(edge.ds);
+            let moved = fitted.distance_from(edge.ds);
             for edge in stem.as_mut_slice() {
-                edge.ds = edge.ds.wrapping_add(moved);
+                edge.ds = edge.ds.shifted(moved);
                 edge.flags = edge.flags.with(EdgeFlags::LOCKED);
             }
             return true;
@@ -522,15 +533,9 @@ pub(super) struct HintMap {
 }
 
 impl HintMap {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
-            edges: [Edge {
-                flags: EdgeFlags::EMPTY,
-                index: 0,
-                cs: 0,
-                ds: 0,
-                scale: HintScale(0),
-            }; MAX_EDGES],
+            edges: [Edge::default(); MAX_EDGES],
             count: 0,
         }
     }
@@ -544,16 +549,16 @@ impl HintMap {
     /// The device space coordinate of `cs`: uniformly scaled by `scale`
     /// without edges, else placed from the highest edge at or below `cs` at
     /// that edge's scale, or below them all from the first at `scale`.
-    pub(super) fn map(&self, cs: Fixed, scale: HintScale) -> Fixed {
+    pub(super) fn map(&self, cs: Fixed, scale: HintScale) -> DeviceY {
         let edges = &self.edges[..self.count];
         let Some(&lowest) = edges.first() else {
-            return scale.apply(cs);
+            return DeviceY(scale.apply(cs));
         };
         let (edge, scale) = match edges.partition_point(|e| e.cs <= cs) {
             0 => (lowest, scale),
             n => (edges[n - 1], edges[n - 1].scale),
         };
-        scale.apply(cs.wrapping_sub(edge.cs)).wrapping_add(edge.ds)
+        edge.ds.shifted(scale.apply(cs.wrapping_sub(edge.cs)))
     }
 
     /// Inserts a stem's edges, either of which may be absent, unless they
@@ -593,8 +598,8 @@ impl HintMap {
                 let half = second.cs.wrapping_sub(first.cs) / 2;
                 let middle = initial.map(first.cs.wrapping_add(half), scale);
                 let half = scale.apply(half);
-                first.ds = middle.wrapping_sub(half);
-                second.ds = middle.wrapping_add(half);
+                first.ds = middle.shifted(half.wrapping_neg());
+                second.ds = middle.shifted(half);
             } else {
                 first.ds = initial.map(first.cs, scale);
             }
@@ -637,14 +642,13 @@ impl HintMap {
             let j = if pair { i + 1 } else { i };
             let (ds_i, ds_j) = (edges[i].ds, edges[j].ds);
             if !edges[i].is_locked() {
-                let (down, up) = (fraction(ds_i), fraction(ds_j));
+                let (down, up) = (ds_i.fraction(), ds_j.fraction());
                 let up_to_pixel = |frac: Fixed| if frac == 0 { 0 } else { ONE - frac };
                 let move_up = up_to_pixel(down).min(up_to_pixel(up));
                 let move_down = (-down).max(-up);
                 let room_up =
-                    j + 1 >= count || edges[j + 1].ds >= ds_j.wrapping_add(move_up + MIN_COUNTER);
-                let room_down =
-                    i == 0 || edges[i - 1].ds <= ds_i.wrapping_add(move_down - MIN_COUNTER);
+                    j + 1 >= count || edges[j + 1].ds >= ds_j.shifted(move_up + MIN_COUNTER);
+                let room_down = i == 0 || edges[i - 1].ds <= ds_i.shifted(move_down - MIN_COUNTER);
                 let (moved, retry) = match (room_up, room_down) {
                     (true, true) if -move_down < move_up => (move_down, false),
                     (true, _) => (move_up, false),
@@ -654,15 +658,15 @@ impl HintMap {
                 if retry && j + 1 < count && !edges[j + 1].is_locked() {
                     retries.push((j, move_up - moved));
                 }
-                edges[i].ds = ds_i.wrapping_add(moved);
+                edges[i].ds = ds_i.shifted(moved);
                 if pair {
-                    edges[j].ds = ds_j.wrapping_add(moved);
+                    edges[j].ds = ds_j.shifted(moved);
                 }
             }
             for k in i..=j {
                 if k > 0 && edges[k].cs != edges[k - 1].cs {
                     edges[k - 1].scale = HintScale::ratio(
-                        edges[k].ds.wrapping_sub(edges[k - 1].ds),
+                        edges[k].ds.distance_from(edges[k - 1].ds),
                         edges[k].cs.wrapping_sub(edges[k - 1].cs),
                     );
                 }
@@ -670,10 +674,10 @@ impl HintMap {
             i = j + 1;
         }
         for &(j, move_up) in retries.as_slice().iter().rev() {
-            if edges[j + 1].ds >= edges[j].ds.wrapping_add(move_up + MIN_COUNTER) {
-                edges[j].ds = edges[j].ds.wrapping_add(move_up);
+            if edges[j + 1].ds >= edges[j].ds.shifted(move_up + MIN_COUNTER) {
+                edges[j].ds = edges[j].ds.shifted(move_up);
                 if edges[j].is_pair() && j > 0 {
-                    edges[j - 1].ds = edges[j - 1].ds.wrapping_add(move_up);
+                    edges[j - 1].ds = edges[j - 1].ds.shifted(move_up);
                 }
             }
         }
@@ -800,7 +804,7 @@ impl Hinted<'_> {
             }
         } else if map.count == 0 || map.edges[0].cs > 0 || map.edges[map.count - 1].cs < 0 {
             // Locks the baseline of glyphs without hints there.
-            let zero = Edge::synthetic(EdgeFlags::GHOST_BOTTOM, 0, 0, scale);
+            let zero = Edge::synthetic(EdgeFlags::GHOST_BOTTOM, 0, DeviceY::ZERO, scale);
             map.insert(StemEdges::Bottom(zero), initial, scale, work)?;
         }
         map.adjust(work)?;

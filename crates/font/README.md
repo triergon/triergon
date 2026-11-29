@@ -200,9 +200,9 @@ the least recently used values that only the store holds are dropped.
 Glyph positions and advances use signed 32-bit coordinates in font units or
 26.6 pixels, depending on the load. The signed 16.16 size scales and whole-face
 26.6 metrics use 64 bits to cover large sizes at small units per em.
-The translated hinters carry 32-bit values in integers and apply wrapping at
-the arithmetic boundaries. Retyping that arithmetic requires checking each
-intermediate wrap and rounding against the full outline and metric corpus.
+The hinters apply 32-bit wrapping at their arithmetic boundaries. The CFF
+hinter distinguishes its signed 16.16 scale from vertical positions in device
+pixels.
 
 Known differences from FreeType: a face without a usable `glyf` or CFF table is
 `Error::Invalid`, where FreeType opens it and fails each glyph; a CFF2 face whose

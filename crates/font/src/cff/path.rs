@@ -124,7 +124,7 @@ impl<'s> Path<'s> {
     fn device_point(&self, map: Option<&HintMap>, p: (Fixed, Fixed)) -> (Fixed, Fixed) {
         let y = map.map_or_else(
             || self.scaling.y.apply(p.1),
-            |map| map.map(p.1, self.scaling.y),
+            |map| map.map(p.1, self.scaling.y).0,
         );
         (self.scaling.x.apply(p.0), y)
     }
