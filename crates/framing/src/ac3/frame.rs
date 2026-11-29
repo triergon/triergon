@@ -777,6 +777,9 @@ impl Ac3FrameReader {
         self.input
             .fail(source, token, failure, || self.buffer = None)
     }
+    // Keep input release out of the syncframe acquisition loop.
+    #[cold]
+    #[inline(never)]
     fn stop(&mut self, error: Error) {
         self.input.stop(error, || self.buffer = None);
     }
