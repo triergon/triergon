@@ -51,12 +51,6 @@ enum Mode {
     /// ([`crate::compat::adts::for_parser_packets`]).
     ParserPackets,
 }
-impl Mode {
-    #[inline(always)]
-    fn carrier(self) -> bool {
-        self != Self::Selected
-    }
-}
 
 /// Reads a stream of consecutive ADTS frames, each one AAC LC raw data block, from
 /// input of any chunking.
@@ -315,7 +309,7 @@ impl AacAdtsStreamReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<AacAdtsFrame>> {
-        Ok(match self.step_output(work, cancel)? {
+        Ok(match self.step_output::<false>(work, cancel)? {
             Step::Ready(StreamOutput::Selected(o)) => Step::Ready(o),
             Step::Ready(StreamOutput::Carrier(_)) => {
                 return Err(Error::Invalid("carrier in selected ADTS reader"));
@@ -330,7 +324,7 @@ impl AacAdtsStreamReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<AacAdtsCarrier>> {
-        Ok(match self.step_output(work, cancel)? {
+        Ok(match self.step_output::<true>(work, cancel)? {
             Step::Ready(StreamOutput::Carrier(o)) => Step::Ready(o),
             Step::Ready(StreamOutput::Selected(_)) => {
                 return Err(Error::Invalid("selected frame in ADTS carrier reader"));
@@ -340,7 +334,7 @@ impl AacAdtsStreamReader {
             Step::End(e) => Step::End(e),
         })
     }
-    fn step_output(
+    fn step_output<const CARRIER: bool>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -348,7 +342,7 @@ impl AacAdtsStreamReader {
         if let Some(e) = self.input.failure() {
             return Err(e);
         }
-        let result = self.advance(work, cancel);
+        let result = self.advance::<CARRIER>(work, cancel);
         if let Err(e) = result
             && !retryable(e)
         {

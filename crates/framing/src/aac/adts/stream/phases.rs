@@ -15,7 +15,7 @@ const NEXT: Flow = Flow::Continue(());
 const YIELD: Flow = Flow::Break(Step::Yield);
 
 impl AacAdtsStreamReader {
-    pub(super) fn advance(
+    pub(super) fn advance<const CARRIER: bool>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -26,15 +26,15 @@ impl AacAdtsStreamReader {
             }
             let step = match self.phase {
                 Phase::Start => self.start_frame()?,
-                Phase::Prefix => self.read_prefix(work, cancel)?,
-                Phase::Validate => self.validate_header(work)?,
-                Phase::ReserveHeader => self.reserve_header(work)?,
+                Phase::Prefix => self.read_prefix::<CARRIER>(work, cancel)?,
+                Phase::Validate => self.validate_header::<CARRIER>(work)?,
+                Phase::ReserveHeader => self.reserve_header::<CARRIER>(work)?,
                 Phase::CopyHeader => self.copy_header(work)?,
-                Phase::Body => self.read_body(work, cancel)?,
+                Phase::Body => self.read_body::<CARRIER>(work, cancel)?,
                 Phase::ScanCheck => self.scan_check(work)?,
                 Phase::EmitPrefix => self.emit_prefix(work)?,
                 Phase::Grow => self.grow_buffer(work)?,
-                Phase::Freeze => self.freeze_frame(work)?,
+                Phase::Freeze => self.freeze_frame::<CARRIER>(work)?,
                 Phase::End => self.end_of_input()?,
             };
             if let Flow::Break(status) = step {
@@ -65,12 +65,16 @@ impl AacAdtsStreamReader {
     }
 
     #[inline]
-    fn read_prefix(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Flow> {
+    fn read_prefix<const CARRIER: bool>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Flow> {
         if self.used == 7 {
             self.phase = Phase::Validate;
             return Ok(NEXT);
         }
-        if self.mode.carrier() && self.used == self.limits.maximum_frame_bytes {
+        if CARRIER && self.used == self.limits.maximum_frame_bytes {
             if !work.try_charge(1) {
                 return Ok(YIELD);
             }
@@ -81,7 +85,7 @@ impl AacAdtsStreamReader {
             return Ok(NEXT);
         }
         let cursor = self.input.cursor()?;
-        let end = if self.mode.carrier() {
+        let end = if CARRIER {
             self.limits.maximum_frame_bytes.min(7)
         } else {
             7
@@ -97,7 +101,7 @@ impl AacAdtsStreamReader {
                     self.phase = Phase::End;
                     return Ok(Flow::Break(Step::End(e)));
                 }
-                if self.mode.carrier() {
+                if CARRIER {
                     self.fragment_prefix()?;
                     return Ok(NEXT);
                 }
@@ -108,7 +112,7 @@ impl AacAdtsStreamReader {
     }
 
     #[inline]
-    fn validate_header(&mut self, work: &mut WorkBudget) -> Result<Flow> {
+    fn validate_header<const CARRIER: bool>(&mut self, work: &mut WorkBudget) -> Result<Flow> {
         if !work.try_charge(1) {
             return Ok(YIELD);
         }
@@ -116,7 +120,7 @@ impl AacAdtsStreamReader {
             return Err(Error::Policy("ADTS frame count"));
         }
         let h = inspect_adts_header(&self.prefix)?;
-        if self.mode.carrier() {
+        if CARRIER {
             self.selected_error = validate_selected_header(h).err();
             if self.plausible_envelope(h) {
                 let n = usize::from(h.frame_length());
@@ -174,11 +178,11 @@ impl AacAdtsStreamReader {
     }
 
     #[inline]
-    fn reserve_header(&mut self, work: &mut WorkBudget) -> Result<Flow> {
+    fn reserve_header<const CARRIER: bool>(&mut self, work: &mut WorkBudget) -> Result<Flow> {
         if !work.try_charge(1) {
             return Ok(YIELD);
         }
-        if self.mode.carrier() && self.completed >= self.limits.maximum_frames {
+        if CARRIER && self.completed >= self.limits.maximum_frames {
             return Err(Error::Policy("ADTS frame count"));
         }
         self.check_minimum(self.used)?;
@@ -207,13 +211,17 @@ impl AacAdtsStreamReader {
     }
 
     #[inline]
-    fn read_body(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Flow> {
+    fn read_body<const CARRIER: bool>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Flow> {
         let b = started(&mut self.buffer, &self.pool);
         let remaining = self
             .frame_bytes
             .checked_sub(b.len())
             .ok_or(Error::Overflow)?;
-        let scanning = self.mode.carrier() && self.header.is_none() && !self.eof_fragment;
+        let scanning = CARRIER && self.header.is_none() && !self.eof_fragment;
         if remaining == 0 {
             if scanning {
                 if !work.try_charge(1) {
@@ -253,7 +261,7 @@ impl AacAdtsStreamReader {
             Step::NeedInput(r) => return Ok(Flow::Break(Step::NeedInput(r))),
             Step::Yield => return Ok(YIELD),
             Step::End(_) => {
-                if !self.mode.carrier() {
+                if !CARRIER {
                     return Err(Error::Truncated);
                 }
                 self.frame_bytes = buffer.len();
@@ -370,7 +378,7 @@ impl AacAdtsStreamReader {
     }
 
     #[inline]
-    fn freeze_frame(&mut self, work: &mut WorkBudget) -> Result<Flow> {
+    fn freeze_frame<const CARRIER: bool>(&mut self, work: &mut WorkBudget) -> Result<Flow> {
         if !work.try_charge(1) {
             return Ok(YIELD);
         }
@@ -397,7 +405,7 @@ impl AacAdtsStreamReader {
                 return Err(e.error);
             }
         };
-        if self.mode.carrier() {
+        if CARRIER {
             let boundary = if self.eof_fragment {
                 AacAdtsCarrierBoundary::ExplicitEofFragment
             } else if self.header.is_some_and(|h| h.layer() != 0) {
