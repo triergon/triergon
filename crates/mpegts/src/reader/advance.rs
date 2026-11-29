@@ -300,6 +300,7 @@ impl Reader {
                 LaneStep::UnframedVideo(data) => {
                     return ready(ReaderEvent::UnframedVideo(UnframedVideo {
                         data,
+                        carriage: (),
                         ended_by: None,
                     }));
                 }
