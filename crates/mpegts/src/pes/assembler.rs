@@ -530,7 +530,7 @@ impl PesAssembler {
     ) -> Result<bool> {
         let pending = self
             .payload
-            .as_ref()
+            .as_mut()
             .ok_or(Error::Invalid("PES payload missing"))?;
         let bytes = &pending.bytes()?.as_ref()[pending.position..];
         let Some((header, total)) = parse_timed_header(bytes, self.limits.pes_bytes, work) else {
@@ -570,10 +570,7 @@ impl PesAssembler {
         self.seen = used;
         self.total = total;
         self.header = Some(header);
-        self.payload
-            .as_mut()
-            .ok_or(Error::Invalid("PES payload missing"))?
-            .position += used;
+        pending.position += used;
         Ok(true)
     }
 
@@ -802,7 +799,7 @@ impl PesAssembler {
                 }
                 continue;
             }
-            let Some(pending) = self.payload.as_ref() else {
+            let Some(pending) = self.payload.as_mut() else {
                 return if self.ended {
                     if !self.active {
                         Ok(AssemblyStep::Finished)
@@ -825,10 +822,7 @@ impl PesAssembler {
                     }
                     self.active = true;
                 }
-                self.payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PES payload missing"))?
-                    .started = true;
+                pending.started = true;
                 continue;
             }
             let available = pending.remaining();
@@ -841,10 +835,7 @@ impl PesAssembler {
                 if count == 0 {
                     return Ok(AssemblyStep::Yield);
                 }
-                self.payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PES payload missing"))?
-                    .position += count;
+                pending.position += count;
                 continue;
             }
             if self.header.is_none() {
@@ -853,7 +844,7 @@ impl PesAssembler {
                 }
                 let pending = self
                     .payload
-                    .as_ref()
+                    .as_mut()
                     .ok_or(Error::Invalid("PES payload missing"))?;
                 let grant = work.remaining();
                 if grant == 0 {
@@ -895,10 +886,6 @@ impl PesAssembler {
                 }
                 work.take(count as u64 - prepaid);
                 commit_range(&mut self.header_ranges, extent, merge)?;
-                let pending = self
-                    .payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PES payload missing"))?;
                 let bytes = &pending.bytes()?.as_ref()[pending.position..pending.position + count];
                 self.raw_header[self.header_used..self.header_used + count].copy_from_slice(bytes);
                 self.header_used += count;
