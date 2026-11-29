@@ -199,7 +199,7 @@ fn dft8_pass<const N: usize>(
 }
 
 #[derive(Debug)]
-pub(crate) struct Imdct {
+struct Tables {
     fft128: Fft<128>,
     fft64: Fft<64>,
     /// xcos1/xsin1 of 7.9.4.1.
@@ -210,6 +210,36 @@ pub(crate) struct Imdct {
     s2: [f32; 64],
     /// 2 * w[n], n = 0..256 (first half of the symmetric 512-point window).
     w: [f32; 256],
+}
+
+static TABLES: std::sync::LazyLock<Tables> = std::sync::LazyLock::new(|| {
+    fn twiddles<const N: usize>() -> ([f32; N], [f32; N]) {
+        let mut cos = [0.0; N];
+        let mut sin = [0.0; N];
+        for k in 0..N {
+            let angle = 2.0 * PI * (8 * k + 1) as f64 / (32 * N) as f64;
+            cos[k] = -angle.cos() as f32;
+            sin[k] = -angle.sin() as f32;
+        }
+        (cos, sin)
+    }
+
+    let (c1, s1) = twiddles();
+    let (c2, s2) = twiddles();
+    Tables {
+        fft128: Fft::new(),
+        fft64: Fft::new(),
+        c1,
+        s1,
+        c2,
+        s2,
+        w: kbd_window().map(|value| 2.0 * value),
+    }
+});
+
+#[derive(Debug)]
+pub(crate) struct Imdct {
+    tables: &'static Tables,
     /// Work space of the IFFT.
     re: [f32; 128],
     im: [f32; 128],
@@ -219,35 +249,9 @@ pub(crate) struct Imdct {
 }
 
 impl Imdct {
-    // Sharing the FFT and window tables adds 0.743140% instructions on E-AC-3 7.1.
     pub(crate) fn new() -> Box<Self> {
-        let mut c1 = [0f32; 128];
-        let mut s1 = [0f32; 128];
-        for k in 0..128 {
-            let a = 2.0 * PI * (8 * k + 1) as f64 / (8.0 * 512.0);
-            c1[k] = -a.cos() as f32;
-            s1[k] = -a.sin() as f32;
-        }
-        let mut c2 = [0f32; 64];
-        let mut s2 = [0f32; 64];
-        for k in 0..64 {
-            let a = 2.0 * PI * (8 * k + 1) as f64 / (4.0 * 512.0);
-            c2[k] = -a.cos() as f32;
-            s2[k] = -a.sin() as f32;
-        }
-        let win = kbd_window();
-        let mut w = [0f32; 256];
-        for (d, s) in w.iter_mut().zip(win.iter()) {
-            *d = 2.0 * *s;
-        }
-        Box::new(Imdct {
-            fft128: Fft::new(),
-            fft64: Fft::new(),
-            c1,
-            s1,
-            c2,
-            s2,
-            w,
+        Box::new(Self {
+            tables: &TABLES,
             re: [0.0; 128],
             im: [0.0; 128],
             yr: [0.0; 128],
@@ -257,13 +261,13 @@ impl Imdct {
 
     /// 512-sample transform (blksw = 0). Writes 256 output samples and updates `delay`.
     pub(crate) fn long(&mut self, x: &[f32; 256], delay: &mut [f32; 256], out: &mut [f32; 256]) {
-        let (c1, s1) = (&self.c1, &self.s1);
+        let (c1, s1) = (&self.tables.c1, &self.tables.s1);
         // Pre-twiddle (step 2) as the transform reads its input.
         let z = |k: usize| {
             let (xr, xi) = (x[255 - 2 * k], x[2 * k]);
             (xr * c1[k] - xi * s1[k], xi * c1[k] + xr * s1[k])
         };
-        let w = &self.w;
+        let w = &self.tables.w;
         if cfg!(target_arch = "arm") {
             // Without f32 vectors (ARMv7), windowing, de-interleaving and overlap-add
             // (steps 5 and 6) of each output as the transform produces it save a pass over
@@ -284,13 +288,15 @@ impl Imdct {
                     delay[b] = -yr * w[a];
                 }
             };
-            self.fft128
+            self.tables
+                .fft128
                 .run(z, (c1, s1), emit, &mut self.re, &mut self.im);
         } else {
             // Elsewhere the separate loops vectorise.
             let (yr, yi) = (&mut self.yr, &mut self.yi);
             let emit = |n: usize, y: Complex| (yr[n], yi[n]) = y;
-            self.fft128
+            self.tables
+                .fft128
                 .run(z, (c1, s1), emit, &mut self.re, &mut self.im);
             window_overlap(&self.yr, &self.yi, w, delay, out);
         }
@@ -298,7 +304,7 @@ impl Imdct {
 
     /// Two interleaved 256-sample transforms (blksw = 1).
     pub(crate) fn short(&mut self, x: &[f32; 256], delay: &mut [f32; 256], out: &mut [f32; 256]) {
-        let (c2, s2) = (&self.c2, &self.s2);
+        let (c2, s2) = (&self.tables.c2, &self.tables.s2);
         // The even coefficients give y1 in yr/yi[0..64], the odd ones y2 in [64..128].
         let re = &mut self.re.as_chunks_mut::<64>().0[0];
         let im = &mut self.im.as_chunks_mut::<64>().0[0];
@@ -309,11 +315,11 @@ impl Imdct {
             };
             let (yr, yi) = (&mut self.yr, &mut self.yi);
             let emit = |n: usize, y: Complex| (yr[64 * half + n], yi[64 * half + n]) = y;
-            self.fft64.run(z, (c2, s2), emit, re, im);
+            self.tables.fft64.run(z, (c2, s2), emit, re, im);
         }
         let (y1r, y2r) = self.yr.split_at(64);
         let (y1i, y2i) = self.yi.split_at(64);
-        let w = &self.w;
+        let w = &self.tables.w;
         for n in 0..64 {
             out[2 * n] = -y1i[n] * w[2 * n] + delay[2 * n];
             out[2 * n + 1] = y1r[63 - n] * w[2 * n + 1] + delay[2 * n + 1];
