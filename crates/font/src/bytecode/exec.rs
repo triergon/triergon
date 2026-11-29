@@ -278,11 +278,11 @@ pub(super) struct Machine<'a> {
 }
 
 impl Machine<'_> {
-    /// Runs `program` from the start, and returns whether it ran to its end:
+    /// Runs the top-level program, returning whether it ran to its end:
     /// an error in it ends it early, keeping what it did (observed,
     /// `errors`).
-    pub(super) fn run(&mut self, program: Program) -> Result<bool> {
-        self.program = program;
+    pub(super) fn run(&mut self) -> Result<bool> {
+        let program = self.program;
         let end = self.code[program as usize].len();
         match self.execute(program, 0, end) {
             Ok(()) => Ok(true),

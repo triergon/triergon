@@ -220,7 +220,7 @@ impl Definitions {
             instruct_control: 0,
             interpolated: [false; 2],
         };
-        definitions.failed = !machine.run(Program::Font)?;
+        definitions.failed = !machine.run()?;
         Ok(definitions)
     }
 }
@@ -339,29 +339,8 @@ impl Hinter {
             stack_limit: profile.stack_limit(),
             failed: false,
         };
-        let buffers = &mut hinter.buffers;
-        let mut machine = Machine {
-            code: [tables.programs.font, tables.programs.control, &[]],
-            stack: &mut buffers.stack,
-            stack_limit: hinter.stack_limit,
-            cvt: buffers.cvt.as_mut_slice(),
-            storage: buffers.storage.as_mut_slice(),
-            functions: &mut hinter.definitions.functions,
-            instructions: &mut hinter.definitions.instructions,
-            twilight: &mut buffers.twilight,
-            glyph: &mut buffers.glyph,
-            state: GraphicsState::default(),
-            size: Size {
-                ppem,
-                scale,
-                symmetric,
-            },
-            work,
-            program: Program::Control,
-            instruct_control: 0,
-            interpolated: [false; 2],
-        };
-        let ran = machine.run(Program::Control);
+        let mut machine = hinter.machine(tables.programs, None, work);
+        let ran = machine.run();
         let (state, instruct_control) = (machine.state, machine.instruct_control);
         match ran {
             Ok(ran) => {
@@ -372,6 +351,58 @@ impl Hinter {
                 Ok(hinter)
             }
             Err(e) => Err((e, hinter.definitions)),
+        }
+    }
+
+    /// The control program uses the size's tables directly. Glyph programs
+    /// start from its graphics state and modify their own copies of the tables.
+    fn machine<'a>(
+        &'a mut self,
+        programs: Programs<'a>,
+        glyph: Option<&'a [u8]>,
+        work: &'a mut WorkBudget,
+    ) -> Machine<'a> {
+        let buffers = &mut self.buffers;
+        let (program, cvt, storage, state) = if glyph.is_some() {
+            let state = if self.instruct_control & IGNORE_CONTROL_STATE != 0 {
+                GraphicsState::default()
+            } else {
+                GraphicsState::for_glyph(&self.state)
+            };
+            (
+                Program::Glyph,
+                &mut buffers.glyph_cvt,
+                &mut buffers.glyph_storage,
+                state,
+            )
+        } else {
+            (
+                Program::Control,
+                &mut buffers.cvt,
+                &mut buffers.storage,
+                GraphicsState::default(),
+            )
+        };
+        Machine {
+            code: [programs.font, programs.control, glyph.unwrap_or_default()],
+            stack: &mut buffers.stack,
+            stack_limit: self.stack_limit,
+            cvt: cvt.as_mut_slice(),
+            storage: storage.as_mut_slice(),
+            functions: &mut self.definitions.functions,
+            instructions: &mut self.definitions.instructions,
+            twilight: &mut buffers.twilight,
+            glyph: &mut buffers.glyph,
+            state,
+            size: Size {
+                ppem: self.ppem,
+                scale: self.scale,
+                symmetric: self.symmetric,
+            },
+            work,
+            program,
+            instruct_control: self.instruct_control,
+            interpolated: [false; 2],
         }
     }
 
@@ -464,37 +495,11 @@ impl Hinter {
         buffers
             .glyph_storage
             .try_extend_from_slice(buffers.storage.as_slice())?;
-        let state = if self.instruct_control & IGNORE_CONTROL_STATE != 0 {
-            GraphicsState::default()
-        } else {
-            GraphicsState::for_glyph(&self.state)
-        };
-        let mut machine = Machine {
-            code: [programs.font, programs.control, instructions],
-            stack: &mut buffers.stack,
-            stack_limit: self.stack_limit,
-            cvt: buffers.glyph_cvt.as_mut_slice(),
-            storage: buffers.glyph_storage.as_mut_slice(),
-            functions: &mut self.definitions.functions,
-            instructions: &mut self.definitions.instructions,
-            twilight: &mut buffers.twilight,
-            glyph: &mut buffers.glyph,
-            state,
-            size: Size {
-                ppem: self.ppem,
-                scale: self.scale,
-                symmetric: self.symmetric,
-            },
-            work,
-            program: Program::Glyph,
-            instruct_control: self.instruct_control,
-            interpolated: [false; 2],
-        };
-        let result = machine.run(Program::Glyph);
-        buffers.stack.clear();
+        let result = self.machine(programs, Some(instructions), work).run();
+        self.buffers.stack.clear();
         result?;
         // The phantom points move nothing: the advances stay unhinted.
-        let zone = &buffers.glyph;
+        let zone = &self.buffers.glyph;
         let flags = zone.flags.as_slice();
         for (i, p) in outline.points_mut()[base..].iter_mut().enumerate() {
             p.point = zone.current.as_slice()[i];
