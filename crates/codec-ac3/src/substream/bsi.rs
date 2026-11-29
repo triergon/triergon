@@ -332,6 +332,8 @@ impl Substream {
                 };
             }
         } else {
+            // Annex E Table E1.3 implies no coupling in mono and dual mono.
+            self.cplinu = false;
             self.cplstre_blk = [false; 6];
             self.cplinu_blk = [false; 6];
         }

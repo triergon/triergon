@@ -67,6 +67,7 @@ Further independent programs are skipped.
   (with `Policy::Reference`) E-AC-3 reduced sample rates. Enhanced coupling conceals the
   frame and reports `Feature::EnhancedCoupling` in `FrameInfo::concealed`; FFmpeg does
   the same.
+- Mono and dual-mono E-AC-3 frames decode without coupling after a channel-mode change.
 - Concealment (A/52 7.10 block repeat): a damaged block repeats the previous block for
   the rest of the frame; under `CrcPolicy::Report` a truncated AC-3 frame outputs six
   copies of the last block; a truncated E-AC-3 frame outputs nothing.

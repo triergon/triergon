@@ -394,6 +394,85 @@ fn unsupported_enhanced_coupling_is_reported_when_audio_is_repeated() {
     assert!(AudioDecoder::decode(&mut Decoder::new(), &unit, &mut frame).is_err());
 }
 
+fn eac3_silence(coupled_stereo: bool) -> Vec<u8> {
+    let mut w = BitWriter::default();
+    w.put(0x0b77, 16);
+    w.put(0, 5); // independent substream 0
+    w.put(63, 11); // 128 bytes
+    w.put(0, 4); // 48 kHz, one block
+    w.put(if coupled_stereo { 2 } else { 1 }, 3);
+    w.put(0, 1); // no LFE
+    w.put(16, 5); // E-AC-3
+    w.put(27, 5); // dialnorm
+    w.put(0, 5); // no optional BSI
+    w.put(0, 10); // frame SNR and no optional audio-frame fields
+    if coupled_stereo {
+        w.put(1, 1); // coupling in use
+        for _ in 0..3 {
+            w.put(1, 2); // D15, coupling and both channels
+        }
+    } else {
+        w.put(1, 2); // D15, mono
+    }
+    w.put(0, 1 + 10 + 2); // no converter exponents, SNR offset 0, dynrng and SPX off
+    if coupled_stereo {
+        w.put(0, 10); // standard coupling, no phase flags, subbands 0 through 2
+        w.put(1, 1); // explicit coupling band structure
+        w.put(0, 2); // three separate bands
+        for _ in 0..2 {
+            w.put(0, 2 + 3 * 8); // coordinates of the three bands
+        }
+        w.put(0, 2); // rematrixing bands
+        w.put(8, 4); // absolute coupling exponent
+        for _ in 0..12 {
+            w.put(62, 7); // three zero exponent deltas
+        }
+    } else {
+        w.put(0, 6); // channel bandwidth, 73 bins
+    }
+    for _ in 0..if coupled_stereo { 2 } else { 1 } {
+        w.put(8, 4); // absolute channel exponent
+        for _ in 0..if coupled_stereo { 12 } else { 24 } {
+            w.put(62, 7);
+        }
+        w.put(0, 2); // gain range
+    }
+    if coupled_stereo {
+        w.put(0, 6); // coupling leak parameters
+    }
+    let mut frame = w.bytes(128);
+    let crc = crc16(0, &frame[2..126]);
+    frame[126..].copy_from_slice(&crc.to_be_bytes());
+    frame
+}
+
+#[test]
+fn mono_eac3_clears_the_previous_coupling_strategy() {
+    let stereo = eac3_silence(true);
+    let mono = eac3_silence(false);
+    for compat in [Policy::Specification, Policy::Reference] {
+        let opts = DecoderOptions {
+            compat,
+            noise: NoiseMode::Off,
+            ..Default::default()
+        };
+        let mut decoder = Decoder::new().with_options(opts);
+        let mut out = AudioFrame::default();
+        let first = decoder.decode(&stereo, &mut out).unwrap();
+        assert!(first.features.coupling);
+        assert!(first.concealment.is_clean(), "{first:?}");
+        let second = decoder.decode(&mono, &mut out).unwrap();
+        let mut fresh = AudioFrame::default();
+        let expected = Decoder::new()
+            .with_options(opts)
+            .decode(&mono, &mut fresh)
+            .unwrap();
+        assert!(expected.concealment.is_clean(), "{expected:?}");
+        assert_eq!(second, expected);
+        assert_eq!(out.planes, fresh.planes);
+    }
+}
+
 #[test]
 fn eac3_truncation_and_substream_errors() {
     let mut dec = Decoder::new();
