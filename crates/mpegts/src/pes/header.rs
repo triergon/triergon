@@ -25,8 +25,7 @@ impl<'a> PacketPrefix<'a> {
     }
 
     pub(crate) fn declared_total(self) -> Option<usize> {
-        let length = usize::from(self.packet_length());
-        (length != 0).then_some(HeaderTarget::PACKET_PREFIX.bytes() + length)
+        declared_total(self.packet_length())
     }
 
     #[inline]
@@ -42,6 +41,10 @@ impl<'a> PacketPrefix<'a> {
         }
         Ok(total)
     }
+}
+
+pub(crate) fn declared_total(length: u16) -> Option<usize> {
+    (length != 0).then_some(HeaderTarget::PACKET_PREFIX.bytes() + usize::from(length))
 }
 
 /// The next complete grammar boundary in a staged PES header.
@@ -175,8 +178,8 @@ pub(crate) fn parse_timed_header(
     if used > maximum || work.remaining() < used as u64 + 3 {
         return None;
     }
-    let length = usize::from(u16::from_be_bytes([prefix[4], prefix[5]]));
-    let declared = (length != 0).then_some(length + HeaderTarget::PACKET_PREFIX.bytes());
+    let length = u16::from_be_bytes([prefix[4], prefix[5]]);
+    let declared = declared_total(length);
     if declared.is_some_and(|total| total < used || total > maximum) {
         return None;
     }
@@ -191,7 +194,7 @@ pub(crate) fn parse_timed_header(
     Some((
         PesHeader {
             stream_id: prefix[3],
-            declared_packet_length: u16::from_be_bytes([prefix[4], prefix[5]]),
+            declared_packet_length: length,
             pts_raw33,
             dts_raw33,
             data_alignment_indicator: prefix[6] & 4 != 0,

@@ -490,7 +490,7 @@ fn diagnostic_header(raw: &[u8], pid: u16, start: usize) -> Option<CarrierHeader
 enum FaultPhase {
     CheckEnvelope = 0,
     CheckPrefix = 1,
-    CheckLength = 2,
+    CheckLength(u16) = 2,
     CheckFlags = 3,
     CheckTimestamp = 4,
     ReserveHeaderRange = 5,
@@ -856,23 +856,21 @@ impl TransportFaultJob {
                 }
                 FaultPhase::CheckPrefix => {
                     let minimum = if OPCR_VIEW { 14 } else { 9 };
-                    if body.len() < minimum
-                        || crate::pes::PacketPrefix::read(body)
-                            .is_none_or(|prefix| prefix.stream_id() != stream_id::VIDEO_FIRST)
-                    {
-                        return Err(Error::Unsupported(if OPCR_VIEW {
-                            "rejected carrier lacks a complete AVC PES header"
-                        } else {
-                            "selected diagnostic PES prefix unobserved"
-                        }));
+                    let unusable = Error::Unsupported(if OPCR_VIEW {
+                        "rejected carrier lacks a complete AVC PES header"
+                    } else {
+                        "selected diagnostic PES prefix unobserved"
+                    });
+                    let prefix = crate::pes::PacketPrefix::read(body)
+                        .filter(|prefix| prefix.stream_id() == stream_id::VIDEO_FIRST)
+                        .ok_or(unusable)?;
+                    if body.len() < minimum {
+                        return Err(unusable);
                     }
-                    FaultPhase::CheckLength
+                    FaultPhase::CheckLength(prefix.packet_length())
                 }
-                FaultPhase::CheckLength => {
-                    if crate::pes::PacketPrefix::read(body)
-                        .and_then(crate::pes::PacketPrefix::declared_total)
-                        != Some(body.len())
-                    {
+                FaultPhase::CheckLength(length) => {
+                    if crate::pes::declared_total(length) != Some(body.len()) {
                         return Err(Error::Unsupported(if OPCR_VIEW {
                             "rejected carrier does not contain one complete finite PES"
                         } else {
