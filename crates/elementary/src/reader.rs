@@ -31,6 +31,18 @@ pub trait Format: Syntax {}
 /// Bytes a sync scan examines before it drops what it has passed.
 const SCAN_CHUNK: usize = 4096;
 
+#[derive(Clone, Copy)]
+enum SyncSearch {
+    Opening { scanned: u64 },
+    AfterFrame { end: usize },
+}
+
+enum SyncResult<H> {
+    Header(H),
+    DropPrefix,
+    End,
+}
+
 /// What follows a phase that consumes bytes.
 #[derive(Clone, Copy, Debug)]
 enum Then<H> {
@@ -634,77 +646,99 @@ impl<F: Format> Reader<F> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Next> {
-        loop {
-            if scanned + at as u64 > self.limits.sync_scan_bytes {
-                return Err(Error::Policy("no frame sync within the scan limit"));
+        let outcome = self.scan_headers(&mut at, SyncSearch::Opening { scanned }, work, cancel)?;
+        let then = match outcome {
+            Flow::Wait(wait) => {
+                self.phase = Phase::Sync { at, scanned };
+                return Ok(Flow::Wait(wait));
             }
-            if at >= SCAN_CHUNK {
-                // Drop what the scan has passed: a candidate needs only what follows it.
-                self.phase = Phase::Discard {
-                    left: at as u64,
-                    then: Then::Sync {
-                        scanned: scanned + at as u64,
-                    },
-                };
-                return Ok(Flow::Ready(None));
-            }
-            let at_end = match self.need(at + F::PROBE, work, cancel)? {
-                Flow::Wait(wait) => {
-                    self.phase = Phase::Sync { at, scanned };
-                    return Ok(Flow::Wait(wait));
+            Flow::Ready(SyncResult::End) => return self.sync_exhausted(),
+            Flow::Ready(SyncResult::DropPrefix) => Then::Sync {
+                scanned: scanned + at as u64,
+            },
+            Flow::Ready(SyncResult::Header(header)) => {
+                if let Some(seeking) = self.seeking.as_mut() {
+                    seeking.scanned += scanned + at as u64;
                 }
-                Flow::Ready(_) => self.input.ended(),
-            };
+                Then::Found(header)
+            }
+        };
+        self.phase = if at == 0 {
+            Self::resume(then)
+        } else {
+            Phase::Discard {
+                left: at as u64,
+                then,
+            }
+        };
+        Ok(Flow::Ready(None))
+    }
+
+    /// Search for a confirmed header without consuming the input in the view.
+    #[inline(never)]
+    fn scan_headers(
+        &mut self,
+        at: &mut usize,
+        search: SyncSearch,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Flow<SyncResult<F::Header>>> {
+        let (depth, limit, first, refusal) = match search {
+            SyncSearch::Opening { scanned } => (
+                F::CONFIRM,
+                self.limits.sync_scan_bytes.saturating_sub(scanned),
+                0,
+                "no frame sync within the scan limit",
+            ),
+            SyncSearch::AfterFrame { end } => (
+                1,
+                self.limits.sync_scan_bytes,
+                end,
+                "frame sync lost beyond the scan limit",
+            ),
+        };
+        loop {
+            if (*at - first) as u64 > limit {
+                return Err(Error::Policy(refusal));
+            }
+            if matches!(search, SyncSearch::Opening { .. }) && *at >= SCAN_CHUNK {
+                return Ok(Flow::Ready(SyncResult::DropPrefix));
+            }
+            if let Flow::Wait(wait) = self.need(*at + F::PROBE, work, cancel)? {
+                return Ok(Flow::Wait(wait));
+            }
+            let at_end = self.input.ended();
             let view = self.input.view();
-            let candidate = match scan(view, at, F::SYNC, work) {
+            let candidate = match scan(view, *at, F::SYNC, work) {
                 Scan::Found(candidate) => candidate,
                 Scan::Passed(next) if next < view.len() || !at_end => {
-                    at = next;
+                    *at = next;
                     continue;
                 }
-                Scan::Passed(_) => return self.sync_exhausted(),
-                Scan::Spent => {
-                    self.phase = Phase::Sync { at, scanned };
-                    return Ok(Flow::Wait(Wait::Yield));
-                }
+                Scan::Passed(_) => return Ok(Flow::Ready(SyncResult::End)),
+                Scan::Spent => return Ok(Flow::Wait(Wait::Yield)),
             };
+            *at = candidate;
             let header = match self.format.probe(&view[candidate..]) {
                 Probe::Header(header) if F::SEQUENCE_CLOCK_HZ != 0 || self.continues(&header) => {
                     header
                 }
                 Probe::Short if !at_end => {
-                    at = candidate;
                     if let Flow::Wait(wait) = self.need(candidate + F::PROBE, work, cancel)? {
-                        self.phase = Phase::Sync { at, scanned };
                         return Ok(Flow::Wait(wait));
                     }
                     continue;
                 }
                 _ => {
-                    at = candidate + 1;
+                    *at += 1;
                     continue;
                 }
             };
-            match self.chain(view, candidate, header, F::CONFIRM, at_end) {
-                Ok(true) => {
-                    self.phase = if candidate == 0 {
-                        Phase::Found(header)
-                    } else {
-                        Phase::Discard {
-                            left: candidate as u64,
-                            then: Then::Found(header),
-                        }
-                    };
-                    if let Some(seeking) = self.seeking.as_mut() {
-                        seeking.scanned += scanned + candidate as u64;
-                    }
-                    return Ok(Flow::Ready(None));
-                }
-                Ok(false) => at = candidate + 1,
+            match self.chain(view, candidate, header, depth, at_end) {
+                Ok(true) => return Ok(Flow::Ready(SyncResult::Header(header))),
+                Ok(false) => *at += 1,
                 Err(len) => {
-                    at = candidate;
                     if let Flow::Wait(wait) = self.need(len, work, cancel)? {
-                        self.phase = Phase::Sync { at, scanned };
                         return Ok(Flow::Wait(wait));
                     }
                 }
@@ -1165,60 +1199,16 @@ impl<F: Format> Reader<F> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Flow<Option<usize>>> {
-        let mut q = cut.gap.max(end + 1);
-        loop {
-            if (q - end) as u64 > self.limits.sync_scan_bytes {
-                return Err(Error::Policy("frame sync lost beyond the scan limit"));
+        let mut at = cut.gap.max(end + 1);
+        let outcome = self.scan_headers(&mut at, SyncSearch::AfterFrame { end }, work, cancel)?;
+        Ok(match outcome {
+            Flow::Ready(SyncResult::Header(_)) => Flow::Ready(Some(at)),
+            Flow::Ready(SyncResult::End | SyncResult::DropPrefix) => Flow::Ready(None),
+            Flow::Wait(wait) => {
+                cut.gap = at;
+                Flow::Wait(wait)
             }
-            let at_end = match self.need(q + F::PROBE, work, cancel)? {
-                Flow::Wait(wait) => {
-                    cut.gap = q;
-                    return Ok(Flow::Wait(wait));
-                }
-                Flow::Ready(_) => self.input.ended(),
-            };
-            let view = self.input.view();
-            let candidate = match scan(view, q, F::SYNC, work) {
-                Scan::Found(candidate) => candidate,
-                Scan::Passed(next) if next < view.len() || !at_end => {
-                    q = next;
-                    continue;
-                }
-                Scan::Passed(_) => return Ok(Flow::Ready(None)),
-                Scan::Spent => {
-                    cut.gap = q;
-                    return Ok(Flow::Wait(Wait::Yield));
-                }
-            };
-            let header = match self.format.probe(&view[candidate..]) {
-                Probe::Header(header) if F::SEQUENCE_CLOCK_HZ != 0 || self.continues(&header) => {
-                    header
-                }
-                Probe::Short if !at_end => {
-                    q = candidate;
-                    if let Flow::Wait(wait) = self.need(candidate + F::PROBE, work, cancel)? {
-                        cut.gap = q;
-                        return Ok(Flow::Wait(wait));
-                    }
-                    continue;
-                }
-                _ => {
-                    q = candidate + 1;
-                    continue;
-                }
-            };
-            match self.chain(view, candidate, header, 1, at_end) {
-                Ok(true) => return Ok(Flow::Ready(Some(candidate))),
-                Ok(false) => q = candidate + 1,
-                Err(len) => {
-                    q = candidate;
-                    if let Flow::Wait(wait) = self.need(len, work, cancel)? {
-                        cut.gap = q;
-                        return Ok(Flow::Wait(wait));
-                    }
-                }
-            }
-        }
+        })
     }
 
     /// Deliver, skip or land on a delimited unit.
