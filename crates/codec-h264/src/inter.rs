@@ -1243,6 +1243,16 @@ struct ListPos<'r> {
     parity: Structure,
 }
 
+impl<'r> ListPos<'r> {
+    /// Reference plane `k` (0 luma, 1 Cb, 2 Cr) as this list's frame or field reads it.
+    #[inline(always)]
+    fn plane(&self, k: usize) -> PlaneRef<'r> {
+        let fb = self.fb;
+        let size = &fb.planes[k.min(1)];
+        PlaneRef::new(&fb.planes[k].data, size.width, size.height, self.parity)
+    }
+}
+
 fn list_pos<'r>(g: &MbGeom, p: &PartMv, list: usize, rp: &RefPic, fb: &'r FrameBuf) -> ListPos<'r> {
     let [mvx, mvy] = p.mv[list];
     let xa = (g.mbx * 16) as i32 + p.x;
@@ -1275,13 +1285,7 @@ fn list_pos<'r>(g: &MbGeom, p: &PartMv, list: usize, rp: &RefPic, fb: &'r FrameB
 /// at a full-sample position inside it, else interpolated into `tmp` (stride 16).
 #[inline]
 fn luma_src<'a>(lp: &ListPos<'a>, w: usize, h: usize, tmp: &'a mut [u8; 256]) -> (&'a [u8], usize) {
-    let fb = lp.fb;
-    let r = PlaneRef::new(
-        &fb.planes[0].data,
-        fb.planes[0].width,
-        fb.planes[0].height,
-        lp.parity,
-    );
+    let r = lp.plane(0);
     if lp.fx == 0
         && lp.fy == 0
         && lp.xi >= 0
@@ -1305,13 +1309,7 @@ fn chroma_src<'a>(
     h: usize,
     tmp: &'a mut [u8; 64],
 ) -> (&'a [u8], usize) {
-    let fb = lp.fb;
-    let plane: &'a [u8] = if k == 0 {
-        &fb.planes[1].data
-    } else {
-        &fb.planes[2].data
-    };
-    let r = PlaneRef::new(plane, fb.planes[1].width, fb.planes[1].height, lp.parity);
+    let r = lp.plane(1 + k);
     if lp.cfx == 0
         && lp.cfy == 0
         && lp.xc >= 0
@@ -1330,27 +1328,33 @@ fn chroma_src<'a>(
 /// (stride 16).
 #[inline]
 fn luma_scratch(lp: &ListPos<'_>, w: usize, h: usize, tmp: &mut [u8; 256]) {
-    let fb = lp.fb;
-    let r = PlaneRef::new(
-        &fb.planes[0].data,
-        fb.planes[0].width,
-        fb.planes[0].height,
-        lp.parity,
+    luma_mc(
+        &lp.plane(0),
+        lp.xi,
+        lp.yi,
+        lp.fx,
+        lp.fy,
+        w,
+        h,
+        &mut tmp[..],
+        16,
     );
-    luma_mc(&r, lp.xi, lp.yi, lp.fx, lp.fy, w, h, &mut tmp[..], 16);
 }
 
 /// Chroma prediction of one list for plane `k`, packed (stride `w`) into `tmp`.
 #[inline]
 fn chroma_packed(lp: &ListPos<'_>, k: usize, w: usize, h: usize, tmp: &mut [u8; 64]) {
-    let fb = lp.fb;
-    let plane = if k == 0 {
-        &fb.planes[1].data
-    } else {
-        &fb.planes[2].data
-    };
-    let r = PlaneRef::new(plane, fb.planes[1].width, fb.planes[1].height, lp.parity);
-    chroma_mc(&r, lp.xc, lp.yc, lp.cfx, lp.cfy, w, h, &mut tmp[..], w);
+    chroma_mc(
+        &lp.plane(1 + k),
+        lp.xc,
+        lp.yc,
+        lp.cfx,
+        lp.cfy,
+        w,
+        h,
+        &mut tmp[..],
+        w,
+    );
 }
 
 /// Motion-compensated prediction of one block (8.4.2.2) with weighted sample prediction
@@ -1436,15 +1440,8 @@ fn mc_part<'r, F: Fn(usize) -> &'r FrameBuf, O: McOut>(
     let list = usize::from(p.refs[0].is_none());
     let Some(rp) = &p.refs[list] else { return };
     let lp = list_pos(&g, p, list, rp, refbuf(rp.idx));
-    let fb = lp.fb;
-    let ry = PlaneRef::new(
-        &fb.planes[0].data,
-        fb.planes[0].width,
-        fb.planes[0].height,
-        lp.parity,
-    );
     luma_mc(
-        &ry,
+        &lp.plane(0),
         lp.xi,
         lp.yi,
         lp.fx,
@@ -1455,20 +1452,8 @@ fn mc_part<'r, F: Fn(usize) -> &'r FrameBuf, O: McOut>(
         sy,
     );
     if chroma {
-        let rcb = PlaneRef::new(
-            &fb.planes[1].data,
-            fb.planes[1].width,
-            fb.planes[1].height,
-            lp.parity,
-        );
-        let rcr = PlaneRef::new(
-            &fb.planes[2].data,
-            fb.planes[1].width,
-            fb.planes[1].height,
-            lp.parity,
-        );
         chroma_mc(
-            &rcb,
+            &lp.plane(1),
             lp.xc,
             lp.yc,
             lp.cfx,
@@ -1479,7 +1464,7 @@ fn mc_part<'r, F: Fn(usize) -> &'r FrameBuf, O: McOut>(
             sc,
         );
         chroma_mc(
-            &rcr,
+            &lp.plane(2),
             lp.xc,
             lp.yc,
             lp.cfx,
