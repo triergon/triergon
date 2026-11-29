@@ -641,3 +641,18 @@ fn cff_faces_list_freetype_charmaps_in_its_order() {
     );
     assert_eq!(names.encoding(), CharEncoding::Unicode);
 }
+
+#[test]
+fn matching_an_unsigned_weight_has_the_same_score_in_checked_builds() {
+    let font = parse(&font(
+        b"\0\x01\0\0",
+        &truetype_tables(400, 0, "Test Sans", "Regular"),
+    ));
+    let request = Request {
+        family: "Test Sans",
+        weight: u32::MAX,
+        slant: 0,
+        character: None,
+    };
+    assert_eq!(FaceInfo::new(&font).score(&request), 16_777_067);
+}

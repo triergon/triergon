@@ -169,7 +169,7 @@ version 1 reads as no subtables. `kerning_pairs` lists the pairs.
 fonts it loads itself. A `Request` carries the family, the weight and slant of
 libass's font description (700 for the ASS bold values 1 and -1, 100 for the
 italic value 1, other values unsigned) and optionally a code the face's text
-charmap must map. Family names match ignoring ASCII case; a full or PostScript
+charmap must map. The weight product wraps at 32 bits. Family names match ignoring ASCII case; a full or PostScript
 name match ends the search. `FaceInfo::has_family_name` tells the faces libass
 registers at all.
 

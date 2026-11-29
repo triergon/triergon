@@ -131,7 +131,8 @@ impl<'a> FaceInfo<'a> {
     /// The distance from `request`: 1 for an upright face asked to be italic, 4 for
     /// an italic face asked to be upright, plus 73/256 of the weight difference. A
     /// face not flagged bold counts as 120 heavier when the request is more than 150
-    /// heavier, since the renderer emboldens it.
+    /// heavier, since the renderer emboldens it. The weight product wraps
+    /// as an unsigned 32-bit value.
     pub fn score(&self, request: &Request<'_>) -> u32 {
         let slant = match (request.italic(), self.italic) {
             (true, false) => 1,
@@ -144,7 +145,7 @@ impl<'a> FaceInfo<'a> {
         } else {
             self.weight
         };
-        slant + 73 * wanted.abs_diff(weight) / 256
+        slant + wanted.abs_diff(weight).wrapping_mul(73) / 256
     }
 
     /// Whether the face maps `code` in its text charmap, looked up unchanged.
