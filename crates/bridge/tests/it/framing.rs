@@ -2,8 +2,8 @@
 //! is checked against.
 //!
 //! [`AccessUnits`]: triergon_framing::compat::nal::access::AccessUnits
-use crate::support::off;
-use triergon_core::{Budget, SourceLocation, WorkBudget};
+use crate::support::{View, byte_input, index_job, off, run_index, run_open};
+use triergon_core::{Budget, SourceCapabilities, SourceId, SourceLocation, WorkBudget};
 use triergon_framing::{
     BuildStep,
     avc::{AvcConfigLimits, AvcConfigParser, AvcConfigSource},
@@ -12,11 +12,50 @@ use triergon_framing::{
     },
     hevc::{HvcConfigLimits, HvcConfigParser, HvcConfigSource},
 };
-use triergon_isobmff::{Limits, Next, movie::EntryLayout};
-use triergon_playback::mp4::Mp4Packet;
+use triergon_isobmff::{Limits, Next, config::ConfigurationLimits, movie::EntryLayout};
+use triergon_playback::{
+    ByteSource, Engine, SourceOwner,
+    mp4::{Mp4Open, Mp4Packet, OpenLimits, PlanLimits},
+};
 
 /// Steps a fixture is allowed before a test calls it stalled.
 const STEPS: usize = 2_000_000;
+
+pub(crate) fn mp4_fixture_engine(
+    pool: &Budget,
+    source: SourceId,
+    bytes: &[u8],
+    identify: bool,
+) -> (Engine, SourceOwner<ByteSource>) {
+    let capabilities = SourceCapabilities {
+        length: Some(bytes.len() as u64),
+        random_access: true,
+    };
+    let input = byte_input(pool, source, bytes, 4096, capabilities, 4096).unwrap();
+    let mut open = Mp4Open::new(input, OpenLimits::default()).unwrap();
+    run_open(&mut open, 17).unwrap();
+    let opened = open.finish().unwrap();
+    let mut job = index_job(&opened.movie, View::Source, PlanLimits::default()).unwrap();
+    run_index(&mut job, 17).unwrap();
+    let mut plan = job.finish().unwrap();
+    if identify {
+        assert!(
+            (0..STEPS).any(|_| {
+                plan.identify_tracks(ConfigurationLimits::default(), &mut WorkBudget::new(1))
+                    .unwrap()
+            }),
+            "MP4 fixture track identification stalled",
+        );
+    }
+    (
+        Engine::mp4(opened.input, plan, 1 << 20).unwrap(),
+        opened.source,
+    )
+}
+
+pub(crate) fn adts_frame_length(adts: &[u8]) -> usize {
+    (usize::from(adts[3] & 3) << 11) | (usize::from(adts[4]) << 3) | (usize::from(adts[5]) >> 5)
+}
 
 /// Frame the samples of an MP4 AVC or HEVC track as Annex B through
 /// `triergon-framing`, starting from the sample entry's avcC or hvcC box.

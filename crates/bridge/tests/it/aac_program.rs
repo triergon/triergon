@@ -1,11 +1,11 @@
 //! ADTS for an AudioSpecificConfig of channel configuration 0: its program config
 //! element opens the raw data block of the first frame published (ISO/IEC 14496-3,
 //! 1.A.4.3), written from the syntax of 4.4.1.1 independently of the bridges.
-use crate::framing::ready;
-use crate::support::{View, byte_input, collect, index_job, off, packets, run_index, run_open};
+use crate::framing::{adts_frame_length, mp4_fixture_engine, ready};
+use crate::support::{collect, off, packets};
 use triergon_bridge::aac::AacBridge;
 use triergon_core::container::{CodecId, MediaKind, PacketInfo, RandomAccess, TrackId, TrackInfo};
-use triergon_core::{Budget, Error, SourceCapabilities, SourceId, TimeBase, WorkBudget};
+use triergon_core::{Budget, Error, SourceId, TimeBase, WorkBudget};
 use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits};
 use triergon_framing::{
     BuildStep,
@@ -15,10 +15,7 @@ use triergon_isobmff::{
     Next,
     config::{AacConfigurationJob, ConfigurationLimits},
 };
-use triergon_playback::{
-    ByteSource, Engine, Output, Player, PlayerPolicy, Selection, SourceOwner,
-    mp4::{Mp4Open, Mp4Packet, OpenLimits, PlanLimits},
-};
+use triergon_playback::{Output, Player, PlayerPolicy, Selection, mp4::Mp4Packet};
 
 const ID: SourceId = SourceId(41);
 const PROGRAM_MOV: &[u8] =
@@ -78,45 +75,14 @@ fn fixture_element() -> Vec<u8> {
     element
 }
 
-fn frame_length(adts: &[u8]) -> usize {
-    (usize::from(adts[3] & 3) << 11) | (usize::from(adts[4]) << 3) | usize::from(adts[5] >> 5)
-}
-
 fn channel_configuration(adts: &[u8]) -> u8 {
     ((adts[2] & 1) << 2) | (adts[3] >> 6)
-}
-
-fn fixture_engine(pool: &Budget, identify: bool) -> (Engine, SourceOwner<ByteSource>) {
-    let capabilities = SourceCapabilities {
-        length: Some(PROGRAM_MOV.len() as u64),
-        random_access: true,
-    };
-    let mut open = Mp4Open::new(
-        byte_input(pool, ID, PROGRAM_MOV, 4096, capabilities, 4096).unwrap(),
-        OpenLimits::default(),
-    )
-    .unwrap();
-    run_open(&mut open, 17).unwrap();
-    let opened = open.finish().unwrap();
-    let mut job = index_job(&opened.movie, View::Source, PlanLimits::default()).unwrap();
-    run_index(&mut job, 17).unwrap();
-    let mut plan = job.finish().unwrap();
-    if identify {
-        while !plan
-            .identify_tracks(ConfigurationLimits::default(), &mut WorkBudget::new(1))
-            .unwrap()
-        {}
-    }
-    (
-        Engine::mp4(opened.input, plan, 1 << 20).unwrap(),
-        opened.source,
-    )
 }
 
 #[test]
 fn access_units_open_the_first_frame_of_a_program_configuration_with_its_element() {
     let pool = Budget::new(64 << 20).unwrap();
-    let (engine, source) = fixture_engine(&pool, true);
+    let (engine, source) = mp4_fixture_engine(&pool, ID, PROGRAM_MOV, true);
     let track = (0..engine.track_count())
         .map(|index| engine.track(index).unwrap())
         .find(|track| track.codec() == CodecId::Aac)
@@ -138,7 +104,7 @@ fn access_units_open_the_first_frame_of_a_program_configuration_with_its_element
         let unit = ready(|work| job.step(work, &off()).unwrap());
         let adts = unit.payload();
         assert_eq!(channel_configuration(adts), 0);
-        assert_eq!(frame_length(adts), adts.len());
+        assert_eq!(adts_frame_length(adts), adts.len());
         if frames == 0 {
             assert_eq!(&adts[7..20], element.as_slice());
             assert_eq!(&adts[20..], packet.payload());
@@ -191,7 +157,7 @@ fn fixture_bridge(pool: &Budget, packet: &Mp4Packet) -> AacBridge {
 #[test]
 fn aac_bridge_opens_its_first_published_frame_with_the_program_config_element() {
     let pool = Budget::new(64 << 20).unwrap();
-    let (engine, source) = fixture_engine(&pool, false);
+    let (engine, source) = mp4_fixture_engine(&pool, ID, PROGRAM_MOV, false);
     let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
     let out = collect(&mut player, 17).unwrap();
     let audio: Vec<_> = packets(&out)
@@ -212,7 +178,7 @@ fn aac_bridge_opens_its_first_published_frame_with_the_program_config_element() 
     let first = ready(|work| job.step(work, &off()).unwrap());
     let adts = first.bytes();
     assert_eq!(channel_configuration(adts), 0);
-    assert_eq!(frame_length(adts), adts.len());
+    assert_eq!(adts_frame_length(adts), adts.len());
     assert_eq!(&adts[7..20], element.as_slice());
     assert_eq!(&adts[20..], audio[0].source.payload.as_ref());
     assert_eq!(
@@ -343,7 +309,7 @@ fn the_program_element_is_realigned_and_sent_once() {
     // A dropped job leaves the element to the next.
     drop(units.packet(&first).unwrap());
     let adts = frame(&mut units, &first);
-    assert_eq!(frame_length(&adts), 7 + element.len() + first.0.len());
+    assert_eq!(adts_frame_length(&adts), 7 + element.len() + first.0.len());
     assert_eq!(&adts[7..15], element.as_slice());
     assert_eq!(&adts[15..], first.0.as_slice());
     assert_eq!(&frame(&mut units, &second)[7..], second.0.as_slice());

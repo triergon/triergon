@@ -1,14 +1,10 @@
-use crate::framing::{annex_b, annex_b_session, ready};
-use crate::support::{View, byte_input, collect, index_job, off, run_index, run_open};
+use crate::framing::{adts_frame_length, annex_b, annex_b_session, mp4_fixture_engine, ready};
+use crate::support::{collect, off};
 use triergon_core::container::{CodecId, PacketInfo, TrackInfo};
-use triergon_core::{Budget, SourceCapabilities, SourceId, WorkBudget};
+use triergon_core::{Budget, SourceId, WorkBudget};
 use triergon_framing::BuildStep;
 use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits};
-use triergon_isobmff::config::ConfigurationLimits;
-use triergon_playback::{
-    Engine, Event, Player, PlayerPolicy, Selection,
-    mp4::{Mp4Event, Mp4Open, OpenLimits, PlanLimits},
-};
+use triergon_playback::{Event, Player, PlayerPolicy, Selection, mp4::Mp4Event};
 
 const ID: SourceId = SourceId(173);
 
@@ -16,25 +12,7 @@ const ID: SourceId = SourceId(173);
 fn access_units_frame_mp4_avc_as_annex_b_and_aac_as_adts() {
     let raw = include_bytes!("../../../playback/tests/fixtures/mp4/encoded-avc-aac-front.mp4");
     let pool = Budget::new(64 << 20).unwrap();
-    let capabilities = SourceCapabilities {
-        length: Some(raw.len() as u64),
-        random_access: true,
-    };
-    let mut open = Mp4Open::new(
-        byte_input(&pool, ID, raw, 4096, capabilities, 4096).unwrap(),
-        OpenLimits::default(),
-    )
-    .unwrap();
-    run_open(&mut open, 17).unwrap();
-    let opened = open.finish().unwrap();
-    let mut job = index_job(&opened.movie, View::Source, PlanLimits::default()).unwrap();
-    run_index(&mut job, 17).unwrap();
-    let mut plan = job.finish().unwrap();
-    while !plan
-        .identify_tracks(ConfigurationLimits::default(), &mut WorkBudget::new(1))
-        .unwrap()
-    {}
-    let engine = Engine::mp4(opened.input, plan, 1 << 20).unwrap();
+    let (engine, source) = mp4_fixture_engine(&pool, ID, raw, true);
     let mut units = (0..engine.track_count())
         .map(|index| {
             let track = engine.track(index).unwrap();
@@ -51,13 +29,7 @@ fn access_units_frame_mp4_avc_as_annex_b_and_aac_as_adts() {
         units.iter().map(|(_, codec, _)| *codec).collect::<Vec<_>>(),
         [CodecId::H264, CodecId::Aac]
     );
-    let mut player = Player::new(
-        engine,
-        opened.source,
-        Selection::All,
-        PlayerPolicy::default(),
-    )
-    .unwrap();
+    let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
     let out = collect(&mut player, 17).unwrap();
     let mut session = None;
     let (mut video, mut audio) = (0, 0);
@@ -92,10 +64,7 @@ fn access_units_frame_mp4_avc_as_annex_b_and_aac_as_adts() {
             let adts = unit.payload();
             assert_eq!(adts.len(), payload.len() + 7);
             assert_eq!((adts[0], adts[1] & 0xf6), (0xff, 0xf0));
-            let length = (usize::from(adts[3] & 3) << 11)
-                | (usize::from(adts[4]) << 3)
-                | usize::from(adts[5] >> 5);
-            assert_eq!(length, adts.len());
+            assert_eq!(adts_frame_length(adts), adts.len());
             assert_eq!(&adts[7..], payload);
             audio += 1;
         }
@@ -107,21 +76,8 @@ fn access_units_frame_mp4_avc_as_annex_b_and_aac_as_adts() {
 fn access_units_take_a_packet_of_a_track_without_a_record_as_it_is() {
     let raw = include_bytes!("../../../playback/tests/fixtures/mp4/encoded-avc-aac-front.mp4");
     let pool = Budget::new(64 << 20).unwrap();
-    let capabilities = SourceCapabilities {
-        length: Some(raw.len() as u64),
-        random_access: true,
-    };
-    let mut open = Mp4Open::new(
-        byte_input(&pool, ID, raw, 4096, capabilities, 4096).unwrap(),
-        OpenLimits::default(),
-    )
-    .unwrap();
-    run_open(&mut open, 17).unwrap();
-    let opened = open.finish().unwrap();
-    let mut job = index_job(&opened.movie, View::Source, PlanLimits::default()).unwrap();
-    run_index(&mut job, 17).unwrap();
     // Without identification an `mp4a` track names no codec and no record.
-    let engine = Engine::mp4(opened.input, job.finish().unwrap(), 1 << 20).unwrap();
+    let (engine, source) = mp4_fixture_engine(&pool, ID, raw, false);
     let audio = (0..engine.track_count())
         .map(|index| engine.track(index).unwrap())
         .find(|track| track.codec() == CodecId::Other)
@@ -133,13 +89,7 @@ fn access_units_take_a_packet_of_a_track_without_a_record_as_it_is() {
         BuildStep::Complete
     ));
     let id = audio.id();
-    let mut player = Player::new(
-        engine,
-        opened.source,
-        Selection::All,
-        PlayerPolicy::default(),
-    )
-    .unwrap();
+    let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default()).unwrap();
     let out = collect(&mut player, 17).unwrap();
     let packet = out
         .iter()
