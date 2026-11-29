@@ -28,13 +28,13 @@ pub struct QueueLimits {
 }
 
 impl QueueLimits {
-    /// About two seconds of high-rate video access units.
+    /// Hold at most 120 video access units, up to 32 MiB total and 16 MiB each.
     pub const VIDEO: Self = Self {
         units: 120,
         bytes: 32 << 20,
         unit_bytes: 16 << 20,
     };
-    /// About two seconds of audio frames at any selected codec rate.
+    /// Hold at most 256 audio access units, up to 4 MiB total and 1 MiB each.
     pub const AUDIO: Self = Self {
         units: 256,
         bytes: 4 << 20,
@@ -150,10 +150,6 @@ impl UnitQueue {
     pub(crate) fn is_empty(&self) -> bool {
         self.units.is_empty()
     }
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.units.len()
-    }
     pub(crate) fn clear(&mut self) {
         self.units.clear();
         self.bytes = VecDeque::new();
@@ -203,7 +199,7 @@ mod tests {
             "byte bound"
         );
         queue.push(&[3; 6], Some(3)).unwrap();
-        assert_eq!(queue.len(), 2);
+        assert_eq!(queue.units.len(), 2);
         queue.clear();
         assert!(queue.is_empty());
         queue.push(&[4; 8], None).unwrap();

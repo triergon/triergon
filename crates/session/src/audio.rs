@@ -1,10 +1,9 @@
 //! Audio lane: compressed frames in, clock-paced PCM out, by default interleaved stereo
 //! s16 ([`PcmForm`]).
 //!
-//! Each access unit is held until the sink clock is within `lead` of its PTS;
-//! `pull` then decodes exactly those units and returns their samples for
-//! the caller's device writer. A paused clock
-//! therefore yields nothing, and `flush` and `load` discard everything queued.
+//! `pull` decodes queued access units once their PTS is within `lead` of the
+//! sink clock. Units without a PTS are due immediately. `flush` and `load`
+//! discard the queue.
 use crate::Discard;
 use crate::SessionState;
 use crate::discard::decode_discarding;
@@ -241,7 +240,8 @@ impl<F: PcmForm> AudioSession<F> {
         }
     }
     /// Decode every queued unit that is due at `clock_ns` (PTS minus `lead_ns`
-    /// reached, or unknown PTS) into `out`. A sample-rate change, or a frame the form
+    /// reached, or unknown PTS) into `out`. With no clock all timestamps are due.
+    /// A sample-rate change, or a frame the form
     /// does not continue a block with, ends the block early so one block never mixes
     /// rates. Returns the units consumed. `lead_ns` applies as given; see
     /// [`DEFAULT_LEAD_NS`].
