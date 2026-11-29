@@ -232,6 +232,12 @@ fn crc_mismatch_is_reported_or_rejected() {
     );
     let decoded = AudioDecoder::decode(&mut Decoder::new(), &f, &mut out).unwrap();
     assert_eq!(decoded.concealment, Concealment::CHECKSUM_FAILED);
+    let mut ignore = Decoder::new().with_options(DecoderOptions {
+        crc: CrcPolicy::Ignore,
+        ..Default::default()
+    });
+    let decoded = AudioDecoder::decode(&mut ignore, &f, &mut out).unwrap();
+    assert_eq!(decoded.concealment, Concealment::CHECKSUM_UNVERIFIED);
     let mut strict = Decoder::new().with_options(DecoderOptions {
         crc: CrcPolicy::Reject,
         ..Default::default()

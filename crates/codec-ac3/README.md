@@ -28,7 +28,7 @@ fn decode_stream(stream: &[u8]) -> Result<(), DecodeError> {
 `Decoder::with_limits(Limits { live_storage_bytes })` gives the decoder its own storage
 pool and `Decoder::new_in(&budget)` charges a caller's `Budget`.
 `.with_options(DecoderOptions { crc, noise, compat })` selects the CRC policy
-(`CrcPolicy::Report` or `Reject`), the noise mode (`NoiseMode::Normal` or `Off`) and the
+(`CrcPolicy::Ignore`, `Report` or `Reject`), the noise mode (`NoiseMode::Normal` or `Off`) and the
 output conventions (`compat::ffmpeg::Policy`).
 `examples/decode_ac3.rs` writes interleaved f32le.
 
@@ -74,6 +74,7 @@ Further independent programs are skipped.
 - `CrcPolicy::Reject` refuses syncframes whose CRC fails with `DecodeError::CrcMismatch`,
   and a truncated AC-3 frame, whose CRC words are missing, with `DecodeError::Truncated`;
   `CrcPolicy::Report`, the default, decodes them and reports the failure.
+  `CrcPolicy::Ignore` leaves `FrameInfo::crc_ok` false and reports an unchecked checksum.
 - Not applied, as in FFmpeg: dialnorm, compr, transient pre-noise processing (parsed).
 - `FrameInfo::downmix` supplies complete stereo downmix gains for a multichannel
   program. The specification policy uses the independent substream's metadata.

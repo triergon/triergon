@@ -32,7 +32,7 @@ use trace::Trace;
 pub mod reference_trace {
     pub use crate::trace::{BlockTrace, FrameTrace, Trace};
 }
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
+pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, CrcPolicy, Error, Speaker};
 
 use compat::ffmpeg::Policy;
 use downmix::downmix_info;
@@ -52,20 +52,8 @@ const MAX_FRAME_BYTES: usize = 4096;
 /// Most syncframes the search for program 0's dependent substreams reads.
 const MAX_FRAMES_PER_AU: usize = 64;
 
-/// What to do with syncframes whose CRC does not check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum CrcPolicy {
-    /// Decodes and reports `crc_ok = false` when a checksum fails.
-    #[default]
-    Report,
-    /// Refuse an access unit whose CRC fails with [`DecodeError::CrcMismatch`], and an
-    /// AC-3 syncframe cut short, whose CRC words are missing, with
-    /// [`DecodeError::Truncated`].
-    Reject,
-}
-
 /// Decoder configuration. The default follows A/52 and reports failed CRCs.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct DecoderOptions {
     /// What to do with syncframes whose CRC does not check.
     pub crc: CrcPolicy,
@@ -73,6 +61,16 @@ pub struct DecoderOptions {
     pub noise: NoiseMode,
     /// Which output conventions to follow where A/52 leaves a choice.
     pub compat: Policy,
+}
+
+impl Default for DecoderOptions {
+    fn default() -> Self {
+        Self {
+            crc: CrcPolicy::Report,
+            noise: NoiseMode::default(),
+            compat: Policy::default(),
+        }
+    }
 }
 
 /// Storage limits of one decoder.
@@ -116,7 +114,7 @@ pub struct FrameInfo {
     pub dual_mono: bool,
     /// Number of syncframes decoded (independent substream 0 plus its dependents).
     pub substreams: usize,
-    /// False if any decoded syncframe failed its CRC check.
+    /// True when every decoded syncframe was checked and passed its CRC.
     pub crc_ok: bool,
     /// Reason for repeating the last decoded block (A/52 7.10).
     pub concealed: Option<DecodeError>,
@@ -345,12 +343,17 @@ impl Decoder {
             return self.conceal_truncated(&first, layout, rate, truncated, dialnorm, out);
         }
 
-        let crc_ok = self.check_crcs(au, &program)?;
+        let crc_ok = if self.opts.crc == CrcPolicy::Ignore {
+            None
+        } else {
+            Some(self.check_crcs(au, &program)?)
+        };
         self.prepare_output(out, &layout, rate, samples)?;
         let mut info = FrameInfo::new(&first, layout, rate);
-        info.crc_ok = crc_ok;
-        if !crc_ok {
-            info.concealment.insert(Concealment::CHECKSUM_FAILED);
+        match crc_ok {
+            Some(true) => info.crc_ok = true,
+            Some(false) => info.concealment.insert(Concealment::CHECKSUM_FAILED),
+            None => info.concealment.insert(Concealment::CHECKSUM_UNVERIFIED),
         }
         self.decode_substreams(au, &program, &maps, out, &mut info)?;
         self.remember_last_block(out, dual_mono);
