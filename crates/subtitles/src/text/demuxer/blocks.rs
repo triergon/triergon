@@ -36,7 +36,7 @@ pub(super) struct Blocks {
     start: Option<usize>,
     /// Whether the last run of line-break bytes in the block ended with CR.
     after_cr: bool,
-    ended: bool,
+    repeating: bool,
 }
 
 const CR: u8 = b'\r';
@@ -60,26 +60,37 @@ impl Blocks {
             cursor: 0,
             start: None,
             after_cr: false,
-            ended: false,
+            repeating: false,
         }
+    }
+
+    /// Offers the completed block again if its cue could not be stored.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn repeat(&mut self, span: Span) {
+        self.cursor = span.end;
+        self.start = Some(span.start);
+        self.repeating = true;
     }
 
     /// The next block, or `None` when `work` runs out first. Each byte scanned
     /// costs one unit.
     pub(super) fn next(&mut self, source: &[u8], work: &mut WorkBudget) -> Option<Block> {
         loop {
-            if self.ended {
-                return Some(Block::End);
+            if self.repeating {
+                self.repeating = false;
+                let end = self.cursor;
+                self.cursor += usize::from(source.get(end) == Some(&0));
+                return self
+                    .start
+                    .take()
+                    .map(|start| Block::Text(Span { start, end }));
             }
             let Some(start) = self.start else {
                 // Between blocks: skip line breaks.
                 let byte = source.get(self.cursor).copied().unwrap_or(0);
                 if byte == 0 {
-                    self.ended = true;
-                    return Some(Block::Text(Span {
-                        start: self.cursor,
-                        end: self.cursor,
-                    }));
+                    return Some(Block::End);
                 }
                 if is_break(byte) {
                     if !work.try_charge(1) {

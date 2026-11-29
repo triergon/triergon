@@ -110,7 +110,8 @@ the cue before it is dropped. `Reader::new` reads out-of-range time fields as FF
 AArch64 Linux. A UTF-16 SubRip document is converted as FFmpeg converts it. A document in
 another charset is FFmpeg's `sub_charenc` case: each cue's text converts on its own with
 `charset::CharsetJob` and the receiver repertoire, so a cue the charset refuses has no
-text and the others keep theirs.
+text and the others keep theirs. If the pool refuses a WebVTT cue entry, release
+storage and poll again. The reader keeps the block until it can store the cue.
 
 SubRip documents without cues need no cue storage.
 

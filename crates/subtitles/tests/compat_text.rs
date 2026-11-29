@@ -319,6 +319,40 @@ fn reader_limits_cancellation_and_zero_work() {
 }
 
 #[test]
+fn webvtt_retries_a_cue_when_its_entry_cannot_be_allocated() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let source = b"WEBVTT\n\n00:01.000 --> 00:02.000\nA\n\n00:02.000 --> 00:03.000\nB";
+    let source = Bytes::copy_from_slice(&pool, source).unwrap();
+    let mut reader = document::Reader::new(
+        &pool,
+        source,
+        document::Syntax::WebVtt,
+        document::Limits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let hold = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        reader.poll(&mut WorkBudget::new(256), &cancel),
+        Err(Error::Backpressure { .. })
+    ));
+    drop(hold);
+    let mut work = WorkBudget::new(256);
+    for (start, text) in [(1000, b"A"), (2000, b"B")] {
+        let document::Status::Ready(cue) = reader.poll(&mut work, &cancel).unwrap() else {
+            panic!("missing cue after retry");
+        };
+        assert_eq!(cue.start_ms, start);
+        assert_eq!(cue.duration_ms, 1000);
+        assert_eq!(cue.text.as_ref(), text);
+    }
+    assert!(matches!(
+        reader.poll(&mut work, &cancel),
+        Ok(document::Status::End)
+    ));
+}
+
+#[test]
 fn subrip_retries_the_final_text_freeze() {
     let pool = Budget::new(1 << 20).unwrap();
     let raw = b"1\n00:00:01,000 --> 00:00:02,000\nA\n00:00:02,000 --> 00:00:03,000\n\0";

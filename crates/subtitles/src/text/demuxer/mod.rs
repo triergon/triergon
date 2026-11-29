@@ -310,14 +310,20 @@ impl Reader {
                     loop {
                         match blocks.next(source, work) {
                             None => return Ok(Status::Yield),
-                            Some(Block::Text(span))
-                                if webvtt::block(
-                                    source,
-                                    span,
-                                    &mut self.entries,
-                                    self.timestamp_width,
-                                )? => {}
-                            Some(_) => break,
+                            Some(Block::End) => break,
+                            Some(Block::Text(span)) => match webvtt::block(
+                                source,
+                                span,
+                                &mut self.entries,
+                                self.timestamp_width,
+                            ) {
+                                Ok(true) => {}
+                                Ok(false) => break,
+                                Err(error) => {
+                                    blocks.repeat(span);
+                                    return Err(error);
+                                }
+                            },
                         }
                     }
                     self.text = Some(self.source.clone());
