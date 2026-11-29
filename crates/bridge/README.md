@@ -195,7 +195,14 @@ Matroska VobSub track's `vobsub_settings` reads its palette and canvas, or gives
 the receiver's defaults for a track without CodecPrivate; the DVD queue places
 pictures on that canvas.
 
-For normal delivery, use `MatroskaBitmapTrack::packet`. Use
+A container reader can supply a `triergon_core::container::PacketScope`, the
+track configuration and its format's own packet to the bitmap adapters.
+Use `MatroskaBitmapTrack::from_configuration` with `packet_from_source` or
+`dvb_packet_from_source`, and `Mp4DvdSetup::from_description` with
+`Mp4DvdTrack::packet_from_source`. A playback output exposes the scope
+through `packet_scope`.
+
+For normal delivery, use `MatroskaBitmapTrack::packet_from_source`. Use
 `MatroskaBitmapClockProbe` for a retained discovery prefix when the caller
 needs the demux-clock projection of those original packets. The constructor
 returns `Error::Policy` when the prefix exceeds the configured output count.
@@ -205,16 +212,19 @@ use std::sync::atomic::AtomicBool;
 use triergon_bridge::subtitles::bitmap::{PgsBridge, PgsOutput, PgsStep};
 use triergon_bridge::subtitles::matroska::{MatroskaBitmapSource, MatroskaBitmapTrack};
 use triergon_core::{Result, WorkBudget};
-use triergon_playback::Output;
+use triergon_core::container::{Delivery, PacketScope};
+use triergon_matroska::TypedPacket;
 
 fn submit_pgs(
     track: &MatroskaBitmapTrack,
     bridge: &mut PgsBridge<MatroskaBitmapSource>,
-    output: &Output,
+    source: PacketScope<'_>,
+    packet: &TypedPacket,
+    delivery: Delivery,
     sequence: u64,
     mut receive: impl FnMut(PgsOutput<MatroskaBitmapSource>),
 ) -> Result<()> {
-    let Some(packet) = track.packet(output, sequence)? else {
+    let Some(packet) = track.packet_from_source(source, packet, delivery, sequence)? else {
         return Ok(());
     };
     bridge.provide(packet).map_err(|rejected| rejected.error)?;

@@ -4,7 +4,8 @@ use crate::mp4::catalogue::{
 };
 use crate::{Engine, EngineStep, Event, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::container::MediaKind;
+pub use triergon_core::container::Delivery;
+use triergon_core::container::{MediaKind, PacketScope};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Budget, BudgetVec, Error, InputRequest, Step, Time, WorkBudget};
 use triergon_isobmff::compat::mov::packets::PacketCursor;
@@ -104,23 +105,6 @@ pub enum ClockChoice {
     /// The demux view's packet clocks, as FFmpeg's demuxers report them.
     Demux,
 }
-/// How a caller delivers an output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Delivery {
-    /// A source fact without a track, such as a configuration.
-    Source,
-    /// A packet of a track outside the selection.
-    Unselected,
-    /// A packet before the seek target: decode it, but do not present it.
-    DecodeOnly {
-        /// Seek target on the chosen playback clock. Decode the packet without presenting it.
-        until: Time,
-    },
-    /// A packet to present.
-    Present,
-    /// A packet without a presentation time on the player's clock.
-    UnknownTime,
-}
 /// Matches outputs by source, pool, session, epoch and generation.
 #[derive(Clone, Debug)]
 pub struct OutputScope {
@@ -180,6 +164,17 @@ impl Output {
     /// The budget the output's storage is charged to.
     pub fn pool(&self) -> &Budget {
         &self.scope.pool
+    }
+
+    /// Source, allocation pool and delivery epoch for a packet receiver.
+    #[inline]
+    pub fn packet_scope(&self) -> PacketScope<'_> {
+        PacketScope {
+            source: self.scope.source,
+            pool: &self.scope.pool,
+            generation: self.scope.generation,
+            epoch: self.scope.epoch,
+        }
     }
 
     /// The playback state this output belongs to.

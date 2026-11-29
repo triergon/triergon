@@ -6,7 +6,7 @@ use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::{
     bitmap::{DvdReceiver, DvdReceiverStep, PgsBridge, PgsQueueAction, PgsStep},
     caption::{CaptionBridge, CaptionStep, CaptionUnit, CaptionVideo},
-    mp4_dvd::Mp4DvdSetup,
+    mp4_dvd::{Mp4DvdSetup, SelectedSample},
     text::{TextBridge, TextSource, TextStep},
     ts::pgs::{PgsTsStep, PgsTsTrack},
     ts::teletext::{TeletextStep, TeletextTsBridge},
@@ -346,8 +346,17 @@ fn mp4_dvd_reaches_the_dvd_receiver() {
         .iter()
         .find(|o| mp4_packet(o).is_some_and(|p| p.configuration.track.handler == *b"subp"))
         .expect("subp packet");
-    let track_id = mp4_packet(first).unwrap().configuration.track.track_id;
-    let mut setup = Mp4DvdSetup::new(first, ConfigurationLimits::default()).unwrap();
+    let configuration = &mp4_packet(first).unwrap().configuration;
+    let track_id = configuration.track.track_id;
+    let mut setup = Mp4DvdSetup::from_description(
+        first.packet_scope(),
+        track_id,
+        configuration.track.handler,
+        configuration.revision,
+        &configuration.description,
+        ConfigurationLimits::default(),
+    )
+    .unwrap();
     let track = loop {
         if let Some(track) = setup.poll(&mut WorkBudget::new(8)).unwrap() {
             break track;
@@ -357,11 +366,27 @@ fn mp4_dvd_reaches_the_dvd_receiver() {
     let mut receiver = DvdReceiver::new(&b, track.scope(), track.config());
     let mut pictures = Vec::new();
     for (sequence, output) in outputs.iter().enumerate() {
-        let Some(input) = track.packet(output, sequence as u64).unwrap() else {
+        let Some(packet) = mp4_packet(output) else {
+            continue;
+        };
+        let Some(input) = track
+            .packet_from_source(
+                output.packet_scope(),
+                SelectedSample {
+                    track: packet.configuration.track.track_id,
+                    configuration: packet.configuration.revision,
+                    clock: packet.configuration.track.base,
+                    delivery: output.delivery(),
+                },
+                &packet.source,
+                sequence as u64,
+            )
+            .unwrap()
+        else {
             continue;
         };
         // Sample ordinals count from one.
-        let index = input.metadata.source.sample.ordinal - 1;
+        let index = input.metadata.sample.ordinal - 1;
         receiver
             .provide(input)
             .unwrap_or_else(|e| panic!("{:?}", e.error));

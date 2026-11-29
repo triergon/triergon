@@ -179,6 +179,10 @@ type.
 | `ColourDescription` | ITU-T H.273 primaries, transfer, matrix and `ColourRange`, chroma siting, `MasteringDisplay` (SMPTE ST 2086), `ContentLight` (CTA-861.3) |
 | `Sourced<T>`, `Origin` | a value with its provenance: `Container`, `Bitstream` or `SpecificationDefault` |
 
+Packet adapters can carry a `PacketScope` with the source, pool, input generation
+and delivery epoch, and a `Delivery` decision that distinguishes preroll, selected
+output and packets of an unselected track.
+
 A `ContainerReader` implements `source::InputReceiver`. Import that trait to call
 `provide`, `finish` or `fail` directly on a concrete reader. A `SourceReply`
 can answer any reader through `provide_to`.

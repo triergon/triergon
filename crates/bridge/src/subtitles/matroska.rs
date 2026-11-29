@@ -10,9 +10,9 @@ use crate::subtitles::{
 };
 pub use probe::{MatroskaBitmapClockProbe, MatroskaBitmapLiveClock};
 use std::sync::atomic::AtomicBool;
+use triergon_core::container::{Delivery, PacketScope};
 use triergon_core::{Budget, Bytes, Error, Result, SourceLocation, TimeBase, WorkBudget};
-use triergon_matroska::{Event as MkvEvent, Track, TypedPacket as Packet};
-use triergon_playback::{Delivery, Event, Output, TrackKey};
+use triergon_matroska::{Configuration, Track, TypedPacket as Packet};
 use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{Decoder, Options, Status};
 use triergon_subtitles::{compat, dvb, pgs::Clock};
@@ -138,14 +138,13 @@ pub struct MatroskaBitmapTrack {
 }
 
 impl MatroskaBitmapTrack {
-    /// Bind from a current player output, including a packet that restored
-    /// configuration after seeking. `track` is the Matroska TrackNumber.
-    pub fn new(output: &Output, track: u64) -> Result<Self> {
-        let configuration = match output.event() {
-            Event::Matroska(MkvEvent::Configuration(configuration)) => configuration,
-            Event::Matroska(MkvEvent::Packet(packet)) => &packet.configuration,
-            _ => return Err(Error::Invalid("Matroska bitmap configuration required")),
-        };
+    /// Binds the selected Matroska TrackNumber to its source configuration and
+    /// continuity. The supplied pool also charges the DVB configuration.
+    pub fn from_configuration(
+        source: PacketScope<'_>,
+        configuration: &Configuration,
+        track: u64,
+    ) -> Result<Self> {
         let (index, descriptor) = configuration
             .tracks()
             .iter()
@@ -162,7 +161,7 @@ impl MatroskaBitmapTrack {
                         "missing Matroska DVB subtitle initialization",
                     ))?;
                 Codec::Dvb(dvb::SourceConfiguration::from_matroska_private(
-                    output.pool(),
+                    source.pool,
                     &raw,
                     TimeBase::NANOSECONDS,
                 )?)
@@ -174,14 +173,14 @@ impl MatroskaBitmapTrack {
                 configuration: configuration.clone(),
                 track: index,
             },
-            pool: output.pool().clone(),
+            pool: source.pool.clone(),
             scope: BitmapScope {
-                source: output.source_id(),
+                source: source.source,
                 track,
-                generation: output.generation(),
+                generation: source.generation,
                 configuration: configuration.revision(),
             },
-            epoch: output.epoch(),
+            epoch: source.epoch,
             codec,
         })
     }
@@ -242,15 +241,6 @@ impl MatroskaBitmapTrack {
         ))
     }
 
-    /// Bind bare Matroska segments for the DVB receiver and retain container
-    /// timing, selection, preroll classification and BlockGroup metadata.
-    pub fn dvb_packet(&self, output: &Output, sequence: u64) -> Result<Option<MatroskaDvbPacket>> {
-        let config = self.check_dvb()?;
-        self.packet(output, sequence)?
-            .map(|input| self.bind_dvb(config, input))
-            .transpose()
-    }
-
     pub(super) fn check_dvb(&self) -> Result<&dvb::SourceConfiguration> {
         self.dvb_configuration()
             .ok_or(Error::Invalid("DVB packet requires a DVB track"))
@@ -296,53 +286,73 @@ impl MatroskaBitmapTrack {
         })
     }
 
-    /// Use the player's delivery check before feeding the receiver. Unselected
-    /// tracks are ignored and the original packet retains its exact clocks and
-    /// block metadata. Delivery is carried through decode so the caller can
-    /// keep preroll state without presenting it. The bitmap queue uses the
-    /// Matroska demuxer's compatibility clock before generic stream probing.
-    pub fn packet(
+    /// Takes a packet of the bound source, generation, configuration and track.
+    /// Another track or an unselected packet gives `None`; preroll stays marked
+    /// for decoding without presentation.
+    pub fn packet_from_source(
         &self,
-        output: &Output,
+        source: PacketScope<'_>,
+        packet: &Packet,
+        delivery: Delivery,
         sequence: u64,
     ) -> Result<Option<BitmapInput<MatroskaBitmapSource>>> {
-        let Some(packet) = self.selected_packet(output)? else {
+        if !self.check_source(source, packet, delivery)? {
             return Ok(None);
-        };
+        }
         self.make_input(
             packet,
-            output.delivery(),
+            delivery,
             sequence,
             MatroskaPacketTiming::demux(packet)?,
         )
         .map(Some)
     }
 
-    pub(super) fn selected_packet<'a>(&self, output: &'a Output) -> Result<Option<&'a Packet>> {
-        if output.delivery() == Delivery::Unselected
-            || output.event().track() != Some(TrackKey::Matroska(self.scope.track))
+    /// Binds a selected source packet's DVB segments and demux clock.
+    pub fn dvb_packet_from_source(
+        &self,
+        source: PacketScope<'_>,
+        packet: &Packet,
+        delivery: Delivery,
+        sequence: u64,
+    ) -> Result<Option<MatroskaDvbPacket>> {
+        let config = self.check_dvb()?;
+        self.packet_from_source(source, packet, delivery, sequence)?
+            .map(|input| self.bind_dvb(config, input))
+            .transpose()
+    }
+
+    fn check_source(
+        &self,
+        source: PacketScope<'_>,
+        packet: &Packet,
+        delivery: Delivery,
+    ) -> Result<bool> {
+        if delivery == Delivery::Unselected
+            || packet
+                .configuration
+                .tracks()
+                .get(packet.packet.track)
+                .is_none_or(|track| track.number != self.scope.track)
         {
-            return Ok(None);
+            return Ok(false);
         }
-        let Event::Matroska(MkvEvent::Packet(packet)) = output.event() else {
-            return Ok(None);
-        };
-        if output.source_id() != self.scope.source {
+        if source.source != self.scope.source {
             return Err(Error::SourceMismatch);
         }
-        if !output.belongs_to(&self.pool) {
+        if !source.pool.same_pool(&self.pool) {
             return Err(Error::ForeignPool);
         }
-        if output.generation() != self.scope.generation {
+        if source.generation != self.scope.generation {
             return Err(Error::StaleGeneration {
                 expected: self.scope.generation,
-                received: output.generation(),
+                received: source.generation,
             });
         }
-        if output.epoch() != self.epoch || !self.association.matches(packet) {
+        if source.epoch != self.epoch || !self.association.matches(packet) {
             return Err(Error::Invalid("Matroska bitmap configuration changed"));
         }
-        Ok(Some(packet))
+        Ok(true)
     }
 
     pub(super) fn make_input(

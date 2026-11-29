@@ -4,7 +4,20 @@ use crate::matroska::{MatroskaPacketTiming, PacketClock, ProbeTimeline, Timeline
 use crate::subtitles::bitmap::BitmapInput;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{BudgetVec, Error, Result, WorkBudget};
-use triergon_playback::Output;
+use triergon_matroska::{Event as MkvEvent, TypedPacket};
+use triergon_playback::{Event, Output};
+
+fn selected_packet<'a>(
+    track: &MatroskaBitmapTrack,
+    output: &'a Output,
+) -> Result<Option<&'a TypedPacket>> {
+    let Event::Matroska(MkvEvent::Packet(packet)) = output.event() else {
+        return Ok(None);
+    };
+    Ok(track
+        .check_source(output.packet_scope(), packet, output.delivery())?
+        .then_some(packet))
+}
 
 #[derive(Debug)]
 struct Row {
@@ -57,7 +70,7 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
             if !work.try_charge(1) {
                 return Ok(false);
             }
-            if let Some(packet) = self.track.selected_packet(output)? {
+            if let Some(packet) = selected_packet(self.track, output)? {
                 let mut next = self.clock;
                 let clock = next.push(self.rows.len(), MatroskaPacketTiming::demux(packet)?)?;
                 self.rows
@@ -92,7 +105,7 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
             .prefix
             .get(output_index)
             .ok_or(Error::Invalid("Matroska probe output index"))?;
-        let Some(packet) = self.track.selected_packet(output)? else {
+        let Some(packet) = selected_packet(self.track, output)? else {
             return Ok(None);
         };
         let Ok(index) = self
@@ -150,7 +163,7 @@ impl MatroskaBitmapLiveClock<'_> {
         output: &Output,
         sequence: u64,
     ) -> Result<Option<(BitmapInput<MatroskaBitmapSource>, Timeline)>> {
-        let Some(packet) = self.track.selected_packet(output)? else {
+        let Some(packet) = selected_packet(self.track, output)? else {
             return Ok(None);
         };
         let mut next = self.timeline;

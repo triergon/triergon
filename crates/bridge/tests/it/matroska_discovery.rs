@@ -214,13 +214,16 @@ fn matroska_discovery_stops_on_canvas_or_limits_and_replays_the_same_source() {
         );
 
         if prefix_packets != 0 {
-            let config = prefix
+            let (source, config) = prefix
                 .iter()
-                .find(|output| {
-                    matches!(output.event(), Event::Matroska(MkvEvent::Configuration(_)))
+                .find_map(|output| match output.event() {
+                    Event::Matroska(MkvEvent::Configuration(config)) => {
+                        Some((output.packet_scope(), config))
+                    }
+                    _ => None,
                 })
                 .unwrap();
-            let track = MatroskaBitmapTrack::new(config, 3).unwrap();
+            let track = MatroskaBitmapTrack::from_configuration(source, config, 3).unwrap();
             let mut probe = MatroskaBitmapClockProbe::new(&track, prefix, limits.outputs).unwrap();
             while !probe.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
             let mut clocks: Vec<_> = prefix

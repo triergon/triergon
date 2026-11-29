@@ -7,7 +7,7 @@ use triergon_bridge::subtitles::{
         PgsQueueAction, PgsStep,
     },
     matroska::{MatroskaBitmapClockProbe, MatroskaBitmapTrack, MatroskaDvbPacket, MatroskaDvbStep},
-    mp4_dvd::Mp4DvdSetup,
+    mp4_dvd::{Mp4DvdSetup, SelectedSample},
     ts::{
         dvb::{DvbQueueAction, DvbServiceSelection, DvbStep, DvbTsBridge},
         pgs::{PgsTsStep, PgsTsTrack},
@@ -409,9 +409,15 @@ fn mkv_dvb_clock(
     player: &mut Player<ByteSource>,
     records: &mut Records,
 ) -> Result<()> {
+    let source_packet = |output: &Output, sequence| match output.event() {
+        Event::Matroska(triergon_matroska::Event::Packet(packet)) => {
+            track.dvb_packet_from_source(output.packet_scope(), packet, output.delivery(), sequence)
+        }
+        _ => Ok(None),
+    };
     let mut prefix = Vec::new();
     while let Some(output) = next(player)? {
-        let selected = track.dvb_packet(&output, 0)?.is_some();
+        let selected = source_packet(&output, 0)?.is_some();
         prefix.push(output);
         if selected {
             break;
@@ -428,7 +434,7 @@ fn mkv_dvb_clock(
                        packet: Option<MatroskaDvbPacket>,
                        sequence|
      -> Result<u64> {
-        let original = track.dvb_packet(output, sequence)?;
+        let original = source_packet(output, sequence)?;
         match (original, packet) {
             (None, None) => Ok(sequence),
             (Some(original), Some(clocked)) => {
@@ -484,7 +490,14 @@ fn mp4_dvd(
         if ids.len() - 1 != case.ordinal {
             continue;
         }
-        let mut setup = Mp4DvdSetup::new(&output, ConfigurationLimits::default())?;
+        let mut setup = Mp4DvdSetup::from_description(
+            output.packet_scope(),
+            id,
+            packet.configuration.track.handler,
+            packet.configuration.revision,
+            &packet.configuration.description,
+            ConfigurationLimits::default(),
+        )?;
         let track = loop {
             if let Some(track) = setup.poll(&mut WorkBudget::new(GRANT))? {
                 break track;
@@ -494,7 +507,19 @@ fn mp4_dvd(
         let mut current = Some(output);
         let mut sequence = 0;
         while let Some(output) = current {
-            if let Some(input) = track.packet(&output, sequence)? {
+            if let Event::Mp4(Mp4Event::Packet(packet)) = output.event()
+                && let Some(input) = track.packet_from_source(
+                    output.packet_scope(),
+                    SelectedSample {
+                        track: packet.configuration.track.track_id,
+                        configuration: packet.configuration.revision,
+                        clock: packet.configuration.track.base,
+                        delivery: output.delivery(),
+                    },
+                    &packet.source,
+                    sequence,
+                )?
+            {
                 if sequence == 0 {
                     check_dvd_reset(pool, track.config(), &input)?;
                 }
@@ -542,7 +567,11 @@ fn matroska(
         else {
             continue;
         };
-        let track = MatroskaBitmapTrack::new(&output, selected.number)?;
+        let track = MatroskaBitmapTrack::from_configuration(
+            output.packet_scope(),
+            configuration,
+            selected.number,
+        )?;
         if case.kind == "mkv-bitmap-probe" {
             let mut prefix = Vec::new();
             let mut selected_packets = 0;
@@ -585,7 +614,15 @@ fn matroska(
                 let mut receiver = pgs_receiver(case, pool, track.scope())?;
                 let mut sequence = 0;
                 while let Some(output) = next(player)? {
-                    if let Some(input) = track.packet(&output, sequence)? {
+                    if let Event::Matroska(triergon_matroska::Event::Packet(packet)) =
+                        output.event()
+                        && let Some(input) = track.packet_from_source(
+                            output.packet_scope(),
+                            packet,
+                            output.delivery(),
+                            sequence,
+                        )?
+                    {
                         pgs(&mut receiver, input, records)?;
                         sequence += 1;
                     }
@@ -604,7 +641,15 @@ fn matroska(
                 );
                 let mut sequence = 0;
                 while let Some(output) = next(player)? {
-                    if let Some(input) = track.packet(&output, sequence)? {
+                    if let Event::Matroska(triergon_matroska::Event::Packet(packet)) =
+                        output.event()
+                        && let Some(input) = track.packet_from_source(
+                            output.packet_scope(),
+                            packet,
+                            output.delivery(),
+                            sequence,
+                        )?
+                    {
                         dvd(&mut receiver, input, records)?;
                         sequence += 1;
                     }

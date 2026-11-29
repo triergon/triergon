@@ -9,9 +9,41 @@
 //! [`Origin`].
 use crate::source::InputReceiver;
 use crate::{
-    Backpressure, InputRequest, Result, SourceCapabilities, Step, Time, TimeBase, WorkBudget,
+    Backpressure, Budget, InputRequest, Result, SourceCapabilities, SourceId, Step, Time, TimeBase,
+    WorkBudget,
 };
 use std::sync::atomic::AtomicBool;
+
+/// The source and continuity of a packet handed to a receiver.
+#[derive(Clone, Copy, Debug)]
+pub struct PacketScope<'a> {
+    /// The source entity that supplied the packet.
+    pub source: SourceId,
+    /// The pool to which the source's retained packet storage is charged.
+    pub pool: &'a Budget,
+    /// The source input generation.
+    pub generation: u64,
+    /// The delivery epoch, which changes on a seek or selection change.
+    pub epoch: u64,
+}
+
+/// How presentation handles a packet or other source event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// A source fact without a track, such as a configuration.
+    Source,
+    /// A packet of a track outside the selection.
+    Unselected,
+    /// A packet before the seek target: decode it, but do not present it.
+    DecodeOnly {
+        /// Seek target on the chosen playback clock. Decode the packet without presenting it.
+        until: Time,
+    },
+    /// A packet to present.
+    Present,
+    /// A packet without a presentation time on the selected clock.
+    UnknownTime,
+}
 
 /// Stable track identity within one reader generation: the Matroska
 /// TrackNumber, the ISO BMFF track_ID or the MPEG-TS elementary PID.

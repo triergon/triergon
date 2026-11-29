@@ -10,6 +10,32 @@ use triergon_core::{Bytes, Error as C, SourceCapabilities, Time, WorkBudget};
 use triergon_playback::ByteSource;
 use triergon_playback::{SourceOwner, *};
 
+use triergon_matroska::Event as MkvEvent;
+
+fn bitmap_track(output: &Output, number: u64) -> Result<matroska_feed::MatroskaBitmapTrack> {
+    let configuration = match output.event() {
+        Event::Matroska(MkvEvent::Configuration(configuration)) => configuration,
+        Event::Matroska(MkvEvent::Packet(packet)) => &packet.configuration,
+        _ => panic!("missing Matroska configuration"),
+    };
+    matroska_feed::MatroskaBitmapTrack::from_configuration(
+        output.packet_scope(),
+        configuration,
+        number,
+    )
+}
+
+fn bitmap_packet(
+    track: &matroska_feed::MatroskaBitmapTrack,
+    output: &Output,
+    sequence: u64,
+) -> Result<Option<bitmap_bridge::BitmapInput<matroska_feed::MatroskaBitmapSource>>> {
+    let Event::Matroska(MkvEvent::Packet(packet)) = output.event() else {
+        return Ok(None);
+    };
+    track.packet_from_source(output.packet_scope(), packet, output.delivery(), sequence)
+}
+
 fn element(id: &[u8], data: &[u8]) -> Vec<u8> {
     let mut out = id.to_vec();
     if data.len() < 127 {
@@ -99,7 +125,6 @@ fn matroska_outputs(
 fn vobsub_track_without_codec_private_decodes_with_the_receiver_defaults() {
     use bitmap_bridge::{DvdBridgeConfig, DvdReceiver};
     use matroska_feed::MatroskaBitmapTrack;
-    use triergon_matroska::Event as MkvEvent;
 
     let dvd_frame =
         &include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu")
@@ -107,11 +132,16 @@ fn vobsub_track_without_codec_private_decodes_with_the_receiver_defaults() {
     let data = matroska_file(&[track(7, 17, b"S_VOBSUB", &[])], &[block(7, 5, dvd_frame)]);
     let pool = pool();
     let (_player, outputs) = matroska_outputs(&pool, &data);
-    let configuration = outputs
+    let (source, configuration) = outputs
         .iter()
-        .find(|o| matches!(o.event(), Event::Matroska(MkvEvent::Configuration(_))))
+        .find_map(|output| match output.event() {
+            Event::Matroska(MkvEvent::Configuration(configuration)) => {
+                Some((output.packet_scope(), configuration))
+            }
+            _ => None,
+        })
         .unwrap();
-    let track = MatroskaBitmapTrack::new(configuration, 7).unwrap();
+    let track = MatroskaBitmapTrack::from_configuration(source, configuration, 7).unwrap();
     let settings = track.vobsub_settings().unwrap();
     assert_eq!(
         settings,
@@ -127,7 +157,12 @@ fn vobsub_track_without_codec_private_decodes_with_the_receiver_defaults() {
     );
     let input = outputs
         .iter()
-        .find_map(|o| track.packet(o, 0).unwrap())
+        .find_map(|output| match output.event() {
+            Event::Matroska(MkvEvent::Packet(packet)) => track
+                .packet_from_source(output.packet_scope(), packet, output.delivery(), 0)
+                .unwrap(),
+            _ => None,
+        })
         .unwrap();
     receiver
         .provide(input)
@@ -144,10 +179,7 @@ fn vobsub_track_without_codec_private_decodes_with_the_receiver_defaults() {
 #[test]
 fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
     use bitmap_bridge::*;
-    use matroska_feed::{
-        MatroskaBitmapClockProbe, MatroskaBitmapCodec, MatroskaBitmapTrack, MatroskaDvbStep,
-    };
-    use triergon_matroska::Event as MkvEvent;
+    use matroska_feed::{MatroskaBitmapClockProbe, MatroskaBitmapCodec, MatroskaDvbStep};
     use triergon_subtitles::{compat::pgs, dvb};
 
     fn group(number: u8, delta: i16, duration: u8, data: &[u8]) -> Vec<u8> {
@@ -229,21 +261,18 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
         .iter()
         .find(|o| matches!(o.event(), Event::Matroska(MkvEvent::Configuration(_))))
         .unwrap();
-    let pgs_track = MatroskaBitmapTrack::new(configuration, 3).unwrap();
-    let dvd_track = MatroskaBitmapTrack::new(configuration, 7).unwrap();
-    let dvb_track = MatroskaBitmapTrack::new(configuration, 8).unwrap();
+    let pgs_track = bitmap_track(configuration, 3).unwrap();
+    let dvd_track = bitmap_track(configuration, 7).unwrap();
+    let dvb_track = bitmap_track(configuration, 8).unwrap();
     assert_eq!(pgs_track.codec(), MatroskaBitmapCodec::Pgs);
     assert_eq!(dvd_track.codec(), MatroskaBitmapCodec::VobSub);
     assert_eq!(dvb_track.codec(), MatroskaBitmapCodec::Dvb);
-    assert!(MatroskaBitmapTrack::new(configuration, 1).is_err());
-    assert!(matches!(
-        MatroskaBitmapTrack::new(configuration, 9),
-        Err(C::Truncated)
-    ));
+    assert!(bitmap_track(configuration, 1).is_err());
+    assert!(matches!(bitmap_track(configuration, 9), Err(C::Truncated)));
 
     let dvd_input = outputs
         .iter()
-        .find_map(|o| dvd_track.packet(o, 2).unwrap())
+        .find_map(|o| bitmap_packet(&dvd_track, o, 2).unwrap())
         .unwrap();
     let check_alias = |input: &BitmapInput<matroska_feed::MatroskaBitmapSource>, frame: &[u8]| {
         assert_eq!(&*input.raw, frame);
@@ -273,7 +302,7 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
     .unwrap();
     let mut pgs_count = 0;
     for (index, output) in outputs.iter().enumerate() {
-        let Some(input) = pgs_track.packet(output, index as u64).unwrap() else {
+        let Some(input) = bitmap_packet(&pgs_track, output, index as u64).unwrap() else {
             continue;
         };
         check_alias(&input, pgs_segments[pgs_count]);
@@ -343,7 +372,18 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
         let Some(mut input) = dvb_clock.dvb_packet(index, index as u64).unwrap() else {
             continue;
         };
-        let raw = dvb_track.dvb_packet(output, index as u64).unwrap().unwrap();
+        let Event::Matroska(MkvEvent::Packet(packet)) = output.event() else {
+            panic!("missing Matroska DVB packet");
+        };
+        let raw = dvb_track
+            .dvb_packet_from_source(
+                output.packet_scope(),
+                packet,
+                output.delivery(),
+                index as u64,
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(raw.packet.pts, input.packet.pts);
         assert!(raw.packet.source.unwrap().timing().dts.is_none());
         let source = input.packet.source.as_ref().unwrap();
@@ -461,36 +501,35 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
         .find(|output| output.event().track() == Some(TrackKey::Matroska(7)))
         .unwrap();
     assert!(matches!(
-        dvd_track.packet(next_dvd, 3),
+        bitmap_packet(&dvd_track, next_dvd, 3),
         Err(C::StaleGeneration { .. })
     ));
-    let next_track = MatroskaBitmapTrack::new(next_dvd, 7).unwrap();
+    let next_track = bitmap_track(next_dvd, 7).unwrap();
     let old_dvd = outputs
         .iter()
         .find(|output| output.event().track() == Some(TrackKey::Matroska(7)))
         .unwrap();
     assert!(matches!(
-        next_track.packet(old_dvd, 3),
+        bitmap_packet(&next_track, old_dvd, 3),
         Err(C::StaleGeneration { .. })
     ));
-    let next_input = next_track.packet(next_dvd, 3).unwrap().unwrap();
+    let next_input = bitmap_packet(&next_track, next_dvd, 3).unwrap().unwrap();
     assert_eq!(next_input.clock.pts, Some(9_000_000));
     assert_eq!(
         next_input.metadata.delivery,
         Delivery::DecodeOnly { until: target }
     );
-    assert!(after_seek.iter().all(|output| {
-        pgs_track
-            .packet(output, 4)
-            .is_ok_and(|input| input.is_none())
-    }));
+    assert!(
+        after_seek.iter().all(|output| {
+            bitmap_packet(&pgs_track, output, 4).is_ok_and(|input| input.is_none())
+        })
+    );
 }
 
 #[test]
 fn matroska_bitmap_probe_matches_ffmpeg_startup_clocks() {
     use bitmap_bridge::{PgsBridge, PgsQueueAction, PgsStep};
-    use matroska_feed::{MatroskaBitmapClockProbe, MatroskaBitmapTrack};
-    use triergon_matroska::Event as MkvEvent;
+    use matroska_feed::MatroskaBitmapClockProbe;
     use triergon_subtitles::compat::pgs;
 
     type Timing = (Option<i64>, Option<i64>);
@@ -613,7 +652,7 @@ fn matroska_bitmap_probe_matches_ffmpeg_startup_clocks() {
             .iter()
             .find(|output| matches!(output.event(), Event::Matroska(MkvEvent::Configuration(_))))
             .unwrap();
-        let track = MatroskaBitmapTrack::new(config, 3).unwrap();
+        let track = bitmap_track(config, 3).unwrap();
         let target = Some(TrackKey::Matroska(3));
         assert!(matches!(
             MatroskaBitmapClockProbe::new(&track, &outputs, outputs.len() - 1),
@@ -646,7 +685,9 @@ fn matroska_bitmap_probe_matches_ffmpeg_startup_clocks() {
         let mut shown_at = Vec::new();
         for (index, output) in outputs.iter().enumerate() {
             if let Some(projected) = probe.packet(index, index as u64).unwrap() {
-                let original = track.packet(output, index as u64).unwrap().unwrap();
+                let original = bitmap_packet(&track, output, index as u64)
+                    .unwrap()
+                    .unwrap();
                 assert!(projected.raw.shares_storage_with(&original.raw));
                 assert_eq!(
                     projected.metadata.packet.source_pts().unwrap(),

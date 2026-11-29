@@ -742,11 +742,16 @@ fn output_packet(output: &Output) -> Option<&TypedPacket> {
     reason = "The bridge accepts display policy types from the subtitle crate."
 )]
 fn canvas(pool: &Budget, index: usize, number: u64, prefix: &[Output]) -> Result<[u16; 2]> {
-    let configuration = prefix
+    let (scope, configuration) = prefix
         .iter()
-        .find(|output| matches!(output.event(), Event::Matroska(MkvEvent::Configuration(_))))
+        .find_map(|output| match output.event() {
+            Event::Matroska(MkvEvent::Configuration(config)) => {
+                Some((output.packet_scope(), config))
+            }
+            _ => None,
+        })
         .ok_or(Error::Truncated)?;
-    let track = MatroskaBitmapTrack::new(configuration, number)?;
+    let track = MatroskaBitmapTrack::from_configuration(scope, configuration, number)?;
     let mut pgs = PgsBridge::new(pool, track.scope(), Default::default(), Default::default())?;
     for (sequence, output) in prefix.iter().enumerate() {
         let Some(packet) = output_packet(output) else {
@@ -756,7 +761,12 @@ fn canvas(pool: &Budget, index: usize, number: u64, prefix: &[Output]) -> Result
             continue;
         }
         let input = track
-            .packet(output, sequence as u64)?
+            .packet_from_source(
+                output.packet_scope(),
+                packet,
+                output.delivery(),
+                sequence as u64,
+            )?
             .ok_or("PGS prefix lost a selected packet")?;
         pgs.provide(input).map_err(|error| error.error)?;
         loop {
@@ -998,7 +1008,11 @@ fn discover(pool: &Budget, data: &Bytes, mode: Discovery, rows: &mut Records) ->
         dimensions.push(match track.codec() {
             CodecId::Pgs => canvas(pool, index, track.number, prefix)?.map(u64::from),
             CodecId::VobSub => {
-                let track = MatroskaBitmapTrack::new(configuration_output, track.number)?;
+                let track = MatroskaBitmapTrack::from_configuration(
+                    configuration_output.packet_scope(),
+                    &config,
+                    track.number,
+                )?;
                 track
                     .vobsub_settings()?
                     .canvas
