@@ -803,3 +803,52 @@ pub(crate) fn dvd_next<M>(
     }
     panic!("DVD receiver exhausted work limit");
 }
+
+#[test]
+fn caption_extractor_pressure_retains_the_accepted_packet() {
+    use triergon_bridge::subtitles::caption::{
+        CaptionBridge, CaptionStep, CaptionUnit, CaptionVideo,
+    };
+    use triergon_core::TimeBase;
+    use triergon_subtitles::compat::cc::{Options, VideoCoding};
+
+    let pool = Budget::new(128 << 10).unwrap();
+    let mut bridge = CaptionBridge::new(
+        &pool,
+        ID,
+        0,
+        CaptionVideo {
+            coding: VideoCoding::Mpeg2Pes,
+            time_base: TimeBase::HZ_90000,
+            max_packet_bytes: 1024,
+        },
+        &[],
+        Options::default(),
+    )
+    .unwrap();
+    let unit = CaptionUnit {
+        data: Bytes::copy_from_slice(&pool, &[0; 512]).unwrap(),
+        pts: Some(0),
+        dts: None,
+        duration: None,
+    };
+    bridge.provide(unit.clone()).unwrap();
+
+    let hold = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        bridge.poll(&mut WorkBudget::new(1024), &off()),
+        Err(C::Backpressure { .. })
+    ));
+    drop(hold);
+
+    let refusal = bridge.provide(unit).unwrap_err();
+    assert_eq!(
+        refusal.error,
+        C::Invalid("caption unit pending or finished")
+    );
+    assert!(matches!(
+        bridge.poll(&mut WorkBudget::new(2), &off()).unwrap(),
+        CaptionStep::NeedPacket
+    ));
+    bridge.provide(refusal.unit).unwrap();
+}

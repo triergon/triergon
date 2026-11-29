@@ -246,6 +246,8 @@ its samples are length-prefixed, again after a seek: samples often carry no
 parameter sets, and pictures without them lose their captions. It charges one
 unit per packet byte and, per frame, the receiver's packet work for its size,
 each paid over as many polls as needed.
+If the extractor cannot allocate storage, polling can retry the accepted
+packet without reading a new one.
 
 **Generations.** Feeds, bridges, clocks and subtitle receivers are bound to one
 playback generation and configuration; rebuild them after a seek, track switch

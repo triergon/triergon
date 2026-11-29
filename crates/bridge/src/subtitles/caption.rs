@@ -183,7 +183,8 @@ impl CaptionBridge {
     /// Read the provided packet and deliver what it settles. Reading charges
     /// one unit per byte and decoding a settled frame the receiver's
     /// [`Decoder::packet_work`] for its size, each paid over as many polls as
-    /// `work` needs.
+    /// `work` needs. If the extractor cannot allocate storage, the packet
+    /// and the work already charged stay ready to retry.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CaptionStep> {
         if cancel.load(Ordering::Relaxed) {
             self.pending = None;
@@ -213,7 +214,9 @@ impl CaptionBridge {
                 if matches!(pushed, Ok(InputProgress::Yield)) {
                     return Ok(CaptionStep::Yield);
                 }
-                self.pending = None;
+                if !matches!(pushed, Err(Error::Backpressure { .. } | Error::Allocation)) {
+                    self.pending = None;
+                }
                 pushed?;
                 continue;
             }
