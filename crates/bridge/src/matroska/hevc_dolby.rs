@@ -3,7 +3,7 @@
 mod clock;
 pub use clock::MatroskaHevcClock;
 
-use super::{check_limit, probe_clock::syncframe_duration_ns};
+use super::check_limit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::crc::Crc16A52;
 use triergon_core::{Error, Result, WorkBudget};
@@ -40,7 +40,7 @@ impl DolbyCodec {
 #[cfg(any(test, feature = "reference-trace"))]
 pub(super) fn dolby_duration_ns(family: Ac3Family, raw: &[u8], scale_ns: u64) -> Option<u64> {
     let frame = dolby_final_syncframe(family, raw)?;
-    syncframe_duration_ns(frame.coded_samples(), frame.sample_rate_hz, scale_ns)
+    super::probe_clock::syncframe_duration_ns(frame.coded_samples(), frame.sample_rate_hz, scale_ns)
 }
 
 pub(super) fn dolby_final_syncframe(family: Ac3Family, mut raw: &[u8]) -> Option<Ac3FrameHeader> {
