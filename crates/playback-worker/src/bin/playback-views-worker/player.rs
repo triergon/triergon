@@ -452,7 +452,7 @@ mod worker {
     ) -> triergon_core::Result<Player<ByteSource>> {
         let policy = PlayerPolicy::default();
         match pathway {
-            Pathway::Direct => Player::new_direct(engine, source, selection, policy),
+            Pathway::Direct => Player::new(engine, source, selection, policy),
             _ => Player::new(engine, source, selection, policy),
         }
     }

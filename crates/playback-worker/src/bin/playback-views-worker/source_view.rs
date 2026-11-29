@@ -266,8 +266,7 @@ mod worker {
         {
             return Err(ENGINE_VIEW);
         }
-        let mut player =
-            Player::new_direct(engine, source, Selection::All, PlayerPolicy::default())?;
+        let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
         player.set_clock_view(ClockChoice::Source)?;
         if views.trace {
             eprintln!("source views: MP4 plan={has_mp4}, Matroska reader={has_matroska}");

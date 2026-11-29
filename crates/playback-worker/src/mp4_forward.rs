@@ -219,7 +219,7 @@ fn progressive(
         MAX_PACKET,
         ProgressiveLimits::default(),
     )?;
-    let mut player = Player::new_direct(engine, source, Selection::All, PlayerPolicy::default())?;
+    let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
     let read = |pending: &mut Option<Output>| {
         player.read_output(pending, &mut WorkBudget::new(WORK), cancel)
     };

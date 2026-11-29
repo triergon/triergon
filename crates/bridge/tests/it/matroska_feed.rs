@@ -1052,13 +1052,14 @@ fn shared_source_blocks_preserve_the_feed_and_keep_the_full_owner_charged() {
 
 #[test]
 fn direct_player_defers_queue_storage_and_retries_fifo_pressure() {
-    let (mut eager, eager_pool) = player(4096);
+    let (mut queued, _) = player(4096);
     let (engine, source, pool) =
         matroska_source(INPUT, 4096, triergon_matroska::PayloadOwnership::OwnedExact);
     let policy = PlayerPolicy::default();
-    let mut direct = Player::new_direct(engine, source, Selection::All, policy).unwrap();
+    let before_open = pool.used();
+    let mut direct = Player::new(engine, source, Selection::All, policy).unwrap();
     let queue_charge = policy.slots * size_of::<Option<Output>>();
-    assert_eq!(eager_pool.used() - pool.used(), queue_charge);
+    assert_eq!(pool.used(), before_open);
 
     let cancel = AtomicBool::new(false);
     let blocker = pool.reserve(pool.available()).unwrap();
@@ -1071,7 +1072,7 @@ fn direct_player_defers_queue_storage_and_retries_fifo_pressure() {
     assert!(direct.pending_request().is_none());
     drop(blocker);
 
-    let expected = collect(&mut eager);
+    let expected = collect(&mut queued);
     let mut slot = None;
     for _ in 0..2048 {
         let _ = direct.read_output(&mut slot, &mut work, &cancel).unwrap();

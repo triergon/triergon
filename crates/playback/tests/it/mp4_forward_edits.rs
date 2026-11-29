@@ -50,7 +50,7 @@ fn forward_encoded_edits_keep_aac_preroll_and_trim_in_source_order() {
         ProgressiveLimits::default(),
     )
     .unwrap();
-    let mut player = Player::new_direct(
+    let mut player = Player::new(
         engine,
         opened.source,
         Selection::All,
@@ -136,7 +136,7 @@ fn forward_fragment_edits_keep_source_clocks_and_trim_once() {
             ProgressiveLimits::default(),
         )
         .unwrap();
-        let mut player = Player::new_direct(
+        let mut player = Player::new(
             engine,
             opened.source,
             Selection::All,
@@ -273,7 +273,7 @@ fn forward_encoded_edit_drains_samples_outside_the_presentation() {
             mp4::ProgressiveLimits::default(),
         )
         .unwrap();
-        let mut player = Player::new_direct(
+        let mut player = Player::new(
             engine,
             opened.source,
             Selection::All,

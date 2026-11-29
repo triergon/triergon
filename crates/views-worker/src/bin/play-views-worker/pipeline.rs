@@ -76,7 +76,7 @@ fn play_movie(pool: &Budget, media: Bytes, cancel: &AtomicBool) -> Result<Player
     let mut plan = index.finish()?;
     while !plan.identify_tracks(ConfigurationLimits::default(), &mut work())? {}
     let engine = Engine::mp4(opened.input, plan, 1 << 20)?;
-    Player::new_direct(
+    Player::new(
         engine,
         opened.source,
         Selection::All,

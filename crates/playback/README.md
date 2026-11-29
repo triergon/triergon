@@ -57,7 +57,7 @@ let (engine, source) = match selected.format {
     }
 };
 
-let mut player = Player::new_direct(engine, source, Selection::All, PlayerPolicy::default())?;
+let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
 let (mut slot, mut payload) = (None, 0);
 loop {
     let progress = player.read_output(&mut slot, &mut work(), &cancel)?;
@@ -78,7 +78,7 @@ assert!(payload > 0);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-**The loop.** `Player::read_output` fills one caller-owned slot (`Player::new_direct`
+**The loop.** `Player::read_output` fills one caller-owned slot (`Player::new`
 allocates no queue); `Player::advance` with `Player::pop` is the same delivery
 through a bounded FIFO, and `pump::Pump` hands outputs to a `Sink` that owns them
 until its callbacks retire. Check each output with `Player::may_deliver` and read
@@ -179,9 +179,10 @@ retryable and keeps the pending request, packet and buffers. `OutputFull`
 means to empty the caller's slot or pop a queued output before continuing.
 `PlayerPolicy`
 defaults to 16 FIFO slots (at most `PlayerPolicy::MAXIMUM_SLOTS`), 32 MiB queued payload, 128 MiB seek
-input and 10,000,000 events. `Player::new_direct` skips the FIFO for callers
-that use `Player::read_output` with one caller-owned slot. Transport carrier,
-section and PES outputs get their pool identity from their retained storage.
+input and 10,000,000 events. The first queued advance reserves FIFO storage
+before reading and can be retried after pool pressure. `Player::read_output`
+delivers into a caller-owned slot before any FIFO allocation. Each output
+retains the allocation budget of the player that delivered it.
 
 **Clocks.** Every packet keeps its exact source timestamps. FFmpeg-compatible
 packet clocks are explicit opt-in views (`ClockChoice::Demux`, the MOV demux

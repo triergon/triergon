@@ -973,7 +973,7 @@ fn encoded_range_player(raw: &[u8]) -> (Player<ByteSource>, mp4::Movie) {
     let plan = index.finish().unwrap();
     drop(plans);
     let engine = Engine::mp4(opened.input, plan, 1 << 20).unwrap();
-    let mut player = Player::new_direct(
+    let mut player = Player::new(
         engine,
         opened.source,
         Selection::All,

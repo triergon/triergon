@@ -93,7 +93,7 @@ impl<'a> Mp4RangeOpen<'a> {
             cursor.discard_seek_checkpoints();
         }
         let engine = Engine::mp4(input, plan, maximum_packet)?;
-        let mut player = Player::new_direct(engine, source, selection, policy)?;
+        let mut player = Player::new(engine, source, selection, policy)?;
         player.set_clock_view(ClockChoice::Demux)?;
         Ok(Mp4RangePlayer {
             movie: self.movie,

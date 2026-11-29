@@ -428,34 +428,14 @@ pub struct Player<S: Source> {
     cancel: AtomicBool,
 }
 impl<S: Source> Player<S> {
-    /// Allocates the FIFO and binds the engine, source and track selection.
+    /// Binds the engine, source and track selection. The first queued advance
+    /// allocates the FIFO before reading. Direct reads use the caller's slot.
     /// Fails with `Invalid` for invalid bounds, track selection or engine state.
     pub fn new(
         engine: Engine,
         source: SourceOwner<S>,
         selection: Selection,
         policy: PlayerPolicy,
-    ) -> Result<Self> {
-        Self::with_queue(engine, source, selection, policy, true)
-    }
-
-    /// Defers FIFO allocation until the first queued advance, before any queued read.
-    /// Pool pressure is retryable. Direct reads use [`Self::read_output`].
-    pub fn new_direct(
-        engine: Engine,
-        source: SourceOwner<S>,
-        selection: Selection,
-        policy: PlayerPolicy,
-    ) -> Result<Self> {
-        Self::with_queue(engine, source, selection, policy, false)
-    }
-
-    fn with_queue(
-        engine: Engine,
-        source: SourceOwner<S>,
-        selection: Selection,
-        policy: PlayerPolicy,
-        eager: bool,
     ) -> Result<Self> {
         if policy.slots == 0
             || policy.slots > PlayerPolicy::MAXIMUM_SLOTS
@@ -467,10 +447,7 @@ impl<S: Source> Player<S> {
         engine.validate_binding()?;
         let pool = engine.pool().clone();
         let session = engine.generation();
-        let mut queue = BudgetVec::new(&pool);
-        if eager {
-            Self::allocate_slots(&mut queue, policy.slots)?;
-        }
+        let queue = BudgetVec::new(&pool);
         // MP4 catalogues are already known. Streaming catalogues are validated when
         // emitted, while All always preserves every selected-program source packet.
         if matches!(engine, Engine::Mp4(_)) {

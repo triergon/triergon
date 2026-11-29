@@ -505,7 +505,7 @@ impl<S: Source, R: Replay> Discovery<S, R> {
             source,
             remaining: Some(limits.source_bytes),
         })?;
-        let player = Player::new_direct(engine, source, selection, player_policy)?;
+        let player = Player::new(engine, source, selection, player_policy)?;
         let outputs = R::new(player.budget());
         Ok(Self {
             player,
