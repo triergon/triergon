@@ -1,7 +1,8 @@
 //! One audio block (5.3.3, Annex E 2.3.3): block switch and dither flags, dynamic
 //! range, rematrixing and the sequence of side-information sections up to the mantissas.
 
-use super::{NoiseMode, Substream};
+use super::Substream;
+use crate::DecoderOptions;
 use crate::bitalloc::BaRerun;
 use crate::error::DecodeError;
 use crate::header::AudioCodingMode;
@@ -18,7 +19,7 @@ impl Substream {
         br: &mut BitReader<'_>,
         blk: usize,
         rng: &mut Rng,
-        noise: NoiseMode,
+        options: DecoderOptions,
         groups: &GroupTables,
         trace: &mut Trace,
     ) -> Result<(), DecodeError> {
@@ -64,7 +65,7 @@ impl Substream {
         }
         self.run_bit_allocation(cplinu)?;
 
-        self.unpack_mantissas(br, blk, rng, noise, groups);
+        self.unpack_mantissas(br, blk, rng, options, groups);
         Ok(())
     }
 

@@ -2,6 +2,8 @@
 //! 3.4).
 
 use super::{Aht, CPL, LFE, NoiseMode, Substream};
+use crate::DecoderOptions;
+use crate::compat::ffmpeg::Policy;
 use crate::noise::Rng;
 use crate::quant::{EXP_SCALE, GroupTables};
 use crate::spec_tables::{
@@ -54,14 +56,15 @@ impl Substream {
         br: &mut BitReader<'_>,
         blk: usize,
         rng: &mut Rng,
-        noise: NoiseMode,
+        options: DecoderOptions,
         groups: &GroupTables,
     ) {
+        let noise = options.noise;
         let mut g = Groups::new();
         let mut got_cpl = false;
         for ch in 0..self.nfchans {
             if self.aht[ch].enabled() {
-                self.decode_aht(br, ch, blk, rng, noise);
+                self.decode_aht(br, ch, blk, rng, options);
             } else {
                 let (dith, end) = (
                     self.dithflag[ch] && noise == NoiseMode::Normal,
@@ -81,7 +84,7 @@ impl Substream {
             if self.cplinu && self.chincpl[ch] && !got_cpl {
                 got_cpl = true;
                 if self.aht[CPL].enabled() {
-                    self.decode_aht(br, CPL, blk, rng, noise);
+                    self.decode_aht(br, CPL, blk, rng, options);
                 } else {
                     let (s, e) = (self.coupling.start, self.coupling.end);
                     // Compatible coupling draws once here, even if every channel
@@ -101,7 +104,7 @@ impl Substream {
         }
         if self.lfeon {
             if self.aht[LFE].enabled() {
-                self.decode_aht(br, LFE, blk, rng, noise);
+                self.decode_aht(br, LFE, blk, rng, options);
             } else {
                 read_mantissas(
                     br,
@@ -125,12 +128,13 @@ impl Substream {
         ch: usize,
         blk: usize,
         rng: &mut Rng,
-        noise: NoiseMode,
+        options: DecoderOptions,
     ) {
-        let specification = !self.reference_compat;
+        let noise = options.noise;
+        let specification = options.compat == Policy::Specification;
         if self.aht[ch] == Aht::Pending {
             let input_noise = if specification { NoiseMode::Off } else { noise };
-            self.read_aht_channel(br, ch, rng, input_noise);
+            self.read_aht_channel(br, ch, rng, input_noise, options.compat);
             self.aht[ch] = Aht::Ready;
         }
         self.apply_aht(ch, blk);
@@ -145,6 +149,7 @@ impl Substream {
         ch: usize,
         rng: &mut Rng,
         noise: NoiseMode,
+        policy: Policy,
     ) {
         let (start, end) = (self.strtmant[ch], self.endmant[ch]);
         let gaq = match br.read(2) {
@@ -216,7 +221,7 @@ impl Substream {
                     3 => &VQ_HEBAP3[idx],
                     // FFmpeg 9.0.2 compatibility (black-box observation): FFmpeg
                     // decodes hebap-4 index i with Table E4.4 row i + 1 and index 31 as zero.
-                    4 if self.reference_compat => VQ_HEBAP4.get(idx + 1).unwrap_or(&[0; 6]),
+                    4 if policy == Policy::Reference => VQ_HEBAP4.get(idx + 1).unwrap_or(&[0; 6]),
                     4 => &VQ_HEBAP4[idx],
                     5 => &VQ_HEBAP5[idx],
                     6 => &VQ_HEBAP6[idx],
@@ -396,12 +401,12 @@ fn gaq_mantissa(br: &mut BitReader<'_>, hebap: usize, m: u32, gain_log: u8) -> f
 
 #[cfg(test)]
 mod tests {
-    use super::{Aht, BitReader, NoiseMode, Rng, Substream};
+    use super::{Aht, BitReader, DecoderOptions, Policy, Rng, Substream};
 
     #[test]
     fn aht_zero_bit_bins_obey_the_block_dither_flag() {
         let mut substream = Substream::new();
-        substream.reference_compat = false;
+        let mut options = DecoderOptions::default();
         substream.endmant[0] = 2;
         substream.bap[0][1] = 1;
         substream.aht[0] = Aht::Ready;
@@ -409,16 +414,16 @@ mod tests {
 
         let mut noise = Rng::new(false);
         let mut bits = BitReader::new(&[0; crate::PAD]);
-        substream.decode_aht(&mut bits, 0, 0, &mut noise, NoiseMode::Normal);
+        substream.decode_aht(&mut bits, 0, 0, &mut noise, options);
         assert_eq!(substream.icoef[0][..2], [0, 2]);
         substream.dithflag[0] = true;
-        substream.decode_aht(&mut bits, 0, 0, &mut noise, NoiseMode::Normal);
+        substream.decode_aht(&mut bits, 0, 0, &mut noise, options);
         assert_ne!(substream.icoef[0][0], 0);
         assert_eq!(substream.icoef[0][1], 2);
 
-        substream.reference_compat = true;
+        options.compat = Policy::Reference;
         substream.aht_coef[0][0][0] = 1.0;
-        substream.decode_aht(&mut bits, 0, 0, &mut noise, NoiseMode::Normal);
+        substream.decode_aht(&mut bits, 0, 0, &mut noise, options);
         assert_eq!(substream.icoef[0][..2], [1, 2]);
     }
 

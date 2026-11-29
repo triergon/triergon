@@ -394,7 +394,6 @@ impl Decoder {
             } else {
                 dependent(&mut self.deps, &self.budget, h.substream_id as usize)?
             };
-            sub.reference_compat = self.opts.compat == Policy::Reference;
             let mut sink = BlockSink {
                 planes: &mut out.planes,
                 map,
@@ -407,7 +406,7 @@ impl Decoder {
                 f.prefix,
                 &mut self.imdct,
                 &mut self.rng,
-                self.opts.noise,
+                self.opts,
                 self.groups,
                 &mut sink,
                 &mut self.trace,
@@ -433,7 +432,7 @@ impl Decoder {
                 reason,
             }) = r
             {
-                if !sub.reference_compat
+                if self.opts.compat == Policy::Specification
                     && matches!(reason, DecodeError::Unsupported(Feature::EnhancedCoupling))
                 {
                     return Err(reason);

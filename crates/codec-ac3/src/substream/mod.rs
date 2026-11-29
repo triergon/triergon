@@ -12,7 +12,9 @@ mod reconstruct;
 
 pub(crate) use exponents::ExpStrategy;
 
+use crate::DecoderOptions;
 use crate::bitalloc::{BaCache, BaParams, BaRerun, Dba};
+use crate::compat::ffmpeg::Policy;
 use crate::error::DecodeError;
 use crate::header::{
     AC3_BSI, AudioCodingMode, EAC3_BSI, Eac3Prefix, FrameHeader, StreamType, Syntax,
@@ -255,7 +257,6 @@ pub(crate) struct Substream {
     cplinu: bool,
     chincpl: [bool; 5],
     phsflginu: bool,
-    pub reference_compat: bool,
     pub stream_type: StreamType,
     /// Bit allocation stages to re-run per channel.
     ba_rerun: [BaRerun; NCH],
@@ -356,7 +357,6 @@ impl Substream {
             coef_end: [0; NCH],
             delay: [[0.0; 256]; NCH],
             features: FrameFeatures::default(),
-            reference_compat: true,
         }
     }
 
@@ -388,7 +388,7 @@ impl Substream {
         prefix: Option<Eac3Prefix>,
         imdct: &mut Imdct,
         rng: &mut Rng,
-        noise: NoiseMode,
+        options: DecoderOptions,
         groups: &GroupTables,
         sink: &mut BlockSink<'_>,
         trace: &mut Trace,
@@ -434,7 +434,7 @@ impl Substream {
         self.dynrng = [1.0; 2];
         let frame_bits = frame_bytes * 8;
         for blk in 0..self.num_blocks {
-            self.parse_block(&mut br, blk, rng, noise, groups, trace)
+            self.parse_block(&mut br, blk, rng, options, groups, trace)
                 .map_err(|reason| BlockFailure {
                     blocks_written: blk,
                     reason,
@@ -443,14 +443,14 @@ impl Substream {
                 // FFmpeg 9.0.2 keeps decoding with zero bits past the frame end; A/52 7.10
                 // leaves error handling to the implementation.
                 self.features.overrun = true;
-                if !self.reference_compat {
+                if options.compat == Policy::Specification {
                     return Err(BlockFailure {
                         blocks_written: blk,
                         reason: DecodeError::Invalid("audio block overruns syncframe"),
                     });
                 }
             }
-            self.reconstruct(rng, noise);
+            self.reconstruct(rng, options.noise);
             if *mixed_transform_pending
                 && (1..self.nfchans).any(|ch| self.blksw[ch] != self.blksw[0])
             {
@@ -492,7 +492,10 @@ mod noise_tests {
             &mut reader,
             0,
             &mut rng,
-            NoiseMode::Normal,
+            DecoderOptions {
+                compat: Policy::Reference,
+                ..DecoderOptions::default()
+            },
             &crate::quant::GROUP_TABLES,
         );
         assert_eq!(reader.position(), 0);
