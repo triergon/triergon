@@ -767,10 +767,7 @@ fn catalogue_replacement_does_not_reset_cumulative_event_limit() {
     }
     assert!(matches!(
         error,
-        Some(C::Limit {
-            requested: 3,
-            maximum: 2
-        })
+        Some(C::Policy("playback source event count"))
     ));
     assert_eq!(retired.queued(), 2);
     once(&old);

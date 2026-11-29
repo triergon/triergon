@@ -385,6 +385,12 @@ fn widening_product(a: u64, b: u64) -> u128 {
     (u128::from(a_high * b_high) << 64) + (middle << 32) + u128::from(a_low * b_low)
 }
 
+#[cold]
+#[inline(never)]
+fn event_count_limit() -> Error {
+    Error::Policy("playback source event count")
+}
+
 // The event stays at offset zero in the 768-byte pending slot on AArch64.
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
@@ -1441,10 +1447,7 @@ impl<S: Source> Player<S> {
 
     fn check_event_limit(events: u64, maximum: u64) -> Result<()> {
         if events > maximum {
-            return Err(Error::Limit {
-                requested: usize::try_from(maximum + 1).map_err(|_| Error::Overflow)?,
-                maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-            });
+            return Err(event_count_limit());
         }
         Ok(())
     }

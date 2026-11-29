@@ -179,7 +179,8 @@ retryable and keeps the pending request, packet and buffers. `OutputFull`
 means to empty the caller's slot or pop a queued output before continuing.
 `PlayerPolicy`
 defaults to 16 FIFO slots (at most `PlayerPolicy::MAXIMUM_SLOTS`), 32 MiB queued payload, 128 MiB seek
-input and 10,000,000 events. The first queued advance reserves FIFO storage
+input and 10,000,000 events. Crossing the source event count limit returns
+`Error::Policy`. The first queued advance reserves FIFO storage
 before reading and can be retried after pool pressure. `Player::read_output`
 delivers into a caller-owned slot before any FIFO allocation. Each output
 retains the allocation budget of the player that delivered it.
