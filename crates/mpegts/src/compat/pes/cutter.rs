@@ -6,7 +6,9 @@
 //! optional fields are not checked. Continuity counters are not checked either:
 //! a repeated or missing transport packet changes the data as it arrives.
 use super::observer::DemuxBoundary;
-use crate::pes::{HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, stream_id, timestamp_bits};
+use crate::pes::{
+    HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, body_bytes, stream_id, timestamp_bits,
+};
 use crate::transport::TransportPacket;
 use crate::{ParseLimits, checked_pid, limit};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result};
@@ -184,7 +186,7 @@ impl PesCutter {
                     remaining, data, ..
                 } => {
                     // Sharing completion and surplus with the other cutters added 24,948 SCTE-20 instructions.
-                    let count = remaining.map_or(bytes.len(), |r| r.min(bytes.len()));
+                    let count = body_bytes(bytes.len(), *remaining);
                     let length = data.len() + count;
                     if length > self.limits.pes_bytes {
                         return Err(limit(length, self.limits.pes_bytes));

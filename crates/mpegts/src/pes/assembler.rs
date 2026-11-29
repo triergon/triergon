@@ -9,7 +9,9 @@ use triergon_core::{
 };
 
 use super::header::{START_CODE, parse_header, parse_timed_header};
-use super::{HEADER_MAX, HeaderStage, HeaderTarget, Pes, PesHeader, PesSpan, stream_id};
+use super::{
+    HEADER_MAX, HeaderStage, HeaderTarget, Pes, PesHeader, PesSpan, body_bytes, stream_id,
+};
 
 #[derive(Debug)]
 struct Payload {
@@ -916,7 +918,7 @@ impl PesAssembler {
             if remaining == 0 {
                 return Err(limit(self.seen.saturating_add(1), self.limits.pes_bytes));
             }
-            let maximum = available.min(remaining).min(4096);
+            let maximum = body_bytes(available, Some(remaining)).min(4096);
             if work.remaining() == 0 {
                 return Ok(AssemblyStep::Yield);
             }
