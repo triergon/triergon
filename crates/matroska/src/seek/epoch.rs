@@ -71,6 +71,10 @@ enum StateJob {
 /// Where the reconstruction stands. A phase owns what it reads: the Block being
 /// examined, the jobs that take its CodecState, the configuration at the boundary.
 // Encoding the tag in a job's niche adds up to 0.139% seek instructions.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the active BlockGroup parser runs inline without a separate seek allocation"
+)]
 #[derive(Debug)]
 #[repr(u8)]
 enum Phase {

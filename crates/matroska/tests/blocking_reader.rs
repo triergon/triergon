@@ -1565,16 +1565,17 @@ fn seekable_adapter_resolves_late_chapters_and_replays_preroll_packets() {
     assert_eq!(head.len(), placeholder.len());
     let raw = mkv(&[head, tracks, first, second, cues, chapters].concat());
     let mut reader = BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
-    let mut documents = reader.opaque_metadata();
-    let (id, bytes) = documents.next().unwrap();
-    assert_eq!(id, 0x1043a770);
-    assert!(
-        bytes
-            .windows("épisode".len())
-            .any(|name| name == "épisode".as_bytes())
-    );
-    assert!(documents.next().is_none());
-    drop(documents);
+    {
+        let mut documents = reader.opaque_metadata();
+        let (id, bytes) = documents.next().unwrap();
+        assert_eq!(id, 0x1043a770);
+        assert!(
+            bytes
+                .windows("épisode".len())
+                .any(|name| name == "épisode".as_bytes())
+        );
+        assert!(documents.next().is_none());
+    }
     let cancel = AtomicBool::new(false);
     let receipt = reader.seek_for_playback(0, 90_000_000, &cancel).unwrap();
     assert_eq!(
