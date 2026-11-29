@@ -1015,30 +1015,19 @@ impl Cff {
         Ok(())
     }
 
-    /// The `hmtx` `advance` of `glyph` as FreeType's loader reports it with
-    /// [`Self::load`]: through the FontMatrix, then scaled.
-    pub(crate) fn advance(
+    /// The horizontal and vertical advances as reported by [`Self::load`],
+    /// through the glyph's FontMatrix and scale.
+    pub(crate) fn advances(
         &self,
         data: &[u8],
         glyph: GlyphId,
-        advance: u16,
+        horizontal: u16,
+        vertical: i32,
         scale: Scale,
-    ) -> Result<i64> {
+    ) -> Result<(i64, i64)> {
         let (matrix, scale) = self.placement(self.table.bytes(data), glyph, scale)?;
-        Ok(mul_fix(matrix.advance(i64::from(advance)), scale.x))
-    }
-
-    /// A vertical advance of `glyph` in font units as FreeType's loader
-    /// reports it with [`Self::load`]: through the FontMatrix, then scaled.
-    pub(crate) fn vertical_advance(
-        &self,
-        data: &[u8],
-        glyph: GlyphId,
-        advance: i64,
-        scale: Scale,
-    ) -> Result<i64> {
-        let (matrix, scale) = self.placement(self.table.bytes(data), glyph, scale)?;
-        Ok(mul_fix(matrix.vertical_advance(advance), scale.y))
+        let (x, y) = matrix.advances(i64::from(horizontal), i64::from(vertical));
+        Ok((mul_fix(x, scale.x), mul_fix(y, scale.y)))
     }
 
     /// The FontMatrix of `glyph` and `scale` adjusted for its Font DICT's

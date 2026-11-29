@@ -896,9 +896,16 @@ impl Font {
             Some(vmtx) => i32::from(vmtx.advance(data, index)),
             None => self.made_up_vertical_advance(),
         };
+        let (horizontal, vertical) = cff.advances(
+            data,
+            glyph,
+            self.hmtx.advance(data, index),
+            vertical_units,
+            scale,
+        )?;
         Ok(Advances {
-            horizontal: cff.advance(data, glyph, self.hmtx.advance(data, index), scale)?,
-            vertical: cff.vertical_advance(data, glyph, i64::from(vertical_units), scale)?,
+            horizontal,
+            vertical,
             vertical_units,
         })
     }
