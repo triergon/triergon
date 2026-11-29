@@ -487,6 +487,9 @@ This shares the original charged storage even after reset.
 - ETSI TS 102 114 V1.6.1 (DTS, DTS-HD; seek recovery per §7.5.3.4, §8.3.1, §8.5 and
   Annex G.3.1); ISO/IEC 14496-3 §1.7.2 (LOAS); RFC 8216 (entity boundaries).
 
+`Pcr::ticks_27mhz` gives the exact raw clock count in a `u128`.
+The full public range of base and extension fields fits in that count.
+
 ## Verification
 
 The [original-input controls](../../harness/fate/README.md) check source

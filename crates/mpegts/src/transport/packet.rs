@@ -68,14 +68,14 @@ pub struct Pcr {
     pub extension: u16,
 }
 impl Pcr {
-    /// The clock count in 27 MHz ticks, `base` × 300 + `extension`, as encoded: not unwrapped.
-    pub fn ticks_27mhz(self) -> u64 {
-        self.base * 300 + u64::from(self.extension)
+    /// The clock count in 27 MHz ticks, `base` × 300 + `extension`, without unwrapping.
+    /// The result also represents any caller-supplied base and extension exactly.
+    pub fn ticks_27mhz(self) -> u128 {
+        u128::from(self.base) * 300 + u128::from(self.extension)
     }
-    /// The clock count as an exact time of 27 MHz ticks; never fails, as the rate is fixed and
-    /// nonzero.
+    /// The clock count as an exact time of 27 MHz ticks. The fixed rate is nonzero.
     pub fn raw_time(self) -> Result<Time> {
-        Time::new(i128::from(self.ticks_27mhz()), 27_000_000)
+        Time::new(self.ticks_27mhz() as i128, 27_000_000)
     }
 }
 

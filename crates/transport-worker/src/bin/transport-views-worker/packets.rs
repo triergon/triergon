@@ -129,7 +129,7 @@ fn clock(words: &mut Vec<u64>, pcr: Option<Pcr>) -> Result<(), String> {
         words.extend([
             pcr.base,
             u64::from(pcr.extension),
-            pcr.ticks_27mhz(),
+            u64::try_from(pcr.ticks_27mhz()).map_err(|error| error.to_string())?,
             time.numerator() as u64,
             time.denominator() as u64,
         ]);

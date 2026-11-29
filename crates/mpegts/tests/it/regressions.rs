@@ -263,6 +263,20 @@ fn transport_192_preserves_prefix_pcr_and_large_physical_offsets() {
 }
 
 #[test]
+fn caller_supplied_pcr_count_remains_exact_beyond_u64() {
+    let clock = triergon_mpegts::transport::Pcr {
+        base: u64::MAX,
+        extension: 299,
+    };
+    let ticks = (u128::from(u64::MAX) + 1) * 300 - 1;
+    assert_eq!(clock.ticks_27mhz(), ticks);
+    assert_eq!(
+        clock.raw_time().unwrap(),
+        Time::new(ticks as i128, 27_000_000).unwrap()
+    );
+}
+
+#[test]
 fn continuity_wrap_adaptation_duplicate_and_changed_pcr_are_distinct() {
     let pool = pool();
     let mut state = Continuity::new(PID).unwrap();
