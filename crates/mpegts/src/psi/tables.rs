@@ -1,6 +1,6 @@
 //! Incremental PAT and PMT readers for complete PSI sections.
 
-use super::{Descriptors, Section, descriptor_tag, fields, stream_type};
+use super::{Descriptor, Descriptors, Section, descriptor_tag, fields, stream_type};
 use crate::transport::pid;
 use crate::{ParseLimits, SourceRange};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -358,11 +358,9 @@ impl PmtReader {
                 if self.descriptor_count == self.limits.descriptors {
                     return Err(Error::Policy("MPEG-TS descriptor count"));
                 }
-                // Sharing the descriptor header parser added 13 instructions to the large DVB subtitle exposure.
-                let descriptor =
-                    Descriptors::new(&self.source.as_ref()[self.position..self.descriptor_end])
-                        .next()
-                        .ok_or(Error::Internal("descriptor disappeared"))??;
+                let descriptor = Descriptor::from_prefix(
+                    &self.source.as_ref()[self.position..self.descriptor_end],
+                )?;
                 descriptor.validate_selected_syntax()?;
                 if matches!(self.namespace, super::DescriptorNamespace::Dvb) {
                     // Each TLV is at most 257 bytes. Service counting is O(1);
