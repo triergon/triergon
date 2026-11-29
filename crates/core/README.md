@@ -70,7 +70,8 @@ assert_eq!(base.rescale(183_003, TimeBase::MILLISECONDS, Rounding::Floor)?, 2033
 | Errors | `Error`, `Result`, `Refused<T>` retains a value whose operation failed |
 
 The blocking adapters provide cancellation checks for events, packets and
-seek receipts between source calls. `blocking::read_retrying` retries interrupted
+seek receipts between source calls. A response whose end offset exceeds
+`u64::MAX` returns `Error::Overflow`. `blocking::read_retrying` retries interrupted
 reads and returns other I/O errors unchanged.
 
 ## Behaviour and limits

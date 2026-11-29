@@ -175,8 +175,8 @@ impl<R: ContainerReader, S: Read> Blocking<R, S> {
         if bytes.is_empty() {
             return self.reader.finish(request.source, request.token);
         }
-        self.position += bytes.len() as u64;
         let window = InputWindow::new(request.source, request.token, request.offset, bytes)?;
+        self.position = window.offset + window.bytes().len() as u64;
         self.reader.provide(&window)
     }
 
