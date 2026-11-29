@@ -2,17 +2,15 @@
 //! delimited by normal-frame syncs at byte-exact frame extents or by source end.
 //! ETSI TS 102 114 V1.2.1 §5.3 and V1.6.1 §5.3–5.4.2.
 use crate::check_limit;
-use crate::dts::core_frame::CORE_SYNC;
-use crate::dts::reader::ReaderState;
+use crate::dts::framed::{Boundary, FrameSource, Framer, Framing};
 use crate::dts::{
     Dts14BitPayload, Dts14BitUnpacker, DtsCoreHeader, DtsPackingLimits, DtsSourceIdentity,
     DtsWordOrder, probe_core_header,
 };
-use crate::freeze_whole;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
-    SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
+    Budget, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
+    SourceCapabilities, SourceFailure, SourceId, Step, WorkBudget,
 };
 
 /// Limits of a [`Dts14SyncReader`]. None may be zero.
@@ -95,51 +93,6 @@ impl Dts14SyncFrame {
     }
 }
 
-/// The frame a [`Dts14SyncReader`] is reading.
-#[derive(Default)]
-enum Frame {
-    /// Reading the frame's first 18 source bytes into the prefix.
-    #[default]
-    Header,
-    /// The prefix is read; the header in it is checked next.
-    Probe,
-    /// Reading the frame's source bytes into `buffer`.
-    Body {
-        header: DtsCoreHeader,
-        buffer: BudgetVec<u8>,
-        step: BodyStep,
-    },
-    /// The frame's source bytes are complete.
-    Frozen { facts: Dts14SyncFacts, raw: Bytes },
-    /// Unpacking the frame's 14-bit words.
-    Unpack {
-        facts: Dts14SyncFacts,
-        unpacker: Dts14BitUnpacker,
-    },
-    /// The source ended after the last frame.
-    Ended(SourceLocation),
-}
-
-/// The steps of reading a frame's source bytes.
-#[derive(Clone, Copy)]
-enum BodyStep {
-    /// Reserving storage for the longest frame.
-    Reserve,
-    /// Copying the prefix into the frame, `copied` bytes of it so far.
-    CopyHeader { copied: usize },
-    /// Reading the six bytes after the frame so far into the lookahead.
-    Scan,
-    /// Deciding whether the lookahead starts the next frame.
-    CheckSync,
-    /// Moving the first `count` lookahead bytes into the frame, `copied` of them so
-    /// far.
-    Append { count: usize, copied: usize },
-    /// Checking the frame's length against its header.
-    Geometry,
-    /// The frame's source bytes are complete and measured.
-    Freeze { facts: Dts14SyncFacts },
-}
-
 /// Reads the normal core frames of a 14-bit DTS stream: 16-bit words in a given byte
 /// order, each carrying 14 bits of the frame in its low bits.
 ///
@@ -156,38 +109,29 @@ enum BodyStep {
 /// also requires every frame to span as many source bytes as the first; one from
 /// [`per_frame`](Self::per_frame) lets each frame have its own length.
 pub struct Dts14SyncReader {
-    pool: Budget,
-    reader: ReaderState<Frame>,
+    inner: Framer<Layout>,
+}
+
+struct Layout {
     order: DtsWordOrder,
-    limits: Dts14SyncLimits,
-    /// The frame's first 18 source bytes. After a frame that ended at a sync, they
-    /// begin with that sync's six bytes.
-    prefix: [u8; 18],
-    prefix_len: usize,
-    /// The bytes after the frame so far, read to find the sync that ends it.
-    lookahead: [u8; 6],
-    lookahead_len: usize,
-    /// The end of the source, once it ended inside the frame being read.
-    source_end: Option<SourceLocation>,
-    frame_offset: u64,
-    /// Source bytes of the last frame returned, which a reader from
-    /// [`new`](Self::new) requires of every frame.
     interval: Option<usize>,
     require_fixed_interval: bool,
-    skipped_interior_syncs: usize,
-    completed: usize,
+    limits: Dts14SyncLimits,
 }
 
 impl std::fmt::Debug for Dts14SyncReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Dts14SyncReader")
-            .field("order", &self.order)
-            .field("limits", &self.limits)
-            .field("require_fixed_interval", &self.require_fixed_interval)
+            .field("order", &self.inner.framing.order)
+            .field("limits", &self.inner.framing.limits)
+            .field(
+                "require_fixed_interval",
+                &self.inner.framing.require_fixed_interval,
+            )
             .field("position", &self.position())
             .field("generation", &self.generation())
-            .field("completed", &self.completed)
-            .field("failure", &self.reader.input.failure())
+            .field("completed", &self.inner.completed)
+            .field("failure", &self.inner.state.input.failure())
             .finish_non_exhaustive()
     }
 }
@@ -222,33 +166,28 @@ impl Dts14SyncReader {
         check_limit(raw_owner, pool.limit())?;
         let cursor = InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?;
         Ok(Self {
-            pool: pool.clone(),
-            reader: ReaderState::new(cursor),
-            order,
-            limits,
-            prefix: [0; 18],
-            prefix_len: 0,
-            lookahead: [0; 6],
-            lookahead_len: 0,
-            source_end: None,
-            frame_offset: 0,
-            interval: None,
-            require_fixed_interval: true,
-            skipped_interior_syncs: 0,
-            completed: 0,
+            inner: Framer::new(
+                cursor,
+                Layout {
+                    order,
+                    interval: None,
+                    require_fixed_interval: true,
+                    limits,
+                },
+            ),
         })
     }
 
     /// Generation of the reader's input cursor, which every frame carries in its
     /// identity. [`reset`](Self::reset) starts a new one.
     pub fn generation(&self) -> u64 {
-        self.reader.input.generation()
+        self.inner.state.input.generation()
     }
     /// Source offset of the next byte the reader takes from its input. After a frame
     /// that ended at a following sync it is six bytes past the frame's end: the
     /// reader has read that sync.
     pub fn position(&self) -> u64 {
-        self.reader.input.position()
+        self.inner.state.input.position()
     }
     /// A reader like one from [`new`](Self::new), except that each frame has its own
     /// length (ETSI TS 102 114 V1.6.1 5.3), checked with every source bit of the frame
@@ -264,27 +203,27 @@ impl Dts14SyncReader {
         limits: Dts14SyncLimits,
     ) -> Result<Self> {
         let mut reader = Self::new(pool, source, capabilities, order, limits)?;
-        reader.require_fixed_interval = false;
+        reader.inner.framing.require_fixed_interval = false;
         Ok(reader)
     }
 
     /// The request for the bytes at [`position`](Self::position). A failed reader
     /// returns the request it had open when it failed.
     pub fn request(&self) -> InputRequest {
-        self.reader.input.request()
+        self.inner.state.input.request()
     }
     /// Answers the current request with `window`, as
     /// [`InputCursor::provide`](triergon_core::InputCursor::provide) does: a refused
     /// window changes nothing. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        self.reader.input.cursor()?.provide(window)
+        self.inner.state.input.cursor()?.provide(window)
     }
     /// Answers the current request with the end of the source, as
     /// [`InputCursor::finish`](triergon_core::InputCursor::finish) does: a source that
     /// ends before its known length fails the reader with [`Error::Truncated`]. The end
     /// of the source also ends the frame being read.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        self.reader.finish(source, token)
+        self.inner.state.finish(source, token)
     }
     /// Answers the current request with a failure, as
     /// [`InputCursor::fail`](triergon_core::InputCursor::fail) does: every later call
@@ -296,7 +235,7 @@ impl Dts14SyncReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.reader.fail(source, token, failure)
+        self.inner.state.fail(source, token, failure)
     }
     /// Restarts at source offset `offset`, where a frame must start, and returns the
     /// request for the bytes there. The frame being read is dropped, the frame count
@@ -308,21 +247,12 @@ impl Dts14SyncReader {
     /// of an offset it cannot serve (see [`InputCursor::reset`]). A failed reader
     /// returns its earlier error and cannot be reset.
     pub fn reset(&mut self, offset: u64) -> Result<InputRequest> {
-        let cursor = self.reader.input.cursor()?;
-        if !offset.is_multiple_of(2) {
-            return Err(Error::Unsupported(
-                "DTS14 reset outside the source word grid",
-            ));
-        }
-        let request = cursor.reset(offset)?;
-        self.reader.stage = Frame::Header;
-        self.prefix_len = 0;
-        self.lookahead_len = 0;
-        self.source_end = None;
-        self.frame_offset = offset;
-        self.interval = None;
-        self.skipped_interior_syncs = 0;
-        self.completed = 0;
+        let request = self.inner.reset(
+            offset,
+            2,
+            Error::Unsupported("DTS14 reset outside the source word grid"),
+        )?;
+        self.inner.framing.interval = None;
         Ok(request)
     }
 
@@ -345,317 +275,8 @@ impl Dts14SyncReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<Dts14SyncFrame>> {
-        self.reader.healthy()?;
-        let result = self.advance(work, cancel);
-        self.reader.keep_error(result)
+        self.inner.step(work, cancel)
     }
-
-    // Extracting acquisition phases added 1.267% on packed DTS14 views.
-    fn advance(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Step<Dts14SyncFrame>> {
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            match &mut self.reader.stage {
-                Frame::Ended(end) => return Ok(Step::End(*end)),
-                _ if work.remaining() == 0 => return Ok(Step::Yield),
-                Frame::Header => {
-                    if let Some(step) = self.read_header(work, cancel)? {
-                        return Ok(step);
-                    }
-                }
-                Frame::Probe => {
-                    work.take(1);
-                    self.reader.stage = Frame::Body {
-                        header: self.probe_header()?,
-                        buffer: BudgetVec::new(&self.pool),
-                        step: BodyStep::Reserve,
-                    };
-                }
-                Frame::Body {
-                    header,
-                    buffer,
-                    step,
-                } => match *step {
-                    BodyStep::Reserve => {
-                        work.take(1);
-                        buffer.try_reserve_exact(self.limits.maximum_physical_frame_bytes)?;
-                        *step = BodyStep::CopyHeader { copied: 0 };
-                    }
-                    BodyStep::CopyHeader { copied } => {
-                        let count = work.take((self.prefix.len() - copied) as u64) as usize;
-                        if count == 0 {
-                            return Ok(Step::Yield);
-                        }
-                        let end = copied + count;
-                        buffer.extend_reserved(&self.prefix[copied..end])?;
-                        *step = if end == self.prefix.len() {
-                            BodyStep::Scan
-                        } else {
-                            BodyStep::CopyHeader { copied: end }
-                        };
-                    }
-                    BodyStep::Scan => {
-                        match self.reader.input.cursor()?.read_nonempty(
-                            &mut self.lookahead[self.lookahead_len..],
-                            work,
-                            cancel,
-                        )? {
-                            Step::Ready(count) => {
-                                let count = count.get();
-                                self.lookahead_len = self
-                                    .lookahead_len
-                                    .checked_add(count)
-                                    .ok_or(Error::Overflow)?;
-                                if self.lookahead_len == self.lookahead.len() {
-                                    *step = BodyStep::CheckSync;
-                                }
-                            }
-                            Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                            Step::Yield => return Ok(Step::Yield),
-                            Step::End(end) => {
-                                // The frame takes the whole words read; a byte after
-                                // them stays in the lookahead, refused once the frame
-                                // they hold is returned.
-                                let whole = self.lookahead_len - self.lookahead_len % 2;
-                                self.source_end = Some(end);
-                                *step = if whole == 0 {
-                                    BodyStep::Geometry
-                                } else {
-                                    BodyStep::Append {
-                                        count: whole,
-                                        copied: 0,
-                                    }
-                                };
-                            }
-                        }
-                    }
-                    BodyStep::CheckSync => {
-                        work.take(1);
-                        let normal_sync = normal_sync(&self.lookahead, self.order);
-                        let bits = (buffer.len() / 2).checked_mul(14).ok_or(Error::Overflow)?;
-                        let declared = header.frame_bytes.checked_mul(8).ok_or(Error::Overflow)?;
-                        if normal_sync && bits == declared {
-                            *step = BodyStep::Geometry;
-                        } else {
-                            if normal_sync {
-                                self.skipped_interior_syncs = self
-                                    .skipped_interior_syncs
-                                    .checked_add(1)
-                                    .ok_or(Error::Overflow)?;
-                            }
-                            *step = BodyStep::Append {
-                                count: 2,
-                                copied: 0,
-                            };
-                        }
-                    }
-                    BodyStep::Append { count, copied } => {
-                        work.take(1);
-                        if copied < count {
-                            let next = buffer.len().checked_add(1).ok_or(Error::Overflow)?;
-                            check_limit(next, self.limits.maximum_physical_frame_bytes)?;
-                            buffer.extend_reserved(&self.lookahead[copied..copied + 1])?;
-                            *step = BodyStep::Append {
-                                count,
-                                copied: copied + 1,
-                            };
-                        } else {
-                            // A shift of at most six bytes, charged on its own; never a
-                            // copy of the frame so far.
-                            self.lookahead.copy_within(count..self.lookahead_len, 0);
-                            self.lookahead_len -= count;
-                            *step = if self.source_end.is_some() {
-                                BodyStep::Geometry
-                            } else {
-                                BodyStep::Scan
-                            };
-                        }
-                    }
-                    BodyStep::Geometry => {
-                        work.take(1);
-                        let length = buffer.len();
-                        let bits = (length / 2).checked_mul(14).ok_or(Error::Overflow)?;
-                        if length % 2 != 0 || bits % 8 != 0 || bits / 8 != header.frame_bytes {
-                            // Where the source ends inside a word, only a complete frame
-                            // before it is returned.
-                            return Err(if self.lookahead_len == 0 {
-                                Error::Unsupported("DTS14 unresolved FSIZE domain or tail geometry")
-                            } else {
-                                Error::Truncated
-                            });
-                        }
-                        if self.require_fixed_interval
-                            && self.interval.is_some_and(|distance| distance != length)
-                        {
-                            return Err(Error::Unsupported("DTS14 changing source-sync intervals"));
-                        }
-                        let end = self
-                            .frame_offset
-                            .checked_add(u64::try_from(length).map_err(|_| Error::Overflow)?)
-                            .ok_or(Error::Overflow)?;
-                        let boundary = if let Some(source_end) = self.source_end {
-                            let tail =
-                                u64::try_from(self.lookahead_len).map_err(|_| Error::Overflow)?;
-                            debug_assert_eq!(end.checked_add(tail), Some(source_end.offset));
-                            Dts14BoundaryEvidence::ExplicitSourceEnd
-                        } else {
-                            debug_assert_eq!(self.lookahead_len, 6);
-                            debug_assert_eq!(
-                                Some(self.reader.input.position()),
-                                end.checked_add(6)
-                            );
-                            Dts14BoundaryEvidence::FollowingNormalSync {
-                                physical_offset: end,
-                            }
-                        };
-                        *step = BodyStep::Freeze {
-                            facts: Dts14SyncFacts {
-                                identity: DtsSourceIdentity {
-                                    source: self.reader.input.source(),
-                                    generation: self.reader.input.generation(),
-                                    offset: self.frame_offset,
-                                },
-                                word_order: self.order,
-                                physical_bytes: length,
-                                payload_bytes: bits / 8,
-                                boundary,
-                                skipped_interior_syncs: self.skipped_interior_syncs,
-                                header: *header,
-                            },
-                        };
-                    }
-                    BodyStep::Freeze { facts } => {
-                        work.take(1);
-                        let raw = freeze_whole(buffer)?;
-                        self.reader.stage = Frame::Frozen { facts, raw };
-                    }
-                },
-                Frame::Frozen { facts, raw } => {
-                    work.take(1);
-                    let facts = *facts;
-                    let unpacker = Dts14BitUnpacker::new(
-                        &self.pool,
-                        facts.identity,
-                        raw.clone(),
-                        self.order,
-                        DtsPackingLimits {
-                            maximum_source_bytes: self.limits.maximum_physical_frame_bytes,
-                            maximum_output_bytes: self.limits.maximum_canonical_frame_bytes,
-                        },
-                    )?;
-                    self.reader.stage = Frame::Unpack { facts, unpacker };
-                }
-                Frame::Unpack { facts, unpacker } => {
-                    let Some(payload) = unpacker.poll(work, cancel)? else {
-                        return Ok(Step::Yield);
-                    };
-                    debug_assert_eq!(payload.residual_bits(), 0);
-                    debug_assert_eq!(payload.canonical_bytes().len(), facts.payload_bytes);
-                    let ready = Dts14SyncFrame {
-                        payload,
-                        facts: *facts,
-                    };
-                    self.reader.stage = Frame::Header;
-                    return self.publish(ready);
-                }
-            }
-        }
-    }
-    fn probe_header(&self) -> Result<DtsCoreHeader> {
-        let header = probe_core_header(&header_payload(&self.prefix, self.order))?;
-        if header.frame_bytes % 7 != 0 {
-            return Err(Error::Unsupported("DTS14 unresolved nonzero-tail geometry"));
-        }
-        check_limit(
-            header.frame_bytes,
-            self.limits.maximum_canonical_frame_bytes,
-        )?;
-        check_limit(self.prefix.len(), self.limits.maximum_physical_frame_bytes)?;
-        Ok(header)
-    }
-
-    /// Reads the prefix on. `None` once it is complete; otherwise the step to
-    /// return.
-    fn read_header(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Step<Dts14SyncFrame>>> {
-        if self.prefix_len == 0 {
-            self.frame_offset = self.position();
-        }
-        if self.completed >= self.limits.maximum_frames && self.prefix_len != 0 {
-            return Err(self.frame_limit());
-        }
-        match self.reader.input.cursor()?.read_nonempty(
-            &mut self.prefix[self.prefix_len..],
-            work,
-            cancel,
-        )? {
-            Step::Ready(count) => {
-                let count = count.get();
-                self.prefix_len = self.prefix_len.checked_add(count).ok_or(Error::Overflow)?;
-                if self.completed >= self.limits.maximum_frames {
-                    return Err(self.frame_limit());
-                }
-                if self.prefix_len == self.prefix.len() {
-                    self.reader.stage = Frame::Probe;
-                }
-                Ok(None)
-            }
-            Step::NeedInput(request) => Ok(Some(Step::NeedInput(request))),
-            Step::Yield => Ok(Some(Step::Yield)),
-            Step::End(end) => {
-                if self.prefix_len != 0 {
-                    return Err(Error::Truncated);
-                }
-                self.reader.stage = Frame::Ended(end);
-                Ok(Some(Step::End(end)))
-            }
-        }
-    }
-    /// The error for a frame past `maximum_frames`.
-    fn frame_limit(&self) -> Error {
-        Error::Policy("DTS sync frame count")
-    }
-    fn publish(&mut self, ready: Dts14SyncFrame) -> Result<Step<Dts14SyncFrame>> {
-        self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
-        self.interval = Some(ready.facts.physical_bytes);
-        if let Some(end) = self.source_end
-            && self.lookahead_len == 0
-        {
-            self.reader.stage = Frame::Ended(end);
-        } else {
-            // A following sync, or the byte of a word the source ends inside, which the
-            // next header read refuses.
-            self.prefix[..self.lookahead_len]
-                .copy_from_slice(&self.lookahead[..self.lookahead_len]);
-            self.prefix_len = self.lookahead_len;
-            self.frame_offset = ready
-                .facts
-                .identity
-                .offset
-                .checked_add(
-                    u64::try_from(ready.facts.physical_bytes).map_err(|_| Error::Overflow)?,
-                )
-                .ok_or(Error::Overflow)?;
-            self.lookahead_len = 0;
-        }
-        self.skipped_interior_syncs = 0;
-        Ok(Step::Ready(ready))
-    }
-}
-
-fn normal_sync(source: &[u8; 6], order: DtsWordOrder) -> bool {
-    let prefix = (u64::from(order.word([source[0], source[1]]) & 0x3fff) << 28)
-        | (u64::from(order.word([source[2], source[3]]) & 0x3fff) << 14)
-        | u64::from(order.word([source[4], source[5]]) & 0x3fff);
-    prefix >> 4 == ((u64::from(CORE_SYNC) << 6) | 0x3f)
 }
 
 pub(crate) fn header_payload(source: &[u8; 18], order: DtsWordOrder) -> [u8; 15] {
@@ -667,4 +288,132 @@ pub(crate) fn header_payload(source: &[u8; 18], order: DtsWordOrder) -> [u8; 15]
         output[bit / 8] |= (value as u8) << (7 - bit % 8);
     }
     output
+}
+
+impl Framing for Layout {
+    type Header = DtsCoreHeader;
+    type HeaderFacts = Dts14SyncFacts;
+    type Frame = Dts14SyncFrame;
+    type Unpack = Dts14BitUnpacker;
+
+    const SHORT_HEADER_AT_END: bool = false;
+    const MEASURE_EXTENT: bool = true;
+    const COUNT_LIMIT: &'static str = "DTS sync frame count";
+
+    fn maximum_bytes(&self) -> usize {
+        self.limits.maximum_physical_frame_bytes
+    }
+
+    fn maximum_frames(&self) -> usize {
+        self.limits.maximum_frames
+    }
+
+    fn probe(&self, prefix: &[u8; 18], length: usize) -> Result<DtsCoreHeader> {
+        let header = probe_core_header(&header_payload(prefix, self.order))?;
+        if header.frame_bytes % 7 != 0 {
+            return Err(Error::Unsupported("DTS14 unresolved nonzero-tail geometry"));
+        }
+        check_limit(
+            header.frame_bytes,
+            self.limits.maximum_canonical_frame_bytes,
+        )?;
+        check_limit(length, self.limits.maximum_physical_frame_bytes)?;
+        Ok(header)
+    }
+
+    fn boundary(&self, header: Self::Header) -> Boundary {
+        Boundary::Exact {
+            order: self.order,
+            payload: header.frame_bytes,
+        }
+    }
+
+    fn measure(
+        &self,
+        header: Self::Header,
+        length: usize,
+        source: FrameSource<'_>,
+    ) -> Result<Self::HeaderFacts> {
+        let bits = (length / 2).checked_mul(14).ok_or(Error::Overflow)?;
+        if !length.is_multiple_of(2) || !bits.is_multiple_of(8) || bits / 8 != header.frame_bytes {
+            // Where the source ends inside a word, only a complete frame
+            // before it is returned.
+            return Err(if source.lookahead.is_empty() {
+                Error::Unsupported("DTS14 unresolved FSIZE domain or tail geometry")
+            } else {
+                Error::Truncated
+            });
+        }
+        if self.require_fixed_interval && self.interval.is_some_and(|distance| distance != length) {
+            return Err(Error::Unsupported("DTS14 changing source-sync intervals"));
+        }
+        let end = source
+            .identity
+            .offset
+            .checked_add(u64::try_from(length).map_err(|_| Error::Overflow)?)
+            .ok_or(Error::Overflow)?;
+        let boundary = if let Some(source_end) = source.end {
+            let tail = u64::try_from(source.lookahead.len()).map_err(|_| Error::Overflow)?;
+            debug_assert_eq!(end.checked_add(tail), Some(source_end.offset));
+            Dts14BoundaryEvidence::ExplicitSourceEnd
+        } else {
+            debug_assert_eq!(source.lookahead.len(), 6);
+            debug_assert_eq!(Some(source.position), end.checked_add(6));
+            Dts14BoundaryEvidence::FollowingNormalSync {
+                physical_offset: end,
+            }
+        };
+        Ok(Dts14SyncFacts {
+            identity: source.identity,
+            word_order: self.order,
+            physical_bytes: length,
+            payload_bytes: bits / 8,
+            boundary,
+            skipped_interior_syncs: source.skipped,
+            header,
+        })
+    }
+
+    fn unpack(
+        &self,
+        pool: &Budget,
+        _data: Self::HeaderFacts,
+        source: DtsSourceIdentity,
+        raw: Bytes,
+    ) -> Result<Self::Unpack> {
+        Dts14BitUnpacker::new(
+            pool,
+            source,
+            raw,
+            self.order,
+            DtsPackingLimits {
+                maximum_source_bytes: self.limits.maximum_physical_frame_bytes,
+                maximum_output_bytes: self.limits.maximum_canonical_frame_bytes,
+            },
+        )
+    }
+
+    fn poll(
+        &self,
+        job: &mut Self::Unpack,
+        data: Self::HeaderFacts,
+        _source: FrameSource<'_>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Self::Frame>> {
+        let Some(payload) = job.poll(work, cancel)? else {
+            return Ok(None);
+        };
+        debug_assert_eq!(payload.residual_bits(), 0);
+        debug_assert_eq!(payload.canonical_bytes().len(), data.payload_bytes);
+        Ok(Some(Dts14SyncFrame {
+            payload,
+            facts: data,
+        }))
+    }
+
+    fn published(&mut self, frame: &Self::Frame) -> usize {
+        self.interval = Some(frame.facts.physical_bytes);
+        frame.facts.physical_bytes
+    }
 }

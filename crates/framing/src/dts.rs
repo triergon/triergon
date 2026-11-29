@@ -15,6 +15,7 @@ use triergon_core::SourceId;
 mod carrier14;
 mod core_frame;
 mod extent;
+mod framed;
 mod inspect;
 mod normal;
 mod packed;

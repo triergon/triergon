@@ -3,16 +3,15 @@
 //! relates to `FSIZE` is reported, and neither shows that the coded audio is valid.
 use crate::check_limit;
 use crate::dts::core_frame::{CORE_SYNC, EXTENSION_SYNC};
-use crate::dts::reader::ReaderState;
+use crate::dts::framed::{Boundary, FrameSource, Framer, Framing};
 use crate::dts::{
     DtsCoreField, DtsPackedHeader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob,
     DtsPacking, DtsSourceIdentity, inspect_header_bits,
 };
-use crate::freeze_whole;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
-    SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
+    Budget, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
+    SourceCapabilities, SourceFailure, SourceId, Step, WorkBudget,
 };
 
 /// Limits of a [`DtsNormalSourceReader`]. None may be zero.
@@ -141,50 +140,6 @@ struct FrameHeader {
     shortest_source_extent: usize,
 }
 
-/// The frame a [`DtsNormalSourceReader`] is reading.
-#[derive(Default)]
-enum Frame {
-    /// Reading the frame's first 18 source bytes into the prefix, fewer when the
-    /// source ends first.
-    #[default]
-    Header,
-    /// The prefix is read; the header in it is checked next.
-    Probe,
-    /// Reading the frame's source bytes into `buffer`.
-    Body {
-        header: FrameHeader,
-        buffer: BudgetVec<u8>,
-        step: BodyStep,
-    },
-    /// The frame's source bytes are complete.
-    Frozen { header: FrameHeader, raw: Bytes },
-    /// Unpacking the frame's payload.
-    Unpack {
-        header: FrameHeader,
-        job: DtsPackedPayloadJob,
-    },
-    /// The source ended after the last frame.
-    Ended(SourceLocation),
-}
-
-/// The steps of reading a frame's source bytes.
-#[derive(Clone, Copy)]
-enum BodyStep {
-    /// Reserving storage for the longest frame.
-    Reserve,
-    /// Copying the prefix into the frame, `copied` bytes of it so far.
-    CopyHeader { copied: usize },
-    /// Reading the six bytes after the frame so far into the lookahead.
-    Scan,
-    /// Deciding whether the lookahead starts the next frame.
-    CheckSync,
-    /// Moving the first `count` lookahead bytes into the frame, `copied` of them so
-    /// far.
-    Append { count: usize, copied: usize },
-    /// The frame's source bytes are complete.
-    Freeze,
-}
-
 /// Reads the core frames of a DTS stream stored in any of the four
 /// [`DtsPacking`]s, each frame with its own measured length.
 ///
@@ -203,33 +158,23 @@ enum BodyStep {
 /// checked: a returned frame is a measured span of the source, not a judgement on
 /// its content.
 pub struct DtsNormalSourceReader {
-    pool: Budget,
-    reader: ReaderState<Frame>,
+    inner: Framer<Layout>,
+}
+
+struct Layout {
     packing: DtsPacking,
     limits: DtsNormalLimits,
-    /// The frame's first source bytes. After a frame that ended at a sync, they
-    /// begin with that sync's six bytes.
-    prefix: [u8; 18],
-    prefix_len: usize,
-    /// The bytes after the frame so far, read to find the sync that ends it.
-    lookahead: [u8; 6],
-    lookahead_len: usize,
-    frame_offset: u64,
-    /// The end of the source, once it ended inside the frame being read.
-    source_end: Option<SourceLocation>,
-    skipped_short_syncs: usize,
-    completed: usize,
 }
 
 impl std::fmt::Debug for DtsNormalSourceReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DtsNormalSourceReader")
-            .field("packing", &self.packing)
-            .field("limits", &self.limits)
+            .field("packing", &self.inner.framing.packing)
+            .field("limits", &self.inner.framing.limits)
             .field("position", &self.position())
             .field("generation", &self.generation())
-            .field("completed", &self.completed)
-            .field("failure", &self.reader.input.failure())
+            .field("completed", &self.inner.completed)
+            .field("failure", &self.inner.state.input.failure())
             .finish_non_exhaustive()
     }
 }
@@ -262,45 +207,34 @@ impl DtsNormalSourceReader {
         check_limit(minimum, pool.limit())?;
         let cursor = InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?;
         Ok(Self {
-            pool: pool.clone(),
-            reader: ReaderState::new(cursor),
-            packing,
-            limits,
-            prefix: [0; 18],
-            prefix_len: 0,
-            lookahead: [0; 6],
-            lookahead_len: 0,
-            frame_offset: 0,
-            source_end: None,
-            skipped_short_syncs: 0,
-            completed: 0,
+            inner: Framer::new(cursor, Layout { packing, limits }),
         })
     }
     /// The next source byte request. A failed reader returns the request it had open
     /// when it failed.
     pub fn request(&self) -> InputRequest {
-        self.reader.input.request()
+        self.inner.state.input.request()
     }
     fn position(&self) -> u64 {
-        self.reader.input.position()
+        self.inner.state.input.position()
     }
     /// Generation of the reader's input cursor, which every frame carries in its
     /// identity. [`reset`](Self::reset) starts a new one.
     pub fn generation(&self) -> u64 {
-        self.reader.input.generation()
+        self.inner.state.input.generation()
     }
     /// Answers the current request with `window`, as
     /// [`InputCursor::provide`](triergon_core::InputCursor::provide) does: a refused
     /// window changes nothing. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        self.reader.input.cursor()?.provide(window)
+        self.inner.state.input.cursor()?.provide(window)
     }
     /// Answers the current request with the end of the source, as
     /// [`InputCursor::finish`](triergon_core::InputCursor::finish) does: a source that
     /// ends before its known length fails the reader with [`Error::Truncated`]. The end
     /// of the source also ends the frame being read.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        self.reader.finish(source, token)
+        self.inner.state.finish(source, token)
     }
     /// Answers the current request with a failure, as
     /// [`InputCursor::fail`](triergon_core::InputCursor::fail) does: every later call
@@ -312,7 +246,7 @@ impl DtsNormalSourceReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.reader.fail(source, token, failure)
+        self.inner.state.fail(source, token, failure)
     }
     /// Restarts at source offset `offset`, where a frame must start, and returns the
     /// request for the bytes there. The frame being read is dropped, the frame count
@@ -324,19 +258,11 @@ impl DtsNormalSourceReader {
     /// [`InputCursor::reset`]). A failed reader returns its earlier error and cannot be
     /// reset.
     pub fn reset(&mut self, offset: u64) -> Result<InputRequest> {
-        let cursor = self.reader.input.cursor()?;
-        if !offset.is_multiple_of(self.packing.source_unit_bytes() as u64) {
-            return Err(Error::Unsupported("DTS reset outside source unit grid"));
-        }
-        let request = cursor.reset(offset)?;
-        self.reader.stage = Frame::Header;
-        self.prefix_len = 0;
-        self.lookahead_len = 0;
-        self.source_end = None;
-        self.frame_offset = offset;
-        self.skipped_short_syncs = 0;
-        self.completed = 0;
-        Ok(request)
+        self.inner.reset(
+            offset,
+            self.inner.framing.packing.source_unit_bytes(),
+            Error::Unsupported("DTS reset outside source unit grid"),
+        )
     }
     /// Reads on, as far as `work` allows. [`Step::Ready`] carries the next frame, and
     /// [`Step::End`] the end of the source once the last frame is returned.
@@ -356,249 +282,103 @@ impl DtsNormalSourceReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<DtsNormalSourceFrame>> {
-        self.reader.healthy()?;
-        let result = self.advance(work, cancel);
-        self.reader.keep_error(result)
+        self.inner.step(work, cancel)
     }
-    // Splitting out the probe and boundary check measured +5.34% on packed DTS views.
-    fn advance(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Step<DtsNormalSourceFrame>> {
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            match &mut self.reader.stage {
-                Frame::Ended(end) => return Ok(Step::End(*end)),
-                _ if work.remaining() == 0 => return Ok(Step::Yield),
-                Frame::Header => {
-                    if let Some(step) = self.read_header(work, cancel)? {
-                        return Ok(step);
-                    }
-                }
-                Frame::Probe => {
-                    work.take(1);
-                    let header = self.probe()?;
-                    self.reader.stage = Frame::Body {
-                        header,
-                        buffer: BudgetVec::new(&self.pool),
-                        step: BodyStep::Reserve,
-                    };
-                }
-                Frame::Body {
-                    header,
-                    buffer,
-                    step,
-                } => match *step {
-                    BodyStep::Reserve => {
-                        work.take(1);
-                        buffer.try_reserve_exact(self.limits.maximum_source_frame_bytes)?;
-                        *step = BodyStep::CopyHeader { copied: 0 };
-                    }
-                    BodyStep::CopyHeader { copied } => {
-                        let count = work.take((self.prefix_len - copied) as u64) as usize;
-                        if count == 0 {
-                            return Ok(Step::Yield);
-                        }
-                        let end = copied + count;
-                        buffer.extend_reserved(&self.prefix[copied..end])?;
-                        *step = if end < self.prefix_len {
-                            BodyStep::CopyHeader { copied: end }
-                        } else if self.source_end.is_some() {
-                            BodyStep::Freeze
-                        } else {
-                            BodyStep::Scan
-                        };
-                    }
-                    BodyStep::Scan => {
-                        match self.reader.input.cursor()?.read_nonempty(
-                            &mut self.lookahead[self.lookahead_len..],
-                            work,
-                            cancel,
-                        )? {
-                            Step::Ready(count) => {
-                                let count = count.get();
-                                self.lookahead_len += count;
-                                if self.lookahead_len == self.lookahead.len() {
-                                    *step = BodyStep::CheckSync;
-                                }
-                            }
-                            Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                            Step::Yield => return Ok(Step::Yield),
-                            Step::End(end) => {
-                                // The frame takes the whole source units read; a part
-                                // of one after them stays in the lookahead and is
-                                // refused once a complete frame is returned.
-                                let partial = self.lookahead_len % self.packing.source_unit_bytes();
-                                let whole = self.lookahead_len - partial;
-                                let span =
-                                    buffer.len().checked_add(whole).ok_or(Error::Overflow)?;
-                                if partial != 0 && span < header.shortest_source_extent {
-                                    return Err(Error::Truncated);
-                                }
-                                self.source_end = Some(end);
-                                *step = if whole == 0 {
-                                    BodyStep::Freeze
-                                } else {
-                                    BodyStep::Append {
-                                        count: whole,
-                                        copied: 0,
-                                    }
-                                };
-                            }
-                        }
-                    }
-                    BodyStep::CheckSync => {
-                        work.take(1);
-                        let sync = self.packing.frame_sync(&self.lookahead)?;
-                        let shortest = header.shortest_source_extent;
-                        if sync && buffer.len() >= shortest {
-                            *step = BodyStep::Freeze;
-                        } else {
-                            if sync {
-                                self.skipped_short_syncs = self
-                                    .skipped_short_syncs
-                                    .checked_add(1)
-                                    .ok_or(Error::Overflow)?;
-                            }
-                            *step = BodyStep::Append {
-                                count: self.packing.source_unit_bytes(),
-                                copied: 0,
-                            };
-                        }
-                    }
-                    BodyStep::Append { count, copied } => {
-                        work.take(1);
-                        if copied < count {
-                            let next = buffer.len().checked_add(1).ok_or(Error::Overflow)?;
-                            check_limit(next, self.limits.maximum_source_frame_bytes)?;
-                            buffer.extend_reserved(&self.lookahead[copied..copied + 1])?;
-                            *step = BodyStep::Append {
-                                count,
-                                copied: copied + 1,
-                            };
-                        } else {
-                            self.lookahead.copy_within(count..self.lookahead_len, 0);
-                            self.lookahead_len -= count;
-                            *step = if self.source_end.is_some() {
-                                BodyStep::Freeze
-                            } else {
-                                BodyStep::Scan
-                            };
-                        }
-                    }
-                    BodyStep::Freeze => {
-                        work.take(1);
-                        let header = *header;
-                        let raw = freeze_whole(buffer)?;
-                        self.reader.stage = Frame::Frozen { header, raw };
-                    }
-                },
-                Frame::Frozen { header, raw } => {
-                    work.take(1);
-                    let identity = DtsSourceIdentity {
-                        source: self.reader.input.source(),
-                        generation: self.reader.input.generation(),
-                        offset: self.frame_offset,
-                    };
-                    let job = DtsPackedPayloadJob::new(
-                        &self.pool,
-                        identity,
-                        raw.clone(),
-                        self.packing,
-                        DtsPackedLimits {
-                            maximum_source_bytes: self.limits.maximum_source_frame_bytes,
-                            maximum_storage_bytes: self.limits.maximum_storage_bytes,
-                        },
-                    )?;
-                    let header = *header;
-                    self.reader.stage = Frame::Unpack { header, job };
-                }
-                Frame::Unpack { header, job } => {
-                    let header = *header;
-                    let Some(payload) = job.poll(work, cancel)? else {
-                        return Ok(Step::Yield);
-                    };
-                    let facts = self.measure(header, &payload)?;
-                    return self.publish(DtsNormalSourceFrame { payload, facts });
-                }
-            }
-        }
-    }
-    /// Returns the ready frame and moves on to the next one.
-    fn publish(&mut self, ready: DtsNormalSourceFrame) -> Result<Step<DtsNormalSourceFrame>> {
-        self.reader.stage = Frame::Header;
-        self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
-        if let Some(end) = self.source_end
-            && self.lookahead_len == 0
+}
+
+impl Layout {
+    /// What the reader measured for a frame whose payload the job returned.
+    fn facts(
+        &self,
+        header: FrameHeader,
+        payload: &DtsPackedPayload,
+        source: FrameSource<'_>,
+    ) -> Result<DtsNormalFacts> {
+        let declared = header.declared_bytes;
+        let declared_bits = declared.checked_mul(8).ok_or(Error::Overflow)?;
+        let surplus = payload.valid_bits().checked_sub(declared_bits);
+        let carrier_tail = if let Some(count) =
+            surplus.filter(|&count| count < self.packing.word_payload_bits())
         {
-            self.reader.stage = Frame::Ended(end);
+            let mut value = 0_u16;
+            for bit in declared_bits..payload.valid_bits() {
+                value = (value << 1) | u16::from(payload.bit(bit)?);
+            }
+            Some(DtsCarrierTail {
+                start_bit: declared_bits,
+                bit_count: u8::try_from(count).map_err(|_| Error::Overflow)?,
+                value,
+            })
         } else {
-            // A following sync, or the part of a source unit the source ends inside,
-            // which the next header read refuses.
-            self.prefix[..self.lookahead_len]
-                .copy_from_slice(&self.lookahead[..self.lookahead_len]);
-            self.prefix_len = self.lookahead_len;
-            self.frame_offset = ready
-                .facts
-                .identity
-                .offset
-                .checked_add(u64::try_from(ready.facts.source_bytes).map_err(|_| Error::Overflow)?)
-                .ok_or(Error::Overflow)?;
-            self.lookahead_len = 0;
-        }
-        self.skipped_short_syncs = 0;
-        Ok(Step::Ready(ready))
-    }
-    /// Reads the prefix on. `None` once it is complete, or the source ended inside
-    /// it; otherwise the step to return.
-    fn read_header(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Step<DtsNormalSourceFrame>>> {
-        if self.prefix_len == 0 {
-            self.frame_offset = self.position();
-        }
-        match self.reader.input.cursor()?.read_nonempty(
-            &mut self.prefix[self.prefix_len..],
-            work,
-            cancel,
-        )? {
-            Step::Ready(count) => {
-                let count = count.get();
-                self.prefix_len += count;
-                if self.completed >= self.limits.maximum_frames {
-                    return Err(Error::Policy("DTS normal frame count"));
-                }
-                if self.prefix_len == self.prefix.len() {
-                    self.reader.stage = Frame::Probe;
-                }
-                Ok(None)
+            None
+        };
+        let extent_relation = match (
+            carrier_tail.is_some(),
+            payload.source_bytes().len() == declared,
+        ) {
+            (true, true) => DtsExtentRelation::Both,
+            (true, false) => DtsExtentRelation::PayloadWordCount,
+            (false, true) => DtsExtentRelation::PhysicalByteCount,
+            (false, false) => DtsExtentRelation::Neither,
+        };
+        let end = source
+            .identity
+            .offset
+            .checked_add(u64::try_from(payload.source_bytes().len()).map_err(|_| Error::Overflow)?)
+            .ok_or(Error::Overflow)?;
+        let boundary = if let Some(source_end) = source.end {
+            // A part of a source unit can follow the frame.
+            let tail = u64::try_from(source.lookahead.len()).map_err(|_| Error::Overflow)?;
+            debug_assert_eq!(end.checked_add(tail), Some(source_end.offset));
+            DtsNormalBoundary::ExplicitSourceEnd
+        } else {
+            debug_assert_eq!(source.lookahead.len(), 6);
+            debug_assert_eq!(Some(source.position), end.checked_add(6));
+            if self.packing.bit(source.lookahead, 32)? == 1 {
+                DtsNormalBoundary::FollowingNormalSync { offset: end }
+            } else {
+                DtsNormalBoundary::FollowingTerminationSync { offset: end }
             }
-            Step::NeedInput(request) => Ok(Some(Step::NeedInput(request))),
-            Step::Yield => Ok(Some(Step::Yield)),
-            Step::End(end) => {
-                if self.prefix_len == 0 {
-                    self.reader.stage = Frame::Ended(end);
-                    return Ok(Some(Step::End(end)));
-                }
-                self.source_end = Some(end);
-                self.reader.stage = Frame::Probe;
-                Ok(None)
-            }
-        }
+        };
+        Ok(DtsNormalFacts {
+            identity: payload.identity(),
+            packing: self.packing,
+            source_bytes: payload.source_bytes().len(),
+            source_payload_bits: payload.valid_bits(),
+            storage_bytes: payload.storage_bytes().len(),
+            boundary,
+            skipped_short_syncs: source.skipped,
+            extent_relation,
+            carrier_tail,
+            header: header.fields,
+        })
     }
-    /// The header in the prefix, with compatible frame type and deficit codes.
-    fn probe(&self) -> Result<FrameHeader> {
-        check_limit(self.prefix_len, self.limits.maximum_source_frame_bytes)?;
-        let bits = self.packing.payload_bits(self.prefix_len)?;
+}
+
+impl Framing for Layout {
+    type Header = FrameHeader;
+    type HeaderFacts = FrameHeader;
+    type Frame = DtsNormalSourceFrame;
+    type Unpack = DtsPackedPayloadJob;
+
+    const SHORT_HEADER_AT_END: bool = true;
+    const MEASURE_EXTENT: bool = false;
+    const COUNT_LIMIT: &'static str = "DTS normal frame count";
+
+    fn maximum_bytes(&self) -> usize {
+        self.limits.maximum_source_frame_bytes
+    }
+
+    fn maximum_frames(&self) -> usize {
+        self.limits.maximum_frames
+    }
+
+    fn probe(&self, prefix: &[u8; 18], length: usize) -> Result<FrameHeader> {
+        check_limit(length, self.limits.maximum_source_frame_bytes)?;
+        let bits = self.packing.payload_bits(length)?;
         let mut stack = [0_u8; 15];
         for bit in 0..bits.min(120) {
-            stack[bit / 8] |=
-                self.packing.bit(&self.prefix[..self.prefix_len], bit)? << (7 - bit % 8);
+            stack[bit / 8] |= self.packing.bit(&prefix[..length], bit)? << (7 - bit % 8);
         }
         let header = inspect_header_bits(&stack, bits.min(120))?;
         match header.value(DtsCoreField::Sync) {
@@ -642,64 +422,58 @@ impl DtsNormalSourceReader {
             shortest_source_extent: declared_bytes.min(payload_span),
         })
     }
-    /// What the reader measured for a frame whose payload the job returned.
-    fn measure(&self, header: FrameHeader, payload: &DtsPackedPayload) -> Result<DtsNormalFacts> {
-        let declared = header.declared_bytes;
-        let declared_bits = declared.checked_mul(8).ok_or(Error::Overflow)?;
-        let surplus = payload.valid_bits().checked_sub(declared_bits);
-        let carrier_tail = if let Some(count) =
-            surplus.filter(|&count| count < self.packing.word_payload_bits())
-        {
-            let mut value = 0_u16;
-            for bit in declared_bits..payload.valid_bits() {
-                value = (value << 1) | u16::from(payload.bit(bit)?);
-            }
-            Some(DtsCarrierTail {
-                start_bit: declared_bits,
-                bit_count: u8::try_from(count).map_err(|_| Error::Overflow)?,
-                value,
-            })
-        } else {
-            None
-        };
-        let extent_relation = match (
-            carrier_tail.is_some(),
-            payload.source_bytes().len() == declared,
-        ) {
-            (true, true) => DtsExtentRelation::Both,
-            (true, false) => DtsExtentRelation::PayloadWordCount,
-            (false, true) => DtsExtentRelation::PhysicalByteCount,
-            (false, false) => DtsExtentRelation::Neither,
-        };
-        let end = self
-            .frame_offset
-            .checked_add(u64::try_from(payload.source_bytes().len()).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        let boundary = if let Some(source_end) = self.source_end {
-            // A part of a source unit can follow the frame.
-            let tail = u64::try_from(self.lookahead_len).map_err(|_| Error::Overflow)?;
-            debug_assert_eq!(end.checked_add(tail), Some(source_end.offset));
-            DtsNormalBoundary::ExplicitSourceEnd
-        } else {
-            debug_assert_eq!(self.lookahead_len, 6);
-            debug_assert_eq!(Some(self.position()), end.checked_add(6));
-            if self.packing.bit(&self.lookahead, 32)? == 1 {
-                DtsNormalBoundary::FollowingNormalSync { offset: end }
-            } else {
-                DtsNormalBoundary::FollowingTerminationSync { offset: end }
-            }
-        };
-        Ok(DtsNormalFacts {
-            identity: payload.identity(),
+
+    fn boundary(&self, header: Self::Header) -> Boundary {
+        Boundary::Measured {
             packing: self.packing,
-            source_bytes: payload.source_bytes().len(),
-            source_payload_bits: payload.valid_bits(),
-            storage_bytes: payload.storage_bytes().len(),
-            boundary,
-            skipped_short_syncs: self.skipped_short_syncs,
-            extent_relation,
-            carrier_tail,
-            header: header.fields,
-        })
+            minimum: header.shortest_source_extent,
+        }
+    }
+
+    fn measure(
+        &self,
+        header: Self::Header,
+        _length: usize,
+        _source: FrameSource<'_>,
+    ) -> Result<Self::HeaderFacts> {
+        Ok(header)
+    }
+
+    fn unpack(
+        &self,
+        pool: &Budget,
+        _data: Self::HeaderFacts,
+        source: DtsSourceIdentity,
+        raw: Bytes,
+    ) -> Result<Self::Unpack> {
+        DtsPackedPayloadJob::new(
+            pool,
+            source,
+            raw,
+            self.packing,
+            DtsPackedLimits {
+                maximum_source_bytes: self.limits.maximum_source_frame_bytes,
+                maximum_storage_bytes: self.limits.maximum_storage_bytes,
+            },
+        )
+    }
+
+    fn poll(
+        &self,
+        job: &mut Self::Unpack,
+        data: Self::HeaderFacts,
+        source: FrameSource<'_>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Self::Frame>> {
+        let Some(payload) = job.poll(work, cancel)? else {
+            return Ok(None);
+        };
+        let facts = self.facts(data, &payload, source)?;
+        Ok(Some(DtsNormalSourceFrame { payload, facts }))
+    }
+
+    fn published(&mut self, frame: &Self::Frame) -> usize {
+        frame.facts.source_bytes
     }
 }
