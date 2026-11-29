@@ -4,9 +4,15 @@ use super::observer::{
     CompactDemuxPacket, CompactPayload, DemuxPacket, DemuxPayloadKind, DemuxSpan, PES_CORRUPT,
     PrivateAudioCarriage, RegisteredCarriage,
 };
+use super::{DemuxObserver, ReadyContinuation, SourceContext};
 use crate::pes::PesHeader;
+use crate::stream::feed::{PAYLOAD_RUN_WORK, matches_payload_header};
+use crate::stream::{FeedCarrier, FeedPayloadRun};
+use crate::transport::carrier::{PLAIN_PAYLOAD_BYTES, TS188_BYTES};
+use crate::transport::framer::FramedCarrier;
 use crate::{SourceEpochs, SourceRange};
-use triergon_core::{Budget, BudgetVec, SourceLocation};
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::{Budget, BudgetVec, Error, Result, SourceLocation, WorkBudget};
 
 /// What a reader checks of a PES before it takes the payload, the same for
 /// owned and compact payloads.
@@ -139,4 +145,118 @@ pub enum Carriage {
     DvbSubtitles,
     /// Resolve the established AAC and private-audio profiles from each active PMT.
     AudioFromPmt,
+}
+
+impl FeedCarrier<'_> {
+    /// Transfer the payload when the observer can append it without allocation.
+    /// An unhandled carrier remains available for ordinary delivery.
+    pub fn append_ready_continuation(
+        self,
+        observer: &mut DemuxObserver,
+        context: SourceContext,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ReadyContinuation> {
+        match self.0 {
+            FramedCarrier::Packet(packet) => {
+                observer.append_ready_continuation(packet, context, work, cancel)
+            }
+            FramedCarrier::Plain(packet) => {
+                observer.append_plain_continuation(packet, context, work, cancel)
+            }
+        }
+    }
+}
+
+impl FeedPayloadRun<'_> {
+    /// Accept a run of at least two carriers, up to the caller's event limit.
+    /// False leaves input, work, observer and source state ready for the
+    /// ordinary carrier path.
+    pub fn append_ready(
+        self,
+        observer: &mut DemuxObserver,
+        context: SourceContext,
+        maximum: usize,
+        work: &mut WorkBudget,
+    ) -> Result<bool> {
+        if context.epochs != self.epochs || context.byte_run_epoch.is_some() {
+            return Ok(false);
+        }
+        let Some(carrier) = self.input.buffered_owner() else {
+            return Ok(false);
+        };
+        let start = SourceLocation {
+            source: self.input.source(),
+            offset: self.input.position(),
+        };
+        let (slots, growth) =
+            observer.payload_run_capacity(carrier, self.pid, self.counter, start, context);
+        let growth_work = growth.as_ref().map_or(0, |plan| plan.remaining);
+        let work_limit = work
+            .remaining()
+            .saturating_sub(1)
+            .saturating_sub(growth_work)
+            / PAYLOAD_RUN_WORK;
+        let maximum = maximum
+            .min(self.maximum)
+            .min(usize::try_from(work_limit).unwrap_or(usize::MAX))
+            .min(slots);
+        if maximum < 2 {
+            return Ok(false);
+        }
+
+        // The first two headers were checked before routing the run. Finish
+        // the probe inside this window, stopping before the first exception.
+        let mut carriers = 2;
+        for ts in self
+            .input
+            .buffered()
+            .chunks_exact(TS188_BYTES)
+            .take(maximum)
+            .skip(2)
+        {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let expected = self.counter.wrapping_add(carriers as u8) & 15;
+            if !matches_payload_header(ts, self.pid, expected) {
+                break;
+            }
+            carriers += 1;
+        }
+        let events = 2 * carriers as u64;
+        let Some(omissions) = self.omissions.checked_add(events) else {
+            return Ok(false);
+        };
+        if context.source_event_ordinal.checked_add(events).is_none() {
+            return Ok(false);
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let replacement = if let Some(growth) = growth {
+            let Some(replacement) = observer.prepare_payload_run_growth(&growth) else {
+                return Ok(false);
+            };
+            Some(replacement)
+        } else {
+            None
+        };
+
+        // The cursor charges the input bytes. The remaining checks and span
+        // writes have already been bounded and need no allocation.
+        let bytes = self
+            .framer
+            .read_payload_run(self.input, carriers, work, self.cancel)?;
+        let charged = work
+            .try_charge(growth_work + (PAYLOAD_RUN_WORK - TS188_BYTES as u64) * carriers as u64);
+        debug_assert!(charged);
+        observer.append_payload_run(bytes, start, context, self.counter, replacement, |last| {
+            self.continuity.record_payload_run(self.counter, last);
+        })?;
+        self.assembler
+            .record_body_carriers(carriers, carriers * PLAIN_PAYLOAD_BYTES);
+        *self.omissions = omissions;
+        Ok(true)
+    }
 }

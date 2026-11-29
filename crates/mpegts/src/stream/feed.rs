@@ -2,13 +2,12 @@
 use super::DiscontinuityFlag;
 use super::{Route, TransportStream};
 use crate::SourceEpochs;
-use crate::compat::pes::{DemuxObserver, ReadyContinuation, SourceContext};
 use crate::pes::PesAssembler;
 use crate::transport::carrier::{PLAIN_PAYLOAD_BYTES, TS188_BYTES, payload_only_continuation};
 use crate::transport::framer::FramedCarrier;
 use crate::transport::{Continuity, TransportFramer};
-use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Error, InputCursor, Result, SourceLocation, WorkBudget};
+use std::sync::atomic::AtomicBool;
+use triergon_core::{Error, InputCursor, Result, WorkBudget};
 
 /// Disposition of a validated PES body carrier offered directly to a feed.
 #[derive(Debug)]
@@ -23,34 +22,14 @@ pub enum FeedContinuation {
     Yield,
 }
 
-/// A validated continuation of a selected PES, offered to the feed callback for a
-/// `compat::pes::DemuxObserver`.
+/// A validated continuation of a selected PES, offered to the feed callback.
 #[derive(Debug)]
-pub struct FeedCarrier<'a>(pub(super) &'a mut FramedCarrier);
+pub struct FeedCarrier<'a>(pub(crate) &'a mut FramedCarrier);
 
 impl FeedCarrier<'_> {
     /// The 13-bit PID of the carrier.
     pub fn pid(&self) -> u16 {
         self.0.pid()
-    }
-
-    /// Transfer the payload when the observer can append it without allocation.
-    /// An unhandled carrier remains available for ordinary delivery.
-    pub fn append_ready_continuation(
-        self,
-        observer: &mut DemuxObserver,
-        context: SourceContext,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<ReadyContinuation> {
-        match self.0 {
-            FramedCarrier::Packet(packet) => {
-                observer.append_ready_continuation(packet, context, work, cancel)
-            }
-            FramedCarrier::Plain(packet) => {
-                observer.append_plain_continuation(packet, context, work, cancel)
-            }
-        }
     }
 }
 
@@ -65,126 +44,35 @@ pub enum FeedItem<'a> {
 }
 
 // Per carrier: input, header inspection, source PES, observer append and event.
-pub(super) const PAYLOAD_RUN_WORK: u64 =
+pub(crate) const PAYLOAD_RUN_WORK: u64 =
     TS188_BYTES as u64 + 2 + (PLAIN_PAYLOAD_BYTES as u64 + 1) + 2 + 1;
 
-fn matches_payload_header(ts: &[u8], pid: u16, counter: u8) -> bool {
+pub(crate) fn matches_payload_header(ts: &[u8], pid: u16, counter: u8) -> bool {
     let expected = 0x4700_0010 | (u32::from(pid) << 8) | u32::from(counter);
     // Transport priority is the only bit ignored by the continuation check.
     ts.first_chunk::<4>()
         .is_some_and(|header| u32::from_be_bytes(*header) & !0x0020_0000 == expected)
 }
 
-/// A run of same-PID continuation carriers that a `compat::pes::DemuxObserver` may append.
+/// A run of same-PID continuation carriers available to a feed callback.
 #[derive(Debug)]
 pub struct FeedPayloadRun<'a> {
-    input: &'a mut InputCursor,
-    framer: &'a mut TransportFramer,
-    continuity: &'a mut Continuity,
-    assembler: &'a mut PesAssembler,
-    omissions: &'a mut u64,
-    cancel: &'a AtomicBool,
-    epochs: SourceEpochs,
-    pid: u16,
-    counter: u8,
-    maximum: usize,
+    pub(crate) input: &'a mut InputCursor,
+    pub(crate) framer: &'a mut TransportFramer,
+    pub(crate) continuity: &'a mut Continuity,
+    pub(crate) assembler: &'a mut PesAssembler,
+    pub(crate) omissions: &'a mut u64,
+    pub(crate) cancel: &'a AtomicBool,
+    pub(crate) epochs: SourceEpochs,
+    pub(crate) pid: u16,
+    pub(crate) counter: u8,
+    pub(crate) maximum: usize,
 }
 
 impl FeedPayloadRun<'_> {
     /// The 13-bit PID every carrier of the run shares.
     pub fn pid(&self) -> u16 {
         self.pid
-    }
-
-    /// Accept a run of at least two carriers, up to the caller's event limit.
-    /// False leaves input, work, observer and source state ready for the
-    /// ordinary carrier path.
-    pub fn append_ready(
-        self,
-        observer: &mut DemuxObserver,
-        context: SourceContext,
-        maximum: usize,
-        work: &mut WorkBudget,
-    ) -> Result<bool> {
-        if context.epochs != self.epochs || context.byte_run_epoch.is_some() {
-            return Ok(false);
-        }
-        let Some(carrier) = self.input.buffered_owner() else {
-            return Ok(false);
-        };
-        let start = SourceLocation {
-            source: self.input.source(),
-            offset: self.input.position(),
-        };
-        let (slots, growth) =
-            observer.payload_run_capacity(carrier, self.pid, self.counter, start, context);
-        let growth_work = growth.as_ref().map_or(0, |plan| plan.remaining);
-        let work_limit = work
-            .remaining()
-            .saturating_sub(1)
-            .saturating_sub(growth_work)
-            / PAYLOAD_RUN_WORK;
-        let maximum = maximum
-            .min(self.maximum)
-            .min(usize::try_from(work_limit).unwrap_or(usize::MAX))
-            .min(slots);
-        if maximum < 2 {
-            return Ok(false);
-        }
-
-        // The first two headers were checked before routing the run. Finish
-        // the probe inside this window, stopping before the first exception.
-        let mut carriers = 2;
-        for ts in self
-            .input
-            .buffered()
-            .chunks_exact(TS188_BYTES)
-            .take(maximum)
-            .skip(2)
-        {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let expected = self.counter.wrapping_add(carriers as u8) & 15;
-            if !matches_payload_header(ts, self.pid, expected) {
-                break;
-            }
-            carriers += 1;
-        }
-        let events = 2 * carriers as u64;
-        let Some(omissions) = self.omissions.checked_add(events) else {
-            return Ok(false);
-        };
-        if context.source_event_ordinal.checked_add(events).is_none() {
-            return Ok(false);
-        }
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        let replacement = if let Some(growth) = growth {
-            let Some(replacement) = observer.prepare_payload_run_growth(&growth) else {
-                return Ok(false);
-            };
-            Some(replacement)
-        } else {
-            None
-        };
-
-        // The cursor charges the input bytes. The remaining checks and span
-        // writes have already been bounded and need no allocation.
-        let bytes = self
-            .framer
-            .read_payload_run(self.input, carriers, work, self.cancel)?;
-        let charged = work
-            .try_charge(growth_work + (PAYLOAD_RUN_WORK - TS188_BYTES as u64) * carriers as u64);
-        debug_assert!(charged);
-        observer.append_payload_run(bytes, start, context, self.counter, replacement, |last| {
-            self.continuity.record_payload_run(self.counter, last);
-        })?;
-        self.assembler
-            .record_body_carriers(carriers, carriers * PLAIN_PAYLOAD_BYTES);
-        *self.omissions = omissions;
-        Ok(true)
     }
 }
 

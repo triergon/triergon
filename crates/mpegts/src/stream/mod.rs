@@ -4,7 +4,7 @@ mod clock;
 mod end;
 pub(crate) mod entity;
 mod event;
-mod feed;
+pub(crate) mod feed;
 mod held;
 mod poll;
 mod program;
