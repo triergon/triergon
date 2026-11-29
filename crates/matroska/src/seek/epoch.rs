@@ -94,6 +94,11 @@ enum Phase {
     /// Positioning the input at the boundary, with the configuration there.
     Replay(Configuration),
     Done,
+    /// Parsing a BlockGroup before inspecting its track and CodecState.
+    Group {
+        header: ElementHeader,
+        job: GroupJob,
+    },
 }
 #[derive(Debug)]
 pub(crate) struct EpochRestoreJob {
@@ -105,8 +110,6 @@ pub(crate) struct EpochRestoreJob {
     pool: Budget,
     remaining: u64,
     phase: Phase,
-    // An epoch phase owning the group adds seven instructions on a protected subtitle workload.
-    group: Option<(ElementHeader, GroupJob)>,
     reference_checked: bool,
     failed: bool,
 }
@@ -143,7 +146,6 @@ impl EpochRestoreJob {
             pool: pool.clone(),
             remaining,
             phase: Phase::Begin,
-            group: None,
             reference_checked: false,
             failed: false,
         })
@@ -324,276 +326,256 @@ impl EpochRestoreJob {
             other => other,
         }
     }
+    // Keep the epoch dispatcher outside the seek entry point.
+    #[inline(never)]
     fn advance(
         &mut self,
         reader: &mut ElementReader,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<RestoredEpoch>> {
-        'epoch: loop {
-            if let Some((header, job)) = &mut self.group {
-                check(cancel)?;
-                match job.step(work, cancel)? {
+        loop {
+            check(cancel)?;
+            match &mut self.phase {
+                Phase::Group { header, job } => match job.step(work, cancel)? {
                     ParseStep::Event(group) => {
-                        // The group parser consumed syntax/CRC work; parsing the
-                        // fixed Block header is another retained bounded phase.
                         self.phase = Phase::Block {
                             header: *header,
                             source: Source::Group(group),
                             lookup: Lookup::Number,
                         };
-                        self.group = None;
                     }
                     other => return crate::step::pending(other),
+                },
+                Phase::Begin => {
+                    if !work.try_charge(1) {
+                        return Ok(ParseStep::Yield);
+                    }
+                    reader.begin_internal_cluster_range(
+                        &self.target.anchor,
+                        self.target.anchor.offset(),
+                    )?;
+                    self.phase = Phase::Envelope;
                 }
-            }
-            loop {
-                check(cancel)?;
-                match &mut self.phase {
-                    Phase::Begin => {
-                        if !work.try_charge(1) {
-                            return Ok(ParseStep::Yield);
-                        }
-                        reader.begin_internal_cluster_range(
-                            &self.target.anchor,
-                            self.target.anchor.offset(),
-                        )?;
-                        self.phase = Phase::Envelope;
-                    }
-                    Phase::Envelope => {
-                        let admission = EpochAdmission {
-                            keep: [
-                                (!self.target.whole_cluster).then(|| self.boundary_offset()),
-                                self.target.reference.map(|reference| reference.block),
-                            ],
-                        };
-                        let step = match reader.step_typed_seek_operation(
-                            &mut self.remaining,
-                            Some(admission),
-                            work,
-                            cancel,
-                        )? {
-                            EnvelopeProgress::Header(header) => {
-                                if !work.try_charge(1) {
-                                    return Ok(ParseStep::Yield);
-                                }
-                                let replay_boundary = !self.target.whole_cluster
-                                    && header.start == self.boundary_offset();
-                                let reference = self
-                                    .target
-                                    .reference
-                                    .is_some_and(|reference| reference.block == header.start);
-                                // CodecState is a BlockGroup child. An unrelated
-                                // SimpleBlock was never decoded by this job; consume
-                                // its real bytes without collecting a useless owner.
-                                let skip =
-                                    header.id == SIMPLE_BLOCK && !replay_boundary && !reference;
-                                reader.admit_typed_leaf(header, None, skip)?;
-                                continue;
+                Phase::Envelope => {
+                    let admission = EpochAdmission {
+                        keep: [
+                            (!self.target.whole_cluster).then(|| self.boundary_offset()),
+                            self.target.reference.map(|reference| reference.block),
+                        ],
+                    };
+                    let step = match reader.step_typed_seek_operation(
+                        &mut self.remaining,
+                        Some(admission),
+                        work,
+                        cancel,
+                    )? {
+                        EnvelopeProgress::Header(header) => {
+                            if !work.try_charge(1) {
+                                return Ok(ParseStep::Yield);
                             }
-                            EnvelopeProgress::Step(step) => step,
-                        };
-                        match step {
-                            ParseStep::Event(ElementEvent::Start(header)) => {
-                                if self.target.whole_cluster
-                                    && header.id == CLUSTER
-                                    && header.start == self.boundary_offset()
-                                {
-                                    self.boundary = Some(self.configuration.clone());
-                                    if let Some(reference) =
-                                        self.target.reference.filter(|reference| {
-                                            reference.unchanged_cluster_prefix == Some(header.start)
+                            let replay_boundary = !self.target.whole_cluster
+                                && header.start == self.boundary_offset();
+                            let reference = self
+                                .target
+                                .reference
+                                .is_some_and(|reference| reference.block == header.start);
+                            // CodecState is a BlockGroup child. An unrelated
+                            // SimpleBlock was never decoded by this job; consume
+                            // its real bytes without collecting a useless owner.
+                            let skip = header.id == SIMPLE_BLOCK && !replay_boundary && !reference;
+                            reader.admit_typed_leaf(header, None, skip)?;
+                            continue;
+                        }
+                        EnvelopeProgress::Step(step) => step,
+                    };
+                    match step {
+                        ParseStep::Event(ElementEvent::Start(header)) => {
+                            if self.target.whole_cluster
+                                && header.id == CLUSTER
+                                && header.start == self.boundary_offset()
+                            {
+                                self.boundary = Some(self.configuration.clone());
+                                if let Some(reference) = self.target.reference.filter(|reference| {
+                                    reference.unchanged_cluster_prefix == Some(header.start)
+                                }) {
+                                    let end = header
+                                        .size
+                                        .map(|size| {
+                                            header.data.checked_add(size).ok_or(Error::Overflow)
                                         })
+                                        .transpose()?;
+                                    if reference.block < header.data
+                                        || end.is_some_and(|end| reference.block >= end)
                                     {
-                                        let end = header
-                                            .size
-                                            .map(|size| {
-                                                header.data.checked_add(size).ok_or(Error::Overflow)
-                                            })
-                                            .transpose()?;
-                                        if reference.block < header.data
-                                            || end.is_some_and(|end| reference.block >= end)
-                                        {
-                                            return Err(Error::Invalid(
-                                                "validated state prefix outside Cluster",
-                                            ));
-                                        }
-                                        self.check_reference_state(reference)?;
+                                        return Err(Error::Invalid(
+                                            "validated state prefix outside Cluster",
+                                        ));
                                     }
-                                    self.replay();
+                                    self.check_reference_state(reference)?;
                                 }
+                                self.replay();
                             }
-                            ParseStep::Event(ElementEvent::Leaf { header, data }) => {
-                                if !self.target.whole_cluster
-                                    && header.start == self.boundary_offset()
-                                {
-                                    self.boundary = Some(self.configuration.clone());
-                                    if self.replay() {
-                                        continue;
-                                    }
-                                }
-                                match header.id {
-                                    BLOCK_GROUP => {
-                                        let job = GroupJob::new(
-                                            data,
-                                            Some(GroupLocation {
-                                                source: reader.request().source,
-                                                segment_data: self.target.segment_data,
-                                                header: header.start,
-                                                data: header.data,
-                                            }),
-                                            self.limits,
-                                            &self.pool,
-                                        )?;
-                                        self.group = Some((header, job));
-                                        continue 'epoch;
-                                    }
-                                    // A SimpleBlock cannot carry CodecState. Its Track
-                                    // membership still matters at the referenced RAP.
-                                    SIMPLE_BLOCK
-                                        if self.target.reference.is_some_and(|reference| {
-                                            reference.block == header.start
-                                        }) =>
-                                    {
-                                        self.phase = Phase::Block {
-                                            header,
-                                            source: Source::Simple(data),
-                                            lookup: Lookup::Number,
-                                        };
-                                    }
-                                    _ => (),
-                                }
-                            }
-                            ParseStep::Event(
-                                ElementEvent::End { .. } | ElementEvent::Skipped(_),
-                            ) => (),
-                            ParseStep::Finished => {
-                                return Err(Error::Invalid(
-                                    "state replay boundary absent from source",
-                                ));
-                            }
-                            other => return crate::step::pending(other),
                         }
-                    }
-                    Phase::Block {
-                        header,
-                        source,
-                        lookup,
-                    } => match *lookup {
-                        Lookup::Number => {
-                            if !work.try_charge(1) {
-                                return Ok(ParseStep::Yield);
-                            }
-                            let block: &[u8] = match &*source {
-                                Source::Group(group) => &group.raw_body()[group.block()],
-                                Source::Simple(data) => data,
-                            };
-                            let (number, width, _) = ebml::vint(block, false)?;
-                            block.get(width..width + 3).ok_or(Error::Truncated)?;
-                            *lookup = Lookup::Track { number, at: 0 };
-                        }
-                        Lookup::Track { number, at } => {
-                            if !work.try_charge(1) {
-                                return Ok(ParseStep::Yield);
-                            }
-                            let track = self
-                                .configuration
-                                .tracks()
-                                .get(at)
-                                .required("unregistered state block track")?;
-                            if track.number != number {
-                                *lookup = Lookup::Track { number, at: at + 1 };
-                                continue;
-                            }
-                            let header = *header;
-                            if self.target.reference.is_some_and(|reference| {
-                                reference.block == header.start && reference.track != at
-                            }) {
-                                return Err(Error::Invalid("cue state reference block track"));
-                            }
-                            if let Source::Group(group) = source {
-                                let maximum = group.max_addition_id();
-                                if maximum != 0 {
-                                    self.configuration
-                                        .validate_additions(track, group, maximum)?;
-                                }
-                                if group.codec_state().is_some() {
-                                    self.phase = Phase::State {
-                                        header,
-                                        group: group.clone(),
-                                        track: at,
-                                        job: StateJob::Copy(StateCopyJob::new(
-                                            group,
-                                            self.limits.block_bytes,
-                                            &self.pool,
-                                        )?),
-                                    };
+                        ParseStep::Event(ElementEvent::Leaf { header, data }) => {
+                            if !self.target.whole_cluster && header.start == self.boundary_offset()
+                            {
+                                self.boundary = Some(self.configuration.clone());
+                                if self.replay() {
                                     continue;
                                 }
                             }
-                            self.after_block(header)?;
-                        }
-                    },
-                    Phase::State {
-                        header, track, job, ..
-                    } => {
-                        let (header, track) = (*header, *track);
-                        match job {
-                            StateJob::Copy(copy) => match copy.step(work, cancel)? {
-                                ParseStep::Event(state) => {
-                                    *job = StateJob::Change(StateChangeJob::new(
-                                        self.configuration.clone(),
-                                        track,
-                                        Some(state),
+                            match header.id {
+                                BLOCK_GROUP => {
+                                    let job = GroupJob::new(
+                                        data,
+                                        Some(GroupLocation {
+                                            source: reader.request().source,
+                                            segment_data: self.target.segment_data,
+                                            header: header.start,
+                                            data: header.data,
+                                        }),
+                                        self.limits,
                                         &self.pool,
-                                    )?);
+                                    )?;
+                                    self.phase = Phase::Group { header, job };
                                 }
-                                other => return crate::step::pending(other),
-                            },
-                            StateJob::Change(change) => match change.step(work, cancel)? {
-                                ParseStep::Event(configuration) => {
-                                    self.configuration = configuration;
-                                    self.after_block(header)?;
+                                // A SimpleBlock cannot carry CodecState. Its Track
+                                // membership still matters at the referenced RAP.
+                                SIMPLE_BLOCK
+                                    if self.target.reference.is_some_and(|reference| {
+                                        reference.block == header.start
+                                    }) =>
+                                {
+                                    self.phase = Phase::Block {
+                                        header,
+                                        source: Source::Simple(data),
+                                        lookup: Lookup::Number,
+                                    };
                                 }
-                                other => return crate::step::pending(other),
-                            },
+                                _ => (),
+                            }
                         }
+                        ParseStep::Event(ElementEvent::End { .. } | ElementEvent::Skipped(_)) => (),
+                        ParseStep::Finished => {
+                            return Err(Error::Invalid("state replay boundary absent from source"));
+                        }
+                        other => return crate::step::pending(other),
                     }
-                    Phase::Replay(configuration) => {
+                }
+                Phase::Block {
+                    header,
+                    source,
+                    lookup,
+                } => match *lookup {
+                    Lookup::Number => {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        let configuration = configuration.clone();
-                        let cluster_time = if self.target.whole_cluster {
-                            reader.begin_internal_cluster_range(
-                                self.target.replay.checkpoint(),
-                                self.target.replay.cluster_offset(),
-                            )?;
-                            None
-                        } else {
-                            reader.restore_internal_block(&self.target.replay)?;
-                            self.target.replay.cluster_time
+                        let block: &[u8] = match &*source {
+                            Source::Group(group) => &group.raw_body()[group.block()],
+                            Source::Simple(data) => data,
                         };
-                        self.phase = Phase::Done;
-                        return Ok(ParseStep::Event(RestoredEpoch {
-                            configuration,
-                            scanned_bytes: self.target.remaining - self.remaining,
-                            cluster_time,
-                        }));
+                        let (number, width, _) = ebml::vint(block, false)?;
+                        block.get(width..width + 3).ok_or(Error::Truncated)?;
+                        *lookup = Lookup::Track { number, at: 0 };
                     }
-                    Phase::Done => return Ok(ParseStep::Finished),
+                    Lookup::Track { number, at } => {
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let track = self
+                            .configuration
+                            .tracks()
+                            .get(at)
+                            .required("unregistered state block track")?;
+                        if track.number != number {
+                            *lookup = Lookup::Track { number, at: at + 1 };
+                            continue;
+                        }
+                        let header = *header;
+                        if self.target.reference.is_some_and(|reference| {
+                            reference.block == header.start && reference.track != at
+                        }) {
+                            return Err(Error::Invalid("cue state reference block track"));
+                        }
+                        if let Source::Group(group) = source {
+                            let maximum = group.max_addition_id();
+                            if maximum != 0 {
+                                self.configuration
+                                    .validate_additions(track, group, maximum)?;
+                            }
+                            if group.codec_state().is_some() {
+                                self.phase = Phase::State {
+                                    header,
+                                    group: group.clone(),
+                                    track: at,
+                                    job: StateJob::Copy(StateCopyJob::new(
+                                        group,
+                                        self.limits.block_bytes,
+                                        &self.pool,
+                                    )?),
+                                };
+                                continue;
+                            }
+                        }
+                        self.after_block(header)?;
+                    }
+                },
+                Phase::State {
+                    header, track, job, ..
+                } => {
+                    let (header, track) = (*header, *track);
+                    match job {
+                        StateJob::Copy(copy) => match copy.step(work, cancel)? {
+                            ParseStep::Event(state) => {
+                                *job = StateJob::Change(StateChangeJob::new(
+                                    self.configuration.clone(),
+                                    track,
+                                    Some(state),
+                                    &self.pool,
+                                )?);
+                            }
+                            other => return crate::step::pending(other),
+                        },
+                        StateJob::Change(change) => match change.step(work, cancel)? {
+                            ParseStep::Event(configuration) => {
+                                self.configuration = configuration;
+                                self.after_block(header)?;
+                            }
+                            other => return crate::step::pending(other),
+                        },
+                    }
                 }
+                Phase::Replay(configuration) => {
+                    if !work.try_charge(1) {
+                        return Ok(ParseStep::Yield);
+                    }
+                    let configuration = configuration.clone();
+                    let cluster_time = if self.target.whole_cluster {
+                        reader.begin_internal_cluster_range(
+                            self.target.replay.checkpoint(),
+                            self.target.replay.cluster_offset(),
+                        )?;
+                        None
+                    } else {
+                        reader.restore_internal_block(&self.target.replay)?;
+                        self.target.replay.cluster_time
+                    };
+                    self.phase = Phase::Done;
+                    return Ok(ParseStep::Event(RestoredEpoch {
+                        configuration,
+                        scanned_bytes: self.target.remaining - self.remaining,
+                        cluster_time,
+                    }));
+                }
+                Phase::Done => return Ok(ParseStep::Finished),
             }
         }
     }
 }
 crate::storage::usage::storage!(RestoredEpoch, |s| [s.configuration]);
-crate::storage::usage::storage!(EpochRestoreJob, |s| [
-    s.configuration,
-    s.boundary,
-    s.group.as_ref().map(|(_, job)| job),
-    s.phase
-]);
+crate::storage::usage::storage!(EpochRestoreJob, |s| [s.configuration, s.boundary, s.phase]);
 /// The storage a phase holds, in the order the jobs it runs were listed.
 impl crate::storage::usage::Storage for Phase {
     fn storage_slots(&self) -> Result<usize> {
@@ -607,6 +589,7 @@ impl Phase {
     fn parts(&self) -> [&dyn crate::storage::usage::Storage; 3] {
         const NONE: Option<SharedBytes> = None;
         match self {
+            Self::Group { job, .. } => [job, &NONE, &NONE],
             Self::Block { source, .. } => match source {
                 Source::Group(group) => [group, &NONE, &NONE],
                 Source::Simple(data) => [data, &NONE, &NONE],
