@@ -119,28 +119,15 @@ impl Codebook {
         count: usize,
         mut f: impl FnMut(&[f32]),
     ) -> bool {
-        if !ZERO_EXTEND {
-            return self.tail_vectors(r, count, f);
-        }
+        let mut left = if ZERO_EXTEND { 0 } else { r.left() };
         let mut window = LsbWindow::new(r);
         for _ in 0..count {
-            let Some(vector) = self.entry(&mut window).and_then(|e| self.vector_of(e)) else {
+            let Some(vector) = self
+                .limited_entry::<ZERO_EXTEND>(&mut window, &mut left)
+                .and_then(|entry| self.vector_of(entry))
+            else {
                 return false;
             };
-            f(vector);
-        }
-        true
-    }
-
-    /// Decodes only complete codewords.
-    fn tail_vectors(&self, r: &mut LsbReader<'_>, count: usize, mut f: impl FnMut(&[f32])) -> bool {
-        for _ in 0..count {
-            let Some(vector) = self.vector(r) else {
-                return false;
-            };
-            if r.overrun() {
-                return false;
-            }
             f(vector);
         }
         true
@@ -149,6 +136,15 @@ impl Codebook {
     /// The next entry number, cut from `window`; `None` as for [`Codebook::scalar`].
     #[inline(always)]
     pub(crate) fn entry(&self, window: &mut LsbWindow<'_, '_>) -> Option<u32> {
+        self.limited_entry::<true>(window, &mut 0)
+    }
+
+    #[inline(always)]
+    fn limited_entry<const ZERO_EXTEND: bool>(
+        &self,
+        window: &mut LsbWindow<'_, '_>,
+        left: &mut usize,
+    ) -> Option<u32> {
         let fast: &[u32] = &self.tree.fast;
         let mask = fast.len() - 1;
         let mut packed = fast[window.ahead() as usize & mask];
@@ -159,7 +155,11 @@ impl Codebook {
                 packed = self.tree.long(window.ahead())?;
             }
         }
-        window.consume(packed & 0xff);
+        let length = packed & 0xff;
+        window.consume(length);
+        if !ZERO_EXTEND {
+            *left = left.checked_sub(length as usize)?;
+        }
         Some(packed >> 8)
     }
 }
