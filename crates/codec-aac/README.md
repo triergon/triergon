@@ -30,6 +30,9 @@ dec.reset(); // after a seek: drops overlap, prediction, PNS, SBR and PS history
 # Ok::<(), triergon_codec_aac::DecodeError>(())
 ```
 
+`AdtsHeader::parse` reads a seven-byte frame prefix. Its `frequency_index` field
+contains the coded sampling-frequency index.
+
 `examples/decode_aac.rs IN.aac OUT.f32` writes interleaved f32le and prints a JSON summary.
 
 `RawLcDecoder` decodes one complete raw data block of at most 64 KiB to 1024 samples

@@ -282,7 +282,7 @@ impl ChannelData {
 /// Shared decode context for the core.
 pub(crate) struct CoreCfg {
     pub(crate) aot: ObjectType,
-    pub(crate) sf_index: usize,
+    pub(crate) frequency_index: usize,
 }
 
 fn pow43_table() -> &'static [f32] {
@@ -344,13 +344,13 @@ pub(crate) fn parse_ics_info(
                 info.window_group_len[info.num_window_groups - 1] = 1;
             }
         }
-        info.swb = swb_short(cfg.sf_index);
+        info.swb = swb_short(cfg.frequency_index);
     } else {
         info.max_sfb = br.read(6) as usize;
         info.num_windows = 1;
         info.num_window_groups = 1;
         info.window_group_len = [1, 0, 0, 0, 0, 0, 0, 0];
-        info.swb = swb_long(cfg.sf_index);
+        info.swb = swb_long(cfg.frequency_index);
         if br.bit() {
             match cfg.aot {
                 ObjectType::Main => {
@@ -361,7 +361,7 @@ pub(crate) fn parse_ics_info(
                             return Err(DecodeError::Invalid("predictor_reset_group_number"));
                         }
                     }
-                    let n = info.max_sfb.min(PRED_SFB_MAX[cfg.sf_index] as usize);
+                    let n = info.max_sfb.min(PRED_SFB_MAX[cfg.frequency_index] as usize);
                     let (used, rest) = info.prediction_used.split_at_mut(n);
                     for u in used {
                         *u = br.bit();
@@ -978,9 +978,9 @@ pub(crate) fn tns_filter<const ALL_POLE: bool>(
 ) {
     let short = info.window_sequence == WindowSequence::EightShort;
     let max_bands = if short {
-        TNS_MAX_BANDS_SHORT[cfg.sf_index]
+        TNS_MAX_BANDS_SHORT[cfg.frequency_index]
     } else {
-        TNS_MAX_BANDS_LONG[cfg.sf_index]
+        TNS_MAX_BANDS_LONG[cfg.frequency_index]
     } as usize;
     let mb = max_bands.min(info.max_sfb);
     for w in 0..info.num_windows {

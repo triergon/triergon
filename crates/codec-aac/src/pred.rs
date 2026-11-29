@@ -56,7 +56,7 @@ impl PredState {
             self.lines.fill(RESET);
             return;
         }
-        let nsfb = (PRED_SFB_MAX[cfg.sf_index] as usize).min(info.num_swb);
+        let nsfb = (PRED_SFB_MAX[cfg.frequency_index] as usize).min(info.num_swb);
         for sfb in 0..nsfb {
             let enable = info.prediction_used[sfb];
             let noise = sfb < info.max_sfb && cd.band_type[sfb] == BandType::Noise;

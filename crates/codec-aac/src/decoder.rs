@@ -163,14 +163,18 @@ impl ChannelState {
     }
 }
 
-/// SBR state for an element of `kind` at core sampling-frequency index `sf_index`.
+/// SBR state for an element of `kind` at core sampling-frequency index `frequency_index`.
 fn new_sbr(
     budget: &Budget,
-    sf_index: usize,
+    frequency_index: usize,
     kind: ElementId,
     policy: ExtensionPolicy,
 ) -> Result<Charged<Box<sbr::Sbr>>> {
-    let mut s = sbr::Sbr::new(SAMPLE_RATES[sf_index], kind == ElementId::Cpe, budget)?;
+    let mut s = sbr::Sbr::new(
+        SAMPLE_RATES[frequency_index],
+        kind == ElementId::Cpe,
+        budget,
+    )?;
     s.set_policy(policy);
     Ok(Charged::boxed(budget, s)?)
 }
@@ -356,7 +360,7 @@ impl Core {
         let config = self.configuration();
         CoreCfg {
             aot: config.aot,
-            sf_index: config.frequency_index(),
+            frequency_index: config.frequency_index(),
         }
     }
 
@@ -425,16 +429,18 @@ impl Core {
     pub(crate) fn configure(
         &mut self,
         aot: ObjectType,
-        sf_index: u8,
+        frequency_index: u8,
         channel_config: u8,
         layout: FixedLayout,
     ) -> Result<()> {
-        if sf_index > 12 {
-            return Err(DecodeError::Unsupported(Feature::SampleRateIndex(sf_index)));
+        if frequency_index > 12 {
+            return Err(DecodeError::Unsupported(Feature::SampleRateIndex(
+                frequency_index,
+            )));
         }
         let proposed = Configuration {
             aot,
-            frequency_index: sf_index,
+            frequency_index,
             channel_config,
         };
         if self.configuration == Some(proposed) {
@@ -474,7 +480,9 @@ impl Core {
                 frequency_index,
             )));
         }
-        if program.object_type != ObjectType::Lc as u8 - 1 || program.sf_index != frequency_index {
+        if program.object_type != ObjectType::Lc as u8 - 1
+            || program.frequency_index != frequency_index
+        {
             return Err(DecodeError::Invalid("raw AAC program profile or rate"));
         }
         let channels = program
@@ -944,7 +952,7 @@ impl Core {
         out: &mut AudioFrame,
         blocks: usize,
     ) -> Result<()> {
-        let sf_index = self.configuration().frequency_index();
+        let frequency_index = self.configuration().frequency_index();
         let is_cpe = self.elements[ei].kind == ElementId::Cpe;
         // A mono stream whose very first frame carries SBR is output as stereo (FFmpeg assumes
         // HE-AAC v2 for implicitly signalled mono SBR).
@@ -953,7 +961,7 @@ impl Core {
         let channels = if to_stereo { 2 } else { self.layout.channels() };
         if !self.sbr_active() {
             // implicit SBR signalling: FFmpeg switches the output to twice the core rate
-            if SAMPLE_RATES[sf_index] > 48000 {
+            if SAMPLE_RATES[frequency_index] > 48000 {
                 self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
                 return Ok(());
             }
@@ -965,7 +973,7 @@ impl Core {
                 sbr.push(match e.sbr {
                     None => Some(new_sbr(
                         &self.budget,
-                        sf_index,
+                        frequency_index,
                         e.kind,
                         self.extension_policy,
                     )?),
@@ -987,7 +995,7 @@ impl Core {
             Some(ref mut sbr) => sbr,
             None => e.sbr.insert(new_sbr(
                 &self.budget,
-                sf_index,
+                frequency_index,
                 e.kind,
                 self.extension_policy,
             )?),

@@ -9,7 +9,7 @@ use triergon_codec::{AudioFrame, DownmixLevels, SurroundEncoding, native_order, 
 use triergon_codec_ac3::{self as ac3, DownmixInfo, DownmixType, FrameInfo, Syntax};
 use triergon_session::TrackDecoder;
 
-use triergon_codec_aac::adts;
+use triergon_codec_aac::{AdtsHeader, adts};
 use triergon_harness_protocol::digest::fold_bytes;
 
 use triergon_harness_runner::{Operation, Totals};
@@ -55,7 +55,7 @@ fn adts_sync(input: &[u8]) -> Operation<'_> {
                     offset as u64,
                     header.frame_length as u64,
                     u64::from(header.profile),
-                    u64::from(header.sf_index),
+                    u64::from(header.frequency_index),
                     u64::from(header.channel_config),
                     packet.len() as u64,
                 ];
@@ -167,7 +167,7 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
                     audio_frames(
                         input,
                         |rest| {
-                            adts::AdtsHeader::parse(rest)
+                            AdtsHeader::parse(rest)
                                 .ok()
                                 .map(|header| header.frame_length)
                         },

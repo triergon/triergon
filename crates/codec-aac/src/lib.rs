@@ -22,6 +22,7 @@ macro_rules! assert_state_fields {
 }
 
 pub mod adts;
+mod adts_header;
 mod cce;
 pub mod compat;
 mod decoder;
@@ -41,7 +42,7 @@ pub mod reference_trace;
 mod sbr;
 mod tables;
 
-pub use adts::AdtsHeader;
+pub use adts_header::AdtsHeader;
 pub use error::{DecodeError, Feature};
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
 
@@ -377,7 +378,7 @@ fn decode_adts(
     }
     core.configure(
         ics::ObjectType::from_code(h.profile + 1)?,
-        h.sf_index,
+        h.frequency_index,
         h.channel_config,
         decoder::FixedLayout::Adts(core.policy),
     )?;

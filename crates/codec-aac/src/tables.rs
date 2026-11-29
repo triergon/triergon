@@ -53,8 +53,8 @@ static SWB_SHORT_8: [u16; 16] = [
 ];
 
 /// Scalefactor band offsets for long (1024) windows.
-pub(crate) fn swb_long(sf_index: usize) -> &'static [u16] {
-    match sf_index {
+pub(crate) fn swb_long(frequency_index: usize) -> &'static [u16] {
+    match frequency_index {
         0 | 1 => &SWB_LONG_96,
         2 => &SWB_LONG_64,
         3 | 4 => &SWB_LONG_48,
@@ -66,8 +66,8 @@ pub(crate) fn swb_long(sf_index: usize) -> &'static [u16] {
 }
 
 /// Scalefactor band offsets for short (128) windows.
-pub(crate) fn swb_short(sf_index: usize) -> &'static [u16] {
-    match sf_index {
+pub(crate) fn swb_short(frequency_index: usize) -> &'static [u16] {
+    match frequency_index {
         0..=2 => &SWB_SHORT_96,
         3..=5 => &SWB_SHORT_48,
         6 | 7 => &SWB_SHORT_24,
