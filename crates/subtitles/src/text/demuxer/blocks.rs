@@ -1,20 +1,8 @@
-//! The blocks of a WebVTT document as the `webvtt` demuxer cuts it.
+//! The block boundaries of the WebVTT demuxer.
 //!
-//! CR and LF are the line-break bytes. Line breaks before a block are
-//! skipped: a block starts at the next other byte. It ends before a run of
-//! line-break bytes that ends blocks, at a NUL byte, or at the end of the
-//! document; the bytes that end it are not part of it.
-//!
-//! A run, a maximal sequence of line-break bytes, leaves the block open when
-//! it is LF, LF CR or CR, and also when it is CR CR, CR LF or CR LF CR and
-//! the previous run in the same block ended with LF or there was none. Any
-//! other run ends the block: LF LF always does, CR CR only after a run that
-//! ended with CR, and so does every run of four or more bytes.
-//!
-//! A NUL byte ends the block it is in, and the next block starts after it.
-//! The cut ends with an empty block, at the end of the document or at a NUL
-//! byte where a block would start, so such a NUL byte ends the document. A
-//! UTF-8 byte-order mark gets no special treatment here.
+//! CR and LF are skipped between blocks. Inside a block, a run that
+//! leaves it open is retained. A NUL ends the current block
+//! and is consumed. A NUL between blocks ends the document.
 
 use super::is_break;
 use super::lines::Span;

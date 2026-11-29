@@ -84,10 +84,7 @@ enum Update<'a> {
     Append(&'a [u8]),
 }
 
-/// Room for `additional` more RLE bytes of an object that declared
-/// `declared`. Storage grows with the bytes that arrive, never past the
-/// declared length, so a declared length is a claim, not an allocation; the
-/// bytes held stay within `limits.max_encoded`.
+/// Grows only for bytes received, within the declared and configured bounds.
 fn stored(
     encoded: &mut BudgetVec<u8>,
     additional: usize,
@@ -106,10 +103,7 @@ fn stored(
 /// less the object id, version and sequence flags.
 const CONTINUATION_BYTES: usize = 0xffff - 4;
 
-/// The storage of a first fragment's RLE bytes, with room for one
-/// continuation segment but never past the declared length, so a declared
-/// length is a claim, not an allocation. Under pool pressure only the bytes
-/// themselves are reserved.
+/// Stores the first RLE bytes and leaves room for one continuation when the pool permits.
 fn first_part(
     data: &[u8],
     declared: usize,
@@ -158,24 +152,9 @@ impl Object {
         }
     }
 
-    /// A first fragment: the object data length (24 bits, counting the four
-    /// bytes of the width and height that follow it), the width, the height,
-    /// then RLE bytes. Observed on a 16 × 4 canvas, in this order:
-    ///
-    /// - a fragment without an RLE byte after its size fields is rejected,
-    ///   whatever the length declares; its fields are never read past the
-    ///   segment end;
-    /// - a width or height of zero or beyond the canvas (17 × 1, 1 × 5) is
-    ///   rejected; 16 × 4 and 1 × 4 are accepted;
-    /// - a declared length below 4 (no room for the size fields) refuses the
-    ///   packet, and the object takes the new size without data;
-    /// - more RLE bytes than the length declares reject the fragment (a length
-    ///   of 8 with 6 bytes, or of 4 with any);
-    /// - otherwise the fragment replaces the object with its bytes, however
-    ///   many more the length declares, up to 2²⁴ − 5.
-    ///
-    /// The ODS syntax (BD-ROM presentation graphics) has the length count the
-    /// size fields; the rejections and the refusal are the reference's.
+    /// Reads the declared extent, dimensions and RLE bytes, in that order.
+    /// A length below the four-byte dimensions clears the object's data and
+    /// refuses the packet. Invalid dimensions or too much data keep the old object.
     fn start<'a>(
         id: u16,
         fragment: &'a [u8],
@@ -425,13 +404,8 @@ impl Receiver {
         Ok(())
     }
 
-    /// ODS: one fragment of an object (a new one while fewer than the limit
-    /// exist, otherwise the segment is ignored). A first fragment that the
-    /// receiver accepts replaces the object; a rejected one leaves it as it was,
-    /// though a new id still takes a slot; one that declares a negative data
-    /// length leaves it with the new size and no data. The fragment is
-    /// checked and its storage allocated before the cache changes, so an
-    /// error leaves the cache as it was.
+    /// A fragment is checked and allocated before the object cache changes.
+    /// A new id takes a slot even when the fragment is ignored.
     pub(super) fn object_fragment(
         &mut self,
         body: &[u8],

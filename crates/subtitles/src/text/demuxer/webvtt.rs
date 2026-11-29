@@ -1,31 +1,10 @@
-//! WebVTT as the `webvtt` demuxer reads it.
+//! WebVTT cues as the demuxer reads them.
 //!
-//! The demuxer reads the document one block at a time ([`super::blocks`]).
-//! A block that starts with `WEBVTT`, with a UTF-8 byte-order mark and
-//! `WEBVTT`, with `NOTE`, `STYLE` or `REGION` is skipped, whatever follows
-//! the word. Any other block must be a cue; the first block that is not ends
-//! the document, and nothing after it is read. No header is required, and a
-//! byte-order mark before anything other than `WEBVTT` is part of the block.
-//!
-//! Lines end at CR LF, LF or CR. A cue's first line is its identifier unless
-//! it contains `-->`; the timing then starts on the next line, otherwise on
-//! the first. The timing is a start time, then anything up to the first
-//! `-->` after it, in the same line or a later one, then an end time. A time
-//! is `H:M:S.F` or `M:S.F`. Each field is leading white space (which may span
-//! lines), an optional sign and decimal digits. A magnitude above the selected
-//! unsigned width reads as −1. Otherwise a minus negates the magnitude and the
-//! low 32 bits read as a signed number. The fraction is a count of
-//! milliseconds whatever its width (`1.5` is 1.005 seconds). Whatever
-//! follows a time's last digit is ignored.
-//!
-//! The settings are the rest of the line that holds `-->`: after the arrow,
-//! spaces and tabs, the end time's bytes up to the next space, tab or line
-//! end, and more spaces and tabs. Empty settings are none. The cue's text
-//! runs from the next line to the end of the block, less any CR and LF bytes
-//! at its end; it may be empty. The cue lasts from its start to its end time,
-//! in milliseconds.
-//!
-//! An empty block, the end of the document, ends it too.
+//! A header is optional. The first non-cue block after headers and metadata
+//! ends the document. A BOM is recognized only before a `WEBVTT` header.
+//! An arrow may follow the start time on a later line. Timestamp fields
+//! accept signs and a selectable unsigned width, and fractions count
+//! milliseconds regardless of their width.
 
 use super::BYTE_ORDER_MARK;
 use super::is_break;

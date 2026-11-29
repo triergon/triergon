@@ -916,13 +916,12 @@ impl Core {
         }
         // A rectangle without its own pixels views none of the packet.
         let empty = || raw.slice(0..0);
-        // Matching every plane variant here adds 10 instructions on an MPEG-2 A/53 workload.
-        if let Planes::Kept(_) = self.planes
-            && let Planes::Kept(kept) = std::mem::replace(&mut self.planes, Planes::None)
-            && let Ok(planes) = kept.try_into_writer()
-        {
-            self.planes = Planes::Writing(planes, 0);
-        }
+        self.planes = match std::mem::replace(&mut self.planes, Planes::None) {
+            Planes::Kept(kept) => kept
+                .try_into_writer()
+                .map_or(Planes::None, |planes| Planes::Writing(planes, 0)),
+            planes => planes,
+        };
         let bitmap = if let Planes::Writing(planes, at) = &mut self.planes {
             let filled =
                 planes.try_write_at(*at, area, |plane| Ok::<_, Error>(object.fill(plane)))?;
