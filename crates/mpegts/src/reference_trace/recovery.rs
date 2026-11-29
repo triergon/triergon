@@ -411,7 +411,7 @@ impl RecoveryObserver {
             Ok(AssemblyStep::Yield) => Ok(AssemblyStep::Yield),
             Ok(AssemblyStep::NeedPayload) => Ok(AssemblyStep::NeedPayload),
             Ok(AssemblyStep::Finished) => {
-                Err(Error::Invalid("transport fault ended before output"))
+                Err(Error::Internal("transport fault ended before output"))
             }
             Err(error) => Err(error),
         };

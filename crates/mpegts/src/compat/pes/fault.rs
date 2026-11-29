@@ -998,17 +998,24 @@ impl TransportFaultJob {
                     self.phase = FaultPhase::Complete;
                     return Ok(AssemblyStep::Output(()));
                 }
-                FaultPhase::Complete => return Err(Error::Invalid("transport fault phase")),
+                FaultPhase::Complete => return Err(Error::Internal("transport fault phase")),
             };
         }
     }
     fn finish_source(self, inner: &mut DemuxObserver) -> Result<PesFaultPacket> {
         let header = self
             .header
-            .ok_or(Error::Invalid("transport fault header unfinished"))?;
+            .ok_or(Error::Internal("transport fault header unfinished"))?;
         let (source_fault, diagnostic_context) = self
             .diagnostic
-            .ok_or(Error::Invalid("selected source diagnostic missing"))?;
+            .ok_or(Error::Internal("selected source diagnostic missing"))?;
+        let payload_len = self
+            .spans
+            .as_slice()
+            .first()
+            .ok_or(Error::Internal("transport fault payload unfinished"))?
+            .as_ref()
+            .len();
         let scope = inner.scope();
         let offset = self.carrier.source_offset();
         inner.note_recovered(
@@ -1036,7 +1043,7 @@ impl TransportFaultJob {
             input_context: self.input,
             diagnostic_context,
             encoded_header: header,
-            payload_len: self.spans.as_slice()[0].as_ref().len(),
+            payload_len,
             header_source_ranges: self.header_ranges,
             spans: self.spans,
         })
