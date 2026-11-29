@@ -171,7 +171,7 @@ impl<'a> PageComposition<'a> {
         }
     }
 
-    pub(super) fn regions(&self) -> impl Iterator<Item = Placement> + 'a {
+    pub(super) fn regions(&self) -> impl ExactSizeIterator<Item = Placement> + 'a {
         self.regions.chunks_exact(6).map(|entry| Placement {
             region: entry[0],
             x: be16(entry, 2),

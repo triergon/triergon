@@ -759,6 +759,35 @@ fn end_from_next_at_the_ends_of_the_time_range() {
     );
 }
 
+#[test]
+fn admission_counts_a_region_after_repeated_placements() {
+    let requested = |other_region| {
+        let mut placements = vec![(0, 0, 0); 256];
+        placements.push((other_region, 0, 0));
+        let data = packet(&[
+            segments::page(0, false, &placements),
+            segments::region(0, 4, 2, &[(1, 0, 0)]),
+            segments::region(1, 4, 2, &[(1, 0, 0)]),
+            segments::object(1),
+            segments::end(),
+        ]);
+        let pool = Budget::new(1 << 20).unwrap();
+        let mut decoder = Decoder::new(&pool, &[], Options::default());
+        let _taken = take(&pool, pool.available() - 1024);
+        let Ok(Status::Backpressure(pressure)) = decoder.decode(
+            &data,
+            PacketClock::from_microseconds(Some(0)),
+            &mut WorkBudget::new(u64::MAX),
+            &AtomicBool::new(false),
+        ) else {
+            panic!("expected a packet admission refusal");
+        };
+        assert!(!decoder.has_kept_packet());
+        pressure.requested
+    };
+    assert!(requested(1) > requested(0));
+}
+
 /// A pool holding `bytes` for someone else.
 fn take(pool: &Budget, bytes: usize) -> triergon_core::Reservation {
     pool.reserve(bytes).unwrap()

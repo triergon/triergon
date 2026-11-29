@@ -785,7 +785,7 @@ impl Decoder {
         if starts_epoch {
             self.detach()?;
         }
-        let regions = page.regions().count().min(256);
+        let regions = page.regions().len().min(256);
         self.page
             .placements
             .try_reserve_exact(regions.saturating_sub(self.page.placements.len()))?;

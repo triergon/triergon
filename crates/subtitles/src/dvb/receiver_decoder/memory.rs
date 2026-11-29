@@ -155,14 +155,14 @@ impl Plan<'_> {
     /// A new page version replaces the region list with `page`'s.
     fn list(&mut self, page: &PageComposition<'_>) {
         let mut ids = [0; 4];
-        let mut count = 0;
-        for placement in page.regions().take(256) {
+        let regions = page.regions();
+        let count = regions.len();
+        for placement in regions {
             insert(&mut ids, placement.region);
-            count += 1;
         }
         self.work += count as u64;
         let distinct = ids.iter().map(|w| w.count_ones() as usize).sum();
-        let target = count.max(self.listed.0);
+        let target = count.min(256).max(self.listed.0);
         self.tally
             .reserve(&mut self.listed, target, size_of::<Placement>());
         self.listed.0 = distinct;

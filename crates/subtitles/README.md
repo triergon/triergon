@@ -57,6 +57,7 @@ its configured pixel count gives `Error::Policy`. An extended field offset
 outside its unit drops the subpicture. DVB reports pool pressure as
 `Status::Backpressure` with the requested and available bytes. Once the pool has room, use
 `has_kept_packet()` to decide whether to resume or submit the packet again.
+DVB admission counts every page placement, including repeated region IDs.
 DVB and teletext accept `PacketClock` and round its presentation timestamp
 to microseconds before decoding. Teletext returns `Decoded::Yield` with less
 than `Decoder::MAX_PACKET_WORK`, and captions yield with less than
