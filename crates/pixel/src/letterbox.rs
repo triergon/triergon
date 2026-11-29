@@ -999,89 +999,30 @@ mod tests {
 
     #[test]
     fn fit_follows_the_decrease_rule_and_floor_offsets() {
-        let fit = |width, height| Canvas::default().fit(width, height);
-        assert_eq!(
-            fit(1920, 1080),
-            Fit {
-                width: 1920,
-                height: 1080,
-                x: 0,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(3840, 2160),
-            Fit {
-                width: 1920,
-                height: 1080,
-                x: 0,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(1280, 720),
-            Fit {
-                width: 1920,
-                height: 1080,
-                x: 0,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(1440, 1080),
-            Fit {
-                width: 1440,
-                height: 1080,
-                x: 240,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(1920, 800),
-            Fit {
-                width: 1920,
-                height: 800,
-                x: 0,
-                y: 140
-            }
-        );
-        // Observed: odd offsets are kept (pad runs on RGBA).
-        assert_eq!(
-            fit(720, 576),
-            Fit {
-                width: 1350,
-                height: 1080,
-                x: 285,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(1920, 1088),
-            Fit {
-                width: 1906,
-                height: 1080,
-                x: 7,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(412, 236),
-            Fit {
-                width: 1885,
-                height: 1080,
-                x: 17,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(300, 168),
-            Fit {
-                width: 1920,
-                height: 1075,
-                x: 0,
-                y: 2
-            }
-        );
+        let canvas = Canvas::default();
+        for ((width, height), [fitted_width, fitted_height, x, y]) in [
+            ((1920, 1080), [1920, 1080, 0, 0]),
+            ((3840, 2160), [1920, 1080, 0, 0]),
+            ((1280, 720), [1920, 1080, 0, 0]),
+            ((1440, 1080), [1440, 1080, 240, 0]),
+            ((1920, 800), [1920, 800, 0, 140]),
+            // RGBA padding keeps odd pixel offsets.
+            ((720, 576), [1350, 1080, 285, 0]),
+            ((1920, 1088), [1906, 1080, 7, 0]),
+            ((412, 236), [1885, 1080, 17, 0]),
+            ((300, 168), [1920, 1075, 0, 2]),
+        ] {
+            assert_eq!(
+                canvas.fit(width, height),
+                Fit {
+                    width: fitted_width,
+                    height: fitted_height,
+                    x,
+                    y,
+                },
+                "source {width}×{height}",
+            );
+        }
     }
 
     fn row(f: &Filter, i: usize) -> (u32, Vec<i16>) {
