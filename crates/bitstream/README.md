@@ -45,6 +45,9 @@ the end ([`LsbReader::overrun`]). [`LsbWindow`] lends its next 32 bits to a run 
 reads, such as consecutive codewords, which then cost a shift and a mask each.
 Position and remaining-bit counts saturate at `usize::MAX`.
 
+`Reader::more_rbsp_data` looks for the stop bit within the reader's logical end,
+including the valid high bits of a partial final byte.
+
 ## Checked reads
 
 [`BitCursor`] reads MSB-first bits of a slice and fails at its end. Headers and parameter
