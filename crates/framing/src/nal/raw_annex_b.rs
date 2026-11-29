@@ -138,6 +138,13 @@ fn hevc_role(nal: &NalUnit<AnnexBPrefix>, reader: &AnnexBNalReader) -> Result<Ro
     })
 }
 
+// Keep the internal diagnostic out of the access-unit assembly loop.
+#[cold]
+#[inline(never)]
+fn missing_pending_nal() -> Error {
+    Error::Internal("raw pending NAL")
+}
+
 fn avc_role(
     pictures: &mut AvcPictures,
     nal: &NalUnit<AnnexBPrefix>,
@@ -432,10 +439,7 @@ impl RawAnnexBReader {
                 }
             }
             // Matching the optional stage directly adds 5 instructions on a protected DVB subtitle case.
-            let pending = self
-                .pending
-                .as_mut()
-                .ok_or(Error::Invalid("raw pending NAL"))?;
+            let pending = self.pending.as_mut().ok_or_else(missing_pending_nal)?;
             let role = if let Some(role) = pending.role {
                 role
             } else {
@@ -482,10 +486,7 @@ impl RawAnnexBReader {
 
     fn append(&mut self, role: Role, end: u64) -> Result<()> {
         // Holding the staged NAL locally with one writeback measured +1.33% on transport.
-        let pending = self
-            .pending
-            .take()
-            .ok_or(Error::Invalid("raw pending NAL"))?;
+        let pending = self.pending.take().ok_or_else(missing_pending_nal)?;
         if let Err(rejected) = self.unit.try_push(pending.nal) {
             self.pending = Some(PendingNal {
                 nal: rejected.value,
