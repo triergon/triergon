@@ -340,7 +340,7 @@ impl<'a> NalPacketConfigWriter<'a> {
                     let Phase::Write { output, .. } =
                         std::mem::replace(&mut self.phase, Phase::Complete)
                     else {
-                        unreachable!("the writer is writing")
+                        return Err(Error::Internal("packet configuration publication phase"));
                     };
                     return match output.freeze() {
                         Ok(bytes) => Ok(BuildStep::Ready(NalPacketConfigOutput {
