@@ -675,19 +675,7 @@ impl InputCursor {
         }
         let count = work.take(maximum) as usize; // bounded by the original window length
         let complete = count == self.remaining();
-        let range = self.consumed..self.consumed + count;
-        // Taking and restoring the window added 183,101 instructions on an ISO BMFF seek.
-        let bytes = if complete {
-            self.window
-                .take()
-                .ok_or(Error::Invalid("missing input window"))?
-                .into_slice(range)?
-        } else {
-            self.window
-                .as_ref()
-                .ok_or(Error::Invalid("missing input window"))?
-                .slice(range)?
-        };
+        let bytes = self.shared_span(count, complete)?;
         self.advance(count, complete);
         Ok(Step::Ready(bytes))
     }
@@ -711,19 +699,28 @@ impl InputCursor {
         if count > remaining || work.remaining() < count as u64 {
             return Ok(None);
         }
-        let range = self.consumed..self.consumed + count;
         let complete = count == remaining;
-        let bytes = if complete {
-            self.window
-                .take()
-                .ok_or(Error::Internal("missing input window"))?
-                .into_slice(range)?
-        } else {
-            window.slice(range)?
-        };
+        let bytes = self.shared_span(count, complete)?;
         work.take(count as u64);
         self.advance(count, complete);
         Ok(Some(bytes))
+    }
+
+    #[inline(always)]
+    fn shared_span(&mut self, count: usize, complete: bool) -> Result<Bytes> {
+        let range = self.consumed..self.consumed + count;
+        // Taking and restoring the window added 183,101 instructions on an ISO BMFF seek.
+        if complete {
+            self.window
+                .take()
+                .ok_or(Error::Internal("missing input window"))?
+                .into_slice(range)
+        } else {
+            self.window
+                .as_ref()
+                .ok_or(Error::Internal("missing input window"))?
+                .slice(range)
+        }
     }
     fn validate_offset(&self, offset: u64) -> Result<()> {
         if !self.capabilities.random_access && offset != 0 {
