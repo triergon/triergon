@@ -1,7 +1,7 @@
 //! The segment metadata as source facts (`catalogue-source`) and as the reference's
 //! catalogue of global, track, chapter and attachment dictionaries (`catalogue-`
 //! views). Only the folds of the catalogue run inside timed work.
-use crate::{Error, JsonScalar};
+use crate::{Error, JsonScalar, separate};
 use std::{borrow::Cow, fmt::Write as _, io::Read, sync::atomic::AtomicBool};
 use triergon_harness_protocol::{
     digest::{fold, fold_bytes},
@@ -33,9 +33,7 @@ fn document(out: &mut String, d: &Document) -> Result<(), Error> {
         quoted(&hex(d.raw()))
     )?;
     for (i, e) in d.elements().enumerate() {
-        if i != 0 {
-            out.push(',');
-        }
+        separate(out, i != 0);
         let range = e.range();
         write!(
             out,
@@ -73,16 +71,12 @@ pub fn source<R: Read>(mut d: Demuxer<R>) -> Result<(), Error> {
     let mut documents: Vec<_> = d.metadata_documents().iter().collect();
     documents.sort_by_key(|d| d.source_offset());
     for (i, d) in documents.into_iter().enumerate() {
-        if i != 0 {
-            out.push(',');
-        }
+        separate(&mut out, i != 0);
         document(&mut out, d)?;
     }
     out.push_str("],\"tracks\":[");
     for (i, t) in d.tracks().iter().enumerate() {
-        if i != 0 {
-            out.push(',');
-        }
+        separate(&mut out, i != 0);
         write!(
             out,
             "{{\"raw_track\":{},\"number\":{},\"uid\":{},\"name\":{},\"legacy_language\":{},\"bcp47\":{},\"effective_language\":{},\"flags\":[{},{},{},{},{},{},{},{},{}]}}",
@@ -192,9 +186,7 @@ impl<'a> Dictionary<'a> {
                     fold_bytes(digest, k.as_bytes());
                     fold_bytes(digest, v.as_bytes());
                     if let Some(o) = out.as_deref_mut() {
-                        if i != 0 {
-                            o.push(',');
-                        }
+                        separate(o, i != 0);
                         write!(o, "[{},{}]", quoted(k), quoted(v))?;
                     }
                 }
@@ -442,9 +434,7 @@ impl<'a> CatalogueView<'a> {
         for (i, (_, disposition, tags)) in self.tracks.iter_mut().enumerate() {
             fold(digest, u64::from(*disposition));
             if let Some(o) = out.as_deref_mut() {
-                if i != 0 {
-                    o.push(',');
-                }
+                separate(o, i != 0);
                 write!(o, "{{\"disposition\":{disposition},\"tags\":")?;
             }
             tags.output(out.as_deref_mut(), digest)?;
@@ -469,9 +459,7 @@ impl<'a> CatalogueView<'a> {
                 fold(digest, v);
             }
             if let Some(o) = out.as_deref_mut() {
-                if i != 0 {
-                    o.push(',');
-                }
+                separate(o, i != 0);
                 write!(
                     o,
                     "{{\"id\":{},\"start_ns\":{start},\"end_ns\":{end},\"tags\":",
@@ -489,9 +477,7 @@ impl<'a> CatalogueView<'a> {
         }
         for (i, a) in self.attachments.iter_mut().enumerate() {
             if let Some(o) = out.as_deref_mut() {
-                if i != 0 {
-                    o.push(',');
-                }
+                separate(o, i != 0);
                 o.push_str("{\"tags\":");
             }
             a.tags.output(out.as_deref_mut(), digest)?;

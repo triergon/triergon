@@ -139,6 +139,12 @@ impl<R: Read> Read for Short<R> {
     }
 }
 
+fn separate(out: &mut String, following: bool) {
+    if following {
+        out.push(',');
+    }
+}
+
 struct JsonScalar<T>(Option<T>);
 
 impl<T: Display> Display for JsonScalar<T> {
@@ -166,10 +172,7 @@ fn trace_source<R: Read>(mut demux: Demuxer<R>) -> Outcome {
     let mut out = String::from("{\"schema\":1,\"packets\":[");
     let mut first = true;
     while let Some(p) = demux.next_packet(&AtomicBool::new(false))? {
-        if !first {
-            out.push(',');
-        }
-        first = false;
+        separate(&mut out, !std::mem::replace(&mut first, false));
         let t = p.timing.source()?;
         write!(
             out,
@@ -198,9 +201,7 @@ fn decoder_packet(track: &Track, packet: &triergon_matroska::Packet) -> bool {
 fn trace_colour_source<R: Read>(d: Demuxer<R>) -> Outcome {
     let mut out = String::from("{\"schema\":1,\"tracks\":[");
     for (i, t) in d.tracks().iter().enumerate() {
-        if i != 0 {
-            out.push(',');
-        }
+        separate(&mut out, i != 0);
         write!(
             out,
             "{{\"raw_track\":{},\"colour\":",
@@ -224,9 +225,7 @@ fn trace_colour_source<R: Read>(d: Demuxer<R>) -> Outcome {
             ];
             out.push_str("{\"integers\":[");
             for (i, v) in integers.iter().enumerate() {
-                if i != 0 {
-                    out.push(',');
-                }
+                separate(&mut out, i != 0);
                 write!(out, "{}", JsonScalar(*v))?;
             }
             out.push_str("],\"mastering\":");
@@ -238,9 +237,7 @@ fn trace_colour_source<R: Read>(d: Demuxer<R>) -> Outcome {
                     .chain([m.luminance_max, m.luminance_min])
                     .enumerate()
                 {
-                    if i != 0 {
-                        out.push(',');
-                    }
+                    separate(&mut out, i != 0);
                     out.push_str(
                         &v.map_or("null".into(), |v| quoted(&format!("{:016x}", v.to_bits()))),
                     );
@@ -283,9 +280,7 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
         })
     );
     for (n, t) in d.tracks().iter().enumerate() {
-        if n != 0 {
-            out.push(',');
-        }
+        separate(&mut out, n != 0);
         let (channels, sample_rate) = audio_parameters(t);
         write!(
             out,
@@ -326,10 +321,7 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
             continue;
         }
         let clock = packet_timing(p.timing)?;
-        if !first {
-            out.push(',');
-        }
-        first = false;
+        separate(&mut out, !std::mem::replace(&mut first, false));
         let track = &d.tracks()[p.track];
         let initial = initial_trim && first_packet(&mut seen, p.track);
         let (start_trim, end_trim) = trims(track, &p, initial)?;
