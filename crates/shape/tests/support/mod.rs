@@ -310,6 +310,11 @@ fn font_with(extra: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
         (b"loca", loca),
         (b"maxp", maxp),
     ];
+    // An extra table replaces the test font's own of its tag.
+    let tables: Vec<_> = tables
+        .into_iter()
+        .filter(|(tag, _)| !extra.iter().any(|(other, _)| other == tag))
+        .collect();
     let mut tables = [tables, extra].concat();
     tables.sort_by_key(|(tag, _)| **tag);
     let mut out = Vec::new();
@@ -394,6 +399,54 @@ pub fn shape_latin_within(
     .expect("plan");
     let text: Vec<char> = text.chars().collect();
     let mut buffer = Buffer::with_limits(&budget, limits);
+    shape(&face, &metrics, &plan, &text, 0..text.len(), &mut buffer)?;
+    Ok(buffer.glyphs().map(|(g, p)| (g.id.0, p)).collect())
+}
+
+/// A GPOS whose only lookup is a cursive attachment: `a` exits at
+/// (500, `exit_y`) and `b` enters at (0, `entry_y`).
+pub fn cursive_gpos(entry_y: i16, exit_y: i16) -> Vec<u8> {
+    let anchor = |out: &mut Vec<u8>, x: i16, y: i16| {
+        be16(out, 1);
+        out.extend(x.to_be_bytes());
+        out.extend(y.to_be_bytes());
+    };
+    // Format 1, coverage at 26, two records: `a` exit only, `b` entry only.
+    let mut curs = Vec::new();
+    for v in [1, 26, 2, 0, 14, 20, 0] {
+        be16(&mut curs, v);
+    }
+    anchor(&mut curs, 500, exit_y);
+    anchor(&mut curs, 0, entry_y);
+    curs.extend(coverage(&[1, 2]));
+    layout(&[(b"curs", lookup(3, 0, curs))])
+}
+
+/// Shapes `text` as Latin with the test font, `table` replacing its own of
+/// that tag, at `scale` or else at the font's units per em: glyph ids and
+/// positions.
+pub fn shape_replaced(
+    table: (&[u8; 4], Vec<u8>),
+    scale: Option<Scale>,
+    text: &str,
+) -> triergon_core::Result<Vec<(u16, triergon_shape::Position)>> {
+    let budget = Budget::new(16 << 20).expect("budget");
+    let bytes = Bytes::copy_from_slice(&budget, &font_with(vec![table])).expect("bytes");
+    let font = Font::new(bytes, 0, &budget, Limits::default()).expect("font");
+    let face = Face::new(&font);
+    let metrics = OtMetrics::new(&font, scale.unwrap_or(Scale::units(font.units_per_em())));
+    let language = Language::new("en");
+    let plan = Plan::new(
+        &face,
+        Direction::LeftToRight,
+        Script::from_iso15924(*b"Latn"),
+        &language,
+        &[],
+        &budget,
+    )
+    .expect("plan");
+    let text: Vec<char> = text.chars().collect();
+    let mut buffer = Buffer::new(&budget);
     shape(&face, &metrics, &plan, &text, 0..text.len(), &mut buffer)?;
     Ok(buffer.glyphs().map(|(g, p)| (g.id.0, p)).collect())
 }

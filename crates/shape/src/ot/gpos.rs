@@ -303,7 +303,7 @@ fn cursive(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
     let (child, parent, y_offset) = if ctx.lookup_flags.right_to_left() {
         (i, j, round(entry_y - exit_y))
     } else {
-        (j, i, -round(entry_y - exit_y))
+        (j, i, round(exit_y - entry_y))
     };
     reverse_cursive_minor_offset(ctx.buffer, child, parent, 0);
     let pos = ctx.buffer.pos.as_mut_slice();
