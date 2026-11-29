@@ -1,4 +1,5 @@
 //! Bounded framing for byte-aligned audio with a fixed header width.
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Result,
@@ -119,23 +120,15 @@ impl<const HEADER_BYTES: usize, Header: Copy> Reader<HEADER_BYTES, Header> {
         {
             let (header, size) = parse(prefix)?;
             self.check_size(size)?;
-            if size <= buffered.len() && size as u64 <= work.remaining() {
-                let offset = self.input.position();
-                // Taking the buffered span directly adds three instructions to frozen DVB and DVD cases.
-                return self
-                    .input
-                    .read_span(size, work, cancel)
-                    .map(|step| match step {
-                        Step::Ready(bytes) => Step::Ready(Frame {
-                            bytes,
-                            offset,
-                            header,
-                        }),
-                        Step::NeedInput(request) => Step::NeedInput(request),
-                        Step::Yield => Step::Yield,
-                        Step::End(at) => Step::End(at),
-                        Step::Backpressure(never) => match never {},
-                    });
+            let offset = self.input.position();
+            if let Some(length) = NonZeroUsize::new(size)
+                && let Some(bytes) = self.input.take_buffered(length, work, cancel)?
+            {
+                return Ok(Step::Ready(Frame {
+                    bytes,
+                    offset,
+                    header,
+                }));
             }
             self.frame = Some((header, size));
         }
