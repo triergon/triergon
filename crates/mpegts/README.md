@@ -339,6 +339,9 @@ and never reconstructing source clocks or validated PES:
 - `compat::annex_b::ContinuityReader` and `compat::opaque_video::OpaqueRecovery`
   report unframed video runs through continuity changes or a replayed fault.
 
+`SelectedProgramRecovery` routes ordered source events into the bound recovery
+and owns the independent PES clock across source discontinuities.
+
 ## Writing TS
 
 `mux::Muxer` writes 188-byte packets for one video elementary stream, one PES per

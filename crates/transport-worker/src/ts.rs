@@ -32,21 +32,14 @@ use triergon_core::{
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 use triergon_harness_runner::RefusalCause;
 use triergon_mpegts::compat::pes::{
-    DemuxClock, DemuxPacket, DemuxScope, MalformedInputCompletion, MalformedSourceDisposition,
-    NoMediaConfirmation, PROGRAM_LEVEL_READER_REQUIRED, PacketCompletion, PesFaultKind,
-    RecoveredPes, SourceContext, TransportFaultRecovery,
+    DemuxPacket, MalformedInputCompletion, MalformedSourceDisposition, NoMediaConfirmation,
+    PROGRAM_LEVEL_READER_REQUIRED, PacketCompletion, RecoveredPes, SelectedProgramRecovery,
+    SourceContext, TransportFaultRecovery,
 };
-use triergon_mpegts::stream::{
-    FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TransportStream,
-};
+use triergon_mpegts::stream::{MediaEntityEnd, ObservedTrace, TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, ParseLimits, SourceEpochs, SourceRange};
 
 pub(crate) mod au_recovery;
-
-const PCR_ENCODING: Error = PesFaultKind::PcrEncoding.source_error();
-const OPCR_WITHOUT_PCR: Error = PesFaultKind::OpcrWithoutPcr.source_error();
-const TIMESTAMP_MARKERS: Error = PesFaultKind::TimestampMarkers.source_error();
-const FORBIDDEN_TIME_FLAGS: Error = PesFaultKind::ForbiddenTimeFlags.source_error();
 
 pub const PREFIX: &str = "ts-";
 const OPERATION: &str = "mpegts-pes-packets";
@@ -198,10 +191,7 @@ impl Cause {
 
 /// The observer, its clock and the folded packets of one operation.
 struct Session {
-    clock: DemuxClock,
-    observer: Option<TransportFaultRecovery>,
-    route: Option<DemuxScope>,
-    discontinuity: Option<SourceEpochs>,
+    recovery: SelectedProgramRecovery,
     entity_base: i64,
     observer_base: i64,
     finished: bool,
@@ -211,10 +201,7 @@ struct Session {
 impl Session {
     fn new(program: u16) -> Result<Self> {
         Ok(Self {
-            clock: DemuxClock::new(program)?,
-            observer: None,
-            route: None,
-            discontinuity: None,
+            recovery: SelectedProgramRecovery::new(program, ParseLimits::default())?,
             entity_base: 0,
             observer_base: 0,
             finished: false,
@@ -227,128 +214,19 @@ impl Session {
         self.totals
     }
 
-    /// Route one source event: the first active PMT binds the observer, the
-    /// selected PID's transport packets feed it, and every context the observer
-    /// alone cannot take is refused.
-    // One function on purpose: the step of each source event inside the timed loop; a split is a hot-path change not yet measured.
+    #[inline]
     fn observe(
         &mut self,
         input: &InputCursor,
-        program: u16,
         event: &TraceEvent,
         context: SourceContext,
         quarantined: bool,
         hold_terminal: impl FnOnce(&mut TransportFaultRecovery) -> triergon_core::Result<()>,
     ) -> triergon_core::Result<()> {
-        let unrouted = || PROGRAM_LEVEL_READER_REQUIRED;
-        let boundary_error = |error| match error {
-            Error::Unsupported(_) => unrouted(),
-            error => error,
-        };
-        if let Some(expected) = self.discontinuity {
-            if !matches!(event, TraceEvent::Discontinuity { epochs } if *epochs == expected)
-                || input.position() != 0
-            {
-                return Err(Error::Invalid("source discontinuity not observed"));
-            }
-            self.discontinuity = None;
-            return Ok(());
-        }
-        if let Some(observer) = &self.observer {
-            let scope = observer.scope();
-            // A spanning PES or PSI event may report its origin in an older
-            // entity. The observer binds the current physical input.
-            if scope.entity != input.source() || quarantined {
-                return Err(unrouted());
-            }
-            if matches!(event, TraceEvent::Timeline { .. }) {
-                return self
-                    .observer
-                    .as_mut()
-                    .ok_or_else(unrouted)?
-                    .confirm_source_timeline(event, context)
-                    .map_err(boundary_error);
-            }
-            if scope.epochs != context.epochs
-                || (observer.awaiting_terminal_completion()
-                    && !matches!(event, TraceEvent::Finished))
-            {
-                return Err(unrouted());
-            }
-        }
-        match event {
-            TraceEvent::ProgramMap {
-                map, active: true, ..
-            } => {
-                if self.observer.is_some() || quarantined {
-                    return Err(unrouted());
-                }
-                let observer = TransportFaultRecovery::for_selected_program(
-                    input,
-                    program,
-                    map,
-                    context.epochs,
-                    ParseLimits::default(),
-                )?;
-                let scope = observer.scope();
-                if self.route.is_some_and(|old| {
-                    (old.pid, old.stream_type, old.stream_id)
-                        != (scope.pid, scope.stream_type, scope.stream_id)
-                }) {
-                    return Err(unrouted());
-                }
-                self.route = Some(scope);
-                self.observer_base = self.entity_base;
-                self.observer = Some(observer);
-            }
-            TraceEvent::Transport(packet) => {
-                if let Some(observer) = self.observer.as_mut()
-                    && packet.pid == observer.scope().pid
-                {
-                    observer
-                        .push(packet.clone(), context)
-                        .map_err(|rejected| rejected.error)?;
-                }
-            }
-            TraceEvent::Timeline { .. } | TraceEvent::Discontinuity { .. } => {
-                return Err(unrouted());
-            }
-            TraceEvent::Diagnostic(fault)
-                if self
-                    .observer
-                    .as_ref()
-                    .is_some_and(TransportFaultRecovery::awaiting_source_fault) =>
-            {
-                self.observer
-                    .as_mut()
-                    .ok_or_else(unrouted)?
-                    .confirm_source_fault(fault, context)?;
-            }
-            TraceEvent::Diagnostic(fault)
-                if fault.rejected.is_some()
-                    && matches!(fault.error, PCR_ENCODING | OPCR_WITHOUT_PCR) =>
-            {
-                self.observer
-                    .as_mut()
-                    .ok_or_else(unrouted)?
-                    .push_rejected_fault(fault.clone(), context)
-                    .map_err(|rejected| rejected.error)?;
-            }
-            TraceEvent::Diagnostic(fault) if fault.breaks_packet_grid() => {
-                hold_terminal(self.observer.as_mut().ok_or_else(unrouted)?)
-                    .map_err(boundary_error)?;
-            }
-            TraceEvent::Diagnostic(fault)
-                if matches!(fault.kind, FaultKind::Transport | FaultKind::Program)
-                    || (fault.kind == FaultKind::Pes
-                        && matches!(fault.error, TIMESTAMP_MARKERS | FORBIDDEN_TIME_FLAGS))
-                    || (fault.kind == FaultKind::Psi && self.observer.is_some()) =>
-            {
-                return Err(unrouted());
-            }
-            // Loss, duplicate and truncation diagnostics stay with the source view;
-            // the observer sees the real carriers, never the source PES.
-            _ => {}
+        self.recovery
+            .observe(input, event, context, quarantined, hold_terminal)?;
+        if matches!(event, TraceEvent::ProgramMap { active: true, .. }) {
+            self.observer_base = self.entity_base;
         }
         Ok(())
     }
@@ -358,7 +236,7 @@ impl Session {
         if !matches!(event, TraceEvent::Continuity { .. } | TraceEvent::Pes(_)) {
             return self.drain(cancel);
         }
-        if self.observer.is_some() && cancel.load(Ordering::Relaxed) {
+        if self.recovery.observer().is_some() && cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled.into());
         }
         Ok(())
@@ -366,18 +244,18 @@ impl Session {
 
     /// Fold every packet the observer has ready.
     fn drain(&mut self, cancel: &AtomicBool) -> Result<()> {
-        let Some(observer) = self.observer.as_mut() else {
+        if self.recovery.observer().is_none() {
             return Ok(());
-        };
+        }
         // Observer positions are relative to its first entity. The reference
         // AVIO sees sequence positions even after an observer is replaced.
         let base = self.observer_base;
         let position = |offset| base.checked_add(offset).ok_or(Error::Overflow);
         loop {
-            match observer.poll(&mut WorkBudget::new(WORK), cancel)? {
+            match self.recovery.poll(&mut WorkBudget::new(WORK), cancel)? {
                 AssemblyStep::Output(RecoveredPes::Accepted(packet)) => {
                     let time = self
-                        .clock
+                        .recovery
                         .project_header(
                             packet.pid,
                             packet.source_epochs,
@@ -396,7 +274,7 @@ impl Session {
                 }
                 AssemblyStep::Output(RecoveredPes::Faulted(packet)) => {
                     let time = self
-                        .clock
+                        .recovery
                         .project_pes_fault(&packet, &mut WorkBudget::new(1), cancel)?
                         .ok_or("clock yielded on a fixed grant")?;
                     fold_payload(
@@ -441,8 +319,8 @@ impl Session {
         }
         if next.discontinuity
             && self
-                .observer
-                .as_ref()
+                .recovery
+                .observer()
                 .is_some_and(|observer| !observer.discard_idle())
         {
             return Err(Error::Unsupported(
@@ -454,7 +332,7 @@ impl Session {
             .checked_add(i64::try_from(end.location().offset).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
         input.continue_source(next.source, capabilities(&next.input))?;
-        if let Some(observer) = self.observer.as_mut() {
+        if let Some(observer) = self.recovery.observer_mut() {
             if !observer.continue_media_entity(end, input, &mut WorkBudget::new(WORK), cancel)? {
                 return Err(Error::Invalid(
                     "media entity continuation yielded on fixed grant",
@@ -465,8 +343,7 @@ impl Session {
         }
         if next.discontinuity {
             demux.discontinuity()?;
-            self.observer = None;
-            self.discontinuity = Some(demux.source_epochs());
+            self.recovery.discontinuity(demux.source_epochs());
         }
         self.entity_base = base;
         Ok(())
@@ -478,7 +355,7 @@ impl Session {
         input: &mut InputCursor,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        if let Some(observer) = self.observer.as_mut()
+        if let Some(observer) = self.recovery.observer_mut()
             && observer.awaiting_terminal_completion()
             && !observer.seal_terminal_end(end, input, &mut WorkBudget::new(WORK), cancel)?
         {
@@ -494,7 +371,7 @@ impl Session {
         cancel: &AtomicBool,
         witness: impl FnOnce(&InputCursor) -> triergon_core::Result<ObservedTrace<()>>,
     ) -> triergon_core::Result<bool> {
-        if let Some(observer) = self.observer.as_mut()
+        if let Some(observer) = self.recovery.observer_mut()
             && observer.awaiting_terminal_completion()
         {
             let finished = witness(input)?;
@@ -510,8 +387,8 @@ impl Session {
     }
 
     fn logical_end(&mut self, cancel: &AtomicBool) -> Result<()> {
-        self.observer
-            .as_mut()
+        self.recovery
+            .observer_mut()
             .ok_or(PROGRAM_LEVEL_READER_REQUIRED)?
             .end_of_source()?;
         self.drain(cancel)?;
@@ -590,14 +467,13 @@ fn packet_operation(
                 };
                 let grant = observed.required_work()?;
                 let disposition = observed.observe(
-                    session.observer.as_mut(),
+                    session.recovery.observer_mut(),
                     &mut WorkBudget::new(grant),
                     cancel,
                 );
                 let routed = match disposition {
                     Ok(Some(MalformedSourceDisposition::Forward)) => session.observe(
                         observed.input(),
-                        request.program,
                         observed.event(),
                         context,
                         observed.clock_is_quarantined(),
@@ -639,7 +515,7 @@ fn packet_operation(
                     }
                     if malformed.discarded_carriers() != 0 && session.totals.packets == 0 {
                         match malformed.confirm_no_packets(
-                            session.observer.as_mut(),
+                            session.recovery.observer_mut(),
                             &mut input,
                             &mut WorkBudget::new(WORK),
                             cancel,
@@ -731,7 +607,6 @@ fn sequence_operation(pool: &Budget, request: &Request, cancel: &AtomicBool) -> 
                 let cause = || Cause::event(event, context, input.source());
                 if let Err(error) = session.observe(
                     &input,
-                    request.program,
                     event,
                     context,
                     demux.clock_is_quarantined(),

@@ -114,6 +114,10 @@ pub struct DemuxClock {
     origin: Option<ClockOrigin>,
 }
 impl DemuxClock {
+    pub(super) fn program(&self) -> u16 {
+        self.program
+    }
+
     /// Place any encoded PTS from a recovered finite PES in the 90 kHz demux interval.
     /// `Ok(None)` is a work yield. Cancellation, a mismatched program or an invalid
     /// PID or timestamp fail without committing a new interval.
@@ -156,7 +160,7 @@ impl DemuxClock {
     /// The nonzero 16-bit program number configured when this clock was created.
     #[cfg(feature = "reference-trace")]
     pub fn selected_program(&self) -> u16 {
-        self.program
+        self.program()
     }
     /// Place the header’s raw PTS and DTS in the demuxer’s 90 kHz interval. A missing header
     /// has no timestamp fields, and a PTS-only header uses PTS as compatibility DTS.

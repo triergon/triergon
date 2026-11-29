@@ -39,6 +39,7 @@ pub(crate) mod cutter;
 pub(crate) mod fault;
 mod feed;
 pub(crate) mod observer;
+mod selected;
 
 pub use clock::{ClockOrigin, DemuxClock, DemuxTimeView, DiagnosticTimeView, TimestampOrigin};
 pub use completion::{NoMediaConfirmation, PacketCompletion};
@@ -62,3 +63,5 @@ pub use observer::{
 
 pub use crate::stream::feed::TransportFeed;
 pub use crate::transport::PcrPolicy;
+
+pub use selected::SelectedProgramRecovery;
