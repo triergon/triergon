@@ -418,6 +418,46 @@ impl Av1ObuReader {
         }
     }
 
+    #[inline]
+    fn accept_prefix(&mut self, byte: u8) -> Result<()> {
+        if self.phase == Phase::AwaitEnd {
+            return Err(Error::Invalid("extra bytes after one AV1 OBU"));
+        }
+        if self.phase == Phase::Header {
+            if self.completed >= self.limits.maximum_obus {
+                return Err(Error::Policy("AV1 OBU count"));
+            }
+            self.prefix[0] = byte;
+            self.prefix_len = 1;
+            self.prefix_copied = 0;
+            self.leb_width = 0;
+            self.leb_value = 0;
+            self.phase = if byte & 4 != 0 {
+                Phase::Extension
+            } else {
+                self.after_header()
+            };
+            return Ok(());
+        }
+        debug_assert!(self.prefix_len < self.prefix.len());
+        self.prefix[self.prefix_len] = byte;
+        self.prefix_len += 1;
+        if self.phase == Phase::Extension {
+            self.phase = self.after_header();
+        } else if push_leb_byte(&mut self.leb_value, &mut self.leb_width, byte)? {
+            self.phase = Phase::Resolve;
+        }
+        Ok(())
+    }
+
+    fn after_header(&self) -> Phase {
+        if self.prefix[0] & 2 != 0 {
+            Phase::Size
+        } else {
+            Phase::Resolve
+        }
+    }
+
     // One loop over every phase, as the NAL and AC-3 readers keep theirs.
     fn step_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<Av1Obu>> {
         loop {
@@ -425,59 +465,23 @@ impl Av1ObuReader {
                 return Err(Error::Cancelled);
             }
             match self.phase {
-                Phase::Header => {
-                    self.offset = self.input.cursor()?.position();
+                Phase::Header | Phase::Extension | Phase::Size | Phase::AwaitEnd => {
+                    let cursor = self.input.cursor()?;
+                    if self.phase == Phase::Header {
+                        self.offset = cursor.position();
+                    }
                     let mut byte = [0];
-                    match self.input.cursor()?.read_into(&mut byte, work, cancel)? {
-                        Step::Ready(_) => {
-                            if self.completed >= self.limits.maximum_obus {
-                                return Err(Error::Policy("AV1 OBU count"));
-                            }
-                            self.prefix[0] = byte[0];
-                            self.prefix_len = 1;
-                            self.prefix_copied = 0;
-                            self.leb_width = 0;
-                            self.leb_value = 0;
-                            self.phase = if byte[0] & 4 != 0 {
-                                Phase::Extension
-                            } else if byte[0] & 2 != 0 {
-                                Phase::Size
-                            } else {
-                                Phase::Resolve
-                            };
-                        }
+                    match cursor.read_nonempty(&mut byte, work, cancel)? {
+                        Step::Ready(_) => self.accept_prefix(byte[0])?,
                         Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                         Step::Yield => return Ok(Step::Yield),
                         Step::End(location) => {
+                            if matches!(self.phase, Phase::Extension | Phase::Size) {
+                                return Err(Error::Truncated);
+                            }
                             self.phase = Phase::End;
                             return Ok(Step::End(location));
                         }
-                    }
-                }
-                Phase::Extension | Phase::Size => {
-                    let mut byte = [0];
-                    match self.input.cursor()?.read_into(&mut byte, work, cancel)? {
-                        Step::Ready(_) => {
-                            debug_assert!(self.prefix_len < self.prefix.len());
-                            self.prefix[self.prefix_len] = byte[0];
-                            self.prefix_len += 1;
-                            if self.phase == Phase::Extension {
-                                self.phase = if self.prefix[0] & 2 != 0 {
-                                    Phase::Size
-                                } else {
-                                    Phase::Resolve
-                                };
-                            } else if push_leb_byte(
-                                &mut self.leb_value,
-                                &mut self.leb_width,
-                                byte[0],
-                            )? {
-                                self.phase = Phase::Resolve;
-                            }
-                        }
-                        Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                        Step::Yield => return Ok(Step::Yield),
-                        Step::End(_) => return Err(Error::Truncated),
                     }
                 }
                 Phase::Resolve => {
@@ -627,20 +631,6 @@ impl Av1ObuReader {
                         Phase::Header
                     };
                     return Ok(Step::Ready(Av1Obu { wire, facts }));
-                }
-                Phase::AwaitEnd => {
-                    let mut byte = [0];
-                    match self.input.cursor()?.read_into(&mut byte, work, cancel)? {
-                        Step::Ready(_) => {
-                            return Err(Error::Invalid("extra bytes after one AV1 OBU"));
-                        }
-                        Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                        Step::Yield => return Ok(Step::Yield),
-                        Step::End(location) => {
-                            self.phase = Phase::End;
-                            return Ok(Step::End(location));
-                        }
-                    }
                 }
                 Phase::End => {
                     return Ok(Step::End(SourceLocation {
