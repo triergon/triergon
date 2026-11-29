@@ -413,7 +413,7 @@ impl<K: CacheKey, T> Cache<K, T> {
         });
         self.entry_mut(at).value = Value::Kept(Arc::clone(&node));
         self.values += 1;
-        self.shrink();
+        self.settle();
         Ok(Kept(node))
     }
 
@@ -424,7 +424,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// As [`Cache::insert`].
     pub(super) fn insert_absent(&mut self, key: K, size: usize) -> Result<()> {
         self.add(key, size, 0)?;
-        self.shrink();
+        self.settle();
         Ok(())
     }
 
@@ -432,7 +432,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// without cutting, with room charged for `value_bytes` more; its slot
     /// and the slot's generation.
     fn add(&mut self, key: K, size: usize, value_bytes: usize) -> Result<(SlotId, u32)> {
-        let hash = self.hash(&key.view());
+        let hash = self.hasher.hash_one(key.view());
         debug_assert!(self.find(&key.view()).is_none(), "a key kept twice");
         let size = if size == 1 {
             Some(1)
@@ -474,13 +474,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// the same under its key: images and change values stay libass's.
     pub(super) fn cut(&mut self, limit: usize) {
         self.limit = limit;
-        self.shrink();
-    }
-
-    /// Cuts the cache to its limit again once the renderer has let go of
-    /// what it drew.
-    pub(super) fn settle(&mut self) {
-        self.shrink();
+        self.settle();
     }
 
     /// Takes out the entries let go of since the last look, as libass
@@ -489,7 +483,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// queue, until the cache counts at most its limit. Taking an entry out
     /// lets go of its key, which may let go of another entry, as libass's
     /// keys hold the entries they name.
-    fn shrink(&mut self) {
+    pub(super) fn settle(&mut self) {
         self.take_released();
         while self.size > self.limit
             && let Some(at) = self.oldest
@@ -609,12 +603,8 @@ impl<K: CacheKey, T> Cache<K, T> {
         let _ = self.slots.try_push(free);
     }
 
-    fn hash(&self, key: &K::View<'_>) -> u64 {
-        self.hasher.hash_one(key)
-    }
-
     fn find(&self, key: &K::View<'_>) -> Option<SlotId> {
-        let hash = self.hash(key);
+        let hash = self.hasher.hash_one(key);
         let mut next = self.index.get(&hash).copied();
         while let Some(at) = next {
             let entry = self.entry(at);
