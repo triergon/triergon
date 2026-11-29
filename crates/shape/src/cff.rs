@@ -246,12 +246,6 @@ type Step<T> = std::result::Result<T, Fault>;
 
 // ------------------------------------------------------------------ tables
 
-/// An offset of `size` bytes (1 to 4), big-endian.
-fn offset_at(data: &[u8], at: usize, size: usize) -> Option<usize> {
-    let bytes = data.get(at..at.checked_add(size)?)?;
-    Some(bytes.iter().fold(0, |v, &b| (v << 8) | usize::from(b)))
-}
-
 /// An INDEX whose objects must lie within its declared extent.
 #[derive(Clone, Copy, Default)]
 struct Index<'a> {
@@ -364,7 +358,7 @@ impl<'a> Program<'a> {
         let count = |store: &[u8]| -> Option<usize> {
             let data = usize::from(u16_at(store, 6)?);
             let ivd = usize::try_from(ivd).ok().filter(|&i| i < data)?;
-            let at = offset_at(store, 8 + 4 * ivd, 4)?;
+            let at = u32_at(store, 8 + 4 * ivd)? as usize;
             Some(usize::from(u16_at(store, at.checked_add(4)?)?))
         };
         match self.version {
@@ -471,11 +465,7 @@ impl Charset<'_> {
 }
 
 fn charge(work: &mut WorkBudget) -> Step<()> {
-    if work.try_charge(1) {
-        Ok(())
-    } else {
-        Err(Fault::Limit(Error::Policy("charstring work")))
-    }
+    work.charge(1, "charstring work").map_err(Fault::Limit)
 }
 
 // ------------------------------------------------------------ charstrings
