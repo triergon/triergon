@@ -253,9 +253,9 @@ fn successive_dynamic_blocks_replace_code_lengths_literals_and_empty_distance_ta
 }
 
 #[test]
-fn literal_backpressure_under_larger_steps_keeps_exact_permanent_work_and_cancel_state() {
+fn literal_backpressure_keeps_exact_work_and_cancel_state() {
     let (input, expected) = repeated(1);
-    for units in [2, 3, 7, 8192] {
+    for units in [1, 2, 3, 7, 8192] {
         let pool = Budget::new(64 * 1024).unwrap();
         let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
         let mut decoder = Inflater::new(
@@ -440,33 +440,6 @@ fn all_deflate_block_types_progress_with_one_unit_and_keep_output_private_until_
         drop((alias, result));
         assert_eq!(pool.used(), baseline);
     }
-}
-
-#[test]
-fn inflate_backpressure_preserves_literal_or_match_state_for_retry() {
-    let (input, expected) = repeated(1);
-    let pool = Budget::new(64 * 1024).unwrap();
-    let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
-    let mut inflater = Inflater::new(source, limits(), &pool).unwrap();
-    let occupied = pool.reserve(pool.available()).unwrap();
-    let mut blocked = false;
-    for _ in 0..20_000 {
-        match inflater
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Backpressure { .. } => {
-                blocked = true;
-                break;
-            }
-            ParseStep::Yield => (),
-            _ => panic!("output must wait for storage"),
-        }
-    }
-    assert!(blocked);
-    drop(occupied);
-    let (result, _) = drive(&mut inflater, std::iter::repeat_n(1, 20_000));
-    assert_eq!(result.unwrap().as_ref(), expected);
 }
 
 #[test]

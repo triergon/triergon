@@ -292,7 +292,7 @@ fn replay_refresh_rejection_preserves_prior_value_and_error_order() {
         );
         assert_eq!(record(slot.as_ref().unwrap()), expected);
     }
-    let _ = reader.document.take_cluster();
+    assert!(reader.document.take_cluster().is_some());
     assert!(matches!(
         reader.refresh_block_replay_location(
             &mut slot,

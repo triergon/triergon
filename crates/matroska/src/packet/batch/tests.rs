@@ -122,12 +122,12 @@ fn recovery_uses_the_exact_end_of_a_fractional_audio_lace() {
         lower_ns,
         block_start_ticks: None,
     };
-    assert!(!keep_recovery_packet(2, &packet, cutoff(40_000_001)).unwrap());
-    assert!(keep_recovery_packet(2, &packet, cutoff(40_000_000)).unwrap());
+    assert!(!keep_recovery_packet(Track::AUDIO, &packet, cutoff(40_000_001)).unwrap());
+    assert!(keep_recovery_packet(Track::AUDIO, &packet, cutoff(40_000_000)).unwrap());
 }
 
 #[test]
-fn packet_batch_rejects_a_bad_last_crc_without_publishing_any_lace() {
+fn packet_batch_withholds_every_lace_when_the_last_checksum_fails() {
     let pool = Budget::new(64 * 1024).unwrap();
     let config = seed_configuration(&pool, &zlib_encoding(1));
     let source = SharedBytes::copy_from_slice(&pool, &abc_laces(true)).unwrap();
@@ -175,16 +175,21 @@ fn packet_batch_preserves_exact_laced_capacity_and_old_configuration_lifetime() 
     )
     .unwrap();
     let mut packets = Vec::new();
+    let mut finished = false;
     for _ in 0..10_000 {
         let mut work = WorkBudget::new(1);
         match job.step(&mut work, &AtomicBool::new(false)).unwrap() {
             ParseStep::Yield => (),
             ParseStep::Event(value) => packets.push(value),
-            ParseStep::Finished => break,
+            ParseStep::Finished => {
+                finished = true;
+                break;
+            }
             other => panic!("valid batch: {other:?}"),
         }
         assert!(work.spent() <= 1);
     }
+    assert!(finished);
     assert_eq!(packets.len(), 2);
     for packet in &packets {
         assert_eq!(packet.packet.data.as_ref(), b"abc");

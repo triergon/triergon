@@ -128,15 +128,31 @@ fn supply(reader: &mut Reader, request: InputRequest, bytes: &Bytes) {
             .unwrap();
     }
 }
+fn expected_packets(kind: u8) -> &'static [u8] {
+    match kind {
+        2 => b"abc",
+        3 => b"asbc",
+        _ => b"ab",
+    }
+}
+
+fn payload_byte(payload: &[u8]) -> u8 {
+    let [byte] = payload else {
+        panic!("one-byte authored packet: {payload:?}");
+    };
+    *byte
+}
+
 fn read_and_seek(kind: u8, quantum: u64, seek: bool) {
     let (pool, baseline, bytes, mut reader) = make(kind);
     let input_charge = pool.used();
-    let (mut recovering, mut received_receipt) = (false, false);
+    let mut recovering = false;
+    let mut receipts = 0;
     let mut sought = false;
     let mut restarted = false;
     let mut held = None;
     let mut configurations = Vec::new();
-    let mut packets = 0;
+    let mut packets = Vec::new();
     let mut finished = false;
     for turn in 0..100_000 {
         if seek && !sought && reader.is_ready() {
@@ -163,9 +179,9 @@ fn read_and_seek(kind: u8, quantum: u64, seek: bool) {
                 }
             }
             Step::Ready(Event::Configuration(config)) => configurations.push(config),
-            Step::Ready(Event::Seek(_)) => received_receipt = true,
+            Step::Ready(Event::Seek(_)) => receipts += 1,
             Step::Ready(Event::Packet(packet)) => {
-                packets += 1;
+                packets.push(payload_byte(&packet.packet.data));
                 if held.is_none() {
                     held = Some(packet);
                 }
@@ -177,18 +193,9 @@ fn read_and_seek(kind: u8, quantum: u64, seek: bool) {
             _ => (),
         }
     }
-    assert!(finished && packets > 0);
-    assert_eq!(
-        packets,
-        if kind == 2 {
-            3
-        } else if kind == 3 {
-            4
-        } else {
-            2
-        }
-    );
-    assert_eq!(received_receipt, seek);
+    assert!(finished);
+    assert_eq!(packets, expected_packets(kind));
+    assert_eq!(receipts, usize::from(seek));
     if kind == 3 && seek {
         assert!(recovering);
     }
@@ -307,18 +314,9 @@ fn demux_slot_blocking_packet_and_receipt_boundaries_remain_complete() {
         }
         let mut packets = Vec::new();
         while let Some(packet) = reader.next_typed_packet(&AtomicBool::new(false)).unwrap() {
-            packets.push(packet.packet.data.as_ref().to_vec());
+            packets.push(payload_byte(&packet.packet.data));
         }
-        assert_eq!(
-            packets,
-            if kind == 2 {
-                vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
-            } else if kind == 3 {
-                vec![b"a".to_vec(), b"s".to_vec(), b"b".to_vec(), b"c".to_vec()]
-            } else {
-                vec![b"a".to_vec(), b"b".to_vec()]
-            }
-        );
+        assert_eq!(packets, expected_packets(kind));
     }
 }
 

@@ -93,12 +93,14 @@ fn fixed_inline_header_representation_stays_literal() {
         Ok(FeedStep::Provided)
     ));
     assert!(input.buffered_owner().is_none());
-    let mut output = [0; 5];
+    let mut output = [u8::MAX; 5];
+
     let mut work = WorkBudget::new(1);
     assert!(matches!(
         input.read_into(&mut output, &mut work, &AtomicBool::new(false)),
         Ok(Step::Ready(1))
     ));
+    assert_eq!(output, [0, u8::MAX, u8::MAX, u8::MAX, u8::MAX]);
     assert_eq!(input.position(), 1);
     assert_eq!(work.remaining(), 0);
 }

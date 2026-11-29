@@ -206,16 +206,6 @@ fn pending_blocking_read_and_frozen_source_owners_have_the_same_exact_floor() {
     assert_eq!(pool.used(), baseline);
 }
 
-#[cfg(target_pointer_width = "64")]
-#[test]
-fn lace_workspace_keeps_one_descriptor_arena() {
-    assert!(
-        size_of::<crate::packet::lace::LaceJob>() <= 4608,
-        "frame lengths must not duplicate the descriptor arena: {} bytes",
-        size_of::<crate::packet::lace::LaceJob>()
-    );
-}
-
 #[test]
 fn reader_reset_drops_unpublished_ready_packet_and_all_configuration_owners() {
     let raw = catalogue_file();

@@ -112,7 +112,7 @@ fn supply(r: &mut Reader, req: InputRequest, raw: &[u8], chunk: usize, aliases: 
     aliases.push(owner);
     r.provide(&window(req, bytes)).unwrap();
 }
-fn run(raw: &[u8], quantum: u64, chunk: usize, shared: bool) -> (Vec<Vec<u8>>, Option<String>) {
+fn run(raw: &[u8], quantum: u64, chunk: usize, shared: bool) -> (Vec<Vec<u8>>, Option<Error>) {
     let pool = Budget::new(2 * 1024 * 1024).unwrap();
     let base = pool.used();
     let mut r = reader(&pool, raw, shared);
@@ -141,7 +141,7 @@ fn run(raw: &[u8], quantum: u64, chunk: usize, shared: bool) -> (Vec<Vec<u8>>, O
                 break;
             }
             Err(e) => {
-                error = Some(e.to_string());
+                error = Some(e);
                 done = true;
                 break;
             }
@@ -185,16 +185,16 @@ fn fragmented_plain_and_laced_packets_preserve_configuration_and_payloads() {
 }
 #[test]
 fn malformed_simple_blocks_preserve_their_failure_and_charge_boundaries() {
-    for body in [
-        vec![0, 0, 0, 0],
-        block(4, 0, 0x80, b"unknown"),
-        block(1, 0, 0x84, &[1, b'x']),
+    for (body, expected) in [
+        (vec![0, 0, 0, 0], "zero VINT marker"),
+        (block(4, 0, 0x80, b"unknown"), "unregistered block track"),
+        (block(1, 0, 0x84, &[1, b'x']), "fixed lace remainder"),
     ] {
         for q in [1, 7, 8192] {
             let raw = file(vec![e(0xa3, &body)], false);
             let (packets, error) = run(&raw, q, 7, false);
             assert!(packets.is_empty());
-            assert!(error.is_some());
+            assert_eq!(error, Some(Error::Invalid(expected)));
         }
     }
 }

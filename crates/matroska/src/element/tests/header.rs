@@ -87,6 +87,7 @@ fn unknown_cluster_ends_at_its_finite_segment_before_trailing_void() {
         let cancel = AtomicBool::new(false);
         let mut ended = Vec::new();
         let mut skipped_void = false;
+        let mut finished = false;
         for _ in 0..128 {
             match reader.step(&mut WorkBudget::new(8192), &cancel).unwrap() {
                 ParseStep::NeedInput(_) => provide_prefix(&mut reader, &source, chunk),
@@ -96,12 +97,15 @@ fn unknown_cluster_ends_at_its_finite_segment_before_trailing_void() {
                     assert_eq!(header.start, segment_end);
                     skipped_void = true;
                 }
-                ParseStep::Finished => break,
+                ParseStep::Finished => {
+                    finished = true;
+                    break;
+                }
                 ParseStep::Event(_) | ParseStep::Yield => (),
                 ParseStep::Backpressure { .. } => panic!("ample pool"),
             }
         }
-        assert!(skipped_void);
+        assert!(finished && skipped_void);
         assert_eq!(ended, [(CLUSTER, segment_end), (SEGMENT, segment_end)]);
         assert_eq!(reader.position(), source.len() as u64);
     }
@@ -332,7 +336,6 @@ fn failure_position(scan: u64) -> Option<u64> {
 
 #[test]
 fn scan_limit_inside_a_buffered_header_fails_at_the_byte_wise_position() {
-    // Recorded from the preimage's byte-wise header reads.
     let expected = [
         Some(1),
         Some(5),

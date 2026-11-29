@@ -206,8 +206,10 @@ fn compact_envelope_preserves_all_request_work_scan_and_storage_rows() {
         for quantum in [1, 7, 8192] {
             for chunk in [1, 3, 17] {
                 for owned in [false, true] {
+                    let reference = trace(false, quantum, chunk, WIRE, policy, owned);
+                    assert!(reference.last().unwrap().starts_with("finished"));
                     assert_eq!(
-                        trace(false, quantum, chunk, WIRE, policy, owned),
+                        reference,
                         trace(true, quantum, chunk, WIRE, policy, owned),
                         "{policy:?}/{quantum}/{chunk}/{owned}"
                     );
@@ -338,7 +340,7 @@ fn compact_envelope_transport_at_ready_precedes_cancel_and_reset_changes_generat
     assert_eq!(pool.used(), baseline);
 }
 #[test]
-fn compact_envelope_discard_drops_the_pending_leaf_at_old_error_boundary() {
+fn discarding_a_pending_leaf_releases_its_owner_once() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
     let mut reader = new(&pool, PayloadOwnership::OwnedExact);

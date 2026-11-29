@@ -104,6 +104,7 @@ fn repeated_uid_children_do_not_claim_another_parents_identity() {
     for quantum in [1, 7, 8192] {
         let (document, _) = parse(&raw, quantum, 71).unwrap();
         assert_eq!(document.raw(), raw);
+        assert_eq!(document.editions().count(), 2);
         for (edition, (edition_uid, chapter_uid)) in document.editions().zip([(4, 1), (5, 2)]) {
             assert_eq!(edition.uid().unwrap(), Some(edition_uid));
             assert_eq!(
@@ -148,30 +149,23 @@ fn chapter_displays_repeat_and_a_repeated_enabled_flag_keeps_the_first() {
     let duplicate = element(0x45b9, &element(0xb6, &fields));
 
     for quantum in [1, 7, 8192] {
-        let (document, _) = parse(&valid, quantum, 71).unwrap();
-        let chapter = document
-            .editions()
-            .next()
-            .unwrap()
-            .chapters()
-            .next()
-            .unwrap();
-        assert!(chapter.enabled().unwrap());
-        assert!(
-            chapter
-                .displays()
-                .map(|display| display.title().unwrap())
-                .eq(["First title", "Second title"])
-        );
-        let (document, _) = parse(&duplicate, quantum, 71).unwrap();
-        let chapter = document
-            .editions()
-            .next()
-            .unwrap()
-            .chapters()
-            .next()
-            .unwrap();
-        assert!(chapter.enabled().unwrap());
+        for raw in [&valid, &duplicate] {
+            let (document, _) = parse(raw, quantum, 71).unwrap();
+            let chapter = document
+                .editions()
+                .next()
+                .unwrap()
+                .chapters()
+                .next()
+                .unwrap();
+            assert!(chapter.enabled().unwrap());
+            assert!(
+                chapter
+                    .displays()
+                    .map(|display| display.title().unwrap())
+                    .eq(["First title", "Second title"])
+            );
+        }
     }
 }
 

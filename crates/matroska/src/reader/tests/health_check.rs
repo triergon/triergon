@@ -270,11 +270,9 @@ fn check_source(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
     }
     assert!(done, "bounded trace must finish");
     assert_eq!(packets.len(), if tail.is_none() { 3 } else { 2 });
-    if tail.is_none() {
-        for (index, p) in packets.iter().enumerate() {
-            assert_eq!(p.packet.data.as_ref(), &[b'a' + index as u8]);
-            assert_eq!(p.packet.pts_ns, Some(index as i64 * 1_000_000));
-        }
+    for (index, p) in packets.iter().enumerate() {
+        assert_eq!(p.packet.data.as_ref(), &[b'a' + index as u8]);
+        assert_eq!(p.packet.pts_ns, Some(index as i64 * 1_000_000));
     }
     drop(r);
     assert!(pool.used() >= base);

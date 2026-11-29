@@ -210,13 +210,7 @@ fn a_seek_to_the_wrong_position_is_a_transport_error() {
                 .unwrap_err()
         } else {
             feeder
-                .feed_request(
-                    &mut input,
-                    &request,
-                    false,
-                    &cancel,
-                    Some(|reader, offset| reader.seek(SeekFrom::Start(offset))),
-                )
+                .feed_request(&mut input, &request, false, &cancel, Some(reposition))
                 .unwrap_err()
         };
         assert_eq!(error, Error::Transport);
@@ -335,7 +329,7 @@ fn header_refill_retains_full_owner_and_consumes_only_actual_byte_work() {
 }
 
 #[test]
-fn header_refill_pressure_falls_back_to_original_fixed_inline_hint() {
+fn header_pressure_supplies_only_the_exact_inline_prefix() {
     let pool = Budget::new(Budget::control_storage_bytes()).unwrap();
     let baseline = pool.used();
     let (mut envelope, plan) = pending(&pool);
@@ -350,6 +344,15 @@ fn header_refill_pressure_falls_back_to_original_fixed_inline_hint() {
     assert_eq!(feeder.retained_buffer_bytes(), 0);
     assert!(envelope.range_input().buffered_owner().is_none());
     assert_eq!(pool.used(), baseline);
+    let mut byte = [0];
+    assert!(matches!(
+        envelope
+            .range_input()
+            .read_into(&mut byte, &mut WorkBudget::new(1), &AtomicBool::new(false))
+            .unwrap(),
+        Step::Ready(1)
+    ));
+    assert_eq!(byte, *b"q");
     assert_eq!(pool.peak(), baseline);
 }
 
@@ -401,15 +404,9 @@ fn header_refill_freeze_pressure_retains_read_once_and_retries_same_chunk() {
         FeedStep::Provided
     ));
     assert_eq!(feeder.reader_mut().reads, 1);
-    assert_eq!(
-        envelope
-            .range_input()
-            .buffered_owner()
-            .cloned()
-            .unwrap()
-            .retained_capacity(),
-        1024
-    );
+    let owner = envelope.range_input().buffered_owner().unwrap();
+    assert_eq!(owner.retained_capacity(), 1024);
+    assert_eq!(owner.as_ref(), &[b'q'; 1024]);
     drop((envelope, feeder, plan));
     assert_eq!(pool.used(), baseline);
 }
