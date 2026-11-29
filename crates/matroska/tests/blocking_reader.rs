@@ -5,7 +5,8 @@
 #[path = "support/ebml.rs"]
 mod ebml_kit;
 use ebml_kit::{
-    ABC, abc_laces, catalogue_file, cluster, content_encoding, element, mkv, simple, track, uint,
+    ABC, abc_laces, catalogue_file, cluster, content_encoding, element, mkv, protected_metadata,
+    simple, track, uint,
 };
 use std::{
     cell::RefCell,
@@ -91,6 +92,115 @@ fn empty_cues_still_count_toward_the_segment_limit() {
         collect(&two_cues, Limits::default()),
         Err(Error::Invalid("duplicate Cues"))
     ));
+}
+
+#[test]
+fn repeated_tracks_use_the_copy_with_a_valid_crc() {
+    let valid = protected_metadata(0x1654_ae6b, &track(1, 1, &[]), true);
+    let invalid = protected_metadata(0x1654_ae6b, &track(2, 1, &[]), false);
+    for pair in [
+        [&invalid[..], &valid[..]],
+        [&valid[..], &invalid[..]],
+        [&valid[..], &valid[..]],
+    ] {
+        let source = mkv(&[pair[0], pair[1], &cluster(0, block(0, true))].concat());
+        let reader = BlockingReader::open(
+            BlockingSource::stream(Cursor::new(source)),
+            Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(reader.tracks().len(), 1);
+        assert_eq!(reader.tracks()[0].number, 1);
+    }
+}
+
+#[test]
+fn repeated_info_uses_the_copy_with_a_valid_crc() {
+    let valid = protected_metadata(0x1549_a966, &uint(0x2a_d7b1, 2_000_000), true);
+    let invalid = protected_metadata(0x1549_a966, &uint(0x2a_d7b1, 3_000_000), false);
+    let tracks = element(0x1654_ae6b, &track(1, 1, &[]));
+    for pair in [
+        [&invalid[..], &valid[..]],
+        [&valid[..], &invalid[..]],
+        [&valid[..], &valid[..]],
+    ] {
+        let source = mkv(&[pair[0], pair[1], &tracks, &cluster(1, block(0, true))].concat());
+        let mut reader =
+            BlockingReader::open(Cursor::new(source).into(), Limits::default()).unwrap();
+        assert_eq!(reader.metadata_documents().len(), 1);
+        let packet = reader
+            .next_packet(&AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet.pts_ns, Some(2_000_000));
+    }
+}
+
+#[test]
+fn a_seekhead_recovers_valid_info_before_the_first_packet() {
+    let invalid = protected_metadata(0x1549_a966, &uint(0x2a_d7b1, 3_000_000), false);
+    let valid = protected_metadata(0x1549_a966, &uint(0x2a_d7b1, 2_000_000), true);
+    let tracks = element(0x1654_ae6b, &track(1, 1, &[]));
+    let media = cluster(1, block(0, true));
+    let seek_head = |position| {
+        let target = [
+            element(0x53ab, &[0x15, 0x49, 0xa9, 0x66]),
+            uint(0x53ac, position),
+        ];
+        element(0x114d_9b74, &element(0x4dbb, &target.concat()))
+    };
+    let position = (seek_head(0).len() + invalid.len() + tracks.len() + media.len()) as u64;
+    let source = mkv(&[seek_head(position), invalid, tracks, media, valid].concat());
+    let mut reader = BlockingReader::open(Cursor::new(source).into(), Limits::default()).unwrap();
+    assert_eq!(reader.metadata_documents().len(), 1);
+    let packet = reader
+        .next_packet(&AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(packet.pts_ns, Some(2_000_000));
+}
+
+#[test]
+fn repeated_cues_use_the_copy_with_a_valid_crc() {
+    let tracks = element(0x1654_ae6b, &track(1, 1, &[]));
+    let cues = |position, valid| {
+        let track_position = element(0xb7, &[uint(0xf7, 1), uint(0xf1, position)].concat());
+        let point = element(0xbb, &[uint(0xb3, 0), track_position].concat());
+        protected_metadata(0x1c53_bb6b, &point, valid)
+    };
+    let position = (tracks.len() + 2 * cues(0, true).len()) as u64;
+    let valid = cues(position, true);
+    let invalid = cues(position + 1, false);
+    for pair in [[&invalid[..], &valid[..]], [&valid[..], &invalid[..]]] {
+        let source = mkv(&[&tracks[..], pair[0], pair[1], &cluster(0, block(0, true))].concat());
+        let mut reader =
+            BlockingReader::open(Cursor::new(source).into(), Limits::default()).unwrap();
+        let receipt = reader.seek_previous(0, 0, &AtomicBool::new(false)).unwrap();
+        assert!(receipt.used_index);
+        assert_eq!(receipt.actual_ns, 0);
+    }
+
+    let media = cluster(0, block(0, true));
+    let cluster_at = (tracks.len() + invalid.len()) as u64;
+    let late = cues(cluster_at, true);
+    let source = mkv(&[tracks, invalid, media, late].concat());
+    let mut reader = BlockingReader::open(Cursor::new(source).into(), Limits::default()).unwrap();
+    let cancel = AtomicBool::new(false);
+    while reader.next_packet(&cancel).unwrap().is_some() {}
+    assert!(reader.seek_previous(0, 0, &cancel).unwrap().used_index);
+}
+
+#[test]
+fn a_failed_crc_can_fall_back_to_the_first_tracks_before_packets() {
+    let first = protected_metadata(0x1654_ae6b, &track(1, 1, &[]), false);
+    let second = protected_metadata(0x1654_ae6b, &track(2, 1, &[]), false);
+    let media = cluster(0, block(0, true));
+    for other in [&[][..], &second] {
+        let source = mkv(&[&first[..], other, &media].concat());
+        let packets = collect(&source, Limits::default()).unwrap();
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].track, 0);
+    }
 }
 
 #[test]

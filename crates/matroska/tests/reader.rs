@@ -5,7 +5,9 @@
 mod ebml_kit;
 #[path = "support/reader.rs"]
 mod reader_kit;
-use ebml_kit::{abc_laces, cluster, element, mkv, simple, track, uint, zlib_encoding};
+use ebml_kit::{
+    abc_laces, cluster, element, mkv, protected_metadata, simple, track, uint, zlib_encoding,
+};
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
 use triergon_core::Step;
@@ -130,6 +132,36 @@ fn drive(
         }
     }
     panic!("typed operation did not complete under work-one scheduling")
+}
+
+#[test]
+fn checksum_selection_publishes_one_configuration_under_work_one() {
+    let damaged = protected_metadata(0x1654_ae6b, &track(2, 1, &[]), false);
+    let verified = protected_metadata(0x1654_ae6b, &track(1, 1, &[]), true);
+    let media = cluster(0, simple(1, 0, 0x80, b"packet"));
+    let raw = mkv(&[damaged, verified, media].concat());
+    let pool = Budget::new(128 * 1024).unwrap();
+    let mut reader = reader_kit::source_reader(
+        &pool,
+        Some(raw.len() as u64),
+        Limits::default(),
+        1,
+        PayloadOwnership::OwnedExact,
+    );
+    let mut tracks = Vec::new();
+    let mut packets = 0;
+    drive(&mut reader, &raw, |event| match event {
+        Event::Configuration(value) => tracks.extend(value.tracks().iter().map(|t| t.number)),
+        Event::Packet(value) => {
+            assert_eq!(tracks, [1]);
+            assert_eq!(value.packet.data.as_ref(), b"packet");
+            packets += 1;
+        }
+        _ => (),
+    })
+    .unwrap();
+    assert_eq!(tracks, [1]);
+    assert_eq!(packets, 1);
 }
 
 #[test]

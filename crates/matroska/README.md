@@ -276,11 +276,16 @@ keeps the raw bytes of passed-over leaves, including malformed repeated values.
 Repeated cue integers are passed over before their values are decoded.
 Distinct tracks must have distinct TrackNumbers
 and TrackUIDs. Additions in the same BlockGroup must have distinct BlockAddIDs, and
-ContentEncodings must have distinct orders. A second Cues or Attachments element is
-refused after it is read (`duplicate Cues` or `duplicate Attachments`).
-An empty Cues still counts as the Segment's Cues. Additional Tracks elements
-extend the current configuration. Each Info or Chapters element is available
-as a separate document.
+ContentEncodings must have distinct orders. A leading CRC-32 in Info, Tracks,
+Chapters or Cues is checked when copies may compete. A SeekHead that lists a
+single position for the element and links no further SeekHead can identify a
+singleton. The first verified copy takes precedence over earlier copies with
+a failed check. If no verified copy is available by the time metadata is needed,
+the first copy is used (RFC 9559 §§5.1.2, 5.1.4, 5.1.7, 6.3 and RFC 8794 §§11.1.17, 12).
+An additional Cues that passes admission, including an empty Cues, is refused
+as `duplicate Cues`. A second Attachments is refused as `duplicate Attachments`.
+Additional Tracks without a CRC-32 extend the current configuration. Info
+and Chapters without a CRC-32 are each available as a separate document.
 
 **Reference compatibility.** The reader follows the specifications. The `compat`
 modules reproduce FFmpeg's Matroska demuxer where a consumer needs its result, and

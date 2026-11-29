@@ -960,6 +960,11 @@ impl Seek {
             match &mut self.stage {
                 SeekStage::Metadata(resolver) => {
                     let Some(step) = resolver.step(stream, work, cancel)? else {
+                        if let Some(step) =
+                            stream.step_fallbacks::<TypedProjection>(true, work, cancel)?
+                        {
+                            return Ok(step);
+                        }
                         self.operation.metadata_bytes = resolver.scanned();
                         self.stage = SeekStage::Plan(Some(self.operation.plan_job(stream, first)?));
                         return Ok(Step::Yield);

@@ -55,6 +55,7 @@ pub enum Event {
 }
 
 pub(crate) mod blocking;
+mod checksum;
 pub(crate) mod head;
 pub(crate) mod input_feeder;
 mod options;
@@ -63,6 +64,7 @@ mod resolving;
 mod seek_index;
 mod seeking;
 pub use blocking::{BlockingReader, BlockingSource};
+use checksum::{Copies, MetadataChecksum};
 pub use options::ReaderOptions;
 use resolving::{Opened, Opening, Resolver, begin_blocks};
 use seeking::{ReadAhead, ReplayPrefix, ScanContext, ScanSimple, Seek};
@@ -206,6 +208,7 @@ enum State {
         job: EpochRestoreJob,
         receipt: SeekReceipt,
     },
+    VerifyMetadata(MetadataChecksum),
 }
 
 /// Whether a step may run.
@@ -291,7 +294,7 @@ struct ScanAllowance {
 /// progress, the track configuration, the segment metadata and where the reader is
 /// in a Cluster. Its steps read elements in source order; a controller decides
 /// where that order starts.
-// Automatic field order adds 0.4% demux and seek instructions. The workspace comes last.
+// Automatic field order adds 0.4% demux and seek instructions.
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Stream {
@@ -321,6 +324,7 @@ struct Stream {
     codec_state_coverage_end: u64,
     seek_index: Option<Box<seek_index::ImmutableSeekIndex>>,
     state: State,
+    copies: Copies,
 }
 
 /// An incremental Matroska and WebM reader over windows the caller supplies. Each
@@ -376,11 +380,19 @@ fn step_activity(
         Activity::Blocks => {}
         Activity::Opening(opening) => match opening.step(stream, work, cancel)? {
             Opened::Pending => {}
-            Opened::Blocks => *activity = Activity::Blocks,
+            Opened::Blocks => {
+                if let Some(step) = stream.step_fallbacks::<TypedProjection>(false, work, cancel)? {
+                    return Ok(step);
+                }
+                *activity = Activity::Blocks;
+            }
             Opened::Unread => *activity = Activity::Metadata(Resolver::new(&stream.pool)),
         },
         Activity::Metadata(resolver) => {
             if let Some(step) = resolver.step(stream, work, cancel)? {
+                return Ok(step);
+            }
+            if let Some(step) = stream.step_fallbacks::<TypedProjection>(false, work, cancel)? {
                 return Ok(step);
             }
             begin_blocks(stream, first)?;
@@ -434,6 +446,7 @@ impl Reader {
                 adapter_storage: 0,
                 codec_state_coverage_end: 0,
                 seek_index: None,
+                copies: Copies::default(),
                 state: State::Envelope,
             },
             control: Control::Head,
@@ -609,6 +622,7 @@ impl Reader {
         stream.configuration = None;
         stream.catalogue = Catalogue::new(&stream.pool);
         stream.cues = None;
+        stream.copies = Copies::default();
         stream.scale = DEFAULT_TIMESTAMP_SCALE;
         stream.cluster_time = None;
         stream.last_location = None;
@@ -1013,19 +1027,31 @@ impl Stream {
         }
         Ok(())
     }
-    fn commit_metadata(&mut self, header: ElementHeader, structural: usize) -> Result<()> {
+    fn account_metadata(&mut self, header: ElementHeader, structural: usize) -> Result<()> {
+        let credit = self.copies.fallback_credit();
         let total = self
             .metadata_used
-            .checked_add(structural)
+            .checked_sub(credit)
+            .and_then(|used| used.checked_add(structural))
             .ok_or(Error::Overflow)?;
         crate::step::check_metadata_bytes(total, self.limits.metadata_bytes)?;
-        // Admission reserved the slot before reading the source. This final
-        // transaction update cannot conceal another vector growth/allocation.
-        self.loaded.push_precharged((header.start, header.id))?;
+        // Admission reserves a slot unless a deferred copy already owns one.
+        if credit == 0 {
+            self.loaded.push_precharged((header.start, header.id))?;
+        }
         self.metadata_used = total;
         Ok(())
     }
+
+    fn commit_metadata(&mut self, header: ElementHeader, structural: usize) -> Result<()> {
+        self.account_metadata(header, structural)?;
+        if matches!(header.id, TRACKS | INFO | crate::metadata::CHAPTERS | CUES) {
+            self.copies.complete(header.id);
+        }
+        Ok(())
+    }
     fn cancel_transaction(&mut self) -> Result<()> {
+        self.copies.cancel_publication();
         self.loaded.cancel_pending();
         self.seek_targets.cancel_pending();
         if let State::MergeHead { previous_len, .. } = &self.state {
@@ -1043,7 +1069,21 @@ impl Stream {
         header: ElementHeader,
         data: SharedBytes,
     ) -> Result<()> {
-        let left = crate::step::byte_allowance(self.limits.metadata_bytes, self.metadata_used)?;
+        let mut used = self.metadata_used;
+        if header.id > u64::from(u8::MAX) {
+            if self.copies.needs_checksum(header.id, &data)
+                && !self
+                    .copies
+                    .uniquely_indexed(header, self.seek_targets.as_slice())
+            {
+                self.state = State::VerifyMetadata(MetadataChecksum::new(header, data));
+                return Ok(());
+            }
+            used = used
+                .checked_sub(self.copies.fallback_credit())
+                .ok_or(Error::Overflow)?;
+        }
+        let left = crate::step::byte_allowance(self.limits.metadata_bytes, used)?;
         // Keep each large constructor tied to its selected destination arm,
         // avoiding a merged maximum-sized enum result in this path.
         match header.id {
@@ -1337,6 +1377,12 @@ impl Stream {
                             }
                         },
                         EnvelopeProgress::Step(other) => {
+                            if matches!(other, ParseStep::Finished)
+                                && stop.is_none()
+                                && let Some(step) = self.step_fallbacks::<D>(true, work, cancel)?
+                            {
+                                return Ok(step);
+                            }
                             return self.stalled(other);
                         }
                     }
@@ -1357,6 +1403,11 @@ impl Stream {
                 | State::Tracks { .. }
                 | State::Document { .. }
                 | State::Cues { .. } => return self.step_metadata::<D>(work, cancel),
+                State::VerifyMetadata(_) => {
+                    if let Some(step) = self.step_metadata_checksum::<D>(work, cancel)? {
+                        return Ok(step);
+                    }
+                }
                 State::Head { .. } | State::MergeHead { .. } => {
                     if let Some(step) = self.step_seek_head::<D>(work, cancel)? {
                         return Ok(step);
@@ -1741,6 +1792,7 @@ impl Storage for State {
             Self::Packet(job) => Storage::storage_slots(job),
             Self::Cue { job, .. } => Storage::storage_slots(job),
             Self::Epoch { job, .. } => Storage::storage_slots(job),
+            Self::VerifyMetadata(job) => Storage::storage_slots(job.source()),
         }
     }
     fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
@@ -1760,6 +1812,7 @@ impl Storage for State {
             Self::Packet(job) => Storage::storage_owner(job, index),
             Self::Cue { job, .. } => Storage::storage_owner(job, index),
             Self::Epoch { job, .. } => Storage::storage_owner(job, index),
+            Self::VerifyMetadata(job) => Storage::storage_owner(job.source(), index),
         }
     }
 }
@@ -1772,6 +1825,7 @@ crate::storage::usage::storage!(Graph<'_>, |s| [
     s.stream.envelope,
     s.stream.configuration,
     s.stream.catalogue,
+    s.stream.copies,
     s.stream.cues,
     s.stream.loaded,
     s.stream.seek_targets,

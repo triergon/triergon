@@ -46,6 +46,7 @@ enum Phase {
     /// The stream's transaction holds the element's job.
     Metadata,
     Finish,
+    Done,
 }
 /// Reads the metadata elements the SeekHead points at that sequential reading has
 /// not reached: Tracks behind the Clusters, Cues, Attachments, Chapters and Tags.
@@ -280,8 +281,10 @@ impl Resolver {
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
                     }
+                    self.phase = Phase::Done;
                     return Ok(None);
                 }
+                Phase::Done => return Ok(None),
             }
         }
     }
@@ -320,7 +323,8 @@ impl Opening {
         loop {
             check(cancel)?;
             let random_access = stream.envelope.input_capabilities().random_access;
-            if stream.tracks().is_empty() {
+            let missing_tracks = stream.tracks().is_empty();
+            if missing_tracks && !stream.copies.has_fallback(TRACKS) {
                 if !random_access {
                     return Err(Error::Unsupported(
                         "Tracks must precede first Cluster on sequential input",
@@ -335,10 +339,12 @@ impl Opening {
                 return Ok(Opened::Pending);
             }
             let (id, position) = stream.seek_targets.as_slice()[self.at];
-            if !matches!(
+            if !(matches!(
                 id,
                 crate::metadata::ATTACHMENTS | crate::metadata::CHAPTERS | crate::metadata::TAGS
-            ) {
+            ) || id == INFO && stream.copies.has_fallback(INFO)
+                || id == TRACKS && missing_tracks)
+            {
                 self.at += 1;
                 continue;
             }
