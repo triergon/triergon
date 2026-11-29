@@ -70,8 +70,22 @@ impl Colocated {
     }
 }
 
-/// Neighbouring partition motion: None = partition not available.
-type NbMv = Option<([i32; 2], i32)>;
+/// Motion of an available neighbouring partition.
+#[derive(Clone, Copy)]
+struct NeighbourMotion {
+    vector: [i32; 2],
+    reference: i32,
+}
+
+impl NeighbourMotion {
+    /// An intra partition or an inter partition that does not use this list.
+    const NO_REFERENCE: Self = Self {
+        vector: [0; 2],
+        reference: -1,
+    };
+}
+
+type NbMv = Option<NeighbourMotion>;
 
 /// A motion vector as stored in the 16-bit motion arrays.
 #[inline(always)]
@@ -106,11 +120,8 @@ impl SliceDecoder<'_> {
         let b8 = ((yw / 8) * 2 + xw / 8) as usize;
         let m = &self.pic.motion;
         let r = m.ref_idx[list][n * 4 + b8].signed();
-        if n != self.cur && self.pic.mbs[n].kind.is_intra() {
-            return Some(([0, 0], -1));
-        }
-        if r < 0 {
-            return Some(([0, 0], -1));
+        if (n != self.cur && self.pic.mbs[n].kind.is_intra()) || r < 0 {
+            return Some(NeighbourMotion::NO_REFERENCE);
         }
         let mv = m.mv[list][n * 16 + b4];
         let mut mv = [mv[0] as i32, mv[1] as i32];
@@ -126,7 +137,10 @@ impl SliceDecoder<'_> {
                 r /= 2;
             }
         }
-        Some((mv, r))
+        Some(NeighbourMotion {
+            vector: mv,
+            reference: r,
+        })
     }
 
     /// Is the location inside the current MB already decoded relative to the partition at (x, y)?
@@ -174,12 +188,12 @@ impl SliceDecoder<'_> {
     #[inline]
     fn mvp_from(abc: (NbMv, NbMv, NbMv), ref_idx: i32, shape: u8, p: usize) -> [i32; 2] {
         let (a, b, c) = abc;
-        let ra = a.map_or(-1, |v| v.1);
-        let rb = b.map_or(-1, |v| v.1);
-        let rc = c.map_or(-1, |v| v.1);
-        let ma = a.map_or([0, 0], |v| v.0);
-        let mb = b.map_or([0, 0], |v| v.0);
-        let mc = c.map_or([0, 0], |v| v.0);
+        let ra = a.map_or(-1, |v| v.reference);
+        let rb = b.map_or(-1, |v| v.reference);
+        let rc = c.map_or(-1, |v| v.reference);
+        let ma = a.map_or([0, 0], |v| v.vector);
+        let mb = b.map_or([0, 0], |v| v.vector);
+        let mc = c.map_or([0, 0], |v| v.vector);
         if shape == 1 {
             if p == 0 && rb == ref_idx {
                 return mb;
@@ -405,8 +419,10 @@ impl SliceDecoder<'_> {
         let abc = self.nb_abc(0, 0, 0, 16);
         match (abc.0, abc.1) {
             (None, _) | (_, None) => [0, 0],
-            (Some((ma, ra)), Some((mb, rb))) => {
-                if (ra == 0 && ma == [0, 0]) || (rb == 0 && mb == [0, 0]) {
+            (Some(a), Some(b)) => {
+                if (a.reference == 0 && a.vector == [0, 0])
+                    || (b.reference == 0 && b.vector == [0, 0])
+                {
                     [0, 0]
                 } else {
                     Self::mvp_from(abc, 0, 0, 0)
@@ -450,18 +466,21 @@ impl SliceDecoder<'_> {
                 let n = n?;
                 let r = m.ref_idx[list][n * 4 + (b4 / 8) * 2 + (b4 % 4) / 2].signed();
                 if r < 0 || mbs[n].kind.is_intra() {
-                    return Some(([0, 0], -1));
+                    return Some(NeighbourMotion::NO_REFERENCE);
                 }
                 let v = m.mv[list][n * 16 + b4];
-                Some(([v[0] as i32, v[1] as i32], r))
+                Some(NeighbourMotion {
+                    vector: v.map(i32::from),
+                    reference: r,
+                })
             };
             [0, 1].map(|l| (get(l, parts[0]), get(l, parts[1]), get(l, parts[2])))
         };
         for list in 0..2 {
             let (a, b, c) = abcs[list];
-            let ra = a.map_or(-1, |v| v.1);
-            let rb = b.map_or(-1, |v| v.1);
-            let rc = c.map_or(-1, |v| v.1);
+            let ra = a.map_or(-1, |v| v.reference);
+            let rb = b.map_or(-1, |v| v.reference);
+            let rc = c.map_or(-1, |v| v.reference);
             refs[list] = min_positive(ra, min_positive(rb, rc));
         }
         let mut zero = false;
