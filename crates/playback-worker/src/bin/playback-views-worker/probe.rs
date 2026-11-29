@@ -178,7 +178,11 @@ fn check_raw_replay<S: Source>(
 
 fn refused(error: Error, data: &[u8], trace: bool) -> Result<Totals> {
     match error {
-        Error::Unsupported(_) | Error::Invalid(_) | Error::Truncated | Error::Limit { .. } => {
+        Error::Unsupported(_)
+        | Error::Invalid(_)
+        | Error::Truncated
+        | Error::Limit { .. }
+        | Error::Policy("raw video probe NAL count") => {
             if trace {
                 eprintln!("probe refusal: {error}");
             }

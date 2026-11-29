@@ -22,7 +22,7 @@ const MINIMUM_TRANSPORT_SIGNATURE_BYTES: usize = 189;
 pub struct RawVideoProbeLimits {
     /// The most prefix bytes read and retained (64 KiB by default); nonzero.
     pub maximum_bytes: usize,
-    /// The most NAL units scanned before the probe fails with `Limit` (64 by default);
+    /// The most NAL units scanned before the probe fails with `Policy` (64 by default);
     /// nonzero.
     pub maximum_nals: usize,
 }
@@ -83,7 +83,7 @@ impl<S: Source> RawVideoProbe<S> {
 
     /// Reads and scans the prefix within `work`. Fails with `Unsupported` when no AVC
     /// or HEVC signature appears within `maximum_bytes` or before the source ends, and
-    /// with `Limit` after `maximum_nals` NAL units. A failure other than backpressure or
+    /// with `Policy` after `maximum_nals` NAL units. A failure other than backpressure or
     /// allocation closes the probe.
     pub fn advance(
         &mut self,
@@ -567,12 +567,8 @@ impl Signatures {
                 self.complete(&head)?;
             }
             self.count = self.count.checked_add(1).ok_or(Error::Overflow)?;
-            // A policy error here raises gated raw reads by 0.099%, or 0.053% with a cold exit.
             if self.count > maximum_nals {
-                return Err(Error::Limit {
-                    requested: self.count,
-                    maximum: maximum_nals,
-                });
+                return Err(nal_count_limit());
             }
             self.head = Some(Head::default());
             return Ok(None);
@@ -650,6 +646,13 @@ impl Signatures {
         }
         Ok(())
     }
+}
+
+// Keep construction of the count refusal out of the per-byte signature scan.
+#[cold]
+#[inline(never)]
+fn nal_count_limit() -> Error {
+    Error::Policy("raw video probe NAL count")
 }
 
 #[cfg(test)]

@@ -53,7 +53,8 @@ fn read_annex_b(
 ## Behaviour and limits
 
 `RawVideoProbe` selects AVC or HEVC at the first slice after its parameter
-sets, charging one work unit per scanned byte. `SignatureProbe` can look
+sets, charging one work unit per scanned byte. A probe that exceeds its
+configured NAL count returns `Error::Policy`. `SignatureProbe` can look
 for container signatures before it scans for Annex B. It replays every
 byte it read to the selected source.
 The packet carries its active SPS timing. An optional submission clock uses
