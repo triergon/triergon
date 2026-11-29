@@ -1,7 +1,12 @@
 //! Subtitle receivers over playback packets: text cues ([`text`]), closed
 //! captions ([`caption`]), PGS and DVD bitmaps ([`bitmap`]) and the tracks and
 //! streams that feed them in Matroska ([`matroska`]), MP4 ([`mp4_dvd`]) and MPEG-TS
-//! ([`ts`]). Of the access-unit half they use only the Matroska demux clock.
+//! ([`ts`]).
+#![expect(
+    clippy::large_enum_variant,
+    clippy::result_large_err,
+    reason = "subtitle steps and refusals retain bounded packet owners inline"
+)]
 pub mod bitmap;
 pub mod caption;
 pub mod matroska;

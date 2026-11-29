@@ -33,10 +33,6 @@ pub struct DvbTsBridge {
 }
 
 /// What a pushed output left for the next poll.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one pending PES per bridge, stepped in place; a box would be an allocation the pool does not charge"
-)]
 #[derive(Debug)]
 enum Pending {
     /// An accepted PES on its way to the decoder.

@@ -26,10 +26,6 @@ pub struct TsPesFacts {
 }
 
 /// What a poll did.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the packet moves its charged owners inline, as the bitmap bridge takes it"
-)]
 #[derive(Debug)]
 pub enum PgsTsStep {
     /// Push the next PES.
@@ -44,10 +40,6 @@ pub enum PgsTsStep {
 }
 
 /// What a pushed output left for the next poll.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one pending PES per bridge, stepped in place; a box would be an allocation the pool does not charge"
-)]
 #[derive(Debug)]
 enum Pending {
     /// A PES being gathered, with its source facts.

@@ -21,10 +21,6 @@ pub(crate) struct TakenPes {
 }
 
 /// What the player delivered for the bound stream.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the PES moves from the player's output to the bridge by value, once per PES"
-)]
 #[derive(Debug)]
 pub(crate) enum Taken {
     /// The next PES.

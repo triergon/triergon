@@ -54,10 +54,6 @@ pub struct CaptionRejection {
 
 /// What a poll did.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the cue moves its charged owners inline, as the text bridge's steps do"
-)]
 pub enum CaptionStep {
     /// Provide the next packet.
     NeedUnit,

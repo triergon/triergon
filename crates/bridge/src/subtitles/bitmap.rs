@@ -103,10 +103,6 @@ fn packet_queue_start_ns(clock: pgs::Clock) -> i64 {
                 .unwrap_or(i64::MIN)
         })
 }
-#[expect(
-    clippy::result_large_err,
-    reason = "returns exact caller metadata and packet on admission failure"
-)]
 fn owner<M>(
     pool: &Budget,
     scope: BitmapScope,
@@ -117,11 +113,6 @@ fn owner<M>(
     }
     allocate_owner(pool, input)
 }
-
-#[expect(
-    clippy::result_large_err,
-    reason = "returns exact caller metadata and packet on allocation failure"
-)]
 fn allocate_owner<M>(
     pool: &Budget,
     input: BitmapInput<M>,
@@ -269,10 +260,6 @@ impl<M> PgsBridge<M> {
     /// Takes the next packet. Refuses it, returning it, while a packet is pending or
     /// after `finish` (`Invalid`), above the packet limit (`Limit`), outside the scope,
     /// or when its owner cannot be charged.
-    #[expect(
-        clippy::result_large_err,
-        reason = "returns exact packet owner on refusal"
-    )]
     pub fn provide(
         &mut self,
         input: BitmapInput<M>,
@@ -583,10 +570,6 @@ impl<M> DvdReceiver<M> {
     /// Takes the next packet. Refuses it, returning it, outside the scope, while a
     /// packet is pending or after `finish`, or when its `sequence` does not increase
     /// (`Invalid`).
-    #[expect(
-        clippy::result_large_err,
-        reason = "returns exact source packet and metadata on admission failure"
-    )]
     pub fn provide(
         &mut self,
         input: BitmapInput<M>,

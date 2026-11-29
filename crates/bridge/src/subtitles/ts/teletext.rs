@@ -33,10 +33,6 @@ const UNIT_STARTS: usize = 4;
 
 /// What a poll did.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the cue moves its charged owners inline, as the text bridge's steps do"
-)]
 pub enum TeletextStep {
     /// Push the next PES.
     NeedPacket,
@@ -252,10 +248,6 @@ impl TeletextTsBridge {
 }
 
 /// What a pushed output left for the next poll.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one pending PES per bridge, stepped in place; a box would be an allocation the pool does not charge"
-)]
 #[derive(Debug)]
 enum Pending {
     /// A PES being gathered, and its time in microseconds.

@@ -8,10 +8,6 @@ use triergon_core::{
 use triergon_playback::{Event, Output, mp4::Mp4Packet};
 use triergon_subtitles::text::{self, Extractor, Input, RawClock, Timing};
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "bounded source owner is inline; all backing storage remains charged"
-)]
 enum Record {
     Mp4(Mp4Packet),
     Matroska(triergon_matroska::TypedPacket),
@@ -54,10 +50,6 @@ pub struct RejectedOutput {
 impl TextSource {
     /// The MP4 or Matroska packet of `output`. Refuses any other event with `Invalid`,
     /// returning the output.
-    #[expect(
-        clippy::result_large_err,
-        reason = "return exact charged producer output"
-    )]
     pub fn from_output(output: Output) -> std::result::Result<Self, RejectedOutput> {
         let record = match output.event() {
             Event::Mp4(triergon_playback::mp4::Mp4Event::Packet(packet)) => {
@@ -142,10 +134,6 @@ pub struct TextOutput {
     pub cue: text::Cue,
 }
 /// One step of a [`TextBridge`].
-#[expect(
-    clippy::large_enum_variant,
-    reason = "bounded inline source event retains all charged owners"
-)]
 #[derive(Debug)]
 pub enum TextStep {
     /// The work budget ran out: step again.
@@ -185,11 +173,6 @@ impl Mapping {
         Ok(Self { format, encoding })
     }
 }
-
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the direct input already owns charged storage"
-)]
 enum Admission {
     Direct(Input),
     Matroska(Mapping),
@@ -356,10 +339,6 @@ impl TextBridge {
     /// Takes the next packet. Refuses it, returning it, while one is pending or after
     /// `finish` (`Invalid`), for another source (`SourceMismatch`), or when the
     /// extractor refuses it.
-    #[expect(
-        clippy::result_large_err,
-        reason = "rejection returns exact source owner inline"
-    )]
     pub fn provide(&mut self, source: TextSource) -> std::result::Result<(), TextRejection> {
         if self.pending.is_some() || self.finishing {
             return Err(TextRejection {
