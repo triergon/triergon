@@ -75,7 +75,7 @@
 //! the first intra picture or the recovery point (as stored, so 0 after
 //! operation 5: `h264-mmco5-start-ts`), are dropped with their captions.
 
-use super::{Held, NalDecode, Tables, collect};
+use super::{AvcHeld, Held, NalDecode, Tables, collect};
 use crate::cc::extraction::queue::FrameQueue;
 use crate::cc::video::avc::{self, Sps};
 use triergon_framing::avc::{AvcPocSyntax, AvcSliceHeader, AvcSps};
@@ -502,8 +502,10 @@ impl NalDecode {
             .progress
             .avc
             .start_hold(&slice, order, displaced, gap, stored);
-        let (first_key, unrecovered) =
-            self.avc_recovery(&slice, recovery, &fields, order, &mut held);
+        let Some(avc) = held.avc.as_mut() else {
+            return false;
+        };
+        let (first_key, unrecovered) = self.avc_recovery(&slice, recovery, &fields, order, avc);
         self.avc_store(
             &slice,
             parity,
@@ -657,7 +659,7 @@ impl NalDecode {
         recovery: Option<u32>,
         fields: &AvcSps,
         order: i32,
-        held: &mut Held,
+        held: &mut AvcHeld,
     ) -> (bool, bool) {
         let header = &slice.header;
         let state = &mut self.progress.avc;
@@ -739,7 +741,9 @@ impl NalDecode {
                 state.recovery = Recovery::Complete;
                 state.floor = Some(state.floor.map_or(order, |old| old.min(order)));
                 for mut entry in self.pictures.entries_mut() {
-                    entry.picture_mut().recovered = true;
+                    if let Some(avc) = entry.picture_mut().avc.as_mut() {
+                        avc.recovered = true;
+                    }
                 }
             } else {
                 // After the first intra picture it recovers itself and the
@@ -748,7 +752,9 @@ impl NalDecode {
                 state.recovered_from = Some(order);
                 for mut entry in self.pictures.entries_mut() {
                     if entry.poc() >= order {
-                        entry.picture_mut().recovered = true;
+                        if let Some(avc) = entry.picture_mut().avc.as_mut() {
+                            avc.recovered = true;
+                        }
                     }
                 }
             }
@@ -784,8 +790,10 @@ impl NalDecode {
             self.emit_avc(out);
         }
         let state = &self.progress.avc;
-        held.recovered = state.recovery == Recovery::Complete && !unrecovered
-            || state.recovered_from.is_some_and(|from| order >= from);
+        if let Some(avc) = held.avc.as_mut() {
+            avc.recovered = state.recovery == Recovery::Complete && !unrecovered
+                || state.recovered_from.is_some_and(|from| order >= from);
+        }
         let new = NewPicture {
             poc: order,
             output: true,
@@ -827,9 +835,10 @@ impl NalDecode {
             return;
         }
         for mut entry in self.pictures.entries_mut() {
-            let held = entry.picture_mut();
-            if held.above > depth {
-                held.recovered = true;
+            if let Some(avc) = entry.picture_mut().avc.as_mut()
+                && avc.above > depth
+            {
+                avc.recovered = true;
             }
         }
         self.recover_above_key();
@@ -849,7 +858,9 @@ impl NalDecode {
             if let Some(id) = id
                 && let Some(mut entry) = self.pictures.entry(id)
             {
-                entry.picture_mut().key = false;
+                if let Some(avc) = entry.picture_mut().avc.as_mut() {
+                    avc.key = false;
+                }
             }
             return;
         }
@@ -875,7 +886,9 @@ impl NalDecode {
         if let Some(id) = state.key.and_then(|key| key.id)
             && let Some(mut entry) = self.pictures.entry(id)
         {
-            entry.picture_mut().key = false;
+            if let Some(avc) = entry.picture_mut().avc.as_mut() {
+                avc.key = false;
+            }
         }
         if let Some(choice) = state.choice {
             self.progress.skip = choice.key;
@@ -893,9 +906,11 @@ impl NalDecode {
             let from = self.progress.avc.recovered_from;
             for mut entry in self.pictures.entries_mut() {
                 let poc = entry.poc();
-                let held = entry.picture_mut();
-                if held.above == 1 && from.is_none_or(|from| poc < from) {
-                    held.recovered = false;
+                if let Some(avc) = entry.picture_mut().avc.as_mut()
+                    && avc.above == 1
+                    && from.is_none_or(|from| poc < from)
+                {
+                    avc.recovered = false;
                 }
             }
             self.progress.skip = choice.above;
@@ -935,7 +950,10 @@ impl NalDecode {
             let (poc, held) = self.leaving[at];
             at += 1;
             let state = &mut self.progress.avc;
-            if !held.recovered && !held.key {
+            let Some(avc) = held.avc else {
+                continue;
+            };
+            if !avc.recovered && !avc.key {
                 continue;
             }
             if state.floor.is_some_and(|floor| poc < floor) {
@@ -945,7 +963,7 @@ impl NalDecode {
                 continue;
             }
             state.late.admit(poc);
-            if held.key {
+            if avc.key {
                 state.recovery = Recovery::Complete;
             }
             if let Some(shown) = &mut self.progress.shown {

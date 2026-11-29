@@ -73,7 +73,6 @@ use triergon_framing::picture_output::{DecodedPictures, Leave};
 
 /// A picture waiting in the buffer: its times and its caption bytes in the
 /// gathered bytes.
-// An optional AVC recovery payload adds 0.095% instructions on an AVC caption stream.
 #[derive(Clone, Copy, Debug)]
 struct Held {
     pts: Option<i64>,
@@ -82,7 +81,12 @@ struct Held {
     duration: Option<i64>,
     start: usize,
     end: usize,
-    /// H.264: the stream had recovered when it was decoded.
+    avc: Option<AvcHeld>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct AvcHeld {
+    /// The stream had recovered when it was decoded.
     recovered: bool,
     /// H.264: an intra picture decoded before the stream recovered.
     key: bool,
@@ -471,10 +475,7 @@ impl NalDecode {
                 .or_else(|| timing.map(|t| decode.frame_period(t, ticks))),
             start: unit.start,
             end: decode.captions.bytes.len(),
-            recovered: false,
-            key: false,
-            above: 0,
-            first_key: false,
+            avc: None,
         };
         let mut untimed = false;
         match unit.picture {
@@ -502,6 +503,7 @@ impl NalDecode {
                     2
                 };
                 let mut held = held(self, sps.timing(), ticks);
+                held.avc = Some(AvcHeld::default());
                 if self.progress.avc.decoded == 0
                     && held.duration.is_none()
                     && matches!(self.framing, Framing::Lengths(_))
@@ -607,13 +609,13 @@ impl NalDecode {
         if progress.holding || needs_estimate || progress.avc.choice.is_some() {
             progress.holding = true;
             progress.needs_estimate |= held.duration.is_none();
-            if let Some(choice) = &mut progress.avc.choice
+            if let (Some(choice), Some(avc)) = (&mut progress.avc.choice, held.avc)
                 && !bytes.is_empty()
             {
                 let at = Some(out.kept());
-                if held.first_key {
+                if avc.first_key {
                     choice.key = at;
-                } else if held.above == 1 {
+                } else if avc.above == 1 {
                     choice.above = at;
                 }
             }
