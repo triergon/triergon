@@ -289,6 +289,32 @@ fn pressure_resumes_without_recharging_a_fully_funded_allocation() {
     assert_eq!(total, fresh.work_spent());
 }
 #[test]
+fn pressure_on_the_event_prefix_keeps_the_original_packet() {
+    let pool = Budget::new(65536).unwrap();
+    let mut decoder = context(&pool);
+    let cancel = AtomicBool::new(false);
+    assert_eq!(
+        decoder.poll(&mut WorkBudget::new(4096), &cancel).unwrap(),
+        Status::NeedInput
+    );
+    let bytes = sample(b"a", &[]);
+    decoder
+        .provide(input(&pool, &bytes), Clock::default())
+        .unwrap();
+    let block = pool.reserve(pool.available()).unwrap();
+    let Status::Backpressure(pressure) = decoder.poll(&mut WorkBudget::new(4096), &cancel).unwrap()
+    else {
+        panic!("expected event prefix pressure");
+    };
+    assert_eq!(pressure.available, 0);
+    assert_eq!(pressure.requested, 65);
+    drop(block);
+    let retried = finish(&mut decoder, 1);
+    assert_eq!(ass(&retried), ass(&run(&bytes, 1)));
+    assert_eq!(retried.input.payload.as_ref(), bytes);
+}
+
+#[test]
 fn foreign_pool_busy_and_stale_generation_rejections_return_exact_input() {
     let pool = Budget::new(65536).unwrap();
     let foreign = Budget::new(65536).unwrap();

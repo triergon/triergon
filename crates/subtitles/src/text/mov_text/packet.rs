@@ -372,9 +372,9 @@ impl PacketJob {
                     self.color = config.style.color;
                     // The prefix and the text, as most events are; tags and
                     // line breaks grow it further.
-                    self.writer.reserve(
-                        64 + (self.visible_end - self.text_at).min(limits.max_ass_bytes),
-                    )?;
+                    self.writer
+                        .reserve(64 + (self.visible_end - self.text_at).min(limits.max_ass_bytes))
+                        .inspect_err(|_| self.writer.pending.clear())?;
                     self.phase = Phase::Render;
                     funding.commit();
                 }

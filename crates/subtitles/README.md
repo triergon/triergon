@@ -246,6 +246,8 @@ reports its colour, canvas and selection settings through `options()`.
   failures are sticky until `reset`. The receivers recover as the reference
   does: a packet it refuses is refused and the next one is decoded.
   Cancellation handling is documented on each operation that accepts a flag.
+  The timed-text receiver discards an uncommitted event prefix when the pool
+  refuses storage, so a retry starts at the same event.
 - **Time.** Raw PTS/DTS/duration ticks and their clock are kept next to exact
   rational `Time` values. Unknown time stays `None`; no duration is inferred from
   the next packet and nothing is rounded to microseconds except in named native
