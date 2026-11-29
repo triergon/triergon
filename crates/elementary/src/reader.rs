@@ -639,7 +639,7 @@ impl<F: Format> Reader<F> {
         }
         Err((view.len() * 2)
             .max(view.len() + SCAN_CHUNK)
-            .min(limit + F::PROBE))
+            .min(limit.saturating_add(F::PROBE)))
     }
 
     fn sync(

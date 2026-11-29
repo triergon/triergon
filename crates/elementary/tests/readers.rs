@@ -986,6 +986,26 @@ fn native_flac_refuses_a_forbidden_block_and_a_second_streaminfo() {
 }
 
 #[test]
+fn flac_opening_accepts_the_maximum_frame_limit() {
+    let file: Vec<_> = (0..3).flat_map(|i| flac_frame(i, 300)).collect();
+    let pool = Budget::new(1 << 20).unwrap();
+    let limits = Limits {
+        frame_bytes: usize::MAX,
+        ..Limits::default()
+    };
+    let mut reader = Reader::<Flac>::new(
+        &pool,
+        triergon_core::SourceId(1),
+        capabilities(&file, false),
+        limits,
+        4096,
+    )
+    .unwrap();
+    let reading = read(&mut reader, &pool, &file, 4096, 100).unwrap();
+    assert_eq!(reading.packets.len(), 3);
+}
+
+#[test]
 fn a_native_flac_stream_needs_a_complete_first_streaminfo() {
     let mut file = b"fLaC\x80\0\0\0".to_vec();
     file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
