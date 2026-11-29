@@ -181,11 +181,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
                 )?;
                 if timed.interval.is_ok() {
                     let expected = comparison::work_summary(&row.fold, &operation.work.fields)?;
-                    let samples = timed
-                        .record
-                        .get("samples")
-                        .and_then(Value::as_array)
-                        .ok_or("missing timed pairs")?;
+                    let samples = timed.record.list("samples")?;
                     for pair in samples {
                         for role in ["candidate", "reference"] {
                             let observed = pair

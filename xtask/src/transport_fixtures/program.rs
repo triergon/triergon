@@ -29,15 +29,9 @@ pub fn record(root: &Path, reference: &Path) -> R<()> {
     }
     let path = root.join("harness/features/ts-program/corpus.json");
     let mut manifest = read_json(&path)?;
-    let rows = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing cases")?;
+    let rows = manifest.list("cases")?;
     for row in rows {
-        let file = row
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("missing file")?;
+        let file = row.text("file")?;
         if row.get("sha256").and_then(Value::as_str) != Some(&hash(&root.join(file))?) {
             return Err(format!("input pin mismatch: {file}"));
         }

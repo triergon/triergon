@@ -147,10 +147,7 @@ pub(super) fn verify(root: &Path, worker: &Path) -> Result<Value, String> {
         ));
     }
     let build = identity.get("build").ok_or("missing build record")?;
-    let argv = identity
-        .get("argv")
-        .and_then(Value::as_array)
-        .ok_or("missing Cargo command")?;
+    let argv = identity.list("argv")?;
     let dir = argv
         .windows(2)
         .find(|pair| pair[0].as_str() == Some("--target-dir"))

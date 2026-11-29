@@ -229,9 +229,7 @@ impl Suite {
             return Err("inconsistent seek corpus counts".into());
         }
         let cases = corpus
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("missing cases")?
+            .list("cases")?
             .iter()
             .enumerate()
             .map(|(i, v)| parse(v, i))

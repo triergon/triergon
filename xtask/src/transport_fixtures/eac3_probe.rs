@@ -61,11 +61,7 @@ pub fn main(_root: &Path, args: &[String]) -> R<()> {
                 ],
                 false,
             )?;
-            let id = case
-                .row
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or("missing id")?;
+            let id = case.row.text("id")?;
             let file = format!("{id}.ts");
             fs::write(output.join(&file), case.bytes.ok_or("missing bytes")?)
                 .map_err(|e| e.to_string())?;
@@ -115,14 +111,8 @@ pub fn generate(paths: &Paths, reference: Option<&Path>) -> R<String> {
     let mut rows = Vec::new();
     for case in super::cases(&inputs)? {
         let input = case.get("input").ok_or("missing input")?;
-        let id = input
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("missing id")?;
-        let file = case
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("missing file")?;
+        let id = input.text("id")?;
+        let file = case.text("file")?;
         let bytes = match case.get("bytes_per_access_unit") {
             Some(Value::Number(n)) => n
                 .as_i128()

@@ -577,10 +577,7 @@ impl Generator {
                     .is_some_and(|id| open.iter().any(|case| case == id))
             })
             .collect();
-        let prefix = contract
-            .get("worker_operation")
-            .and_then(Value::as_str)
-            .ok_or("no worker_operation")?;
+        let prefix = contract.text("worker_operation")?;
         let observed = fold_all(
             worker,
             &format!("{prefix}fold"),

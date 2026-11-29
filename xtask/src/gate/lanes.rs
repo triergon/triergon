@@ -170,21 +170,12 @@ fn validate_subset(root: &Path, list: &str, operation: &str) -> Result<(), Strin
 
 fn validate_workload_vectors(root: &Path) -> Result<(), String> {
     let manifest = json::read(&root.join(crate::codecs::derived::MANIFEST))?;
-    let vectors = manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("correctness manifest has no vectors")?;
+    let vectors = manifest.list("vectors")?;
     for list in ["codec-workloads", "codec-file-workloads"] {
         let list = json::read(&root.join(workload_path(list)))?;
         for row in workloads(&list) {
-            let path = row
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("workload without path")?;
-            let operation = row
-                .get("operation")
-                .and_then(Value::as_str)
-                .ok_or("workload without operation")?;
+            let path = row.text("path")?;
+            let operation = row.text("operation")?;
             let (_, lane) = operation
                 .split_once('-')
                 .ok_or("workload operation without a lane")?;

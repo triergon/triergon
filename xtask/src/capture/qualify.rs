@@ -966,15 +966,8 @@ fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
         .transpose()?;
     let registered = registered_manifest.as_ref().unwrap_or(&manifest);
     let unmeasured = Unmeasured::read(&contract, registered, target)?;
-    let registered_cases = registered
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("registered capture corpus without cases")?;
-    let mut cases: Vec<Value> = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("cases file without cases")?
-        .to_vec();
+    let registered_cases = registered.list("cases")?;
+    let mut cases: Vec<Value> = manifest.list("cases")?.to_vec();
     let open = {
         let ids: Vec<&str> = registered_cases
             .iter()
@@ -1249,17 +1242,11 @@ fn listed_open(contract: &Value, target: &str, ids: &[&str]) -> Result<Vec<OpenC
     let entries = entries.as_array().ok_or("open_cases is not a list")?;
     let mut open = Vec::new();
     for entry in entries {
-        let id = entry
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("open case without id")?;
+        let id = entry.text("id")?;
         if !ids.contains(&id) {
             return Err(format!("open case {id} is not a case in the cases file"));
         }
-        let targets = entry
-            .get("targets")
-            .and_then(Value::as_array)
-            .ok_or("open case without targets")?;
+        let targets = entry.list("targets")?;
         let parts = match entry.get("parts") {
             None => vec!["conversion".to_owned()],
             Some(parts) => parts

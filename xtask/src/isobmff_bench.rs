@@ -58,10 +58,7 @@ const EXPLICIT_REFUSALS: usize = 48;
 const REFERENCE_REFUSAL: i128 = -1_094_995_529;
 
 pub(crate) fn text<'a>(value: &'a Value, key: &str) -> R<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing string {key}"))
+    value.text(key)
 }
 
 pub(crate) fn integer(value: &Value) -> Option<i128> {
@@ -72,17 +69,12 @@ pub(crate) fn integer(value: &Value) -> Option<i128> {
 }
 
 pub(crate) fn number(value: &Value, key: &str) -> R<i128> {
-    value
-        .get(key)
-        .and_then(integer)
-        .ok_or_else(|| format!("missing integer {key}"))
+    value.integer(key)
 }
 
 pub(crate) fn strings(value: &Value, key: &str) -> R<Vec<String>> {
     value
-        .get(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("missing array {key}"))?
+        .list(key)?
         .iter()
         .map(|v| {
             v.as_str()
@@ -424,17 +416,13 @@ impl Suite {
             return Err("inconsistent corpus counts".into());
         }
         let cases: Vec<_> = corpus
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("missing cases")?
+            .list("cases")?
             .iter()
             .enumerate()
             .map(|(i, v)| Case::parse(v, i))
             .collect::<R<_>>()?;
         let subset = subset
-            .get("indices")
-            .and_then(Value::as_array)
-            .ok_or("missing subset indices")?
+            .list("indices")?
             .iter()
             .map(|v| {
                 usize::try_from(integer(v).ok_or("invalid subset index")?)

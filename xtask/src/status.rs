@@ -635,10 +635,7 @@ fn unmeasured_cells(root: &Path, id: &str, target: &str) -> Result<(String, Stri
     let contract = json::read(&directory.join("contract.json"))?;
     let (manifest, _) = crate::harness::manifest::read(root, &directory.join("corpus.json"))?;
     let unmeasured = Unmeasured::read(&contract, &manifest, target)?;
-    let cases = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing corpus cases")?;
+    let cases = manifest.list("cases")?;
     let cell = |bounds: &[Bound], parity_only| -> Result<String, String> {
         let causes: BTreeSet<_> = cases
             .iter()

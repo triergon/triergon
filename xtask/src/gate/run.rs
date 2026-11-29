@@ -552,10 +552,7 @@ fn collection_selection(
     {
         return Err("ISO BMFF collection differs from the scheduled measurement selection".into());
     }
-    let ids = contract
-        .get("required_profiles")
-        .and_then(Value::as_array)
-        .ok_or("ISO BMFF contract lacks required profiles")?;
+    let ids = contract.list("required_profiles")?;
     if rows
         .iter()
         .map(|row| row.get("id"))
@@ -605,10 +602,7 @@ pub(super) fn unmeasured_in(
     let unmeasured = contract
         .as_ref()
         .map(|(contract, manifest)| {
-            let target = report
-                .get("target")
-                .and_then(Value::as_str)
-                .ok_or("report needs its target")?;
+            let target = report.text("target")?;
             crate::harness::bounds::Unmeasured::read(contract, manifest, target)
         })
         .transpose()?

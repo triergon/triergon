@@ -95,13 +95,6 @@ pub fn main(root: &Path, args: &[String]) -> R<String> {
     Ok(format!("wrote {GOLDS} and {MANIFEST} from {SET}"))
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> R<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {key}"))
-}
-
 fn integer(value: &Value, key: &str) -> R<i128> {
     match value.get(key) {
         Some(Value::Number(n)) if n.is_integer() => n.as_i128().ok_or_else(|| key.to_owned()),
@@ -157,7 +150,7 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
         if terminal.get("complete") != Some(&Value::Bool(true)) {
             return Err(format!("{directory}: capture incomplete"));
         }
-        let ffprobe = text(&terminal, "oracle_sha256")?.to_owned();
+        let ffprobe = terminal.text("oracle_sha256")?.to_owned();
         if reference.get_or_insert_with(|| ffprobe.clone()) != &ffprobe {
             return Err(format!("{directory}: a different FFprobe binary"));
         }
@@ -167,14 +160,12 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
         // Each input has one pipe and one file read, in either order.
         let mut reads: Vec<Reads> = Vec::new();
         for row in rows {
-            let name = text(row, "id")?;
-            let mode = text(row, "mode")?;
+            let name = row.text("id")?;
+            let mode = row.text("mode")?;
             let observed =
                 capture(&at, row).map_err(|e| format!("{directory}: {name} {mode}: {e}"))?;
             let argv: Vec<_> = row
-                .get("argv")
-                .and_then(Value::as_array)
-                .ok_or("argv")?
+                .list("argv")?
                 .iter()
                 .map(|a| a.as_str().unwrap_or_default())
                 .collect();
@@ -184,7 +175,7 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
             if arguments != ARGUMENTS {
                 return Err(format!("{name}: unexpected FFprobe arguments"));
             }
-            let sha = text(row, "input_sha256")?;
+            let sha = row.text("input_sha256")?;
             let observed = with_input(observed, sha);
             let at = reads
                 .iter()
@@ -290,11 +281,11 @@ fn with_input(observed: Read, input_sha256: &str) -> Read {
 
 /// Check one FFprobe call against its recorded hashes and parse what it printed.
 fn capture(dir: &Path, row: &Value) -> R<Read> {
-    let base = format!("{}--{}", text(row, "id")?, text(row, "mode")?);
+    let base = format!("{}--{}", row.text("id")?, row.text("mode")?);
     let stdout = read(&dir.join(format!("{base}.stdout")))?;
     let stderr = read(&dir.join(format!("{base}.stderr")))?;
-    if sha256::hex(&stdout) != text(row, "stdout_sha256")?
-        || sha256::hex(&stderr) != text(row, "stderr_sha256")?
+    if sha256::hex(&stdout) != row.text("stdout_sha256")?
+        || sha256::hex(&stderr) != row.text("stderr_sha256")?
     {
         return Err("output differs from its recorded SHA-256".into());
     }
@@ -310,10 +301,7 @@ fn capture(dir: &Path, row: &Value) -> R<Read> {
             if keys != ["packets", "streams", "format"] {
                 return Err(format!("unexpected sections {keys:?}"));
             }
-            let packets = printed
-                .get("packets")
-                .and_then(Value::as_array)
-                .ok_or("packets")?;
+            let packets = printed.list("packets")?;
             Probe::Packets(packets.iter().map(packet).collect::<R<_>>()?)
         }
         // FFprobe failed avformat_open_input: it printed no section, and its
@@ -336,8 +324,8 @@ fn capture(dir: &Path, row: &Value) -> R<Read> {
     };
     let hashes = Value::object([
         ("returncode", Value::int(rc)),
-        ("stdout_sha256", Value::str(text(row, "stdout_sha256")?)),
-        ("stderr_sha256", Value::str(text(row, "stderr_sha256")?)),
+        ("stdout_sha256", Value::str(row.text("stdout_sha256")?)),
+        ("stderr_sha256", Value::str(row.text("stderr_sha256")?)),
     ]);
     Ok(Read { probe, hashes })
 }

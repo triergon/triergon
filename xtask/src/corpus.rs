@@ -842,10 +842,7 @@ fn mp4_range_expected((packets, bytes, digest): (u32, u32, u64)) -> Value {
 
 fn mp4_range_fate_cases(root: &Path) -> Result<Vec<Value>, String> {
     let registry = json::read(&root.join("harness/fate/samples.json"))?;
-    let samples = registry
-        .get("samples")
-        .and_then(Value::as_array)
-        .ok_or("missing FATE sample registry")?;
+    let samples = registry.list("samples")?;
     let mut cases = Vec::new();
     for (file, operations) in [
         (
@@ -1019,12 +1016,7 @@ impl Source {
             .iter()
             .find(|p| keep(p))
             .ok_or("no matching source packet")?;
-        unhex(
-            packet
-                .get("payload")
-                .and_then(Value::as_str)
-                .ok_or("packet without payload")?,
-        )
+        unhex(packet.text("payload")?)
     }
 
     fn track_field(&self, keep: impl Fn(&Value) -> bool, field: &str) -> Result<Vec<u8>, String> {
@@ -1033,12 +1025,7 @@ impl Source {
             .iter()
             .find(|t| keep(t))
             .ok_or("no matching source track")?;
-        unhex(
-            track
-                .get(field)
-                .and_then(Value::as_str)
-                .ok_or("track without codec private data")?,
-        )
+        unhex(track.text(field)?)
     }
 
     fn on_track(index: i64) -> impl Fn(&Value) -> bool {
@@ -2877,10 +2864,7 @@ fn playback_capsules(paths: &Paths) -> Result<String, String> {
     let text = fs::read_to_string(paths.root.join(PLAYBACK_CORPUS))
         .map_err(|e| format!("{PLAYBACK_CORPUS}: {e}"))?;
     let manifest = json::parse(&text).map_err(|e| format!("{PLAYBACK_CORPUS}: {e}"))?;
-    let rows = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("playback manifest has no cases")?;
+    let rows = manifest.list("cases")?;
     for row in rows {
         let field = |key: &str| {
             row.get(key)

@@ -440,10 +440,7 @@ pub fn corpus_cases(root: &Path, feature: &str) -> Result<Vec<Value>, String> {
 
 /// A case's `file` under `.research/<directory>`.
 pub fn case_file(root: &Path, directory: &str, case: &Value) -> Result<PathBuf, String> {
-    let file = case
-        .get("file")
-        .and_then(Value::as_str)
-        .ok_or("corpus case without a file")?;
+    let file = case.text("file")?;
     Ok(root.join(".research").join(directory).join(file))
 }
 

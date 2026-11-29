@@ -33,10 +33,7 @@ pub(crate) fn prepared_inputs(root: &Path) -> R<Vec<(String, String)>> {
         return Err("DTS preparation seed differs from the registered fixture source".into());
     }
     let manifest = json::read(&directory.join("corpus.json"))?;
-    let cases = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing DTS discovery cases")?;
+    let cases = manifest.list("cases")?;
     let names = ["fate"].into_iter().chain(AUTHORED).chain(REFUSALS);
     if cases.len() != 1 + AUTHORED.len() + REFUSALS.len() {
         return Err("unexpected DTS discovery fixture count".into());
@@ -50,10 +47,7 @@ pub(crate) fn prepared_inputs(root: &Path) -> R<Vec<(String, String)>> {
             {
                 return Err(format!("unexpected DTS discovery input for {name}"));
             }
-            let hash = case
-                .get("sha256")
-                .and_then(Value::as_str)
-                .ok_or("DTS discovery case without a hash")?;
+            let hash = case.text("sha256")?;
             Ok((file, hash.to_owned()))
         })
         .collect()

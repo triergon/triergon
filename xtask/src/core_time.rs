@@ -55,13 +55,6 @@ const EDGE_SUITES: [Suite; 2] = [
     },
 ];
 
-fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing string {key}").into())
-}
-
 fn check_hash(path: &Path, digest: &str) -> Result<()> {
     if sha256::file_hex(path)? != digest {
         return Err(format!("SHA-256 mismatch: {}", path.display()).into());
@@ -153,8 +146,8 @@ fn inputs(
     }
     let mut files = BTreeMap::new();
     for entry in items(manifest, "files")? {
-        let name = text(entry, "path")?;
-        if files.insert(name, text(entry, "sha256")?).is_some() {
+        let name = entry.text("path")?;
+        if files.insert(name, entry.text("sha256")?).is_some() {
             return Err(format!("duplicate oracle file {name}").into());
         }
     }
@@ -278,18 +271,18 @@ fn artifact(messages: &str, manifest: &Path) -> Result<PathBuf> {
     let mut probe = None;
     for line in messages.lines() {
         let event = json::parse(line).map_err(|e| e.to_string())?;
-        if text(&event, "reason")? != "compiler-artifact" {
+        if event.text("reason")? != "compiler-artifact" {
             continue;
         }
         let target = event.get("target").ok_or("Cargo artifact has no target")?;
-        if Path::new(text(&event, "manifest_path")?) == manifest
-            && text(target, "name")? == "time-oracle"
+        if Path::new(event.text("manifest_path")?) == manifest
+            && target.text("name")? == "time-oracle"
             && target.get("kind").and_then(Value::as_array) == Some(&[Value::str("example")])
         {
             if probe.is_some() {
                 return Err("ambiguous time-oracle executable in Cargo output".into());
             }
-            probe = Some(PathBuf::from(text(&event, "executable")?));
+            probe = Some(PathBuf::from(event.text("executable")?));
         }
     }
     probe.ok_or_else(|| "no time-oracle example executable in Cargo output".into())
@@ -479,7 +472,7 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut cases = inputs(&base, "", &BASE_SUITES, &baseline)?;
     let edge = edge_corpus(root)?;
     let (supplement, edge_hash) = manifest::read(root, &edge.join("manifest.json"))?;
-    if text(&supplement, "corpus_version")? != "core-time-edge-v2" {
+    if supplement.text("corpus_version")? != "core-time-edge-v2" {
         return Err("unexpected edge corpus version".into());
     }
     cases.extend(inputs(&edge, "edge-", &EDGE_SUITES, &supplement)?);
@@ -503,7 +496,7 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
         ("selected_graph", before),
         ("source_and_probe_unchanged", Value::Bool(unchanged)),
         ("profiles", Value::object(results)),
-        ("platform", Value::str(text(&baseline, "platform")?)),
+        ("platform", Value::str(baseline.text("platform")?)),
         (
             "machine",
             Value::str(process::output(Command::new("uname").arg("-m"))?.trim_end()),
@@ -514,7 +507,7 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
         ("target", Value::str(compiler.target)),
         (
             "target_directory",
-            Value::str(text(&metadata, "target_directory")?),
+            Value::str(metadata.text("target_directory")?),
         ),
         ("oracle_manifest_sha256", Value::str(baseline_hash)),
         ("edge_manifest_sha256", Value::str(edge_hash)),
@@ -654,7 +647,7 @@ mod tests {
                 .args(["generate-lockfile", "--offline"]),
         )?;
         let metadata = compiler.metadata(&root)?;
-        let target_dir = Path::new(text(&metadata, "target_directory")?);
+        let target_dir = Path::new(metadata.text("target_directory")?);
         let (probe, _) = compiler.build(&root, "core-time-test")?;
         assert!(!probe.starts_with(root.join("target")));
         assert!(probe.starts_with(target_dir));

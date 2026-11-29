@@ -486,14 +486,8 @@ fn required_pins(root: &Path) -> Result<Vec<Pin>, String> {
         .and_then(Value::as_array)
         .unwrap_or_default()
     {
-        let file = vector
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("required vector without a file")?;
-        let sha256 = vector
-            .get("sha256")
-            .and_then(Value::as_str)
-            .ok_or("required vector without a hash")?;
+        let file = vector.text("file")?;
+        let sha256 = vector.text("sha256")?;
         pins.push(Pin {
             directory: ".research/fate-samples".into(),
             file: file.to_owned(),
@@ -535,10 +529,7 @@ fn fate_corpus_pins(root: &Path) -> Result<Vec<Pin>, String> {
                     contract.id
                 ));
             }
-            let expected = case
-                .get("sha256")
-                .and_then(Value::as_str)
-                .ok_or("required vector without a hash")?;
+            let expected = case.text("sha256")?;
             if pins
                 .insert(relative, expected)
                 .is_some_and(|sha| sha != expected)

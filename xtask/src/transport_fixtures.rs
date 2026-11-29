@@ -85,12 +85,6 @@ pub fn source_inputs() -> Vec<String> {
     .collect()
 }
 
-fn text<'a>(v: &'a Value, key: &str) -> R<&'a str> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {key}"))
-}
-
 fn cases(v: &Value) -> R<&[Value]> {
     v.get("cases")
         .and_then(Value::as_array)
@@ -104,9 +98,9 @@ fn entities(row: &Value) -> &[Value] {
 }
 
 fn checked_input(root: &Path, record: &Value) -> R<String> {
-    let path = text(record, "file")?;
+    let path = record.text("file")?;
     let raw = fs::read(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
-    if sha256::hex(&raw) != text(record, "sha256")? {
+    if sha256::hex(&raw) != record.text("sha256")? {
         return Err(format!("original input changed: {path}"));
     }
     Ok(path.to_owned())
@@ -619,10 +613,7 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
         let trace = json::parse(std::str::from_utf8(&trace).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         let trace = trace.get("data").ok_or("missing source data")?;
-        let tracks = trace
-            .get("tracks")
-            .and_then(Value::as_array)
-            .ok_or("missing source tracks")?;
+        let tracks = trace.list("tracks")?;
         if !tracks
             .iter()
             .any(|t| t.get("private").and_then(Value::as_str) == Some("118856e500"))
@@ -1214,7 +1205,7 @@ fn contract(cases: &[Case]) -> R<Value> {
             Value::strings(
                 cases
                     .iter()
-                    .map(|c| text(&c.row, "profile"))
+                    .map(|c| c.row.text("profile"))
                     .collect::<R<Vec<_>>>()?,
             ),
         ),
@@ -1248,7 +1239,7 @@ impl Recording<'_> {
 }
 
 fn reference(root: &Path, input: &Path, row: &Value, recording: Recording<'_>) -> R<Value> {
-    let id = text(row, "id")?;
+    let id = row.text("id")?;
     let mut argv: Vec<OsString> = vec![recording.worker.into(), "ts-au-fold".into(), input.into()];
     argv.extend(crate::harness::report::case_arguments(row));
     let Some(done) = worker::run_in(&argv, &[], Some(root), worker::DEFAULT_TIMEOUT)? else {
@@ -1298,7 +1289,7 @@ fn save_reference_result(
         && observation
             .get("data")
             .filter(|data| **data != Value::Null)
-            .is_some_and(|data| text(data, "operation").ok() != Some(OPERATION))
+            .is_some_and(|data| data.text("operation").ok() != Some(OPERATION))
     {
         return Err("reference worker ran a different operation".into());
     }
@@ -1393,7 +1384,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
                 refusal.clone(),
             )?;
         }
-        let file = text(&case.row, "file")?;
+        let file = case.row.text("file")?;
         let input = if let Some(bytes) = &case.bytes {
             let input = paths.out.join(file);
             fs::write(&input, bytes).map_err(|e| e.to_string())?;
@@ -1406,7 +1397,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
         }
         let (work, result_hash) = if let Some(recording) = recording {
             let observation = reference(&paths.root, &input, &case.row, recording)?;
-            let id = text(&case.row, "id")?;
+            let id = case.row.text("id")?;
             let work = expected(&observation);
             if work == Value::Null {
                 return Err(format!(
@@ -1443,10 +1434,10 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
             if structural != case.row {
                 return Err(format!(
                     "AU input, arguments or request association changed: {}",
-                    text(&case.row, "id")?
+                    case.row.text("id")?
                 ));
             }
-            let digest = text(pin, "reference_result_sha256")?;
+            let digest = pin.text("reference_result_sha256")?;
             if digest.len() != 64
                 || !digest
                     .bytes()
@@ -1630,13 +1621,13 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
             let registered =
                 crate::harness::comparison::reference_named(&identity, "ffmpeg-formats-native")?;
             let path = root
-                .join(text(&registered, "path")?)
+                .join(registered.text("path")?)
                 .canonicalize()
                 .map_err(|e| e.to_string())?;
             if worker != path {
                 return Err("reference worker differs from the registered formats build".into());
             }
-            Ok((worker, text(&registered, "sha256")?.to_owned()))
+            Ok((worker, registered.text("sha256")?.to_owned()))
         })
         .transpose()?;
     let directory = observations
