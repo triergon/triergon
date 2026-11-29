@@ -363,13 +363,19 @@ impl MatroskaHevcDolbyPayload<'_> {
 }
 
 #[derive(Debug)]
+enum DolbyScan<'a> {
+    Reading(&'a [u8]),
+    Complete,
+    Failed(Error),
+}
+
+#[derive(Debug)]
 struct DolbyJob<'a> {
     codec: DolbyCodec,
     data: &'a [u8],
-    remaining: Option<&'a [u8]>,
+    state: DolbyScan<'a>,
     frames: usize,
     maximum_syncframes: usize,
-    failure: Option<Error>,
 }
 
 impl<'a> DolbyJob<'a> {
@@ -381,27 +387,25 @@ impl<'a> DolbyJob<'a> {
         Ok(Self {
             codec,
             data,
-            remaining: Some(data),
+            state: DolbyScan::Reading(data),
             frames: 0,
             maximum_syncframes: limits.maximum_syncframes,
-            failure: None,
         })
     }
 
     fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStep<&'a [u8]>> {
-        if let Some(error) = self.failure {
+        if let DolbyScan::Failed(error) = self.state {
             return Err(error);
         }
         let result = self.scan(work, cancel);
         if let Err(error) = result {
-            self.remaining = None;
-            self.failure = Some(error);
+            self.state = DolbyScan::Failed(error);
         }
         result
     }
 
     fn scan(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStep<&'a [u8]>> {
-        while let Some(remaining) = self.remaining {
+        while let DolbyScan::Reading(remaining) = self.state {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
@@ -421,10 +425,10 @@ impl<'a> DolbyJob<'a> {
                 .get(header.frame_bytes..)
                 .ok_or(Error::Truncated)?;
             if rest.is_empty() {
-                self.remaining = None;
+                self.state = DolbyScan::Complete;
                 return Ok(BuildStep::Ready(self.data));
             }
-            self.remaining = Some(rest);
+            self.state = DolbyScan::Reading(rest);
         }
         Ok(BuildStep::Complete)
     }
