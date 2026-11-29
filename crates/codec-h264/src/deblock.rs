@@ -758,31 +758,16 @@ fn advance(pic: &mut CurPic, all: bool) {
         return;
     }
     pic.dbk.next = end;
-    let field = pic.structure.field();
-    let (vy, vc) = if let Some(field) = field {
-        let par = field.index();
-        (
-            View {
-                base: par * pic.buf.planes[0].stride,
-                stride: pic.buf.planes[0].stride * 2,
-            },
-            View {
-                base: par * pic.buf.planes[1].stride,
-                stride: pic.buf.planes[1].stride * 2,
-            },
-        )
-    } else {
-        (
-            View {
-                base: 0,
-                stride: pic.buf.planes[0].stride,
-            },
-            View {
-                base: 0,
-                stride: pic.buf.planes[1].stride,
-            },
-        )
+    // A field picture filters every second line of the frame buffer.
+    let (first, step) = pic.structure.field().map_or((0, 1), |f| (f.index(), 2));
+    let view = |stride: usize| View {
+        base: first * stride,
+        stride: stride * step,
     };
+    let (vy, vc) = (
+        view(pic.buf.planes[0].stride),
+        view(pic.buf.planes[1].stride),
+    );
     let CurPic {
         buf: FrameBuf {
             planes: [y, cb, cr],
