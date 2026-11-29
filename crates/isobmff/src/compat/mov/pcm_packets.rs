@@ -41,9 +41,10 @@ impl Default for PcmLimits {
 }
 fn bounded(value: u64, maximum: u64) -> Result<()> {
     if value > maximum {
+        // A value past the address space is still a limit, at the largest size.
         return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
+            requested: usize::try_from(value).unwrap_or(usize::MAX),
+            maximum: usize::try_from(maximum).unwrap_or(usize::MAX),
         });
     }
     Ok(())

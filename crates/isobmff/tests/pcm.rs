@@ -47,6 +47,24 @@ fn a_version_two_channel_count_is_checked_before_its_frame_size_is_formed() {
     );
 }
 
+#[test]
+fn a_packet_past_the_address_space_is_over_the_packet_limit() {
+    let mut raw =
+        include_bytes!("../../../harness/features/quicktime-pcm-samples/variants/sound-v2.mov")
+            .to_vec();
+    let entry = raw.windows(4).position(|kind| kind == b"lpcm").unwrap() + 4;
+    // 2^30 channels of 16 bits: frames of 2^31 bytes, so a chunk of frames passes 2^32.
+    raw[entry + 40..entry + 44].copy_from_slice(&0x4000_0000_u32.to_be_bytes());
+    raw[entry + 56..entry + 60].copy_from_slice(&0x8000_0000_u32.to_be_bytes());
+    let parsed = Parsed::new(&raw);
+    let mut input = parsed.input();
+    let mut cursor = parsed.cursor(&input);
+    assert!(matches!(
+        next(&mut cursor, &mut input, 1),
+        Err(Error::Limit { .. })
+    ));
+}
+
 fn assert_extended_pcm(raw: &[u8]) {
     let parsed = Parsed::new(raw);
     let stream = PcmStream::new(&parsed.header, &parsed.table, Some(*b"qt  ")).unwrap();
