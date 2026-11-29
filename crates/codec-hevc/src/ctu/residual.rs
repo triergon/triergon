@@ -8,9 +8,19 @@ use crate::tables::{
     sub_block_scan, sub_block_scan_inv,
 };
 use crate::transform;
+use crate::{DecodeError, Result};
+
+/// baseLevel + coeff_abs_level_remaining when the sum is a TransCoeffLevel magnitude
+/// (at most 32768, 7.4.9.11); the remaining level is any 32-bit value before this check.
+#[inline(always)]
+fn coeff_level(base: i32, remaining: u32) -> Option<i32> {
+    let level = i64::from(base) + i64::from(remaining);
+    (level <= 32768).then_some(level as i32)
+}
 
 impl<P: Pixel> SliceDecoder<'_, P> {
-    /// Parse one transform block in scan order and reconstruct it using the same coefficient scratch.
+    /// Parse one transform block in scan order and reconstruct it using the same coefficient
+    /// scratch, which is left zeroed whether the block decodes or is refused.
     pub(super) fn residual(
         &mut self,
         cu: &Cu,
@@ -19,7 +29,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         log2: u32,
         c_idx: usize,
         pred_mode_intra: u32,
-    ) {
+    ) -> Result<()> {
         let n = 1usize << log2;
         let mut cab = self.cabac;
         let c = &mut self.c;
@@ -259,8 +269,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 };
                 let mut level = base;
                 if base == threshold {
-                    let rem = cab.level_remaining(rice);
-                    level = base.wrapping_add(rem as i32);
+                    let Some(sum) = coeff_level(base, cab.level_remaining(rice)) else {
+                        coeffs[..n * n].fill(0);
+                        return Err(DecodeError::Invalid("coeff_abs_level_remaining"));
+                    };
+                    level = sum;
                     if level > 3 * (1 << rice) {
                         rice = (rice + 1).min(4);
                     }
@@ -320,5 +333,19 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 ch.fill(0);
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_coefficient_level_is_checked_before_it_is_formed() {
+        assert_eq!(coeff_level(3, 32765), Some(32768));
+        assert_eq!(coeff_level(1, 0), Some(1));
+        assert_eq!(coeff_level(3, 32766), None);
+        assert_eq!(coeff_level(1, u32::MAX), None);
     }
 }
