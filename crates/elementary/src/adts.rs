@@ -56,14 +56,11 @@ impl Syntax for Adts {
                 && bytes.get(1).is_none_or(|&b| b & 0xf6 == 0xf0);
             return if sync { Probe::Short } else { Probe::Invalid };
         }
-        let Ok(header) = aac::inspect_adts_header(bytes) else {
+        let Ok(header) = aac::parse_adts_header(bytes) else {
             return Probe::Invalid;
         };
-        let header_bytes = if header.protection_absent() { 7 } else { 9 };
-        if header.syncword() == 0xfff
-            && header.layer() == 0
-            && let Some(sample_rate) = header.coded_frequency_hz()
-            && usize::from(header.frame_length()) > header_bytes
+        if let Some(sample_rate) = header.coded_frequency_hz()
+            && usize::from(header.frame_length()) > header.header_bytes()
         {
             return Probe::Header(FrameHeader {
                 wire: header,

@@ -393,6 +393,31 @@ fn adts_frames_drop_junk_and_keep_a_truncated_tail() {
 }
 
 #[test]
+fn protected_adts_needs_room_for_crc_and_positions_before_its_blocks() {
+    for length in [10, 12] {
+        let mut file = adts_frame(99, length);
+        file[1] &= !1; // Protected header.
+        file[6] |= 1; // Two raw blocks require 11 header bytes.
+        file.extend((0..3).flat_map(|index| adts_frame(index, 32)));
+        for window in [1, 13, 4096] {
+            let reading = read_file::<Adts>(&file, 32, window, true).unwrap();
+            let first = &reading.packets[0];
+            if length == 10 {
+                assert_eq!(
+                    (reading.packets.len(), first.offset, first.duration),
+                    (3, 10, 1024)
+                );
+            } else {
+                assert_eq!(
+                    (reading.packets.len(), first.offset, first.duration),
+                    (4, 0, 2048)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn adts_announces_a_new_sequence_before_its_first_packet() {
     let mut file = Vec::new();
     for i in 0..4 {

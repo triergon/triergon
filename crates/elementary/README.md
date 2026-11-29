@@ -54,6 +54,7 @@ pauses the reader until it can retain the entry.
 
 A frame cut short by the end of the input is delivered with `Packet::is_complete`
 false, and so are MPEG audio bytes after the last frame, as FFmpeg 9.0.2 delivers them.
+A protected ADTS frame has room for its header CRC and any raw block positions.
 ADTS can carry consecutive sequences (ISO/IEC 13818-7 section 6.2.1). A change
 in coded sampling frequency, MPEG ID, profile or channel configuration produces
 `ReaderEvent::SequenceChanged` before the first packet of the new sequence.
