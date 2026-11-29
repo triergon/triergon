@@ -76,12 +76,12 @@ impl Patches {
 #[derive(Clone, Default, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct FreqTables {
-    pub kx: usize,
-    pub m: usize,
-    pub high: Bands,
-    pub low: Bands,
-    pub noise: Bands,
-    pub lim: Bands,
+    pub(crate) kx: usize,
+    pub(crate) m: usize,
+    pub(crate) high: Bands,
+    pub(crate) low: Bands,
+    pub(crate) noise: Bands,
+    pub(crate) lim: Bands,
     pub(super) patches: Patches,
 }
 

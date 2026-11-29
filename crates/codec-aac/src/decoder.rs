@@ -177,10 +177,10 @@ fn new_sbr(
 
 /// One output slot: syntactic element + speakers of its channel(s).
 #[derive(Clone, Debug)]
-pub(crate) struct Slot {
-    pub kind: ElementId,
-    pub tag: u8,
-    pub speakers: [Option<Speaker>; 2],
+struct Slot {
+    kind: ElementId,
+    tag: u8,
+    speakers: [Option<Speaker>; 2],
     /// Output plane of each channel. A single-channel slot has no second plane.
     planes: [Option<u8>; 2],
 }
@@ -212,19 +212,19 @@ impl DecodedChannels {
 /// Element instance state (channels + SBR).
 #[derive(Debug)]
 pub(crate) struct ElementState {
-    pub kind: ElementId,
-    pub tag: u8,
-    pub ch: [ChannelState; 2],
-    pub sbr: Option<Charged<Box<sbr::Sbr>>>,
+    kind: ElementId,
+    tag: u8,
+    ch: [ChannelState; 2],
+    pub(crate) sbr: Option<Charged<Box<sbr::Sbr>>>,
     /// Time output of the core for this frame (per channel, 1024 samples), and after SBR/PS
     /// up to 2048.
-    pub out: [[f32; 2048]; 2],
+    out: [[f32; 2048]; 2],
     /// An SCE can fill one channel of an element with a CPE slot.
     decoded: DecodedChannels,
     /// Spectral data of the current frame (filterbank deferred to the END element).
-    pub cd: [Charged<Box<ChannelData>>; 2],
+    cd: [Charged<Box<ChannelData>>; 2],
     /// element_instance_tag as coded in the bitstream this block (CCE targets refer to it).
-    pub bs_tag: u8,
+    bs_tag: u8,
 }
 
 impl ElementState {
@@ -316,31 +316,31 @@ impl Configuration {
 #[derive(Debug)]
 pub(crate) struct Core {
     configuration: Option<Configuration>,
-    pub slots: Vec<Slot>,
-    pub layout: ChannelLayout,
-    pub elements: Vec<Charged<Box<ElementState>>>,
-    pub fb: Filterbank,
-    pub random: u32,
+    slots: Vec<Slot>,
+    pub(crate) layout: ChannelLayout,
+    pub(crate) elements: Vec<Charged<Box<ElementState>>>,
+    pub(crate) fb: Filterbank,
+    pub(crate) random: u32,
     extension: ExtensionMode,
-    pub pce: Option<Pce>,
+    pce: Option<Pce>,
     /// Keep slot order for planes (FFmpeg unspecified-order layouts).
-    pub unordered: bool,
+    unordered: bool,
     /// Coupling channel state (one per CCE tag)
-    pub cce: Vec<Charged<Box<crate::cce::CceState>>>,
+    pub(crate) cce: Vec<Charged<Box<crate::cce::CceState>>>,
     /// The modulations of every SBR QMF bank.
     qmf: sbr::Modulation,
     /// Pool of the element, SBR and coupling-channel state the stream creates.
-    pub budget: Budget,
+    pub(crate) budget: Budget,
     /// Charge of the output frame the last access unit sized.
     output_charge: Reservation,
     /// Output samples (per channel) still to be dropped (FFmpeg skip_samples behaviour).
-    pub skip_samples: usize,
-    pub extension_policy: ExtensionPolicy,
-    pub priming_policy: crate::compat::ffmpeg::priming::Policy,
+    pub(crate) skip_samples: usize,
+    pub(crate) extension_policy: ExtensionPolicy,
+    pub(crate) priming_policy: crate::compat::ffmpeg::priming::Policy,
     pub(crate) policy: Policy,
     pub(crate) decode_info: DecodeInfo,
     /// Frames output since the last (re)configuration.
-    pub frames_out: u64,
+    pub(crate) frames_out: u64,
 }
 
 impl Core {

@@ -81,17 +81,17 @@ const BOOST_MAX: f32 = 1.584893192;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Header {
-    pub amp_res: bool,
-    pub start_freq: u8,
-    pub stop_freq: u8,
-    pub xover_band: u8,
-    pub freq_scale: u8,
-    pub alter_scale: bool,
-    pub noise_bands: u8,
-    pub limiter_bands: u8,
-    pub limiter_gains: u8,
-    pub interpol_freq: bool,
-    pub smoothing_mode: bool,
+    pub(crate) amp_res: bool,
+    pub(crate) start_freq: u8,
+    pub(crate) stop_freq: u8,
+    pub(crate) xover_band: u8,
+    pub(crate) freq_scale: u8,
+    pub(crate) alter_scale: bool,
+    pub(crate) noise_bands: u8,
+    pub(crate) limiter_bands: u8,
+    pub(crate) limiter_gains: u8,
+    pub(crate) interpol_freq: bool,
+    pub(crate) smoothing_mode: bool,
 }
 
 impl Header {

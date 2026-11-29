@@ -23,8 +23,8 @@ use simd as kernels;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Cpx {
-    pub re: f32,
-    pub im: f32,
+    pub(crate) re: f32,
+    pub(crate) im: f32,
 }
 
 impl Cpx {

@@ -28,9 +28,9 @@ impl Height {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) struct PceElement {
-    pub is_cpe: bool,
-    pub tag: u8,
-    pub height: Height,
+    pub(crate) is_cpe: bool,
+    pub(crate) tag: u8,
+    pub(crate) height: Height,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,14 +82,14 @@ impl<T, const N: usize> std::ops::DerefMut for List<T, N> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct Pce {
-    pub tag: u8,
-    pub object_type: u8,
-    pub sf_index: u8,
-    pub front: List<PceElement, 15>,
-    pub side: List<PceElement, 15>,
-    pub back: List<PceElement, 15>,
-    pub lfe: List<u8, 3>,
-    pub assoc: List<u8, 7>,
+    pub(crate) tag: u8,
+    pub(crate) object_type: u8,
+    pub(crate) sf_index: u8,
+    pub(crate) front: List<PceElement, 15>,
+    pub(crate) side: List<PceElement, 15>,
+    pub(crate) back: List<PceElement, 15>,
+    pub(crate) lfe: List<u8, 3>,
+    pub(crate) assoc: List<u8, 7>,
     pub(crate) coupling: List<CouplingElement, 15>,
 }
 

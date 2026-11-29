@@ -112,9 +112,9 @@ pub(crate) const MAX_SFB: usize = 64;
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct Ltp {
-    pub lag: u16,
-    pub coef: u8,
-    pub long_used: [bool; MAX_LTP_LONG_SFB],
+    pub(crate) lag: u16,
+    pub(crate) coef: u8,
+    pub(crate) long_used: [bool; MAX_LTP_LONG_SFB],
 }
 
 /// Window family of `ics_info()` (ISO/IEC 14496-3 4.6.11.3.2).
@@ -131,17 +131,17 @@ pub(crate) enum WindowShape {
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct IcsInfo {
-    pub ltp: [Option<Ltp>; 2],
-    pub swb: &'static [u16],
-    pub max_sfb: usize,
-    pub num_windows: usize,
-    pub num_window_groups: usize,
-    pub window_group_len: [u8; 8],
-    pub num_swb: usize,
-    pub prediction_used: [bool; 41],
-    pub window_sequence: WindowSequence,
-    pub window_shape: WindowShape,
-    pub predictor_reset_group: Option<NonZeroU8>,
+    pub(crate) ltp: [Option<Ltp>; 2],
+    pub(crate) swb: &'static [u16],
+    pub(crate) max_sfb: usize,
+    pub(crate) num_windows: usize,
+    pub(crate) num_window_groups: usize,
+    pub(crate) window_group_len: [u8; 8],
+    pub(crate) num_swb: usize,
+    pub(crate) prediction_used: [bool; 41],
+    pub(crate) window_sequence: WindowSequence,
+    pub(crate) window_shape: WindowShape,
+    pub(crate) predictor_reset_group: Option<NonZeroU8>,
 }
 
 impl IcsInfo {
@@ -253,16 +253,16 @@ pub(crate) struct Tns {
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct ChannelData {
-    pub info: IcsInfo,
-    pub global_gain: u8,
+    pub(crate) info: IcsInfo,
+    pub(crate) global_gain: u8,
     /// band_type[g * MAX_SFB + sfb]
-    pub band_type: [BandType; 8 * MAX_SFB],
+    pub(crate) band_type: [BandType; 8 * MAX_SFB],
     /// scalefactor / intensity position / noise energy per band
-    pub sf: [i32; 8 * MAX_SFB],
-    pub tns: Option<Tns>,
-    pub coef: [f32; 1024],
+    pub(crate) sf: [i32; 8 * MAX_SFB],
+    pub(crate) tns: Option<Tns>,
+    pub(crate) coef: [f32; 1024],
     /// quantised values, only kept for frames with pulse data
-    pub qbuf: [i32; 1024],
+    pub(crate) qbuf: [i32; 1024],
 }
 
 impl ChannelData {
@@ -281,8 +281,8 @@ impl ChannelData {
 
 /// Shared decode context for the core.
 pub(crate) struct CoreCfg {
-    pub aot: ObjectType,
-    pub sf_index: usize,
+    pub(crate) aot: ObjectType,
+    pub(crate) sf_index: usize,
 }
 
 fn pow43_table() -> &'static [f32] {
