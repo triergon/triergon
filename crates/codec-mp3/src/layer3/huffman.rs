@@ -67,13 +67,12 @@ struct Lookup {
 
 impl Lookup {
     fn new(table: &CodeTable) -> Lookup {
-        let codes: Vec<(u32, u8, u8)> = table
+        let codes = table
             .codes
             .iter()
-            .zip(table.lengths)
-            .enumerate()
-            .map(|(index, (&code, &length))| (u32::from(code), length, table.symbols.symbol(index)))
-            .collect();
+            .copied()
+            .map(u32::from)
+            .zip(table.lengths.iter().copied());
         let root_bits = table
             .lengths
             .iter()
@@ -83,7 +82,7 @@ impl Lookup {
             .min(ROOT_BITS);
         // The subtable width of each root prefix that starts longer codewords.
         let mut widths = vec![0u8; 1 << root_bits];
-        for &(code, length, _) in codes.iter().filter(|c| c.1 > root_bits) {
+        for (code, length) in codes.clone().filter(|&(_, length)| length > root_bits) {
             let rest = length - root_bits;
             let width = &mut widths[(code >> rest) as usize];
             *width = (*width).max(rest);
@@ -95,18 +94,18 @@ impl Lookup {
                 entries.resize(entries.len() + (1 << bits), Entry::default());
             }
         }
-        for &(code, length, symbol) in &codes {
-            let leaf = Entry::leaf(symbol, length);
-            if length <= root_bits {
-                let first = (code << (root_bits - length)) as usize;
-                entries[first..first + (1 << (root_bits - length))].fill(leaf);
+        for (index, (code, length)) in codes.enumerate() {
+            let (first, free_bits) = if length <= root_bits {
+                let free = root_bits - length;
+                ((code << free) as usize, u32::from(free))
             } else {
                 let rest = length - root_bits;
                 let (offset, bits) = entries[(code >> rest) as usize].subtable();
-                let first =
-                    offset + (((code & ((1 << rest) - 1)) << (bits - u32::from(rest))) as usize);
-                entries[first..first + (1 << (bits - u32::from(rest)))].fill(leaf);
-            }
+                let free = bits - u32::from(rest);
+                (offset + ((code & ((1 << rest) - 1)) << free) as usize, free)
+            };
+            entries[first..first + (1 << free_bits)]
+                .fill(Entry::leaf(table.symbols.symbol(index), length));
         }
         Lookup {
             root_bits: u32::from(root_bits),
