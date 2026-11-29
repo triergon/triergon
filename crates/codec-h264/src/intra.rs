@@ -32,6 +32,20 @@ fn dequant<const N: usize, const BASE: i32>(coef: &[i32; N], ls: &[i32; N], qp: 
     d
 }
 
+/// Scale a block's levels, tell whether any AC level is nonzero, and leave the block zero
+/// for the next macroblock.
+#[inline(always)]
+fn take_scaled<const N: usize, const BASE: i32>(
+    coef: &mut [i32; N],
+    ls: &[i32; N],
+    qp: i32,
+) -> ([i32; N], bool) {
+    let d = dequant::<N, BASE>(coef, ls, qp);
+    let any_ac = coef[1..].iter().fold(0, |a, &c| a | c) != 0;
+    coef.fill(0);
+    (d, any_ac)
+}
+
 impl SliceDecoder<'_> {
     #[inline]
     fn intra_avail(&self, n: usize) -> bool {
@@ -286,28 +300,19 @@ impl SliceDecoder<'_> {
                 ));
             }
             let g = self.geom;
-            pred_chroma8(
-                mode,
-                &top[0],
-                &left[0],
-                tl[0],
-                has_top,
-                has_left_half,
-                &mut self.pic.buf.planes[1].data,
-                g.off_c,
-                g.stride_c,
-            );
-            pred_chroma8(
-                mode,
-                &top[1],
-                &left[1],
-                tl[1],
-                has_top,
-                has_left_half,
-                &mut self.pic.buf.planes[2].data,
-                g.off_c,
-                g.stride_c,
-            );
+            for comp in 0..2 {
+                pred_chroma8(
+                    mode,
+                    &top[comp],
+                    &left[comp],
+                    tl[comp],
+                    has_top,
+                    has_left_half,
+                    &mut self.pic.buf.planes[1 + comp].data,
+                    g.off_c,
+                    g.stride_c,
+                );
+            }
             self.residual_chroma(true);
         }
         self.pic.mbs[self.cur].modes = self.mb.modes;
@@ -368,11 +373,7 @@ impl SliceDecoder<'_> {
     pub(crate) fn add_luma4x4(&mut self, r: usize, qp: i32, inter: bool, dc: Option<i32>) {
         let base = r * 16;
         let ls = &self.s.ls4[if inter { 3 } else { 0 }][(qp % 6) as usize];
-        let coef: &mut [i32; 16] = array_mut(&mut self.mb.coef, base);
-        let d = dequant::<16, 4>(coef, ls, qp);
-        let any_ac = coef[1..].iter().fold(0, |a, &c| a | c) != 0;
-        coef.fill(0);
-        let mut d = d;
+        let (mut d, any_ac) = take_scaled::<16, 4>(array_mut(&mut self.mb.coef, base), ls, qp);
         if let Some(v) = dc {
             d[0] = v;
         }
@@ -388,10 +389,7 @@ impl SliceDecoder<'_> {
     pub(crate) fn add_luma8x8(&mut self, b8: usize, qp: i32, inter: bool) {
         let base = b8 * 64;
         let ls = &self.s.ls8[inter as usize][(qp % 6) as usize];
-        let coef: &mut [i32; 64] = array_mut(&mut self.mb.coef, base);
-        let d = dequant::<64, 6>(coef, ls, qp);
-        let any_ac = coef[1..].iter().fold(0, |a, &c| a | c) != 0;
-        coef.fill(0);
+        let (d, any_ac) = take_scaled::<64, 6>(array_mut(&mut self.mb.coef, base), ls, qp);
         let g = self.geom;
         let off = g.off_y + (b8 >> 1) * 8 * g.stride_y + (b8 & 1) * 8;
         if any_ac {
@@ -436,22 +434,15 @@ impl SliceDecoder<'_> {
                     continue;
                 }
                 let base = 256 + comp * 64 + k * 16;
-                let mut d = [0i32; 16];
-                let mut any_ac = false;
-                if has_ac {
-                    let coef: &mut [i32; 16] = array_mut(&mut self.mb.coef, base);
-                    d = dequant::<16, 4>(coef, &ls, qpc);
-                    any_ac = coef[1..].iter().fold(0, |a, &c| a | c) != 0;
-                    coef.fill(0);
-                }
+                let (mut d, any_ac) = if has_ac {
+                    take_scaled::<16, 4>(array_mut(&mut self.mb.coef, base), &ls, qpc)
+                } else {
+                    ([0; 16], false)
+                };
                 d[0] = dc[k];
                 let g = self.geom;
                 let off = g.off_c + (k >> 1) * 4 * g.stride_c + (k & 1) * 4;
-                let plane = if comp == 0 {
-                    &mut self.pic.buf.planes[1].data
-                } else {
-                    &mut self.pic.buf.planes[2].data
-                };
+                let plane = &mut self.pic.buf.planes[1 + comp].data;
                 if any_ac {
                     idct4_add(&d, plane, off, g.stride_c);
                 } else {
