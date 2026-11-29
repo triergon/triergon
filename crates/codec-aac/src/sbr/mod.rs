@@ -228,7 +228,7 @@ pub(crate) struct Chan {
     kx_prev: usize,
     m_prev: usize,
     /// Scratch: the prediction coefficients of this frame's source bands, by band.
-    alpha: [(Cpx, Cpx); 32],
+    alpha: [Prediction; 32],
     /// Transient border l_A of the current frame.
     l_a: Transient,
     bw_prev: [f32; 5],
@@ -293,7 +293,7 @@ impl Chan {
             m_prev: 0,
             xh: BudgetVec::try_filled(budget, [Cpx::default(); 40], 64)?,
             y: BudgetVec::try_filled(budget, [Cpx::default(); 64], 40)?,
-            alpha: [(Cpx::default(), Cpx::default()); 32],
+            alpha: [Prediction::default(); 32],
         })
     }
 
@@ -1288,7 +1288,10 @@ fn hf_generate(c: &mut Chan, ft: &FreqTables) {
     let mut k = ft.kx;
     for patch in patches {
         for src in patch.source..patch.source + patch.width {
-            let (a0, a1) = alpha[src];
+            let Prediction {
+                first: a0,
+                second: a1,
+            } = alpha[src];
             let mut g = 0;
             while g + 1 < ft.noise.len() - 1 && k >= ft.noise[g + 1] {
                 g += 1;
@@ -1329,8 +1332,15 @@ struct Covariance {
     r22: f32,
 }
 
+/// Coefficients for the first and second delayed samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Prediction {
+    first: Cpx,
+    second: Cpx,
+}
+
 /// Covariance-method second order prediction coefficients (4.6.18.6.2).
-fn predictor(sums: &Covariance) -> (Cpx, Cpx) {
+fn predictor(sums: &Covariance) -> Prediction {
     let Covariance {
         r01,
         r02,
@@ -1352,9 +1362,12 @@ fn predictor(sums: &Covariance) -> (Cpx, Cpx) {
         a0.im = -(r01.im + a1.im * r12.re - a1.re * r12.im) / r11;
     }
     if a0.re * a0.re + a0.im * a0.im >= 16.0 || a1.re * a1.re + a1.im * a1.im >= 16.0 {
-        return (Cpx::default(), Cpx::default());
+        return Prediction::default();
     }
-    (a0, a1)
+    Prediction {
+        first: a0,
+        second: a1,
+    }
 }
 
 /// Maps envelope energy, noise and sinusoids to QMF bands (4.6.18.7.2).
