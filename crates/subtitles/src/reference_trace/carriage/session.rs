@@ -66,8 +66,8 @@ impl Job {
                     file_name,
                 },
             ) => {
-                let reading = bound(input.payload.len(), limits.max_payload_bytes)
-                    .and_then(|()| bound(file_name.len(), limits.max_label_bytes))
+                let reading = crate::bound_bytes(input.payload.len(), limits.max_payload_bytes)
+                    .and_then(|()| crate::bound_bytes(file_name.len(), limits.max_label_bytes))
                     .and_then(|()| {
                         Document::new(pool, limits, discovery, file_name.as_ref(), &input.payload)
                     });
@@ -115,28 +115,17 @@ impl Job {
     }
 }
 
-fn bound(actual: usize, maximum: usize) -> Result<()> {
-    if actual > maximum {
-        Err(Error::Limit {
-            requested: actual,
-            maximum,
-        })
-    } else {
-        Ok(())
-    }
-}
-
 /// Whether a sample fits the limits and its clock states its timing.
 fn check_sample(input: &Input, clock: CallerClock, limits: Limits) -> Result<()> {
     let length = |bytes: Option<&Bytes>| bytes.map_or(0, Bytes::len);
-    bound(input.payload.len(), limits.max_payload_bytes)?;
-    bound(
+    crate::bound_bytes(input.payload.len(), limits.max_payload_bytes)?;
+    crate::bound_bytes(
         length(input.codec_private.as_ref()),
         limits.max_config_bytes,
     )?;
-    bound(length(input.codec_id.as_ref()), limits.max_tag_bytes)?;
-    bound(length(input.charset_label.as_ref()), limits.max_label_bytes)?;
-    bound(
+    crate::bound_bytes(length(input.codec_id.as_ref()), limits.max_tag_bytes)?;
+    crate::bound_bytes(length(input.charset_label.as_ref()), limits.max_label_bytes)?;
+    crate::bound_bytes(
         length(input.addition.as_ref().map(|addition| &addition.bytes)),
         limits.max_addition_bytes,
     )?;
@@ -144,7 +133,7 @@ fn check_sample(input: &Input, clock: CallerClock, limits: Limits) -> Result<()>
     if limits.max_packets == 0 {
         return Err(Error::Policy("carriage sample packet count"));
     }
-    bound(input.payload.len(), limits.max_total_packet_bytes)
+    crate::bound_bytes(input.payload.len(), limits.max_total_packet_bytes)
 }
 
 fn validate_clock(input: &Input, clock: CallerClock) -> Result<()> {

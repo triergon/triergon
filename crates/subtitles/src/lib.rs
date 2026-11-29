@@ -51,11 +51,20 @@ fn is_space(byte: u8) -> bool {
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::{Error, Result};
 
 /// `Error::Cancelled` once `cancel` is set.
-fn cancelled(cancel: &AtomicBool) -> triergon_core::Result<()> {
+fn cancelled(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
-        Err(triergon_core::Error::Cancelled)
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn bound_bytes(requested: usize, maximum: usize) -> Result<()> {
+    if requested > maximum {
+        Err(Error::Limit { requested, maximum })
     } else {
         Ok(())
     }

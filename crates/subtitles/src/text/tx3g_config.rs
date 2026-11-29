@@ -224,12 +224,7 @@ impl ConfigJob {
         if !raw.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        if raw.len() > limits.max_bytes {
-            return Err(Error::Limit {
-                requested: raw.len(),
-                maximum: limits.max_bytes,
-            });
-        }
+        crate::bound_bytes(raw.len(), limits.max_bytes)?;
         Ok(Self {
             raw: raw.clone(),
             layout,

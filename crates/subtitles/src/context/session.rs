@@ -1,7 +1,7 @@
 //! Work is one real record transfer or one publication, not a byte countdown.
 //! Opaque source backing is already charged, validated and owned by core Bytes.
 use super::{Attachment, Context, Header, Limits, Metadata, Recovery, Status};
-use crate::cancelled;
+use crate::{bound_bytes, cancelled};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation, WorkBudget,
@@ -77,7 +77,7 @@ impl Builder {
                 (header.charset_hint.as_ref(), label),
             ],
         )?;
-        limit(total, self.limits.max_visible_bytes)?;
+        bound_bytes(total, self.limits.max_visible_bytes)?;
         Ok(total)
     }
     fn accepting_record(phase: &mut Phase) -> Result<&mut Records> {
@@ -270,7 +270,7 @@ impl Records {
             .visible_bytes
             .checked_add(bytes)
             .ok_or(Error::Overflow)?;
-        limit(total, maximum)?;
+        bound_bytes(total, maximum)?;
         Ok(total)
     }
 
@@ -301,13 +301,6 @@ impl Records {
     }
 }
 
-fn limit(requested: usize, maximum: usize) -> Result<()> {
-    if requested > maximum {
-        Err(Error::Limit { requested, maximum })
-    } else {
-        Ok(())
-    }
-}
 fn field_bytes(pool: &Budget, fields: &[(Option<&Bytes>, usize)]) -> Result<usize> {
     fields
         .iter()
@@ -319,7 +312,7 @@ fn field_bytes(pool: &Budget, fields: &[(Option<&Bytes>, usize)]) -> Result<usiz
             if !bytes.belongs_to(pool) {
                 return Err(Error::ForeignPool);
             }
-            limit(bytes.len(), maximum)?;
+            bound_bytes(bytes.len(), maximum)?;
             sum.checked_add(bytes.len()).ok_or(Error::Overflow)
         })
 }
