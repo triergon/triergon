@@ -7,19 +7,49 @@ use super::{
 };
 use crate::error::DecodeError;
 use crate::header::{
-    Ac3Prefix, AudioCodingMode, Eac3Prefix, FrameHeader, StreamType, read_eac3_prefix,
+    Ac3Prefix, AudioCodingMode, BsiPrefix, EAC3_BSI, Eac3Prefix, FrameHeader, StreamType,
+    ac3_rate_shift, read_eac3_prefix,
 };
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
 use crate::trace::Trace;
 use triergon_bitstream::BitReader;
 
+struct Bsi {
+    dialnorm: u8,
+    downmix: DownmixCodes,
+}
+
 impl Substream {
-    pub(super) fn parse_bsi_ac3(
+    pub(super) fn parse_bsi<'a>(
         &mut self,
-        br: &mut BitReader<'_>,
+        buf: &'a [u8],
         header: &FrameHeader,
-        prefix: Ac3Prefix,
-    ) {
+        prefix: BsiPrefix,
+    ) -> BitReader<'a> {
+        let (mut br, metadata, rate_index, shift) = match prefix {
+            BsiPrefix::Ac3(prefix) => {
+                self.audio_frame = None;
+                let mut br = BitReader::at(buf, usize::from(prefix.end_bit));
+                let metadata = Self::read_bsi_ac3(&mut br, header, prefix);
+                (br, metadata, header.fscod, ac3_rate_shift(header.bsid))
+            }
+            BsiPrefix::Eac3(prefix) => {
+                let mut br = BitReader::at(buf, EAC3_BSI);
+                let metadata = Self::read_bsi_eac3(&mut br, header, prefix);
+                let fscod = header.fscod;
+                let rate_index = if fscod == 3 { (buf[4] >> 4) & 3 } else { fscod };
+                (br, metadata, rate_index, 0)
+            }
+        };
+        skip_additional_bsi(&mut br);
+        self.stream_type = header.stream_type;
+        self.set_config(header, usize::from(rate_index), shift);
+        self.dialnorm = metadata.dialnorm;
+        self.downmix = metadata.downmix;
+        br
+    }
+
+    fn read_bsi_ac3(br: &mut BitReader<'_>, header: &FrameHeader, prefix: Ac3Prefix) -> Bsi {
         let mode = header.audio_coding_mode();
         let mut dm = DownmixCodes {
             cmixlev: prefix.center_mix,
@@ -51,22 +81,17 @@ impl Substream {
         if br.bit() {
             br.skip(14);
         }
-        skip_additional_bsi(br);
-        self.audio_frame = None;
-        self.stream_type = StreamType::Independent;
-        let shift = crate::header::ac3_rate_shift(header.bsid);
-        self.set_config(header, usize::from(header.fscod), shift);
-        self.dialnorm = prefix.dialnorm;
-        self.downmix = dm;
+        Bsi {
+            dialnorm: prefix.dialnorm,
+            downmix: dm,
+        }
     }
 
-    pub(super) fn parse_bsi_eac3(
-        &mut self,
+    fn read_bsi_eac3(
         br: &mut BitReader<'_>,
         header: &FrameHeader,
         prefix: Option<Eac3Prefix>,
-        rate_index: usize,
-    ) {
+    ) -> Bsi {
         let mode = header.audio_coding_mode();
         let stream_type = header.stream_type;
         let dialnorm = if let Some(prefix) = prefix {
@@ -87,11 +112,10 @@ impl Substream {
                 br.skip(6); // frmsizecod
             }
         }
-        skip_additional_bsi(br);
-        self.stream_type = stream_type;
-        self.set_config(header, rate_index, 0);
-        self.dialnorm = dialnorm;
-        self.downmix = dm;
+        Bsi {
+            dialnorm,
+            downmix: dm,
+        }
     }
 
     /// mixmdate: downmix coefficients and per-program mixing data (Annex E 2.3).

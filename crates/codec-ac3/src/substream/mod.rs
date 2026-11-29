@@ -18,7 +18,7 @@ use core::num::NonZeroUsize;
 use crate::bitalloc::{BaCache, BaParams, BaRerun, CouplingLeak, Dba};
 use crate::compat::ffmpeg::Policy;
 use crate::error::DecodeError;
-use crate::header::{AudioCodingMode, BsiPrefix, EAC3_BSI, FrameHeader, StreamType, Syntax};
+use crate::header::{AudioCodingMode, BsiPrefix, FrameHeader, StreamType, Syntax};
 use crate::imdct::Imdct;
 use crate::noise::Rng;
 use crate::trace::{FrameTrace, Trace};
@@ -430,23 +430,7 @@ impl Substream {
         let frame_bytes = header.frame_bytes;
         let eac3 = header.syntax == Syntax::Eac3;
         self.features = FrameFeatures::default();
-        let mut br = match prefix {
-            BsiPrefix::Ac3(prefix) => {
-                let mut br = BitReader::at(buf, usize::from(prefix.end_bit));
-                self.parse_bsi_ac3(&mut br, header, prefix);
-                br
-            }
-            BsiPrefix::Eac3(prefix) => {
-                let mut br = BitReader::at(buf, EAC3_BSI);
-                let rate = if header.fscod == 3 {
-                    (buf[4] >> 4) & 3
-                } else {
-                    header.fscod
-                };
-                self.parse_bsi_eac3(&mut br, header, prefix, usize::from(rate));
-                br
-            }
-        };
+        let mut br = self.parse_bsi(buf, header, prefix);
         if trace.enabled() {
             trace.frames.push(FrameTrace {
                 frame_bytes,
