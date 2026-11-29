@@ -8,28 +8,8 @@ use crate::AdtsHeader;
 /// must be followed by another syncword, an ID3 or APEv2 tag, or the end of `data`.
 /// A final frame that runs past the end is returned for truncation reporting.
 pub fn find_frame(data: &[u8], from: usize) -> Option<(usize, AdtsHeader)> {
-    let suffix = data.get(from..)?;
-    for (offset, prefix) in suffix.windows(7).enumerate() {
-        let Ok(header) = AdtsHeader::parse(prefix) else {
-            continue;
-        };
-        if header.frequency_index >= 13 {
-            continue;
-        }
-        let tail = suffix.get(offset + header.frame_length..);
-        if offset == 0
-            || tail.is_none_or(|tail| {
-                tail.len() < 2
-                    || (tail[0] == 0xff && (tail[1] & 0xf6) == 0xf0)
-                    || [b"TAG".as_slice(), b"ID3", b"APETAGEX"]
-                        .into_iter()
-                        .any(|tag| tail.starts_with(tag))
-            })
-        {
-            return Some((from + offset, header));
-        }
-    }
-    None
+    triergon_framing::aac::find_adts_frame(data, from)
+        .map(|(offset, header)| (offset, header.into()))
 }
 
 #[cfg(test)]

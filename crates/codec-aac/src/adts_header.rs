@@ -1,6 +1,8 @@
 //! ADTS header (ISO/IEC 14496-3 1.A.2.2 / ISO/IEC 13818-7 6.2).
 
 use crate::error::{DecodeError, Result};
+use triergon_codec::Error;
+use triergon_framing::aac::{AacAdtsHeader, parse_adts_header};
 
 /// The fixed and variable header of one ADTS frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,30 +43,27 @@ impl AdtsHeader {
     /// `Truncated` when `b` is shorter than 7 bytes; `Invalid` for a wrong syncword
     /// or layer, or a frame length shorter than the header.
     pub fn parse(b: &[u8]) -> Result<AdtsHeader> {
-        if b.len() < 7 {
-            return Err(DecodeError::Truncated);
+        parse_adts_header(b)
+            .map(Self::from)
+            .map_err(|error| match error {
+                Error::Truncated => DecodeError::Truncated,
+                Error::Invalid(field) => DecodeError::Invalid(field),
+                other => DecodeError::from(other),
+            })
+    }
+}
+
+impl From<AacAdtsHeader> for AdtsHeader {
+    fn from(header: AacAdtsHeader) -> Self {
+        Self {
+            id: u8::from(header.mpeg2_id()),
+            protection_absent: header.protection_absent(),
+            profile: header.profile_code(),
+            frequency_index: header.frequency_index(),
+            channel_config: header.channel_configuration(),
+            frame_length: usize::from(header.frame_length()),
+            buffer_fullness: header.buffer_fullness(),
+            raw_data_blocks: header.raw_blocks_minus_one() + 1,
         }
-        if b[0] != 0xff || (b[1] & 0xf0) != 0xf0 {
-            return Err(DecodeError::Invalid("ADTS syncword"));
-        }
-        if b[1] & 0x06 != 0 {
-            return Err(DecodeError::Invalid("ADTS layer"));
-        }
-        let h = AdtsHeader {
-            id: (b[1] >> 3) & 1,
-            protection_absent: b[1] & 1 != 0,
-            profile: b[2] >> 6,
-            frequency_index: (b[2] >> 2) & 0xf,
-            channel_config: ((b[2] & 1) << 2) | (b[3] >> 6),
-            frame_length: (((b[3] & 3) as usize) << 11)
-                | ((b[4] as usize) << 3)
-                | ((b[5] as usize) >> 5),
-            buffer_fullness: (((b[5] & 0x1f) as u16) << 6) | ((b[6] >> 2) as u16),
-            raw_data_blocks: (b[6] & 3) + 1,
-        };
-        if h.frame_length < h.header_len() {
-            return Err(DecodeError::Invalid("ADTS frame length"));
-        }
-        Ok(h)
     }
 }

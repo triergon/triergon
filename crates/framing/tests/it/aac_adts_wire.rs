@@ -270,6 +270,39 @@ fn fixed_source_view_retains_every_unselected_profile_and_block_layout() {
 }
 
 #[test]
+fn scanner_preserves_profile_and_protected_block_geometry_through_truncation() {
+    let mut frame = literal(true, Some(0x1234), 3, 2, 0, 0, &[0x12; 16]);
+    frame[2] &= 0x3f; // AAC Main.
+    frame[6] |= 3; // Four raw blocks.
+    let header = aac::parse_adts_header(&frame[..7]).unwrap();
+    assert_eq!(header.profile_code(), 0);
+    assert_eq!(header.raw_blocks_minus_one(), 3);
+    assert_eq!(header.header_bytes(), 15);
+    assert_eq!(header.single_block_header_bytes(), None);
+    assert_eq!(
+        aac::find_adts_frame(&frame[..frame.len() - 1], 0),
+        Some((0, header))
+    );
+
+    let mut after_junk = vec![0, 1, 2];
+    after_junk.extend_from_slice(&frame);
+    after_junk.extend_from_slice(b"ID3");
+    assert_eq!(aac::find_adts_frame(&after_junk, 0), Some((3, header)));
+    let tag = after_junk.len() - 3;
+    after_junk[tag..].copy_from_slice(b"xyz");
+    assert_eq!(aac::find_adts_frame(&after_junk, 0), None);
+    assert_eq!(aac::find_adts_frame(&after_junk, 3), Some((3, header)));
+
+    frame[4] = 1;
+    frame[5] = (6 << 5) | (frame[5] & 31); // Declares 14 bytes, one short of the header.
+    assert_eq!(
+        aac::parse_adts_header(&frame),
+        Err(Error::Invalid("ADTS frame length"))
+    );
+    assert_eq!(aac::find_adts_frame(&frame, 0), None);
+}
+
+#[test]
 fn malformed_sync_layer_frequency_and_declared_header_extent_are_explicit() {
     let pool = Budget::new(100_000).unwrap();
     let base = literal(false, None, 3, 2, 0, 0, &[0]);

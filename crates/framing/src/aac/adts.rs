@@ -109,6 +109,15 @@ impl AacAdtsHeader {
     pub const fn raw_blocks_minus_one(self) -> u8 {
         self.prefix[6] & 3
     }
+    /// Bytes before the first raw data block. A protected frame carries a header
+    /// CRC and, for each additional block, a two-byte block position.
+    pub const fn header_bytes(self) -> usize {
+        if self.protection_absent() {
+            7
+        } else {
+            9 + 2 * self.raw_blocks_minus_one() as usize
+        }
+    }
     /// Bytes before the raw data block of a frame that holds one block: 7, or 9 when
     /// a CRC follows the header. `None` for a frame of several blocks: with a CRC
     /// such a frame has further error-check syntax, and no size is guessed for it.
@@ -166,6 +175,56 @@ pub fn inspect_adts_header(raw: &[u8]) -> Result<AacAdtsHeader> {
             .try_into()
             .map_err(|_| Error::Truncated)?,
     })
+}
+
+/// Reads and validates a seven-byte ADTS prefix. All profiles and block counts
+/// are retained, including reserved sampling indices. Fails with `Truncated` for
+/// a short prefix or `Invalid` for a wrong sync word, layer, or declared frame
+/// length smaller than the header. The frame body may be absent.
+#[inline]
+pub fn parse_adts_header(raw: &[u8]) -> Result<AacAdtsHeader> {
+    let header = inspect_adts_header(raw)?;
+    if header.syncword() != 0xfff {
+        return Err(Error::Invalid("ADTS syncword"));
+    }
+    if header.layer() != 0 {
+        return Err(Error::Invalid("ADTS layer"));
+    }
+    if usize::from(header.frame_length()) < header.header_bytes() {
+        return Err(Error::Invalid("ADTS frame length"));
+    }
+    Ok(header)
+}
+
+/// Finds the next plausible ADTS frame starting at or after `from`, returning
+/// its offset and header. A candidate has an indexed rate. A complete frame
+/// found after other bytes must end at another sync word, a recognized tag,
+/// or within one byte of the end. A frame extending past the available bytes
+/// is returned so its caller can report truncation.
+pub fn find_adts_frame(data: &[u8], from: usize) -> Option<(usize, AacAdtsHeader)> {
+    let suffix = data.get(from..)?;
+    for (offset, prefix) in suffix.windows(7).enumerate() {
+        let Ok(header) = parse_adts_header(prefix) else {
+            continue;
+        };
+        if header.frequency_index() >= 13 {
+            continue;
+        }
+        let end = offset.checked_add(usize::from(header.frame_length()));
+        let tail = end.and_then(|end| suffix.get(end..));
+        if offset == 0
+            || tail.is_none_or(|tail| {
+                tail.len() < 2
+                    || (tail[0] == 0xff && tail[1] & 0xf6 == 0xf0)
+                    || [b"TAG".as_slice(), b"ID3", b"APETAGEX"]
+                        .into_iter()
+                        .any(|tag| tail.starts_with(tag))
+            })
+        {
+            return Some((from + offset, header));
+        }
+    }
+    None
 }
 
 /// One complete ADTS frame of a single AAC LC raw data block, with the bytes it was

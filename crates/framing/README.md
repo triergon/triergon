@@ -193,10 +193,13 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
 - VP9: only vpcC version 1; no frame header or superframe parsing.
 - MPEG audio: frame length is unavailable for free-format headers or a zero sample rate.
 - AAC: other object types, unsupported extension modes and frequency indices 13/14 are
-  refused. ADTS wrapping refuses channel configurations above 7. ADTS CRC is carried but
-  not verified; multi-block and protected frames are not parsed.
-  ADTS accepts layer zero. The frame parser accepts AAC-LC, and ADTS frames must reach
-  their declared extent before the reader publishes them.
+  refused. ADTS wrapping refuses channel configurations above 7.
+  ADTS accepts layer zero. The frame parser accepts AAC-LC with one raw data block
+  and preserves its optional header CRC. ADTS frames must reach their declared extent
+  before publication. `parse_adts_header` reports the profile and raw block count.
+  `find_adts_frame` locates the next plausible frame, including a final candidate that
+  runs past the input so the caller can report truncation. Raw AAC data blocks in
+  multi-block and protected frames are not parsed by these header operations.
   The AudioSpecificConfig reader supports channel configurations 0–7, 11, 12 and 14.
   It refuses the defined 22.2-channel configuration 13. A scalar field past the
   configuration's declared bit extent is truncated.

@@ -16,7 +16,8 @@ mod program;
 pub use adts::{
     AacAdtsCarrier, AacAdtsCarrierBoundary, AacAdtsCarrierLimits, AacAdtsCarrierReader,
     AacAdtsFrame, AacAdtsHeader, AacAdtsOutput, AacAdtsParameters, AacAdtsParser,
-    AacAdtsStreamLimits, AacAdtsStreamReader, AacAdtsWriter, inspect_adts_header,
+    AacAdtsStreamLimits, AacAdtsStreamReader, AacAdtsWriter, find_adts_frame, inspect_adts_header,
+    parse_adts_header,
 };
 pub use config::{
     AacAscFacts, AacAscParser, AacAudioSpecificConfig, AacBitRange, AacConfigLimits,
