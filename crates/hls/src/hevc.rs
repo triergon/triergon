@@ -133,9 +133,16 @@ struct Active {
     eof: bool,
 }
 
-pub(crate) struct HlsHevc {
-    active: Option<Active>,
-    failure: Option<Error>,
+pub(crate) struct HlsHevc(Phase);
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the active Annex B reader stays inline"
+)]
+enum Phase {
+    Active(Active),
+    Finished,
+    Failed(Error),
 }
 
 impl HlsHevc {
@@ -170,31 +177,28 @@ impl HlsHevc {
             },
             raw_limits,
         )?;
-        Ok(Self {
-            active: Some(Active {
-                config,
-                source_epoch: None,
-                last_pes: None,
-                reader,
-                tracker: RawVideoConfigTracker::new(
-                    pool,
-                    Codec::Hevc,
-                    limits.maximum_parameter_set_bytes,
-                )?,
-                supplied: 0,
-                input: None,
-                unit: None,
-                anchors: PesAnchors {
-                    slots: BudgetVec::new(pool),
-                    head: 0,
-                    len: 0,
-                },
-                clock: None,
-                entry: Entry::First,
-                eof: false,
-            }),
-            failure: None,
-        })
+        Ok(Self(Phase::Active(Active {
+            config,
+            source_epoch: None,
+            last_pes: None,
+            reader,
+            tracker: RawVideoConfigTracker::new(
+                pool,
+                Codec::Hevc,
+                limits.maximum_parameter_set_bytes,
+            )?,
+            supplied: 0,
+            input: None,
+            unit: None,
+            anchors: PesAnchors {
+                slots: BudgetVec::new(pool),
+                head: 0,
+                len: 0,
+            },
+            clock: None,
+            entry: Entry::First,
+            eof: false,
+        })))
     }
 
     /// Drain to NeedPayload before offering another PES. Rejection keeps the mailbox.
@@ -203,17 +207,15 @@ impl HlsHevc {
         mailbox: &mut Option<DemuxPacket>,
         clock: DemuxTimeView,
     ) -> Result<bool> {
-        if let Some(error) = self.failure {
-            return Err(error);
+        match &mut self.0 {
+            Phase::Active(active) => active.push(mailbox, clock),
+            Phase::Finished => Err(Error::Invalid("HLS HEVC input after EOF")),
+            Phase::Failed(error) => Err(*error),
         }
-        self.active
-            .as_mut()
-            .ok_or(Error::Invalid("HLS HEVC input after EOF"))?
-            .push(mailbox, clock)
     }
 
     pub(crate) fn finish(&mut self) {
-        if let Some(active) = &mut self.active {
+        if let Phase::Active(active) = &mut self.0 {
             active.eof = true;
         }
     }
@@ -223,18 +225,15 @@ impl HlsHevc {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<HlsHevcPicture>> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let Some(active) = &mut self.active else {
-            return Ok(AssemblyStep::Finished);
+        let result = match &mut self.0 {
+            Phase::Active(active) => active.poll(work, cancel),
+            Phase::Finished => return Ok(AssemblyStep::Finished),
+            Phase::Failed(error) => return Err(*error),
         };
-        let result = active.poll(work, cancel);
         match result {
-            Ok(AssemblyStep::Finished) => self.active = None,
+            Ok(AssemblyStep::Finished) => self.0 = Phase::Finished,
             Err(error) if !matches!(error, Error::Backpressure { .. } | Error::Allocation) => {
-                self.failure = Some(error);
-                self.active = None;
+                self.0 = Phase::Failed(error);
             }
             _ => {}
         }
@@ -688,7 +687,9 @@ mod tests {
             reader.poll(&mut WorkBudget::new(32), &NO),
             Err(Error::Backpressure { .. })
         ));
-        let active = reader.active.as_ref().unwrap();
+        let Phase::Active(active) = &reader.0 else {
+            panic!("the pending input stays active");
+        };
         assert!(active.input.as_ref().unwrap().anchor.is_some());
         assert_eq!(active.supplied, 0);
         drop(pressure);
