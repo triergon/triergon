@@ -422,6 +422,51 @@ pub fn cursive_gpos(entry_y: i16, exit_y: i16) -> Vec<u8> {
     layout(&[(b"curs", lookup(3, 0, curs))])
 }
 
+/// A GSUB whose only lookup, under `calt`, is an Extension lookup of
+/// `subtables`: each its lookup type and its bytes.
+pub fn extension_gsub(subtables: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let n = subtables.len();
+    let mut t = Vec::new();
+    for v in [7, 0, n as u16] {
+        be16(&mut t, v);
+    }
+    for i in 0..n {
+        be16(&mut t, (6 + 2 * n + 8 * i) as u16);
+    }
+    let mut inner = 0;
+    for (i, (kind, data)) in subtables.iter().enumerate() {
+        be16(&mut t, 1);
+        be16(&mut t, *kind);
+        t.extend(((8 * (n - i) + inner) as u32).to_be_bytes());
+        inner += data.len();
+    }
+    for (_, data) in subtables {
+        t.extend(data);
+    }
+    layout(&[(b"calt", t)])
+}
+
+/// A single substitution (format 1) adding `delta` to the glyphs `covered`.
+pub fn single_subtable(covered: &[u16], delta: i16) -> Vec<u8> {
+    let mut t = Vec::new();
+    be16(&mut t, 1);
+    be16(&mut t, 6);
+    t.extend(delta.to_be_bytes());
+    t.extend(coverage(covered));
+    t
+}
+
+/// A reverse chaining substitution without context replacing `glyph` by
+/// `substitute`.
+pub fn reverse_subtable(glyph: u16, substitute: u16) -> Vec<u8> {
+    let mut t = Vec::new();
+    for v in [1, 12, 0, 0, 1, substitute] {
+        be16(&mut t, v);
+    }
+    t.extend(coverage(&[glyph]));
+    t
+}
+
 /// Shapes `text` as Latin with the test font, `table` replacing its own of
 /// that tag, at `scale` or else at the font's units per em: glyph ids and
 /// positions.

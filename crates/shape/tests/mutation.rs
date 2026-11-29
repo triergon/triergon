@@ -54,6 +54,29 @@ fn a_cursive_offset_past_32_bits_keeps_its_sign() {
 }
 
 #[test]
+fn an_extension_lookup_reads_only_subtables_of_its_first_type() {
+    // All subtables of an Extension lookup have one type. A forward lookup
+    // passes over a reverse chaining subtable, which replacing `a` by itself
+    // in place would repeat until the work runs out; a reverse lookup passes
+    // over a single substitution, which has no output buffer to write to.
+    let ids = |subtables: &[(u16, Vec<u8>)]| {
+        let gsub = support::extension_gsub(subtables);
+        support::shape_replaced((b"GSUB", gsub), None, "abc")
+            .map(|glyphs| glyphs.iter().map(|g| g.0).collect::<Vec<_>>())
+    };
+    let forward = [
+        (1, support::single_subtable(&[3], 1)),
+        (8, support::reverse_subtable(1, 1)),
+    ];
+    assert_eq!(ids(&forward), Ok(vec![1, 2, 4]));
+    let reverse = [
+        (8, support::reverse_subtable(3, 26)),
+        (1, support::single_subtable(&[1], 1)),
+    ];
+    assert_eq!(ids(&reverse), Ok(vec![1, 2, 26]));
+}
+
+#[test]
 fn the_test_font_shapes_every_text() {
     assert_eq!(exercise(&font()), support::TEXTS.len());
 }

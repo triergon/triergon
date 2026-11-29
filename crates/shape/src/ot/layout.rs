@@ -427,8 +427,10 @@ impl LookupFlags {
 enum Subtables {
     /// All of this type.
     Of(LookupType),
-    /// Extension subtables, each naming its own type.
-    Extension,
+    /// Extension subtables of the type the first one names: all of a
+    /// lookup's have one type (OpenType, "Extension Substitution" and
+    /// "Extension Positioning"), and one naming another is passed over.
+    Extension(u16),
     /// Of an unknown type.
     Unknown,
 }
@@ -448,7 +450,7 @@ impl<'a> Lookup<'a> {
     pub(crate) fn new(stage: Stage, data: Data<'a>) -> Self {
         let kind = data.u16(0);
         let subtables = if kind == stage.extension() {
-            Subtables::Extension
+            Subtables::Extension(data.offset16(6).u16(2))
         } else {
             LookupType::of(stage, kind).map_or(Subtables::Unknown, Subtables::Of)
         };
@@ -462,14 +464,15 @@ impl<'a> Lookup<'a> {
     }
 
     /// The subtable at `index` with its type, read through an extension
-    /// subtable; `None` for an unknown type or an extension of an extension.
+    /// subtable; `None` for an unknown type, an extension of an extension or
+    /// of a type other than the first extension's.
     fn subtable(&self, index: usize) -> Option<(LookupType, Data<'a>)> {
         let data = self.data.offset16(6 + 2 * index);
         match self.subtables {
             Subtables::Of(kind) => Some((kind, data)),
-            Subtables::Extension => {
+            Subtables::Extension(first) => {
                 let inner = data.u16(2);
-                if data.u16(0) != 1 || inner == self.stage.extension() {
+                if data.u16(0) != 1 || inner == self.stage.extension() || inner != first {
                     return None;
                 }
                 Some((LookupType::of(self.stage, inner)?, data.offset32(4)))
