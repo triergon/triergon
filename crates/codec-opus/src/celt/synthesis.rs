@@ -70,38 +70,19 @@ impl Synthesis {
             // of the block is y[K/2 - OVERLAP/2 + t]: the overlap-added head, the
             // unwindowed middle and the windowed tail carried into the next block.
             let (head, middle) = out.split_at_mut(OVERLAP);
-            let (rising, falling) = WINDOW.split_at(HALF);
-            let (head1, head2) = head.split_at_mut(HALF);
-            let (carry1, carry2) = overlap.split_at(HALF);
-            for (((o, &c), &w), &v) in head1
-                .iter_mut()
-                .zip(carry1)
-                .zip(rising)
-                .zip(&d[block - HALF..])
-            {
-                *o = c + w * v;
+            for i in 0..HALF {
+                let opposite = OVERLAP - 1 - i;
+                let v = d[block - HALF + i];
+                head[i] = overlap[i] + WINDOW[i] * v;
+                head[opposite] = overlap[opposite] + WINDOW[opposite] * -v;
             }
-            for (((o, &c), &w), &v) in head2
-                .iter_mut()
-                .zip(carry2)
-                .zip(falling)
-                .zip(d[block - HALF..].iter().rev())
-            {
-                *o = c + w * -v;
+            for (sample, &v) in middle.iter_mut().zip(d[HALF..block - HALF].iter().rev()) {
+                *sample = -v;
             }
-            for (o, &v) in middle.iter_mut().zip(d[HALF..block - HALF].iter().rev()) {
-                *o = -v;
-            }
-            let (tail1, tail2) = overlap.split_at_mut(HALF);
-            for ((o, &w), &v) in tail1
-                .iter_mut()
-                .zip(falling.iter().rev())
-                .zip(d[..HALF].iter().rev())
-            {
-                *o = w * -v;
-            }
-            for ((o, &w), &v) in tail2.iter_mut().zip(rising.iter().rev()).zip(&d[..HALF]) {
-                *o = w * -v;
+            for i in 0..HALF {
+                let v = -d[i];
+                overlap[HALF - 1 - i] = WINDOW[HALF + i] * v;
+                overlap[HALF + i] = WINDOW[HALF - 1 - i] * v;
             }
         }
     }
