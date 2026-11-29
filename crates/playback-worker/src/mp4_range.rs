@@ -112,28 +112,39 @@ pub(crate) fn prepare_edit(
         return Err("encoded edit requires one sample description".into());
     };
     let header = track.header();
-    let configs = [read_configuration(
+    let config = read_configuration(
         track,
         input,
         movie.major_brand(),
         description.index,
         grant,
         cancel,
-    )?];
-    let mut job = EditJob::new_range_playback(
+    )?;
+    project_edits(
         EditContext {
             table,
             edits,
-            stream: &configs[0],
+            stream: &config,
             media_base: header.time_base()?,
             movie_base: movie.header().time_base()?,
         },
-        &configs,
         input,
-        EditLimits::default(),
-    )?;
+        grant,
+        cancel,
+    )
+    .map(Some)
+}
+
+fn project_edits(
+    context: EditContext<'_>,
+    input: &mut InputCursor,
+    grant: u64,
+    cancel: &AtomicBool,
+) -> Result<EncodedEditPlan> {
+    let configs = std::slice::from_ref(context.stream);
+    let mut job = EditJob::new_range_playback(context, configs, input, EditLimits::default())?;
     while job.poll(input, &mut WorkBudget::new(grant), cancel)? != CursorStatus::Ready {}
-    Ok(Some(job.take(input, cancel)?))
+    Ok(job.take(input, cancel)?)
 }
 
 #[derive(Clone, Copy)]
@@ -282,21 +293,18 @@ fn prepare_tracks(
             None
         };
         let plan = if let Some(edits) = edits {
-            let configs = [config.ok_or("missing MP4 edit configuration")?];
-            let mut edit = EditJob::new_range_playback(
+            Some(project_edits(
                 EditContext {
                     table,
                     edits,
-                    stream: &configs[0],
+                    stream: &config.ok_or("missing MP4 edit configuration")?,
                     media_base: header.time_base()?,
                     movie_base,
                 },
-                &configs,
                 input,
-                EditLimits::default(),
-            )?;
-            while edit.poll(input, &mut work(), cancel)? != CursorStatus::Ready {}
-            Some(edit.take(input, cancel)?)
+                WORK,
+                cancel,
+            )?)
         } else {
             None
         };
