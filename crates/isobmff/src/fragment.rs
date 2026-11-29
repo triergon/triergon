@@ -83,6 +83,19 @@ pub struct FragmentContext {
     pub description_count: u32,
 }
 
+/// The nonzero track ID in the first eight bytes of a `tfhd` payload.
+/// Use it to select the track's [`Trex`] before building the fragment.
+/// Fails with [`Error::Truncated`] for a short prefix, or [`Error::Invalid`] for ID 0.
+/// The fragment builder checks the version, flags and optional fields.
+#[inline]
+pub fn tfhd_track_id(payload: &[u8]) -> Result<u32> {
+    let track_id = fields::u32_at(payload, 4)?;
+    if track_id == 0 {
+        return Err(Error::Invalid("zero tfhd track ID"));
+    }
+    Ok(track_id)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Tfhd {
     track_id: u32,
@@ -122,12 +135,8 @@ impl Tfhd {
         let size = read(16)?;
         let sample_flags = read(32)?;
         fields::exact_rows(b, at, 0, 0)?;
-        let track_id = fields::u32_at(b, 4)?;
-        if track_id == 0 {
-            return Err(Error::Invalid("zero tfhd track ID"));
-        }
         Ok(Self {
-            track_id,
+            track_id: tfhd_track_id(b)?,
             base,
             base_is_moof: flags & 0x020000 != 0,
             description,

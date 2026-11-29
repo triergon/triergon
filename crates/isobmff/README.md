@@ -168,7 +168,7 @@ of all tracks in file order through `PhysicalSampleCursor`.
 | Box framing | `boxes::{BoxReader, BoxView, BoxChildren}` |
 | Movie/track headers | `movie::{MovieHeader, TrackHeader, SampleDescription}` |
 | Regular sample tables | `table::SampleTableBuilder` → `table::SampleTable::{cursor, locate, previous_sync}` |
-| Fragments (`moof`/`traf`) | `fragment::{Trex, FragmentBuilder}` → `fragment::{FragmentIndex, OwnedFragmentCursor}` |
+| Fragments (`moof`/`traf`) | `fragment::{tfhd_track_id, Trex, FragmentBuilder}` → `fragment::{FragmentIndex, OwnedFragmentCursor}` |
 | One track, regular + fragments | `interleave::{SourceTrack, TrackSampleCursor}` |
 | All tracks in file order | `interleave::PhysicalSampleCursor::new_with_media_extents` |
 | Payload bytes | `payload::SampleReader::{new, new_with_shared_window, new_terminal_mdat}` |

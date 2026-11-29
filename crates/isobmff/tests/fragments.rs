@@ -3,8 +3,18 @@ use common::{child, fixtures::CASES};
 use triergon_core::{Budget, Error, WorkBudget};
 use triergon_isobmff::{
     BuildStatus, Limits, Next,
-    fragment::{FragmentBuilder, FragmentContext, ImplicitBase, Trex},
+    fragment::{FragmentBuilder, FragmentContext, ImplicitBase, Trex, tfhd_track_id},
 };
+
+#[test]
+fn tfhd_track_id_checks_the_prefix_before_fragment_options() {
+    assert_eq!(tfhd_track_id(&[2, 0, 0, 1, 0, 0, 0]), Err(Error::Truncated));
+    assert_eq!(
+        tfhd_track_id(&[2, 0, 0, 1, 0, 0, 0, 0]),
+        Err(Error::Invalid("zero tfhd track ID"))
+    );
+    assert_eq!(tfhd_track_id(&[2, 0, 0, 1, 0, 0, 0, 42]), Ok(42));
+}
 
 #[test]
 fn sourced_absolute_base_fragments_match_independent_source_facts() {
