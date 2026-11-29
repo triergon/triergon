@@ -26,6 +26,20 @@ use triergon_core::{Result, WorkBudget};
 /// A 16.16 charstring number; sums wrap at 32 bits.
 pub(super) type Fixed = i32;
 
+/// A character-space position in signed 16.16.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CharCoord(pub(super) i32);
+
+impl CharCoord {
+    pub(super) const fn shifted(self, delta: i32) -> Self {
+        Self(self.0.wrapping_add(delta))
+    }
+}
+
+pub(super) type CharPoint = (CharCoord, CharCoord);
+pub(super) const ORIGIN: CharPoint = (CharCoord(0), CharCoord(0));
+
 /// How a glyph's path reaches device space: 16.16 scales, and the blue zones
 /// of its Private DICT when hinting.
 #[derive(Debug)]
@@ -52,8 +66,8 @@ const fn units(p: (Fixed, Fixed)) -> (i32, i32) {
 /// A line or curve waiting to be mapped, by the points after its start.
 #[derive(Clone, Copy, Debug)]
 enum Element {
-    Line((Fixed, Fixed)),
-    Curve([(Fixed, Fixed); 3]),
+    Line(CharPoint),
+    Curve([CharPoint; 3]),
 }
 
 /// The path state of one charstring (a `seac` component has its own) over a
@@ -63,9 +77,9 @@ pub(super) struct Path<'s> {
     scaling: &'s Scaling,
     hints: Hints<'s>,
     /// The current point in character space.
-    current: (Fixed, Fixed),
+    current: CharPoint,
     /// The current subpath's start.
-    start: (Fixed, Fixed),
+    start: CharPoint,
     /// The last point handed to the builder, in device space.
     device: (Fixed, Fixed),
     subpath: Subpath,
@@ -82,12 +96,12 @@ enum Subpath {
 
 impl<'s> Path<'s> {
     /// A path whose stems move up by `origin`, a `seac` accent's offset.
-    pub(super) fn new(scaling: &'s Scaling, origin: Fixed) -> Self {
+    pub(super) fn new(scaling: &'s Scaling, origin: CharCoord) -> Self {
         Self {
             scaling,
-            hints: Hints::new(scaling.blues.as_ref(), origin),
-            current: (0, 0),
-            start: (0, 0),
+            hints: Hints::new(scaling.blues.as_ref(), origin.0),
+            current: ORIGIN,
+            start: ORIGIN,
             device: (0, 0),
             subpath: Subpath::Pending,
             queued: None,
@@ -121,19 +135,19 @@ impl<'s> Path<'s> {
 
     /// A point in device space: y through `map`, or scaled uniformly without
     /// one.
-    fn device_point(&self, map: Option<&HintMap>, p: (Fixed, Fixed)) -> (Fixed, Fixed) {
+    fn device_point(&self, map: Option<&HintMap>, (x, y): CharPoint) -> (Fixed, Fixed) {
         let y = map.map_or_else(
-            || self.scaling.y.apply(p.1),
-            |map| map.map(p.1, self.scaling.y).0,
+            || self.scaling.y.apply(y.0),
+            |map| map.map(y.0, self.scaling.y).0,
         );
-        (self.scaling.x.apply(p.0), y)
+        (self.scaling.x.apply(x.0), y)
     }
 
     /// Moves to `to`, closing the open subpath; a new hint mask takes effect.
     pub(super) fn move_to(
         &mut self,
         b: &mut impl Contours,
-        to: (Fixed, Fixed),
+        to: CharPoint,
         work: &mut WorkBudget,
     ) -> Result<()> {
         self.close(b, work)?;
@@ -151,7 +165,7 @@ impl<'s> Path<'s> {
     pub(super) fn line_to(
         &mut self,
         b: &mut impl Contours,
-        to: (Fixed, Fixed),
+        to: CharPoint,
         work: &mut WorkBudget,
     ) -> Result<()> {
         // A new mask takes effect after the queued element, and not at a
@@ -172,9 +186,9 @@ impl<'s> Path<'s> {
     pub(super) fn curve_to(
         &mut self,
         b: &mut impl Contours,
-        c1: (Fixed, Fixed),
-        c2: (Fixed, Fixed),
-        to: (Fixed, Fixed),
+        c1: CharPoint,
+        c2: CharPoint,
+        to: CharPoint,
         work: &mut WorkBudget,
     ) -> Result<()> {
         self.queue(b, Element::Curve([c1, c2, to]), work)?;
@@ -231,7 +245,7 @@ impl<'s> Path<'s> {
         &mut self,
         b: &mut impl Contours,
         element: Element,
-        next: (Fixed, Fixed),
+        next: CharPoint,
         close: bool,
     ) -> Result<()> {
         let map = self.hints.current();
@@ -388,5 +402,16 @@ impl Contours for Builder<'_> {
             o.end_contour()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CharCoord;
+
+    #[test]
+    fn character_coordinates_wrap_on_both_sides_of_the_signed_range() {
+        assert_eq!(CharCoord(i32::MAX).shifted(1), CharCoord(i32::MIN));
+        assert_eq!(CharCoord(i32::MIN).shifted(-1), CharCoord(i32::MAX));
     }
 }

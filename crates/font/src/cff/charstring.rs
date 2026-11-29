@@ -44,7 +44,7 @@
 //! Bytes decode into [`Token`]s first; each operator family has its own handler.
 
 use super::dict::{CFF_OPERANDS, CFF2_OPERANDS, Stack};
-use super::path::{Builder, Contours, Fixed, Path, Scaling};
+use super::path::{Builder, CharCoord, CharPoint, Contours, Fixed, ORIGIN, Path, Scaling};
 use super::{Cff, Private, Version};
 use crate::Limits;
 use crate::fixed::{div_fix, mul_fix, sqrt_fixed};
@@ -134,7 +134,7 @@ pub(super) trait Observe {
     /// A line or curve from the current point through `points`, in 16.16
     /// charstring coordinates.
     #[inline(always)]
-    fn draw(&mut self, _from: (Fixed, Fixed), _points: &[(Fixed, Fixed)]) {}
+    fn draw(&mut self, _from: CharPoint, _points: &[CharPoint]) {}
 }
 
 impl Observe for () {}
@@ -169,7 +169,7 @@ pub(super) struct Bounds {
 }
 
 impl Bounds {
-    fn add(&mut self, (x, y): (Fixed, Fixed)) {
+    fn add(&mut self, (CharCoord(x), CharCoord(y)): CharPoint) {
         let b = self.bounds.get_or_insert(CharstringBounds {
             x_min: x,
             y_min: y,
@@ -188,7 +188,7 @@ impl Observe for Bounds {
         self.open = false;
     }
 
-    fn draw(&mut self, from: (Fixed, Fixed), points: &[(Fixed, Fixed)]) {
+    fn draw(&mut self, from: CharPoint, points: &[CharPoint]) {
         if !self.open {
             self.open = true;
             self.add(from);
@@ -292,8 +292,8 @@ struct Seac {
 
 /// The current point and the path under construction.
 struct Pen<'s> {
-    x: Fixed,
-    y: Fixed,
+    x: CharCoord,
+    y: CharCoord,
     path: Path<'s>,
 }
 
@@ -338,15 +338,15 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
 
     fn top_glyph(&mut self, glyph: u32) -> Result<()> {
         match self.cff.version() {
-            Version::Cff1 => self.glyph::<CFF_OPERANDS, false>(glyph, (0, 0), true),
-            Version::Cff2 => self.glyph::<CFF2_OPERANDS, true>(glyph, (0, 0), true),
+            Version::Cff1 => self.glyph::<CFF_OPERANDS, false>(glyph, ORIGIN, true),
+            Version::Cff2 => self.glyph::<CFF2_OPERANDS, true>(glyph, ORIGIN, true),
         }
     }
 
     fn glyph<const N: usize, const CFF2: bool>(
         &mut self,
         glyph: u32,
-        origin: (Fixed, Fixed),
+        origin: CharPoint,
         top: bool,
     ) -> Result<()> {
         let charstring = self.cff.charstrings.get(self.table, glyph)?;
@@ -374,7 +374,10 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 return Err(Error::Invalid("seac inside seac or in a CID-keyed font"));
             }
             // FreeType draws the accent, at its offset, before the base.
-            for (code, at) in [(seac.accent, (seac.dx, seac.dy)), (seac.base, (0, 0))] {
+            for (code, at) in [
+                (seac.accent, (CharCoord(seac.dx), CharCoord(seac.dy))),
+                (seac.base, ORIGIN),
+            ] {
                 let code = usize::try_from(to_int(code))
                     .ok()
                     .filter(|&c| c < 256)
@@ -578,8 +581,8 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         };
         s.stack.clear();
         let pen = &mut s.pen;
-        pen.x = pen.x.wrapping_add(dx);
-        pen.y = pen.y.wrapping_add(dy);
+        pen.x = pen.x.shifted(dx);
+        pen.y = pen.y.shifted(dy);
         self.observer.move_to();
         pen.path
             .move_to(&mut self.builder, (pen.x, pen.y), self.work)
@@ -735,17 +738,17 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
 
     fn line_by(&mut self, pen: &mut Pen<'_>, dx: Fixed, dy: Fixed) -> Result<()> {
         let from = (pen.x, pen.y);
-        pen.x = pen.x.wrapping_add(dx);
-        pen.y = pen.y.wrapping_add(dy);
+        pen.x = pen.x.shifted(dx);
+        pen.y = pen.y.shifted(dy);
         self.observer.draw(from, &[(pen.x, pen.y)]);
         pen.path
             .line_to(&mut self.builder, (pen.x, pen.y), self.work)
     }
 
     fn curve_by(&mut self, pen: &mut Pen<'_>, d: [Fixed; 6]) -> Result<()> {
-        let c1 = (pen.x.wrapping_add(d[0]), pen.y.wrapping_add(d[1]));
-        let c2 = (c1.0.wrapping_add(d[2]), c1.1.wrapping_add(d[3]));
-        let end = (c2.0.wrapping_add(d[4]), c2.1.wrapping_add(d[5]));
+        let c1 = (pen.x.shifted(d[0]), pen.y.shifted(d[1]));
+        let c2 = (c1.0.shifted(d[2]), c1.1.shifted(d[3]));
+        let end = (c2.0.shifted(d[4]), c2.1.shifted(d[5]));
         self.observer.draw((pen.x, pen.y), &[c1, c2, end]);
         (pen.x, pen.y) = end;
         pen.path.curve_to(&mut self.builder, c1, c2, end, self.work)
