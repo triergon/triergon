@@ -185,7 +185,7 @@ pub struct Reader {
     phase: Phase,
     entries: Entries,
     /// The bytes cue ranges point into: SubRip text, or the source for WebVTT.
-    // Carrying text in a separate publish phase with a retryable seal adds 12.98% instructions on a short UTF-16 document.
+    // Carrying text in the output phase adds 4.14% instructions on a refused UTF-16 WebVTT document.
     text: Option<Bytes>,
     /// A converted document's line ends ([`Reader::line_ends`]).
     #[cfg(feature = "reference-trace")]
