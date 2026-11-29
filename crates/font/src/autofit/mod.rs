@@ -31,7 +31,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::fixed::wrap32::{pix_ceil, pix_round, to_i32, wrap};
 use crate::sized::linear_advance;
-use hints::{GlyphHints, HintScales};
+use hints::{GlyphHints, HintScales, PixelPosition};
 use latin::Scope;
 use style::{Coverage, WritingSystem};
 use tables::{ADJUSTMENTS, STYLES};
@@ -196,6 +196,20 @@ struct GlyphLoad<'a> {
     hinter: Hinter,
 }
 
+struct PhantomPoints {
+    left: PixelPosition,
+    right: PixelPosition,
+}
+
+impl PhantomPoints {
+    const fn unshifted(advance: i64) -> Self {
+        Self {
+            left: PixelPosition::ZERO,
+            right: PixelPosition::from_bits(advance),
+        }
+    }
+}
+
 impl Autofit {
     pub(crate) const fn new(budget: Budget) -> Self {
         Self {
@@ -348,9 +362,9 @@ impl Autofit {
         let pp = self.with_scratch(|scratch| {
             load.hint(&mut scratch.hints, units, outline, Scope::Outline, work)
         })?;
-        if pp.0 != 0 {
+        if pp.left != PixelPosition::ZERO {
             // The left phantom point moves to the origin.
-            let dx = to_i32(pp.0);
+            let dx = to_i32(pp.left.bits());
             for p in outline.points_mut() {
                 p.point.x = p.point.x.wrapping_sub(dx);
             }
@@ -392,7 +406,7 @@ impl Autofit {
         if !matches!(load.hinter, Hinter::Latin(_)) {
             let units = font.unscaled_advances(glyph, work)?;
             let pp2x = scaler.scales.x.pixels(units.horizontal);
-            return Ok(load.advances(units, (0, pix_round(pp2x))));
+            return Ok(load.advances(units, PhantomPoints::unshifted(pix_round(pp2x))));
         }
         self.with_scratch(|scratch| {
             let units = load.load_units(&mut scratch.outline, work)?;
@@ -442,11 +456,11 @@ impl GlyphLoad<'_> {
         outline: &mut Outline,
         scope: Scope,
         work: &mut WorkBudget,
-    ) -> Result<(i64, i64)> {
+    ) -> Result<PhantomPoints> {
         let scale = self.hinter.scales(self.scaler);
         let pp2x = scale.x.pixels(units.horizontal);
         if outline.is_empty() {
-            return Ok((0, pp2x));
+            return Ok(PhantomPoints::unshifted(pp2x));
         }
         if matches!(self.hinter, Hinter::Latin(_) | Hinter::Cjk(_)) {
             hints.reload(outline, scale, self.font.units_per_em(), work)?;
@@ -456,7 +470,7 @@ impl GlyphLoad<'_> {
             Hinter::Cjk(metrics) => {
                 cjk::apply(hints, metrics, work)?;
                 hints.save(outline);
-                return Ok((0, pix_round(pp2x)));
+                return Ok(PhantomPoints::unshifted(pix_round(pp2x)));
             }
             Hinter::Dummy => {
                 // The dummy writing system only scales the points.
@@ -466,7 +480,7 @@ impl GlyphLoad<'_> {
                         p.point.y = to_i32(scale.y.pixels(i64::from(p.point.y)));
                     }
                 }
-                return Ok((0, pix_round(pp2x)));
+                return Ok(PhantomPoints::unshifted(pix_round(pp2x)));
             }
             Hinter::Indic => return Err(Error::Unsupported("the Indic auto-hinter")),
         };
@@ -484,7 +498,7 @@ impl GlyphLoad<'_> {
             .edges
             .as_slice();
         let [first, .., last] = edges else {
-            return Ok((0, pix_round(pp2x)));
+            return Ok(PhantomPoints::unshifted(pix_round(pp2x)));
         };
         let old_rsb = wrap(pp2x - last.opos.bits());
         let old_lsb = first.opos.bits();
@@ -506,7 +520,10 @@ impl GlyphLoad<'_> {
         if pp2x <= last.pos.bits() && old_rsb > 0 {
             pp2x = wrap(pp2x + 64);
         }
-        Ok((pp1x, pp2x))
+        Ok(PhantomPoints {
+            left: PixelPosition::from_bits(pp1x),
+            right: PixelPosition::from_bits(pp2x),
+        })
     }
 
     /// The advances of the hinted load, rounded to whole pixels, from the
@@ -515,14 +532,14 @@ impl GlyphLoad<'_> {
     /// share one advance, the scaled advance; else the distance between the
     /// phantom points, an advance of zero staying zero; and the vertical
     /// advance scaled by the writing system's vertical scale.
-    fn advances(&self, units: Advances, (pp1x, pp2x): (i64, i64)) -> (i64, i64) {
+    fn advances(&self, units: Advances, points: PhantomPoints) -> (i64, i64) {
         let HintScales { x, y } = self.hinter.scales(self.scaler);
         let digits_same = self.hinter.digits_have_same_width();
         let digit = self.globals.coverage.entry(self.glyph.0).is_digit();
         let horizontal = if self.globals.fixed_pitch || (digit && digits_same) {
             x.pixels(units.horizontal)
         } else if units.horizontal != 0 {
-            pp2x - pp1x
+            points.right.distance_from(points.left).bits()
         } else {
             0
         };
