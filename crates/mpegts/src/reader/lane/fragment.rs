@@ -153,6 +153,19 @@ impl Incomplete {
         matches!(self.stage, FragmentStage::Copy { .. }) && self.piece == pieces
     }
 
+    fn span_overlap(&self, piece_start: u64, span_len: usize) -> Result<(u64, usize)> {
+        let begin = piece_start
+            .checked_add(self.span_start as u64)
+            .ok_or(Error::Overflow)?;
+        let end = begin.checked_add(span_len as u64).ok_or(Error::Overflow)?;
+        let start = self.range.start.max(begin);
+        let count = self.range.end.min(end).saturating_sub(start);
+        Ok((
+            start - begin,
+            usize::try_from(count).map_err(|_| Error::Overflow)?,
+        ))
+    }
+
     fn scan(
         &mut self,
         mut span: Option<usize>,
@@ -172,21 +185,8 @@ impl Incomplete {
             if let Some(index) = span {
                 if let Some(payload) = pes.spans().get(index) {
                     let length = payload.as_ref().len();
-                    let begin = piece
-                        .range
-                        .start
-                        .checked_add(self.span_start as u64)
-                        .ok_or(Error::Overflow)?;
-                    let end = begin.checked_add(length as u64).ok_or(Error::Overflow)?;
-                    let count = self
-                        .range
-                        .end
-                        .min(end)
-                        .saturating_sub(self.range.start.max(begin));
-                    self.covered = self
-                        .covered
-                        .checked_add(usize::try_from(count).map_err(|_| Error::Overflow)?)
-                        .ok_or(Error::Overflow)?;
+                    let (_, count) = self.span_overlap(piece.range.start, length)?;
+                    self.covered = self.covered.checked_add(count).ok_or(Error::Overflow)?;
                     self.span_start = self.span_start.checked_add(length).ok_or(Error::Overflow)?;
                     span = Some(index + 1);
                 } else {
@@ -282,17 +282,7 @@ impl Incomplete {
                 continue;
             };
             let bytes = span.as_ref();
-            let begin = piece
-                .range
-                .start
-                .checked_add(self.span_start as u64)
-                .ok_or(Error::Overflow)?;
-            let end = begin
-                .checked_add(bytes.len() as u64)
-                .ok_or(Error::Overflow)?;
-            let start = self.range.start.max(begin);
-            let length = usize::try_from(self.range.end.min(end).saturating_sub(start))
-                .map_err(|_| Error::Overflow)?;
+            let (offset, length) = self.span_overlap(piece.range.start, bytes.len())?;
             if self.copied == length {
                 if !work.try_charge(1) {
                     return Ok(None);
@@ -311,7 +301,7 @@ impl Incomplete {
             if count == 0 {
                 return Ok(None);
             }
-            let at = usize::try_from(start - begin).map_err(|_| Error::Overflow)? + self.copied;
+            let at = usize::try_from(offset).map_err(|_| Error::Overflow)? + self.copied;
             self.buffer.try_extend_from_slice(&bytes[at..at + count])?;
             self.copied += count;
         }
