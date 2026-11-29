@@ -135,7 +135,8 @@ pub enum StartupNal {
     Supplemental,
 }
 
-/// Classifies a base-layer NAL of a sample; `Unsupported` for other NALs.
+/// Classifies a base-layer NAL of a sample using its parsed `header`.
+/// Fails with `Unsupported` for other NALs or `Truncated` for a short slice.
 pub fn startup_nal(nal: &[u8], header: NalHeader) -> Result<StartupNal> {
     match header {
         NalHeader::Hevc {
@@ -143,7 +144,8 @@ pub fn startup_nal(nal: &[u8], header: NalHeader) -> Result<StartupNal> {
             layer_id: 0,
             temporal_id_plus_one: 1,
         } if is_slice(kind) => {
-            let (first, pps) = read_slice_prefix(&nal[2..], kind)?;
+            let payload = nal.get(2..).ok_or(Error::Truncated)?;
+            let (first, pps) = read_slice_prefix(payload, kind)?;
             Ok(StartupNal::Picture {
                 first,
                 random_access: kind >= BLA_W_LP,
@@ -162,6 +164,14 @@ pub fn startup_nal(nal: &[u8], header: NalHeader) -> Result<StartupNal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_slice_requires_the_supplied_nal_header_bytes() {
+        let header = NalHeader::parse(Codec::Hevc, &[38, 1]).unwrap();
+        for short in [&[][..], &[38][..]] {
+            assert!(matches!(startup_nal(short, header), Err(Error::Truncated)));
+        }
+    }
 
     #[test]
     fn startup_accepts_only_identical_parameter_set_repeats() {
