@@ -154,12 +154,15 @@ handoffs replay the prefix and continue from the original source. Calling
 | MP4 / MOV | `mp4::Mp4Open` (`new`, `new_progressive`, `new_recovery`, `with_timing_policy`), `mp4::Mp4IndexJob`, `Engine::mp4`, `Engine::mp4_progressive`, `compat::mov::{index, index_front, index_encoded_range, open_front, forward_encoded_edits}`, `mp4::Mp4RangeOpen` / `Mp4RangePlayer` |
 | MP4 seek | `Player::prepare_mp4_sync_seek` / `apply_mp4_sync_seek`, `prepare_mp4_demux_seek` / `apply_mp4_demux_seek`, progressive variants, `PreparedMp4::movie_seek` with `MovieSeekCommand::{demux_seek, sync_seek}` |
 | MP4 catalogue replacement | `mp4::Mp4Catalogue`, `Player::prepare_mp4_catalogue` / `replace_mp4_catalogue` |
-| TS / M2TS | `Engine::ts`, `Engine::ts_entities`; demux PES of selected PIDs (1 to 0x1ffe, at most `compat::pes::MAXIMUM_SELECTIONS`) or of a segment's own tracks: `compat::pes::{open, open_segment, open_private_audio}`, `compat::pes::startup::Startup` for bound M2TS startup and program playback |
+| TS / M2TS | `Engine::ts`, `Engine::ts_entities`; demux PES of selected PIDs (1 to 0x1ffe, at most `compat::pes::MAXIMUM_SELECTIONS`) or of a segment's own tracks: `compat::pes::{open, open_segment}`, `compat::pes::startup::Startup` for bound M2TS startup and program playback |
 | PES feed | `pes_feed`: the feeds [`triergon-hls`](../hls/README.md) reads HLS segments (`SegmentFeed`) and progressive TS188 input (`ProgressiveFeed`) from |
 | Sink handoff | `pump::{Pump, Sink, CatalogueSink, Feed}` |
 
 Matroska feeds, packet bridges and subtitle receivers over these outputs are in
 [`triergon-bridge`](../bridge/README.md).
+
+To select a private-audio PID, pass `PidSelection::private_audio(pid, carriage)`
+to `compat::pes::open`. Each active program map must admit that carriage.
 
 `pes_feed::SegmentFeed` reads an independent TS188 segment over an input
 cursor. Its event slot receives owned PES payloads and source events.

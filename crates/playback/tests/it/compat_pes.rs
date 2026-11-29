@@ -4,7 +4,6 @@ use triergon_core::{Budget, Bytes, Error as C, InputCursor, SourceCapabilities, 
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
 use triergon_playback::ByteSource;
-use triergon_playback::compat::pes::PrivateAudioSelection;
 use triergon_playback::{SourceOwner, *};
 
 #[test]
@@ -302,12 +301,13 @@ fn private_audio_player(
         64,
     )
     .unwrap();
-    let engine = compat::pes::open_private_audio(
+    let engine = compat::pes::open(
         input,
         1,
         triergon_mpegts::ParseLimits::default(),
         SourceTimePolicy::RelativeEpochZero,
-        PrivateAudioSelection { pid: 257, carriage },
+        triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        &[compat::pes::PidSelection::private_audio(257, carriage)],
     )
     .unwrap();
     let source = SourceOwner::new(
@@ -453,27 +453,23 @@ fn private_audio_policy_and_pid_selection_replay_the_same_packets_after_seek() {
             random_access: true,
         };
         let io = byte_input(&pool(), ID, raw, 188, capabilities, 188).unwrap();
-        let audio = PrivateAudioSelection {
-            pid: 257,
-            carriage: triergon_mpegts::compat::pes::PrivateAudioCarriage::DvbAc3Tag,
-        };
-        let limits = triergon_mpegts::ParseLimits::default();
-        let clock = SourceTimePolicy::RelativeEpochZero;
-        let engine = if general {
-            compat::pes::open(
-                io.input,
-                1,
-                limits,
-                clock,
-                triergon_mpegts::psi::DescriptorNamespace::Unspecified,
-                &[compat::pes::PidSelection {
-                    pid: audio.pid,
-                    carriage: compat::pes::Carriage::PrivateAudio(audio.carriage),
-                }],
-            )
+        let carriage = triergon_mpegts::compat::pes::PrivateAudioCarriage::DvbAc3Tag;
+        let selection = if general {
+            compat::pes::PidSelection {
+                pid: 257,
+                carriage: compat::pes::Carriage::PrivateAudio(carriage),
+            }
         } else {
-            compat::pes::open_private_audio(io.input, 1, limits, clock, audio)
-        }
+            compat::pes::PidSelection::private_audio(257, carriage)
+        };
+        let engine = compat::pes::open(
+            io.input,
+            1,
+            triergon_mpegts::ParseLimits::default(),
+            SourceTimePolicy::RelativeEpochZero,
+            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            &[selection],
+        )
         .unwrap();
         let mut player =
             Player::new(engine, io.source, Selection::All, PlayerPolicy::default()).unwrap();

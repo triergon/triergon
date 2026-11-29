@@ -33,7 +33,7 @@ mod worker {
         compat::{
             mov,
             pes::{
-                self, Carriage, PidSelection, PrivateAudioSelection,
+                self, Carriage, PidSelection,
                 startup::{Startup, StartupStep},
             },
         },
@@ -1192,15 +1192,13 @@ mod worker {
                     },
                 ],
             ) if format == PacketFormat::Ts188 => {
-                let engine = pes::open_private_audio(
+                let engine = pes::open(
                     selected.input,
                     1,
                     limits,
                     policy,
-                    PrivateAudioSelection {
-                        pid: *pid,
-                        carriage: *carriage,
-                    },
+                    DescriptorNamespace::Unspecified,
+                    &[PidSelection::private_audio(*pid, *carriage)],
                 )?;
                 new_player(engine, selected.source, Selection::All, Pathway::Direct)?
             }
