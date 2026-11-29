@@ -11,6 +11,18 @@ use crate::{AudioFrame, ChannelLayout, DecodeError, Speaker};
 use triergon_codec::Error;
 use triergon_codec::SampleFormat;
 
+/// The output plane for each coded slot and for the LFE signal.
+pub(super) struct OutputPlanes {
+    pub(super) channels: [usize; MAX_SLOTS],
+    pub(super) lfe: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum PlaneSource {
+    Channel(u8),
+    Lfe,
+}
+
 impl Synthesis {
     /// Charges synthesis scratch, then saves the predictor history and resets filter
     /// banks on output rate changes.
@@ -148,21 +160,24 @@ impl Synthesis {
         f: &CoreFrame<'_>,
         xch: bool,
         have_x96: bool,
-    ) -> Result<([usize; MAX_SLOTS], Option<usize>), DecodeError> {
+    ) -> Result<OutputPlanes, DecodeError> {
         let (h, set) = (&f.h, &f.set);
         let nsamples = h.blocks * if have_x96 { 64 } else { 32 };
-        let mut order = [(Speaker::FrontLeft, None); MAX_SLOTS + 1];
+        let mut order = [(Speaker::FrontLeft, PlaneSource::Lfe); MAX_SLOTS + 1];
         let mut n = 0;
         for (ch, &sp) in f.speakers.iter().enumerate() {
-            order[n] = (sp, Some(ch as u8));
+            order[n] = (sp, PlaneSource::Channel(ch as u8));
             n += 1;
         }
         if xch {
-            order[n] = (Speaker::BackCenter, Some(set.channels as u8));
+            order[n] = (
+                Speaker::BackCenter,
+                PlaneSource::Channel(set.channels as u8),
+            );
             n += 1;
         }
         if h.lfe_mode != LfeInterpolation::Off {
-            order[n] = (Speaker::LowFrequency, None);
+            order[n] = (Speaker::LowFrequency, PlaneSource::Lfe);
             n += 1;
         }
         let order = &mut order[..n];
@@ -180,13 +195,15 @@ impl Synthesis {
         out.layout = ChannelLayout::new(order.iter().map(|e| e.0))
             .ok_or(DecodeError::Invalid("more than 16 output planes"))?;
         for (i, &(_, src)) in order.iter().enumerate() {
-            if let Some(channel) = src {
-                plane_of[usize::from(channel)] = i;
-            } else {
-                lfe_plane = Some(i);
+            match src {
+                PlaneSource::Channel(channel) => plane_of[usize::from(channel)] = i,
+                PlaneSource::Lfe => lfe_plane = Some(i),
             }
         }
-        Ok((plane_of, lfe_plane))
+        Ok(OutputPlanes {
+            channels: plane_of,
+            lfe: lfe_plane,
+        })
     }
 }
 

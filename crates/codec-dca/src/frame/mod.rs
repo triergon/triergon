@@ -283,7 +283,7 @@ impl FrameDecoder {
         };
         let have_x96 = x96.is_some();
         // Charge all output and synthesis storage before committing any more history.
-        let (plane_of, lfe_plane) = self.synthesis.output_layout(out, &f, xch, have_x96)?;
+        let planes = self.synthesis.output_layout(out, &f, xch, have_x96)?;
         let mut x96 = x96
             .map(|frame| {
                 frame
@@ -312,7 +312,7 @@ impl FrameDecoder {
             &f,
             nslots,
             x96.map(|(ready, _)| ready),
-            &plane_of,
+            &planes.channels,
         );
         if let Some(noise) = next_noise {
             self.x96.noise = noise;
@@ -330,7 +330,7 @@ impl FrameDecoder {
             },
             max_blocks: f.max_blocks,
         });
-        if let Some(lp) = lfe_plane {
+        if let Some(lp) = planes.lfe {
             self.synthesis
                 .synthesize_lfe(out, lp, &f, have_x96, self.policy);
         }
