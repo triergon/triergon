@@ -374,11 +374,10 @@ impl StreamTail {
         let used = samples - self.len;
         let kept = produced - used;
         for (plane, tail) in pcm.iter_mut().zip(&mut self.samples) {
-            let mut next = [0.0; MAX_HELD];
-            next[..kept].copy_from_slice(&plane[used..produced]);
+            plane.copy_within(used..produced, samples);
             plane.copy_within(..used, self.len);
             plane[..self.len].copy_from_slice(&tail[..self.len]);
-            *tail = next;
+            tail[..kept].copy_from_slice(&plane[samples..samples + kept]);
         }
         self.len = kept;
     }
