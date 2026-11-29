@@ -25,9 +25,8 @@ mod subframe;
 
 pub use error::DecodeError;
 pub use output::IntegerFrame;
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
+pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, CrcPolicy, Error, Speaker};
 
-use compat::ffmpeg::CrcPolicy;
 use frame::FrameDecoder;
 use output::FloatOutput;
 use stream::Stream;

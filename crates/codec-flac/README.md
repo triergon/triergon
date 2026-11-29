@@ -56,7 +56,7 @@ channel counts that change between frames.
 - LPC prediction accumulates in 32 bits when RFC 9639 section 9.2.5's bound
   (sample bits + coefficient precision + log2 order <= 32) allows it, else in 64 bits;
   fixed predictors always use 32-bit arithmetic, which is exact modulo 2^32.
-- The default CRC policy, `compat::ffmpeg::CrcPolicy::Ignore`, leaves
+- The default CRC policy, `CrcPolicy::Ignore`, leaves
   `FrameInfo::crc_ok` unset. `Report` checks the CRC-16 and sets that field on
   decoded frames. `Reject` returns `DecodeError::CrcMismatch` when the check fails.
 - A frame whose sample size differs from STREAMINFO's (or, without one, from the

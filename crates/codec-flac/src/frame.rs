@@ -1,5 +1,5 @@
 //! One frame (RFC 9639 section 9): header, subframes, padding and CRC-16.
-use crate::compat::ffmpeg::CrcPolicy;
+use crate::CrcPolicy;
 use crate::output::Output;
 use crate::sample::Sample;
 use crate::scratch::Scratch;
@@ -24,7 +24,7 @@ impl FrameDecoder {
     pub(crate) fn new(stream: Stream, budget: &Budget) -> Self {
         FrameDecoder {
             stream,
-            crc: CrcPolicy::default(),
+            crc: CrcPolicy::Ignore,
             scratch: Scratch::new(budget),
         }
     }
