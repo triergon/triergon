@@ -143,25 +143,20 @@ impl<'a> HevcAnnexBJob<'a> {
         cancel: &AtomicBool,
     ) -> Result<BuildStep<HevcAnnexBAccessUnit<'a>>> {
         let width = usize::from(self.config.record.sample_length_size().bytes());
-        Ok(
-            match self.scan.step(
+        Ok(self
+            .scan
+            .step(
                 Codec::Hevc,
                 width,
                 self.config.parameter_bytes,
                 work,
                 cancel,
-            )? {
-                BuildStep::Ready((random_access, bytes)) => {
-                    BuildStep::Ready(HevcAnnexBAccessUnit {
-                        config: self.config,
-                        sample: self.sample,
-                        random_access,
-                        bytes,
-                    })
-                }
-                BuildStep::Yield => BuildStep::Yield,
-                BuildStep::Complete => BuildStep::Complete,
-            },
-        )
+            )?
+            .map(|(random_access, bytes)| HevcAnnexBAccessUnit {
+                config: self.config,
+                sample: self.sample,
+                random_access,
+                bytes,
+            }))
     }
 }

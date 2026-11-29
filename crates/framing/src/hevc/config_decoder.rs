@@ -124,13 +124,7 @@ impl HvcDecoderConfigWriter {
                     if let Ok(BuildStep::Ready(_) | BuildStep::Complete) = result {
                         self.state = State::Source(None);
                     }
-                    return result.map(|step| match step {
-                        BuildStep::Ready(o) => {
-                            BuildStep::Ready(HvcDecoderConfigOutput::Converted(o))
-                        }
-                        BuildStep::Yield => BuildStep::Yield,
-                        BuildStep::Complete => BuildStep::Complete,
-                    });
+                    return result.map(|step| step.map(HvcDecoderConfigOutput::Converted));
                 }
                 State::Source(source) => {
                     let Some(input) = source.as_ref() else {

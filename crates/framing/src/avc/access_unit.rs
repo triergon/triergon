@@ -146,20 +146,14 @@ impl<'a> AvcAnnexBJob<'a> {
         cancel: &AtomicBool,
     ) -> Result<BuildStep<AvcAnnexBAccessUnit<'a>>> {
         let width = usize::from(self.config.record.sample_length_size().bytes());
-        Ok(
-            match self
-                .scan
-                .step(Codec::Avc, width, self.config.parameter_bytes, work, cancel)?
-            {
-                BuildStep::Ready((idr, bytes)) => BuildStep::Ready(AvcAnnexBAccessUnit {
-                    config: self.config,
-                    sample: self.sample,
-                    idr,
-                    bytes,
-                }),
-                BuildStep::Yield => BuildStep::Yield,
-                BuildStep::Complete => BuildStep::Complete,
-            },
-        )
+        Ok(self
+            .scan
+            .step(Codec::Avc, width, self.config.parameter_bytes, work, cancel)?
+            .map(|(idr, bytes)| AvcAnnexBAccessUnit {
+                config: self.config,
+                sample: self.sample,
+                idr,
+                bytes,
+            }))
     }
 }

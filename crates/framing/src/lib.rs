@@ -215,6 +215,16 @@ pub enum BuildStep<T> {
     Complete,
 }
 
+impl<T> BuildStep<T> {
+    fn map<U>(self, ready: impl FnOnce(T) -> U) -> BuildStep<U> {
+        match self {
+            Self::Ready(value) => BuildStep::Ready(ready(value)),
+            Self::Yield => BuildStep::Yield,
+            Self::Complete => BuildStep::Complete,
+        }
+    }
+}
+
 /// Drives a framing job to its next output, supplying 1,048,576 work units per
 /// poll. Returns `None` on completion and propagates the job's errors.
 pub fn run_build<T>(
