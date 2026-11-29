@@ -133,7 +133,7 @@ fn source(root: &Path, origin: &str, pin: &str, fate: bool) -> Result<PathBuf> {
     }
 }
 
-pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus) -> Result<()> {
+pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> Result<()> {
     let recipes = json::read(&root.join(SOURCES))?;
     let rows = recipes
         .get("sources")
@@ -151,30 +151,32 @@ pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus) -> Result<()> {
         let pin = text("sha256")?;
         let origin = text("source")?;
         let fate = origin.starts_with("av1/");
-        let output = corpus.directory.join(&file);
-        if !output.is_file() {
-            let input = source(root, origin, text("source_sha256")?, fate)?;
-            let temporary = output.with_extension(format!("{}.partial", std::process::id()));
-            let mut ffmpeg = Command::new(root.join(super::DECODER));
-            ffmpeg.args(["-nostdin", "-v", "error", "-y"]);
-            if let Some(format) = entry.get("format").and_then(Value::as_str) {
-                ffmpeg.args(["-f", format]);
+        if prepare {
+            let output = corpus.directory.join(&file);
+            if !output.is_file() {
+                let input = source(root, origin, text("source_sha256")?, fate)?;
+                let temporary = output.with_extension(format!("{}.partial", std::process::id()));
+                let mut ffmpeg = Command::new(root.join(super::DECODER));
+                ffmpeg.args(["-nostdin", "-v", "error", "-y"]);
+                if let Some(format) = entry.get("format").and_then(Value::as_str) {
+                    ffmpeg.args(["-f", format]);
+                }
+                let result = crate::process::run(
+                    ffmpeg
+                        .arg("-i")
+                        .arg(input)
+                        .args(["-map", "0:v:0", "-c", "copy", "-f", "ivf"])
+                        .arg(&temporary),
+                )
+                .and_then(|()| super::verify_hash(&temporary, pin))
+                .and_then(|()| fs::rename(&temporary, &output).map_err(|e| e.to_string()));
+                if result.is_err() {
+                    let _ = fs::remove_file(&temporary);
+                    result?;
+                }
             }
-            let result = crate::process::run(
-                ffmpeg
-                    .arg("-i")
-                    .arg(input)
-                    .args(["-map", "0:v:0", "-c", "copy", "-f", "ivf"])
-                    .arg(&temporary),
-            )
-            .and_then(|()| super::verify_hash(&temporary, pin))
-            .and_then(|()| fs::rename(&temporary, &output).map_err(|e| e.to_string()));
-            if result.is_err() {
-                let _ = fs::remove_file(&temporary);
-                result?;
-            }
+            super::verify_hash(&output, pin)?;
         }
-        super::verify_hash(&output, pin)?;
         let (profile, rights) = if fate {
             ("fate", "fetched-not-redistributed")
         } else {

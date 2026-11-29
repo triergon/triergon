@@ -19,7 +19,127 @@ const FOLDS: &[&str] = &[
 
 type R<T> = Result<T, String>;
 
-fn rows(root: &Path, id: &str) -> R<Value> {
+enum Author {
+    Python,
+    Nal,
+    Configuration,
+    Streams,
+    Matroska,
+    BmffIndex,
+    BmffPackets,
+    BmffSeek,
+}
+
+impl Author {
+    fn for_feature(id: &str) -> Self {
+        use crate::{framing_views, isobmff_views, matroska_views};
+
+        if framing_views::nal::IDS.contains(&id) {
+            Self::Nal
+        } else if framing_views::config::IDS.contains(&id) {
+            Self::Configuration
+        } else if framing_views::stream_feature(id) {
+            Self::Streams
+        } else if matroska_views::IDS.contains(&id) {
+            Self::Matroska
+        } else if isobmff_views::index::IDS.contains(&id) {
+            Self::BmffIndex
+        } else {
+            match id {
+                "mov-run-recovery" => Self::BmffPackets,
+                "mov-track-seek" | "isobmff-source-seek" => Self::BmffSeek,
+                _ => Self::Python,
+            }
+        }
+    }
+
+    fn rows(&self, root: &Path, id: &str) -> R<Value> {
+        use crate::{corpus::Paths, framing_views, isobmff_views, matroska_views};
+
+        if matches!(self, Self::Python) {
+            return python_rows(root, id);
+        }
+        let overlay = process::TempDir::new(None)?;
+        let paths = Paths {
+            root: root.to_path_buf(),
+            out: overlay.0.clone(),
+        };
+        let draft = format!("{id}-draft.json");
+        let path = match self {
+            Self::Python => return python_rows(root, id),
+            Self::Nal => {
+                framing_views::nal::fixtures(&paths, true)?;
+                paths.out.join(framing_views::nal::DIRECTORY).join(draft)
+            }
+            Self::Configuration => {
+                framing_views::config::fixtures(&paths, true)?;
+                paths
+                    .out
+                    .join(".research")
+                    .join(framing_views::config::DIRECTORY)
+                    .join(draft)
+            }
+            Self::Streams => return framing_views::stream_manifest(&paths, id),
+            Self::Matroska => {
+                matroska_views::draft(root, &paths.out)?;
+                paths.out.join(id).join("corpus.json")
+            }
+            Self::BmffIndex => {
+                isobmff_views::index::fixtures(&paths, true)?;
+                paths
+                    .out
+                    .join(".research")
+                    .join(isobmff_views::index::DIRECTORY)
+                    .join(draft)
+            }
+            Self::BmffPackets | Self::BmffSeek => {
+                match self {
+                    Self::BmffPackets => isobmff_views::packets::author(root, &paths.out)?,
+                    _ => isobmff_views::seek::author(root, &paths.out)?,
+                }
+                paths
+                    .out
+                    .join("harness/features")
+                    .join(id)
+                    .join("corpus.json")
+            }
+        };
+        json::read(&path)
+    }
+
+    fn inputs(&self) -> &[&str] {
+        match self {
+            Self::Python => &[AUTHORS],
+            Self::Nal | Self::Configuration | Self::Streams => &[
+                "xtask/src/framing_views",
+                "xtask/src/framing_bench.rs",
+                "harness/features/packet-framing/inputs.json",
+                "harness/features/codec-config-views/reference-written",
+                "harness/codecs/derived-streams.json",
+                "harness/features/av1-obu-reading/sources.json",
+                "harness/codecs/aac/ps/vectors",
+                "crates/framing/fixtures",
+                "crates/framing/tests/aac-fixtures",
+            ],
+            Self::Matroska => &[
+                "xtask/src/matroska_views",
+                "xtask/src/ebml.rs",
+                "crates/playback/tests/fixtures/mkv-feed/hevc-dolby.mkv",
+                "harness/features/matroska-segment-metadata/corpus.json",
+            ],
+            Self::BmffIndex | Self::BmffPackets | Self::BmffSeek => &[
+                "xtask/src/isobmff_views",
+                "xtask/src/fixtures/bmff.rs",
+                "harness/fixtures/isobmff-open-index",
+                "harness/fixtures/isobmff-seek",
+                "harness/features/isobmff-seek/corpus.json",
+                "crates/isobmff/tests/fixtures",
+            ],
+        }
+    }
+}
+
+fn python_rows(root: &Path, id: &str) -> R<Value> {
     let script = root.join(AUTHORS).join("generate.py");
     let text = process::output(
         Command::new(crate::python::interpreter())
@@ -39,7 +159,7 @@ pub(super) fn read(root: &Path, id: &str, path: &Path) -> R<Value> {
     let Some(Value::Object(pins)) = document.get("pins") else {
         return Err(format!("{}: no case pins", path.display()));
     };
-    let mut manifest = rows(root, id)?;
+    let mut manifest = Author::for_feature(id).rows(root, id)?;
     let Value::Object(fields) = &mut manifest else {
         return Err(format!(
             "{id}: the author did not produce a manifest object"
@@ -76,15 +196,25 @@ pub(super) fn read(root: &Path, id: &str, path: &Path) -> R<Value> {
 }
 
 pub(super) fn sources(root: &Path, pins: PathBuf) -> Vec<PathBuf> {
-    let dir = root.join(AUTHORS);
-    let mut sources = vec![pins];
-    sources.extend(files::walk(&dir, &|path| {
-        matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("py" | "tsv" | "json")
-        )
-    }));
-    sources.push(root.join("xtask/src/harness/view_corpus.rs"));
+    let feature = pins
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let author = Author::for_feature(feature);
+    let mut sources = vec![
+        pins,
+        root.join("xtask/src/harness/view_corpus.rs"),
+        root.join("xtask/src/fixtures.rs"),
+    ];
+    for name in author.inputs() {
+        let path = root.join(name);
+        if path.is_dir() {
+            sources.extend(files::walk(&path, &|_| true));
+        } else {
+            sources.push(path);
+        }
+    }
     sources
 }
 

@@ -14,8 +14,8 @@ type R<T> = Result<T, String>;
 const WIRE: &str = "isobmff-segment-indexes";
 const LANDINGS: &str = "isobmff-index-landings";
 const TRACE: &str = "mov-reference-trace";
-pub(super) const IDS: [&str; 3] = [WIRE, LANDINGS, TRACE];
-const DIRECTORY: &str = "isobmff-index-fixtures";
+pub(crate) const IDS: [&str; 3] = [WIRE, LANDINGS, TRACE];
+pub(crate) const DIRECTORY: &str = "isobmff-index-fixtures";
 const TESTS: &str = "crates/isobmff/tests/fixtures";
 const FRAGMENTED: &str = "crates/isobmff/tests/fixtures/f-tfra-mfra.mp4";
 

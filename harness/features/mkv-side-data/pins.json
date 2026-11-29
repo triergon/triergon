@@ -1,0 +1,33 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "ff679f3456cc2e71ccb1929bbcfeff29fbc592238dbc6b1de4030112b7cb9eb3",
+  "pins": {
+    "hdr-webm-00": {"expected": {"packets": 5, "bytes": 0, "digest": 12941406681041795600}},
+    "hdr-matroska-01": {"expected": {"packets": 5, "bytes": 0, "digest": 3219812127223659839}},
+    "hdr-webm-02": {"expected": {"packets": 5, "bytes": 0, "digest": 12663483515127558430}},
+    "hdr-matroska-03": {"expected": {"packets": 5, "bytes": 0, "digest": 15496361771302155606}},
+    "hdr-webm-04": {"expected": {"packets": 5, "bytes": 0, "digest": 7526363370678624353}},
+    "hdr-matroska-05": {"expected": {"packets": 5, "bytes": 0, "digest": 17079043980772256796}},
+    "hdr-webm-06": {"expected": {"packets": 5, "bytes": 0, "digest": 17320615662103224472}},
+    "hdr-matroska-07": {"expected": {"packets": 5, "bytes": 0, "digest": 12836711831672103659}},
+    "hdr-webm-08": {"expected": {"packets": 5, "bytes": 0, "digest": 10266725382536622974}},
+    "hdr-matroska-09": {"expected": {"packets": 5, "bytes": 0, "digest": 3241727550363315478}},
+    "hdr-webm-10": {"expected": {"packets": 5, "bytes": 0, "digest": 8440354082673395881}},
+    "hdr-matroska-11": {"expected": {"packets": 5, "bytes": 0, "digest": 5527351300497175516}},
+    "hdr-webm-12": {"expected": {"packets": 5, "bytes": 0, "digest": 217718944840924536}},
+    "hdr-matroska-13": {"expected": {"packets": 5, "bytes": 0, "digest": 12854475711700028199}},
+    "hdr-webm-14": {"expected": {"packets": 5, "bytes": 0, "digest": 10957229061470355846}},
+    "hdr-matroska-15": {"expected": {"packets": 5, "bytes": 0, "digest": 3546803580429269462}},
+    "hdr-truncated": {"expected": {"packets": 2, "bytes": 0, "digest": 968}, "candidate_expected": {"packets": 3, "bytes": 0, "digest": 924490}},
+    "lcevc": {"expected": {"packets": 5, "bytes": 2, "digest": 25435028419461088}},
+    "mixed-hdr-opaque": {"expected": {"packets": 6, "bytes": 14, "digest": 1719208932448561581}},
+    "laced-opaque-lcevc": {"expected": {"packets": 9, "bytes": 28, "digest": 14476217614626119115}, "candidate_expected": {"packets": 2, "bytes": 0, "digest": 969}},
+    "laced-valid-opaque-lcevc": {"expected": {"packets": 9, "bytes": 32, "digest": 16523386108515236773}},
+    "opaque-mapped": {"expected": {"packets": 5, "bytes": 14, "digest": 965121527837362515}},
+    "opaque-identity": {"expected": {"packets": 5, "bytes": 23, "digest": 15220198400503410734}},
+    "opaque-default": {"expected": {"packets": 5, "bytes": 15, "digest": 493755086933719452}},
+    "opaque-empty": {"expected": {"packets": 4, "bytes": 0, "digest": 888428170}},
+    "opaque-webm": {"expected": {"packets": 5, "bytes": 13, "digest": 1087962419659025107}, "candidate_expected": {"packets": 2, "bytes": 0, "digest": 969}},
+    "opaque-unmapped": {"expected": {"packets": 4, "bytes": 0, "digest": 888428170}}
+  }
+}

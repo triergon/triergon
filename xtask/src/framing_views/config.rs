@@ -14,13 +14,13 @@ use crate::{
 
 type Result<T> = std::result::Result<T, String>;
 
-pub(super) const IDS: [&str; 4] = [
+pub(crate) const IDS: [&str; 4] = [
     "codec-config-views",
     "hevc-hvcc-prefix",
     "vp9-config",
     "eac3-bsi",
 ];
-const DIRECTORY: &str = "config-view-fixtures";
+pub(crate) const DIRECTORY: &str = "config-view-fixtures";
 const AAC_ACCESS_UNITS: &[(&str, &str, &str)] = &[
     ("asc-frame-lc", "al18_44.adts", "1208"),
     ("asc-frame-explicit-sbr", "al_sbr_cm_48_2.adts", "2b118800"),
@@ -127,7 +127,7 @@ pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
             let path = paths
                 .root
                 .join(format!("harness/features/{id}/corpus.json"));
-            if !cases.verify(&json::read(&path)?)? {
+            if !cases.verify(&crate::harness::manifest::read(&paths.root, &path)?.0)? {
                 return Err(format!(
                     "{}: configuration corpus membership or input changed",
                     path.display()

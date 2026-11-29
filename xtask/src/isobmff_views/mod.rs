@@ -3,8 +3,8 @@
 use std::path::Path;
 
 pub(crate) mod index;
-mod packets;
-mod seek;
+pub(crate) mod packets;
+pub(crate) mod seek;
 
 pub(crate) fn prepare(root: &Path, feature: Option<&str>) -> Result<(), String> {
     if feature.is_none_or(|id| index::IDS.contains(&id)) {

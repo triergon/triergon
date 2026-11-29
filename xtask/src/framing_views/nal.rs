@@ -11,12 +11,12 @@ use crate::fixtures::{Row, Rows, be32};
 use crate::json::{self, Value};
 use crate::sha256;
 
-pub(super) const IDS: [&str; 3] = [
+pub(crate) const IDS: [&str; 3] = [
     "nal-length-prefixed",
     "nal-config-inputs",
     "hevc-record-annexb",
 ];
-const DIRECTORY: &str = ".research/nal-corpus";
+pub(crate) const DIRECTORY: &str = ".research/nal-corpus";
 const RAW: &str = "crates/framing/fixtures/raw-annex-b";
 const SCRIPTS: &str = "harness/features/packet-framing/corpus.json";
 const AVC_CONTROL: &[u8] = &[
@@ -764,7 +764,7 @@ pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
             let path = paths
                 .root
                 .join(format!("harness/features/{id}/corpus.json"));
-            verify_membership(&path, &expected)?;
+            verify_membership(&paths.root, &path, &expected)?;
         }
     }
     Ok(format!(
@@ -772,8 +772,8 @@ pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
     ))
 }
 
-fn verify_membership(path: &Path, expected: &Value) -> Result<()> {
-    let mut pinned = json::read(path)?;
+fn verify_membership(root: &Path, path: &Path, expected: &Value) -> Result<()> {
+    let (mut pinned, _) = crate::harness::manifest::read(root, path)?;
     if let Value::Object(fields) = &mut pinned
         && let Some((_, Value::Array(cases))) = fields.iter_mut().find(|(key, _)| key == "cases")
     {

@@ -15,7 +15,7 @@ const ENCODED: &str = "harness/features/mov-encoded-views/variants";
 const STSD: &[[u8; 4]] = &[*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd"];
 type Result<T> = std::result::Result<T, String>;
 
-pub(super) fn author(root: &Path, out: &Path) -> Result<()> {
+pub(crate) fn author(root: &Path, out: &Path) -> Result<()> {
     let read = |name: &str| fs::read(root.join(FIXTURES).join(name)).map_err(|e| e.to_string());
     let pcm = read("qt-pcm/pcm-s16be-mono-end.mov")?;
     let dts = read("range-encoded-edits/leading-eac3.mp4")?;

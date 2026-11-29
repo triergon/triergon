@@ -136,7 +136,7 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn fate(root: &Path, corpus: &mut StreamCorpus) -> Result<()> {
+pub(super) fn fate(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> Result<()> {
     let recipes = derived::streams_matching(root, ".adts")?;
     if recipes.len() != 36
         || TAGGED
@@ -149,19 +149,20 @@ pub(super) fn fate(root: &Path, corpus: &mut StreamCorpus) -> Result<()> {
         .iter()
         .filter(|recipe| !TAGGED.contains(&recipe.name.as_str()))
     {
-        let path = root.join(&recipe.path);
-        if !path.is_file() && !derived::make(root, &root.join(super::DECODER), recipe)? {
-            return Err(format!("{} failed its derivation pin", recipe.name));
+        if prepare {
+            let path = root.join(&recipe.path);
+            if !path.is_file() && !derived::make(root, &root.join(super::DECODER), recipe)? {
+                return Err(format!("{} failed its derivation pin", recipe.name));
+            }
+            super::verify_hash(&path, &recipe.sha256)?;
+            corpus.write(&recipe.name, &crate::files::read(&path)?)?;
         }
-        super::verify_hash(&path, &recipe.sha256)?;
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let pin = corpus.write(&recipe.name, &bytes)?;
         let id = recipe.name.trim_end_matches(".adts");
         corpus.case(
             id,
             "fate",
             &recipe.name,
-            &pin,
+            &recipe.sha256,
             "fetched-not-redistributed",
             &[],
         );

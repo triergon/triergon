@@ -9,9 +9,9 @@ use crate::fixtures::{Row, Rows};
 use crate::json::{self, Value};
 use crate::sha256;
 
-const DIRECTORY: &str = ".research/matroska-views";
+pub(crate) const DIRECTORY: &str = ".research/matroska-views";
 
-const IDS: &[&str] = &[
+pub(crate) const IDS: &[&str] = &[
     "mkv-side-data",
     "mkv-track-extensions",
     "mkv-track-extensions-oracle",

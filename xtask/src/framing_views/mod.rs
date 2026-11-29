@@ -116,44 +116,63 @@ pub(crate) fn stream_controls(paths: &crate::corpus::Paths) -> Result<()> {
     adts::authored(paths, &mut corpus)
 }
 
-fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
-    let paths = crate::corpus::Paths::at(root);
+pub(crate) fn stream_feature(id: &str) -> bool {
+    obu::IDS.contains(&id) || adts::IDS.contains(&id)
+}
+
+fn stream_cases(paths: &crate::corpus::Paths, prepare: bool) -> Result<[StreamCorpus; 2]> {
     let directory = paths.fixtures(STREAM_DIRECTORY)?;
     let mut av1 = StreamCorpus {
         directory: directory.clone(),
         cases: Rows::default(),
     };
-    obu::authored(&paths, &mut av1)?;
-    obu::encoded(root, &mut av1)?;
+    obu::authored(paths, &mut av1)?;
+    obu::encoded(&paths.root, &mut av1, prepare)?;
     let mut adts = StreamCorpus {
         directory,
         cases: Rows::default(),
     };
-    adts::authored(&paths, &mut adts)?;
-    adts::fate(root, &mut adts)?;
+    adts::authored(paths, &mut adts)?;
+    adts::fate(&paths.root, &mut adts, prepare)?;
+    Ok([av1, adts])
+}
+
+fn stream_rows(id: &str, corpus: &StreamCorpus) -> Rows {
+    let cases: Vec<_> = corpus
+        .cases
+        .0
+        .iter()
+        .filter(|case| {
+            // The wire oracle exercises every authored OBU at all
+            // three window sizes. The packet filter has no such input
+            // boundary, so one representative suffices for each.
+            id != obu::IDS[0]
+                || !case
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .is_some_and(|profile| profile.starts_with("authored-"))
+                || case
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.ends_with("-w1"))
+        })
+        .cloned()
+        .collect();
+    Rows(cases)
+}
+
+pub(crate) fn stream_manifest(paths: &crate::corpus::Paths, id: &str) -> Result<Value> {
+    let [av1, adts] = stream_cases(paths, false)?;
+    let corpus = if obu::IDS.contains(&id) { &av1 } else { &adts };
+    Ok(stream_rows(id, corpus).manifest(&format!(".research/{STREAM_DIRECTORY}")))
+}
+
+fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
+    let paths = crate::corpus::Paths::at(root);
+    let [av1, adts] = stream_cases(&paths, true)?;
     for (ids, corpus) in [(obu::IDS, av1), (adts::IDS, adts)] {
         for id in ids {
-            let cases: Vec<_> = corpus
-                .cases
-                .0
-                .iter()
-                .filter(|case| {
-                    // The wire oracle exercises every authored OBU at all
-                    // three window sizes. The packet filter has no such input
-                    // boundary, so one representative suffices for each.
-                    id != obu::IDS[0]
-                        || !case
-                            .get("profile")
-                            .and_then(Value::as_str)
-                            .is_some_and(|profile| profile.starts_with("authored-"))
-                        || case
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| id.ends_with("-w1"))
-                })
-                .cloned()
-                .collect();
-            let cases = Rows(cases);
+            let cases = stream_rows(id, &corpus);
             if drafts {
                 cases.draft(
                     &corpus.directory.join(format!("{id}-draft.json")),

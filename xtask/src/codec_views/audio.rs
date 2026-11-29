@@ -10,7 +10,11 @@ use super::blocks::{Cases, string};
 
 pub(super) fn adts_fixtures(root: &Path, write: bool) -> Result<(), String> {
     let mut cases = Cases::new(root, "adts-sync");
-    let framing = json::read(&root.join("harness/features/aac-adts-frames/corpus.json"))?;
+    let framing = crate::harness::manifest::read(
+        root,
+        &root.join("harness/features/aac-adts-frames/corpus.json"),
+    )?
+    .0;
     let inputs = string(&framing, "directory")?;
     for row in framing
         .get("cases")

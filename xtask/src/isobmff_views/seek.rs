@@ -101,7 +101,7 @@ impl Cases {
     }
 }
 
-pub(super) fn author(root: &Path, out: &Path) -> R<()> {
+pub(crate) fn author(root: &Path, out: &Path) -> R<()> {
     let listing = json::read(&root.join("harness/features/isobmff-seek/corpus.json"))?;
     let mut seek = Cases::default();
     let mut source = Cases::default();
