@@ -114,6 +114,9 @@ text and the others keep theirs.
 
 SubRip documents without cues need no cue storage.
 
+If the pool refuses the final SubRip text freeze, release other storage
+and poll again to publish the retained cues.
+
 **Comparison-only projections.** The non-default `reference-trace` feature adds
 `reference_trace`: the text `carriage` session that reproduces FFmpeg's demuxer
 packets. Its `Limits` bounds use `max_*` names. A sample requires room for

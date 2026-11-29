@@ -302,11 +302,8 @@ impl Reader {
                         self.phase = Phase::Finished;
                         continue;
                     }
-                    if let Phase::SubRip(_, parser) =
-                        std::mem::replace(&mut self.phase, Phase::Sort { paid: 0 })
-                    {
-                        self.text = Some(parser.finish()?);
-                    }
+                    self.text = Some(parser.finish()?);
+                    self.phase = Phase::Sort { paid: 0 };
                 }
                 Phase::WebVtt(blocks) => {
                     let source = self.source.as_ref();

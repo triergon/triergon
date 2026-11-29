@@ -318,6 +318,43 @@ fn reader_limits_cancellation_and_zero_work() {
     ));
 }
 
+#[test]
+fn subrip_retries_the_final_text_freeze() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let raw = b"1\n00:00:01,000 --> 00:00:02,000\nA\n00:00:02,000 --> 00:00:03,000\n\0";
+    let bytes = Bytes::copy_from_slice(&pool, raw).unwrap();
+    let mut reader = document::Reader::new(
+        &pool,
+        bytes,
+        document::Syntax::SubRip,
+        document::Limits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut work = WorkBudget::new(raw.len() as u64 - 1);
+    assert!(matches!(
+        reader.poll(&mut work, &cancel),
+        Ok(document::Status::Yield)
+    ));
+    let hold = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        reader.poll(&mut WorkBudget::new(1), &cancel),
+        Err(Error::Backpressure { .. })
+    ));
+    drop(hold);
+    let mut work = WorkBudget::new(16);
+    let document::Status::Ready(cue) = reader.poll(&mut work, &cancel).unwrap() else {
+        panic!("missing cue after retry");
+    };
+    assert_eq!(cue.start_ms, 1000);
+    assert_eq!(cue.duration_ms, 1000);
+    assert_eq!(cue.text.as_ref(), b"A");
+    assert!(matches!(
+        reader.poll(&mut work, &cancel),
+        Ok(document::Status::End)
+    ));
+}
+
 fn decode(decoder: &mut ass::Decoder, packet: &[u8], pool: &Budget) -> Option<ass::Subtitle> {
     let packet = Bytes::copy_from_slice(pool, packet).unwrap();
     let clock = ass::Clock {

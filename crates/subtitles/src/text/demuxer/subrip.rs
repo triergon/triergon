@@ -123,7 +123,14 @@ impl Parser {
     }
 
     /// The text every cue's range points into.
-    pub(super) fn finish(self) -> Result<Bytes> {
-        self.text.freeze().map_err(|error| error.error)
+    pub(super) fn finish(&mut self) -> Result<Bytes> {
+        let empty = BudgetVec::new(self.text.budget());
+        match std::mem::replace(&mut self.text, empty).freeze() {
+            Ok(bytes) => Ok(bytes),
+            Err(refused) => {
+                self.text = refused.value;
+                Err(refused.error)
+            }
+        }
     }
 }
