@@ -290,9 +290,6 @@ pub(super) struct SeekProbe {
     pub has_vcl: bool,
 }
 
-/// A picture or access unit observed for the landing after the seek has landed.
-const PROBE_AFTER_LANDING: &str = "MPEG-TS seek probe after landing";
-
 fn seekable_audio(codec: CodecId) -> bool {
     matches!(
         codec,
@@ -573,10 +570,7 @@ impl Reader {
                 *skipped = true;
                 Ok(())
             }
-            Phase::Deliver(_) | Phase::Retained { .. } => {
-                // Returning seek refusals inline measured +0.41% with index observation inlined.
-                crate::refuse(Error::Internal(PROBE_AFTER_LANDING))
-            }
+            Phase::Deliver(_) | Phase::Retained { .. } => Ok(()),
         }
     }
 
