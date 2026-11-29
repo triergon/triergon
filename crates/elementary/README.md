@@ -66,8 +66,9 @@ paused metadata read resumes at the same block when the pool has room for it.
 SEEKTABLE and STREAMINFO are read. A stream beginning with `fLaC` needs exactly
 one STREAMINFO block before other metadata, with a 34-byte body. A shorter
 body is truncated and a longer body is invalid. Metadata block type 127 is invalid.
-Without the `fLaC` marker, the stream starts at the first frame header followed by
-a CRC-16-confirmed frame. Its track comes from that header and its configuration is empty.
+Without the `fLaC` marker, the stream starts at the first frame header that a
+CRC-16-confirmed frame follows. Its track comes from that header and its configuration
+is empty.
 A frame number counts frames of the first frame's block size (RFC 9639 section 9.1.5). A
 stream whose STREAMINFO declares a range of block sizes while its frames leave the
 blocking strategy bit clear was written before that bit existed, and numbers its frames
