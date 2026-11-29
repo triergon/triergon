@@ -49,18 +49,18 @@ pub use triergon_core::Error;
 pub use triergon_pixel::letterbox::Canvas;
 pub use video::{Published, VideoSession};
 
-/// The codecs of one stream: a video lane and, optionally, an audio lane.
+/// The codecs of one stream, with an optional decoder on each lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamSelection {
-    /// The video lane's codec.
-    pub video: VideoCodec,
+    /// The video lane's codec; `None` plays no video.
+    pub video: Option<VideoCodec>,
     /// The audio lane's codec; `None` plays no audio.
     pub audio: Option<AudioCodec>,
 }
 
 #[cfg(feature = "codecs")]
 impl StreamSelection {
-    /// Start this stream on both sessions with the pure-Rust decoders.
+    /// Loads the selected pure-Rust decoders and unloads any unselected lane.
     /// `audio_configuration` is the audio codec's configuration, as [`audio_decoder`]
     /// takes it. A refused configuration loads neither session.
     pub fn load(
@@ -73,7 +73,7 @@ impl StreamSelection {
             .audio
             .map(|codec| audio_decoder(codec, audio_configuration))
             .transpose()?;
-        video.load(Some(video_decoder(self.video)));
+        video.load(self.video.map(video_decoder));
         audio.load(decoder);
         Ok(())
     }

@@ -319,7 +319,7 @@ fn refusals(
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     let before = (audio.generation(), video.generation());
     let refused = StreamSelection {
-        video: VideoCodec::H264,
+        video: Some(VideoCodec::H264),
         audio: Some(AudioCodec::Opus),
     };
     if refused.load(&mut video, &mut audio, &[]).is_ok()
@@ -328,7 +328,7 @@ fn refusals(
         return Err("a refused audio configuration changed the stream".into());
     }
     let selection = StreamSelection {
-        video: VideoCodec::H264,
+        video: Some(VideoCodec::H264),
         audio: Some(AudioCodec::Aac),
     };
     selection

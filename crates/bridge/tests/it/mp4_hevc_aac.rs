@@ -229,7 +229,7 @@ fn mp4_playback_feeds_real_simulator_decoders_across_clock_and_seek() {
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     let selection = StreamSelection {
-        video: VideoCodec::H264,
+        video: Some(VideoCodec::H264),
         audio: Some(AudioCodec::Aac),
     };
     selection.load(&mut video, &mut audio, &[]).unwrap();

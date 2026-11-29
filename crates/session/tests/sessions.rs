@@ -409,7 +409,7 @@ fn a_selection_starts_the_lanes_it_names() {
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     let selection = StreamSelection {
-        video: VideoCodec::Hevc,
+        video: Some(VideoCodec::Hevc),
         audio: Some(AudioCodec::Dts),
     };
     selection.load(&mut video, &mut audio, &[]).unwrap();
@@ -423,6 +423,13 @@ fn a_selection_starts_the_lanes_it_names() {
     assert_eq!(video.state(), SessionState::Starved);
     assert_eq!(audio.state(), SessionState::Idle);
     assert_eq!(audio.feed(&[1], None), Err(Error::Closed));
+    let sound_only = StreamSelection {
+        video: None,
+        ..selection
+    };
+    sound_only.load(&mut video, &mut audio, &[]).unwrap();
+    assert_eq!(video.state(), SessionState::Idle);
+    assert_eq!(audio.state(), SessionState::Starved);
 }
 
 #[test]

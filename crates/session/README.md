@@ -156,9 +156,9 @@ The `mix` module holds the stereo downmix and the s16 conversion.
   in integers as FFmpeg's resampler mixes them
   ([harness/codecs/downmix-integer.md](../../harness/codecs/downmix-integer.md)). Float
   mixes become s16 rounded toward negative infinity and saturated (`mix::to_s16`).
-- **Stream selection.** `StreamSelection` names a stream's video codec and its
-  audio codec, if any. `StreamSelection::load` starts both sessions with the
-  matching decoders; with `audio: None` the audio session stays `Idle`.
+- **Stream selection.** `StreamSelection` names the video and audio codecs
+  present in a stream. `StreamSelection::load` starts the selected decoders.
+  A lane with no selected codec is unloaded and reports `Idle`.
 
 ## Conformance
 
