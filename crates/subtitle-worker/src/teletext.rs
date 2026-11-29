@@ -128,6 +128,7 @@ impl Prepared for Teletext {
                 }
                 Decoded::Nothing if index >= count => break,
                 Decoded::Nothing => continue,
+                Decoded::Yield => return Err("teletext packet work exhausted".into()),
             };
             sink.begin(EventHead {
                 packet: index.min(count) as u64,

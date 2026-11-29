@@ -56,11 +56,11 @@ its configured pixel count gives `Error::Policy`. DVB reports pool pressure
 as `Status::NeedOutput`. Once the pool has room, use
 `has_kept_packet()` to decide whether to resume or submit the packet again.
 DVB and teletext accept `PacketClock` and round its presentation timestamp
-to microseconds before decoding. A teletext call needs
-`Decoder::MAX_PACKET_WORK` units available and returns `Error::Backpressure`
-with less. A caption call yields with less than `Decoder::packet_work(len)`.
-In both cases, the receiver leaves the input unapplied. For real-time captions, `ReportLatency::new` accepts
-intervals from 0 to 500 milliseconds between reports of new characters.
+to microseconds before decoding. Teletext returns `Decoded::Yield` with less
+than `Decoder::MAX_PACKET_WORK`, and captions yield with less than
+`Decoder::packet_work(len)`. Both leave the input unapplied. For real-time
+captions, `ReportLatency::new` accepts intervals from 0 to 500 milliseconds
+between reports of new characters.
 The caption extractor takes the video stream's `TimeBase` at construction.
 The SCC reader returns `None` when the work budget cannot pay for the
 document and consumes no work in that case.

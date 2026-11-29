@@ -108,6 +108,8 @@ pub enum Decoded<'a> {
     Nothing,
     /// The packet was refused; no subtitle is returned.
     Refused(Refusal),
+    /// The packet needs more work. Retry the same packet.
+    Yield,
 }
 
 /// FFmpeg's teletext decoder: PES data fields in, at most one subtitle per call.
@@ -182,8 +184,8 @@ impl Decoder {
     /// Decodes one PES payload (an empty one drains) with its presentation
     /// timestamp rounded to microseconds, with ties away from zero.
     /// `Error::Overflow` if that time exceeds the representable range.
-    /// `Error::Backpressure` when `work` has less than
-    /// [`MAX_PACKET_WORK`](Self::MAX_PACKET_WORK) left; nothing changes then.
+    /// Yields when `work` has less than [`MAX_PACKET_WORK`](Self::MAX_PACKET_WORK)
+    /// left, leaving the decoder as it was.
     #[inline]
     pub fn decode(
         &mut self,
@@ -200,12 +202,8 @@ impl Decoder {
         pts: Option<i64>,
         work: &mut WorkBudget,
     ) -> Result<Decoded<'_>> {
-        // A separate Yield variant adds 0.1145% on the multi-magazine text workload.
         if work.remaining() < Self::MAX_PACKET_WORK {
-            return Err(Error::Backpressure(triergon_core::Backpressure {
-                requested: usize::try_from(Self::MAX_PACKET_WORK).unwrap_or(usize::MAX),
-                available: usize::try_from(work.remaining()).unwrap_or(usize::MAX),
-            }));
+            return Ok(Decoded::Yield);
         }
         if let Some(field) = DataField::new(payload) {
             // The payload and the 45-byte PES header fill whole transport packets.

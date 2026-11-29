@@ -36,6 +36,7 @@ fn decode(pool: usize, packets: &[Vec<u8>], refused: &[(usize, &[u8])]) -> Vec<C
                 Decoded::Ready(s) => (s.pts, Ok(s.ass.map(str::to_owned))),
                 Decoded::Refused(refusal) => (None, Err(refusal)),
                 Decoded::Nothing => (None, Ok(None)),
+                Decoded::Yield => panic!("full packet work"),
             },
         );
     }

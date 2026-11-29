@@ -15,6 +15,23 @@ use teletext_common::{
     Flags, NORMAL, SUBTITLE, designated_enhancement, enhancement, header, row, triplet,
 };
 
+#[test]
+fn teletext_work_yield_consumes_nothing() {
+    use super::receiver::{Decoder, Options};
+    use crate::PacketClock;
+    use triergon_core::{Budget, WorkBudget};
+
+    let pool = Budget::new(1 << 20).expect("pool");
+    let mut decoder = Decoder::new(&pool, Options::default()).expect("decoder");
+    let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK - 1);
+    assert!(
+        decoder
+            .decode(&[], PacketClock::from_microseconds(None), &mut work)
+            .is_ok()
+    );
+    assert_eq!(work.spent(), 0);
+}
+
 /// The pages each packet completes.
 fn assemble(packets: &[[u8; 42]]) -> Vec<Page> {
     let mut assembler = Assembler::new();

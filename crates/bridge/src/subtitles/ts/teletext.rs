@@ -164,9 +164,9 @@ impl TeletextTsBridge {
     }
 
     /// Gather and decode the pushed PES. A decode needs
-    /// [`Decoder::MAX_PACKET_WORK`] of `work`: a partly spent budget yields,
-    /// a smaller fresh one is refused with [`Error::Backpressure`], and the
-    /// packet is kept. Cancellation ends the bridge and drops any pending packet.
+    /// [`Decoder::MAX_PACKET_WORK`] of `work`. With less, the bridge yields
+    /// and keeps any pending packet. Cancellation drops the pending packet
+    /// and ends the bridge.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TeletextStep> {
         if cancel.load(Ordering::Relaxed) {
             self.pending = None;
@@ -180,13 +180,12 @@ impl TeletextTsBridge {
             let Some(raw) = data.poll(self.binding.pool(), work)? else {
                 return Ok(TeletextStep::Yield);
             };
-            // Decode with a whole packet's work; a fresh budget below it is refused.
-            if work.remaining() < Decoder::MAX_PACKET_WORK && work.spent() > 0 {
-                return Ok(TeletextStep::Yield);
-            }
             let decoded = self
                 .decoder
                 .decode(raw, PacketClock::from_microseconds(*pts), work)?;
+            if matches!(decoded, Decoded::Yield) {
+                return Ok(TeletextStep::Yield);
+            }
             self.pending = None;
             decoded
         } else {
@@ -197,6 +196,9 @@ impl TeletextTsBridge {
                     let decoded =
                         self.decoder
                             .decode(&[], PacketClock::from_microseconds(None), work)?;
+                    if matches!(decoded, Decoded::Yield) {
+                        return Ok(TeletextStep::Yield);
+                    }
                     self.end = if matches!(decoded, Decoded::Nothing) || drains + 1 == MAX_DRAIN {
                         End::Finished
                     } else {
@@ -207,6 +209,7 @@ impl TeletextTsBridge {
             }
         };
         let subtitle = match decoded {
+            Decoded::Yield => return Ok(TeletextStep::Yield),
             Decoded::Nothing => {
                 return Ok(match self.end {
                     End::Open => TeletextStep::NeedPacket,
