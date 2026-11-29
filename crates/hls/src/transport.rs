@@ -34,6 +34,18 @@ impl<S: Source, const PROGRESSIVE: bool> Transport<S, PROGRESSIVE> {
         }
     }
 
+    pub(super) fn take_event(&mut self) -> Result<FeedStep> {
+        self.pending
+            .take()
+            .ok_or(Error::Internal("TS feed signalled an empty event slot"))
+    }
+
+    pub(super) fn requested_input(&self) -> Result<InputRequest> {
+        self.request
+            .clone()
+            .ok_or(Error::Internal("TS feed signalled no input request"))
+    }
+
     pub(super) fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         let request = self
             .request

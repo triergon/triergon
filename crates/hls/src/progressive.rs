@@ -281,18 +281,11 @@ impl<S: Source> TsProgressiveReader<S> {
                 turn: Turn::Transport,
             } => match transport.poll(work, cancel, self.limits.transport.pes_bytes)? {
                 TransportStep::Event => {
-                    let event = transport
-                        .pending
-                        .take()
-                        .ok_or(Error::Invalid("missing TS feed event"))?;
+                    let event = transport.take_event()?;
                     self.on_event(event)?;
                 }
                 TransportStep::NeedInput => {
-                    let request = transport
-                        .request
-                        .clone()
-                        .ok_or(Error::Invalid("missing TS input request"))?;
-                    return Ok(TsProgressiveStep::NeedInput(request));
+                    return Ok(TsProgressiveStep::NeedInput(transport.requested_input()?));
                 }
                 TransportStep::End => self.end_transport()?,
                 TransportStep::Yield => {}

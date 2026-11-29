@@ -607,18 +607,11 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
                 match progress {
                     TransportStep::Yield => {}
                     TransportStep::Event => {
-                        let event = transport
-                            .pending
-                            .take()
-                            .ok_or(Error::Invalid("HLS feed event"))?;
+                        let event = transport.take_event()?;
                         self.on_event(event)?;
                     }
                     TransportStep::NeedInput => {
-                        let request = transport
-                            .request
-                            .clone()
-                            .ok_or(Error::Invalid("HLS source request"))?;
-                        return Ok(HlsSegmentProgress::NeedInput(request));
+                        return Ok(HlsSegmentProgress::NeedInput(transport.requested_input()?));
                     }
                     TransportStep::End => {
                         self.phase = Phase::Drain(Lane::Video);
