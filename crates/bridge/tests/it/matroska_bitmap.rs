@@ -589,7 +589,7 @@ fn matroska_bitmap_probe_matches_ffmpeg_startup_clocks() {
         let target = Some(TrackKey::Matroska(3));
         assert!(matches!(
             MatroskaBitmapClockProbe::new(&track, &outputs, outputs.len() - 1),
-            Err(C::Limit { .. })
+            Err(C::Policy("Matroska bitmap clock probe output count"))
         ));
         let mut probe = MatroskaBitmapClockProbe::new(&track, &outputs, outputs.len()).unwrap();
         assert!(!probe.poll(&mut WorkBudget::new(0), &off()).unwrap());

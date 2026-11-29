@@ -185,7 +185,8 @@ pictures on that canvas.
 
 For normal delivery, use `MatroskaBitmapTrack::packet`. Use
 `MatroskaBitmapClockProbe` for a retained discovery prefix when the caller
-needs the demux-clock projection of those original packets.
+needs the demux-clock projection of those original packets. The constructor
+returns `Error::Policy` when the prefix exceeds the configured output count.
 
 ```rust
 use std::sync::atomic::AtomicBool;

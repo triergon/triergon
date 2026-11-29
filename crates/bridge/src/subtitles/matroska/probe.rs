@@ -26,17 +26,14 @@ pub struct MatroskaBitmapClockProbe<'track, 'prefix> {
 
 impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
     /// A probe over `prefix`, the buffered stream-probe outputs in order. Fails with
-    /// `Limit` above `maximum_outputs` outputs.
+    /// `Policy` above `maximum_outputs` outputs.
     pub fn new(
         track: &'track MatroskaBitmapTrack,
         prefix: &'prefix [Output],
         maximum_outputs: usize,
     ) -> Result<Self> {
         if prefix.len() > maximum_outputs {
-            return Err(Error::Limit {
-                requested: prefix.len(),
-                maximum: maximum_outputs,
-            });
+            return Err(Error::Policy("Matroska bitmap clock probe output count"));
         }
         Ok(Self {
             track,
