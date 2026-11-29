@@ -24,6 +24,13 @@ impl DtsWordOrder {
         }
     }
 
+    pub(super) fn word_at(self, bytes: &[u8], index: usize, label: &'static str) -> Result<u16> {
+        let at = index.checked_mul(2).ok_or(Error::Overflow)?;
+        let end = at.checked_add(2).ok_or(Error::Overflow)?;
+        let pair = bytes.get(at..end).ok_or(Error::Invalid(label))?;
+        Ok(self.word([pair[0], pair[1]]))
+    }
+
     pub(super) const fn word_bit_byte(self, bit: usize) -> usize {
         match self {
             Self::BigEndian => 1 - bit / 8,
@@ -108,14 +115,10 @@ impl Dts14BitPayload {
     /// The two bits above the payload in source word `word`, counted from zero: 0 to 3.
     /// Fails with `Invalid` when the record has no word `word`.
     pub fn unused_high_bits(&self, word: usize) -> Result<u8> {
-        let at = word.checked_mul(2).ok_or(Error::Overflow)?;
-        let end = at.checked_add(2).ok_or(Error::Overflow)?;
-        let pair = self
-            .source
-            .as_ref()
-            .get(at..end)
-            .ok_or(Error::Invalid("DTS packed word index"))?;
-        u8::try_from(self.order.word([pair[0], pair[1]]) >> 14).map_err(|_| Error::Overflow)
+        Ok((self
+            .order
+            .word_at(&self.source, word, "DTS packed word index")?
+            >> 14) as u8)
     }
     /// Where payload bit `bit`, counted from zero in bitstream order, lies in the
     /// packed source. Fails with `Invalid` when `bit` is not below `payload_bits()`.
@@ -123,23 +126,7 @@ impl Dts14BitPayload {
         if bit >= self.payload_bits {
             return Err(Error::Invalid("DTS packed payload bit index"));
         }
-        let word_bit = 13 - bit % 14;
-        let byte = self.order.word_bit_byte(word_bit);
-        let index = (bit / 14)
-            .checked_mul(2)
-            .and_then(|at| at.checked_add(byte))
-            .ok_or(Error::Overflow)?;
-        let offset = self
-            .identity
-            .offset
-            .checked_add(u64::try_from(index).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        Ok(DtsPackedBitLocation {
-            source: self.identity.source,
-            generation: self.identity.generation,
-            offset,
-            msb0_bit: u8::try_from(7 - word_bit % 8).map_err(|_| Error::Overflow)?,
-        })
+        DtsPacking::Words14(self.order).locate_bit(self.identity, bit)
     }
 }
 

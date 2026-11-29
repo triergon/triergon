@@ -103,6 +103,35 @@ impl DtsPacking {
         }
         Err(Error::Invalid("DTS source sync packing"))
     }
+    pub(super) fn locate_bit(
+        self,
+        identity: DtsSourceIdentity,
+        position: usize,
+    ) -> Result<DtsPackedBitLocation> {
+        let (index, msb0) = if matches!(self, Self::CanonicalBe) {
+            (position / 8, (position % 8) as u8)
+        } else {
+            let width = self.word_payload_bits();
+            let word_bit = width - 1 - position % width;
+            let byte = self.word_order().word_bit_byte(word_bit);
+            (
+                (position / width)
+                    .checked_mul(2)
+                    .and_then(|at| at.checked_add(byte))
+                    .ok_or(Error::Overflow)?,
+                (7 - word_bit % 8) as u8,
+            )
+        };
+        Ok(DtsPackedBitLocation {
+            source: identity.source,
+            generation: identity.generation,
+            offset: identity
+                .offset
+                .checked_add(u64::try_from(index).map_err(|_| Error::Overflow)?)
+                .ok_or(Error::Overflow)?,
+            msb0_bit: msb0,
+        })
+    }
     pub(super) fn frame_sync(self, prefix: &[u8]) -> Result<bool> {
         if self.payload_bits(prefix.len())? < 38 {
             return Ok(false);
@@ -168,30 +197,7 @@ impl DtsPackedPayload {
         if position >= self.valid_bits {
             return Err(Error::Invalid("DTS non-source alignment bit"));
         }
-        let (index, msb0) = if matches!(self.packing, DtsPacking::CanonicalBe) {
-            (position / 8, (position % 8) as u8)
-        } else {
-            let width = self.packing.word_payload_bits();
-            let word_bit = width - 1 - position % width;
-            let byte = self.packing.word_order().word_bit_byte(word_bit);
-            (
-                (position / width)
-                    .checked_mul(2)
-                    .and_then(|at| at.checked_add(byte))
-                    .ok_or(Error::Overflow)?,
-                (7 - word_bit % 8) as u8,
-            )
-        };
-        Ok(DtsPackedBitLocation {
-            source: self.identity.source,
-            generation: self.identity.generation,
-            offset: self
-                .identity
-                .offset
-                .checked_add(u64::try_from(index).map_err(|_| Error::Overflow)?)
-                .ok_or(Error::Overflow)?,
-            msb0_bit: msb0,
-        })
+        self.packing.locate_bit(self.identity, position)
     }
     /// Payload bit `position`, counted from zero in bitstream order: 0 or 1. Fails with
     /// `Invalid` when `position` is not below `valid_bits()`.
@@ -209,16 +215,13 @@ impl DtsPackedPayload {
         if matches!(self.packing, DtsPacking::CanonicalBe) {
             return Err(Error::Invalid("canonical byte stream has no storage words"));
         }
-        let at = index.checked_mul(2).ok_or(Error::Overflow)?;
-        let pair = self
-            .raw
-            .as_ref()
-            .get(at..at.checked_add(2).ok_or(Error::Overflow)?)
-            .ok_or(Error::Invalid("DTS source word index"))?;
+        let word = self
+            .packing
+            .word_order()
+            .word_at(&self.raw, index, "DTS source word index")?;
         if matches!(self.packing, DtsPacking::Words16Le) {
             return Ok(None);
         }
-        let word = self.packing.word_order().word([pair[0], pair[1]]);
         Ok(Some((word >> 14) as u8))
     }
 }
