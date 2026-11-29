@@ -83,12 +83,9 @@ impl Slopes {
 /// from the centre of the previous block to the centre of the current one into `out`
 /// (a quarter of each block size).
 ///
-/// A block's inverse MDCT is its DCT-IV `w = [a | b]` (a quarter block each) unfolded:
-/// the left half of the output is `b` then `-b` reversed, the right half `-a` reversed
-/// then `-a`. `previous` is the first quarter of the previous block's right half, `-a`
-/// reversed (see [`fold`]), and `current` the whole DCT-IV of the current block; the
-/// unfolding is folded into the windowing, each pair of output samples mirrored about
-/// the overlap's centre taking one value of each block.
+/// The DCT-IV `w = [a | b]` unfolds to `b`, reversed `-b`, reversed `-a`, and `-a`.
+/// `previous` is the preceding block's saved quarter (see [`fold`]). `current`
+/// is this block's DCT-IV. Windowing mirrors sample pairs about the overlap centre.
 ///
 /// The previous block's three-quarter point aligns with the current block's quarter
 /// point; outside the overlap each window is one on the side of its centre that is output
@@ -184,12 +181,12 @@ mod tests {
     /// The inverse MDCT output of the DCT-IV `w` (as `Imdct::imdct` unfolds it).
     fn unfold(w: &[f32]) -> Vec<f32> {
         let (a, b) = w.split_at(w.len() / 2);
-        let neg = |v: &[f32]| v.iter().map(|&x| -x).collect::<Vec<_>>();
-        let mut y = b.to_vec();
-        y.extend(neg(b).iter().rev());
-        y.extend(neg(a).iter().rev());
-        y.extend(neg(a));
-        y
+        b.iter()
+            .copied()
+            .chain(b.iter().rev().map(|&x| -x))
+            .chain(a.iter().rev().map(|&x| -x))
+            .chain(a.iter().map(|&x| -x))
+            .collect()
     }
 
     /// Overlap-add on the unfolded outputs, window by window.
@@ -220,41 +217,35 @@ mod tests {
                 .map(|i| ((i as f32 + seed) * 0.37).sin() * 3.0)
                 .collect()
         };
-        let slope =
-            |m: usize| -> Vec<f32> { (0..m).map(|i| (i as f32 + 0.5) / m as f32).collect() };
-        let (short, long) = (slope(32), slope(128));
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        // Blocks of 64 and 256 samples: DCT-IVs of 32 and 128 values.
         let budget = Budget::new(1 << 16).unwrap();
-        let charged = |values: Vec<f32>| {
-            let mut out = BudgetVec::new(&budget);
-            out.try_extend_from_slice(&values).unwrap();
-            out
-        };
-        let lap = |rising: &[f32]| Slope {
-            rising: charged(rising.to_vec()),
-            falling: charged(rising.iter().rev().copied().collect()),
-        };
-        let (short_lap, long_lap) = (lap(&short), lap(&long));
-        for (p, c, slope, lap) in [
-            (32, 32, &short, &short_lap),
-            (128, 128, &long, &long_lap),
-            (32, 128, &short, &short_lap),
-            (128, 32, &short, &short_lap),
-        ] {
+        // Blocks of 64 and 256 samples: DCT-IVs of 32 and 128 values.
+        for (p, c) in [(32usize, 32), (128, 128), (32, 128), (128, 32)] {
+            let span = p.min(c);
+            let mut lap = Slope::new(2 * span, &budget).unwrap();
+            for (i, (rising, falling)) in lap
+                .rising
+                .iter_mut()
+                .zip(lap.falling.iter_mut().rev())
+                .enumerate()
+            {
+                let coefficient = (i as f32 + 0.5) / span as f32;
+                (*rising, *falling) = (coefficient, coefficient);
+            }
+            let slope = &lap.rising;
             let previous = values(p, 1.0);
             let mut saved = vec![0.0; p / 2];
             fold(&previous, &mut saved);
             let mut out = vec![0.0; p / 2 + c / 2];
             let current = values(c, 7.0);
-            overlap_add(&saved, &current, lap, &mut out);
+            overlap_add(&saved, &current, &lap, &mut out);
             assert_eq!(
                 bits(&out),
                 bits(&reference(&previous, &current, slope)),
                 "{p} then {c}"
             );
             // A silent block's inverse MDCT is +0.0 throughout.
-            fade_out(&saved, lap, &mut out);
+            fade_out(&saved, &lap, &mut out);
             let want = reference(&previous, &vec![0.0; c], slope);
             let lapped: Vec<f32> = want.iter().map(|&v| v + 0.0).collect();
             assert_eq!(bits(&out), bits(&lapped), "{p} then silence");
