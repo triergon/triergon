@@ -49,79 +49,20 @@ pub fn open_segment(
 }
 
 /// An elementary stream identified by its program number and PID.
-#[derive(Clone, Copy)]
-// A four-byte track puts replay-avc-aac-02 13,922 instructions above its shared limit.
-#[cfg_attr(target_pointer_width = "64", repr(C, align(8)))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgramTrack {
-    #[cfg(target_pointer_width = "64")]
-    _tag: ProgramTrackTag,
     /// Program number as carried by the PAT.
     pub program: u16,
     /// Elementary stream PID.
     pub pid: u16,
-    #[cfg(target_pointer_width = "64")]
-    _reserved: ProgramTrackReserved,
-}
-
-#[cfg(target_pointer_width = "64")]
-#[derive(Clone, Copy)]
-#[repr(u8)]
-enum ProgramTrackTag {
-    Transport = 2,
-}
-
-#[cfg(target_pointer_width = "64")]
-#[derive(Clone, Copy)]
-#[repr(align(8))]
-struct ProgramTrackReserved {
-    _byte: u8,
 }
 
 impl ProgramTrack {
     /// Identifies the stream carried on `pid` of `program`.
     pub const fn new(program: u16, pid: u16) -> Self {
-        Self {
-            #[cfg(target_pointer_width = "64")]
-            _tag: ProgramTrackTag::Transport,
-            program,
-            pid,
-            #[cfg(target_pointer_width = "64")]
-            _reserved: ProgramTrackReserved { _byte: 0 },
-        }
+        Self { program, pid }
     }
 }
-
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::missing_fields_in_debug,
-        reason = "layout fields carry no stream identity"
-    )
-)]
-impl std::fmt::Debug for ProgramTrack {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProgramTrack")
-            .field("program", &self.program)
-            .field("pid", &self.pid)
-            .finish()
-    }
-}
-
-impl PartialEq for ProgramTrack {
-    fn eq(&self, other: &Self) -> bool {
-        self.program == other.program && self.pid == other.pid
-    }
-}
-
-impl Eq for ProgramTrack {}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    assert!(size_of::<ProgramTrack>() == 16);
-    assert!(align_of::<ProgramTrack>() == 8);
-    assert!(std::mem::offset_of!(ProgramTrack, program) == 2);
-    assert!(std::mem::offset_of!(ProgramTrack, pid) == 4);
-};
 
 /// Snapshot of a track's admitted carriage for one active source PMT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
