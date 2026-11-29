@@ -174,8 +174,10 @@ name match ends the search. `FaceInfo::has_family_name` tells the faces libass
 registers at all.
 
 **Store.** `Store` caches built values, such as faces and outlines, by typed key.
-Held values keep a reservation on the store's `Budget`; when a reservation fails,
-the least recently used values that only the store holds are dropped.
+Cache entries are reserved on the store's `Budget`. When a reservation fails,
+the store evicts the least recently used values it holds exclusively. A value
+that still does not fit is returned uncached. A returned share can outlive the
+store and its cache reservation.
 
 ## Not supported
 
