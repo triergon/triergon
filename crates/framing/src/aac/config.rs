@@ -337,15 +337,12 @@ impl Bits {
     // Every field goes through here; a call per field costs more than the read.
     #[inline(always)]
     fn read(&mut self, raw: &[u8], count: usize) -> Result<u32> {
-        if count > 24 {
-            return Err(Error::Invalid("AAC scalar bit width"));
-        }
-        let end = self.position.checked_add(count).ok_or(Error::Overflow)?;
-        if end > self.end {
+        debug_assert!(count <= 24);
+        if count > self.remaining() {
             return Err(Error::Truncated);
         }
         let value = bits_at(raw, self.position, count as u32).ok_or(Error::Truncated)?;
-        self.position = end;
+        self.position += count;
         Ok(value)
     }
     fn object_type(&mut self, raw: &[u8]) -> Result<AacObjectType> {

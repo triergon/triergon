@@ -188,7 +188,8 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
   ADTS accepts layer zero. The frame parser accepts AAC-LC, and ADTS frames must reach
   their declared extent before the reader publishes them.
   The AudioSpecificConfig reader supports channel configurations 0–7, 11, 12 and 14.
-  It refuses the defined 22.2-channel configuration 13.
+  It refuses the defined 22.2-channel configuration 13. A scalar field past the
+  configuration's declared bit extent is truncated.
 - AC-3/E-AC-3: input must be aligned big-endian syncframes; no resync search,
   word-swapped or IEC 61937 input, and no CRC or audio-block check. bsid 9/10 and E-AC-3
   mixing definition 3 are refused. `sample_span()` is the coded duration of one frame,
