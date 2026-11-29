@@ -215,6 +215,45 @@ fn demuxed(streams: &[(u8, u16, &[u8])]) -> Vec<ElementaryStream> {
 }
 
 #[test]
+fn refused_program_table_is_retried_before_its_crc_is_committed() {
+    use triergon_core::Error;
+    use triergon_mpegts::SourceRange;
+
+    let pat = section(0, 1, &[0, 1, 0xe0, 0x20], true);
+    let pmt = section(2, 1, &pmt_body(0x100, &[(0x1b, 0x101, &[])], true), true);
+    for refused_pid in [0, 0x20] {
+        let pool = Budget::new(1 << 20).unwrap();
+        let mut reader = ProgramReader::new(pool.clone(), ParseLimits::default()).unwrap();
+        for (pid, table) in [(0, &pat), (0x20, &pmt)] {
+            let raw = psi(pid, table, &mut 0);
+            let packet = parse_transport(
+                Bytes::copy_from_slice(&pool, &raw).unwrap(),
+                PacketFormat::Ts188,
+                0,
+            )
+            .unwrap();
+            reader.push(&packet).unwrap();
+            if pid == refused_pid {
+                // Room to publish the source section, with its bytes and one range.
+                let room = table.len() + Bytes::owner_overhead_bytes() + size_of::<SourceRange>();
+                let held = pool.reserve(pool.available() - room).unwrap();
+                assert!(matches!(reader.poll(), Err(Error::Backpressure(..))));
+                drop(held);
+            }
+            let program = reader.poll().unwrap();
+            if pid == 0 {
+                assert!(program.is_none());
+            } else {
+                let program = program.expect("allocation retry lost the PMT");
+                assert_eq!(program.number, 1);
+                assert_eq!(program.streams.as_slice()[0].pid, 0x101);
+            }
+            assert!(reader.poll().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
 fn tables_are_read_whatever_their_reserved_bits_and_reported_once() {
     let (mut pat_counter, mut pmt_counter) = (0, 0);
     let pat = section(0, 1, &[0, 0, 0, 0x10, 0, 7, 0x00, 0x20], false);

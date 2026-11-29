@@ -32,6 +32,9 @@ an incomplete payload.
 Complete PAT collection checks program numbers in section order. Versions with
 more than 64 program entries use a pool-charged, resumable uniqueness check.
 
+The compatible program reader retains a complete PAT or PMT after a retryable
+storage refusal. Poll it again after freeing space to resume the same section.
+
 ## Usage
 
 ```rust

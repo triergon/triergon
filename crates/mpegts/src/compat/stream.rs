@@ -48,6 +48,7 @@ pub struct ProgramReader {
     pmts: BudgetVec<PmtRoute>,
     /// The assembler the last push fed: `None`, the PAT or a PMT index.
     active: Option<Route>,
+    pending: Option<Section>,
 }
 
 #[derive(Debug)]
@@ -71,12 +72,13 @@ impl ProgramReader {
     /// Fails when `limits` is invalid.
     pub fn new(budget: Budget, limits: ParseLimits) -> Result<Self> {
         Ok(Self {
-            pat: SectionAssembler::new(0, budget.clone(), limits)?,
+            pat: SectionAssembler::new(pid::PAT, budget.clone(), limits)?,
             pat_last: None,
             pmts: BudgetVec::new(&budget),
             budget,
             limits: limits.validate()?,
             active: None,
+            pending: None,
         })
     }
 
@@ -121,36 +123,52 @@ impl ProgramReader {
     }
 
     /// Return the next accepted PMT from the last carrier, or `None` when drained.
-    /// Table scope limits and allocation failures propagate.
+    /// Table scope limits and allocation failures propagate. A retryable
+    /// storage refusal keeps the section ready to process again.
     pub fn poll(&mut self) -> Result<Option<Program>> {
         let cancel = AtomicBool::new(false);
         while let Some(route) = self.active {
-            let assembler = self.assembler(route);
-            match assembler.poll(&mut WorkBudget::new(u64::MAX), &cancel) {
-                Ok(AssemblyStep::Output(section)) => {
-                    let accepted = section.crc_remainder() == Some(0)
-                        && section.bytes().as_ref().get(5).is_some_and(|b| b & 1 != 0);
-                    if !accepted {
+            let section = if let Some(section) = self.pending.take() {
+                section
+            } else {
+                let assembler = self.assembler(route);
+                match assembler.poll(&mut WorkBudget::new(u64::MAX), &cancel) {
+                    Ok(AssemblyStep::Output(section))
+                        if section.crc_remainder() == Some(0)
+                            && section
+                                .bytes()
+                                .as_ref()
+                                .get(5)
+                                .is_some_and(|byte| byte & 1 != 0) =>
+                    {
+                        section
+                    }
+                    Ok(AssemblyStep::Output(_) | AssemblyStep::Yield) => continue,
+                    Ok(AssemblyStep::NeedPayload | AssemblyStep::Finished) => {
+                        self.active = None;
                         continue;
                     }
-                    let program = match route {
-                        Route::Pat => {
-                            self.read_pat(&section)?;
-                            None
-                        }
-                        Route::Pmt(index) => self.read_pmt(index, &section)?,
-                    };
-                    if program.is_some() {
-                        return Ok(program);
+                    Err(Error::Invalid(_) | Error::Truncated) => {
+                        assembler.discard();
+                        self.active = None;
+                        continue;
                     }
+                    Err(error) => return Err(error),
                 }
-                Ok(AssemblyStep::Yield) => {}
-                Ok(AssemblyStep::NeedPayload | AssemblyStep::Finished) => self.active = None,
-                Err(Error::Invalid(_) | Error::Truncated) => {
-                    assembler.discard();
-                    self.active = None;
+            };
+            let result = match route {
+                Route::Pat => self.read_pat(&section).map(|()| None),
+                Route::Pmt(index) => self.read_pmt(index, &section),
+            };
+            match result {
+                Ok(None) => {}
+                Ok(program) => return Ok(program),
+                Err(error) => {
+                    if crate::retryable(error) {
+                        self.pending = Some(section);
+                    }
+                    return Err(error);
                 }
-                Err(error) => return Err(error),
             }
         }
         Ok(None)
@@ -174,7 +192,6 @@ impl ProgramReader {
         if self.pat_last == crc {
             return Ok(());
         }
-        self.pat_last = crc;
         let mut pmts = BudgetVec::new(&self.budget);
         for entry in data[8..data.len() - 4].chunks_exact(4) {
             let program = u16::from_be_bytes([entry[0], entry[1]]);
@@ -200,6 +217,7 @@ impl ProgramReader {
             pmts.try_push(route).map_err(|error| error.error)?;
         }
         self.pmts = pmts;
+        self.pat_last = crc;
         Ok(())
     }
 
@@ -217,7 +235,6 @@ impl ProgramReader {
         if route.last == crc {
             return Ok(None);
         }
-        route.last = crc;
         let end = data.len() - 4;
         let pcr_pid = fields::pid([data[8], data[9]]);
         let info = fields::length([data[10], data[11]]);
@@ -239,6 +256,7 @@ impl ProgramReader {
                 .map_err(|error| error.error)?;
             position = stop;
         }
+        route.last = crc;
         Ok(Some(Program {
             number: route.program,
             pcr_pid: (pcr_pid != pid::NULL).then_some(pcr_pid),
