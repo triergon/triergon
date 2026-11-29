@@ -175,10 +175,7 @@ fn progressive_root_limit_is_explicit_and_source_owners_release() {
     let mut limit = false;
     for _ in 0..100_000 {
         match p.advance(&mut WorkBudget::new(1), &off()) {
-            Err(C::Limit {
-                requested: 2,
-                maximum: 1,
-            }) => {
+            Err(C::Policy("progressive MP4 root count")) => {
                 limit = true;
                 break;
             }
@@ -188,6 +185,7 @@ fn progressive_root_limit_is_explicit_and_source_owners_release() {
         while p.pop().is_some() {}
     }
     assert!(limit);
+    assert_eq!(p.state(), State::Failed);
     drop(p);
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
