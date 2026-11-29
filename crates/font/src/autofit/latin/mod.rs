@@ -95,12 +95,7 @@ impl Stems {
         {
             // The analysis runs in font units; the hints' scales stay zero.
             let mut hints = GlyphHints::new(face.budget);
-            hints.reload(
-                outline,
-                crate::fixed::Scale { x: 0, y: 0 },
-                units_per_em,
-                work,
-            )?;
+            hints.reload(outline, Scale { x: 0, y: 0 }, units_per_em, work)?;
             for dim in Dimension::BOTH {
                 compute_segments(&mut hints, dim, units_per_em, work)?;
                 analysis::link_segments(&mut hints, dim, units_per_em, &[], work)?;

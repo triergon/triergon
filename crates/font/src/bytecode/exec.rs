@@ -890,7 +890,7 @@ impl Machine<'_> {
                 self.delta_pairs(DeltaTarget::Point, range)?;
             }
             0x73..=0x75 => {
-                self.delta_pairs(DeltaTarget::ControlValue, i32::from(op - 0x73) * 16)?
+                self.delta_pairs(DeltaTarget::ControlValue, i32::from(op - 0x73) * 16)?;
             }
             // Observed: the delta base keeps the low 16 bits of SDB's value,
             // and an SDS outside 0 to 6 is an error (`delta-base-extremes`,
