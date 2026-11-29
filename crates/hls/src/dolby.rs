@@ -34,19 +34,23 @@ struct PendingPes {
     remaining: usize,
 }
 
+struct ActiveReader {
+    frames: Ac3FrameReader,
+    ending: bool,
+}
+
 /// One charged PES and one frame under construction. Published frames own
 /// their bytes, and their timestamps describe only applicable PES facts.
 pub(crate) struct HlsDolby {
     pool: Budget,
     config: AdmittedCarriage,
-    reader: Result<Ac3FrameReader>,
+    reader: Result<ActiveReader>,
     pending: Option<PendingPes>,
     source_clock_epoch: Option<(SourceId, u64)>,
     frame_start: u64,
     frame_anchor: PesAnchor,
     next_anchor: PesAnchor,
     last_duration: Option<(u32, u16, Time)>,
-    eof: bool,
 }
 
 impl HlsDolby {
@@ -86,14 +90,16 @@ impl HlsDolby {
         Ok(Self {
             pool: pool.clone(),
             config,
-            reader: Ok(reader),
+            reader: Ok(ActiveReader {
+                frames: reader,
+                ending: false,
+            }),
             pending: None,
             source_clock_epoch: None,
             frame_start: 0,
             frame_anchor: PesAnchor::default(),
             next_anchor: PesAnchor::default(),
             last_duration: None,
-            eof: false,
         })
     }
 
@@ -105,7 +111,7 @@ impl HlsDolby {
         clock: DemuxTimeView,
     ) -> Result<bool> {
         let reader = self.reader.as_ref().map_err(|error| *error)?;
-        if self.eof {
+        if reader.ending {
             return Err(Error::Invalid("HLS Dolby input after EOF"));
         }
         if self.pending.is_some() {
@@ -141,7 +147,7 @@ impl HlsDolby {
             pts: pes_time(header.pts_raw33, clock.pts90, TIMESTAMP)?,
             dts: pes_time(header.dts_raw33, clock.dts90, TIMESTAMP)?,
         };
-        if reader.position() == self.frame_start {
+        if reader.frames.position() == self.frame_start {
             self.frame_anchor = anchor;
         } else {
             // A PES beginning in a frame cannot replace that frame's anchor.
@@ -157,7 +163,9 @@ impl HlsDolby {
     }
 
     pub(crate) fn finish(&mut self) {
-        self.eof = true;
+        if let Ok(reader) = &mut self.reader {
+            reader.ending = true;
+        }
     }
 
     pub(crate) fn poll(
@@ -182,7 +190,7 @@ impl HlsDolby {
     ) -> Result<AssemblyStep<HlsMediaAudioUnit>> {
         let reader = self.reader.as_mut().map_err(|error| *error)?;
         loop {
-            match reader.step(work, cancel)? {
+            match reader.frames.step(work, cancel)? {
                 Step::Ready(frame) => {
                     let header = frame.facts().header;
                     match header.details {
@@ -217,7 +225,7 @@ impl HlsDolby {
                         &mut self.frame_anchor,
                         std::mem::take(&mut self.next_anchor),
                     );
-                    self.frame_start = reader.position();
+                    self.frame_start = reader.frames.position();
                     return Ok(AssemblyStep::Output(HlsMediaAudioUnit {
                         bytes: frame.into_bytes(),
                         pts: anchor.pts,
@@ -248,10 +256,10 @@ impl HlsDolby {
                             .ok_or(Error::Invalid("HLS Dolby PES payload extent"))?;
                         let window =
                             InputWindow::new(request.source, request.token, request.offset, bytes)?;
-                        reader.provide_owned(window)?;
+                        reader.frames.provide_owned(window)?;
                         input.remaining = remaining;
-                    } else if self.eof {
-                        reader.finish(request.source, request.token)?;
+                    } else if reader.ending {
+                        reader.frames.finish(request.source, request.token)?;
                     } else {
                         return Ok(AssemblyStep::NeedPayload);
                     }
