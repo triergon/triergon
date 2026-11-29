@@ -318,15 +318,18 @@ impl TrackSelection {
     }
 }
 
+struct Lanes<V, A> {
+    tracks: ProgramTracks,
+    video: Option<V>,
+    audio: Option<A>,
+}
+
 struct SegmentReader<S: Source, V: LaneAssembler, A: LaneAssembler> {
     pool: Budget,
     transport: Option<Transport<S, false>>,
     limits: HlsSegmentLimits,
     selection: TrackSelection,
-    // Grouping the PMT tracks and assemblers under one optional value raises gated segment counts by 0.414%.
-    tracks: Option<ProgramTracks>,
-    video_assembler: Option<V>,
-    audio_assembler: Option<A>,
+    lanes: Option<Lanes<V, A>>,
     phase: Phase,
     pending: Option<Unit<V::Unit, A::Unit>>,
     video: BudgetVec<V::Unit>,
@@ -477,9 +480,7 @@ where
             pool: pool.clone(),
             limits,
             selection,
-            tracks: None,
-            video_assembler: None,
-            audio_assembler: None,
+            lanes: None,
             phase: Phase::Read,
             pending: None,
             video: BudgetVec::new(&pool),
@@ -607,12 +608,11 @@ where
                     }
                     TransportStep::End => {
                         self.transport = None;
-                        let video = self
-                            .video_assembler
-                            .as_mut()
-                            .ok_or(Error::Invalid("HLS segment has no video configuration"))?;
-                        video.finish();
-                        if let Some(audio) = &mut self.audio_assembler {
+                        const MISSING_VIDEO: Error =
+                            Error::Invalid("HLS segment has no video configuration");
+                        let lanes = self.lanes.as_mut().ok_or(MISSING_VIDEO)?;
+                        lanes.video.as_mut().ok_or(MISSING_VIDEO)?.finish();
+                        if let Some(audio) = &mut lanes.audio {
                             audio.finish();
                         }
                         self.phase = Phase::EndVideo;
@@ -620,40 +620,40 @@ where
                 }
             }
             Phase::Video | Phase::EndVideo => {
-                let video = self
-                    .video_assembler
-                    .as_mut()
-                    .ok_or(Error::Invalid("HLS video assembler unavailable"))?;
+                const MISSING_LANE: Error = Error::Invalid("HLS video assembler unavailable");
+                let lanes = self.lanes.as_mut().ok_or(MISSING_LANE)?;
+                let video = lanes.video.as_mut().ok_or(MISSING_LANE)?;
                 match video.poll(work, cancel)? {
                     AssemblyStep::Output(unit) => self.pending = Some(Unit::Video(unit)),
                     AssemblyStep::Yield => {}
                     AssemblyStep::NeedPayload if self.phase == Phase::Video => {
                         let lists = video.take_spent();
-                        self.reuse_pes_lists(self.tracks.map(|tracks| tracks.video), lists);
+                        let pid = lanes.tracks.video;
+                        self.reuse_pes_lists(Some(pid), lists);
                         self.phase = Phase::Read;
                     }
                     AssemblyStep::Finished if self.phase == Phase::EndVideo => {
-                        self.video_assembler = None;
+                        lanes.video = None;
                         self.phase = Phase::EndAudio;
                     }
                     _ => return Err(Error::Invalid("unexpected HLS video state")),
                 }
             }
             Phase::Audio | Phase::EndAudio => {
-                if let Some(audio) = &mut self.audio_assembler {
+                if let Some(lanes) = &mut self.lanes
+                    && let Some(audio) = &mut lanes.audio
+                {
                     match audio.poll(work, cancel)? {
                         AssemblyStep::Output(unit) => self.pending = Some(Unit::Audio(unit)),
                         AssemblyStep::Yield => {}
                         AssemblyStep::NeedPayload if self.phase == Phase::Audio => {
                             let lists = audio.take_spent();
-                            self.reuse_pes_lists(
-                                self.tracks.and_then(|tracks| tracks.audio),
-                                lists,
-                            );
+                            let pid = lanes.tracks.audio;
+                            self.reuse_pes_lists(pid, lists);
                             self.phase = Phase::Read;
                         }
                         AssemblyStep::Finished if self.phase == Phase::EndAudio => {
-                            self.audio_assembler = None;
+                            lanes.audio = None;
                             self.seal()?;
                         }
                         _ => return Err(Error::Invalid("unexpected HLS audio state")),
@@ -703,8 +703,9 @@ where
             } => self.on_pes(packet, clock)?,
             FeedStep::Refusal { track, error, .. }
                 if self
-                    .tracks
-                    .is_some_and(|tracks| tracks.lane_of(track).is_some()) =>
+                    .lanes
+                    .as_ref()
+                    .is_some_and(|lanes| lanes.tracks.lane_of(track).is_some()) =>
             {
                 return Err(error);
             }
@@ -719,15 +720,16 @@ where
         packet: triergon_mpegts::compat::pes::DemuxPacket,
         clock: triergon_mpegts::compat::pes::DemuxTimeView,
     ) -> Result<()> {
-        let tracks = self
-            .tracks
+        let lanes = self
+            .lanes
+            .as_mut()
             .ok_or(Error::Invalid("HLS packet precedes PMT"))?;
-        let lane = tracks.lane(packet.program, packet.pid);
+        let lane = lanes.tracks.lane(packet.program, packet.pid);
         let mut mailbox = Some(packet);
         match lane {
             Some(Lane::Video) => {
-                let reader = self
-                    .video_assembler
+                let reader = lanes
+                    .video
                     .as_mut()
                     .ok_or(Error::Invalid("HLS video packet precedes configuration"))?;
                 if !reader.push(&mut mailbox, clock)? {
@@ -736,8 +738,8 @@ where
                 self.phase = Phase::Video;
             }
             Some(Lane::Audio) => {
-                let reader = self
-                    .audio_assembler
+                let reader = lanes
+                    .audio
                     .as_mut()
                     .ok_or(Error::Invalid("HLS audio packet precedes configuration"))?;
                 if !reader.push(&mut mailbox, clock)? {
@@ -754,15 +756,19 @@ where
     // Inlining the PMT and carriage handlers raises gated HLS counts by 0.13–0.21%.
     #[cold]
     fn bind_program(&mut self, map: &ProgramMap, configuration_epoch: u64) -> Result<()> {
-        if self.tracks.is_some() {
+        if self.lanes.is_some() {
             return Err(Error::Unsupported("HLS segment changes active program map"));
         }
-        self.tracks = Some(select_tracks(
-            map,
-            self.selection,
-            configuration_epoch,
-            self.limits.transport,
-        )?);
+        self.lanes = Some(Lanes {
+            tracks: select_tracks(
+                map,
+                self.selection,
+                configuration_epoch,
+                self.limits.transport,
+            )?,
+            video: None,
+            audio: None,
+        });
         Ok(())
     }
 
@@ -770,18 +776,19 @@ where
     // Inlining the PMT and carriage handlers raises gated HLS counts by 0.13–0.21%.
     #[cold]
     fn configure(&mut self, config: AdmittedCarriage) -> Result<()> {
-        let tracks = self
-            .tracks
+        let lanes = self
+            .lanes
+            .as_mut()
             .ok_or(Error::Invalid("HLS configuration precedes PMT"))?;
-        if config.configuration_epoch != tracks.configuration_epoch {
+        if config.configuration_epoch != lanes.tracks.configuration_epoch {
             return Err(Error::Invalid("HLS configuration epoch"));
         }
-        match tracks.lane_of(config.track) {
+        match lanes.tracks.lane_of(config.track) {
             Some(Lane::Video) => {
-                self.video_assembler = Some(V::bind(&self.pool, config, self.limits)?);
+                lanes.video = Some(V::bind(&self.pool, config, self.limits)?);
             }
             Some(Lane::Audio) => {
-                self.audio_assembler = Some(A::bind(&self.pool, config, self.limits)?);
+                lanes.audio = Some(A::bind(&self.pool, config, self.limits)?);
             }
             None => {}
         }
@@ -789,8 +796,9 @@ where
     }
 
     fn selected_pid(&self, pid: u16) -> bool {
-        self.tracks
-            .is_some_and(|tracks| tracks.video == pid || tracks.audio == Some(pid))
+        self.lanes
+            .as_ref()
+            .is_some_and(|lanes| lanes.tracks.video == pid || lanes.tracks.audio == Some(pid))
     }
 
     /// Stores a completed unit in feed order. On failure the unit stays pending.
@@ -856,7 +864,11 @@ where
         let video_tail90 = self
             .video_tail90
             .ok_or(Error::Invalid("sealed video clock"))?;
-        let tracks = self.tracks.ok_or(Error::Invalid("sealed segment tracks"))?;
+        let tracks = self
+            .lanes
+            .take()
+            .ok_or(Error::Invalid("sealed segment tracks"))?
+            .tracks;
         self.phase = Phase::Sealed {
             tracks,
             video_tail90,
@@ -866,8 +878,7 @@ where
 
     fn fail(&mut self) {
         self.transport = None;
-        self.video_assembler = None;
-        self.audio_assembler = None;
+        self.lanes = None;
         self.pending = None;
         self.video = BudgetVec::new(&self.pool);
         self.audio = BudgetVec::new(&self.pool);
