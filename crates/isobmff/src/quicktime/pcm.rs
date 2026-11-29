@@ -73,14 +73,14 @@ impl PcmDescription {
             (16, 0x0e) => PcmEncoding::Signed16BigEndian,
             _ => return Err(Error::Unsupported("QT version-2 LPCM sample layout")),
         };
-        let frame_bytes = (channels as usize)
-            .checked_mul((bits / 8) as usize)
-            .ok_or(Error::Overflow)?;
-        let packet_bytes = fields::u32_at(body, 56)? as usize;
+        // Formed in 64 bits, where any channel count fits, before the packet size bounds it.
+        let frame_bytes = u64::from(channels) * u64::from(bits / 8);
+        let packet_bytes = fields::u32_at(body, 56)?;
         let frames = fields::u32_at(body, 60)?;
-        if frames != 1 || packet_bytes != frame_bytes {
+        if frames != 1 || u64::from(packet_bytes) != frame_bytes {
             return Err(Error::Unsupported("QT version-2 LPCM packet layout"));
         }
+        let frame_bytes = usize::try_from(packet_bytes).map_err(|_| Error::Overflow)?;
         Ok(Self {
             source: entry.clone(),
             encoding,

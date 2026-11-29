@@ -31,6 +31,22 @@ fn version_two_sound_description_uses_its_lpcm_layout() {
     ));
 }
 
+#[test]
+fn a_version_two_channel_count_is_checked_before_its_frame_size_is_formed() {
+    let mut raw =
+        include_bytes!("../../../harness/features/quicktime-pcm-samples/variants/sound-v2.mov")
+            .to_vec();
+    let entry = raw.windows(4).position(|kind| kind == b"lpcm").unwrap() + 4;
+    // 2^31 + 1 channels of 16 bits: a frame of 2^32 + 2 bytes against a packet of 2.
+    raw[entry + 40..entry + 44].copy_from_slice(&0x8000_0001_u32.to_be_bytes());
+    raw[entry + 56..entry + 60].copy_from_slice(&2_u32.to_be_bytes());
+    let parsed = Parsed::new(&raw);
+    assert_eq!(
+        PcmStream::new(&parsed.header, &parsed.table, Some(*b"qt  ")).unwrap_err(),
+        Error::Unsupported("QT version-2 LPCM packet layout")
+    );
+}
+
 fn assert_extended_pcm(raw: &[u8]) {
     let parsed = Parsed::new(raw);
     let stream = PcmStream::new(&parsed.header, &parsed.table, Some(*b"qt  ")).unwrap();
