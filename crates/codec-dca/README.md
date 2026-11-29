@@ -102,10 +102,10 @@ V1.3.1).
 
 The Annex D.10 VQ codebooks (D.10.1 ADPCM, 4096×4; D.10.2 high-frequency VQ, 1024×32) are
 normative but not printed in any edition. They, and the perfect-reconstruction prototype
-in `src/pr_table.rs`, are recovered black-box from the reference decoder's output on
+in `src/compat/ffmpeg/pr_table.rs`, are recovered black-box from the reference decoder's output on
 synthetic probe streams. Running
 `harness/codecs/dca/regenerate_tables.sh SPEC_V161_TXT` with FFmpeg 9.0.2 on `PATH`
-rebuilds `src/vq.rs` and `src/pr_table.rs` and checks that they are byte-identical to the
+rebuilds `src/vq.rs` and `src/compat/ffmpeg/pr_table.rs` and checks that they are byte-identical to the
 committed files.
 
 ## Conformance

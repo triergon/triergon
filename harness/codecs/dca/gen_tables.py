@@ -161,7 +161,7 @@ def build_lut(ent):
         table.extend(sub)
     if any(t is None for t in table):
         raise SystemExit('incomplete lut')
-    return pb, maxlen, table
+    return pb, table
 
 out = []
 w = out.append
@@ -172,12 +172,12 @@ w('')
 w('/// Two-level Huffman lookup: `(symbol, len)`; `len > 0` leaf with total code length,')
 w('/// `len < 0` subtable at offset `symbol` indexed by the next `-len` bits.')
 w('#[derive(Debug)]')
-w('pub(crate) struct HuffBook { pub(crate) primary_bits: u32, #[expect(dead_code, reason = "retains the source table maximum code length")] pub(crate) max_len: u32, pub(crate) lut: &\'static [(i16, i8)] }')
+w('pub(crate) struct HuffBook { pub(crate) primary_bits: u32, pub(crate) lut: &\'static [(i16, i8)] }')
 w('')
 for name in order:
-    pb, ml, table = build_lut(books[name])
+    pb, table = build_lut(books[name])
     w('/// ETSI TS 102 114 Annex D.5 Table %s.' % name)
-    w('pub(crate) static HUFF_%s: HuffBook = HuffBook { primary_bits: %d, max_len: %d, lut: &[' % (name, pb, ml))
+    w('pub(crate) static HUFF_%s: HuffBook = HuffBook { primary_bits: %d, lut: &[' % (name, pb))
     row = []
     for (s, l) in table:
         row.append('(%d,%d)' % (s, l))
@@ -267,8 +267,8 @@ for i in range(d8, d9):
             cols[k][idx] = m.group(k + 2).replace(',', '.')
 for c in cols:
     assert sorted(c) == list(range(512)), len(c)
-# Column 0, the perfect-reconstruction prototype, is not emitted: the decoder uses the one
-# FFmpeg applies (src/pr_table.rs, recover_pr.py).
+# Column 0 is the perfect-reconstruction prototype in src/perfect_reconstruction.rs.
+# The compatibility prototype is in src/compat/ffmpeg/pr_table.rs (recover_pr.py).
 names = [('QMF_NONPERFECT', 'non-perfect reconstruction 32-band interpolation FIR'),
          ('LFE_FIR_64', 'LFE 64x interpolation FIR'),
          ('LFE_FIR_128', 'LFE 128x interpolation FIR')]

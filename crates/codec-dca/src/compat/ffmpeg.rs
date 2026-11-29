@@ -1,6 +1,5 @@
 //! Synthesis conventions of the FFmpeg 9.0.2 DTS core decoder.
 
-#[path = "../pr_table.rs"]
 #[rustfmt::skip]
 mod pr_table;
 
