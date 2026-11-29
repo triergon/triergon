@@ -296,7 +296,8 @@ private data entries a DVB AC-3 or enhanced AC-3 descriptor signals) and
 cuts any stream type, including PGS (`0x90`), teletext and caption-carrying video.
 A refused allocation during `PesCutter::finish` leaves the pending PES available
 to finish after releasing storage. Finite PES charge the shared payload owner
-with their declared payload capacity before the first payload bytes.
+with their declared payload capacity before the first payload bytes. A body
+reservation refusal leaves a split-header carrier available for retry.
 `pcr_bounded_pts` saturates its upper tick at `u64::MAX`.
 `DemuxClock` places timestamps in the demuxer's 33-bit interval beside the raw
 values. Contexts outside the observed profile return `Error::Unsupported`.

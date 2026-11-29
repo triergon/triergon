@@ -311,24 +311,48 @@ fn can_finish_pending_pes_after_a_refused_freeze() {
     assert!(cutter.pop().is_none());
 }
 
+fn decoded_carriers(pool: &Budget, raw: &[Vec<u8>]) -> Vec<TransportPacket> {
+    raw.iter()
+        .enumerate()
+        .map(|(at, raw)| {
+            parse_transport(
+                Bytes::copy_from_slice(pool, raw).unwrap(),
+                PacketFormat::Ts188,
+                188 * at as u64,
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn retrying_a_split_header_carrier_does_not_copy_header_bytes_into_the_body() {
+    let pool = Budget::new(4096).unwrap();
+    let mut cutter = PesCutter::new(PID, pool.clone(), ParseLimits::default()).unwrap();
+    let raw = carried(&pes(None, None, b"abc", true), 8);
+    let carriers = decoded_carriers(&pool, &raw);
+    let [first, last] = carriers.as_slice() else {
+        panic!("expected two carriers");
+    };
+    cutter.push(first).unwrap();
+    let pressure = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(cutter.push(last), Err(Error::Backpressure { .. })));
+    assert!(cutter.pop().is_none());
+    drop(pressure);
+    cutter.push(last).unwrap();
+    let packet = cutter.pop().unwrap();
+    assert_eq!(packet.boundary, DemuxBoundary::FiniteLength);
+    assert_eq!(packet.data.as_ref(), b"abc");
+    assert!(cutter.pop().is_none());
+}
+
 #[test]
 fn finite_pes_uses_its_prepaid_owner_under_final_carrier_pressure() {
     let pool = Budget::new(4096).unwrap();
     let mut cutter = PesCutter::new(PID, pool.clone(), ParseLimits::default()).unwrap();
     let body = b"two-carrier PES body";
     let raw = carried(&pes(None, None, body, true), 16);
-    let carriers = raw
-        .iter()
-        .enumerate()
-        .map(|(at, raw)| {
-            parse_transport(
-                Bytes::copy_from_slice(&pool, raw).unwrap(),
-                PacketFormat::Ts188,
-                188 * at as u64,
-            )
-            .unwrap()
-        })
-        .collect::<Vec<_>>();
+    let carriers = decoded_carriers(&pool, &raw);
     let [first, last] = carriers.as_slice() else {
         panic!("expected two carriers");
     };

@@ -129,7 +129,8 @@ impl PesCutter {
     /// supply a clock. Pending output or a push after logical EOF returns `Invalid`.
     /// Malformed PES, an over-limit extent and allocation failures propagate.
     /// A finite PES charges its declared payload capacity and shared owner
-    /// together before admitting its first payload bytes.
+    /// together before admitting its first payload bytes. If reserving the
+    /// body fails, the carrier that completed the header can be retried.
     pub fn push(&mut self, packet: &TransportPacket) -> Result<()> {
         if self.ended {
             return Err(Error::Invalid("PES packet after the end"));
@@ -170,6 +171,7 @@ impl PesCutter {
     }
 
     fn consume(&mut self, mut bytes: &[u8]) -> Result<()> {
+        let input_len = bytes.len();
         loop {
             match &mut self.state {
                 State::Idle => return Ok(()),
@@ -195,14 +197,19 @@ impl PesCutter {
                         return Err(limit(length, self.limits.pes_bytes));
                     }
                     if length > data.capacity() {
-                        if let Some(remaining) = remaining {
+                        let reservation = if let Some(remaining) = remaining {
                             // The first finite allocation admits the whole declared body.
                             // It also owns the charge required to publish the shared bytes.
                             let target = (*remaining).min(self.limits.pes_bytes);
-                            *data = BudgetVec::try_with_owner_capacity(data.budget(), target)?;
+                            BudgetVec::try_with_owner_capacity(data.budget(), target)
+                                .map(|buffer| *data = buffer)
                         } else {
                             let wanted = (2 * data.capacity()).clamp(length, self.limits.pes_bytes);
-                            data.try_reserve_exact(wanted - data.len())?;
+                            data.try_reserve_exact(wanted - data.len())
+                        };
+                        if let Err(error) = reservation {
+                            self.rewind_header(input_len - bytes.len());
+                            return Err(error);
                         }
                     }
                     data.try_extend_from_slice(&bytes[..count])?;
@@ -217,6 +224,24 @@ impl PesCutter {
                 }
             }
         }
+    }
+
+    // Restore only the header prefix admitted before the refused carrier.
+    #[cold]
+    #[inline(never)]
+    fn rewind_header(&mut self, consumed: usize) {
+        if consumed == 0 {
+            return;
+        }
+        self.used -= consumed;
+        let next = if self.used < HeaderTarget::PACKET_PREFIX.bytes() {
+            HeaderTarget::PACKET_PREFIX
+        } else if self.used < HeaderTarget::OPTIONAL_PREFIX.bytes() {
+            HeaderTarget::OPTIONAL_PREFIX
+        } else {
+            HeaderTarget::with_optional_data(self.header[8])
+        };
+        self.state = State::Header(next);
     }
 
     /// The next state once `self.used` header bytes are in.
