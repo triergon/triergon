@@ -162,6 +162,26 @@ impl DemuxClock {
     pub fn selected_program(&self) -> u16 {
         self.program()
     }
+    /// Place the timestamps of an owned or compact feed packet in the same interval.
+    /// A short work grant leaves both the packet and clock available for retry.
+    #[inline]
+    pub fn project_feed(
+        &mut self,
+        packet: &super::FeedPacket,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<DemuxTimeView>> {
+        let (pid, epochs, header) = match packet {
+            super::FeedPacket::Owned(packet) => {
+                (packet.pid, packet.source_epochs, packet.time_header())
+            }
+            super::FeedPacket::Compact(packet) => {
+                (packet.pid, packet.source_epochs, packet.time_header())
+            }
+        };
+        self.project_header(pid, epochs, header, work, cancel)
+    }
+
     /// Place the header’s raw PTS and DTS in the demuxer’s 90 kHz interval. A missing header
     /// has no timestamp fields, and a PTS-only header uses PTS as compatibility DTS.
     /// A short work grant yields `Ok(None)`. Invalid PIDs, out-of-width timestamps and

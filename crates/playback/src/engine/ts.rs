@@ -649,15 +649,7 @@ impl TsEngine {
                     .as_mut()
                     .ok_or(Error::Invalid("PES packet before program discovery"))?
                     .pes;
-                let (pid, epochs, header) = match packet {
-                    FeedPacket::Owned(packet) => {
-                        (packet.pid, packet.source_epochs, packet.time_header())
-                    }
-                    FeedPacket::Compact(packet) => {
-                        (packet.pid, packet.source_epochs, packet.time_header())
-                    }
-                };
-                projector.project_header(pid, epochs, header, work, cancel)
+                projector.project_feed(packet, work, cancel)
             })();
             matches!(clock, Ok(Some(_)))
         });

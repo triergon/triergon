@@ -111,6 +111,7 @@ continuations directly to a `compat::pes::DemuxObserver`.
 The owned `DemuxPacket` and
 `CompactDemuxPacket` share the same PES boundaries, timestamps and source facts.
 `spans` holds the owned span table or the compact payload in the respective form.
+`DemuxClock::project_feed` places either feed packet on the same program clock.
 
 In the active program, `ProgramStream::language` returns the first well-formed
 ISO 639 code from the PMT in source order. The descriptor iterator preserves
