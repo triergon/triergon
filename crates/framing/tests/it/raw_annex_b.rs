@@ -224,6 +224,49 @@ fn live_storage_accounts_for_a_published_table_and_buffered_lookahead() {
     );
 }
 
+#[test]
+fn a_terminal_nal_error_releases_the_unread_input() {
+    use triergon_framing::nal::{Framing, LengthSize, NalReader};
+
+    for (framing, first_byte) in [
+        (Framing::AnnexB, 0x42),
+        (Framing::LengthPrefixed(LengthSize::new(1).unwrap()), 0),
+    ] {
+        let pool = Budget::new(1 << 20).unwrap();
+        let mut reader = NalReader::new(
+            &pool,
+            Codec::Avc,
+            framing,
+            ID,
+            SourceCapabilities {
+                length: Some(128),
+                random_access: false,
+            },
+            RawAnnexBLimits::default().nal,
+        )
+        .unwrap();
+        let base = pool.used();
+        let mut bytes = [0x42; 128];
+        bytes[0] = first_byte;
+        let source = Bytes::copy_from_slice(&pool, &bytes).unwrap();
+        let input = reader.request();
+        reader
+            .provide_owned(
+                InputWindow::new(input.source, input.token, input.offset, source).unwrap(),
+            )
+            .unwrap();
+
+        assert!(pool.used() > base);
+        let error = reader.step(&mut WorkBudget::new(64), &OFF).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)));
+        assert_eq!(pool.used(), base, "{framing:?}");
+        assert_eq!(
+            reader.step(&mut WorkBudget::new(1), &OFF).unwrap_err(),
+            error
+        );
+    }
+}
+
 fn compare(codec: Codec, input: &[u8], expected: &str) {
     for (quantum, work, known_length) in [(1, 1, false), (7, 31, true), (4096, 4096, true)] {
         let pool = Budget::new(1 << 20).unwrap();

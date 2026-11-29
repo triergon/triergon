@@ -2,7 +2,7 @@
 
 use super::{LengthSize, NalFacts, NalFraming, NalUnit, ReaderLimits};
 use crate::nal::{Codec, NalHeader};
-use crate::{freeze_whole, retryable};
+use crate::{ReaderInput, freeze_whole, retryable};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
@@ -21,8 +21,12 @@ enum Phase {
 /// Reads NAL units that each follow a big-endian length field of `width` bytes.
 #[derive(Debug)]
 pub(super) struct LengthNalReader {
-    // Sharing ReaderInput cost +1.795% on short raw AVC, and sharing delivery alone added 3 instructions on a protected DVD subtitle case.
-    cursor: InputCursor,
+    input: ReaderInput,
+    parser: Parser,
+}
+
+#[derive(Debug)]
+struct Parser {
     codec: Codec,
     width: LengthSize,
     limits: ReaderLimits,
@@ -33,7 +37,6 @@ pub(super) struct LengthNalReader {
     length_value: u32,
     declared_length: usize,
     completed: usize,
-    failure: Option<Error>,
 }
 
 impl LengthNalReader {
@@ -47,54 +50,47 @@ impl LengthNalReader {
     ) -> Result<Self> {
         limits.validate()?;
         Ok(Self {
-            cursor: InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?,
-            codec,
-            width,
-            limits,
-            phase: Phase::Length,
-            buffer: BudgetVec::new(pool),
-            prefix_offset: 0,
-            length_used: 0,
-            length_value: 0,
-            declared_length: 0,
-            completed: 0,
-            failure: None,
+            input: ReaderInput::Open(InputCursor::new(
+                pool,
+                source,
+                capabilities,
+                limits.maximum_input_window,
+            )?),
+            parser: Parser {
+                codec,
+                width,
+                limits,
+                phase: Phase::Length,
+                buffer: BudgetVec::new(pool),
+                prefix_offset: 0,
+                length_used: 0,
+                length_value: 0,
+                declared_length: 0,
+                completed: 0,
+            },
         })
     }
 
     pub(super) fn request(&self) -> InputRequest {
-        self.cursor.request()
+        self.input.request()
     }
     pub(super) fn token(&self) -> InputToken {
-        self.cursor.token()
+        self.input.token()
     }
     pub(super) fn position(&self) -> u64 {
-        self.cursor.position()
+        self.input.position()
     }
 
     pub(super) fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.provide(window)
+        self.input.provide(window)
     }
 
     pub(super) fn provide_owned(&mut self, window: InputWindow) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.provide_owned(window)
+        self.input.provide_owned(window)
     }
 
     pub(super) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let result = self.cursor.finish(source, token);
-        if matches!(result, Err(Error::Truncated)) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.input.finish(source, token, &mut self.parser.buffer)
     }
 
     pub(super) fn fail(
@@ -103,24 +99,12 @@ impl LengthNalReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.fail(source, token, failure)?;
-        self.stop(failure.into());
-        Ok(())
+        self.input
+            .fail(source, token, failure, &mut self.parser.buffer)
     }
 
     fn stop(&mut self, error: Error) {
-        if error == Error::Cancelled {
-            let _ = self.cursor.fail(
-                self.cursor.source(),
-                self.cursor.token(),
-                SourceFailure::Cancelled,
-            );
-        }
-        self.failure = Some(error);
-        self.buffer = BudgetVec::new(self.cursor.budget());
+        self.input.stop(error, &mut self.parser.buffer);
     }
 
     pub(super) fn step(
@@ -128,14 +112,12 @@ impl LengthNalReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<NalUnit>> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
+        let cursor = self.input.cursor()?;
         if cancel.load(Ordering::Relaxed) {
             self.stop(Error::Cancelled);
             return Err(Error::Cancelled);
         }
-        let result = self.step_inner(work, cancel);
+        let result = self.parser.step(cursor, work, cancel);
         if let Err(error) = result
             && !retryable(error)
         {
@@ -143,8 +125,15 @@ impl LengthNalReader {
         }
         result
     }
+}
 
-    fn step_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<NalUnit>> {
+impl Parser {
+    fn step(
+        &mut self,
+        cursor: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<NalUnit>> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -152,10 +141,10 @@ impl LengthNalReader {
             match self.phase {
                 Phase::Length => {
                     if self.length_used == 0 {
-                        self.prefix_offset = self.cursor.position();
+                        self.prefix_offset = cursor.position();
                     }
                     let mut byte = [0];
-                    match self.cursor.read_into(&mut byte, work, cancel)? {
+                    match cursor.read_into(&mut byte, work, cancel)? {
                         Step::Ready(_) => {
                             self.length_value = self
                                 .length_value
@@ -164,7 +153,7 @@ impl LengthNalReader {
                                 .ok_or(Error::Overflow)?;
                             self.length_used += 1;
                             if self.length_used == self.width.bytes() {
-                                self.declared()?;
+                                self.declared(cursor)?;
                             }
                         }
                         Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
@@ -199,7 +188,7 @@ impl LengthNalReader {
                     }
                     // Recheck cancellation between bounded copies even if the
                     // caller grants a very large step budget/window.
-                    match self.cursor.read_span(remaining.min(4096), work, cancel)? {
+                    match cursor.read_span(remaining.min(4096), work, cancel)? {
                         Step::Ready(bytes) => {
                             self.buffer.try_extend_from_slice(bytes.as_ref())?;
                         }
@@ -219,7 +208,7 @@ impl LengthNalReader {
                         .ok_or(Error::Overflow)?;
                     let bytes = freeze_whole(&mut self.buffer)?;
                     let facts = NalFacts {
-                        source: self.cursor.source(),
+                        source: cursor.source(),
                         framing: NalFraming::LengthPrefixed {
                             prefix_offset: self.prefix_offset,
                             length_size: self.width,
@@ -238,8 +227,8 @@ impl LengthNalReader {
                 }
                 Phase::End => {
                     return Ok(Step::End(SourceLocation {
-                        source: self.cursor.source(),
-                        offset: self.cursor.position(),
+                        source: cursor.source(),
+                        offset: cursor.position(),
                     }));
                 }
             }
@@ -248,7 +237,7 @@ impl LengthNalReader {
 
     /// Checks the length field just read against the limits and the source's
     /// known length.
-    fn declared(&mut self) -> Result<()> {
+    fn declared(&mut self, cursor: &InputCursor) -> Result<()> {
         if self.length_value == 0 {
             return Err(Error::Invalid("zero-length NAL"));
         }
@@ -259,13 +248,11 @@ impl LengthNalReader {
                 maximum: self.limits.maximum_nal_bytes,
             });
         }
-        let end = self
-            .cursor
+        let end = cursor
             .position()
             .checked_add(u64::from(self.length_value))
             .ok_or(Error::Overflow)?;
-        if self
-            .cursor
+        if cursor
             .capabilities()
             .length
             .is_some_and(|length| end > length)

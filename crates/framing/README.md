@@ -165,7 +165,8 @@ distinct (`None` vs `Some(0)`). Views share the pool-owned input, and a retained
 keeps the whole backing allocation charged.
 
 **Resources.** All arithmetic is checked. Every operation has caller limits (bytes,
-NAL/OBU/frame counts, input window) and charges work per byte or field. Allocation
+NAL/OBU/frame counts, input window) and charges work per byte or field. On a terminal error, NAL readers release the
+input window and partial output. Allocation
 pressure returns retryable `Backpressure` at the exact checkpoint; no partial output is
 published. A `compat::nal::NalPacketSession` frames packets, records and outputs of at
 most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).

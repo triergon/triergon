@@ -32,8 +32,8 @@ mod inline_storage;
 mod record_input;
 
 use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, Result, SourceFailure,
-    SourceId, WorkBudget,
+    Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
+    SourceFailure, SourceId, WorkBudget,
 };
 
 /// Whether a job may be stepped again after `error`: the pool refused storage it
@@ -156,6 +156,44 @@ impl ReaderInput {
             Self::Failed { request, .. } => request.token,
         }
     }
+    pub(crate) fn provide(&mut self, window: &InputWindow) -> Result<()> {
+        self.cursor()?.provide(window)
+    }
+
+    pub(crate) fn provide_owned(&mut self, window: InputWindow) -> Result<()> {
+        self.cursor()?.provide_owned(window)
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        source: SourceId,
+        token: InputToken,
+        buffer: &mut BudgetVec<u8>,
+    ) -> Result<()> {
+        let result = self.cursor()?.finish(source, token);
+        if matches!(result, Err(Error::Truncated)) {
+            self.stop(Error::Truncated, buffer);
+        }
+        result
+    }
+
+    pub(crate) fn fail(
+        &mut self,
+        source: SourceId,
+        token: InputToken,
+        failure: SourceFailure,
+        buffer: &mut BudgetVec<u8>,
+    ) -> Result<()> {
+        self.cursor()?.fail(source, token, failure)?;
+        self.stop(failure.into(), buffer);
+        Ok(())
+    }
+
+    pub(crate) fn stop(&mut self, error: Error, buffer: &mut BudgetVec<u8>) {
+        self.cancel_and_fail_with(error);
+        *buffer = BudgetVec::new(buffer.budget());
+    }
+
     /// Ends the input with `error`, keeping the request that is open.
     pub(crate) fn fail_with(&mut self, error: Error) {
         let request = self.request();
