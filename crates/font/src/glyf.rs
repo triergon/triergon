@@ -274,6 +274,19 @@ impl Glyf {
         Ok((contours != 0).then_some((Header { contours, bounds }, r)))
     }
 
+    fn read_charged<'d>(
+        &self,
+        cx: &Context<'d>,
+        glyph: u16,
+        work: &mut WorkBudget,
+    ) -> Result<Option<(Header, Reader<'d>)>> {
+        if glyph >= cx.glyph_count {
+            return Err(Error::Invalid("glyph index outside the face"));
+        }
+        charge(work, 1)?;
+        self.read(cx.data, glyph)
+    }
+
     /// Reports whose metrics apply to `glyph` without loading its points, and
     /// passes every glyph program loading it would run to `program`: its own
     /// and those of its components.
@@ -295,11 +308,7 @@ impl Glyf {
         program: &mut dyn FnMut(&[u8]) -> Result<()>,
         depth: u32,
     ) -> Result<Metrics> {
-        if glyph >= cx.glyph_count {
-            return Err(Error::Invalid("glyph index outside the face"));
-        }
-        charge(work, 1)?;
-        let Some((header, mut r)) = self.read(cx.data, glyph)? else {
+        let Some((header, mut r)) = self.read_charged(cx, glyph, work)? else {
             return Ok(Metrics::empty(glyph));
         };
         let contours = header.contours;
@@ -355,11 +364,7 @@ impl Glyf {
         hint: &mut H,
         depth: u32,
     ) -> Result<Metrics> {
-        if glyph >= cx.glyph_count {
-            return Err(Error::Invalid("glyph index outside the face"));
-        }
-        charge(work, 1)?;
-        let Some((header, mut r)) = self.read(cx.data, glyph)? else {
+        let Some((header, mut r)) = self.read_charged(cx, glyph, work)? else {
             return Ok(Metrics::empty(glyph));
         };
         let contours = header.contours;
