@@ -104,7 +104,8 @@ for the keyframe its granule positions name); other sources are read again from 
 start (`SeekMethod::Restart`). The receipt sets `replays_from_start` when delivery
 starts at the first media packet. Blocking seeks preserve format events for
 `next_event`, reject a packet before the receipt and report an end before the receipt
-as `Error::Truncated`.
+as `Error::Truncated`. Cancellation before the seek or refusal of its track
+leaves queued packets available.
 
 ## Behaviour and limits
 

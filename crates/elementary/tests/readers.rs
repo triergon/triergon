@@ -751,6 +751,31 @@ fn sequential_open_reads_packets_and_refuses_seeking() {
 }
 
 #[test]
+fn cancellation_before_a_blocking_seek_leaves_the_source_unopened() {
+    let mut reader = BlockingReader::<MpegAudio, _>::open_seekable(
+        std::io::Cursor::new(mp3_stream(4)),
+        Limits::default(),
+    )
+    .unwrap();
+    let request = SeekRequest {
+        track: triergon_elementary::TRACK,
+        target: Time::new(0, 1).unwrap(),
+        policy: SeekPolicy::PreviousRandomAccess,
+    };
+    assert_eq!(
+        reader.seek(request, &AtomicBool::new(true)).unwrap_err(),
+        Error::Cancelled
+    );
+    assert!(reader.tracks().is_empty());
+    assert!(
+        reader
+            .next_packet(&AtomicBool::new(false))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn a_blocking_seek_keeps_the_opened_event_for_the_next_event_call() {
     let file = mp3_stream(4);
     let mut reader = BlockingReader::<MpegAudio, _>::open_seekable(

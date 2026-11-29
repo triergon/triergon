@@ -97,7 +97,8 @@ frames from the start (`SeekMethod::Restart`). A playback seek lands
 FLAC). The receipt sets `replays_from_start` when delivery starts at the first
 audio packet. `BlockingReader::tracks()` is empty until the track is known. Blocking
 seeks preserve the stream-opening event for `next_event`, reject a packet before the
-receipt and report an end before the receipt as `Error::Truncated`.
+receipt and report an end before the receipt as `Error::Truncated`. A seek cancelled
+before it starts leaves the source at its current position.
 
 `Limits` bounds the largest access unit (4 MiB: a verbatim FLAC frame of 65535 samples
 of eight 32-bit channels is about 2.2 MB), retained tags and metadata (4 MiB in all),

@@ -2,7 +2,7 @@
 use crate::reader::{Format, Reader};
 use crate::stream::{Limits, Packet, ReaderEvent, Track};
 use std::io::{Read, Seek};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::blocking::{Blocking, SINGLE_SOURCE, seekable_capabilities};
 use triergon_core::container::{ContainerReader, Event, SeekReceipt, SeekRequest};
 use triergon_core::{Budget, Error, Result, SourceCapabilities};
@@ -66,8 +66,8 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
         self.driver.reader()
     }
 
-    /// The next event, `None` at the end of the stream. Fails with
-    /// [`Error::Cancelled`] once `cancel` is set.
+    /// The next event, `None` at the end of the stream. Cancellation is checked
+    /// when the pending announcement has been delivered.
     pub fn next_event(
         &mut self,
         cancel: &AtomicBool,
@@ -108,6 +108,9 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
     /// A sequential source returns [`Error::Unsupported`]; an end before the receipt
     /// returns [`Error::Truncated`].
     pub fn seek(&mut self, request: SeekRequest, cancel: &AtomicBool) -> Result<SeekReceipt> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         if !self.reader().capabilities().random_access {
             return Err(Error::Unsupported("seeking a sequential source"));
         }

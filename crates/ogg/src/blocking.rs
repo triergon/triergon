@@ -3,7 +3,7 @@ use crate::compat::clock::Policy;
 use crate::queue::Queue;
 use crate::{Limits, Packet, Reader, ReaderEvent, Track};
 use std::io::{Read, Seek};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::blocking::{Blocking, SINGLE_SOURCE, seekable_capabilities};
 use triergon_core::container::{ContainerReader, Event, SeekReceipt, SeekRequest};
 use triergon_core::{Budget, Error, Result, SourceCapabilities};
@@ -135,9 +135,13 @@ impl<R: Read> BlockingReader<R> {
     /// A sequential source returns [`Error::Unsupported`]; an end before the receipt
     /// returns [`Error::Truncated`].
     pub fn seek(&mut self, request: SeekRequest, cancel: &AtomicBool) -> Result<SeekReceipt> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         if !self.reader().capabilities().random_access {
             return Err(Error::Unsupported("seeking a sequential source"));
         }
+        self.reader().seek_track_index(request.track)?;
         self.queued.retain(|event| matches!(event, Event::Other(_)));
         self.driver.begin_seek(request)?;
         loop {

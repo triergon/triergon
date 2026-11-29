@@ -9,7 +9,7 @@ use crate::timing::{Clock, PageClock, Slot};
 use crate::track::{HeaderState, Packet, Track};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{
-    ContainerReader, Event, ReaderStep, SeekMethod, SeekRequest, TrackInfo,
+    ContainerReader, Event, ReaderStep, SeekMethod, SeekRequest, TrackId, TrackInfo,
 };
 use triergon_core::{
     Backpressure, Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken,
@@ -966,6 +966,22 @@ impl Reader {
         self.phase = Phase::Pages;
         Ok(request)
     }
+
+    pub(crate) fn seek_track_index(&self, track: TrackId) -> Result<usize> {
+        if let Some(error) = self.failed {
+            return Err(error);
+        }
+        let index = self
+            .tracks
+            .iter()
+            .position(|t| t.id() == track)
+            .ok_or(Error::Invalid("seek track is not in the source"))?;
+        let track = &self.tracks[index];
+        if !track.is_configured() || !track.timeline().timed() {
+            return Err(Error::Unsupported("seek on a track without packet times"));
+        }
+        Ok(index)
+    }
 }
 
 impl triergon_core::source::Provide for Reader {
@@ -1013,20 +1029,9 @@ impl ContainerReader for Reader {
     /// (see the crate documentation's Seeking section). Packets of other tracks resume
     /// after the landing in source order. The receipt arrives before the first packet.
     fn request_seek(&mut self, request: SeekRequest) -> Result<InputRequest> {
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        let requested = self
-            .tracks
-            .iter()
-            .position(|track| track.id() == request.track)
-            .ok_or(Error::Invalid("seek track is not in the source"))?;
-        let track = &self.tracks[requested];
-        if !track.is_configured() || !track.timeline().timed() {
-            return Err(Error::Unsupported("seek on a track without packet times"));
-        }
+        let requested = self.seek_track_index(request.track)?;
         // The track at the same position of the last known link starting by the target.
-        let position = track.position;
+        let position = self.tracks[requested].position;
         let index = self
             .tracks
             .iter()

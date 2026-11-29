@@ -2,7 +2,7 @@
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{
     CodecId, ContainerReader, Event, MediaKind, PacketInfo, RandomAccess, SeekMethod, SeekPolicy,
-    SeekRequest, TrackInfo, Trim,
+    SeekRequest, TrackId, TrackInfo, Trim,
 };
 use triergon_core::source::Provide;
 use triergon_core::{
@@ -754,6 +754,41 @@ fn seeks_land_before_the_target_and_resume_the_linear_packets() {
             }
         }
     }
+}
+
+#[test]
+fn a_seek_that_cannot_start_keeps_the_first_queued_packet() {
+    let mut file = Vec::new();
+    opus_stream(5, 10, 4, 0, &mut file);
+    let mut reader =
+        triergon_ogg::BlockingReader::open_seekable(std::io::Cursor::new(file), Limits::default())
+            .unwrap();
+    let request = SeekRequest {
+        track: reader.tracks()[0].id(),
+        target: Time::new(0, 1).unwrap(),
+        policy: SeekPolicy::PreviousRandomAccess,
+    };
+    let cancel = AtomicBool::new(false);
+    assert_eq!(
+        reader.seek(request, &AtomicBool::new(true)).unwrap_err(),
+        Error::Cancelled,
+    );
+    assert_eq!(
+        reader
+            .seek(
+                SeekRequest {
+                    track: TrackId(u64::MAX),
+                    ..request
+                },
+                &cancel
+            )
+            .unwrap_err(),
+        Error::Invalid("seek track is not in the source"),
+    );
+    assert_eq!(
+        reader.next_packet(&cancel).unwrap().unwrap().pts(),
+        Some(-312)
+    );
 }
 
 #[test]
