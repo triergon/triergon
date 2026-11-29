@@ -492,24 +492,24 @@ impl TextBridge {
         }
         Ok(())
     }
-    /// Extracts within `w`. A packet whose bytes break the format or exceed a limit
+    /// Extracts within `work`. A packet whose bytes break the format or exceed a limit
     /// is [`TextStep::Refused`]; running out of memory or being cancelled keeps it
     /// pending, and a feature the bridge does not read ([`Error::Unsupported`]) ends
     /// the track.
-    pub fn step(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<TextStep> {
-        if c.load(Ordering::Relaxed) {
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TextStep> {
+        if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if w.remaining() == 0 {
+        if work.remaining() == 0 {
             return Ok(TextStep::Yield);
         }
         if self.copy.is_some() {
-            if let Err(error) = self.copy_step(w) {
+            if let Err(error) = self.copy_step(work) {
                 return self.refuse(error);
             }
             return Ok(TextStep::Yield);
         }
-        let status = match self.extractor.step(w, c) {
+        let status = match self.extractor.step(work, cancel) {
             Ok(status) => status,
             Err(error) => return self.refuse(error),
         };

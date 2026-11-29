@@ -1,7 +1,7 @@
 //! MP4 AAC access units as ADTS frames: an [`AacBridge`] is bound to one track and
 //! configuration revision of a plan, with the AudioSpecificConfig the caller read for it.
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Error, Result};
+use triergon_core::{Budget, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
     BuildStep,
     aac::{
@@ -15,7 +15,7 @@ use triergon_playback::mp4::Mp4Packet;
 #[derive(Debug)]
 pub struct AacBridge {
     pool: Budget,
-    source: triergon_core::SourceId,
+    source: SourceId,
     track: u32,
     revision: u64,
     configuration: AacAudioSpecificConfig,
@@ -41,7 +41,7 @@ impl AacBridge {
     /// when ADTS cannot carry the configuration.
     pub fn new(
         pool: &Budget,
-        source: triergon_core::SourceId,
+        source: SourceId,
         track: u32,
         revision: u64,
         configuration: AacAudioSpecificConfig,
@@ -129,7 +129,7 @@ impl AacPacketJob<'_> {
     /// Writes the ADTS frame within `work`: `Ready` once, then `Complete`.
     pub fn step(
         &mut self,
-        work: &mut triergon_core::WorkBudget,
+        work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<AacAdtsOutput>> {
         let step = self.writer.step(work, cancel)?;
