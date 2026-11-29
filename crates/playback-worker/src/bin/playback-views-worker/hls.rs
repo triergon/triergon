@@ -2,6 +2,7 @@ use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals};
 use std::io::{self, Write};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{PacketInfo, RandomAccess};
+use triergon_core::source::{Source, SourceReply};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities,
     SourceId, Time, WorkBudget,
@@ -10,7 +11,7 @@ use triergon_framing::aac::inspect_adts_header;
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 use triergon_harness_runner::{Outcome, measure_outcome};
 use triergon_hls::aac::{HlsAac, HlsAacFrame};
-use triergon_hls::avc::{AvcTsAccessUnit, AvcTsLimits, AvcTsReader};
+use triergon_hls::avc::{AvcTsLimits, AvcTsReader};
 use triergon_hls::clock::{HlsAacClock, HlsAacPtsOrigin, resolve_hls_aac_clocks};
 use triergon_hls::progressive::{
     TsProgressiveLimits, TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit,
@@ -20,12 +21,11 @@ use triergon_hls::segment::{
     HlsSegment, HlsSegmentAudio, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader,
     HlsSegmentTracks, HlsVideoCodec,
 };
-use triergon_mpegts::{AssemblyStep, ParseLimits, compat::pes::RegisteredCarriage};
-use triergon_playback::{
-    Source, SourceReply,
-    compat::pes::Carriage,
-    pes_feed::{FeedPacket, FeedStep, ProgressiveFeed},
+use triergon_mpegts::{
+    AssemblyStep, ParseLimits,
+    compat::pes::{Carriage, FeedPacket, RegisteredCarriage},
 };
+use triergon_playback::pes_feed::{FeedStep, ProgressiveFeed};
 
 const SOURCE: SourceId = SourceId(1);
 const MAXIMUM_UNITS: usize = 8192;
@@ -589,6 +589,8 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
     let mut engine = ProgressiveFeed::new(input, ParseLimits::default())?;
     let (mut avc, mut aac) = (None, None);
     let (mut pictures, mut frames) = (BudgetVec::new(&pool), BudgetVec::new(&pool));
+    let avc_step = AvcTsReader::step;
+    let aac_step = HlsAac::poll;
     loop {
         let mut work = WorkBudget::new(1 << 18);
         match engine.poll(&mut work, read.cancel)? {
@@ -617,12 +619,12 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
                     && *key == track
                     && reader.push_compact(&mut packet, &clock)?
                 {
-                    drain_avc(reader, read.cancel, &mut pictures, false)?;
+                    drain(reader, avc_step, read.cancel, &mut pictures, false, "AVC")?;
                 } else if let Some((key, reader)) = aac.as_mut()
                     && *key == track
                     && reader.push_compact(&mut packet, &clock)?
                 {
-                    drain_aac(reader, read.cancel, &mut frames, false)?;
+                    drain(reader, aac_step, read.cancel, &mut frames, false, "AAC")?;
                 } else {
                     return Err("no standalone lane consumed the compact PES".into());
                 }
@@ -638,8 +640,8 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
     let (_, mut aac) = aac.ok_or(Error::Invalid("no AAC carriage"))?;
     avc.finish();
     aac.finish();
-    drain_avc(&mut avc, read.cancel, &mut pictures, true)?;
-    drain_aac(&mut aac, read.cancel, &mut frames, true)?;
+    drain(&mut avc, avc_step, read.cancel, &mut pictures, true, "AVC")?;
+    drain(&mut aac, aac_step, read.cancel, &mut frames, true, "AAC")?;
     if pictures.is_empty() || frames.is_empty() {
         return Err(Error::Invalid("empty standalone lane").into());
     }
@@ -661,36 +663,21 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
     output.end()
 }
 
-fn drain_avc(
-    reader: &mut AvcTsReader,
+fn drain<R, T>(
+    reader: &mut R,
+    step: impl Fn(&mut R, &mut WorkBudget, &AtomicBool) -> triergon_core::Result<AssemblyStep<T>>,
     cancel: &AtomicBool,
-    units: &mut BudgetVec<AvcTsAccessUnit>,
+    units: &mut BudgetVec<T>,
     end: bool,
+    codec: &str,
 ) -> Result<()> {
     loop {
-        match reader.step(&mut WorkBudget::new(1 << 18), cancel)? {
+        match step(reader, &mut WorkBudget::new(1 << 18), cancel)? {
             AssemblyStep::Output(unit) => units.try_push(unit).map_err(|error| error.error)?,
             AssemblyStep::Yield => {}
             AssemblyStep::NeedPayload if !end => return Ok(()),
             AssemblyStep::Finished if end => return Ok(()),
-            _ => return Err("unexpected standalone AVC completion".into()),
-        }
-    }
-}
-
-fn drain_aac(
-    reader: &mut HlsAac,
-    cancel: &AtomicBool,
-    units: &mut BudgetVec<HlsAacFrame>,
-    end: bool,
-) -> Result<()> {
-    loop {
-        match reader.poll(&mut WorkBudget::new(1 << 18), cancel)? {
-            AssemblyStep::Output(unit) => units.try_push(unit).map_err(|error| error.error)?,
-            AssemblyStep::Yield => {}
-            AssemblyStep::NeedPayload if !end => return Ok(()),
-            AssemblyStep::Finished if end => return Ok(()),
-            _ => return Err("unexpected standalone AAC completion".into()),
+            _ => return Err(format!("unexpected standalone {codec} completion").into()),
         }
     }
 }
