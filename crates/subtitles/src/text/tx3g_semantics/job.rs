@@ -1,5 +1,5 @@
 use super::super::{
-    Encoding, Extractor, Format, Input,
+    Encoding, Extractor, Format, Input, Modifier,
     charset::{Charset, CharsetJob, CharsetStatus},
     session::Session,
     tx3g_config::{ConfigJob, ConfigLayout, ConfigStatus},
@@ -68,7 +68,7 @@ enum Phase {
     /// Counting the text's characters.
     Count(Cursor),
     /// Reading the description's `disp` boxes.
-    DescriptionBoxes(DescriptionBoxes),
+    DescriptionBoxes(BoxCursor),
     /// Reading the sample's modifier boxes and committing their records one
     /// by one.
     Boxes(Boxes),
@@ -115,19 +115,17 @@ enum FontStep {
     Commit { font: SemanticFont, paid: bool },
 }
 
-/// The description's boxes from the box at `at`, and the one open.
-#[derive(Debug)]
-struct DescriptionBoxes {
+/// One traversal of a sample or description's modifier boxes.
+#[derive(Debug, Default)]
+struct BoxCursor {
     at: usize,
     open: Option<Reader>,
 }
 
-/// The sample's boxes from the box at `at`, the one open and the record read
-/// from it but not yet committed.
-#[derive(Debug)]
+/// The sample's box cursor and a record ready to commit.
+#[derive(Debug, Default)]
 struct Boxes {
-    at: usize,
-    open: Option<Reader>,
+    cursor: BoxCursor,
     record: Option<Record>,
 }
 
@@ -384,13 +382,10 @@ impl Resolution {
                         *characters = characters.checked_add(1).ok_or(Error::Overflow)?;
                         Flow::Stay
                     }
-                    Poll::End => Flow::Next(Phase::DescriptionBoxes(DescriptionBoxes {
-                        at: 0,
-                        open: None,
-                    })),
+                    Poll::End => Flow::Next(Phase::DescriptionBoxes(BoxCursor::default())),
                 }
             }
-            Phase::DescriptionBoxes(boxes) => boxes.step(found, work, cancel)?,
+            Phase::DescriptionBoxes(boxes) => boxes.description(found, work, cancel)?,
             Phase::Boxes(boxes) => boxes.step(found, limits.max_records, work, cancel)?,
             Phase::Conflicts(conflicts) => match conflicts.step(found, work)? {
                 Scan::Pending => Flow::Return(SemanticStatus::Yield),
@@ -484,62 +479,77 @@ impl Fonts {
     }
 }
 
-impl DescriptionBoxes {
-    /// Reads the description's next `disp` box; once every box is read, the
-    /// sample's boxes.
-    fn step(
+impl BoxCursor {
+    /// Opens or advances the current box. `Ready(None)` advances the box
+    /// number without publishing a record.
+    fn step<const DESCRIPTION: bool>(
         &mut self,
-        found: &mut Found,
+        bytes: &[u8],
+        modifiers: &[Modifier],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Flow> {
-        let Some(d) = found
-            .semantics
-            .description
-            .as_ref()
-            .filter(|d| self.at < d.boxes.len())
-        else {
-            return Ok(Flow::Next(Phase::Boxes(Boxes {
-                at: 0,
-                open: None,
-                record: None,
-            })));
+    ) -> Result<Poll<Option<Item>>> {
+        let Some(modifier) = modifiers.get(self.at) else {
+            return Ok(Poll::End);
         };
         let reader = if let Some(reader) = &mut self.open {
             reader
         } else {
             if !work.try_charge(1) {
-                return Ok(Flow::Return(SemanticStatus::Yield));
+                return Ok(Poll::Yield);
             }
-            let modifier = &d.boxes.as_slice()[self.at];
-            // Of the description's boxes only `disp` is read.
-            let reader = if modifier.kind == *b"disp" {
-                Reader::new(d.raw.as_ref(), modifier, self.at)?
+            let read = !DESCRIPTION || modifier.kind == *b"disp";
+            match if read {
+                Reader::new(bytes, modifier, self.at)?
             } else {
                 None
-            };
-            let Some(reader) = reader else {
-                self.at += 1;
-                return Ok(Flow::Stay);
-            };
-            self.open.insert(reader)
+            } {
+                Some(reader) => self.open.insert(reader),
+                None => {
+                    self.at += 1;
+                    return Ok(Poll::Ready(None));
+                }
+            }
         };
-        match reader.poll(d.raw.as_ref(), work, cancel)? {
-            Poll::Yield => return Ok(Flow::Return(SemanticStatus::Yield)),
-            Poll::Ready(Item::Disparity(_, value)) => {
+        Ok(match reader.poll(bytes, work, cancel)? {
+            Poll::Yield => Poll::Yield,
+            Poll::Ready(item) => Poll::Ready(Some(item)),
+            Poll::End => {
+                self.open = None;
+                self.at += 1;
+                Poll::Ready(None)
+            }
+        })
+    }
+
+    fn description(
+        &mut self,
+        found: &mut Found,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Flow> {
+        let Some(description) = &found.semantics.description else {
+            return Ok(Flow::Next(Phase::Boxes(Boxes::default())));
+        };
+        match self.step::<true>(
+            description.raw.as_ref(),
+            description.boxes.as_slice(),
+            work,
+            cancel,
+        )? {
+            Poll::Yield => Ok(Flow::Return(SemanticStatus::Yield)),
+            Poll::Ready(Some(Item::Disparity(_, value))) => {
                 let disparity = &mut found.semantics.globals.description_disparity;
                 if disparity.is_some() {
                     return Err(Error::Invalid("duplicate tx3g description disparity"));
                 }
                 *disparity = Some(value);
+                Ok(Flow::Stay)
             }
-            Poll::Ready(_) => return Err(Error::Invalid("unexpected description semantic field")),
-            Poll::End => {
-                self.open = None;
-                self.at += 1;
-            }
+            Poll::Ready(Some(_)) => Err(Error::Invalid("unexpected description semantic field")),
+            Poll::Ready(None) => Ok(Flow::Stay),
+            Poll::End => Ok(Flow::Next(Phase::Boxes(Boxes::default()))),
         }
-        Ok(Flow::Stay)
     }
 }
 
@@ -569,37 +579,26 @@ impl Boxes {
             return Ok(Flow::Stay);
         }
         let cue = &found.semantics.source;
-        let Some(modifier) = cue.modifiers.as_slice().get(self.at) else {
-            found.finish_globals();
-            return Ok(Flow::Next(Phase::Conflicts(Conflicts {
-                checked: Checked::Highlights,
-                at: 0,
-                event: 0,
-            })));
-        };
-        let payload = cue.input.payload.as_ref();
-        let reader = if let Some(reader) = &mut self.open {
-            reader
-        } else {
-            if !work.try_charge(1) {
-                return Ok(Flow::Return(SemanticStatus::Yield));
+        match self.cursor.step::<false>(
+            cue.input.payload.as_ref(),
+            cue.modifiers.as_slice(),
+            work,
+            cancel,
+        )? {
+            Poll::Yield => Ok(Flow::Return(SemanticStatus::Yield)),
+            Poll::Ready(item) => {
+                self.record = item.map(|item| Record { item, paid: false });
+                Ok(Flow::Stay)
             }
-            // A box no record is read from has no effect.
-            let Some(reader) = Reader::new(payload, modifier, self.at)? else {
-                self.at += 1;
-                return Ok(Flow::Stay);
-            };
-            self.open.insert(reader)
-        };
-        match reader.poll(payload, work, cancel)? {
-            Poll::Yield => return Ok(Flow::Return(SemanticStatus::Yield)),
-            Poll::Ready(item) => self.record = Some(Record { item, paid: false }),
             Poll::End => {
-                self.open = None;
-                self.at += 1;
+                found.finish_globals();
+                Ok(Flow::Next(Phase::Conflicts(Conflicts {
+                    checked: Checked::Highlights,
+                    at: 0,
+                    event: 0,
+                })))
             }
         }
-        Ok(Flow::Stay)
     }
 }
 
@@ -639,16 +638,16 @@ impl Found {
         Ok((range, cue.effective_encoding))
     }
 
-    fn span(&self, start: u16, end: u16, sentinel: bool) -> Result<CharacterSpan> {
+    fn span(&self, declared_start: u16, end: u16, sentinel: bool) -> Result<CharacterSpan> {
         let characters = self.semantics.characters;
-        let start = usize::from(start);
+        let start = usize::from(declared_start);
         let raw_end = usize::from(end);
         let special = sentinel && raw_end == characters.checked_add(1).ok_or(Error::Overflow)?;
         if start > raw_end || start > characters || (raw_end > characters && !special) {
             return Err(Error::Invalid("tx3g character range"));
         }
         Ok(CharacterSpan {
-            declared_start: u16::try_from(start).map_err(|_| Error::Overflow)?,
+            declared_start,
             declared_end: end,
             characters: start..if special { characters } else { raw_end },
             end_of_text_sentinel: special,
@@ -719,22 +718,16 @@ impl Found {
                     })
                     .map_err(|e| e.error)?;
             }
-            Item::Highlight(source, start, end) => {
-                let span = self.span(*start, *end, true)?;
-                let highlights = &mut self.semantics.highlights;
-                Self::ordered(highlights.as_slice().last().map(|x| &x.span), &span)?;
-                highlights
-                    .try_push(SpanEffect {
-                        source: source.clone(),
-                        span,
-                    })
-                    .map_err(|e| e.error)?;
-            }
-            Item::Blink(source, start, end) => {
-                let span = self.span(*start, *end, false)?;
-                let blink = &mut self.semantics.blink;
-                Self::ordered(blink.as_slice().last().map(|x| &x.span), &span)?;
-                blink
+            Item::Highlight(source, start, end) | Item::Blink(source, start, end) => {
+                let highlight = matches!(item, Item::Highlight(..));
+                let span = self.span(*start, *end, highlight)?;
+                let effects = if highlight {
+                    &mut self.semantics.highlights
+                } else {
+                    &mut self.semantics.blink
+                };
+                Self::ordered(effects.as_slice().last().map(|x| &x.span), &span)?;
+                effects
                     .try_push(SpanEffect {
                         source: source.clone(),
                         span,
