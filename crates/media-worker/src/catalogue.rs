@@ -161,39 +161,32 @@ impl<'a> Dictionary<'a> {
     /// Folds the entries in key order into `digest` and, with `out`, writes them as
     /// JSON pairs.
     fn output(&mut self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
-        match self {
-            Self::Empty => {
-                fold(digest, 0);
-                if let Some(o) = out {
-                    o.push_str("[]");
-                }
-            }
+        let inline;
+        let rows = match self {
+            Self::Empty => &[],
             Self::One(k, v) => {
-                fold(digest, 1);
-                fold_bytes(digest, k.as_bytes());
-                fold_bytes(digest, v.as_bytes());
-                if let Some(o) = out {
-                    write!(o, "[[{},{}]]", quoted(k), quoted(v))?;
-                }
+                inline = (Cow::Borrowed(*k), Cow::Borrowed(*v));
+                std::slice::from_ref(&inline)
             }
             Self::Rows(rows) => {
                 rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                fold(digest, rows.len() as u64);
-                if let Some(o) = out.as_deref_mut() {
-                    o.push('[');
-                }
-                for (i, (k, v)) in rows.iter().enumerate() {
-                    fold_bytes(digest, k.as_bytes());
-                    fold_bytes(digest, v.as_bytes());
-                    if let Some(o) = out.as_deref_mut() {
-                        separate(o, i != 0);
-                        write!(o, "[{},{}]", quoted(k), quoted(v))?;
-                    }
-                }
-                if let Some(o) = out {
-                    o.push(']');
-                }
+                rows.as_slice()
             }
+        };
+        fold(digest, rows.len() as u64);
+        if let Some(o) = out.as_deref_mut() {
+            o.push('[');
+        }
+        for (i, (k, v)) in rows.iter().enumerate() {
+            fold_bytes(digest, k.as_bytes());
+            fold_bytes(digest, v.as_bytes());
+            if let Some(o) = out.as_deref_mut() {
+                separate(o, i != 0);
+                write!(o, "[{},{}]", quoted(k), quoted(v))?;
+            }
+        }
+        if let Some(o) = out {
+            o.push(']');
         }
         Ok(())
     }
