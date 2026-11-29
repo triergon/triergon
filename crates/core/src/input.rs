@@ -287,9 +287,8 @@ impl InputCursor {
             maximum,
         }
     }
-    /// The next request, when no byte is buffered and the source has not
-    /// ended; `None` otherwise. Fails as a read would on a failed or cancelled
-    /// cursor.
+    /// A request when no bytes are buffered and the source has not ended.
+    /// Before returning a request, checks for a recorded failure or cancellation.
     #[inline]
     pub fn pending_request(&mut self, cancel: &AtomicBool) -> Result<Option<InputRequest>> {
         if self.inline_len != 0 || self.window.is_some() || self.end.is_some() {
