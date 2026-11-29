@@ -153,7 +153,8 @@ reports exceeded font, style, box and cumulative work limits as `Error::Policy`.
 
 The strict tx3g sample, configuration and semantic readers and the context
 builder report exceeded record counts as `Error::Policy` and byte limits as
-`Error::Limit`.
+`Error::Limit`. The document reader also reports an exceeded cue count as
+`Error::Policy`.
 
 **Charsets.** Selected explicitly with `text::Encoding` or a label resolver;
 there is no detection from content, language or file name.

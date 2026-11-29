@@ -339,7 +339,7 @@ fn reader_limits_cancellation_and_zero_work() {
     let cancel = AtomicBool::new(false);
     assert!(matches!(
         reader.poll(&mut WorkBudget::new(1 << 20), &cancel),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("document cue count"))
     ));
     let mut reader = document::Reader::new(
         &pool,

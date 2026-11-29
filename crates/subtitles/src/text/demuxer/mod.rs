@@ -59,7 +59,8 @@ pub struct Limits {
     /// Document bytes, and for a UTF-16 SubRip document its UTF-8
     /// conversion; 16 MiB by default.
     pub max_document_bytes: usize,
-    /// Cues read from the document; 65536 by default.
+    /// Cues read from the document; 65536 by default. An exceeded count
+    /// returns `Error::Policy`.
     pub max_cues: usize,
     /// Bytes of SubRip cue text, which the reader assembles from its lines;
     /// 16 MiB by default.
@@ -142,10 +143,7 @@ impl Entries {
     fn push(&mut self, mut entry: Entry) -> Result<()> {
         let count = self.entries.len();
         if count == self.maximum {
-            return Err(Error::Limit {
-                requested: count + 1,
-                maximum: self.maximum,
-            });
+            return Err(Error::Policy("document cue count"));
         }
         entry.order = u32::try_from(count).map_err(|_| Error::Overflow)?;
         self.entries.try_push(entry).map_err(|error| error.error)
