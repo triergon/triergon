@@ -324,8 +324,6 @@ pub(crate) struct Configuration {
     pub channels: Option<u8>,
     /// Theora's frame rate, numerator and denominator.
     pub frame_rate: Option<(u32, u32)>,
-    /// Raw Vorbis or Theora identification packet until the headers are laced.
-    identification: Range<usize>,
     max_bytes: usize,
 }
 
@@ -344,7 +342,6 @@ impl Configuration {
                 let id = VorbisIdentification::parse(packet)?;
                 config.sample_rate = Some(id.sample_rate);
                 config.channels = Some(id.channels);
-                config.identification = 0..packet.len();
             }
             Mapping::Opus => {
                 let head = OpusHead::parse(packet)?;
@@ -365,7 +362,6 @@ impl Configuration {
             Mapping::Theora => {
                 let id = TheoraIdentification::parse(packet)?;
                 config.frame_rate = Some((id.frame_numerator, id.frame_denominator));
-                config.identification = 0..packet.len();
                 config.timeline = Timeline::Theora {
                     shift: id.keyframe_shift,
                     count: u8::from(id.revision == 0),
@@ -382,7 +378,7 @@ impl Configuration {
             Mapping::Other(_) => {}
         }
         config.append(canonical)?;
-        if config.identification.is_empty() {
+        if !matches!(mapping, Mapping::Vorbis | Mapping::Theora) {
             config.configuration = 0..canonical.len();
         }
         Ok(config)
@@ -399,7 +395,6 @@ impl Configuration {
             sample_rate: None,
             channels: None,
             frame_rate: None,
-            identification: 0..0,
             max_bytes,
         }
     }
@@ -453,11 +448,12 @@ impl Configuration {
     /// Replace the raw identification and comment packets with the three headers
     /// Xiph-laced.
     fn lace_xiph(&mut self, setup: &[u8]) -> Result<()> {
-        let identification = &self.identification;
-        let comments = identification.end..self.bytes.len();
-        debug_assert_eq!(self.comments.as_ref(), Some(&comments));
-        let lace = |size: usize| size / 255 + 1;
-        let prefix = 1 + lace(identification.len()) + lace(comments.len());
+        let comments = self
+            .comments
+            .as_ref()
+            .ok_or(Error::Internal("Xiph headers need a comment packet"))?;
+        let sizes = [comments.start, comments.len()];
+        let prefix = 3 + sizes.iter().map(|size| size / 255).sum::<usize>();
         let total = prefix + self.bytes.len() + setup.len();
         if total > self.max_bytes {
             return Err(Error::Limit {
@@ -468,7 +464,7 @@ impl Configuration {
         let mut laced = BudgetVec::new(self.bytes.budget());
         laced.try_reserve_exact(total)?;
         laced.try_extend_from_slice(&[2])?;
-        for size in [identification.len(), comments.len()] {
+        for size in sizes {
             for _ in 0..size / 255 {
                 laced.try_extend_from_slice(&[255])?;
             }
@@ -479,7 +475,6 @@ impl Configuration {
         self.comments = Some(prefix + comments.start..prefix + comments.end);
         self.configuration = 0..laced.len();
         self.bytes = laced;
-        self.identification = 0..0;
         Ok(())
     }
 
