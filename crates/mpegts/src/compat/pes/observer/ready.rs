@@ -17,7 +17,7 @@ impl DemuxObserver {
             && self.header.is_some()
             && self.body_limit.is_none_or(|limit| next <= limit)
             && next < DEFAULT_PACKET_CAP
-            && self.header_used + next <= self.limits.pes_bytes
+            && self.raw_header.used + next <= self.limits.pes_bytes
             && self.previous_counter.map(|value| (value + 1) & 15) == Some(counter)
     }
 
@@ -230,7 +230,7 @@ impl DemuxObserver {
             .map_or(DEFAULT_PACKET_CAP - 1, |end| {
                 end.saturating_sub(1).min(DEFAULT_PACKET_CAP - 1)
             })
-            .min(self.limits.pes_bytes - self.header_used);
+            .min(self.limits.pes_bytes - self.raw_header.used);
         let len = self.span_count();
         let slots = self.spans.capacity().min(self.limits.source_spans) - len;
         let growth = if slots == 0 && len < self.limits.source_spans && self.growth.is_none() {

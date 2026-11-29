@@ -15,7 +15,7 @@ const EXCEEDS_LENGTH: Error = Error::Invalid("PES header exceeds length");
 
 impl DemuxObserver {
     fn finish_header(&mut self) -> Result<()> {
-        let header = parse_header(&self.budget, &self.raw_header[..self.header_used])?;
+        let header = parse_header(&self.budget, &self.raw_header.bytes[..self.raw_header.used])?;
         if header.stream_id != self.scope.stream_id {
             return Err(Error::Unsupported(
                 "PES header stream ID disagrees with the selected carriage",
@@ -23,7 +23,11 @@ impl DemuxObserver {
         }
         self.body_limit = self
             .declared_total
-            .map(|total| total.checked_sub(self.header_used).ok_or(EXCEEDS_LENGTH))
+            .map(|total| {
+                total
+                    .checked_sub(self.raw_header.used)
+                    .ok_or(EXCEEDS_LENGTH)
+            })
             .transpose()?;
         self.header = Some(header);
         Ok(())
@@ -45,8 +49,7 @@ impl DemuxObserver {
         self.active = false;
         self.follow = Follow::SkipToStart;
         self.origin = None;
-        self.header_used = 0;
-        self.header_target = HeaderTarget::PACKET_PREFIX;
+        self.raw_header.reset();
         self.declared_total = None;
         self.header_ranges.clear();
         true
@@ -98,8 +101,8 @@ impl DemuxObserver {
         self.header_ranges
             .try_push(extent)
             .map_err(|error| error.error)?;
-        self.header_used = used;
-        self.header_target = HeaderTarget::from_complete(&header);
+        self.raw_header.used = used;
+        self.raw_header.target = HeaderTarget::from_complete(&header);
         self.declared_total = declared;
         self.body_limit = declared.map(|total| total - used);
         self.header = Some(header);
@@ -115,7 +118,7 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if self.header_used == 0 && self.complete_timed_header(work, cancel)? {
+        if self.raw_header.used == 0 && self.complete_timed_header(work, cancel)? {
             return Ok(true);
         }
         self.poll_staged_header(work, cancel)
@@ -125,13 +128,13 @@ impl DemuxObserver {
     /// hold whole or that the whole-header path refuses. Kept apart from that path.
     #[inline(never)]
     fn poll_staged_header(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        if self.header_used == self.header_target.bytes() {
+        if self.raw_header.used == self.raw_header.target.bytes() {
             if !work.try_charge(1) {
                 return Ok(false);
             }
-            match self.header_target.stage() {
+            match self.raw_header.target.stage() {
                 HeaderStage::PacketPrefix => {
-                    let prefix = PacketPrefix::read(&self.raw_header).ok_or(START_CODE)?;
+                    let prefix = PacketPrefix::read(&self.raw_header.bytes).ok_or(START_CODE)?;
                     if prefix.stream_id() != self.scope.stream_id {
                         return Err(Error::Unsupported(
                             "PES header stream ID disagrees with the selected carriage",
@@ -147,20 +150,21 @@ impl DemuxObserver {
                     if declared.is_some() {
                         self.declared_total = declared;
                     }
-                    self.header_target = HeaderTarget::OPTIONAL_PREFIX;
+                    self.raw_header.target = HeaderTarget::OPTIONAL_PREFIX;
                 }
                 HeaderStage::OptionalPrefix => {
-                    self.header_target = HeaderTarget::with_optional_data(self.raw_header[8]);
-                    if self.header_target.bytes() > self.limits.pes_bytes {
-                        return Err(limit(self.header_target.bytes(), self.limits.pes_bytes));
+                    self.raw_header.target =
+                        HeaderTarget::with_optional_data(self.raw_header.bytes[8]);
+                    if self.raw_header.target.bytes() > self.limits.pes_bytes {
+                        return Err(limit(self.raw_header.target.bytes(), self.limits.pes_bytes));
                     }
                     if self
                         .declared_total
-                        .is_some_and(|total| self.header_target.bytes() > total)
+                        .is_some_and(|total| self.raw_header.target.bytes() > total)
                     {
                         return Err(EXCEEDS_LENGTH);
                     }
-                    if self.header_target == HeaderTarget::OPTIONAL_PREFIX {
+                    if self.raw_header.target == HeaderTarget::OPTIONAL_PREFIX {
                         self.finish_header()?;
                     }
                 }
@@ -207,7 +211,7 @@ impl DemuxObserver {
             .as_ref()
             .ok_or(Error::Invalid("PES observer payload missing"))?
             .as_ref();
-        let count = (self.header_target.bytes() - self.header_used)
+        let count = (self.raw_header.target.bytes() - self.raw_header.used)
             .min(payload.len() - pending.position)
             .min(work.remaining().min(HEADER_MAX as u64) as usize + 1);
         let bytes = &payload[pending.position..pending.position + count];
@@ -220,9 +224,8 @@ impl DemuxObserver {
             return Err(Error::Cancelled);
         }
         commit_range(&mut self.header_ranges, extent, merge)?;
-        self.raw_header[self.header_used..self.header_used + count].copy_from_slice(bytes);
+        self.raw_header.append(bytes);
         work.take(count as u64 - 1);
-        self.header_used += count;
         self.pending
             .as_mut()
             .ok_or(Error::Invalid("PES observer input missing"))?

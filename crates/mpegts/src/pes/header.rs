@@ -80,6 +80,38 @@ impl HeaderTarget {
     }
 }
 
+/// Storage and progress of a header split across source carriers.
+// Preserve the existing 64-bit byte, count and target offsets of 0, 264 and 272.
+#[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
+pub(crate) struct HeaderBuffer {
+    pub(crate) bytes: [u8; super::HEADER_MAX],
+    pub(crate) used: usize,
+    pub(crate) target: HeaderTarget,
+}
+
+impl HeaderBuffer {
+    pub(crate) const fn new() -> Self {
+        Self {
+            bytes: [0; super::HEADER_MAX],
+            used: 0,
+            target: HeaderTarget::PACKET_PREFIX,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.used = 0;
+        self.target = HeaderTarget::PACKET_PREFIX;
+    }
+
+    #[inline]
+    pub(crate) fn append(&mut self, bytes: &[u8]) {
+        let end = self.used + bytes.len();
+        self.bytes[self.used..end].copy_from_slice(bytes);
+        self.used = end;
+    }
+}
+
 /// A PES that does not begin with the start code prefix.
 pub(crate) const START_CODE: &str = "PES start code";
 

@@ -128,7 +128,11 @@ impl DemuxObserver {
             .payload_len()
             .checked_add(count)
             .ok_or(Error::Overflow)?;
-        let retained = self.header_used.checked_add(next).ok_or(Error::Overflow)?;
+        let retained = self
+            .raw_header
+            .used
+            .checked_add(next)
+            .ok_or(Error::Overflow)?;
         if retained > self.limits.pes_bytes {
             return Err(limit(retained, self.limits.pes_bytes));
         }

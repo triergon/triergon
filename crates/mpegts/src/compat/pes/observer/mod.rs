@@ -2,7 +2,7 @@
 //!
 //! Assembly uses actual carrier starts, declared lengths and logical EOF.
 //! Each packet retains those boundaries and the source extents of its payload.
-use crate::pes::{HEADER_MAX, HeaderTarget, PesHeader, stream_id};
+use crate::pes::{HeaderBuffer, PesHeader, stream_id};
 use crate::psi::{ElementaryStream, stream_type};
 use crate::transport::TransportPacket;
 use crate::{AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid};
@@ -452,9 +452,7 @@ pub struct DemuxObserver {
     limits: ParseLimits,
     media_position_base: u64,
     position: i64,
-    raw_header: [u8; HEADER_MAX],
-    header_used: usize,
-    header_target: HeaderTarget,
+    raw_header: HeaderBuffer,
     payload_extent: PayloadExtent,
     previous_counter: Option<u8>,
     ended: bool,
@@ -542,9 +540,7 @@ impl DemuxObserver {
             time_base: TimeBase::Held,
             origin: None,
             position: 0,
-            raw_header: [0; HEADER_MAX],
-            header_used: 0,
-            header_target: HeaderTarget::PACKET_PREFIX,
+            raw_header: HeaderBuffer::new(),
             header: None,
             declared_total: None,
             body_limit: None,

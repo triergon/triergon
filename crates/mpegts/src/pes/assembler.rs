@@ -10,7 +10,8 @@ use triergon_core::{
 
 use super::header::{START_CODE, parse_header, parse_timed_header};
 use super::{
-    HEADER_MAX, HeaderStage, HeaderTarget, Pes, PesHeader, PesSpan, body_bytes, stream_id,
+    HEADER_MAX, HeaderBuffer, HeaderStage, HeaderTarget, Pes, PesHeader, PesSpan, body_bytes,
+    stream_id,
 };
 
 #[derive(Debug)]
@@ -136,9 +137,7 @@ pub struct PesAssembler {
     active: bool,
     ended: bool,
     fault: Option<Error>,
-    raw_header: [u8; HEADER_MAX],
-    header_used: usize,
-    header_target: HeaderTarget,
+    raw_header: HeaderBuffer,
     header: Option<PesHeader>,
     total: Option<usize>,
     seen: usize,
@@ -184,9 +183,7 @@ impl PesAssembler {
             active: false,
             ended: false,
             fault: None,
-            raw_header: [0; HEADER_MAX],
-            header_used: 0,
-            header_target: HeaderTarget::PACKET_PREFIX,
+            raw_header: HeaderBuffer::new(),
             header: None,
             total: None,
             seen: 0,
@@ -205,7 +202,7 @@ impl PesAssembler {
     pub(crate) fn resume_elementary_offset(&mut self, offset: u64) -> Result<()> {
         if self.active
             || self.next_chunk != 0
-            || self.header_used != 0
+            || self.raw_header.used != 0
             || self.elementary_offset != 0
             || self.byte_run_epoch != 0
         {
@@ -269,9 +266,10 @@ impl PesAssembler {
     }
     /// The header bytes received so far for the PES in progress; empty before a start.
     pub fn partial_header(&self) -> &[u8] {
-        self.header
-            .as_ref()
-            .map_or(&self.raw_header[..self.header_used], PesHeader::as_bytes)
+        self.header.as_ref().map_or(
+            &self.raw_header.bytes[..self.raw_header.used],
+            PesHeader::as_bytes,
+        )
     }
     pub(crate) fn pending_header_location(&self) -> Option<SourceLocation> {
         self.header_ranges
@@ -429,8 +427,7 @@ impl PesAssembler {
         } else {
             self.fault = Some(Error::Overflow);
         }
-        self.header_used = 0;
-        self.header_target = HeaderTarget::PACKET_PREFIX;
+        self.raw_header.reset();
         self.header = None;
         self.total = None;
         self.seen = 0;
@@ -516,8 +513,7 @@ impl PesAssembler {
         }
         self.elementary_offset = next;
         self.active = false;
-        self.header_used = 0;
-        self.header_target = HeaderTarget::PACKET_PREFIX;
+        self.raw_header.reset();
         self.total = None;
         self.seen = 0;
         self.payload_len = 0;
@@ -565,8 +561,8 @@ impl PesAssembler {
         commit_range(&mut self.header_ranges, extent, merge)?;
         self.span_growth = SpanGrowth::Credit(0);
         work.take(used as u64 + 3);
-        self.header_used = used;
-        self.header_target = HeaderTarget::from_complete(&header);
+        self.raw_header.used = used;
+        self.raw_header.target = HeaderTarget::from_complete(&header);
         self.seen = used;
         self.total = total;
         self.header = Some(header);
@@ -729,7 +725,7 @@ impl PesAssembler {
             }
             if self.active
                 && self.header.is_none()
-                && self.header_used == self.header_target.bytes()
+                && self.raw_header.used == self.raw_header.target.bytes()
             {
                 // Outlining both header steps added 0.449% to split PES reads and inlining added 0.308%.
                 let retry = matches!(self.span_growth, SpanGrowth::HeaderBlocked(_));
@@ -737,9 +733,9 @@ impl PesAssembler {
                     return Ok(AssemblyStep::Yield);
                 }
                 work.take(u64::from(!retry));
-                match self.header_target.stage() {
+                match self.raw_header.target.stage() {
                     HeaderStage::PacketPrefix => {
-                        let prefix = super::PacketPrefix::read(&self.raw_header)
+                        let prefix = super::PacketPrefix::read(&self.raw_header.bytes)
                             .ok_or(Error::Invalid(START_CODE))?;
                         let id = prefix.stream_id();
                         if !(id == stream_id::PRIVATE_STREAM_1
@@ -758,26 +754,33 @@ impl PesAssembler {
                                 return Err(UNBOUNDED_NON_VIDEO);
                             }
                         }
-                        self.header_target = HeaderTarget::OPTIONAL_PREFIX;
+                        self.raw_header.target = HeaderTarget::OPTIONAL_PREFIX;
                     }
                     HeaderStage::OptionalPrefix => {
-                        self.header_target = HeaderTarget::with_optional_data(self.raw_header[8]);
+                        self.raw_header.target =
+                            HeaderTarget::with_optional_data(self.raw_header.bytes[8]);
                         if self
                             .total
-                            .is_some_and(|total| self.header_target.bytes() > total)
+                            .is_some_and(|total| self.raw_header.target.bytes() > total)
                         {
                             return Err(Error::Invalid("PES header exceeds length"));
                         }
-                        if self.header_target.bytes() > self.limits.pes_bytes {
-                            return Err(limit(self.header_target.bytes(), self.limits.pes_bytes));
+                        if self.raw_header.target.bytes() > self.limits.pes_bytes {
+                            return Err(limit(
+                                self.raw_header.target.bytes(),
+                                self.limits.pes_bytes,
+                            ));
                         }
-                        if self.header_target == HeaderTarget::OPTIONAL_PREFIX {
-                            self.header = Some(parse_header(&self.budget, &self.raw_header[..9])?);
+                        if self.raw_header.target == HeaderTarget::OPTIONAL_PREFIX {
+                            self.header =
+                                Some(parse_header(&self.budget, &self.raw_header.bytes[..9])?);
                         }
                     }
                     HeaderStage::OptionalData => {
-                        let parsed =
-                            parse_header(&self.budget, &self.raw_header[..self.header_used]);
+                        let parsed = parse_header(
+                            &self.budget,
+                            &self.raw_header.bytes[..self.raw_header.used],
+                        );
                         let header = match parsed {
                             Err(
                                 error @ Error::Backpressure(triergon_core::Backpressure {
@@ -839,7 +842,7 @@ impl PesAssembler {
                 continue;
             }
             if self.header.is_none() {
-                if self.header_used == 0 && self.complete_timed_header(work, cancel)? {
+                if self.raw_header.used == 0 && self.complete_timed_header(work, cancel)? {
                     continue;
                 }
                 let pending = self
@@ -858,7 +861,7 @@ impl PesAssembler {
                 if self.seen == self.limits.pes_bytes {
                     return Err(limit(self.seen.saturating_add(1), self.limits.pes_bytes));
                 }
-                let count = (self.header_target.bytes() - self.header_used)
+                let count = (self.raw_header.target.bytes() - self.raw_header.used)
                     .min(self.limits.pes_bytes - self.seen)
                     .min(available)
                     .min(grant.min(HEADER_MAX as u64) as usize);
@@ -887,8 +890,7 @@ impl PesAssembler {
                 work.take(count as u64 - prepaid);
                 commit_range(&mut self.header_ranges, extent, merge)?;
                 let bytes = &pending.bytes()?.as_ref()[pending.position..pending.position + count];
-                self.raw_header[self.header_used..self.header_used + count].copy_from_slice(bytes);
-                self.header_used += count;
+                self.raw_header.append(bytes);
                 self.seen += count;
                 pending.position += count;
                 continue;
