@@ -9,6 +9,16 @@ fn pool() -> Budget {
     Budget::new(1 << 20).expect("pool")
 }
 
+fn frame(poc: i32, marking: Marking, output: bool) -> NewPicture {
+    NewPicture {
+        poc,
+        marking,
+        output,
+        field: None,
+        hold: false,
+    }
+}
+
 /// The pictures output (by payload) and those removed without output.
 #[derive(Default, Debug)]
 struct Seen {
@@ -227,17 +237,6 @@ fn avc_bumps_when_the_buffer_is_full_and_outputs_a_leading_non_reference_picture
     // C.4.5.1/C.4.5.2 with two frame buffers: I0 P6 B2 B4 P12.
     let mut dpb = DecodedPictures::new(&pool());
     let mut seen = Seen::default();
-    let store = |poc, reference: bool| NewPicture {
-        poc,
-        marking: if reference {
-            Marking::ShortTerm
-        } else {
-            Marking::Unused
-        },
-        output: true,
-        field: None,
-        hold: false,
-    };
     for (n, &(poc, reference)) in [(0, true), (6, true), (2, false), (4, false), (12, true)]
         .iter()
         .enumerate()
@@ -255,7 +254,12 @@ fn avc_bumps_when_the_buffer_is_full_and_outputs_a_leading_non_reference_picture
             ..AvcPicture::default()
         };
         dpb.avc_remove(current, seen.leave());
-        dpb.avc_store(store(poc, reference), n as u32, 2, seen.leave())
+        let marking = if reference {
+            Marking::ShortTerm
+        } else {
+            Marking::Unused
+        };
+        dpb.avc_store(frame(poc, marking, true), n as u32, 2, seen.leave())
             .expect("store");
     }
     // B2 makes room by bumping I0, then comes before every picture waiting
@@ -272,15 +276,13 @@ fn avc_idr_picture_discards_or_outputs_the_prior_pictures() {
         let mut dpb = DecodedPictures::new(&pool());
         let mut seen = Seen::default();
         for (n, poc) in [0, 2].into_iter().enumerate() {
-            let store = NewPicture {
-                poc,
-                marking: Marking::ShortTerm,
-                output: true,
-                field: None,
-                hold: false,
-            };
-            dpb.avc_store(store, n as u32, 4, seen.leave())
-                .expect("store");
+            dpb.avc_store(
+                frame(poc, Marking::ShortTerm, true),
+                n as u32,
+                4,
+                seen.leave(),
+            )
+            .expect("store");
         }
         let idr = AvcPicture {
             idr: true,
@@ -577,13 +579,7 @@ fn avc_second_field_of_a_frame_already_output_is_output_on_its_own() {
 #[test]
 fn avc_store_reports_a_buffer_full_of_references() {
     let mut dpb = DecodedPictures::new(&pool());
-    let reference = |poc| NewPicture {
-        poc,
-        marking: Marking::ShortTerm,
-        output: false,
-        field: None,
-        hold: false,
-    };
+    let reference = |poc| frame(poc, Marking::ShortTerm, false);
     for n in 0..2 {
         dpb.avc_store(reference(n), n as u32, 2, |_| {})
             .expect("store");
@@ -612,13 +608,7 @@ fn avc_store_reports_a_buffer_full_of_references() {
 fn a_store_the_pool_refuses_gives_the_picture_back() {
     let pool = Budget::new(64).expect("pool");
     let mut dpb = DecodedPictures::new(&pool);
-    let new = NewPicture {
-        poc: 0,
-        output: true,
-        marking: Marking::Unused,
-        field: None,
-        hold: false,
-    };
+    let new = frame(0, Marking::Unused, true);
     let refused = dpb.store(new, [7u8; 256]).expect_err("refused");
     assert_eq!(refused.picture, [7u8; 256]);
 }
@@ -627,13 +617,7 @@ fn a_store_the_pool_refuses_gives_the_picture_back() {
 fn pictures_stored_in_room_reserved_take_no_more_memory() {
     let pool = pool();
     let mut dpb = DecodedPictures::new(&pool);
-    let new = |poc| NewPicture {
-        poc,
-        output: true,
-        marking: Marking::Unused,
-        field: None,
-        hold: false,
-    };
+    let new = |poc| frame(poc, Marking::Unused, true);
     dpb.try_reserve(2).expect("room");
     let used = pool.used();
     for poc in [0, 2] {
@@ -646,13 +630,7 @@ fn pictures_stored_in_room_reserved_take_no_more_memory() {
 #[test]
 fn a_stored_picture_keeps_its_identity_across_the_32_bit_boundary() {
     let mut dpb = DecodedPictures::new(&pool());
-    let new = NewPicture {
-        poc: 0,
-        output: false,
-        marking: Marking::ShortTerm,
-        field: None,
-        hold: false,
-    };
+    let new = frame(0, Marking::ShortTerm, false);
     let first = dpb.store(new, 1).unwrap();
     dpb.next_id = std::num::NonZeroU32::MAX.into();
     let before_wrap = dpb.store(new, 2).unwrap();
@@ -673,13 +651,7 @@ fn a_stored_picture_keeps_its_identity_across_the_32_bit_boundary() {
 #[test]
 fn take_removes_a_picture_without_output() {
     let mut dpb = DecodedPictures::new(&pool());
-    let new = |poc| NewPicture {
-        poc,
-        output: true,
-        marking: Marking::Unused,
-        field: None,
-        hold: false,
-    };
+    let new = |poc| frame(poc, Marking::Unused, true);
     let first = dpb.store(new(0), 'a').unwrap();
     dpb.store(new(2), 'b').unwrap();
     assert_eq!(dpb.take(first), Some('a'));
@@ -696,19 +668,10 @@ fn take_removes_a_picture_without_output() {
 #[test]
 fn stored_pictures_read_in_storage_order_and_bumping_skips_a_held_field() {
     let mut dpb = DecodedPictures::new(&pool());
-    let frame = NewPicture {
-        poc: 4,
-        output: true,
-        marking: Marking::ShortTerm,
-        field: None,
-        hold: false,
-    };
-    let gap = NewPicture {
-        poc: 0,
-        output: false,
-        ..frame
-    };
-    let a = dpb.store(frame, 1).expect("stored");
+    let gap = frame(0, Marking::ShortTerm, false);
+    let a = dpb
+        .store(frame(4, Marking::ShortTerm, true), 1)
+        .expect("stored");
     let b = dpb
         .store(field_store(2, Parity::Top, true), 2)
         .expect("stored");
