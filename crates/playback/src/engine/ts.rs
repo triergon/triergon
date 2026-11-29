@@ -393,9 +393,8 @@ impl TsEngine {
         }))
     }
 
-    /// `delivery` is one of the modes that discover their tracks.
-    // Out of line, as it is with three callers: inlined into the segment feed's
-    // opener it cost HLS segments up to +0.157% of their instructions.
+    /// Opens an independent segment, discovering the tracks for its delivery mode.
+    // Inlining the segment opener raises HLS instruction counts by up to 0.157%.
     #[inline(never)]
     pub(crate) fn segment(
         input: InputCursor,
