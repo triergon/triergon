@@ -93,6 +93,102 @@ impl HeaderState {
             start,
         }
     }
+
+    // Partial headers stay outside the buffered envelope loop.
+    #[inline(never)]
+    fn advance(
+        &mut self,
+        input: &mut InputCursor,
+        scan_left: &mut u64,
+        document: &Document,
+        pause_for_admission: bool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<ElementHeader>> {
+        if self.have == 0 && self.id_width == 0 {
+            // A complete, well-formed header already buffered needs
+            // no separate width discovery reads. The same bytes, work
+            // and scan bounds are consumed by the one read below;
+            // malformed or partial headers keep the byte-wise path.
+            if let Some((id_width, size_width)) =
+                ebml::header_widths(input.buffered()).filter(|(i, s)| *scan_left >= (i + s) as u64)
+            {
+                self.id_width = id_width;
+                self.size_width = size_width;
+                self.target = id_width + size_width;
+            }
+        }
+        loop {
+            if self.have < self.target {
+                let old = input.position();
+                // The known ID/size width bounds this read to a header;
+                // InputCursor also caps it to available bytes and work.
+                // Keep the typed scan's failure position exact:
+                // at most one byte can expose an exhausted scan budget.
+                let target = if pause_for_admission {
+                    let scan = usize::try_from(*scan_left).unwrap_or(usize::MAX);
+                    self.target
+                        .min(self.have.saturating_add(scan.saturating_add(1)))
+                } else {
+                    self.target
+                };
+                match input.read_into(&mut self.bytes[self.have..target], work, cancel)? {
+                    Step::Ready(count) => {
+                        self.have += count;
+                    }
+                    Step::NeedInput(mut request) => {
+                        request.maximum = request.maximum.min(self.target - self.have);
+                        return Ok(ParseStep::NeedInput(request));
+                    }
+                    Step::Yield => return Ok(ParseStep::Yield),
+                    Step::End(_) => {
+                        if self.have != 0
+                            || match document {
+                                Document::Start | Document::Header => true,
+                                Document::Segment { segment: m, .. } => {
+                                    m.end.is_some_and(|end| input.position() < end)
+                                }
+                                Document::Ended => false,
+                            }
+                            || document
+                                .cluster()
+                                .is_some_and(|m| m.end.is_some_and(|end| input.position() < end))
+                        {
+                            return Err(Error::Truncated);
+                        }
+                        return Ok(ParseStep::Finished);
+                    }
+                }
+                *scan_left = crate::step::scan_left(*scan_left, input.position() - old)?;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if self.id_width == 0 {
+                self.id_width = ebml::id_width(self.bytes[0])?;
+                self.target = self.id_width + 1;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if self.size_width == 0 {
+                self.size_width = ebml::size_width(self.bytes[self.id_width])?;
+                self.target = self.id_width + self.size_width;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if !work.try_charge(1) {
+                return Ok(ParseStep::Yield);
+            }
+            let (id, _, _) = ebml::vint(&self.bytes[..self.id_width], true)?;
+            let (size, _, unknown) = ebml::vint(&self.bytes[self.id_width..self.target], false)?;
+            return Ok(ParseStep::Event(ElementHeader {
+                id,
+                size: (!unknown).then_some(size),
+                start: self.start,
+                data: input.position(),
+                generation: input.generation(),
+            }));
+        }
+    }
 }
 #[derive(Debug)]
 struct BodyState {
@@ -639,7 +735,7 @@ impl ElementReader {
     ) -> Result<ParseStep<D::Event>> {
         let pause_for_admission = !matches!(admit, Admit::Never);
         let epoch_range = matches!(admit, Admit::Epoch(_));
-        'advance: loop {
+        loop {
             // Cancellation also runs between every bounded inner operation.
             self.check_inner_cancel(work, cancel)?;
             match &mut self.phase {
@@ -695,106 +791,22 @@ impl ElementReader {
                         self.phase = Phase::Header(HeaderState::new(self.position()));
                     }
                 }
-                Phase::Header(state) => {
-                    if state.have == 0 && state.id_width == 0 {
-                        // A complete, well-formed header already buffered needs
-                        // no separate width discovery reads. The same bytes, work
-                        // and scan bounds are consumed by the one read below;
-                        // malformed or partial headers keep the byte-wise path.
-                        if let Some((id_width, size_width)) =
-                            ebml::header_widths(self.input.buffered())
-                                .filter(|(i, s)| self.scan_left >= (i + s) as u64)
-                        {
-                            state.id_width = id_width;
-                            state.size_width = size_width;
-                            state.target = id_width + size_width;
+                Phase::Header(state) => match state.advance(
+                    &mut self.input,
+                    &mut self.scan_left,
+                    &self.document,
+                    pause_for_admission,
+                    work,
+                    cancel,
+                )? {
+                    ParseStep::Event(header) => {
+                        if let Some(event) = self.accept_header::<D>(header, epoch_range)? {
+                            return Ok(ParseStep::Event(event));
                         }
                     }
-                    let header = loop {
-                        if state.have < state.target {
-                            let old = self.input.position();
-                            // The known ID/size width bounds this read to a header;
-                            // InputCursor also caps it to available bytes and work.
-                            // Keep the typed scan's failure position exact:
-                            // at most one byte can expose an exhausted scan budget.
-                            let target = if pause_for_admission {
-                                let scan = usize::try_from(self.scan_left).unwrap_or(usize::MAX);
-                                state
-                                    .target
-                                    .min(state.have.saturating_add(scan.saturating_add(1)))
-                            } else {
-                                state.target
-                            };
-                            match self.input.read_into(
-                                &mut state.bytes[state.have..target],
-                                work,
-                                cancel,
-                            )? {
-                                Step::Ready(count) => {
-                                    state.have += count;
-                                }
-                                Step::NeedInput(mut request) => {
-                                    request.maximum =
-                                        request.maximum.min(state.target - state.have);
-                                    return Ok(ParseStep::NeedInput(request));
-                                }
-                                Step::Yield => return Ok(ParseStep::Yield),
-                                Step::End(_) => {
-                                    if state.have != 0
-                                        || match self.document {
-                                            Document::Start | Document::Header => true,
-                                            Document::Segment { segment: m, .. } => {
-                                                m.end.is_some_and(|end| self.input.position() < end)
-                                            }
-                                            Document::Ended => false,
-                                        }
-                                        || self.document.cluster().is_some_and(|m| {
-                                            m.end.is_some_and(|end| self.input.position() < end)
-                                        })
-                                    {
-                                        return Err(Error::Truncated);
-                                    }
-                                    self.phase = Phase::Eof;
-                                    continue 'advance;
-                                }
-                            }
-                            self.scan_left = crate::step::scan_left(
-                                self.scan_left,
-                                self.input.position() - old,
-                            )?;
-                            Self::check_input_cancel(&mut self.input, cancel)?;
-                            continue;
-                        }
-                        if state.id_width == 0 {
-                            state.id_width = ebml::id_width(state.bytes[0])?;
-                            state.target = state.id_width + 1;
-                            Self::check_input_cancel(&mut self.input, cancel)?;
-                            continue;
-                        }
-                        if state.size_width == 0 {
-                            state.size_width = ebml::size_width(state.bytes[state.id_width])?;
-                            state.target = state.id_width + state.size_width;
-                            Self::check_input_cancel(&mut self.input, cancel)?;
-                            continue;
-                        }
-                        if !work.try_charge(1) {
-                            return Ok(ParseStep::Yield);
-                        }
-                        let (id, _, _) = ebml::vint(&state.bytes[..state.id_width], true)?;
-                        let (size, _, unknown) =
-                            ebml::vint(&state.bytes[state.id_width..state.target], false)?;
-                        break ElementHeader {
-                            id,
-                            size: (!unknown).then_some(size),
-                            start: state.start,
-                            data: self.input.position(),
-                            generation: self.input.generation(),
-                        };
-                    };
-                    if let Some(event) = self.accept_header::<D>(header, epoch_range)? {
-                        return Ok(ParseStep::Event(event));
-                    }
-                }
+                    ParseStep::Finished => self.phase = Phase::Eof,
+                    other => return crate::step::pending(other),
+                },
                 Phase::Body(body) => {
                     if body.transfer == BodyTransfer::Ready {
                         let event = D::retained_leaf(body)?;
