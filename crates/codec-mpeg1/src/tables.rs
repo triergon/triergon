@@ -330,12 +330,6 @@ impl CoefficientTable {
     }
 }
 
-impl Default for CoefficientTable {
-    fn default() -> Self {
-        CoefficientTable::new()
-    }
-}
-
 pub(crate) static COEFFICIENTS: CoefficientTable = CoefficientTable::new();
 
 /// Zig-zag scan order (scan index → raster index).
@@ -345,25 +339,14 @@ pub(crate) const ZIGZAG: [usize; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-/// Raster index → zig-zag scan index.
-pub(crate) const SCAN_INDEX: [usize; 64] = {
-    let mut inverse = [0usize; 64];
-    let mut k = 0;
-    while k < 64 {
-        inverse[ZIGZAG[k]] = k;
-        k += 1;
-    }
-    inverse
-};
-
-/// Raster index → its bit in a zig-zag scan mask (`1 << SCAN_INDEX[p]`), so
+/// Raster index → its bit in a zig-zag scan mask (bit k for scan index k), so
 /// no 64-bit shift is needed per coefficient.
 pub(crate) const SCAN_BIT: [u64; 64] = {
     let mut bits = [0u64; 64];
-    let mut p = 0;
-    while p < 64 {
-        bits[p] = 1 << SCAN_INDEX[p];
-        p += 1;
+    let mut k = 0;
+    while k < 64 {
+        bits[ZIGZAG[k]] = 1 << k;
+        k += 1;
     }
     bits
 };
