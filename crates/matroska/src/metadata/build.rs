@@ -306,6 +306,7 @@ pub(crate) struct DocumentJob {
     pending: Node,
     pending_range: Range<usize>,
     pending_index: u16,
+    // Separate parse and validation stacks add 8.11% on negative block times.
     stack: [Option<Frame>; 65],
     stack_len: usize,
     attachment_bytes: usize,

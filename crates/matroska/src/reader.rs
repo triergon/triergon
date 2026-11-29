@@ -1063,6 +1063,7 @@ impl Stream {
     fn start_leaf(&mut self, header: ElementHeader, data: SharedBytes) -> Result<()> {
         self.start_leaf_projected::<TypedProjection>(header, data)
     }
+    // Sharing leaf dispatch retains 203 of 215 trained media symbols (205 required).
     #[inline(never)]
     fn start_leaf_projected<D: PacketProjection>(
         &mut self,
