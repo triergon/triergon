@@ -264,7 +264,8 @@ impl Script {
 
     /// Removes every event (`ass_flush_events`), as after a seek.
     pub fn flush_events(&mut self) {
-        while self.events.pop().is_some() {}
+        self.events.clear();
+        self.earliest_end = i64::MAX;
         self.read_order.drop_bitmap();
     }
 
@@ -274,7 +275,7 @@ impl Script {
     /// player can prune at every frame; a scan is bounded by
     /// [`Limits::events`].
     pub fn prune_events(&mut self, deadline: i64) {
-        if deadline < self.earliest_end {
+        if deadline <= self.earliest_end {
             return;
         }
         self.earliest_end = i64::MAX;
@@ -292,9 +293,7 @@ impl Script {
                 kept += 1;
             }
         }
-        while self.events.len() > kept {
-            self.events.pop();
-        }
+        self.events.truncate(kept);
     }
 
     /// The `[Script Info]` values.
