@@ -165,27 +165,29 @@ impl TransportStream {
             return Err(Error::Internal("TS packet missing"));
         };
         let packet = &mut held.packet;
-        if packet.payload.is_none() {
-            held.stage = Stage::Release;
-            return Ok(());
-        }
-        let entity = packet.source_id.ok_or(Error::SourceMismatch)?;
         let pusi = packet.payload_unit_start;
         let offset = packet.payload_source_offset;
-        let index = match self.route {
-            Route::Pes(index) => index,
-            Route::Pat | Route::Pmt => {
-                return self.feed_section::<FEED>(entity, pusi, offset, work);
-            }
-            Route::Clock | Route::Ignore => {
+        let Route::Pes(index) = self.route else {
+            if packet.payload.is_none() {
                 held.stage = Stage::Release;
                 return Ok(());
             }
+            let entity = packet.source_id.ok_or(Error::SourceMismatch)?;
+            if matches!(self.route, Route::Pat | Route::Pmt) {
+                return self.feed_section::<FEED>(entity, pusi, offset, work);
+            }
+            held.stage = Stage::Release;
+            return Ok(());
         };
         let payload = &mut packet.payload;
-        let bytes = payload
-            .take()
-            .ok_or(Error::Internal("TS payload missing"))?;
+        let Some(bytes) = payload.take() else {
+            held.stage = Stage::Release;
+            return Ok(());
+        };
+        let Some(entity) = packet.source_id else {
+            *payload = Some(bytes);
+            return Err(Error::SourceMismatch);
+        };
         let assembler = &mut self.routes.as_mut_slice()[index].assembler;
         let bytes = if !pusi && self.feed_omissions.is_none() {
             let Some(bytes) = assembler.retain_body_carrier(
