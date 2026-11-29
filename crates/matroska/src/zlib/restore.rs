@@ -325,27 +325,22 @@ impl StoredJob {
 // Compressed work owns one charged slot. Copy, stored and identity work do
 // not carry the inflater's maximum fixed state through their return values.
 #[derive(Debug)]
-struct InflateSlot {
-    jobs: BudgetVec<Inflater>,
-}
+#[repr(transparent)]
+struct InflateSlot(BudgetVec<Inflater>);
 impl InflateSlot {
     fn new(source: SharedBytes, limits: InflateLimits, pool: &Budget) -> Result<Self> {
         let mut jobs = BudgetVec::new(pool);
         jobs.try_reserve_exact(1)?;
         jobs.try_push(Inflater::new(source, limits, pool)?)
             .map_err(|error| error.error)?;
-        Ok(Self { jobs })
+        Ok(Self(jobs))
     }
     fn step(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SharedBytes>> {
-        self.jobs
-            .as_mut_slice()
-            .first_mut()
-            .required("missing retained inflater")?
-            .step(work, cancel)
+        self.0.as_mut_slice()[0].step(work, cancel)
     }
 }
 #[derive(Debug)]
@@ -479,7 +474,7 @@ crate::storage::usage::storage!(StoredJob, |s| [s.source, s.copy]);
 crate::storage::usage::storage!(RestoreJob, |s| [s.current, s.plan, s.job]);
 // The allocation itself and every source/output/growth/result owner inside the
 // live inflater are separate terms in the deduplicated pressure walk.
-crate::storage::usage::storage!(InflateSlot, |s| [s.jobs, s.jobs.as_slice().first()]);
+crate::storage::usage::storage!(InflateSlot, |s| [s.0, &s.0.as_slice()[0]]);
 
 impl crate::storage::usage::Storage for Transform {
     fn storage_slots(&self) -> Result<usize> {
