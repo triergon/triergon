@@ -298,7 +298,7 @@ impl Reader {
                             .pending
                             .take()
                             .ok_or(Error::Internal("E-AC-3 primary"))?;
-                        self.group = Some(Group::new(frame));
+                        self.group = Some(Group::new(frame)?);
                         self.converter_sync = ConverterSync::Unchecked;
                     }
                 }
@@ -359,24 +359,28 @@ struct Group {
     primary: Option<Bytes>,
     // Allocate only when another syncframe is admitted; retain wire order.
     dependents: Option<BudgetVec<DependentSyncframe>>,
-    length: usize,
+    // An E-AC-3 group holds at most 54 independently allocated 4096-byte frames.
+    length: u32,
+    source_storage: u32,
     joined: Option<GroupCopy>,
 }
 
 impl Group {
-    fn new(frame: Ac3Frame) -> Self {
-        Self {
+    fn new(frame: Ac3Frame) -> Result<Self> {
+        Ok(Self {
             phase: GroupPhase::Collecting,
             first: frame.facts(),
             current_blocks: frame.facts().header.blocks,
             blocks: frame.facts().header.blocks,
             dependent_count: 0,
             expected_dependents: None,
-            length: frame.bytes().len(),
+            length: u32::try_from(frame.bytes().len()).map_err(|_| Error::Overflow)?,
+            source_storage: u32::try_from(frame.bytes().retained_storage_bytes())
+                .map_err(|_| Error::Overflow)?,
             primary: Some(frame.into_bytes()),
             dependents: None,
             joined: None,
-        }
+        })
     }
 
     fn is_collecting(&self) -> bool {
@@ -386,7 +390,7 @@ impl Group {
     fn end(&self) -> Result<u64> {
         self.first
             .offset
-            .checked_add(u64::try_from(self.length).map_err(|_| Error::Overflow)?)
+            .checked_add(u64::from(self.length))
             .ok_or(Error::Overflow)
     }
 
@@ -401,19 +405,9 @@ impl Group {
                     .map_or(0, |copy| copy.buffer.capacity()),
             )
             .ok_or(Error::Overflow)?;
-        self.primary
-            .iter()
-            .chain(
-                self.dependents
-                    .iter()
-                    .flat_map(BudgetVec::as_slice)
-                    .filter_map(|frame| frame.pending_bytes.as_ref()),
-            )
-            .try_fold(capacity, |total, bytes| {
-                total
-                    .checked_add(bytes.retained_storage_bytes())
-                    .ok_or(Error::Overflow)
-            })
+        capacity
+            .checked_add(self.source_storage as usize)
+            .ok_or(Error::Overflow)
     }
 
     fn validate_complete(&self) -> Result<()> {
@@ -468,8 +462,7 @@ impl Group {
             }
         };
         let count = self.dependents.as_ref().map_or(0, BudgetVec::len);
-        let length = self
-            .length
+        let length = (self.length as usize)
             .checked_add(frame.bytes().len())
             .ok_or(Error::Overflow)?;
         if length > maximum_bytes {
@@ -490,12 +483,16 @@ impl Group {
         } else {
             0
         };
+        let frame_storage = frame.bytes().retained_storage_bytes();
+        let retained = self
+            .source_storage
+            .checked_add(u32::try_from(frame_storage).map_err(|_| Error::Overflow)?)
+            .ok_or(Error::Overflow)?;
+        let group_length = u32::try_from(length).map_err(|_| Error::Overflow)?;
         require(
             pool,
             self.storage()?,
-            frame
-                .bytes()
-                .retained_storage_bytes()
+            frame_storage
                 .checked_add(allocation)
                 .ok_or(Error::Overflow)?,
         )?;
@@ -517,7 +514,8 @@ impl Group {
                 pending_bytes: Some(frame.into_bytes()),
             })
             .map_err(|refused| refused.error)?;
-        self.length = length;
+        self.length = group_length;
+        self.source_storage = retained;
         match member {
             Member::Primary => {
                 self.expected_dependents = Some(self.dependent_count);
@@ -539,6 +537,7 @@ impl Group {
     ) -> Result<Option<Ac3AccessUnit>> {
         if self.dependents.is_none() {
             return Ok(if work.try_charge(1) {
+                self.source_storage = 0;
                 self.primary.take().map(|bytes| Ac3AccessUnit {
                     first: self.first,
                     bytes,
@@ -560,10 +559,10 @@ impl Group {
                 self.storage()?
                     .checked_add(lookahead)
                     .ok_or(Error::Overflow)?,
-                self.length,
+                self.length as usize,
             )?;
             let mut buffer = BudgetVec::new(pool);
-            buffer.try_reserve_exact(self.length)?;
+            buffer.try_reserve_exact(self.length as usize)?;
             self.joined.insert(GroupCopy {
                 buffer,
                 frame: 0,
@@ -596,6 +595,7 @@ impl Group {
                 .try_extend_from_slice(&bytes[joined.copied..end])?;
             joined.copied = end;
             if end == bytes.len() {
+                self.source_storage -= bytes.retained_storage_bytes() as u32;
                 *source = None;
                 joined.frame += 1;
                 joined.copied = 0;
@@ -699,6 +699,12 @@ mod tests {
                 pending_bytes: Some(Bytes::copy_from_slice(pool, &frame).unwrap()),
             })
             .unwrap();
+        let source_storage = primary.retained_storage_bytes()
+            + dependents.as_slice()[0]
+                .pending_bytes
+                .as_ref()
+                .unwrap()
+                .retained_storage_bytes();
         Group {
             phase: GroupPhase::Sealed,
             first,
@@ -708,7 +714,8 @@ mod tests {
             expected_dependents: None,
             primary: Some(primary),
             dependents: Some(dependents),
-            length: GROUP_BYTES,
+            length: GROUP_BYTES as u32,
+            source_storage: u32::try_from(source_storage).unwrap(),
             joined: None,
         }
     }
@@ -747,7 +754,7 @@ mod tests {
             };
             frame
         });
-        let mut group = Group::new(first);
+        let mut group = Group::new(first).unwrap();
         let facts = dependent.facts();
         let backing = dependent.bytes().as_ptr();
         let mut pending = Some(dependent);
