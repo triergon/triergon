@@ -271,7 +271,7 @@ fn caller_supplied_pcr_count_remains_exact_beyond_u64() {
     let ticks = (u128::from(u64::MAX) + 1) * 300 - 1;
     assert_eq!(clock.ticks_27mhz(), ticks);
     assert_eq!(
-        clock.raw_time().unwrap(),
+        clock.raw_time(),
         Time::new(ticks as i128, 27_000_000).unwrap()
     );
 }
@@ -769,10 +769,14 @@ fn entity_eof_is_separate_from_logical_pes_eof_in_the_concrete_cursor() {
                         .collect::<Vec<_>>(),
                     [SourceId(1), SourceId(2)]
                 );
-                assert_eq!(
-                    pes.header.raw_pts_time().unwrap(),
-                    Some(Time::new(1, 1).unwrap())
-                );
+                let mut header = pes.header;
+                assert_eq!(header.raw_pts_time(), Some(Time::new(1, 1).unwrap()));
+                assert_eq!(header.raw_dts_time(), None);
+                header.pts_raw33 = Some(u64::MAX);
+                header.dts_raw33 = Some(u64::MAX);
+                let maximum = Some(Time::new(i128::from(u64::MAX), 90_000).unwrap());
+                assert_eq!(header.raw_pts_time(), maximum);
+                assert_eq!(header.raw_dts_time(), maximum);
             }
             other => panic!("{other:?}"),
         }

@@ -584,8 +584,8 @@ fn source_packet(pes: &Pes, request: &Request, output: &mut Output<'_, '_>) -> R
     let position = sequence_position(request, start.entity, start.offset / width * width);
     check_pes_ranges(pes, request)?;
     let header = &pes.header;
-    let pts = ticks(header.raw_pts_time().map_err(err)?);
-    let dts = ticks(header.raw_dts_time().map_err(err)?);
+    let pts = ticks(header.raw_pts_time());
+    let dts = ticks(header.raw_dts_time());
     if output.trace.is_some() {
         output.note(format_args!(
             "header {} {} {} {} {:02x?}",

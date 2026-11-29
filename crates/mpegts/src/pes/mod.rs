@@ -81,19 +81,17 @@ impl PesHeader {
             HeaderBytes::Extended(bytes) => bytes.retained_storage_bytes(),
         }
     }
-    /// Raw PTS interpreted as exact 90 kHz time in period zero. The fixed rate is valid,
-    /// so this succeeds and preserves `None` when the header has no PTS.
-    pub fn raw_pts_time(&self) -> Result<Option<Time>> {
+    /// Raw PTS as exact 90 kHz time in period zero, if the header carries one.
+    pub fn raw_pts_time(&self) -> Option<Time> {
         self.pts_raw33
-            .map(|ticks| Time::new(i128::from(ticks), 90_000))
-            .transpose()
+            .map(i128::from)
+            .map(crate::clock::raw_time::<90_000>)
     }
-    /// The raw DTS as an exact 90 kHz time, with no clock extension or epoch applied; never fails,
-    /// as the rate is fixed and nonzero.
-    pub fn raw_dts_time(&self) -> Result<Option<Time>> {
+    /// Raw DTS as exact 90 kHz time in period zero, if the header carries one.
+    pub fn raw_dts_time(&self) -> Option<Time> {
         self.dts_raw33
-            .map(|ticks| Time::new(i128::from(ticks), 90_000))
-            .transpose()
+            .map(i128::from)
+            .map(crate::clock::raw_time::<90_000>)
     }
 }
 

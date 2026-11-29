@@ -73,9 +73,9 @@ impl Pcr {
     pub fn ticks_27mhz(self) -> u128 {
         u128::from(self.base) * 300 + u128::from(self.extension)
     }
-    /// The clock count as an exact time of 27 MHz ticks. The fixed rate is nonzero.
-    pub fn raw_time(self) -> Result<Time> {
-        Time::new(self.ticks_27mhz() as i128, 27_000_000)
+    /// The raw clock count as exact time in the 27 MHz clock, without unwrapping.
+    pub fn raw_time(self) -> Time {
+        crate::clock::raw_time::<27_000_000>(self.ticks_27mhz() as i128)
     }
 }
 

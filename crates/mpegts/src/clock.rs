@@ -3,6 +3,15 @@
 //! uses admitted same-clock bounds; the demux view uses its own fixed interval.
 use triergon_core::{Error, Result, Time};
 
+#[expect(
+    clippy::expect_used,
+    reason = "a positive denominator cannot make an i128 numerator overflow on reduction"
+)]
+pub(crate) fn raw_time<const RATE: u128>(ticks: i128) -> Time {
+    const { assert!(RATE != 0) };
+    Time::new(ticks, RATE).expect("positive fixed clock rate")
+}
+
 pub(crate) const PERIOD90: i128 = 1_i128 << 33;
 const SCALE27: i128 = 300;
 const HALF_PERIOD27: i128 = PERIOD90 * SCALE27 / 2;

@@ -89,7 +89,7 @@ file. It retains at most three transport access hints per PID.
 | Descriptors | `psi::Descriptor::{registration, languages, avc_video, hevc_video, dvb_ac3, dvb_eac3, dvb_subtitling, dvb_dts_hd}` |
 | Stream codec | `psi::ElementaryStream::{codec, dvb_descriptor_codec}` → `triergon_core::CodecId` |
 | PES | `pes::PesAssembler` → `Pes`, `PesHeader::{raw_pts_time, raw_dts_time}` |
-| Timestamps | `clock::source_timestamp` with `clock::SourceTimePolicy` |
+| Timestamps | `clock::source_timestamp` with `clock::SourceTimePolicy`, or `transport::Pcr::raw_time` for raw PCR time |
 | FFmpeg-compatible PES | `compat::pes::DemuxObserver::{new_registered, new_private_audio, new_hls_private_audio, new_dvb_subtitles}`; `compat::pes::PesCutter` → `CutPes` for one PID of any stream type |
 | FFmpeg-compatible streams | `compat::stream::{ProgramReader, codec, configuration, is_video}`: programs, stream codecs (adds 0x81, 0x87, 0x90 and DVB tags outside a DVB namespace) and subtitle configuration |
 | FFmpeg-compatible clock | `compat::pes::DemuxClock::{project_header, place}`, `compat::pes::pcr_bounded_pts` (teletext PTS) |
@@ -180,6 +180,10 @@ duration stays absent when it cannot represent that span exactly.
 Framed observations carry a `FramedSource` with the bytes, track, source ranges
 and clock. Its `ObservationKind` identifies what the reader found. Complete
 access units expose the same provenance through `Packet`.
+
+The raw PTS and DTS accessors return exact times in the 90 kHz clock when
+the fields are present. The raw PCR accessor returns exact time in the 27 MHz
+clock. Raw time accessors do not unwrap the source clock.
 
 A PES time anchor applies once, to the first access unit whose start code or sync
 byte is at or after that PES start. `PacketClock` retains raw timestamps, the

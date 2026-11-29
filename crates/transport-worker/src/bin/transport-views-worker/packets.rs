@@ -125,7 +125,7 @@ fn boundary(
 fn clock(words: &mut Vec<u64>, pcr: Option<Pcr>) -> Result<(), String> {
     words.push(u64::from(pcr.is_some()));
     if let Some(pcr) = pcr {
-        let time = pcr.raw_time().map_err(|e| e.to_string())?;
+        let time = pcr.raw_time();
         words.extend([
             pcr.base,
             u64::from(pcr.extension),
