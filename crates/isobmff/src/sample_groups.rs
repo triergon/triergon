@@ -765,16 +765,7 @@ impl<'a> RecoveryLookup<'a> {
                         return Ok(BuildStatus::Yield);
                     }
                     let (origin, selected) = if let Some(raw) = *index {
-                        if raw == 0 {
-                            if default_mapping(self.scope)?.1.is_some() {
-                                return Err(Error::Unsupported(
-                                    "explicit zero recovery index with default remains unresolved",
-                                ));
-                            }
-                            (RecoveryMappingOrigin::Explicit, None)
-                        } else {
-                            (RecoveryMappingOrigin::Explicit, Some(raw))
-                        }
+                        (RecoveryMappingOrigin::Explicit, (raw != 0).then_some(raw))
                     } else {
                         default_mapping(self.scope)?
                     };

@@ -332,6 +332,8 @@ through a blocking source.
   is refused; `SyncSamplePolicy::BoundedPrefix` counts such entries in
   `SampleTable::unused_sync_entries` and never seeks to them.
   Both `stsz` and `stz2` reject trailing bytes as `Error::Invalid`.
+- **Recovery groups.** A zero `sbgp` index explicitly assigns no group. A default
+  `sgpd` entry applies when the mapping is absent or ends before the sample.
 - **Payload ranges.** `SampleReader::poll_recovery` reports complete or short
   source payloads as `payload::RecoverySampleRead`. `SampleReader::new` requires
   the sample inside the caller's

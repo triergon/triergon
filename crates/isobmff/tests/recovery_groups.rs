@@ -374,17 +374,17 @@ fn explicit_zero_empty_and_absent_maps_remain_distinct_without_default_guessing(
     assert_eq!(defaulted_tail.raw_mapping_index, None);
     assert_eq!(defaulted_tail.mapping_origin, Mapping::TrackDefault);
     assert_eq!(defaulted_tail.description.unwrap().distance, -2);
-    assert!(matches!(
-        resolve(
-            scope(Kind::Roll, Some(&defaulted), None, Some(&zero), None, 1, 1),
-            1,
-            RecoveryLimits::default(),
-            1
-        ),
-        Err(Error::Unsupported(
-            "explicit zero recovery index with default remains unresolved"
-        ))
-    ));
+    let defaulted_zero = resolve(
+        scope(Kind::Roll, Some(&defaulted), None, Some(&zero), None, 1, 2),
+        1,
+        RecoveryLimits::default(),
+        1,
+    )
+    .unwrap();
+    assert_eq!(defaulted_zero.raw_mapping_index, Some(0));
+    assert_eq!(defaulted_zero.mapping_origin, Mapping::Explicit);
+    assert!(defaulted_zero.description.is_none());
+    assert_eq!(defaulted_zero.preceding_samples(), Ok(0));
 }
 
 #[test]
