@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
+use super::packets::probe_input;
 use super::reader::Stop;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId,
@@ -12,7 +13,7 @@ use triergon_core::{
 };
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 use triergon_harness_runner::{Operation, Outcome};
-use triergon_mpegts::compat::input::{InputBootstrap, InputContext, InputStep};
+use triergon_mpegts::compat::input::InputContext;
 use triergon_mpegts::compat::pes::{
     CompactDemuxPacket, DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxSpanViews,
     DvbSubtitlesDescriptors, PrivateAudioCarriage, PrivateAudioDescriptors, RegisteredCarriage,
@@ -394,20 +395,8 @@ fn input_context(
     bytes: &Bytes,
     format: PacketFormat,
 ) -> Result<InputContext, Stop> {
-    let request = input.request();
-    let window = InputWindow::new(request.source, request.token, 0, bytes.clone())?;
-    input.provide(&window)?;
-    let mut bootstrap = InputBootstrap::new(input, &window, format)?;
-    bootstrap.observe_entity_eof(input, window.source, &window.token, bytes.len() as u64)?;
-    loop {
-        match bootstrap.poll(input, &mut WorkBudget::new(GRANT), &CANCEL)? {
-            InputStep::Ready(context) => return Ok(context),
-            InputStep::Yield => {}
-            InputStep::NeedEntityEof => {
-                return Err("input bootstrap did not accept the entity end".into());
-            }
-        }
-    }
+    probe_input(input, bytes, format, GRANT, &CANCEL)?
+        .ok_or_else(|| "input bootstrap did not accept the entity end".into())
 }
 
 struct Assembly {

@@ -3,9 +3,10 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
 use triergon_core::{
-    Budget, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId, SourceLocation,
-    Step, WorkBudget,
+    Budget, Bytes, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId,
+    SourceLocation, Step, WorkBudget,
 };
+use triergon_mpegts::compat::input::{InputBootstrap, InputContext, InputStep};
 use triergon_mpegts::stream::{CompactTraceEvent, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{
     FrameState, PacketFormat, Pcr, SliceTransportFramer, TransportInspection, TransportInspector,
@@ -47,6 +48,27 @@ pub(super) fn input_cursor(
     .map_err(|e| e.to_string())
 }
 
+pub(super) fn probe_input(
+    cursor: &mut InputCursor,
+    bytes: &Bytes,
+    format: PacketFormat,
+    grant: u64,
+    cancel: &AtomicBool,
+) -> triergon_core::Result<Option<InputContext>> {
+    let request = cursor.request();
+    let window = InputWindow::new(request.source, request.token, 0, bytes.clone())?;
+    cursor.provide(&window)?;
+    let mut bootstrap = InputBootstrap::new(cursor, &window, format)?;
+    bootstrap.observe_entity_eof(cursor, window.source, &window.token, bytes.len() as u64)?;
+    loop {
+        match bootstrap.poll(cursor, &mut WorkBudget::new(grant), cancel)? {
+            InputStep::Ready(context) => return Ok(Some(context)),
+            InputStep::Yield => {}
+            InputStep::NeedEntityEof => return Ok(None),
+        }
+    }
+}
+
 pub(super) fn supply(
     input: &mut InputCursor,
     data: &[u8],
@@ -61,7 +83,7 @@ pub(super) fn supply(
             .finish(request.source, request.token)
             .map_err(|e| e.to_string())
     } else {
-        let bytes = triergon_core::Bytes::copy_from_slice(
+        let bytes = Bytes::copy_from_slice(
             input.budget(),
             &remaining[..remaining.len().min(request.maximum)],
         )
@@ -161,9 +183,7 @@ fn fields(
     let mut words = vec![
         offset,
         packet.source.len() as u64,
-        u64::from(
-            packet.source.as_ref()[packet.prefix.as_ref().map_or(0, triergon_core::Bytes::len)],
-        ),
+        u64::from(packet.source.as_ref()[packet.prefix.as_ref().map_or(0, Bytes::len)]),
         packet.transport_error.into(),
         packet.payload_unit_start.into(),
         packet.transport_priority.into(),
@@ -172,7 +192,7 @@ fn fields(
         control,
         packet.continuity_counter.into(),
         packet.payload_source_offset,
-        packet.payload.as_ref().map_or(0, triergon_core::Bytes::len) as u64,
+        packet.payload.as_ref().map_or(0, Bytes::len) as u64,
     ];
     if let Some(field) = field {
         let flags = u64::from(field.discontinuity) * 128

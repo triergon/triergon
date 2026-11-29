@@ -6,7 +6,7 @@ use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId,
     Step, WorkBudget,
 };
-use triergon_mpegts::compat::input::{InputBootstrap, InputContext, InputStep};
+use triergon_mpegts::compat::input::InputContext;
 use triergon_mpegts::compat::pes::{
     ClockOrigin, DemuxClock, DemuxScope, DvbSubtitlesDescriptors, PesFaultKind,
     PrivateAudioCarriage, PrivateAudioDescriptors, RegisteredCarriage, SourceContext,
@@ -18,6 +18,7 @@ use triergon_mpegts::reference_trace::recovery::{
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits};
 
+use super::packets::probe_input;
 use super::reader::{Stop, explain, refusal_detail};
 use triergon_harness_runner::{Operation, Outcome};
 
@@ -182,7 +183,10 @@ impl Recovery {
         };
         let mut cursor = InputCursor::new(pool, SOURCE, caps, (32 * 1024).max(bytes.len()))?;
         let startup = if let Policy::Input(format) = self.policy {
-            Some(position_probe(&mut cursor, bytes, format, &self.cancel)?)
+            Some(
+                probe_input(&mut cursor, bytes, format, WORK, &self.cancel)?
+                    .ok_or(Error::Invalid("position probe lost input EOF"))?,
+            )
         } else {
             None
         };
@@ -693,27 +697,5 @@ fn provide(
             request.offset,
             bytes.slice(start..end)?,
         )?)
-    }
-}
-
-fn position_probe(
-    input: &mut InputCursor,
-    bytes: &Bytes,
-    format: PacketFormat,
-    cancel: &AtomicBool,
-) -> triergon_core::Result<InputContext> {
-    let request = input.request();
-    let window = InputWindow::new(request.source, request.token, 0, bytes.clone())?;
-    input.provide(&window)?;
-    let mut bootstrap = InputBootstrap::new(input, &window, format)?;
-    bootstrap.observe_entity_eof(input, window.source, &window.token, bytes.len() as u64)?;
-    loop {
-        match bootstrap.poll(input, &mut WorkBudget::new(WORK), cancel)? {
-            InputStep::Ready(context) => return Ok(context),
-            InputStep::Yield => {}
-            InputStep::NeedEntityEof => {
-                return Err(Error::Invalid("position probe lost input EOF"));
-            }
-        }
     }
 }
