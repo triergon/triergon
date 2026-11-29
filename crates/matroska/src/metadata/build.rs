@@ -306,7 +306,6 @@ pub(crate) struct DocumentJob {
     pending: Node,
     pending_range: Range<usize>,
     pending_index: u16,
-    // Matching the top of a sliced live stack costs up to 1.007% more instructions.
     stack: [Option<Frame>; 65],
     stack_len: usize,
     attachment_bytes: usize,
@@ -458,14 +457,11 @@ impl DocumentJob {
     }
     /// The context of the innermost Edition or chapter being validated.
     fn validation_context(&self) -> Result<Context> {
-        if self.stack_len == 0 {
-            return Ok(NO_CONTEXT);
+        match self.stack[..self.stack_len].last() {
+            None => Ok(NO_CONTEXT),
+            Some(Some(Frame::Validate { context, .. })) => Ok(*context),
+            _ => Err(Error::Invalid("missing metadata validation context")),
         }
-        // Matching the top of a sliced live stack adds up to 0.61701% media instructions.
-        let Some(Frame::Validate { context, .. }) = &self.stack[self.stack_len - 1] else {
-            return Err(Error::Invalid("missing metadata validation context"));
-        };
-        Ok(*context)
     }
     pub(crate) fn step(
         &mut self,
@@ -743,13 +739,12 @@ impl DocumentJob {
                         }
                     },
                     Phase::Parse => {
-                        // Matching the top of a sliced live stack adds up to 0.61701% media instructions.
-                        let Some(Frame::Parse {
+                        let Some(Some(Frame::Parse {
                             node,
                             cursor,
                             uid,
                             seen_uid,
-                        }) = &mut self.stack[self.stack_len - 1]
+                        })) = self.stack[..self.stack_len].last_mut()
                         else {
                             return Err(Error::Invalid("missing metadata parse frame"));
                         };
@@ -799,10 +794,8 @@ impl DocumentJob {
                             };
                             continue;
                         }
-                        if self.stack_len != 0 {
-                            // Matching the top of a sliced live stack adds up to 0.61701% media instructions.
-                            let Some(Frame::Validate { end, .. }) = &self.stack[self.stack_len - 1]
-                            else {
+                        if let Some(frame) = self.stack[..self.stack_len].last() {
+                            let Some(Frame::Validate { end, .. }) = frame else {
                                 return Err(Error::Invalid("missing metadata validation context"));
                             };
                             if usize::from(*end) <= self.validate {
