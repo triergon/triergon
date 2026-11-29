@@ -500,48 +500,6 @@ enum Source {
     ShortTrace,
 }
 
-enum Operation {
-    Source(Source),
-    Baseline,
-    SeekTrace,
-    PlaybackSeekTrace,
-    Inflate,
-    Seek,
-    Trace(View),
-    TraceShort(View),
-    Bench(View),
-    SeekBench,
-    Memory(View),
-    SeekMemory,
-    MemoryBaseline,
-}
-
-impl Operation {
-    fn parse(mode: &str) -> Result<Self, Error> {
-        Ok(match mode {
-            "catalogue-source" => Self::Source(Source::Catalogue),
-            "metadata-source" => Self::Source(Source::Metadata),
-            "trace-source" => Self::Source(Source::Trace),
-            "trace-source-short" => Self::Source(Source::ShortTrace),
-            "baseline" => Self::Baseline,
-            "seek-trace" => Self::SeekTrace,
-            "playback-seek-trace" => Self::PlaybackSeekTrace,
-            "inflate" => Self::Inflate,
-            "seek" => Self::Seek,
-            "seek-bench" => Self::SeekBench,
-            "seek-memory" => Self::SeekMemory,
-            "memory-baseline" => Self::MemoryBaseline,
-            other => match View::of(other) {
-                (view, "trace") => Self::Trace(view),
-                (view, "trace-short") => Self::TraceShort(view),
-                (view, "bench") => Self::Bench(view),
-                (view, "memory") => Self::Memory(view),
-                _ => return Err("unknown operation".into()),
-            },
-        })
-    }
-}
-
 fn entry(args: &[String]) -> Outcome {
     let (mode, args) = args.split_first().ok_or(
         "usage: media-worker trace|trace-short|seek|bench|baseline FILE [iterations/chunk/ns]",
@@ -553,24 +511,30 @@ fn entry(args: &[String]) -> Outcome {
     if data.len() > 64 * 1024 * 1024 {
         return Err("input limit: 64 MiB".into());
     }
-    match Operation::parse(mode)? {
-        Operation::Source(mode) => source(mode, data, words),
-        Operation::Baseline => {
+    match mode.as_str() {
+        "catalogue-source" => source(Source::Catalogue, data, words),
+        "metadata-source" => source(Source::Metadata, data, words),
+        "trace-source" => source(Source::Trace, data, words),
+        "trace-source-short" => source(Source::ShortTrace, data, words),
+        "baseline" => {
             std::hint::black_box(&data);
             println!("{{\"input_bytes\":{}}}", data.len());
             Ok(())
         }
-        Operation::SeekTrace => seek_trace(data, words, false),
-        Operation::PlaybackSeekTrace => seek_trace(data, words, true),
-        Operation::Inflate => inflate(&data, words),
-        Operation::Seek => seek(data, words),
-        Operation::Trace(view) => traced(data, None, view),
-        Operation::TraceShort(view) => traced(data, Some(words), view),
-        Operation::Bench(view) => bench(data, words, false, view),
-        Operation::SeekBench => bench(data, words, true, View::PLAIN),
-        Operation::Memory(view) => memory(data, words, Some(false), view),
-        Operation::SeekMemory => memory(data, words, Some(true), View::PLAIN),
-        Operation::MemoryBaseline => memory(data, words, None, View::PLAIN),
+        "seek-trace" => seek_trace(data, words, false),
+        "playback-seek-trace" => seek_trace(data, words, true),
+        "inflate" => inflate(&data, words),
+        "seek" => seek(data, words),
+        "seek-bench" => bench(data, words, true, View::PLAIN),
+        "seek-memory" => memory(data, words, Some(true), View::PLAIN),
+        "memory-baseline" => memory(data, words, None, View::PLAIN),
+        other => match View::of(other) {
+            (view, "trace") => traced(data, None, view),
+            (view, "trace-short") => traced(data, Some(words), view),
+            (view, "bench") => bench(data, words, false, view),
+            (view, "memory") => memory(data, words, Some(false), view),
+            _ => Err("unknown operation".into()),
+        },
     }
 }
 
