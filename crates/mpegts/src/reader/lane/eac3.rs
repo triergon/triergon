@@ -532,7 +532,9 @@ impl Group {
             });
         }
         let lookahead = lookahead.map_or(0, Bytes::retained_storage_bytes);
-        if self.joined.is_none() {
+        let joined = if let Some(joined) = &mut self.joined {
+            joined
+        } else {
             if !work.try_charge(1) {
                 return Ok(None);
             }
@@ -545,11 +547,12 @@ impl Group {
             )?;
             let mut joined = BudgetVec::new(pool);
             joined.try_reserve_exact(self.length)?;
-            self.joined = Some(joined);
-        }
-        let Some((dependents, joined)) = self.dependents.as_mut().zip(self.joined.as_mut()) else {
-            return Err(Error::Internal("E-AC-3 group copy storage"));
+            self.joined.insert(joined)
         };
+        let dependents = self
+            .dependents
+            .as_mut()
+            .ok_or(Error::Internal("E-AC-3 group source table"))?;
         while self.frame_index <= dependents.len() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
