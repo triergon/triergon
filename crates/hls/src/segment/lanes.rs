@@ -13,34 +13,6 @@ use triergon_mpegts::{
 };
 use triergon_playback::compat::pes::AdmittedCarriage;
 
-pub(super) trait VideoPicture: Sized {
-    fn from_media(unit: HlsMediaVideoUnit) -> Result<Self>;
-    fn raster(&self) -> AvcRaster;
-    fn pts90(&self) -> Option<i64>;
-    fn bytes(&self) -> usize;
-}
-
-impl VideoPicture for AvcTsAccessUnit {
-    fn from_media(unit: HlsMediaVideoUnit) -> Result<Self> {
-        match unit.0 {
-            Picture::Avc(unit) => Ok(unit),
-            Picture::Hevc(_) => Err(Error::Internal("AVC segment produced HEVC")),
-        }
-    }
-
-    fn raster(&self) -> AvcRaster {
-        self.raster
-    }
-
-    fn pts90(&self) -> Option<i64> {
-        self.clock.and_then(|clock| clock.pts90)
-    }
-
-    fn bytes(&self) -> usize {
-        self.feed_spans().map(<[u8]>::len).sum()
-    }
-}
-
 #[derive(Debug)]
 enum Picture {
     Avc(AvcTsAccessUnit),
@@ -90,27 +62,29 @@ impl HlsMediaVideoUnit {
             Picture::Hevc(unit) => unit.contiguous_feed(pool),
         }
     }
-}
-
-impl VideoPicture for HlsMediaVideoUnit {
-    fn from_media(unit: Self) -> Result<Self> {
-        Ok(unit)
+    /// The source AVC access unit, if this is an AVC picture.
+    pub fn avc(&self) -> Option<&AvcTsAccessUnit> {
+        match &self.0 {
+            Picture::Avc(unit) => Some(unit),
+            Picture::Hevc(_) => None,
+        }
     }
 
-    fn raster(&self) -> AvcRaster {
+    /// The decoded picture's raster.
+    pub fn raster(&self) -> AvcRaster {
         match &self.0 {
             Picture::Avc(unit) => unit.raster,
             Picture::Hevc(unit) => unit.raster,
         }
     }
 
-    fn pts90(&self) -> Option<i64> {
+    pub(super) fn pts90(&self) -> Option<i64> {
         self.clock().and_then(|clock| clock.pts90)
     }
 
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         match &self.0 {
-            Picture::Avc(unit) => unit.bytes(),
+            Picture::Avc(unit) => unit.feed_spans().map(<[u8]>::len).sum(),
             Picture::Hevc(unit) => unit.feed_size(),
         }
     }
@@ -197,50 +171,30 @@ pub struct HlsMediaAudioUnit {
     pub duration: Time,
 }
 
-impl From<HlsAacFrame> for HlsMediaAudioUnit {
-    fn from(frame: HlsAacFrame) -> Self {
-        Self {
-            bytes: frame.bytes,
-            pts: frame.pts,
-            dts: frame.dts,
-            duration: frame.duration,
-        }
-    }
-}
-
-pub(super) enum AudioFrame {
+/// One complete audio frame retained by a segment.
+#[derive(Debug)]
+pub enum HlsSegmentAudioUnit {
+    /// An ADTS AAC frame.
     Aac(HlsAacFrame),
+    /// An AC-3 or E-AC-3 syncframe.
     Dolby(HlsMediaAudioUnit),
 }
 
-pub(super) trait SegmentAudio: Sized {
-    fn from_frame(frame: AudioFrame) -> Result<Self>;
-    fn bytes(&self) -> usize;
-}
-
-impl SegmentAudio for HlsAacFrame {
-    fn from_frame(frame: AudioFrame) -> Result<Self> {
-        match frame {
-            AudioFrame::Aac(frame) => Ok(frame),
-            AudioFrame::Dolby(_) => Err(Error::Internal("AAC segment produced Dolby audio")),
+impl HlsSegmentAudioUnit {
+    /// Complete decoder feed bytes for this frame.
+    pub fn bytes(&self) -> &Bytes {
+        match self {
+            Self::Aac(frame) => &frame.bytes,
+            Self::Dolby(frame) => &frame.bytes,
         }
     }
 
-    fn bytes(&self) -> usize {
-        self.bytes.len()
-    }
-}
-
-impl SegmentAudio for HlsMediaAudioUnit {
-    fn from_frame(frame: AudioFrame) -> Result<Self> {
-        Ok(match frame {
-            AudioFrame::Aac(frame) => frame.into(),
-            AudioFrame::Dolby(frame) => frame,
-        })
-    }
-
-    fn bytes(&self) -> usize {
-        self.bytes.len()
+    /// Original PES presentation and decode times, and the duration of this frame.
+    pub fn clock_facts(&self) -> (Option<Time>, Option<Time>, Time) {
+        match self {
+            Self::Aac(frame) => (frame.pts, frame.dts, frame.duration),
+            Self::Dolby(frame) => (frame.pts, frame.dts, frame.duration),
+        }
     }
 }
 
@@ -282,10 +236,10 @@ impl AudioAssembler {
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<AudioFrame>> {
+    ) -> Result<AssemblyStep<HlsSegmentAudioUnit>> {
         match self {
-            Self::Aac(reader) => Ok(reader.poll(work, cancel)?.map(AudioFrame::Aac)),
-            Self::Dolby(reader) => Ok(reader.poll(work, cancel)?.map(AudioFrame::Dolby)),
+            Self::Aac(reader) => Ok(reader.poll(work, cancel)?.map(HlsSegmentAudioUnit::Aac)),
+            Self::Dolby(reader) => Ok(reader.poll(work, cancel)?.map(HlsSegmentAudioUnit::Dolby)),
         }
     }
 

@@ -33,7 +33,7 @@ pub struct HlsAacClock {
 
 /// Presentation and frame duration in integer nanoseconds before playlist mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HlsAudioClockNs {
+pub(crate) struct HlsAudioClockNs {
     /// The presentation time in nanoseconds.
     pub pts_ns: i64,
     /// The frame duration in nanoseconds.
@@ -52,6 +52,18 @@ pub fn resolve_hls_aac_clocks(
     maximum_frames: usize,
     cancel: &AtomicBool,
 ) -> Result<BudgetVec<HlsAacClock>> {
+    resolve_aac_clocks(pool, frames, maximum_frames, cancel, |frame| {
+        (frame.pts, frame.dts, frame.duration)
+    })
+}
+
+pub(crate) fn resolve_aac_clocks<F>(
+    pool: &Budget,
+    frames: &[F],
+    maximum_frames: usize,
+    cancel: &AtomicBool,
+    facts: impl Fn(&F) -> (Option<Time>, Option<Time>, Time),
+) -> Result<BudgetVec<HlsAacClock>> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
@@ -66,11 +78,12 @@ pub fn resolve_hls_aac_clocks(
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if let Some(pts) = frame.pts {
+        let (pts, _, duration) = facts(frame);
+        if let Some(pts) = pts {
             first_anchor = Some((index, pts));
             break;
         }
-        prefix_duration = prefix_duration.checked_add(frame.duration)?;
+        prefix_duration = prefix_duration.checked_add(duration)?;
     }
     let (mut next, mut next90) = match first_anchor {
         Some((index, pts)) => {
@@ -79,7 +92,7 @@ pub fn resolve_hls_aac_clocks(
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                projected = step_on_frame_grid(tick, projected, frame.duration, -1)?;
+                projected = step_on_frame_grid(tick, projected, facts(frame).2, -1)?;
             }
             (pts.checked_sub(prefix_duration)?, projected)
         }
@@ -96,10 +109,11 @@ pub fn resolve_hls_aac_clocks(
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if frame.duration.numerator() <= 0 {
+        let (pts, dts, duration) = facts(frame);
+        if duration.numerator() <= 0 {
             return Err(Error::Invalid("AAC segment frame duration"));
         }
-        let (pts, pts90, origin) = match frame.pts {
+        let (pts, pts90, origin) = match pts {
             Some(pts) => {
                 missing_origin = HlsAacPtsOrigin::AfterPes;
                 (
@@ -113,10 +127,10 @@ pub fn resolve_hls_aac_clocks(
         if previous.is_some_and(|previous| pts < previous) {
             return Err(Error::Invalid("AAC segment timestamps move backwards"));
         }
-        let dts = frame.dts.unwrap_or(pts);
+        let dts = dts.unwrap_or(pts);
         let demux90 = HlsAacDemuxClock90 {
             pts_and_dts: pts90,
-            duration: frame.duration.to_i64_ticks(tick, Rounding::Floor)?,
+            duration: duration.to_i64_ticks(tick, Rounding::Floor)?,
         };
         clocks
             .try_push(HlsAacClock {
@@ -127,12 +141,13 @@ pub fn resolve_hls_aac_clocks(
             })
             .map_err(|error| error.error)?;
         previous = Some(pts);
-        next = pts.checked_add(frame.duration)?;
-        next90 = step_on_frame_grid(tick, pts90, frame.duration, 1)?;
+        next = pts.checked_add(duration)?;
+        next90 = step_on_frame_grid(tick, pts90, duration, 1)?;
     }
     Ok(clocks)
 }
 
+#[cfg(test)]
 /// [`ns_audio_clocks`] of AAC frames.
 pub(crate) fn ns_aac_clocks(
     frames: &BudgetVec<HlsAacFrame>,

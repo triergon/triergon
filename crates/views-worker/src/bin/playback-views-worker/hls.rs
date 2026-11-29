@@ -15,9 +15,8 @@ use triergon_hls::avc::{AvcTsLimits, AvcTsReader};
 use triergon_hls::clock::{HlsAacClock, HlsAacPtsOrigin, resolve_hls_aac_clocks};
 use triergon_hls::progressive::{TsProgressiveLimits, TsProgressiveStep, TsProgressiveUnit};
 use triergon_hls::segment::{
-    HlsAudioCodec, HlsFeedUnit, HlsMediaProfile, HlsMediaSegment, HlsMediaSegmentReader,
-    HlsSegment, HlsSegmentAudio, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader,
-    HlsSegmentTracks, HlsVideoCodec,
+    HlsAudioCodec, HlsFeedUnit, HlsMediaProfile, HlsSegment, HlsSegmentAudio, HlsSegmentAudioUnit,
+    HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader, HlsSegmentTracks, HlsVideoCodec,
 };
 use triergon_mpegts::{
     AssemblyStep, ParseLimits,
@@ -444,15 +443,21 @@ fn segment_records(segment: &HlsSegment, view: View, trace: bool) -> Result<Tota
                     output.packet(u64::from(!video_pass), &segment.packet(&unit)?)?;
                 }
                 (View::Clocks | View::Push, HlsFeedUnit::Audio(frame, clock)) => {
-                    output.aac_clock(frame, clock)?;
+                    let HlsSegmentAudioUnit::Aac(frame) = frame else {
+                        return Err("expected an AAC segment frame".into());
+                    };
+                    output.aac_clock(frame, clock.aac().ok_or("missing exact AAC clock")?)?;
                 }
-                (View::Push, HlsFeedUnit::Video(unit)) => output.video(
-                    unit.clock,
-                    unit.idr,
-                    (unit.raster.width, unit.raster.height),
-                    unit.feed_spans().map(<[u8]>::len).sum(),
-                    unit.feed_spans(),
-                )?,
+                (View::Push, HlsFeedUnit::Video(unit)) => {
+                    let raster = unit.raster();
+                    output.video(
+                        unit.clock(),
+                        unit.random_access(),
+                        (raster.width, raster.height),
+                        unit.feed_spans().map(<[u8]>::len).sum(),
+                        unit.feed_spans(),
+                    )?;
+                }
                 _ => {}
             }
         }
@@ -466,7 +471,7 @@ fn segment_records(segment: &HlsSegment, view: View, trace: bool) -> Result<Tota
 fn media(input: InputCursor, read: &ReadBody<'_>, case: Case, trace: bool) -> Result<Totals> {
     let pool = input.budget().clone();
     let mut reader =
-        HlsMediaSegmentReader::new(input, Pending, case.profile, HlsSegmentLimits::default())?;
+        HlsSegmentReader::new_media(input, Pending, case.profile, HlsSegmentLimits::default())?;
     let segment = loop {
         match reader.advance(&mut WorkBudget::new(1 << 18), read.cancel)? {
             HlsSegmentProgress::Yield => {}
@@ -487,13 +492,15 @@ fn media(input: InputCursor, read: &ReadBody<'_>, case: Case, trace: bool) -> Re
     let mut frames = BudgetVec::new(&pool);
     for unit in segment.access_units() {
         if let HlsFeedUnit::Audio(frame, _) = unit {
+            let (pts, dts, duration) = frame.clock_facts();
+            let bytes = frame.bytes();
             frames
                 .try_push(HlsAacFrame {
-                    bytes: frame.bytes.clone(),
-                    header: inspect_adts_header(&frame.bytes)?,
-                    pts: frame.pts,
-                    dts: frame.dts,
-                    duration: frame.duration,
+                    bytes: bytes.clone(),
+                    header: inspect_adts_header(bytes)?,
+                    pts,
+                    dts,
+                    duration,
                 })
                 .map_err(|error| error.error)?;
         }
@@ -501,7 +508,7 @@ fn media(input: InputCursor, read: &ReadBody<'_>, case: Case, trace: bool) -> Re
     clock_records(&pool, read.cancel, &frames, trace)
 }
 
-fn media_records(segment: &HlsMediaSegment, trace: bool) -> Result<Totals> {
+fn media_records(segment: &HlsSegment, trace: bool) -> Result<Totals> {
     let raster = segment.initial_raster();
     let mut output = Records::new(trace);
     for video_pass in [true, false] {
@@ -517,7 +524,10 @@ fn media_records(segment: &HlsMediaSegment, trace: bool) -> Result<Totals> {
                     )?;
                 }
                 HlsFeedUnit::Audio(unit, clock) if !video_pass => {
-                    output.audio_ns(clock.pts_ns, clock.duration_ns, &unit.bytes)?;
+                    let (pts, duration) = clock
+                        .nanoseconds()
+                        .ok_or("missing audio nanosecond clock")?;
+                    output.audio_ns(pts, duration, unit.bytes())?;
                 }
                 _ => {}
             }

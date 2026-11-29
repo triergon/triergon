@@ -2,9 +2,8 @@
 
 use crate::transport::{Transport, TransportStep, check_extent, validate_reply};
 use crate::{
-    aac::HlsAacFrame,
-    avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits},
-    clock::{HlsAacClock, HlsAudioClockNs, ns_aac_clocks, ns_audio_clocks, resolve_hls_aac_clocks},
+    avc::{AvcRaster, AvcTsLimits},
+    clock::{HlsAacClock, HlsAudioClockNs, ns_audio_clocks, resolve_aac_clocks},
     packet::UnitPacket,
     pmt::select_pid,
 };
@@ -22,8 +21,8 @@ use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::pes_feed::{FeedEvent, SegmentFeed, SegmentProfile};
 
 mod lanes;
-use lanes::{AudioAssembler, SegmentAudio, VideoAssembler, VideoPicture};
-pub use lanes::{HlsMediaAudioUnit, HlsMediaVideoUnit};
+use lanes::{AudioAssembler, VideoAssembler};
+pub use lanes::{HlsMediaAudioUnit, HlsMediaVideoUnit, HlsSegmentAudioUnit};
 
 /// The AAC track an [`HlsSegmentReader`] reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,23 +104,78 @@ impl ProgramTracks {
     }
 }
 
+/// The resolved clock of a segment audio frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HlsSegmentAudioClock<'a> {
+    /// Exact presentation and decode times with the AAC demux projection.
+    Aac(&'a HlsAacClock),
+    /// Integer nanoseconds for playlist mapping.
+    Nanoseconds {
+        /// Presentation time.
+        pts: i64,
+        /// Frame duration.
+        duration: i64,
+    },
+}
+
+impl<'a> HlsSegmentAudioClock<'a> {
+    /// The exact AAC clock, if the segment was taken with that projection.
+    pub fn aac(self) -> Option<&'a HlsAacClock> {
+        match self {
+            Self::Aac(clock) => Some(clock),
+            Self::Nanoseconds { .. } => None,
+        }
+    }
+
+    /// The presentation time and frame duration in nanoseconds, if resolved.
+    pub fn nanoseconds(self) -> Option<(i64, i64)> {
+        match self {
+            Self::Aac(_) => None,
+            Self::Nanoseconds { pts, duration } => Some((pts, duration)),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Clocks {
+    Aac(BudgetVec<HlsAacClock>),
+    Nanoseconds(BudgetVec<HlsAudioClockNs>),
+}
+
+impl Clocks {
+    fn get(&self, index: usize) -> Option<HlsSegmentAudioClock<'_>> {
+        match self {
+            Self::Aac(clocks) => clocks.as_slice().get(index).map(HlsSegmentAudioClock::Aac),
+            Self::Nanoseconds(clocks) => {
+                clocks
+                    .as_slice()
+                    .get(index)
+                    .map(|clock| HlsSegmentAudioClock::Nanoseconds {
+                        pts: clock.pts_ns,
+                        duration: clock.duration_ns,
+                    })
+            }
+        }
+    }
+}
+
 /// One access unit of a segment.
 #[derive(Debug)]
-pub enum HlsFeedUnit<'a, C = HlsAacClock, V = AvcTsAccessUnit, A = HlsAacFrame> {
+pub enum HlsFeedUnit<'a> {
     /// A video unit.
-    Video(&'a V),
+    Video(&'a HlsMediaVideoUnit),
     /// An audio frame with its segment clock.
-    Audio(&'a A, &'a C),
+    Audio(&'a HlsSegmentAudioUnit, HlsSegmentAudioClock<'a>),
 }
 
 /// The access units of one complete segment, in feed order, with their clocks.
 #[derive(Debug)]
-pub struct HlsSegment<C = HlsAacClock, V = AvcTsAccessUnit, A = HlsAacFrame> {
+pub struct HlsSegment {
     video_pid: u16,
     audio_pid: Option<u16>,
-    video: BudgetVec<V>,
-    audio: BudgetVec<A>,
-    clocks: BudgetVec<C>,
+    video: BudgetVec<HlsMediaVideoUnit>,
+    audio: BudgetVec<HlsSegmentAudioUnit>,
+    clocks: Clocks,
     order: BudgetVec<Lane>,
     initial_raster: AvcRaster,
     video_tail90: i64,
@@ -129,39 +183,47 @@ pub struct HlsSegment<C = HlsAacClock, V = AvcTsAccessUnit, A = HlsAacFrame> {
 }
 
 impl HlsSegment {
-    /// The 90 kHz tick of the last audio frame, if any.
+    /// The last AAC presentation tick with the demux projection, if resolved.
     pub fn audio_tail90(&self) -> Option<i64> {
-        self.clocks
-            .as_slice()
-            .last()
+        self.last_audio_clock()?
+            .aac()
             .map(|clock| clock.demux90.pts_and_dts)
     }
 
-    /// Borrows this segment's unit as a packet with its PID and segment clock.
-    /// Fails with `Invalid` for audio when the segment has no audio track,
-    /// or `Overflow` when a timestamp cannot fit its packet clock.
+    /// The last audio presentation time in nanoseconds, if resolved.
+    pub fn audio_tail_ns(&self) -> Option<i64> {
+        self.last_audio_clock()?.nanoseconds().map(|(pts, _)| pts)
+    }
+
+    fn last_audio_clock(&self) -> Option<HlsSegmentAudioClock<'_>> {
+        self.clocks.get(self.audio.len().checked_sub(1)?)
+    }
+
+    /// Borrows one AVC or AAC access unit as a packet. The AAC view requires
+    /// the exact AAC clock projection and an audio PID.
     pub fn packet<'a>(&self, unit: &HlsFeedUnit<'a>) -> Result<UnitPacket<'a>> {
         match *unit {
-            HlsFeedUnit::Video(unit) => UnitPacket::video(self.video_pid, unit),
-            HlsFeedUnit::Audio(frame, clock) => UnitPacket::audio(
+            HlsFeedUnit::Video(unit) => UnitPacket::video(
+                self.video_pid,
+                unit.avc()
+                    .ok_or(Error::Unsupported("HLS packet view requires AVC"))?,
+            ),
+            HlsFeedUnit::Audio(
+                HlsSegmentAudioUnit::Aac(frame),
+                HlsSegmentAudioClock::Aac(clock),
+            ) => UnitPacket::audio(
                 self.audio_pid
                     .ok_or(Error::Invalid("HLS segment has no audio track"))?,
                 frame,
                 clock.pts,
                 Some(clock.dts),
             ),
+            HlsFeedUnit::Audio(..) => Err(Error::Unsupported(
+                "HLS packet view requires an exact AAC clock",
+            )),
         }
     }
-}
 
-impl<V, A> HlsSegment<HlsAudioClockNs, V, A> {
-    /// The presentation time of the last audio frame in nanoseconds, if any.
-    pub fn audio_tail_ns(&self) -> Option<i64> {
-        self.clocks.as_slice().last().map(|clock| clock.pts_ns)
-    }
-}
-
-impl<C, V, A> HlsSegment<C, V, A> {
     /// The raster of the first video unit.
     pub fn initial_raster(&self) -> AvcRaster {
         self.initial_raster
@@ -178,32 +240,32 @@ impl<C, V, A> HlsSegment<C, V, A> {
     }
 
     /// The units in feed order.
-    pub fn access_units(&self) -> impl ExactSizeIterator<Item = HlsFeedUnit<'_, C, V, A>> {
+    pub fn access_units(&self) -> impl ExactSizeIterator<Item = HlsFeedUnit<'_>> {
         FeedUnits {
             order: self.order.as_slice().iter(),
             video: self.video.as_slice().iter(),
-            audio: self.audio.as_slice().iter().zip(self.clocks.as_slice()),
+            audio: self.audio.as_slice().iter().enumerate(),
+            clocks: &self.clocks,
         }
     }
 }
 
-/// The units of a segment in feed order: its lane order names, one by one, the next
-/// stored unit of each lane.
-struct FeedUnits<'a, C, V, A> {
+struct FeedUnits<'a> {
     order: std::slice::Iter<'a, Lane>,
-    video: std::slice::Iter<'a, V>,
-    audio: std::iter::Zip<std::slice::Iter<'a, A>, std::slice::Iter<'a, C>>,
+    video: std::slice::Iter<'a, HlsMediaVideoUnit>,
+    audio: std::iter::Enumerate<std::slice::Iter<'a, HlsSegmentAudioUnit>>,
+    clocks: &'a Clocks,
 }
 
-impl<'a, C, V, A> Iterator for FeedUnits<'a, C, V, A> {
-    type Item = HlsFeedUnit<'a, C, V, A>;
+impl<'a> Iterator for FeedUnits<'a> {
+    type Item = HlsFeedUnit<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
         Some(match self.order.next()? {
             Lane::Video => HlsFeedUnit::Video(self.video.next()?),
             Lane::Audio => {
-                let (frame, clock) = self.audio.next()?;
-                HlsFeedUnit::Audio(frame, clock)
+                let (index, frame) = self.audio.next()?;
+                HlsFeedUnit::Audio(frame, self.clocks.get(index)?)
             }
         })
     }
@@ -213,7 +275,7 @@ impl<'a, C, V, A> Iterator for FeedUnits<'a, C, V, A> {
     }
 }
 
-impl<C, V, A> ExactSizeIterator for FeedUnits<'_, C, V, A> {}
+impl ExactSizeIterator for FeedUnits<'_> {}
 
 /// One step of a segment reader. `Ready(())` signals that the segment can be taken.
 pub type HlsSegmentProgress = crate::ReaderStep<(), std::convert::Infallible>;
@@ -242,16 +304,9 @@ enum Phase<S: Source> {
     Failed,
 }
 
-enum Unit<V, A> {
-    Video(V),
-    Audio(A),
-}
-
-/// Reads an independent segment through EOF and assembler drain.
-/// Failure releases the source and staged units. Retry with a fresh reader.
-#[derive(Debug)]
-pub struct HlsSegmentReader<S: Source> {
-    inner: SegmentReader<S, AvcTsAccessUnit, HlsAacFrame>,
+enum Unit {
+    Video(HlsMediaVideoUnit),
+    Audio(HlsSegmentAudioUnit),
 }
 
 /// The AVC or HEVC coding standard of a media segment.
@@ -288,16 +343,6 @@ pub struct HlsMediaProfile {
     pub audio: Option<HlsAudioCodec>,
 }
 
-/// The units of one media segment, with nanosecond audio clocks.
-pub type HlsMediaSegment = HlsSegment<HlsAudioClockNs, HlsMediaVideoUnit, HlsMediaAudioUnit>;
-
-/// Reads one complete media segment: AVC or HEVC video and optional AAC, AC-3 or
-/// E-AC-3 audio, as [`HlsSegmentReader`] does.
-#[derive(Debug)]
-pub struct HlsMediaSegmentReader<S: Source> {
-    inner: SegmentReader<S, HlsMediaVideoUnit, HlsMediaAudioUnit>,
-}
-
 #[derive(Clone, Copy)]
 enum TrackSelection {
     AvcAac(HlsSegmentTracks),
@@ -324,21 +369,23 @@ struct Lanes {
     audio: Option<AudioAssembler>,
 }
 
-struct SegmentReader<S: Source, V, A> {
+/// Reads an independent AVC or HEVC segment with selected audio through EOF.
+/// Failure releases the source and staged units. Retry with a fresh reader.
+pub struct HlsSegmentReader<S: Source> {
     pool: Budget,
     limits: HlsSegmentLimits,
     selection: TrackSelection,
     lanes: Option<Lanes>,
     phase: Phase<S>,
-    pending: Option<Unit<V, A>>,
-    video: BudgetVec<V>,
-    audio: BudgetVec<A>,
+    pending: Option<Unit>,
+    video: BudgetVec<HlsMediaVideoUnit>,
+    audio: BudgetVec<HlsSegmentAudioUnit>,
     order: BudgetVec<Lane>,
     video_tail90: Option<i64>,
     feed_bytes: usize,
 }
 
-impl<S: Source, V, A> std::fmt::Debug for SegmentReader<S, V, A> {
+impl<S: Source> std::fmt::Debug for HlsSegmentReader<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let phase = match &self.phase {
             Phase::Live { .. } => "Live",
@@ -347,7 +394,7 @@ impl<S: Source, V, A> std::fmt::Debug for SegmentReader<S, V, A> {
             Phase::Taken => "Taken",
             Phase::Failed => "Failed",
         };
-        f.debug_struct("SegmentReader")
+        f.debug_struct("HlsSegmentReader")
             .field("phase", &phase)
             .field("limits", &self.limits)
             .field("feed_bytes", &self.feed_bytes)
@@ -356,102 +403,60 @@ impl<S: Source, V, A> std::fmt::Debug for SegmentReader<S, V, A> {
 }
 
 impl<S: Source> HlsSegmentReader<S> {
-    /// Fails with `Invalid` for invalid limits, or `Limit` for known lengths
-    /// above `maximum_source_bytes`.
+    /// Opens the selected AVC and AAC tracks. Fails with `Invalid` for
+    /// invalid limits or `Limit` for known lengths above `maximum_source_bytes`.
     pub fn new(
         input: InputCursor,
         source: S,
         tracks: HlsSegmentTracks,
         limits: HlsSegmentLimits,
     ) -> Result<Self> {
-        Ok(Self {
-            inner: SegmentReader::new(input, source, TrackSelection::AvcAac(tracks), limits)?,
-        })
+        Self::open(input, source, TrackSelection::AvcAac(tracks), limits)
     }
 
-    /// Applies the outstanding source reply. Returns `false` for a pending or
-    /// empty data reply. Stale replies return an error and leave the read active.
-    pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        self.inner.provide(reply)
-    }
-
-    /// Reads and assembles within `work`. A failure other than backpressure retires the
-    /// reader.
-    pub fn advance(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<HlsSegmentProgress> {
-        self.inner.advance(work, cancel)
-    }
-
-    /// Returns the completed segment with its AAC demux clocks. Returns `None`
-    /// before completion or after a successful take. Fails with `Closed` after
-    /// a terminal read error.
-    pub fn take(&mut self, cancel: &AtomicBool) -> Result<Option<HlsSegment>> {
-        self.inner.take_with(cancel, |reader| {
-            resolve_hls_aac_clocks(
-                &reader.pool,
-                reader.audio.as_slice(),
-                reader.limits.maximum_access_units,
-                cancel,
-            )
-        })
-    }
-
-    /// The completed segment with nanosecond audio clocks; `None` until it is complete
-    /// and after it was taken. Fails with `Closed` after a failure.
-    pub fn take_with_ns_clocks(
-        &mut self,
-        cancel: &AtomicBool,
-    ) -> Result<Option<HlsSegment<HlsAudioClockNs>>> {
-        self.inner
-            .take_with(cancel, |reader| ns_aac_clocks(&reader.audio, cancel))
-    }
-}
-
-impl<S: Source> HlsMediaSegmentReader<S> {
-    /// A reader of one segment from `source`. Fails as [`HlsSegmentReader::new`] does.
-    pub fn new(
+    /// Opens the selected codecs of one independent segment. Fails as [`Self::new`] does.
+    pub fn new_media(
         input: InputCursor,
         source: S,
         profile: HlsMediaProfile,
         limits: HlsSegmentLimits,
     ) -> Result<Self> {
-        Ok(Self {
-            inner: SegmentReader::new(input, source, TrackSelection::Media(profile), limits)?,
-        })
+        Self::open(input, source, TrackSelection::Media(profile), limits)
     }
 
-    /// Applies the outstanding source reply. Returns `false` for a pending or
-    /// empty data reply. Stale replies return an error and leave the read active.
-    pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        self.inner.provide(reply)
-    }
-
-    /// Reads and assembles within `work`. A failure other than backpressure retires the
-    /// reader.
-    pub fn advance(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<HlsSegmentProgress> {
-        self.inner.advance(work, cancel)
-    }
-
-    /// The completed segment; `None` until it is complete and after it was taken. Fails
-    /// with `Closed` after a failure.
-    pub fn take(&mut self, cancel: &AtomicBool) -> Result<Option<HlsMediaSegment>> {
-        self.inner.take_with(cancel, |reader| {
-            ns_audio_clocks(&reader.audio, cancel, |frame| {
-                (frame.pts.or(frame.dts), frame.duration)
+    /// Returns the completed segment with the exact AAC clock for PID
+    /// selection, or nanoseconds for codec selection. Returns `None` before
+    /// completion or after a successful take. A terminal failure returns `Closed`.
+    pub fn take(&mut self, cancel: &AtomicBool) -> Result<Option<HlsSegment>> {
+        if matches!(self.selection, TrackSelection::AvcAac(_)) {
+            self.take_with(cancel, |reader| {
+                resolve_aac_clocks(
+                    &reader.pool,
+                    reader.audio.as_slice(),
+                    reader.limits.maximum_access_units,
+                    cancel,
+                    HlsSegmentAudioUnit::clock_facts,
+                )
+                .map(Clocks::Aac)
             })
+        } else {
+            self.take_with_ns_clocks(cancel)
+        }
+    }
+
+    /// Returns the completed segment with nanosecond audio clocks regardless of
+    /// how the tracks were selected. Completion and errors match [`Self::take`].
+    pub fn take_with_ns_clocks(&mut self, cancel: &AtomicBool) -> Result<Option<HlsSegment>> {
+        self.take_with(cancel, |reader| {
+            ns_audio_clocks(&reader.audio, cancel, |frame| {
+                let (pts, dts, duration) = frame.clock_facts();
+                (pts.or(dts), duration)
+            })
+            .map(Clocks::Nanoseconds)
         })
     }
-}
 
-impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
-    fn new(
+    fn open(
         input: InputCursor,
         source: S,
         selection: TrackSelection,
@@ -494,9 +499,9 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
         })
     }
 
-    /// The caller may supply an asynchronous reply here or let Source::poll
-    /// provide it. Stale replies leave the active attempt intact.
-    fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
+    /// Applies an outstanding reply. Returns false for a pending or empty data reply.
+    /// Stale replies leave the active attempt intact.
+    pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         validate_reply(reply, self.limits.maximum_source_bytes)?;
         let Phase::Live { transport, .. } = &mut self.phase else {
             return Err(Error::Closed);
@@ -511,7 +516,8 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
         result
     }
 
-    fn advance(
+    /// Reads and assembles within `work`. A terminal failure retires the reader.
+    pub fn advance(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -533,11 +539,11 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
         }
     }
 
-    fn take_with<C>(
+    fn take_with(
         &mut self,
         cancel: &AtomicBool,
-        resolve: impl FnOnce(&Self) -> Result<BudgetVec<C>>,
-    ) -> Result<Option<HlsSegment<C, V, A>>> {
+        resolve: impl FnOnce(&Self) -> Result<Clocks>,
+    ) -> Result<Option<HlsSegment>> {
         if cancel.load(Ordering::Relaxed) {
             self.fail();
             return Err(Error::Cancelled);
@@ -631,7 +637,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
                 let video = lanes.video.as_mut().ok_or(MISSING_LANE)?;
                 match video.poll(work, cancel)? {
                     AssemblyStep::Output(unit) => {
-                        self.pending = Some(Unit::Video(V::from_media(unit)?));
+                        self.pending = Some(Unit::Video(unit));
                     }
                     AssemblyStep::Yield => {}
                     AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
@@ -656,7 +662,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
                 {
                     match audio.poll(work, cancel)? {
                         AssemblyStep::Output(unit) => {
-                            self.pending = Some(Unit::Audio(A::from_frame(unit)?));
+                            self.pending = Some(Unit::Audio(unit));
                         }
                         AssemblyStep::Yield => {}
                         AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
@@ -820,7 +826,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
     }
 
     /// Stores a completed unit in feed order. On failure the unit stays pending.
-    fn commit_unit(&mut self, unit: Unit<V, A>) -> Result<()> {
+    fn commit_unit(&mut self, unit: Unit) -> Result<()> {
         let (lane, total, video_pts) = match self.reserve_unit(&unit) {
             Ok(reserved) => reserved,
             Err(error) => {
@@ -840,7 +846,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
 
     /// Checks a unit against the feed limits and reserves its places: its lane, the
     /// feed bytes with it, and a video unit's presentation tick.
-    fn reserve_unit(&mut self, unit: &Unit<V, A>) -> Result<(Lane, usize, Option<i64>)> {
+    fn reserve_unit(&mut self, unit: &Unit) -> Result<(Lane, usize, Option<i64>)> {
         let (lane, bytes, video_pts) = match unit {
             Unit::Video(unit) => (
                 Lane::Video,
@@ -850,7 +856,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
                         .ok_or(Error::Unsupported("HLS video picture without PTS"))?,
                 ),
             ),
-            Unit::Audio(frame) => (Lane::Audio, frame.bytes(), None),
+            Unit::Audio(frame) => (Lane::Audio, frame.bytes().len(), None),
         };
         let total = self.feed_bytes.checked_add(bytes).ok_or(Error::Overflow)?;
         if total > self.limits.maximum_feed_bytes {
@@ -1064,7 +1070,7 @@ mod tests {
     #[test]
     fn borrowed_media_spans_match_contiguous_feed_after_reader_drop() {
         let (pool, cursor, source) = baseline();
-        let mut reader = HlsMediaSegmentReader::new(
+        let mut reader = HlsSegmentReader::new_media(
             cursor,
             source,
             HlsMediaProfile {

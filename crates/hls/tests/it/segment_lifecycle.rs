@@ -260,14 +260,14 @@ fn adjacent_segments_keep_distinct_clocks_and_the_previous_feed_owner() {
         let Some(HlsFeedUnit::Video(first)) = output.access_units().next() else {
             panic!("missing first video access unit");
         };
-        assert!(first.idr);
-        assert_eq!(first.clock.unwrap().pts90, Some(expected_pts));
+        assert!(first.random_access());
+        assert_eq!(first.clock().unwrap().pts90, Some(expected_pts));
         if let Some(previous) = previous.replace(output) {
             assert_eq!(previous.access_units().len(), 145);
             let Some(HlsFeedUnit::Video(first)) = previous.access_units().next() else {
                 panic!("missing retained video access unit");
             };
-            assert_eq!(first.clock.unwrap().pts90, Some(132006));
+            assert_eq!(first.clock().unwrap().pts90, Some(132006));
         }
     }
     drop(previous);
@@ -348,12 +348,11 @@ fn parser_only_output_uses_the_queue_clock_and_preserves_the_pes_facts() {
         HlsFeedUnit::Video(_) => None,
     });
     let (first, clock) = audio.next().unwrap();
-    assert!(first.pts.is_some());
-    assert_eq!(clock.pts_ns, 1_458_666_667);
-    assert_eq!(clock.duration_ns, 21_333_333);
+    assert!(first.clock_facts().0.is_some());
+    assert_eq!(clock.nanoseconds(), Some((1_458_666_667, 21_333_333)));
     let (second, clock) = audio.next().unwrap();
-    assert!(second.pts.is_none());
-    assert_eq!(clock.pts_ns, 1_480_000_000);
+    assert!(second.clock_facts().0.is_none());
+    assert_eq!(clock.nanoseconds().unwrap().0, 1_480_000_000);
     assert_eq!(audio.count(), 29);
     assert_eq!(output.audio_tail_ns(), Some(2_098_666_662));
     drop(output);

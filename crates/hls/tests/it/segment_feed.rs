@@ -11,7 +11,8 @@ use triergon_hls::{
     avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits, AvcTsReader},
     clock::{HlsAacClock, HlsAacPtsOrigin, resolve_hls_aac_clocks},
     segment::{
-        HlsFeedUnit, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader, HlsSegmentTracks,
+        HlsFeedUnit, HlsSegmentAudioUnit, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader,
+        HlsSegmentTracks,
     },
 };
 use triergon_mpegts::compat::pes::Carriage;
@@ -339,15 +340,18 @@ fn complete_segment_preserves_ffmpeg_cross_track_feed_order() {
             for unit in segment.access_units() {
                 match unit {
                     HlsFeedUnit::Video(unit) => {
+                        let unit = unit.avc().unwrap();
                         video_tail = video_tail.max(unit.clock.unwrap().pts90.unwrap());
                         bytes += unit.source_bytes().len();
                         video_row(&mut actual, unit, raster);
                     }
-                    HlsFeedUnit::Audio(unit, clock) => {
+                    HlsFeedUnit::Audio(HlsSegmentAudioUnit::Aac(unit), clock) => {
+                        let clock = clock.aac().unwrap();
                         audio_tail = Some(clock.demux90.pts_and_dts);
                         bytes += unit.bytes.len();
                         audio_row(&mut actual, unit, clock);
                     }
+                    HlsFeedUnit::Audio(..) => panic!("expected AAC"),
                 }
             }
             let mut video = packets.lines().filter(|line| line.starts_with('v'));
@@ -408,6 +412,7 @@ fn segment_units_through_packet_views_keep_their_tracks_and_times() {
         let packet = segment.packet(&unit).unwrap();
         match unit {
             HlsFeedUnit::Video(unit) => {
+                let unit = unit.avc().unwrap();
                 assert_eq!(packet.payload(), unit.source_bytes().as_ref());
                 assert_eq!(packet.time_base(), TimeBase::new(1, 90_000).unwrap());
                 let clock = unit.clock.unwrap();
@@ -420,7 +425,8 @@ fn segment_units_through_packet_views_keep_their_tracks_and_times() {
                 );
                 video.push(packet.track());
             }
-            HlsFeedUnit::Audio(frame, clock) => {
+            HlsFeedUnit::Audio(HlsSegmentAudioUnit::Aac(frame), clock) => {
+                let clock = clock.aac().unwrap();
                 assert_eq!(packet.payload(), frame.bytes.as_ref());
                 let time = |ticks| Time::from_ticks(i128::from(ticks), packet.time_base()).unwrap();
                 assert_eq!(packet.pts().map(time), Some(clock.pts));
@@ -428,6 +434,7 @@ fn segment_units_through_packet_views_keep_their_tracks_and_times() {
                 assert_eq!(packet.duration().map(time), Some(frame.duration));
                 audio.push(packet.track());
             }
+            HlsFeedUnit::Audio(..) => panic!("expected AAC"),
         }
     }
     assert!(!video.is_empty() && !audio.is_empty());

@@ -5,13 +5,18 @@ input, read through the [`triergon-playback`](../playback/README.md) PES feeds.
 
 | Area | Entry points |
 |---|---|
-| HLS media segments | `segment::HlsSegmentReader` (AVC + AAC), `HlsMediaSegmentReader` (AVC/HEVC + AAC/AC-3/E-AC-3) |
+| HLS media segments | `segment::HlsSegmentReader` (AVC/HEVC + AAC/AC-3/E-AC-3) |
 | Progressive TS188 | `progressive::TsProgressiveReader` (AVC + ADTS AAC) |
 | Access-unit readers | `avc::AvcTsReader`, `aac::HlsAac` |
 | Segment clocks | `clock::resolve_hls_aac_clocks`, `HlsAacClock`, `compat::clock::HlsAacDemuxClock90` |
 | Packet views | `TsProgressiveReader::packet` and `HlsSegment::packet` borrow AVC and AAC units as `PacketInfo`. AVC uses 90 kHz ticks and AAC uses a clock that represents PES times and sample durations exactly |
 
 ## Usage
+
+Both segment readers deliver an `HlsSegment` of video pictures and
+`HlsSegmentAudioUnit` frames. `HlsSegmentAudioClock` exposes the exact AAC
+projection for explicit AVC/AAC track selection and nanoseconds for codec
+selection. Use `take_with_ns_clocks` to choose nanoseconds for either opener.
 
 Each reader takes a source and its input cursor. These examples use finite,
 in-memory bytes. With a source that may return `Pending`, wait for the source
@@ -32,7 +37,7 @@ use triergon_core::{Budget, Bytes, Error, InputCursor, Result,
     SourceCapabilities, SourceId, WorkBudget};
 use triergon_hls::progressive::{TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit};
 use triergon_hls::segment::{
-    HlsMediaProfile, HlsMediaSegment, HlsMediaSegmentReader, HlsSegment,
+    HlsMediaProfile, HlsSegment,
     HlsSegmentProgress, HlsSegmentReader,
 };
 
@@ -58,9 +63,9 @@ fn segment(pool: &Budget, bytes: Bytes) -> Result<Option<HlsSegment>> {
 
 fn media_segment(
     pool: &Budget, bytes: Bytes, profile: HlsMediaProfile,
-) -> Result<Option<HlsMediaSegment>> {
+) -> Result<Option<HlsSegment>> {
     let (cursor, source) = input(pool, bytes)?;
-    let mut reader = HlsMediaSegmentReader::new(cursor, source, profile, Default::default())?;
+    let mut reader = HlsSegmentReader::new_media(cursor, source, profile, Default::default())?;
     let cancel = AtomicBool::new(false);
     loop {
         match reader.advance(&mut WorkBudget::new(16_384), &cancel)? {
