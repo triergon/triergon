@@ -287,7 +287,7 @@ fn resplit_and_shifted_times_cover_one_source_cut_differently() {
 }
 
 #[test]
-fn reviewed_lists_must_hash_to_their_digest_and_name_known_dispositions() {
+fn reviewed_pins_require_digests_and_known_dispositions() {
     let rules = r#"{"formats": {"ogg": {"streams": "position-in-link", "align_by": "size",
             "views": {"native": {"compare": ["pts"]}}}},
             "dispositions": [{"id": "a", "reason": "why", "clause": "test clause", "scope": {"views": ["native"],
@@ -295,10 +295,11 @@ fn reviewed_lists_must_hash_to_their_digest_and_name_known_dispositions() {
     let rows = r#"[[0, 0, 0, "pts", 1, 2]]"#;
     let digest = list_sha256(json::parse(rows).unwrap().as_array().unwrap());
     let differences = |id: &str, digest: &str| {
+        let attribution = attribution_sha256([id]);
         format!(
             r#"{{"schema": "{DIFFERENCES_SCHEMA}", "cases": [{{"name": "n", "sha256": "s",
                 "view": "native", "dispositions": ["{id}"], "difference_sha256": "{digest}",
-                "differences": [[0, 0, 0, "pts", 1, 2, "{id}"]]}}]}}"#
+                "difference_count": 1, "attribution_sha256": "{attribution}"}}]}}"#
         )
     };
     let parse = |d: String| Rules::parse(&json::parse(rules).unwrap(), &json::parse(&d).unwrap());

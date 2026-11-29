@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::readers::{
-    Attribution, COLUMNS, DIFFERENCES_SCHEMA, Difference, DifferencePin, Key, Pair, align,
-    attribute_differences, difference_fields, differences_text, list_sha256,
+    Attribution, COLUMNS, DIFFERENCES_SCHEMA, Difference, DifferencePin, Key, ObservedDifferences,
+    Pair, align, attribute_differences, differences_text,
 };
 use crate::json::{self, Value};
 use crate::process::{Stop, run_text};
@@ -32,8 +32,6 @@ const FEATURE: &str = "harness/features/isobmff-reader";
 pub const RULES_SCHEMA: &str = "triergon.isobmff.reader-rules.v1";
 pub const CORPUS_SCHEMA: &str = "triergon.isobmff.reader-corpus.v1";
 const RUN_TIMEOUT: Duration = Duration::from_secs(600);
-/// Differences kept in a row besides their count, per-field counts and digest.
-const SHOWN: usize = 8;
 
 /// The packet fields a rule may compare.
 const FIELDS: [&str; 7] = ["size", "position", "hash", "sync", "pts", "dts", "duration"];
@@ -966,17 +964,8 @@ struct Graded {
 }
 
 fn grade(rules: &Rules, comparison: &Comparison<'_>, found: &[Difference], case: &Case) -> Graded {
-    let rows: Vec<Value> = found.iter().map(Difference::row).collect();
-    let digest = list_sha256(&rows);
-    let mut fields = vec![
-        ("differences".to_owned(), Value::int(found.len() as i128)),
-        ("difference_fields".to_owned(), difference_fields(found)),
-        (
-            "first_differences".to_owned(),
-            Value::Array(rows.iter().take(SHOWN).cloned().collect()),
-        ),
-        ("difference_sha256".to_owned(), Value::str(digest.as_str())),
-    ];
+    let observed = ObservedDifferences::new(found);
+    let mut fields = observed.summary(found);
     if found.is_empty() {
         let refused = comparison.candidate.tracks.is_empty()
             && comparison.candidate.error.is_some()
@@ -1012,76 +1001,18 @@ fn grade(rules: &Rules, comparison: &Comparison<'_>, found: &[Difference], case:
             }
         }
     }
-    let mut ids: Vec<&str> = proposed.iter().flatten().map(String::as_str).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let proposal = Value::object([
-        ("name", Value::str(case.name.as_str())),
-        ("sha256", Value::str(case.sha256.as_str())),
-        ("dispositions", Value::strings(ids)),
-        ("difference_sha256", Value::str(digest.as_str())),
-        (
-            "differences",
-            Value::Array(
-                rows.iter()
-                    .zip(&proposed)
-                    .map(|(r, d)| {
-                        let mut cells = r.as_array().unwrap_or_default().to_vec();
-                        cells.push(d.as_deref().map_or(Value::Null, Value::str));
-                        Value::Array(cells)
-                    })
-                    .collect(),
-            ),
-        ),
-    ]);
-    let mut problems = Vec::new();
-    match reviewed {
-        None => problems.push("no reviewed differences".to_owned()),
+    let proposal = observed.proposal(&case.name, &case.sha256, None, &proposed);
+    let problems = match reviewed {
+        None => vec!["no reviewed differences".into()],
         Some(reviewed) if reviewed.sha256 != case.sha256 => {
-            problems.push("reviewed for another input".to_owned());
-        }
-        Some(reviewed) if !reviewed.pin.matches(&digest, rows.len()) => {
-            fields.push((
-                "reviewed_difference_sha256".into(),
-                Value::str(reviewed.pin.difference_sha256.as_str()),
-            ));
-            problems.push("the differences are not the reviewed ones".to_owned());
+            vec!["reviewed for another input".into()]
         }
         Some(reviewed) => {
-            let listed: Vec<&Disposition> = rules
-                .dispositions
-                .iter()
-                .filter(|d| reviewed.dispositions.contains(&d.id))
-                .collect();
-            let Attribution {
-                each,
-                unattributed: none,
-                ambiguous: several,
-            } = attribute(comparison, found, &listed, seek);
-            if none > 0 {
-                problems.push(format!(
-                    "{none} differences in no listed disposition's scope"
-                ));
-            }
-            if several > 0 {
-                problems.push(format!(
-                    "{several} differences in more than one listed scope"
-                ));
-            }
-            for id in &reviewed.dispositions {
-                if !each.iter().flatten().any(|d| d == id) {
-                    problems.push(format!("{id} covers none of the differences"));
-                }
-            }
-            if none + several == 0 && !reviewed.pin.matches_attribution(&each) {
-                problems.push("a difference is attributed other than reviewed".to_owned());
-            }
-            fields.push((
-                "dispositions".into(),
-                Value::strings(reviewed.dispositions.clone()),
-            ));
+            observed.review(&mut fields, &reviewed.pin, &reviewed.dispositions, || {
+                attribute(comparison, found, &considered, seek)
+            })
         }
-    }
+    };
     let status = if problems.is_empty() {
         "disposition"
     } else {

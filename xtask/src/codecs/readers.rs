@@ -24,6 +24,7 @@
 //! first packet starts after it (`landing_check`); in a chained file that is the track
 //! at the case track's position in the link the reader sought.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -371,37 +372,10 @@ impl DifferencePin {
         use crate::harness::validation::hash;
 
         let digest = hash(item, "difference_sha256")?.to_owned();
-        if let Some(rows) = item.get("differences") {
-            if item.get("difference_count").is_some() || item.get("attribution_sha256").is_some() {
-                return Err(format!("{name}: use one form of reviewed differences"));
-            }
-            let rows = rows
-                .as_array()
-                .ok_or_else(|| format!("{name}: invalid differences"))?;
-            let mut plain = Vec::new();
-            let mut attributed = Vec::new();
-            for row in rows {
-                let cells = row
-                    .as_array()
-                    .filter(|c| c.len() == COLUMNS.len())
-                    .ok_or_else(|| format!("{name}: a difference is not {COLUMNS:?}"))?;
-                plain.push(Value::Array(cells[..COLUMNS.len() - 1].to_vec()));
-                attributed.push(
-                    cells[COLUMNS.len() - 1]
-                        .as_str()
-                        .ok_or_else(|| format!("{name}: a difference without disposition"))?,
-                );
-            }
-            if list_sha256(&plain) != digest {
-                return Err(format!(
-                    "{name}: the differences do not hash to difference_sha256"
-                ));
-            }
-            return Ok(Self {
-                count: rows.len(),
-                difference_sha256: digest,
-                attribution_sha256: attribution_sha256(attributed),
-            });
+        if item.get("differences").is_some() {
+            return Err(format!(
+                "{name}: reviewed differences require a count and digests"
+            ));
         }
         let count = item
             .get("difference_count")
@@ -1708,7 +1682,7 @@ pub(super) fn attribute_differences<'a>(
     result
 }
 
-pub(super) fn difference_fields(found: &[Difference]) -> Value {
+fn difference_fields(found: &[Difference]) -> Value {
     let mut counts: Vec<(&str, i128)> = Vec::new();
     for d in found {
         match counts.iter_mut().find(|(k, _)| *k == d.field) {
@@ -1717,6 +1691,104 @@ pub(super) fn difference_fields(found: &[Difference]) -> Value {
         }
     }
     Value::object(counts.into_iter().map(|(k, n)| (k, Value::int(n))))
+}
+
+/// Ordered difference rows and the digest used by both reader reports.
+pub(super) struct ObservedDifferences {
+    rows: Vec<Value>,
+    digest: String,
+}
+
+impl ObservedDifferences {
+    pub(super) fn new(found: &[Difference]) -> Self {
+        let rows: Vec<_> = found.iter().map(Difference::row).collect();
+        let digest = list_sha256(&rows);
+        Self { rows, digest }
+    }
+
+    pub(super) fn summary(&self, found: &[Difference]) -> Vec<(String, Value)> {
+        vec![
+            ("differences".into(), Value::int(found.len() as i128)),
+            ("difference_fields".into(), difference_fields(found)),
+            (
+                "first_differences".into(),
+                Value::Array(self.rows.iter().take(SHOWN).cloned().collect()),
+            ),
+            ("difference_sha256".into(), Value::str(&self.digest)),
+        ]
+    }
+
+    pub(super) fn matches(&self, pin: &DifferencePin) -> bool {
+        pin.matches(&self.digest, self.rows.len())
+    }
+
+    pub(super) fn proposal(
+        &self,
+        name: &str,
+        sha: &str,
+        view: Option<&str>,
+        attribution: &[Option<String>],
+    ) -> Value {
+        let ids: BTreeSet<_> = attribution.iter().flatten().map(String::as_str).collect();
+        let mut fields = vec![("name", Value::str(name)), ("sha256", Value::str(sha))];
+        fields.extend(view.map(|name| ("view", Value::str(name))));
+        let differences = self.rows.iter().zip(attribution).map(|(row, id)| {
+            let mut cells = row.as_array().unwrap_or_default().to_vec();
+            cells.push(id.as_deref().map_or(Value::Null, Value::str));
+            Value::Array(cells)
+        });
+        fields.extend([
+            ("dispositions", Value::strings(ids)),
+            ("difference_sha256", Value::str(&self.digest)),
+            ("differences", Value::Array(differences.collect())),
+        ]);
+        Value::object(fields)
+    }
+
+    pub(super) fn review(
+        &self,
+        row: &mut Vec<(String, Value)>,
+        pin: &DifferencePin,
+        listed: &[String],
+        attribute: impl FnOnce() -> Attribution,
+    ) -> Vec<String> {
+        if !self.matches(pin) {
+            row.push((
+                "reviewed_difference_sha256".into(),
+                Value::str(&pin.difference_sha256),
+            ));
+            return vec!["the differences are not the reviewed ones".into()];
+        }
+        let Attribution {
+            each,
+            unattributed,
+            ambiguous,
+        } = attribute();
+        let mut problems = Vec::new();
+        if unattributed > 0 {
+            problems.push(format!(
+                "{unattributed} differences in no listed disposition's scope"
+            ));
+        }
+        if ambiguous > 0 {
+            problems.push(format!(
+                "{ambiguous} differences in more than one listed scope"
+            ));
+        }
+        for id in listed {
+            if !each.iter().flatten().any(|found| found == id) {
+                problems.push(format!("{id} covers none of the differences"));
+            }
+        }
+        if unattributed + ambiguous == 0 && !pin.matches_attribution(&each) {
+            problems.push("a difference is attributed other than reviewed".into());
+        }
+        row.push((
+            "dispositions".into(),
+            Value::strings(listed.iter().cloned()),
+        ));
+        problems
+    }
 }
 
 /// One view's grade, and its unexplained differences proposed for review.
@@ -1736,17 +1808,8 @@ fn grade_view(
     seek: bool,
 ) -> Graded {
     let (name, sha) = case;
-    let rows: Vec<Value> = found.iter().map(Difference::row).collect();
-    let digest = list_sha256(&rows);
-    let mut row = vec![
-        ("differences".to_owned(), Value::int(found.len() as i128)),
-        ("difference_fields".to_owned(), difference_fields(found)),
-        (
-            "first_differences".to_owned(),
-            Value::Array(rows.iter().take(SHOWN).cloned().collect()),
-        ),
-        ("difference_sha256".to_owned(), Value::str(digest.as_str())),
-    ];
+    let observed = ObservedDifferences::new(found);
+    let mut row = observed.summary(found);
     if view == View::Native
         && comparison
             .candidate
@@ -1786,81 +1849,19 @@ fn grade_view(
         .iter()
         .filter(|d| {
             reviewed
-                .filter(|r| r.pin.matches(&digest, rows.len()))
+                .filter(|r| observed.matches(&r.pin))
                 .is_none_or(|r| r.dispositions.contains(&d.id))
         })
         .collect();
     let proposed = attribute(comparison, view, found, &considered);
-    let proposal = Value::object([
-        ("name", Value::str(name)),
-        ("sha256", Value::str(sha)),
-        ("view", Value::str(view.name())),
-        ("dispositions", {
-            let mut ids: Vec<&str> = proposed.each.iter().flatten().map(String::as_str).collect();
-            ids.sort_unstable();
-            ids.dedup();
-            Value::strings(ids)
+    let proposal = observed.proposal(name, sha, Some(view.name()), &proposed.each);
+    let problems = match reviewed {
+        None => vec!["no reviewed differences".into()],
+        Some(reviewed) => observed.review(&mut row, &reviewed.pin, &reviewed.dispositions, || {
+            // A matching digest makes the proposal use exactly the reviewed dispositions.
+            proposed
         }),
-        ("difference_sha256", Value::str(digest.as_str())),
-        (
-            "differences",
-            Value::Array(
-                rows.iter()
-                    .zip(&proposed.each)
-                    .map(|(r, d)| {
-                        let mut cells = r.as_array().unwrap_or_default().to_vec();
-                        cells.push(d.as_deref().map_or(Value::Null, Value::str));
-                        Value::Array(cells)
-                    })
-                    .collect(),
-            ),
-        ),
-    ]);
-    let mut problems = Vec::new();
-    match reviewed {
-        None => problems.push("no reviewed differences".to_owned()),
-        Some(reviewed) if !reviewed.pin.matches(&digest, rows.len()) => {
-            row.push((
-                "reviewed_difference_sha256".into(),
-                Value::str(reviewed.pin.difference_sha256.as_str()),
-            ));
-            problems.push("the differences are not the reviewed ones".to_owned());
-        }
-        Some(reviewed) => {
-            let listed: Vec<&Disposition> = rules
-                .dispositions
-                .iter()
-                .filter(|d| reviewed.dispositions.contains(&d.id))
-                .collect();
-            let attribution = attribute(comparison, view, found, &listed);
-            if attribution.unattributed > 0 {
-                problems.push(format!(
-                    "{} differences in no listed disposition's scope",
-                    attribution.unattributed
-                ));
-            }
-            if attribution.ambiguous > 0 {
-                problems.push(format!(
-                    "{} differences in more than one listed scope",
-                    attribution.ambiguous
-                ));
-            }
-            for id in &reviewed.dispositions {
-                if !attribution.each.iter().flatten().any(|d| d == id) {
-                    problems.push(format!("{id} covers none of the differences"));
-                }
-            }
-            if attribution.unattributed + attribution.ambiguous == 0
-                && !reviewed.pin.matches_attribution(&attribution.each)
-            {
-                problems.push("a difference is attributed other than reviewed".to_owned());
-            }
-            row.push((
-                "dispositions".into(),
-                Value::strings(reviewed.dispositions.clone()),
-            ));
-        }
-    }
+    };
     let status = if problems.is_empty() {
         "disposition"
     } else {
