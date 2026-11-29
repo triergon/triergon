@@ -34,7 +34,7 @@ pub(crate) fn control_manifest(paths: &Paths, id: &str) -> Result<Value, String>
     let root = &paths.root;
     Ok(match id {
         "ac3-features" => audio::audblk_cases(root, false)?.manifest(),
-        "core-budgets" => budget::cases(&paths.out)?.manifest(),
+        "core-budgets" => budget::manifest(root)?,
         "time-rescale" => time::cases(root, false)?.manifest(),
         _ => bits::cases(paths, id)?.manifest(),
     })

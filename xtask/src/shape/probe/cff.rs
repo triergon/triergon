@@ -767,7 +767,7 @@ fn fixed(text: &str) -> Result<u32, String> {
 }
 
 fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
-    if text.is_empty() || !text.len().is_multiple_of(2) {
+    if text.is_empty() {
         return Err(format!("`{text}` is not hexadecimal bytes"));
     }
     crate::files::unhex(text).map_err(|_| format!("`{text}` is not hexadecimal"))

@@ -1,9 +1,11 @@
 //! Shared authored streams and pinned FATE derivatives for the DTS comparisons.
+use crate::DECODER;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::files::unhex_or_empty;
 use crate::fixtures::{Row, Rows};
 use crate::harness::{manifest, report, worker};
 use crate::json::{self, Value};
@@ -18,7 +20,6 @@ pub(super) const IDS: [&str; 5] = [
 ];
 pub(super) const DIRECTORY: &str = ".research/dts-corpus";
 const FIXTURES: &str = "crates/framing/fixtures";
-const DECODER: &str = ".research/reference-decode/install/bin/ffmpeg";
 const WHOLE: &str = "268435456";
 const MAXIMUM: &str = "16384";
 const PACKINGS: [&str; 3] = ["be14", "le14", "le16"];
@@ -201,7 +202,7 @@ fn authored(root: &Path, corpus: &mut Corpus) -> Result<()> {
                 "{label}-{}",
                 columns.next().ok_or("DTS fixture id")?.replace("::", "-")
             );
-            let bytes = hex(columns.next().ok_or("DTS fixture bytes")?)?;
+            let bytes = unhex_or_empty(columns.next().ok_or("DTS fixture bytes")?)?;
             let input = corpus.input(&id, &bytes, false)?;
             corpus.case(1, &input, &id, "prefix", &["prefix"]);
             if label == "header" && !bytes.is_empty() {
@@ -238,7 +239,7 @@ fn authored(root: &Path, corpus: &mut Corpus) -> Result<()> {
     for row in text.lines().skip(1) {
         let mut columns = row.split('\t');
         let id = columns.next().ok_or("DTS frame id")?;
-        let bytes = hex(columns.next().ok_or("DTS frame bytes")?)?;
+        let bytes = unhex_or_empty(columns.next().ok_or("DTS frame bytes")?)?;
         if id == "minimum" {
             minimum.clone_from(&bytes);
         }
@@ -342,7 +343,7 @@ fn authored(root: &Path, corpus: &mut Corpus) -> Result<()> {
             return Err("invalid DTS sync fixture".into());
         };
         let packing = if order == "big" { "be14" } else { "le14" };
-        corpus.native(id, packing, &hex(source)?, false)?;
+        corpus.native(id, packing, &unhex_or_empty(source)?, false)?;
     }
     // Table 7-2 short and long size fields: both extensions declare a
     // 16-byte header and 32-byte frame. Asset contents are opaque to framing.
@@ -366,13 +367,6 @@ fn authored(root: &Path, corpus: &mut Corpus) -> Result<()> {
         &["1", MAXIMUM, "core"],
     );
     Ok(())
-}
-
-fn hex(text: &str) -> Result<Vec<u8>> {
-    if text == "~" {
-        return Ok(Vec::new());
-    }
-    crate::worker_tests::unhex(text)
 }
 
 fn fetched(root: &Path, corpus: &mut Corpus) -> Result<()> {
@@ -521,7 +515,7 @@ pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
             .and_then(|row| row.split_once(' '))
             .map(|(_, bytes)| bytes)
             .ok_or_else(|| format!("{id}: no canonical bytes"))?;
-        let bytes = crate::worker_tests::unhex(hex)?;
+        let bytes = crate::files::unhex(hex)?;
         let size =
             core_extent(&bytes).ok_or_else(|| format!("{id}: missing canonical core header"))?;
         let frame = bytes

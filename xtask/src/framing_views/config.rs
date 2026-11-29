@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 
 use crate::fixtures::{BitWriter, Row, Rows};
 use crate::{
+    DECODER,
     codecs::derived,
     corpus::Paths,
+    files::{read as bytes, unhex, unhex_or_empty},
     json::{self, Value},
     sha256,
-    worker_tests::unhex,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -101,10 +102,6 @@ impl Corpus {
 
 fn text(path: &Path) -> Result<String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn bytes(path: &Path) -> Result<Vec<u8>> {
-    fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn rows(paths: &Paths) -> Result<(PathBuf, [Rows; 4])> {
@@ -475,11 +472,7 @@ fn eac3(root: &Path, corpus: &mut Corpus) -> Result<()> {
         let list = text(&root.join(format!("crates/framing/fixtures/{fixture}.tsv")))?;
         for line in list.lines().skip(1) {
             let columns: Vec<_> = line.split('\t').collect();
-            let bytes = if columns[1] == "~" {
-                Vec::new()
-            } else {
-                unhex(columns[1])?
-            };
+            let bytes = unhex_or_empty(columns[1])?;
             if baseline.is_none() && fixture == "eac3-bsi-v1" {
                 let end = columns[2]
                     .parse::<usize>()
@@ -532,7 +525,7 @@ fn eac3(root: &Path, corpus: &mut Corpus) -> Result<()> {
 }
 
 pub(super) fn ensure_fetched(root: &Path) -> Result<()> {
-    let ffmpeg = root.join(".research/reference-decode/install/bin/ffmpeg");
+    let ffmpeg = root.join(DECODER);
     for stream in derived::streams_matching(root, ".eac3")?.into_iter().chain(
         derived::streams_matching(root, ".adts")?
             .into_iter()

@@ -87,6 +87,11 @@ pub fn unhex(text: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
+/// Decodes fixture bytes, with `~` for an empty input.
+pub fn unhex_or_empty(text: &str) -> Result<Vec<u8>, String> {
+    unhex(if text == "~" { "" } else { text })
+}
+
 /// The lower-case hex SHA-256 of the file at `path`, read in pieces.
 pub fn sha256(path: &Path) -> Result<String, String> {
     crate::sha256::file_hex(path).map_err(|e| format!("{}: {e}", path.display()))

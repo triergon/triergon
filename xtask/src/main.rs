@@ -44,6 +44,7 @@ mod pyrandom;
 mod python;
 mod raster;
 mod references;
+mod rust_tables;
 mod session_queues;
 mod sha256;
 mod shape;
@@ -1251,6 +1252,8 @@ fn tests_with_skips(root: &Path, toolchain: Option<&str>, args: &[&str]) -> Task
 /// path, and the AAC decoder's, which the gate build's codec worker uses.
 pub(crate) const NIGHTLY: &str = "nightly-2026-10-17";
 
+pub(crate) const DECODER: &str = ".research/reference-decode/install/bin/ffmpeg";
+
 /// What to prepare for the parity check.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParityPreparation {
@@ -1278,12 +1281,7 @@ fn prepare_parity(preparation: ParityPreparation) -> Task {
     }
     if preparation != ParityPreparation::Workers {
         prepare_steps(&[
-            &[
-                "codecs",
-                "derive",
-                "--ffmpeg",
-                ".research/reference-decode/install/bin/ffmpeg",
-            ],
+            &["codecs", "derive", "--ffmpeg", DECODER],
             &["views", "framing", "fixtures", "dts"],
             &["views", "framing", "fixtures", "streams"],
             &["views", "framing", "fixtures", "config"],

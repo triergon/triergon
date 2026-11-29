@@ -6,6 +6,7 @@ pub(crate) mod dts;
 pub(crate) mod nal;
 mod obu;
 
+use crate::DECODER;
 use std::path::{Path, PathBuf};
 
 use crate::fixtures::{Row, Rows};
@@ -59,7 +60,6 @@ pub(crate) fn record_dts_order() -> impl Iterator<Item = &'static str> {
 
 type Result<T, E = String> = std::result::Result<T, E>;
 const STREAM_DIRECTORY: &str = "stream-parser-fixtures";
-const DECODER: &str = ".research/reference-decode/install/bin/ffmpeg";
 
 struct StreamCorpus {
     directory: PathBuf,

@@ -414,17 +414,9 @@ pub fn expected(root: &Path, kind: Kind, file: &Path) -> Result<Value, String> {
     oracle::run(root, kind, file)?.map_err(|e| format!("oracle error on {}: {e}", file.display()))
 }
 
-/// The bytes of a hex string.
-pub fn unhex(text: &str) -> Result<Vec<u8>, String> {
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
-        return Err(format!("not hex: {}", shorten(text)));
-    }
-    crate::files::unhex(text)
-}
-
 /// The bytes of the hex string at `value`.
 pub fn hex_bytes(value: Option<&Value>) -> Result<Vec<u8>, String> {
-    unhex(
+    crate::files::unhex(
         value
             .and_then(Value::as_str)
             .ok_or("expected a hex string")?,

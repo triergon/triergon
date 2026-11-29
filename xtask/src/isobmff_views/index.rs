@@ -264,7 +264,7 @@ fn wire(corpus: &mut Corpus<'_>) -> R<()> {
 }
 
 fn landings(corpus: &mut Corpus<'_>) -> R<()> {
-    let original = fs::read(corpus.paths.root.join(FRAGMENTED)).map_err(|e| e.to_string())?;
+    let original = files::read(&corpus.paths.root.join(FRAGMENTED))?;
     let args = |kind: &str, offset: usize, length: usize, ranges: &[u64]| {
         let mut args = vec![
             kind.into(),
@@ -352,14 +352,13 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
             }
         }
     }
-    let clock = fs::read(
-        corpus
+    let clock = files::read(
+        &corpus
             .paths
             .root
             .join(TESTS)
             .join("clock-boundary/f-tfdt-above-i64.mp4"),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     let max = i64::MAX as u64;
     let origin = max - (1 << 48);
     let threshold = max - (2 << 48);
@@ -394,15 +393,14 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
         ("opus-version", "dOps-only-size-11.mov", 503, [1_u8; 4]),
         ("dts-zero-rate", "ddts-only-size-20.mov", 503, [0; 4]),
     ] {
-        let mut file = fs::read(
-            corpus
+        let mut file = files::read(
+            &corpus
                 .paths
                 .root
                 .join(TESTS)
                 .join("private-catalogue")
                 .join(fixture),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         file[offset..offset + 4].copy_from_slice(&bytes);
         let file = corpus.write(name, &file)?;
         for model in ["configuration", "header", "diagnostics"] {
@@ -452,14 +450,13 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
             ),
         )?;
     }
-    let base = fs::read(
-        corpus
+    let base = files::read(
+        &corpus
             .paths
             .root
             .join(TESTS)
             .join("transport/geometry-00.mov"),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     let stco = base
         .windows(4)
         .position(|v| v == b"stco")
@@ -493,8 +490,7 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
         }
     }
     // The root-walk tests construct trailers around the same front movie.
-    let root = fs::read(corpus.paths.root.join(TESTS).join("r-front-stco.mov"))
-        .map_err(|e| e.to_string())?;
+    let root = files::read(&corpus.paths.root.join(TESTS).join("r-front-stco.mov"))?;
     let offset = root
         .windows(4)
         .position(|word| word == b"stco")

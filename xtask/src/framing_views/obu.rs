@@ -58,7 +58,7 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
         };
         let payload = match columns.next() {
             Some("~") => Vec::new(),
-            Some(wire) => crate::worker_tests::unhex(wire)?,
+            Some(wire) => crate::files::unhex(wire)?,
             None => return Err(format!("{id}: missing fixture bytes")),
         };
         let file = format!("{id}.ivf");
@@ -107,7 +107,7 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
         ),
     ] {
         let file = format!("{id}.ivf");
-        let pin = corpus.write(&file, &ivf(&crate::worker_tests::unhex(wire)?))?;
+        let pin = corpus.write(&file, &ivf(&crate::files::unhex(wire)?))?;
         cases(
             corpus,
             id,

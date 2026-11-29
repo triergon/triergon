@@ -1,5 +1,6 @@
 //! Reproduce audio view fixtures from the selected public or authored sources.
 
+use crate::DECODER;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path};
@@ -10,7 +11,6 @@ use crate::harness::validation;
 use crate::json::{self, Value};
 use crate::{fetch, process, sha256};
 
-const DECODER: &str = ".research/reference-decode/install/bin/ffmpeg";
 const FLAC: &str = ".research/flac-generated";
 const MP3: &str = ".research/mp3/vectors";
 const OGG: &str = ".research/ogg-page-inputs";

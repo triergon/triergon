@@ -11,7 +11,6 @@ use crate::harness::report;
 use crate::{fetch, sha256};
 
 const CORPUS: &str = ".research/subtitle-corpus";
-const DECODER_BIN: &str = ".research/reference-decode/install/bin";
 
 /// Carriers whose exact bytes require an archived authoring input or output.
 pub(crate) fn private_input(path: &Path) -> bool {
@@ -79,7 +78,9 @@ pub(super) fn prepare(root: &Path) -> Result<(), String> {
         stamp.as_nanos()
     ));
     report::create_output(&stage)?;
-    let path = std::env::join_paths(std::iter::once(root.join(DECODER_BIN)).chain(
+    let decoder = root.join(crate::DECODER);
+    let bin = decoder.parent().expect("decoder path has a parent");
+    let path = std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
     ))
     .map_err(|e| e.to_string())?;

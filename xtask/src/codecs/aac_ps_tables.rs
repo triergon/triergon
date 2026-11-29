@@ -80,7 +80,7 @@ pub(super) fn main(root: &Path, opts: &Options) -> Result<i32, String> {
     let ffmpeg = opts
         .ffmpeg
         .clone()
-        .unwrap_or_else(|| root.join(".research/reference-decode/install/bin/ffmpeg"));
+        .unwrap_or_else(|| root.join(crate::DECODER));
     let version = Command::new(&ffmpeg)
         .arg("-version")
         .output()

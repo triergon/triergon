@@ -4,7 +4,8 @@
 
 use std::time::Duration;
 
-use super::{Context, Outcome, Scratch, finish, hex_bytes, items, unhex};
+use super::{Context, Outcome, Scratch, finish, hex_bytes, items};
+use crate::files::unhex;
 use crate::harness::oracle::{self, Kind};
 use crate::harness::worker::Finished;
 use crate::json::{self, Value};
