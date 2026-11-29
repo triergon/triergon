@@ -1122,7 +1122,7 @@ impl SliceDecoder<'_> {
         info.modes = [2; 16];
         info.nzmask = NonzeroLuma(u16::MAX);
         info.chroma_mode = 0;
-        self.mark_intra_motion();
+        self.reset_motion(true);
     }
 
     pub(crate) fn qpc_for(&self, qp: i32, comp: usize) -> i32 {
@@ -1135,8 +1135,9 @@ impl SliceDecoder<'_> {
         [self.qpc_for(qp, 0) as i8, self.qpc_for(qp, 1) as i8]
     }
 
-    /// Store "intra" in the motion arrays for the current MB.
-    pub(crate) fn mark_intra_motion(&mut self) {
+    /// Clear the current MB's motion (no reference, zero vectors) and record whether it is
+    /// intra predicted.
+    pub(crate) fn reset_motion(&mut self, intra: bool) {
         let cur = self.cur;
         let m = &mut self.pic.motion;
         for l in 0..2 {
@@ -1144,7 +1145,7 @@ impl SliceDecoder<'_> {
             m.ref_idx[l][cur * 4..cur * 4 + 4].fill(RefIndex::default());
             m.ref_id[l][cur * 4..cur * 4 + 4].fill(RefIdentity::default());
         }
-        m.mb_flags[cur] = crate::picture::MacroblockFlags::new(true, self.pic.mbs[cur].field);
+        m.mb_flags[cur] = crate::picture::MacroblockFlags::new(intra, self.pic.mbs[cur].field);
     }
 
     // ------------------------------------------------------------------ reconstruction
@@ -1166,7 +1167,7 @@ impl SliceDecoder<'_> {
         }
         self.pic.mbs[cur].qpc = self.qpc_pair(qp);
         if kind.is_intra() {
-            self.mark_intra_motion();
+            self.reset_motion(true);
             self.pic.mbs[cur].mvd = [[[0; 2]; 16]; 2];
             self.intra_mb()?;
         } else {

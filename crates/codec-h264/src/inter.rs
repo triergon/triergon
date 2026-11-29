@@ -7,8 +7,7 @@ use crate::mc::{
     NARROW_IN_SCRATCH, PlaneRef, chroma_mc, luma_mc, weight_bi, weight_bi_narrow, weight_uni,
 };
 use crate::picture::{
-    Coding, Field, FrameBuf, MacroblockFlags, Motion, RefIdentity, RefIndex, RefPic, Structure,
-    ref_id,
+    Coding, Field, FrameBuf, Motion, RefIdentity, RefIndex, RefPic, Structure, ref_id,
 };
 use crate::slicedec::{MbGeom, MbMotion, SliceCtx, SliceDecoder, SpatialMotion, Wp};
 use crate::tables::{PartPrediction, SubShape};
@@ -307,16 +306,7 @@ impl SliceDecoder<'_> {
     pub(crate) fn inter_mb(&mut self) -> Result<(), SliceError> {
         let cur = self.cur;
         let kind = self.mb.kind;
-        let field = self.pic.mbs[cur].field;
-        self.pic.motion.mb_flags[cur] = MacroblockFlags::new(false, field);
-        // Reset motion of the MB.
-        for l in 0..2 {
-            for b8 in 0..4 {
-                self.pic.motion.ref_idx[l][cur * 4 + b8] = RefIndex::default();
-                self.pic.motion.ref_id[l][cur * 4 + b8] = RefIdentity::default();
-            }
-            self.pic.motion.mv[l][cur * 16..cur * 16 + 16].fill([0, 0]);
-        }
+        self.reset_motion(false);
         let mut direct8 = 0u8;
         self.spatial_cache = None;
         self.mb_motion = None;
@@ -327,10 +317,9 @@ impl SliceDecoder<'_> {
                     ref_idx: [0, -1],
                     vectors: [clip_mv(mv), [0, 0]],
                 });
-                self.store_ref(0, 0, 0);
-                self.store_ref(0, 1, 0);
-                self.store_ref(0, 2, 0);
-                self.store_ref(0, 3, 0);
+                for b8 in 0..4 {
+                    self.store_ref(0, b8, 0);
+                }
                 self.store_mv(0, 0, 0, 16, 16, mv);
             }
             Kind::P16x16 | Kind::P16x8 | Kind::P8x16 | Kind::B16x16 | Kind::B16x8 | Kind::B8x16 => {
