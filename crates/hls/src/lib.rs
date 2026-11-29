@@ -12,6 +12,7 @@
 pub mod aac;
 pub mod avc;
 pub mod clock;
+pub mod compat;
 mod dolby;
 mod hevc;
 pub mod packet;

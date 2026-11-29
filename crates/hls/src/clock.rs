@@ -1,6 +1,7 @@
 //! Segment-local AAC presentation clocks, separate from the original PES facts.
 
 use crate::aac::HlsAacFrame;
+use crate::compat::clock::{HlsAacDemuxClock90, step_on_frame_grid};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, Time, TimeBase};
 
@@ -28,16 +29,6 @@ pub struct HlsAacClock {
     pub origin: HlsAacPtsOrigin,
     /// The same clock in 90 kHz ticks.
     pub demux90: HlsAacDemuxClock90,
-}
-
-/// The AAC demux clock in 90 kHz ticks. The reference reports the same decode
-/// and presentation tick for AAC. Source DTS stays available on the frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HlsAacDemuxClock90 {
-    /// The presentation and decode tick.
-    pub pts_and_dts: i64,
-    /// The frame duration in ticks, rounded down.
-    pub duration: i64,
 }
 
 /// Presentation and frame duration in integer nanoseconds before playlist mapping.
@@ -218,24 +209,6 @@ pub(crate) fn ns_audio_clocks<F>(
         next = pts.checked_add(duration_ns).ok_or(Error::Overflow)?;
     }
     Ok(output)
-}
-
-// Keep the tick displacement from the nearest rounded frame-grid point.
-// Observed libavformat packet timestamps use that phase across AAC frames.
-fn step_on_frame_grid(tick: TimeBase, pts: i64, duration: Time, step: i128) -> Result<i64> {
-    let numerator = u64::try_from(duration.numerator())
-        .map_err(|_| Error::Invalid("AAC segment frame duration"))?;
-    let denominator = u64::try_from(duration.denominator()).map_err(|_| Error::Overflow)?;
-    let frame = TimeBase::new(numerator, denominator)?;
-    let current =
-        Time::from_ticks(i128::from(pts), tick)?.to_ticks(frame, Rounding::NearestAway)?;
-    let adjacent = current.checked_add(step).ok_or(Error::Overflow)?;
-    let project = |index| Time::from_ticks(index, frame)?.to_ticks(tick, Rounding::NearestAway);
-    let delta = project(adjacent)?
-        .checked_sub(project(current)?)
-        .ok_or(Error::Overflow)?;
-    i64::try_from(i128::from(pts).checked_add(delta).ok_or(Error::Overflow)?)
-        .map_err(|_| Error::Overflow)
 }
 
 #[cfg(test)]

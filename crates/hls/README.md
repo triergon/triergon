@@ -8,7 +8,7 @@ input, read through the [`triergon-playback`](../playback/README.md) PES feeds.
 | HLS media segments | `segment::HlsSegmentReader` (AVC + AAC), `HlsMediaSegmentReader` (AVC/HEVC + AAC/AC-3/E-AC-3) |
 | Progressive TS188 | `progressive::TsProgressiveReader` (AVC + ADTS AAC) |
 | Access-unit readers | `avc::AvcTsReader`, `aac::HlsAac` |
-| Segment clocks | `clock::resolve_hls_aac_clocks`, `HlsAacClock` |
+| Segment clocks | `clock::resolve_hls_aac_clocks`, `HlsAacClock`, `compat::clock::HlsAacDemuxClock90` |
 | Packet views | `TsProgressiveReader::packet` and `HlsSegment::packet` borrow AVC and AAC units as `PacketInfo`. AVC uses 90 kHz ticks and AAC uses a clock that represents PES times and sample durations exactly |
 
 ## Usage
