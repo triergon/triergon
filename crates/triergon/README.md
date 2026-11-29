@@ -174,6 +174,8 @@ The meaning of each type is documented in
 
 - **Probing.** `probe(prefix)` answers `Probed::Format(SourceFormat::…)`,
   `Probed::Need(n)` (wait for at least `n` bytes) or `Probed::Unrecognised`.
+  `SourceFormat` accepts the core container kind and, with their corresponding
+  features, the playback format and elementary stream kind through `From`.
   `Matroska` is an EBML header (`1A 45 DF A3`, four bytes); `Isobmff` a first box whose
   type, bytes 4–8, is `ftyp`, `styp`, `moov`, `moof`, `mdat`, `free`, `skip`, `sidx` or
   `wide`; `Ogg` an `OggS` page with its version byte (five bytes); `Ts` sync bytes `0x47`

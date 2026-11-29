@@ -1,8 +1,7 @@
 //! The blocking openers: probe a `std::io` source, then hand it to its reader.
 use super::AnyReader;
 use crate::probe::{
-    ELEMENTARY, LIMIT, POLICY, SourceFormat, container, displaced_transport, elementary, extended,
-    probe_whole,
+    ELEMENTARY, LIMIT, POLICY, SourceFormat, displaced_transport, elementary, extended, probe_whole,
 };
 use std::io::{Read, Seek};
 use triergon_core::blocking::{Blocking, SINGLE_SOURCE, read_retrying};
@@ -159,7 +158,7 @@ impl ProbeBuffer {
                 select(bytes, &POLICY)
             };
             match selection {
-                Selection::Container(kind) => return Ok(Some(container(kind))),
+                Selection::Container(kind) => return Ok(Some(kind.into())),
                 Selection::Need(end) => {
                     let count = read_retrying(source, &mut self.header[self.used..end])?;
                     if count == 0 {

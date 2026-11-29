@@ -29,6 +29,38 @@ pub enum SourceFormat {
     Ac3,
 }
 
+impl From<Container> for SourceFormat {
+    fn from(format: Container) -> Self {
+        match format {
+            Container::Matroska => Self::Matroska,
+            Container::Isobmff => Self::Isobmff,
+            Container::Ogg => Self::Ogg,
+            Container::Transport(Ts188) => Self::Ts,
+            Container::Transport(M2ts192) => Self::M2ts,
+        }
+    }
+}
+
+#[cfg(feature = "elementary")]
+impl From<triergon_elementary::Kind> for SourceFormat {
+    fn from(format: triergon_elementary::Kind) -> Self {
+        use triergon_elementary::Kind;
+        match format {
+            Kind::Flac => Self::Flac,
+            Kind::MpegAudio => Self::MpegAudio,
+            Kind::Adts => Self::Adts,
+            Kind::Ac3 => Self::Ac3,
+        }
+    }
+}
+
+#[cfg(feature = "playback")]
+impl From<triergon_playback::Format> for SourceFormat {
+    fn from(format: triergon_playback::Format) -> Self {
+        Container::from(format).into()
+    }
+}
+
 /// What a source prefix says about its format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probed {
@@ -51,7 +83,7 @@ pub enum Probed {
 /// when the MPEG-TS reader is enabled.
 pub fn probe(prefix: &[u8]) -> Probed {
     match signature::select(prefix, &POLICY) {
-        Selection::Container(kind) => Probed::Format(container(kind)),
+        Selection::Container(kind) => Probed::Format(kind.into()),
         Selection::Need(end) => Probed::Need(end),
         Selection::Unrecognised | Selection::Ambiguous => match elementary(prefix).or_else(|| {
             if prefix.len() >= CAPTURE_SIGNATURE_BYTES {
@@ -75,7 +107,7 @@ pub fn probe(prefix: &[u8]) -> Probed {
 /// `None` when no format the facade opens starts the source.
 pub fn probe_whole(source: &[u8]) -> Option<SourceFormat> {
     match signature::select_whole(source, &POLICY) {
-        Selection::Container(kind) => Some(container(kind)),
+        Selection::Container(kind) => Some(kind.into()),
         Selection::Need(_) | Selection::Unrecognised | Selection::Ambiguous => extended(source),
     }
 }
@@ -101,7 +133,7 @@ pub(crate) fn displaced_transport(source: &[u8]) -> Option<SourceFormat> {
         return None;
     }
     match signature::select_displaced_transport(source, POLICY.transport_tie) {
-        Selection::Container(kind) => Some(container(kind)),
+        Selection::Container(kind) => Some(kind.into()),
         _ => None,
     }
 }
@@ -113,27 +145,11 @@ pub(crate) fn extended(source: &[u8]) -> Option<SourceFormat> {
 /// Whether the elementary stream readers are built in.
 pub(crate) const ELEMENTARY: bool = cfg!(feature = "elementary");
 
-pub(crate) fn container(container: Container) -> SourceFormat {
-    match container {
-        Container::Matroska => SourceFormat::Matroska,
-        Container::Isobmff => SourceFormat::Isobmff,
-        Container::Ogg => SourceFormat::Ogg,
-        Container::Transport(Ts188) => SourceFormat::Ts,
-        Container::Transport(M2ts192) => SourceFormat::M2ts,
-    }
-}
-
 /// The elementary stream `bytes` starts, when that reader is built in.
 pub(crate) fn elementary(bytes: &[u8]) -> Option<SourceFormat> {
     #[cfg(feature = "elementary")]
     {
-        use triergon_elementary::Kind;
-        triergon_elementary::probe(bytes).map(|kind| match kind {
-            Kind::Flac => SourceFormat::Flac,
-            Kind::MpegAudio => SourceFormat::MpegAudio,
-            Kind::Adts => SourceFormat::Adts,
-            Kind::Ac3 => SourceFormat::Ac3,
-        })
+        triergon_elementary::probe(bytes).map(SourceFormat::from)
     }
     #[cfg(not(feature = "elementary"))]
     {

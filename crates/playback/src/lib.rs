@@ -48,3 +48,13 @@ pub enum Format {
     /// An MPEG transport stream in this packet format.
     Ts(triergon_mpegts::PacketFormat),
 }
+
+impl From<Format> for triergon_core::signature::Container {
+    fn from(format: Format) -> Self {
+        match format {
+            Format::Matroska => Self::Matroska,
+            Format::Mp4 => Self::Isobmff,
+            Format::Ts(spacing) => Self::Transport(spacing),
+        }
+    }
+}
