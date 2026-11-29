@@ -121,33 +121,20 @@ impl Synthesis {
     ) {
         let h = &f.h;
         let blocks = h.blocks;
-        let nsamples = blocks * if have_x96 { 64 } else { 32 };
-        let factor = if h.lfe_mode == LfeInterpolation::By128 {
-            128
-        } else {
-            64
-        };
+        let factor = 256 / h.lfe_mode.decimated_per_subsubframe();
         let n48 = blocks * 32;
         let ndec = n48 / factor;
         let plane = &mut out.planes[lp];
-        if have_x96 {
-            self.lfe_state.interpolate(
-                &LFE_FIR,
-                factor,
-                &self.lfe_dec[..ndec],
-                &mut self.lfe48[..n48],
-                policy,
-            );
-            self.lfe2x
-                .interpolate(&self.lfe48[..n48], &mut plane[..nsamples], policy);
+        let core = if have_x96 {
+            &mut self.lfe48[..n48]
         } else {
-            self.lfe_state.interpolate(
-                &LFE_FIR,
-                factor,
-                &self.lfe_dec[..ndec],
-                &mut plane[..nsamples],
-                policy,
-            );
+            &mut plane[..n48]
+        };
+        self.lfe_state
+            .interpolate(&LFE_FIR, factor, &self.lfe_dec[..ndec], core, policy);
+        if have_x96 {
+            self.lfe2x
+                .interpolate(&self.lfe48[..n48], &mut plane[..n48 * 2], policy);
         }
     }
 
