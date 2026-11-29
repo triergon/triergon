@@ -102,15 +102,25 @@ impl Tables {
     }
 }
 
+fn table_records(bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], u32, u32)> + '_ {
+    bytes.as_chunks::<TABLE_RECORD>().0.iter().map(
+        |&[a, b, c, d, _, _, _, _, o0, o1, o2, o3, n0, n1, n2, n3]| {
+            (
+                [a, b, c, d],
+                u32::from_be_bytes([o0, o1, o2, o3]),
+                u32::from_be_bytes([n0, n1, n2, n3]),
+            )
+        },
+    )
+}
+
 /// The first nonempty table `tag` among `records` that lies inside `data`.
 pub(crate) fn find(data: &[u8], records: Table, tag: [u8; 4]) -> Option<Table> {
-    records
-        .bytes(data)
-        .chunks_exact(TABLE_RECORD)
-        .filter(|record| record[..4] == tag)
-        .find_map(|record| {
-            let offset = usize::try_from(u32_at(record, 8)?).ok()?;
-            let len = usize::try_from(u32_at(record, 12)?).ok()?;
+    table_records(records.bytes(data))
+        .filter(|&(name, _, _)| name == tag)
+        .find_map(|(_, offset, len)| {
+            let offset = usize::try_from(offset).ok()?;
+            let len = usize::try_from(len).ok()?;
             (len > 0 && offset.checked_add(len)? <= data.len()).then_some(Table { offset, len })
         })
 }
@@ -179,12 +189,9 @@ pub(crate) fn directory(
         },
         ..Tables::default()
     };
-    for record in records.chunks_exact(TABLE_RECORD) {
-        let mut r = Reader::new(record);
-        let tag = r.tag()?;
-        r.skip(4)?; // checksum
-        let offset = usize::try_from(r.u32()?).map_err(|_| Error::Overflow)?;
-        let len = usize::try_from(r.u32()?).map_err(|_| Error::Overflow)?;
+    for (tag, offset, len) in table_records(records) {
+        let offset = usize::try_from(offset).map_err(|_| Error::Overflow)?;
+        let len = usize::try_from(len).map_err(|_| Error::Overflow)?;
         let Some(slot) = tables.slot(tag) else {
             continue;
         };
@@ -207,10 +214,9 @@ pub(crate) fn directory(
         }
     }
     if let Some(loca) = tables.loca {
-        let starts = records.chunks_exact(TABLE_RECORD).filter_map(|record| {
-            let tag: [u8; 4] = record[..4].try_into().ok()?;
-            let offset = usize::try_from(u32_at(record, 8)?).ok()?;
-            let len = usize::try_from(u32_at(record, 12)?).ok()?;
+        let starts = table_records(records).filter_map(|(tag, offset, len)| {
+            let offset = usize::try_from(offset).ok()?;
+            let len = usize::try_from(len).ok()?;
             let kept = offset <= data.len() && (len <= data.len() - offset || is_metrics(&tag));
             kept.then_some(offset)
         });

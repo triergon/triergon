@@ -210,23 +210,21 @@ impl FsSelection {
 
 /// The `OS/2` table, or `None` when it is shorter than version 0's 78 bytes.
 pub(crate) fn os2(data: &[u8]) -> Option<Os2> {
-    let at = |offset| u16_at(data, offset);
-    if data.len() < 78 {
-        return None;
-    }
+    let (words, _) = data.first_chunk::<78>()?.as_chunks::<2>();
+    let at = |offset: usize| u16::from_be_bytes(words[offset / 2]);
     Some(Os2 {
-        version: at(0)?,
-        weight_class: at(4)?,
-        width_class: at(6)?,
-        fs_type: at(8)?,
-        strikeout_size: at(26)?.cast_signed(),
-        strikeout_position: at(28)?.cast_signed(),
-        selection: FsSelection(at(62)?),
-        typo_ascender: at(68)?.cast_signed(),
-        typo_descender: at(70)?.cast_signed(),
-        typo_line_gap: at(72)?.cast_signed(),
-        win_ascent: at(74)?,
-        win_descent: at(76)?,
+        version: at(0),
+        weight_class: at(4),
+        width_class: at(6),
+        fs_type: at(8),
+        strikeout_size: at(26).cast_signed(),
+        strikeout_position: at(28).cast_signed(),
+        selection: FsSelection(at(62)),
+        typo_ascender: at(68).cast_signed(),
+        typo_descender: at(70).cast_signed(),
+        typo_line_gap: at(72).cast_signed(),
+        win_ascent: at(74),
+        win_descent: at(76),
     })
 }
 
