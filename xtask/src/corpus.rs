@@ -79,7 +79,7 @@ fn dts_view_fixtures(paths: &Paths) -> Result<String, String> {
     // Gate images supply the pinned streams. Scratch and fixture-only runs
     // generate just the authored subset without that external input.
     if paths.root == paths.out && paths.root.join(".research/codec-derived/dts").is_dir() {
-        crate::framing_views::main(&paths.root, &["fixtures".into(), "dts".into()])?;
+        crate::views::fixtures(&paths.root, crate::views::Family::Framing, Some("dts"))?;
         Ok("Prepared authored and pinned DTS view fixtures".into())
     } else {
         crate::framing_views::dts::gate_fixtures(&paths.root, &paths.out)?;

@@ -56,6 +56,7 @@ mod toml;
 mod transport_fate;
 mod transport_fixtures;
 mod transport_views;
+mod views;
 mod worker_tests;
 mod zlib;
 
@@ -120,27 +121,8 @@ commands:
                  archive, which the prepare commands restore instead of building
   oracle-compare [--contract FILE] [--output DIR]
                  compare candidate traces with an independent oracle
-  codec-views    fixtures media|audio | fixtures --write-manifests FEATURE | VIEWS
-                 the inputs of the codec views worker's features and their reference
-                 pins. For every views command, VIEWS is `fixtures [FEATURE]`, which
-                 checks each feature's inputs against its manifest, or `manifest
-                 --record [FEATURE [--cases ID...]]`, which records the built
-                 reference's folds
-  framing-views  fixtures [--write-manifests] config|streams|nal | fixtures dts
-                 | manifest --record dts | VIEWS   the framing views worker's inputs
-  isobmff-views  author-indexes | author-packets DIR | author-seek DIR | VIEWS
-                 the ISO BMFF views worker's inputs
-  matroska-views generate | draft DIR | VIEWS   the Matroska views worker's inputs
-  play-views     seek --record [--cases ID...] | seek WORKER OUTPUT | VIEWS
-                 the play views worker's seek cases
-  playback-views author-probes | VIEWS   the playback views worker's probe controls
-  subtitle-views fixtures corpus | fixtures --write-to DIR | VIEWS
-                 the subtitle views worker's inputs
-                 | charset-tables big5|shift_jis|euc-kr INDEX [--write]
-                 | charset-tables gbk INDEX RANGES [--write]   compare the strict
-                 multibyte tables with the Encoding Standard's indexes, or write them
-  transport-views fixtures catalogue-packets | fixtures --write-manifest source-signatures
-                 | VIEWS   the transport views worker's inputs
+  views FAMILY fixtures [FEATURE] | manifest --record [FEATURE [--cases ID...]]
+                 | author NAME [ARG...]   author or verify a comparison corpus
   fetch-specs    [--record]   cache the specification texts and verify specs/sources.json
   fetch-vectors  cache the required external test vectors and verify their hashes
   external-vector --output DIR [--pairs N] [--iterations N] [--benchmark] [--memory]
@@ -351,14 +333,7 @@ const COMMANDS: &[Subcommand] = &[
     Subcommand::task("prepare-mpg123", mpg123::prepare),
     Subcommand::task("references", references::main).usage(references::USAGE),
     Subcommand::measure("oracle-compare", harness::oracle_compare::main),
-    Subcommand::task("codec-views", codec_views::main),
-    Subcommand::task("framing-views", framing_views::main),
-    Subcommand::task("isobmff-views", isobmff_views::main),
-    Subcommand::task("matroska-views", matroska_views::main),
-    Subcommand::task("play-views", play_views::main),
-    Subcommand::task("playback-views", playback_views::main),
-    Subcommand::task("subtitle-views", subtitle_views::main),
-    Subcommand::task("transport-views", transport_views::main),
+    Subcommand::task("views", views::main).usage(views::USAGE),
     Subcommand::task("fetch-specs", |root, args| {
         let record = match args {
             [] => false,
@@ -480,9 +455,11 @@ fn main() -> ExitCode {
                     Run::Exit(run) => run(&root, args),
                 }
             }
-            None => task(Err(format!(
-                "{name}: no such command; `cargo xtask help` lists them"
-            ))),
+            None => task(views::legacy(&root(), name, args).unwrap_or_else(|| {
+                Err(format!(
+                    "{name}: no such command; `cargo xtask help` lists them"
+                ))
+            })),
         },
     }
 }
@@ -1307,14 +1284,14 @@ fn prepare_parity(preparation: ParityPreparation) -> Task {
                 "--ffmpeg",
                 ".research/reference-decode/install/bin/ffmpeg",
             ],
-            &["framing-views", "fixtures", "dts"],
-            &["framing-views", "fixtures", "streams"],
-            &["framing-views", "fixtures", "config"],
+            &["views", "framing", "fixtures", "dts"],
+            &["views", "framing", "fixtures", "streams"],
+            &["views", "framing", "fixtures", "config"],
             &["fixtures"],
             &["fetch-vectors"],
-            &["codec-views", "fixtures", "media"],
-            &["codec-views", "fixtures", "audio"],
-            &["subtitle-views", "fixtures", "corpus"],
+            &["views", "codec", "author", "media"],
+            &["views", "codec", "author", "audio"],
+            &["views", "subtitle", "author", "corpus"],
             &["fonts", "fetch"],
         ])?;
     }

@@ -6,29 +6,27 @@ pub(crate) mod index;
 mod packets;
 mod seek;
 
-pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
-    let author_indexes = matches!(args, [command] if command == "author-indexes");
-    if author_indexes
-        || matches!(args, [command, rest @ ..] if command == "fixtures"
-            && rest.first().is_none_or(|id| index::IDS.contains(&id.as_str())))
-    {
+pub(crate) fn prepare(root: &Path, feature: Option<&str>) -> Result<(), String> {
+    if feature.is_none_or(|id| index::IDS.contains(&id)) {
         println!(
             "{}",
-            index::fixtures(&crate::corpus::Paths::at(root), author_indexes,)?
+            index::fixtures(&crate::corpus::Paths::at(root), false)?
         );
-        if author_indexes {
-            return Ok(());
+    }
+    Ok(())
+}
+
+pub(crate) fn author(root: &Path, name: &str, args: &[String]) -> Result<(), String> {
+    match (name, args) {
+        ("indexes", []) => {
+            println!(
+                "{}",
+                index::fixtures(&crate::corpus::Paths::at(root), true)?
+            );
+            Ok(())
         }
+        ("packets", [destination]) => packets::author(root, &root.join(destination)),
+        ("seek", [destination]) => seek::author(root, &root.join(destination)),
+        _ => Err(crate::views::USAGE.into()),
     }
-    if let [command, destination] = args
-        && command == "author-packets"
-    {
-        return packets::author(root, &root.join(destination));
-    }
-    if let [command, destination] = args
-        && command == "author-seek"
-    {
-        return seek::author(root, &root.join(destination));
-    }
-    crate::framing_views::command(root, args, "isobmff-views")
 }

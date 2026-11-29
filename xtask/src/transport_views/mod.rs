@@ -8,19 +8,8 @@ mod time;
 
 use std::path::Path;
 
-pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
-    if args == ["fixtures", "--write-manifest", "source-signatures"] {
-        return signatures::write_manifest(root);
-    }
-    if args == ["fixtures", "catalogue-packets"] {
-        let paths = crate::corpus::Paths::at(root);
-        println!("{}", fixtures(&paths)?);
-        return Ok(());
-    }
-    if args.first().is_some_and(|arg| arg == "fixtures") {
-        fixtures(&crate::corpus::Paths::at(root))?;
-    }
-    crate::framing_views::command(root, args, "transport-views")
+pub(crate) fn author_signatures(root: &Path) -> Result<(), String> {
+    signatures::write_manifest(root)
 }
 
 pub(crate) fn fixtures(paths: &crate::corpus::Paths) -> Result<String, String> {

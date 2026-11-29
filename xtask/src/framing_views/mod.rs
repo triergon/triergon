@@ -9,181 +9,53 @@ mod obu;
 use std::path::{Path, PathBuf};
 
 use crate::fixtures::{Row, Rows};
-use crate::harness::{features, manifest, oracle_compare, record, report};
-use crate::json::{self, Value};
+use crate::harness::manifest;
+use crate::json::Value;
 
-pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
-    match args {
-        [cmd, flag, family]
-            if cmd == "fixtures" && flag == "--write-manifests" && family == "config" =>
-        {
-            println!(
-                "{}",
-                config::fixtures(&crate::corpus::Paths::at(root), true)?
-            );
-            Ok(())
-        }
-        [cmd, family]
-            if cmd == "fixtures"
-                && (family == "config" || config::IDS.contains(&family.as_str())) =>
-        {
-            println!(
-                "{}",
-                config::fixtures(&crate::corpus::Paths::at(root), false)?
-            );
-            config::ensure_fetched(root)?;
-            if family == "config" {
-                for id in config::IDS {
-                    command(root, &[cmd.clone(), id.into()], "framing-views")?;
-                }
-                Ok(())
-            } else {
-                command(root, args, "framing-views")
-            }
-        }
-        [cmd, flag, family]
-            if cmd == "fixtures" && flag == "--write-manifests" && family == "streams" =>
-        {
-            stream_fixtures(root, true)
-        }
-        [cmd, family] if cmd == "fixtures" && family == "streams" => stream_fixtures(root, false),
-        [cmd, id]
-            if cmd == "fixtures"
-                && [obu::IDS, adts::IDS]
-                    .into_iter()
-                    .flatten()
-                    .any(|name| name == id) =>
-        {
-            stream_fixtures(root, false)?;
-            command(root, args, "framing-views")
-        }
-        [cmd, flag, id] if cmd == "fixtures" && flag == "--write-manifests" && id == "nal" => {
-            println!("{}", nal::fixtures(&crate::corpus::Paths::at(root), true)?);
-            Ok(())
-        }
-        [cmd, id] if cmd == "fixtures" && (id == "nal" || nal::IDS.contains(&id.as_str())) => {
-            println!("{}", nal::fixtures(&crate::corpus::Paths::at(root), false)?);
-            if id == "nal" {
-                for id in nal::IDS {
-                    command(root, &[cmd.clone(), id.into()], "framing-views")?;
-                }
-                return Ok(());
-            }
-            command(root, args, "framing-views")
-        }
-        [cmd, id] if cmd == "fixtures" && id == "dts" => {
-            dts::fixtures(root)?;
-            for id in dts::IDS {
-                command(root, &[cmd.clone(), id.into()], "framing-views")?;
-            }
-            Ok(())
-        }
-        [cmd, flag, id] if cmd == "manifest" && flag == "--record" && id == "dts" => {
-            let ordered = ["dts-unpacking"]
-                .into_iter()
-                .chain(dts::IDS.into_iter().filter(|id| *id != "dts-unpacking"));
-            for id in ordered {
-                command(
-                    root,
-                    &[cmd.clone(), flag.clone(), id.into()],
-                    "framing-views",
-                )?;
-            }
-            Ok(())
-        }
-        _ => command(root, args, "framing-views"),
+pub(crate) fn prepare(
+    root: &Path,
+    feature: Option<&str>,
+) -> Result<Option<&'static [&'static str]>> {
+    use crate::corpus::Paths;
+    let Some(id) = feature else {
+        return Ok(None);
+    };
+    if id == "streams" || obu::IDS.contains(&id) || adts::IDS.contains(&id) {
+        stream_fixtures(root, false)?;
+        return Ok((id == "streams").then_some(&[]));
     }
+    let paths = Paths::at(root);
+    if id == "config" || config::IDS.contains(&id) {
+        println!("{}", config::fixtures(&paths, false)?);
+        config::ensure_fetched(root)?;
+        return Ok((id == "config").then_some(&config::IDS));
+    }
+    if id == "nal" || nal::IDS.contains(&id) {
+        println!("{}", nal::fixtures(&paths, false)?);
+        return Ok((id == "nal").then_some(&nal::IDS));
+    }
+    if id == "dts" {
+        dts::fixtures(root)?;
+        return Ok(Some(&dts::IDS));
+    }
+    Ok(None)
 }
 
-pub(super) fn command(root: &Path, args: &[String], family: &str) -> Result<(), String> {
-    let usage = || {
-        format!(
-            "usage: cargo xtask {family} fixtures [FEATURE] | manifest --record [FEATURE [--cases ID...]]"
-        )
-    };
-    let (record, id, selected) = match args {
-        [cmd, flag, id, select, cases @ ..]
-            if cmd == "manifest"
-                && flag == "--record"
-                && select == "--cases"
-                && !cases.is_empty() =>
-        {
-            (true, Some(id), cases)
-        }
-        [cmd, flag, rest @ ..] if cmd == "manifest" && flag == "--record" && rest.len() <= 1 => {
-            (true, rest.first(), &[][..])
-        }
-        [cmd, rest @ ..] if cmd == "fixtures" && rest.len() <= 1 => (false, rest.first(), &[][..]),
-        _ => return Err(usage()),
-    };
-    let candidate = format!("{family}-worker");
-    // A contract named by its path may use any prefix worker: the recorder serves the
-    // contracts whose workers have no family command of their own.
-    let named = id.filter(|id| id.ends_with("/contract.json"));
-    let contracts: Vec<PathBuf> = if let Some(path) = named {
-        vec![root.join(path)]
-    } else {
-        features::discover(root)?
-            .into_iter()
-            .filter(|contract| {
-                contract.candidate() == Some(&candidate) && id.is_none_or(|id| *id == contract.id)
-            })
-            .map(|contract| contract.path)
-            .collect()
-    };
-    if contracts.is_empty() {
-        return Err(format!("{family} has no matching contract"));
-    }
-    for path in contracts {
-        let contract = json::read(&path)?;
-        if named.is_none()
-            && contract.get("candidate").and_then(Value::as_str) != Some(candidate.as_str())
-        {
-            return Err(format!("{} does not use {candidate}", path.display()));
-        }
-        let corpus_path = path.with_file_name("corpus.json");
-        let (mut listing, _) = manifest::read(root, &corpus_path)?;
-        if record {
-            if contract.get("oracle").is_some() {
-                if !selected.is_empty() {
-                    return Err("selected recording needs a reference worker".into());
-                }
-                oracle_compare::record(root, &contract, &mut listing)?;
-                if contract.get("id").and_then(Value::as_str) == Some("dts-unpacking") {
-                    dts::decode_pins(root, &mut listing, true)?;
-                }
-            } else {
-                record::reference_pins(
-                    root,
-                    &path,
-                    &corpus_path,
-                    &contract,
-                    &mut listing,
-                    selected,
-                )?;
-            }
-            report::save_checkpoint(&corpus_path, &listing)?;
-            println!("recorded {}", corpus_path.display());
-        } else {
-            let directory = oracle_compare::corpus_directory(root, &contract, &listing);
-            let directory = directory.as_deref().ok_or("no corpus directory")?;
-            for case in listing
-                .get("cases")
-                .and_then(Value::as_array)
-                .ok_or("manifest needs cases")?
-            {
-                if let Some(problem) = report::input_problem(
-                    directory,
-                    case,
-                    contract.get("worker_operation").and_then(Value::as_str),
-                )? {
-                    return Err(format!("{}: {problem}", corpus_path.display()));
-                }
-            }
-            println!("verified {}", corpus_path.display());
-        }
+pub(crate) fn author(root: &Path, name: &str) -> Result<()> {
+    let paths = crate::corpus::Paths::at(root);
+    match name {
+        "config" => println!("{}", config::fixtures(&paths, true)?),
+        "nal" => println!("{}", nal::fixtures(&paths, true)?),
+        "streams" => stream_fixtures(root, true)?,
+        _ => return Err(crate::views::USAGE.into()),
     }
     Ok(())
+}
+
+pub(crate) fn record_dts_order() -> impl Iterator<Item = &'static str> {
+    ["dts-unpacking"]
+        .into_iter()
+        .chain(dts::IDS.into_iter().filter(|id| *id != "dts-unpacking"))
 }
 
 type Result<T, E = String> = std::result::Result<T, E>;

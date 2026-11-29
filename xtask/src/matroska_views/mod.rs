@@ -21,18 +21,6 @@ const IDS: &[&str] = &[
     "mkv-metadata-oracle",
 ];
 
-pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
-    match args {
-        [command] if command == "generate" => generate(root).map(|line| println!("{line}")),
-        [command, output] if command == "draft" => draft(root, &root.join(output)),
-        [command, ..] if command == "fixtures" => {
-            generate(root)?;
-            crate::framing_views::command(root, args, "matroska-views")
-        }
-        _ => crate::framing_views::command(root, args, "matroska-views"),
-    }
-}
-
 fn authored() -> [side_data::Cases; 4] {
     [
         side_data::packet_cases(),
@@ -66,7 +54,7 @@ fn case(id: &str, file: &str, digest: &str, args: &[&str]) -> Value {
     .to_value(args.iter().copied())
 }
 
-fn draft(root: &Path, output: &Path) -> Result<(), String> {
+pub(crate) fn draft(root: &Path, output: &Path) -> Result<(), String> {
     let inputs = authored();
     let catalogue =
         json::read(&root.join("harness/features/matroska-segment-metadata/corpus.json"))?;

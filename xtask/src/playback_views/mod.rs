@@ -4,9 +4,6 @@ mod probe;
 
 use std::path::Path;
 
-pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
-    if args == ["author-probes"] {
-        return probe::author(root);
-    }
-    crate::framing_views::command(root, args, "playback-views")
+pub(crate) fn author(root: &Path) -> Result<(), String> {
+    probe::author(root)
 }

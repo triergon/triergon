@@ -466,7 +466,7 @@ pub(super) fn fixtures(root: &Path) -> Result<()> {
 
 /// Recheck the reference PCM pin for each real packed frame. Record mode updates
 /// the pin only after both representations have decoded to the same nonempty PCM.
-pub(super) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Result<()> {
+pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Result<()> {
     let identity = json::read(&root.join("target/harness/identity.json"))?;
     let candidate =
         crate::harness::build::candidate_worker(root, &identity, "framing-views-worker")?;
