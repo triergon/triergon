@@ -90,7 +90,9 @@ impl LengthNalReader {
     }
 
     pub(super) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        self.input.finish(source, token, &mut self.parser.buffer)
+        self.input.finish(source, token, || {
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget())
+        })
     }
 
     pub(super) fn fail(
@@ -99,12 +101,15 @@ impl LengthNalReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input
-            .fail(source, token, failure, &mut self.parser.buffer)
+        self.input.fail(source, token, failure, || {
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget())
+        })
     }
 
     fn stop(&mut self, error: Error) {
-        self.input.stop(error, &mut self.parser.buffer);
+        self.input.stop(error, || {
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget())
+        });
     }
 
     pub(super) fn step(

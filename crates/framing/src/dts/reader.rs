@@ -20,11 +20,8 @@ impl<S: Default> ReaderState<S> {
     }
 
     pub(super) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        let result = self.input.cursor()?.finish(source, token);
-        if result == Err(Error::Truncated) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.input
+            .finish(source, token, || self.stage = S::default())
     }
 
     pub(super) fn fail(
@@ -33,9 +30,8 @@ impl<S: Default> ReaderState<S> {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.cursor()?.fail(source, token, failure)?;
-        self.stop(failure.into());
-        Ok(())
+        self.input
+            .fail(source, token, failure, || self.stage = S::default())
     }
 
     pub(super) fn keep_error<T>(&mut self, result: Result<T>) -> Result<T> {
@@ -48,7 +44,6 @@ impl<S: Default> ReaderState<S> {
     }
 
     fn stop(&mut self, error: Error) {
-        self.input.fail_with(error);
-        self.stage = S::default();
+        self.input.stop(error, || self.stage = S::default());
     }
 }

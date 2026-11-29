@@ -345,17 +345,13 @@ impl Av1ObuReader {
 
     /// A refused window leaves the request open. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        self.input.cursor()?.provide(window)
+        self.input.provide(window)
     }
 
     /// An end before the known source length fails the reader with [`Error::Truncated`]. An end
     /// inside an OBU makes the next [`step`](Self::step) fail as truncated.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        let result = self.input.cursor()?.finish(source, token);
-        if matches!(result, Err(Error::Truncated)) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.input.finish(source, token, || self.output = None)
     }
 
     /// Subsequent calls return [`Error::Transport`] or [`Error::Cancelled`].
@@ -365,14 +361,12 @@ impl Av1ObuReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.cursor()?.fail(source, token, failure)?;
-        self.stop(failure.into());
-        Ok(())
+        self.input
+            .fail(source, token, failure, || self.output = None)
     }
 
     fn stop(&mut self, error: Error) {
-        self.input.cancel_and_fail_with(error);
-        self.output = None;
+        self.input.stop(error, || self.output = None);
     }
 
     /// Reads on, as far as `work` allows: one unit per input byte, per prefix byte

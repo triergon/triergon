@@ -651,12 +651,12 @@ impl Ac3FrameReader {
     }
     /// A refused window leaves the request open. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        self.input.cursor()?.provide(window)
+        self.input.provide(window)
     }
     /// [`provide`](Self::provide) for a window the caller gives away; a refused window
     /// is dropped.
     pub fn provide_owned(&mut self, window: InputWindow) -> Result<()> {
-        self.input.cursor()?.provide_owned(window)
+        self.input.provide_owned(window)
     }
 
     /// Try to read one complete aligned syncframe from a segmented response.
@@ -765,11 +765,7 @@ impl Ac3FrameReader {
     /// the bytes already provided are read, [`step`](Self::step) returns [`Step::End`]
     /// at a frame boundary and fails inside a frame.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        let result = self.input.cursor()?.finish(source, token);
-        if matches!(result, Err(Error::Truncated)) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.input.finish(source, token, || self.buffer = None)
     }
     /// Subsequent calls return [`Error::Transport`] or [`Error::Cancelled`].
     pub fn fail(
@@ -778,13 +774,11 @@ impl Ac3FrameReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.cursor()?.fail(source, token, failure)?;
-        self.stop(failure.into());
-        Ok(())
+        self.input
+            .fail(source, token, failure, || self.buffer = None)
     }
     fn stop(&mut self, error: Error) {
-        self.input.cancel_and_fail_with(error);
-        self.buffer = None;
+        self.input.stop(error, || self.buffer = None);
     }
     /// Advances by at most the work left in `work`.
     ///

@@ -210,11 +210,10 @@ impl AnnexBNalReader {
     }
 
     pub(crate) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        let result = self.input.finish(source, token, &mut self.parser.buffer);
-        if matches!(result, Err(Error::Truncated)) {
+        self.input.finish(source, token, || {
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
             self.parser.pending_byte = None;
-        }
-        result
+        })
     }
 
     pub(crate) fn fail(
@@ -223,15 +222,17 @@ impl AnnexBNalReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input
-            .fail(source, token, failure, &mut self.parser.buffer)?;
-        self.parser.pending_byte = None;
-        Ok(())
+        self.input.fail(source, token, failure, || {
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
+            self.parser.pending_byte = None;
+        })
     }
 
     pub(crate) fn stop(&mut self, error: Error) {
-        self.input.stop(error, &mut self.parser.buffer);
-        self.parser.pending_byte = None;
+        self.input.stop(error, || {
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
+            self.parser.pending_byte = None;
+        });
     }
 
     /// Reads towards the next NAL unit, as [`NalReader::step`](super::NalReader::step)

@@ -168,11 +168,11 @@ impl ReaderInput {
         &mut self,
         source: SourceId,
         token: InputToken,
-        buffer: &mut BudgetVec<u8>,
+        release: impl FnOnce(),
     ) -> Result<()> {
         let result = self.cursor()?.finish(source, token);
         if matches!(result, Err(Error::Truncated)) {
-            self.stop(Error::Truncated, buffer);
+            self.stop(Error::Truncated, release);
         }
         result
     }
@@ -182,30 +182,22 @@ impl ReaderInput {
         source: SourceId,
         token: InputToken,
         failure: SourceFailure,
-        buffer: &mut BudgetVec<u8>,
+        release: impl FnOnce(),
     ) -> Result<()> {
         self.cursor()?.fail(source, token, failure)?;
-        self.stop(failure.into(), buffer);
+        self.stop(failure.into(), release);
         Ok(())
     }
 
-    pub(crate) fn stop(&mut self, error: Error, buffer: &mut BudgetVec<u8>) {
-        self.cancel_and_fail_with(error);
-        *buffer = BudgetVec::new(buffer.budget());
+    pub(crate) fn stop(&mut self, error: Error, release: impl FnOnce()) {
+        self.fail_with(error);
+        release();
     }
 
     /// Ends the input with `error`, keeping the request that is open.
     pub(crate) fn fail_with(&mut self, error: Error) {
         let request = self.request();
         *self = Self::Failed { request, error };
-    }
-    /// [`fail_with`](Self::fail_with), failing the cursor with
-    /// [`SourceFailure::Cancelled`] first when `error` is [`Error::Cancelled`].
-    pub(crate) fn cancel_and_fail_with(&mut self, error: Error) {
-        if let (Error::Cancelled, Self::Open(cursor)) = (error, &mut *self) {
-            let _ = cursor.fail(cursor.source(), cursor.token(), SourceFailure::Cancelled);
-        }
-        self.fail_with(error);
     }
 }
 
