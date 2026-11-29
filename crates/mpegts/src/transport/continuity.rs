@@ -63,6 +63,10 @@ impl Continuity {
         self.duplicated = false;
     }
 
+    pub(crate) fn pid(&self) -> u16 {
+        self.pid
+    }
+
     pub(crate) fn expects_payload_counter(&self, counter: u8) -> bool {
         self.counter
             .is_some_and(|previous| (previous + 1) & 15 == counter)

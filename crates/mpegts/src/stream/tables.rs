@@ -77,7 +77,7 @@ impl TransportStream {
             .position(|route| route.pid == pid)
         {
             Route::Pes(index)
-        } else if self.pcr_pid == Some(pid) {
+        } else if self.pcr_pid() == Some(pid) {
             Route::Clock
         } else {
             Route::Ignore
@@ -148,7 +148,6 @@ impl TransportStream {
             self.routes = BudgetVec::new(&self.budget);
             self.pmt_source = None;
             self.pmt_version = None;
-            self.pcr_pid = None;
             self.clock_continuity = None;
             self.clock_flag = DiscontinuityFlag::Clear;
             self.clock_samples = PcrSamples::Untracked;
@@ -239,11 +238,12 @@ impl TransportStream {
             Some(pid) => Some(Continuity::new(pid)?),
             None => None,
         };
-        let binding_changed = self.pcr_pid != pcr;
+        let old_pcr = self.pcr_pid();
+        let binding_changed = old_pcr != pcr;
         let pending_rebind = if binding_changed && self.clock_flag == DiscontinuityFlag::Pending {
             Some(TraceFault {
                 kind: FaultKind::Program,
-                pid: self.pcr_pid,
+                pid: old_pcr,
                 location: self.location(),
                 error: Error::Invalid("pending clock signal changed PCR binding"),
                 rejected: None,
@@ -265,7 +265,6 @@ impl TransportStream {
         self.routes = build.routes;
         self.pmt_source = Some(build.map.source.clone());
         self.pmt_version = Some(build.map.header.version);
-        self.pcr_pid = pcr;
         self.clock_continuity = clock;
         self.config_epoch = build.epoch;
         if binding_changed {
@@ -491,7 +490,7 @@ mod tests {
         )
         .unwrap();
         stream.pmt = Some(PsiRoute::new(100, &pool, limits).unwrap());
-        stream.pcr_pid = Some(300);
+        stream.clock_continuity = Some(Continuity::new(300).unwrap());
         for pid in [256, 257] {
             stream
                 .routes

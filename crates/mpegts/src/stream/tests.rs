@@ -305,7 +305,7 @@ impl PayloadFeed {
         .unwrap();
         // Enter the selected AVC route after program discovery.
         stream.program = 1;
-        stream.pcr_pid = Some(PID);
+        stream.clock_continuity = Some(Continuity::new(PID).unwrap());
         let epochs = stream.source_epochs();
         let mut input = input_cursor(&pool, None);
         provide(&mut input, bytes);

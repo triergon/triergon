@@ -11,7 +11,7 @@ impl TransportStream {
             .as_ref()
             .ok_or(Error::Internal("TS packet missing"))?
             .packet;
-        if self.pcr_pid != Some(packet.pid) {
+        if self.pcr_pid() != Some(packet.pid) {
             return Ok(None);
         }
         let signalled = packet.discontinuity_indicator();

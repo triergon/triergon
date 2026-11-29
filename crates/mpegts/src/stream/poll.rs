@@ -74,7 +74,7 @@ impl TransportStream {
             return Ok(ObservedContinuation::Fallback);
         };
         let pid = carrier.pid();
-        let clock = self.pcr_pid == Some(pid);
+        let clock = self.pcr_pid() == Some(pid);
         if (clock && self.clock_flag == DiscontinuityFlag::Pending) || self.collector.has_pending()
         {
             return Ok(ObservedContinuation::Fallback);

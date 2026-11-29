@@ -24,7 +24,7 @@ impl<'a> ActiveProgram<'a> {
     }
     /// The PID that carries the program's PCR; `None` when the map signals none (0x1FFF).
     pub fn pcr_pid(self) -> Option<u16> {
-        self.stream.pcr_pid
+        self.stream.pcr_pid()
     }
     /// The whole accepted PMT section, CRC included.
     pub fn section(self) -> &'a Bytes {

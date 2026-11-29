@@ -105,8 +105,9 @@ impl TransportStream {
         work: &mut WorkBudget,
     ) -> Result<bool> {
         let pid = carrier.pid();
+        let carries_pcr = self.pcr_pid() == Some(pid);
         if self.feed_omissions.is_none()
-            || (self.pcr_pid == Some(pid) && self.clock_flag == DiscontinuityFlag::Pending)
+            || (carries_pcr && self.clock_flag == DiscontinuityFlag::Pending)
         {
             return Ok(false);
         }
@@ -119,8 +120,7 @@ impl TransportStream {
                     || packet.discontinuity_indicator()
                     || packet.transport_error
                     || packet.scrambling != 0
-                    || (self.pcr_pid == Some(pid)
-                        && packet.adaptation.as_ref().is_some_and(|a| a.pcr.is_some()))
+                    || (carries_pcr && packet.adaptation.as_ref().is_some_and(|a| a.pcr.is_some()))
                 {
                     return Ok(false);
                 }
@@ -152,7 +152,7 @@ impl TransportStream {
                 continuity.record_plain_continuation(source.as_ref(), counter);
             }
         }
-        if self.pcr_pid == Some(pid) {
+        if carries_pcr {
             self.clock_flag = DiscontinuityFlag::Clear;
         }
         // Transport is observed first in the full trace. Count continuity
@@ -183,11 +183,12 @@ impl TransportStream {
         let Some((pid, counter)) = payload_only_continuation(&buffered[..TS188_BYTES]) else {
             return Ok(false);
         };
+        let carries_pcr = self.pcr_pid() == Some(pid);
         if !matches_payload_header(
             &buffered[TS188_BYTES..2 * TS188_BYTES],
             pid,
             (counter + 1) & 15,
-        ) || (self.pcr_pid == Some(pid) && self.clock_flag == DiscontinuityFlag::Pending)
+        ) || (carries_pcr && self.clock_flag == DiscontinuityFlag::Pending)
         {
             return Ok(false);
         }
@@ -227,7 +228,7 @@ impl TransportStream {
         if accepted {
             self.entity_end = None;
             self.route = Route::Pes(index);
-            if self.pcr_pid == Some(pid) {
+            if carries_pcr {
                 self.clock_flag = DiscontinuityFlag::Clear;
             }
         }

@@ -32,7 +32,6 @@ impl TransportStream {
         self.pmt_source = None;
         self.pmt_version = None;
         self.tsid = None;
-        self.pcr_pid = None;
         self.clock_continuity = None;
         self.clock_flag = DiscontinuityFlag::Clear;
         self.clock_samples = PcrSamples::Untracked;
