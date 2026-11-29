@@ -3,12 +3,12 @@
 //! ETSI TS 102 114 V1.2.1 §5.3 and V1.6.1 §5.3–5.4.2.
 use crate::check_limit;
 use crate::dts::core_frame::CORE_SYNC;
-use crate::dts::reader::source_error;
+use crate::dts::reader::ReaderState;
 use crate::dts::{
     Dts14BitPayload, Dts14BitUnpacker, DtsCoreHeader, DtsPackingLimits, DtsSourceIdentity,
     DtsWordOrder, probe_core_header,
 };
-use crate::{ReaderInput, freeze_whole, retryable};
+use crate::freeze_whole;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
@@ -96,8 +96,10 @@ impl Dts14SyncFrame {
 }
 
 /// The frame a [`Dts14SyncReader`] is reading.
+#[derive(Default)]
 enum Frame {
     /// Reading the frame's first 18 source bytes into the prefix.
+    #[default]
     Header,
     /// The prefix is read; the header in it is checked next.
     Probe,
@@ -155,10 +157,9 @@ enum BodyStep {
 /// [`per_frame`](Self::per_frame) lets each frame have its own length.
 pub struct Dts14SyncReader {
     pool: Budget,
-    input: ReaderInput,
+    reader: ReaderState<Frame>,
     order: DtsWordOrder,
     limits: Dts14SyncLimits,
-    frame: Frame,
     /// The frame's first 18 source bytes. After a frame that ended at a sync, they
     /// begin with that sync's six bytes.
     prefix: [u8; 18],
@@ -186,7 +187,7 @@ impl std::fmt::Debug for Dts14SyncReader {
             .field("position", &self.position())
             .field("generation", &self.generation())
             .field("completed", &self.completed)
-            .field("failure", &self.input.failure())
+            .field("failure", &self.reader.input.failure())
             .finish_non_exhaustive()
     }
 }
@@ -222,10 +223,9 @@ impl Dts14SyncReader {
         let cursor = InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?;
         Ok(Self {
             pool: pool.clone(),
-            input: ReaderInput::Open(cursor),
+            reader: ReaderState::new(cursor),
             order,
             limits,
-            frame: Frame::Header,
             prefix: [0; 18],
             prefix_len: 0,
             lookahead: [0; 6],
@@ -242,13 +242,13 @@ impl Dts14SyncReader {
     /// Generation of the reader's input cursor, which every frame carries in its
     /// identity. [`reset`](Self::reset) starts a new one.
     pub fn generation(&self) -> u64 {
-        self.input.generation()
+        self.reader.input.generation()
     }
     /// Source offset of the next byte the reader takes from its input. After a frame
     /// that ended at a following sync it is six bytes past the frame's end: the
     /// reader has read that sync.
     pub fn position(&self) -> u64 {
-        self.input.position()
+        self.reader.input.position()
     }
     /// A reader like one from [`new`](Self::new), except that each frame has its own
     /// length (ETSI TS 102 114 V1.6.1 5.3), checked with every source bit of the frame
@@ -271,24 +271,20 @@ impl Dts14SyncReader {
     /// The request for the bytes at [`position`](Self::position). A failed reader
     /// returns the request it had open when it failed.
     pub fn request(&self) -> InputRequest {
-        self.input.request()
+        self.reader.input.request()
     }
     /// Answers the current request with `window`, as
     /// [`InputCursor::provide`](triergon_core::InputCursor::provide) does: a refused
     /// window changes nothing. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        self.input.cursor()?.provide(window)
+        self.reader.input.cursor()?.provide(window)
     }
     /// Answers the current request with the end of the source, as
     /// [`InputCursor::finish`](triergon_core::InputCursor::finish) does: a source that
     /// ends before its known length fails the reader with [`Error::Truncated`]. The end
     /// of the source also ends the frame being read.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        let result = self.input.cursor()?.finish(source, token);
-        if result == Err(Error::Truncated) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.reader.finish(source, token)
     }
     /// Answers the current request with a failure, as
     /// [`InputCursor::fail`](triergon_core::InputCursor::fail) does: every later call
@@ -300,9 +296,7 @@ impl Dts14SyncReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.cursor()?.fail(source, token, failure)?;
-        self.stop(source_error(failure));
-        Ok(())
+        self.reader.fail(source, token, failure)
     }
     /// Restarts at source offset `offset`, where a frame must start, and returns the
     /// request for the bytes there. The frame being read is dropped, the frame count
@@ -314,14 +308,14 @@ impl Dts14SyncReader {
     /// of an offset it cannot serve (see [`InputCursor::reset`]). A failed reader
     /// returns its earlier error and cannot be reset.
     pub fn reset(&mut self, offset: u64) -> Result<InputRequest> {
-        let cursor = self.input.cursor()?;
+        let cursor = self.reader.input.cursor()?;
         if !offset.is_multiple_of(2) {
             return Err(Error::Unsupported(
                 "DTS14 reset outside the source word grid",
             ));
         }
         let request = cursor.reset(offset)?;
-        self.frame = Frame::Header;
+        self.reader.stage = Frame::Header;
         self.prefix_len = 0;
         self.lookahead_len = 0;
         self.source_end = None;
@@ -330,11 +324,6 @@ impl Dts14SyncReader {
         self.skipped_interior_syncs = 0;
         self.completed = 0;
         Ok(request)
-    }
-    /// Ends the reader with `error`, dropping the frame it was reading.
-    fn stop(&mut self, error: Error) {
-        self.input.fail_with(error);
-        self.frame = Frame::Header;
     }
 
     /// Reads on, as far as `work` allows. [`Step::Ready`] carries the next frame, and
@@ -356,16 +345,9 @@ impl Dts14SyncReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<Dts14SyncFrame>> {
-        if let Some(error) = self.input.failure() {
-            return Err(error);
-        }
+        self.reader.healthy()?;
         let result = self.advance(work, cancel);
-        if let Err(error) = result
-            && !retryable(error)
-        {
-            self.stop(error);
-        }
-        result
+        self.reader.keep_error(result)
     }
 
     fn advance(
@@ -377,13 +359,13 @@ impl Dts14SyncReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Frame::Ended(end) = self.frame {
+            if let Frame::Ended(end) = self.reader.stage {
                 return Ok(Step::End(end));
             }
             if work.remaining() == 0 {
                 return Ok(Step::Yield);
             }
-            match &mut self.frame {
+            match &mut self.reader.stage {
                 Frame::Header => {
                     if let Some(step) = self.read_header(work, cancel)? {
                         return Ok(step);
@@ -393,7 +375,7 @@ impl Dts14SyncReader {
                     if !work.try_charge(1) {
                         return Ok(Step::Yield);
                     }
-                    self.frame = Frame::Body {
+                    self.reader.stage = Frame::Body {
                         header: self.probe_header()?,
                         buffer: BudgetVec::new(&self.pool),
                         step: BodyStep::Reserve,
@@ -425,7 +407,7 @@ impl Dts14SyncReader {
                         };
                     }
                     BodyStep::Scan => {
-                        match self.input.cursor()?.read_nonempty(
+                        match self.reader.input.cursor()?.read_nonempty(
                             &mut self.lookahead[self.lookahead_len..],
                             work,
                             cancel,
@@ -536,7 +518,10 @@ impl Dts14SyncReader {
                             Dts14BoundaryEvidence::ExplicitSourceEnd
                         } else {
                             debug_assert_eq!(self.lookahead_len, 6);
-                            debug_assert_eq!(Some(self.input.position()), end.checked_add(6));
+                            debug_assert_eq!(
+                                Some(self.reader.input.position()),
+                                end.checked_add(6)
+                            );
                             Dts14BoundaryEvidence::FollowingNormalSync {
                                 physical_offset: end,
                             }
@@ -544,8 +529,8 @@ impl Dts14SyncReader {
                         *step = BodyStep::Freeze {
                             facts: Dts14SyncFacts {
                                 identity: DtsSourceIdentity {
-                                    source: self.input.source(),
-                                    generation: self.input.generation(),
+                                    source: self.reader.input.source(),
+                                    generation: self.reader.input.generation(),
                                     offset: self.frame_offset,
                                 },
                                 word_order: self.order,
@@ -562,7 +547,7 @@ impl Dts14SyncReader {
                             return Ok(Step::Yield);
                         }
                         let raw = freeze_whole(buffer)?;
-                        self.frame = Frame::Frozen { facts, raw };
+                        self.reader.stage = Frame::Frozen { facts, raw };
                     }
                 },
                 Frame::Frozen { facts, raw } => {
@@ -580,7 +565,7 @@ impl Dts14SyncReader {
                             maximum_output_bytes: self.limits.maximum_canonical_frame_bytes,
                         },
                     )?;
-                    self.frame = Frame::Unpack { facts, unpacker };
+                    self.reader.stage = Frame::Unpack { facts, unpacker };
                 }
                 Frame::Unpack { facts, unpacker } => {
                     let Some(payload) = unpacker.poll(work, cancel)? else {
@@ -592,7 +577,7 @@ impl Dts14SyncReader {
                         payload,
                         facts: *facts,
                     };
-                    self.frame = Frame::Header;
+                    self.reader.stage = Frame::Header;
                     return self.publish(ready);
                 }
                 Frame::Ended(end) => return Ok(Step::End(*end)),
@@ -625,7 +610,7 @@ impl Dts14SyncReader {
         if self.completed >= self.limits.maximum_frames && self.prefix_len != 0 {
             return Err(self.frame_limit());
         }
-        match self.input.cursor()?.read_nonempty(
+        match self.reader.input.cursor()?.read_nonempty(
             &mut self.prefix[self.prefix_len..],
             work,
             cancel,
@@ -637,7 +622,7 @@ impl Dts14SyncReader {
                     return Err(self.frame_limit());
                 }
                 if self.prefix_len == self.prefix.len() {
-                    self.frame = Frame::Probe;
+                    self.reader.stage = Frame::Probe;
                 }
                 Ok(None)
             }
@@ -647,7 +632,7 @@ impl Dts14SyncReader {
                 if self.prefix_len != 0 {
                     return Err(Error::Truncated);
                 }
-                self.frame = Frame::Ended(end);
+                self.reader.stage = Frame::Ended(end);
                 Ok(Some(Step::End(end)))
             }
         }
@@ -662,7 +647,7 @@ impl Dts14SyncReader {
         if let Some(end) = self.source_end
             && self.lookahead_len == 0
         {
-            self.frame = Frame::Ended(end);
+            self.reader.stage = Frame::Ended(end);
         } else {
             // A following sync, or the byte of a word the source ends inside, which the
             // next header read refuses.

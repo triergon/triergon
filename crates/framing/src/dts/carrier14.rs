@@ -3,13 +3,13 @@
 //! words `1FFF E800 07Fx`, the two unused high bits of each word included; that is
 //! narrower than the frame reader's sync, which accepts any value in those bits.
 use crate::check_limit;
-use crate::dts::reader::source_error;
+use crate::dts::reader::ReaderState;
 use crate::dts::sync14::header_payload;
 use crate::dts::{
     Dts14BitPayload, Dts14BitUnpacker, DtsCoreHeader, DtsPackingLimits, DtsSourceIdentity,
     DtsWordOrder, probe_core_header,
 };
-use crate::{ReaderInput, freeze_whole, retryable};
+use crate::freeze_whole;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
@@ -101,8 +101,10 @@ impl Dts14CarrierPacket {
     }
 }
 /// The packet a [`Dts14CarrierReader`] is reading.
+#[derive(Default)]
 enum Packet {
     /// Reserving the first storage of the next packet.
+    #[default]
     Reserve,
     /// Reading the packet's bytes into `buffer`.
     Body {
@@ -190,10 +192,9 @@ enum GrowStep {
 /// FFmpeg's `dca` parser.
 pub struct Dts14CarrierReader {
     pool: Budget,
-    input: ReaderInput,
+    reader: ReaderState<Packet>,
     order: DtsWordOrder,
     limits: Dts14CarrierLimits,
-    packet: Packet,
     last_window_start: u64,
     last_window_end: u64,
     /// The bytes after the packet so far, read to find the pattern that ends it.
@@ -212,7 +213,7 @@ impl std::fmt::Debug for Dts14CarrierReader {
             .field("position", &self.position())
             .field("generation", &self.generation())
             .field("packets", &self.packets)
-            .field("failure", &self.input.failure())
+            .field("failure", &self.reader.input.failure())
             .finish_non_exhaustive()
     }
 }
@@ -244,10 +245,9 @@ impl Dts14CarrierReader {
         let cursor = InputCursor::new(pool, source, caps, limits.maximum_input_window)?;
         Ok(Self {
             pool: pool.clone(),
-            input: ReaderInput::Open(cursor),
+            reader: ReaderState::new(cursor),
             order,
             limits,
-            packet: Packet::Reserve,
             last_window_start: 0,
             last_window_end: 0,
             look: [0; 6],
@@ -260,24 +260,24 @@ impl Dts14CarrierReader {
     /// The request for the bytes at [`position`](Self::position). A failed reader
     /// returns the request it had open when it failed.
     pub fn request(&self) -> InputRequest {
-        self.input.request()
+        self.reader.input.request()
     }
     /// Source offset of the next byte the reader takes from its input. After a
     /// packet that ended at a following sync pattern it is six bytes past the
     /// packet's end: the reader has read that pattern.
     pub fn position(&self) -> u64 {
-        self.input.position()
+        self.reader.input.position()
     }
     /// Generation of the reader's input cursor, which every packet carries in its
     /// identity. [`reset`](Self::reset) starts a new one.
     pub fn generation(&self) -> u64 {
-        self.input.generation()
+        self.reader.input.generation()
     }
     /// Answers the current request with `window`, as
     /// [`InputCursor::provide`](triergon_core::InputCursor::provide) does: a refused
     /// window changes nothing. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        self.input.cursor()?.provide(window)?;
+        self.reader.input.cursor()?.provide(window)?;
         self.last_window_start = window.offset;
         self.last_window_end = window
             .offset
@@ -290,11 +290,7 @@ impl Dts14CarrierReader {
     /// ends before its known length fails the reader with [`Error::Truncated`]. The end
     /// of the source also ends the packet being read.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        let result = self.input.cursor()?.finish(source, token);
-        if result == Err(Error::Truncated) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.reader.finish(source, token)
     }
     /// Answers the current request with a failure, as
     /// [`InputCursor::fail`](triergon_core::InputCursor::fail) does: every later call
@@ -306,9 +302,7 @@ impl Dts14CarrierReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.cursor()?.fail(source, token, failure)?;
-        self.stop(source_error(failure));
-        Ok(())
+        self.reader.fail(source, token, failure)
     }
     /// Restarts at source offset `offset`, where a packet then starts, and returns
     /// the request for the bytes there. The packet being read is dropped, the packet
@@ -319,12 +313,12 @@ impl Dts14CarrierReader {
     /// of an offset it cannot serve (see [`InputCursor::reset`]). A failed reader
     /// returns its earlier error and cannot be reset.
     pub fn reset(&mut self, offset: u64) -> Result<InputRequest> {
-        let cursor = self.input.cursor()?;
+        let cursor = self.reader.input.cursor()?;
         if !offset.is_multiple_of(2) {
             return Err(Error::Unsupported("DTS carrier reset outside word grid"));
         }
         let request = cursor.reset(offset)?;
-        self.packet = Packet::Reserve;
+        self.reader.stage = Packet::Reserve;
         self.look_len = 0;
         self.offset = offset;
         self.last_window_start = offset;
@@ -332,11 +326,6 @@ impl Dts14CarrierReader {
         self.source_end = None;
         self.packets = 0;
         Ok(request)
-    }
-    /// Ends the reader with `error`, dropping the packet it was reading.
-    fn stop(&mut self, error: Error) {
-        self.input.fail_with(error);
-        self.packet = Packet::Reserve;
     }
     /// Reads on, as far as `work` allows. [`Step::Ready`] carries the next packet, and
     /// [`Step::End`] the end of the source once the last packet is returned.
@@ -354,16 +343,9 @@ impl Dts14CarrierReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<Dts14CarrierPacket>> {
-        if let Some(error) = self.input.failure() {
-            return Err(error);
-        }
+        self.reader.healthy()?;
         let result = self.advance(work, cancel);
-        if let Err(error) = result
-            && !retryable(error)
-        {
-            self.stop(error);
-        }
-        result
+        self.reader.keep_error(result)
     }
     fn advance(
         &mut self,
@@ -374,20 +356,20 @@ impl Dts14CarrierReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Packet::Ended(end) = self.packet {
+            if let Packet::Ended(end) = self.reader.stage {
                 return Ok(Step::End(end));
             }
             if work.remaining() == 0 {
                 return Ok(Step::Yield);
             }
-            match &mut self.packet {
+            match &mut self.reader.stage {
                 Packet::Reserve => {
                     if !work.try_charge(1) {
                         return Ok(Step::Yield);
                     }
                     let mut buffer = BudgetVec::new(&self.pool);
                     buffer.try_reserve_exact(self.limits.maximum_packet_bytes.min(128))?;
-                    self.packet = Packet::Body {
+                    self.reader.stage = Packet::Body {
                         buffer,
                         extent: Extent::Unprobed,
                         step: self.after_lookahead(),
@@ -399,7 +381,7 @@ impl Dts14CarrierReader {
                     step,
                 } => match step {
                     BodyStep::Scan => {
-                        match self.input.cursor()?.read_nonempty(
+                        match self.reader.input.cursor()?.read_nonempty(
                             &mut self.look[self.look_len..],
                             work,
                             cancel,
@@ -512,7 +494,7 @@ impl Dts14CarrierReader {
                         if buffer.is_empty()
                             && let Some(end) = self.source_end
                         {
-                            self.packet = Packet::Ended(end);
+                            self.reader.stage = Packet::Ended(end);
                             continue;
                         }
                         if self.packets >= self.limits.maximum_packets {
@@ -522,7 +504,7 @@ impl Dts14CarrierReader {
                         if raw.len() < 6 || !conventional_sync(raw.as_ref(), self.order) {
                             return self.publish(raw, None, Dts14CarrierSyntax::OpaqueCarrier);
                         }
-                        self.packet = Packet::Frozen { raw };
+                        self.reader.stage = Packet::Frozen { raw };
                     }
                 },
                 Packet::Frozen { raw } => {
@@ -542,7 +524,7 @@ impl Dts14CarrierReader {
                             maximum_output_bytes: self.limits.maximum_packet_bytes,
                         },
                     )?;
-                    self.packet = Packet::Unpack { raw, unpacker };
+                    self.reader.stage = Packet::Unpack { raw, unpacker };
                 }
                 Packet::Unpack { raw, unpacker } => {
                     let Some(p) = unpacker.poll(work, cancel)? else {
@@ -591,7 +573,7 @@ impl Dts14CarrierReader {
         payload: Option<Dts14BitPayload>,
         syntax: Dts14CarrierSyntax,
     ) -> Result<Step<Dts14CarrierPacket>> {
-        self.packet = Packet::Reserve;
+        self.reader.stage = Packet::Reserve;
         let next = self
             .offset
             .checked_add(u64::try_from(raw.len()).map_err(|_| Error::Overflow)?)
@@ -599,7 +581,7 @@ impl Dts14CarrierReader {
         let boundary = match self.source_end {
             Some(e) => {
                 debug_assert_eq!(e.offset, next);
-                self.packet = Packet::Ended(e);
+                self.reader.stage = Packet::Ended(e);
                 Dts14CarrierBoundary::ExplicitSourceEnd
             }
             None => Dts14CarrierBoundary::FollowingCarrierSync { offset: next },
@@ -622,7 +604,7 @@ impl Dts14CarrierReader {
     }
     fn identity(&self) -> DtsSourceIdentity {
         DtsSourceIdentity {
-            source: self.input.source(),
+            source: self.reader.input.source(),
             generation: self.generation(),
             offset: self.offset,
         }

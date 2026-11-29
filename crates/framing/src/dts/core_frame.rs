@@ -3,9 +3,9 @@
 //! inside a frame stay unread source bytes.
 use crate::dts::{
     extent::{DtsFrameExtentLimits, probe_extension_substream_extent},
-    reader::source_error,
+    reader::ReaderState,
 };
-use crate::{ReaderInput, freeze_whole, retryable};
+use crate::freeze_whole;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::{BitCursor, BitSource};
 use triergon_core::{
@@ -396,6 +396,12 @@ enum Frame {
     Ended(SourceLocation),
 }
 
+impl Default for Frame {
+    fn default() -> Self {
+        Self::Header(HeaderPart::Sync)
+    }
+}
+
 /// The steps of reading a frame's bytes.
 enum BodyStep {
     Reserve,
@@ -427,9 +433,8 @@ enum CopySource {
 /// byte; the sync check, reading `CPF`, the header probe, the allocation,
 /// completing the frame and returning it cost one unit each.
 pub struct DtsCoreFrameReader {
-    input: ReaderInput,
+    reader: ReaderState<Frame>,
     limits: DtsCoreFrameLimits,
-    frame: Frame,
     /// The frame's header bytes read so far.
     prefix: [u8; 15],
     prefix_len: usize,
@@ -444,7 +449,7 @@ impl std::fmt::Debug for DtsCoreFrameReader {
             .field("position", &self.position())
             .field("generation", &self.generation())
             .field("completed", &self.completed)
-            .field("failure", &self.input.failure())
+            .field("failure", &self.reader.input.failure())
             .finish_non_exhaustive()
     }
 }
@@ -466,9 +471,8 @@ impl DtsCoreFrameReader {
         }
         let cursor = InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?;
         Ok(Self {
-            input: ReaderInput::Open(cursor),
+            reader: ReaderState::new(cursor),
             limits,
-            frame: Frame::Header(HeaderPart::Sync),
             prefix: [0; 15],
             prefix_len: 0,
             frame_offset: 0,
@@ -478,24 +482,24 @@ impl DtsCoreFrameReader {
     /// [`InputToken::generation`] of the token the reader's requests carry.
     /// After an error, that of the last request.
     pub fn generation(&self) -> u64 {
-        self.input.generation()
+        self.reader.input.generation()
     }
     /// Offset in the source of the next byte the reader consumes. After an
     /// error, the offset of the last request.
     pub fn position(&self) -> u64 {
-        self.input.position()
+        self.reader.input.position()
     }
     /// The request for the bytes at [`position`](Self::position), to be answered
     /// with [`provide`](Self::provide), [`finish`](Self::finish) or
     /// [`fail`](Self::fail). After an error, the last request made.
     pub fn request(&self) -> InputRequest {
-        self.input.request()
+        self.reader.input.request()
     }
     /// Answers the current request with `window`, as
     /// [`InputCursor::provide`](triergon_core::InputCursor::provide) does: a refused
     /// window changes nothing. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        self.input.cursor()?.provide(window)
+        self.reader.input.cursor()?.provide(window)
     }
     /// Answers the current request with the end of the source, as
     /// [`InputCursor::finish`](triergon_core::InputCursor::finish) does: a source that
@@ -503,11 +507,7 @@ impl DtsCoreFrameReader {
     /// [`step`](Self::step) then returns `End` once it has read the bytes provided, or
     /// `Truncated` when they end inside a frame.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        let result = self.input.cursor()?.finish(source, token);
-        if result == Err(Error::Truncated) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.reader.finish(source, token)
     }
     /// Answers the current request with a failure, as
     /// [`InputCursor::fail`](triergon_core::InputCursor::fail) does: every later call
@@ -518,15 +518,7 @@ impl DtsCoreFrameReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.cursor()?.fail(source, token, failure)?;
-        self.stop(source_error(failure));
-        Ok(())
-    }
-
-    /// Ends the reader with `error`, dropping the frame it was reading.
-    fn stop(&mut self, error: Error) {
-        self.input.fail_with(error);
-        self.frame = Frame::Header(HeaderPart::Sync);
+        self.reader.fail(source, token, failure)
     }
 
     /// Advances the reader by at most the work left in `work`. `Ready` carries
@@ -536,8 +528,8 @@ impl DtsCoreFrameReader {
     /// Fails with `Cancelled` when `cancel` is set; `Truncated` when the source ends
     /// inside a core or extension; the error of [`probe_core_header`] or
     /// [`probe_extension_substream_extent`] for a header it refuses;
-    /// `Limit` when a frame exceeds `maximum_frame_bytes` or what the pool can hold, and
-    /// when input continues after `maximum_frames` frames; `Backpressure` or
+    /// `Limit` when a frame exceeds `maximum_frame_bytes` or what the pool can hold,
+    /// `Policy` past `maximum_frames` frames, and `Backpressure` or
     /// `Allocation` when the frame's storage cannot be allocated: after these two, and
     /// only these, `step` may be called again; every other error is returned by every
     /// later call.
@@ -546,16 +538,9 @@ impl DtsCoreFrameReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<DtsCoreFrame>> {
-        if let Some(error) = self.input.failure() {
-            return Err(error);
-        }
+        self.reader.healthy()?;
         let result = self.advance(work, cancel);
-        if let Err(error) = result
-            && !retryable(error)
-        {
-            self.stop(error);
-        }
-        result
+        self.reader.keep_error(result)
     }
 
     fn advance(
@@ -567,13 +552,13 @@ impl DtsCoreFrameReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Frame::Ended(end) = self.frame {
+            if let Frame::Ended(end) = self.reader.stage {
                 return Ok(Step::End(end));
             }
             if work.remaining() == 0 {
                 return Ok(Step::Yield);
             }
-            match &mut self.frame {
+            match &mut self.reader.stage {
                 Frame::Header(part) => {
                     let part = *part;
                     if let Some(step) = self.read_header(part, work, cancel)? {
@@ -628,7 +613,7 @@ impl DtsCoreFrameReader {
                             *step = BodyStep::Complete;
                             continue;
                         }
-                        match self.input.cursor()?.read_span(
+                        match self.reader.input.cursor()?.read_span(
                             remaining.min(MAXIMUM_COPY),
                             work,
                             cancel,
@@ -653,12 +638,12 @@ impl DtsCoreFrameReader {
                         work.take(1);
                         let header = *header;
                         let bytes = freeze_whole(buffer)?;
-                        self.frame = Frame::Header(HeaderPart::Sync);
+                        self.reader.stage = Frame::Header(HeaderPart::Sync);
                         return self.publish(header, bytes);
                     }
                 },
                 Frame::ExtensionBody(remaining) => {
-                    match self.input.cursor()?.read_discard(
+                    match self.reader.input.cursor()?.read_discard(
                         (*remaining).min(MAXIMUM_COPY),
                         work,
                         cancel,
@@ -667,7 +652,7 @@ impl DtsCoreFrameReader {
                             *remaining -= count;
                             if *remaining == 0 {
                                 self.prefix_len = 0;
-                                self.frame = Frame::Header(HeaderPart::Sync);
+                                self.reader.stage = Frame::Header(HeaderPart::Sync);
                             }
                         }
                         Step::NeedInput(needed) => return Ok(Step::NeedInput(needed)),
@@ -681,7 +666,7 @@ impl DtsCoreFrameReader {
     }
     #[inline]
     fn check_header(&mut self, part: HeaderPart) -> Result<()> {
-        self.frame = match part {
+        self.reader.stage = match part {
             HeaderPart::Sync
                 if self.completed != 0 && self.prefix[..4] == EXTENSION_SYNC.to_be_bytes() =>
             {
@@ -730,7 +715,7 @@ impl DtsCoreFrameReader {
         if self.prefix_len == 0 {
             self.frame_offset = self.position();
         }
-        match self.input.cursor()?.read_nonempty(
+        match self.reader.input.cursor()?.read_nonempty(
             &mut self.prefix[self.prefix_len..part.end()],
             work,
             cancel,
@@ -739,7 +724,7 @@ impl DtsCoreFrameReader {
                 let count = count.get();
                 self.prefix_len = self.prefix_len.checked_add(count).ok_or(Error::Overflow)?;
                 if self.prefix_len == part.end() {
-                    self.frame = Frame::Check(part);
+                    self.reader.stage = Frame::Check(part);
                 }
                 Ok(None)
             }
@@ -749,7 +734,7 @@ impl DtsCoreFrameReader {
                 if self.prefix_len != 0 {
                     return Err(Error::Truncated);
                 }
-                self.frame = Frame::Ended(end);
+                self.reader.stage = Frame::Ended(end);
                 Ok(Some(Step::End(end)))
             }
         }
@@ -765,7 +750,7 @@ impl DtsCoreFrameReader {
                 maximum: self.limits.maximum_frame_bytes,
             });
         }
-        let pool = self.input.cursor()?.budget();
+        let pool = self.reader.input.cursor()?.budget();
         let owner = header
             .frame_bytes
             .checked_add(Bytes::owner_overhead_bytes())
@@ -789,8 +774,8 @@ impl DtsCoreFrameReader {
     fn publish(&mut self, header: DtsCoreHeader, bytes: Bytes) -> Result<Step<DtsCoreFrame>> {
         debug_assert_eq!(bytes.len(), header.frame_bytes);
         let facts = DtsCoreFrameFacts {
-            source: self.input.source(),
-            generation: self.input.generation(),
+            source: self.reader.input.source(),
+            generation: self.reader.input.generation(),
             offset: self.frame_offset,
             header,
         };
