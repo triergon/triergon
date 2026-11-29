@@ -222,7 +222,9 @@ small tables charged to the `Budget` it was created with (cmap records, CFF
 Private DICTs, variation region scalars, kern subtable records) and, once hinted
 loads need them, the auto-hinter's per-face metrics and scratch and the TrueType
 interpreter's definitions and per-size state, sized by `maxp` as FreeType sizes
-them. An `Outline` charges its points and contour ends to its own budget and
+them. A refused allocation leaves the corresponding function slot available
+when the control value program is retried. An `Outline` charges its points and
+contour ends to its own budget and
 keeps its capacity across glyphs. The auto-hinter stores measured stem widths
 in font units. Latin fitting scales the standard stem width for each size.
 

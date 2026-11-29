@@ -96,8 +96,8 @@ impl Functions {
         if self.defined == self.capacity {
             return Ok(None);
         }
-        self.defined += 1;
         self.others.try_push((number, code)).map_err(|e| e.error)?;
+        self.defined += 1;
         self.others.as_mut_slice()[at..].rotate_right(1);
         Ok(Some(self.others.len() - at))
     }
@@ -1668,4 +1668,29 @@ fn skip(code: &[u8], mut ip: usize, end: usize, target: Skip) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use triergon_core::Budget;
+
+    #[test]
+    fn a_refused_function_allocation_leaves_the_slot_available() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut functions = Functions::new(&budget, 1).unwrap();
+        let code = Code {
+            program: Program::Control,
+            start: 2,
+            end: 3,
+        };
+        let reserved = budget.reserve(budget.available()).unwrap();
+        assert!(matches!(
+            functions.define(1, code),
+            Err(Error::Backpressure { .. })
+        ));
+        drop(reserved);
+        assert_eq!(functions.define(1, code).unwrap(), Some(1));
+        assert_eq!(functions.get(1), Some(code));
+    }
 }
