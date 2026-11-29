@@ -50,7 +50,7 @@ pub(super) fn teletext(
         map.generation(),
         text::Limits::default(),
     );
-    records.record(10, &[receiver.header().len() as u64], receiver.header());
+    records.record(10, &[receiver.header().len() as u64], receiver.header())?;
     let mut drain = |receiver: &mut TeletextTsBridge| -> Result<()> {
         loop {
             match receiver.poll(
@@ -58,7 +58,7 @@ pub(super) fn teletext(
                 &CANCEL,
             )? {
                 TeletextStep::Cue(source) => cue_from(&mut text, source, records)?,
-                TeletextStep::Clear { at } => records.record(11, &[micros(at)?, ABSENT], &[]),
+                TeletextStep::Clear { at } => records.record(11, &[micros(at)?, ABSENT], &[])?,
                 TeletextStep::Refused(error) => {
                     if records.trace {
                         println!("# teletext decoder refused {error:?}");
@@ -168,7 +168,7 @@ impl Captions {
                 },
             },
         )?;
-        records.record(10, &[decoder.header().len() as u64], decoder.header());
+        records.record(10, &[decoder.header().len() as u64], decoder.header())?;
         Ok(Self {
             decoder,
             text: TextBridge::new(pool, source, 0, generation, text::Limits::default()),

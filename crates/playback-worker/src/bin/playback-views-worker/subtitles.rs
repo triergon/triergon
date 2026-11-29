@@ -9,10 +9,6 @@ use triergon_bridge::subtitles::text::{TextBridge, TextSource, TextStep};
 use triergon_core::{
     Budget, Bytes, InputCursor, Rounding, SourceCapabilities, SourceId, Time, TimeBase, WorkBudget,
 };
-use triergon_harness_protocol::{
-    digest::{fold, fold_bytes},
-    hex,
-};
 use triergon_harness_runner::{Outcome, measure_outcome};
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy, psi::DescriptorNamespace};
 use triergon_playback::{
@@ -173,25 +169,15 @@ struct Records {
 }
 
 impl Records {
-    // The shared recorder with an optional stdout writer adds 0.0214% across playback views.
-    fn record(&mut self, kind: u64, words: &[u64], payload: &[u8]) {
-        fold(&mut self.totals.digest, kind);
-        for &word in words {
-            fold(&mut self.totals.digest, word);
-        }
-        fold_bytes(&mut self.totals.digest, payload);
-        self.totals.packets += 1;
-        self.totals.bytes += payload.len() as u64;
+    fn record(&mut self, kind: u64, words: &[u64], payload: &[u8]) -> Result<()> {
         if self.trace {
-            print!("{kind}");
-            for word in words {
-                print!(" {word}");
-            }
-            if !payload.is_empty() {
-                print!(" {}", hex(payload));
-            }
-            println!();
+            let mut output = std::io::stdout().lock();
+            self.totals
+                .record_trace(&mut Some(&mut output), kind, words, payload)?;
+        } else {
+            self.totals.record(kind, words, payload);
         }
+        Ok(())
     }
 
     /// A refused packet adds nothing to the fold: its cue is lost and the track goes on.
@@ -208,25 +194,25 @@ impl Records {
         match self.cue_fold {
             CueFold::Decoded => {
                 let body = cue.decoded_utf8.as_ref().unwrap_or(&cue.input.payload);
-                self.record(1, &[clock[0], clock[1], body.len() as u64], body);
+                self.record(1, &[clock[0], clock[1], body.len() as u64], body)?;
                 for (kind, field) in [(2, &cue.identifier), (3, &cue.settings)] {
                     if let Some(field) = field {
                         let bytes = field.view(&cue.input)?;
-                        self.record(kind, &[bytes.len() as u64], &bytes);
+                        self.record(kind, &[bytes.len() as u64], &bytes)?;
                     }
                 }
             }
             CueFold::Tx3gLines => {
                 let text = cue.decoded_utf8.as_ref().ok_or("tx3g cue without text")?;
                 let lines = tx3g_lines(text);
-                self.record(1, &[clock[0], clock[1], lines.len() as u64], &lines);
+                self.record(1, &[clock[0], clock[1], lines.len() as u64], &lines)?;
             }
             CueFold::MatroskaBlock => {
                 let block = &cue.input.payload;
-                self.record(1, &[clock[0], clock[1], block.len() as u64], block);
+                self.record(1, &[clock[0], clock[1], block.len() as u64], block)?;
                 if let Some(addition) = &cue.input.addition {
                     let bytes = &addition.bytes;
-                    self.record(2, &[addition.id, bytes.len() as u64], bytes);
+                    self.record(2, &[addition.id, bytes.len() as u64], bytes)?;
                 }
             }
         }
@@ -495,7 +481,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 unsupported = Some(*detail);
             }
         }
-        records.record(9, &[u64::from(result.is_err())], &[]);
+        records.record(9, &[u64::from(result.is_err())], &[])?;
         Ok(Outcome {
             totals: records.totals,
             unsupported,

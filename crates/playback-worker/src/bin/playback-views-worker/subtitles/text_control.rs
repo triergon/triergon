@@ -101,7 +101,7 @@ fn check(case: &Case<'_>, pool: &Budget, bytes: &Bytes, trace: bool) -> Result<T
     let source = TextSource::from_output(output).map_err(|failure| failure.error)?;
     validate_source(&source, case.codec, track, generation, payload)?;
     let format = if case.codec == Codec::Tx3g { 1 } else { 2 };
-    records.record(1, &[format, u64::from(refused_event)], &[]);
+    records.record(1, &[format, u64::from(refused_event)], &[])?;
 
     let mut bridge = TextBridge::new(pool, ID, track, generation, text::Limits::default());
     bridge
@@ -126,7 +126,7 @@ fn check(case: &Case<'_>, pool: &Budget, bytes: &Bytes, trace: bool) -> Result<T
     if !matches!(step(&mut bridge)?, TextStep::Finished) {
         return Err("reset did not discard the pending text packet".into());
     }
-    records.record(2, &[1], &[]);
+    records.record(2, &[1], &[])?;
 
     bridge.reset(generation);
     bridge.provide(source).map_err(|failure| failure.error)?;
@@ -140,7 +140,7 @@ fn check(case: &Case<'_>, pool: &Budget, bytes: &Bytes, trace: bool) -> Result<T
     {
         return Err("restarted text bridge changed the packet or cue count".into());
     }
-    records.record(3, &[1], &[]);
+    records.record(3, &[1], &[])?;
 
     let mut input = output.cue.input;
     input.generation = new_generation;
@@ -162,7 +162,7 @@ fn check(case: &Case<'_>, pool: &Budget, bytes: &Bytes, trace: bool) -> Result<T
     {
         return Err("document lost its input identity".into());
     }
-    records.record(4, &[output.cue.input.sequence], &[]);
+    records.record(4, &[output.cue.input.sequence], &[])?;
     Ok(records.totals)
 }
 

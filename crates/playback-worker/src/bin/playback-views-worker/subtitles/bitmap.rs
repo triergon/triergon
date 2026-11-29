@@ -40,8 +40,8 @@ fn clock(clock: Clock, pts: Option<i64>) -> Result<u64> {
         .map_or(ABSENT, |value| value as u64))
 }
 
-fn picture(records: &mut Records, pts: u64, start: u64, end: u64, rectangles: usize) {
-    records.record(4, &[pts, start, end, rectangles as u64], &[]);
+fn picture(records: &mut Records, pts: u64, start: u64, end: u64, rectangles: usize) -> Result<()> {
+    records.record(4, &[pts, start, end, rectangles as u64], &[])
 }
 
 fn rectangle(
@@ -50,7 +50,7 @@ fn rectangle(
     forced: bool,
     palette: &[u32],
     rows: impl IntoIterator<Item = impl AsRef<[u8]>>,
-) {
+) -> Result<()> {
     let [x, y, width, height] = geometry;
     records.record(
         5,
@@ -63,13 +63,14 @@ fn rectangle(
             palette.len() as u64,
         ],
         &[],
-    );
+    )?;
     for &color in palette {
-        records.record(6, &[u64::from(color)], &[]);
+        records.record(6, &[u64::from(color)], &[])?;
     }
     for row in rows {
-        records.record(8, &[row.as_ref().len() as u64], row.as_ref());
+        records.record(8, &[row.as_ref().len() as u64], row.as_ref())?;
     }
+    Ok(())
 }
 
 fn pgs_receiver<M>(
@@ -197,7 +198,7 @@ fn projected_pgs<M>(
             clock(input.clock, input.duration)?,
         ],
         &input.raw,
-    );
+    )?;
     pgs(bridge, input, records)
 }
 
@@ -216,7 +217,7 @@ fn drain_pgs<M>(bridge: &mut PgsBridge<M>, records: &mut Records) -> Result<()> 
                         0,
                         ABSENT,
                         event.rectangles().len(),
-                    );
+                    )?;
                     for rect in event.rectangles() {
                         let stride = usize::from(rect.stride);
                         let width = usize::from(rect.width);
@@ -234,7 +235,7 @@ fn drain_pgs<M>(bridge: &mut PgsBridge<M>, records: &mut Records) -> Result<()> 
                             rect.forced,
                             rect.palette(),
                             rows,
-                        );
+                        )?;
                     }
                 }
             }
@@ -326,14 +327,14 @@ fn dvd<M>(bridge: &mut DvdReceiver<M>, input: BitmapInput<M>, records: &mut Reco
                         u64::from(p.start_ms),
                         u64::from(p.end_ms),
                         1,
-                    );
+                    )?;
                     rectangle(
                         records,
                         [p.x.into(), p.y.into(), p.width.into(), p.height.into()],
                         p.forced,
                         p.palette(),
                         (0..p.height).filter_map(|y| p.row(y)),
-                    );
+                    )?;
                 }
                 return Ok(());
             }
@@ -343,7 +344,7 @@ fn dvd<M>(bridge: &mut DvdReceiver<M>, input: BitmapInput<M>, records: &mut Reco
     }
 }
 
-fn dvb(records: &mut Records, action: DvbQueueAction<'_>) {
+fn dvb(records: &mut Records, action: DvbQueueAction<'_>) -> Result<()> {
     match action {
         DvbQueueAction::Clear { at_ns } => picture(records, (at_ns / 1000) as u64, 0, ABSENT, 0),
         DvbQueueAction::Show(view) => {
@@ -353,7 +354,7 @@ fn dvb(records: &mut Records, action: DvbQueueAction<'_>) {
                 0,
                 ABSENT,
                 view.rectangles().count(),
-            );
+            )?;
             for rect in view.rectangles() {
                 let width = usize::from(rect.width);
                 rectangle(
@@ -367,8 +368,9 @@ fn dvb(records: &mut Records, action: DvbQueueAction<'_>) {
                     false,
                     rect.palette,
                     rect.pixels.chunks(width.max(1)),
-                );
+                )?;
             }
+            Ok(())
         }
     }
 }
@@ -390,10 +392,7 @@ fn mkv_dvb(
             &CANCEL,
         )? {
             MatroskaDvbStep::Yield => {}
-            MatroskaDvbStep::Action(action) => {
-                dvb(records, action);
-                return Ok(());
-            }
+            MatroskaDvbStep::Action(action) => return dvb(records, action),
             MatroskaDvbStep::Decoded => return Ok(()),
             MatroskaDvbStep::Refused(error) => {
                 if records.trace {
@@ -690,7 +689,7 @@ fn ts_dvb(case: &Case<'_>, player: &mut Player<ByteSource>, records: &mut Record
                     &CANCEL,
                 )? {
                     DvbStep::Yield => {}
-                    DvbStep::Action(action) => dvb(records, action),
+                    DvbStep::Action(action) => dvb(records, action)?,
                     DvbStep::Refused(error) => {
                         if records.trace {
                             println!("# DVB decoder refused {error:?}");
