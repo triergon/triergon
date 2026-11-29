@@ -70,7 +70,7 @@ fn verifies_the_unpacked_tree_against_the_archive() {
     tar.extend(b"int a;");
     tar.resize(1024, 0);
     tar.extend([0; 1024]);
-    let deflated = crate::zlib::compress(&tar, 6, crate::zlib::Strategy::Default).unwrap();
+    let deflated = crate::zlib::compress(&tar, 0, crate::zlib::Strategy::Default).unwrap();
     let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
     gz.extend_from_slice(&deflated[2..deflated.len() - 4]);
     gz.extend(crate::zlib::crc32(&tar).to_le_bytes());
