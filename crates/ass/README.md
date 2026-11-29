@@ -189,7 +189,9 @@ selective style overrides), in the frame and storage size and margins of its
   selected for a character its text charmap does not map is tried through each
   of its charmaps in turn, as libass tries it; that retry is
   `Error::Unsupported` for a face with charmaps `triergon-font` does not read,
-  as is a lookup through a charmap whose codes libass converts.
+  as is a lookup through a charmap whose codes libass converts. Allocation
+  and budget errors while opening attached or embedded fonts propagate.
+  Refused embedded registration can be retried with the same script.
 - **Shaping.** Scripts per character, runs of one face, script and style,
   FriBidi levels per run (or per paragraph for `\fe-1`), and OpenType shaping of
   each run with libass's font functions and features through `triergon-shape`.

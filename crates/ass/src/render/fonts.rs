@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use triergon_core::{Budget, BudgetVec, Bytes, Reservation, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Bytes, Error, Reservation, Result, WorkBudget};
 use triergon_font::compat::libass::{self, FaceInfo, Request, select};
 use triergon_font::{Charmap, Font, GlyphId, Limits};
 
@@ -242,19 +242,37 @@ impl Library {
         if registered >= fonts.len() {
             return Ok(());
         }
-        for font in &fonts[registered..] {
-            self.register(&font.data)?;
+        let (faces, uid, charge) = (self.faces.len(), self.next_uid, self.charge.bytes());
+        let result = (|| {
+            for font in &fonts[registered..] {
+                self.register(&font.data)?;
+            }
+            if registered == 0 {
+                self.charge
+                    .resize_to(self.charge.bytes().saturating_add(ENTRY_BYTES))?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.faces.truncate(faces);
+            self.next_uid = uid;
+            self.charge.resize_to(charge)?;
+            return Err(error);
         }
         self.embedded.insert(script, fonts.len());
-        self.charge_entries()
+        Ok(())
     }
 
     /// Every face of `file` that opens and has a family name.
     fn register(&mut self, file: &Bytes) -> Result<()> {
         let count = Font::face_count(file).unwrap_or(1);
         for index in 0..count {
-            let Ok(font) = Font::new(file.clone(), index, &self.budget, self.limits) else {
-                continue;
+            let font = match Font::new(file.clone(), index, &self.budget, self.limits) {
+                Ok(font) => font,
+                Err(error @ (Error::Allocation | Error::Backpressure(_) | Error::Limit { .. })) => {
+                    return Err(error);
+                }
+                Err(_) => continue,
             };
             if !FaceInfo::new(&font).has_family_name() {
                 continue;
@@ -528,6 +546,26 @@ mod tests {
         drop(blocker);
         let previous = budget.used();
         assert_eq!(library.font(&desc, &mut work), Ok(None));
+        assert!(budget.used() > previous);
+    }
+
+    #[test]
+    fn refused_embedded_registration_can_be_retried() {
+        let budget = Budget::new(4096).unwrap();
+        let mut library = Library::new(&budget, &Fonts::default()).unwrap();
+        let bytes = triergon_core::Bytes::copy_from_slice(&budget, b"Invalid").unwrap();
+        let fonts = [crate::EmbeddedFont {
+            name: bytes.clone(),
+            data: bytes,
+        }];
+        let blocker = budget.reserve(budget.available()).unwrap();
+        assert!(library.register_embedded(5, &fonts).is_err());
+        assert!(!library.embedded.contains_key(&5));
+
+        drop(blocker);
+        let previous = budget.used();
+        library.register_embedded(5, &fonts).unwrap();
+        assert_eq!(library.embedded.get(&5), Some(&1));
         assert!(budget.used() > previous);
     }
 
