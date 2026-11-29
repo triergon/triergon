@@ -3,12 +3,12 @@ use std::io::{Cursor, Write};
 use std::sync::atomic::AtomicBool;
 use triergon::{
     AnyPacket, AnyReader, Budget, Bytes, ContainerReader, Error, PacketInfo, SourceId, Time,
-    WorkBudget,
+    TimeBase, WorkBudget,
 };
-use triergon_subtitles::context;
 use triergon_subtitles::text::{
     Addition, Cue, Encoding, Extractor, Format, Input, Limits, RawClock, Status, Timing,
 };
+use triergon_subtitles::{PacketClock, context};
 
 use triergon_harness_runner::{Operation, Totals};
 
@@ -179,14 +179,12 @@ fn time(value: &OsString) -> Result<Option<Time>, String> {
 }
 
 fn decode_hex(data: &str) -> Result<Vec<u8>, String> {
-    data.as_bytes()
-        .as_chunks::<2>()
-        .1
-        .is_empty()
-        .then_some(())
-        .ok_or("odd hex length")?;
-    data.as_bytes()
-        .chunks_exact(2)
+    let (pairs, remainder) = data.as_bytes().as_chunks::<2>();
+    if !remainder.is_empty() {
+        return Err("odd hex length".into());
+    }
+    pairs
+        .iter()
         .map(|pair| {
             let pair = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
             u8::from_str_radix(pair, 16).map_err(|error| error.to_string())
@@ -273,6 +271,40 @@ fn source_fields(records: &mut Records<'_, '_>, cue: &Cue) -> Result<(), String>
     Ok(())
 }
 
+/// Packet times in the container's ticks, with Matroska times converted
+/// from nanoseconds back to the segment's ticks.
+pub(super) fn packet_clock(
+    reader: &AnyReader,
+    packet: &AnyPacket,
+) -> triergon::Result<PacketClock<i64, TimeBase>> {
+    let (timebase, divisor) = if let AnyReader::Matroska(mkv) = reader {
+        let scale = mkv.timestamp_scale_ns();
+        (
+            TimeBase::new(scale, 1_000_000_000)?,
+            i64::try_from(scale).map_err(|_| Error::Overflow)?,
+        )
+    } else {
+        (packet.time_base(), 1)
+    };
+    let to_ticks = |value: Option<i64>| value.map(|ticks| ticks.div_euclid(divisor));
+    Ok(PacketClock {
+        timebase,
+        pts: to_ticks(packet.pts()),
+        dts: to_ticks(packet.dts()),
+        duration: to_ticks(packet.duration()),
+    })
+}
+
+pub(super) fn packet_timing(clock: PacketClock<i64, TimeBase>) -> triergon::Result<Timing> {
+    Timing::from_ticks(RawClock {
+        numerator: clock.timebase.numerator(),
+        denominator: clock.timebase.denominator(),
+        pts_ticks: clock.pts.map(i128::from),
+        dts_ticks: clock.dts.map(i128::from),
+        duration_ticks: clock.duration.map(i128::from),
+    })
+}
+
 fn demux_extract(
     records: &mut Records<'_, '_>,
     input: &[u8],
@@ -313,35 +345,20 @@ fn demux_extract(
         let payload =
             Bytes::copy_from_slice(pool, packet.payload()).map_err(|error| error.to_string())?;
         let mut source = packet_input(payload, format);
-        let mut base = packet.time_base();
-        let mut pts = packet.pts();
-        let mut duration = packet.duration();
-        if let (AnyReader::Matroska(mkv), AnyPacket::Matroska(packet)) = (reader.reader(), &packet)
+        let mut clock =
+            packet_clock(reader.reader(), &packet).map_err(|error| error.to_string())?;
+        clock.dts = None;
+        if let AnyPacket::Matroska(packet) = &packet
+            && let Some(group) = &packet.group
+            && let Some(addition) = group.additions().find(|addition| addition.id() == 1)
         {
-            let scale = mkv.timestamp_scale_ns();
-            let divisor = i64::try_from(scale).map_err(|error| error.to_string())?;
-            base =
-                triergon::TimeBase::new(scale, 1_000_000_000).map_err(|error| error.to_string())?;
-            pts = pts.map(|ns| ns.div_euclid(divisor));
-            duration = duration.map(|ns| ns.div_euclid(divisor));
-            if let Some(group) = &packet.group
-                && let Some(addition) = group.additions().find(|addition| addition.id() == 1)
-            {
-                source.addition = Some(Addition {
-                    id: addition.id(),
-                    bytes: Bytes::copy_from_slice(pool, addition.data())
-                        .map_err(|error| error.to_string())?,
-                });
-            }
+            source.addition = Some(Addition {
+                id: addition.id(),
+                bytes: Bytes::copy_from_slice(pool, addition.data())
+                    .map_err(|error| error.to_string())?,
+            });
         }
-        source.timing = Timing::from_ticks(RawClock {
-            numerator: base.numerator(),
-            denominator: base.denominator(),
-            pts_ticks: pts.map(i128::from),
-            dts_ticks: None,
-            duration_ticks: duration.map(i128::from),
-        })
-        .map_err(|error| error.to_string())?;
+        source.timing = packet_timing(clock).map_err(|error| error.to_string())?;
         let Ok(cue) = extract(pool, source, Limits::default()) else {
             records.row(8, &[ordinal], &[])?;
             ordinal += 1;
