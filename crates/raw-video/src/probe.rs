@@ -2,6 +2,7 @@
 
 use super::RawVideoSource;
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_bitstream::nonzero_prefix_len;
 use triergon_core::signature::{
     self, CAPTURE_SIGNATURE_BYTES, Container, Policy, Selection, TransportSync,
     select_displaced_transport,
@@ -9,7 +10,7 @@ use triergon_core::signature::{
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Result,
-    SourceCapabilities, SourceId, Step, WorkBudget, nonzero_prefix_len,
+    SourceCapabilities, SourceId, Step, WorkBudget,
 };
 use triergon_framing::nal::{Codec, NalHeader, RawAnnexBLimits, RawAnnexBReader};
 use triergon_framing::{avc, hevc};

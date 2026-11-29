@@ -7,6 +7,9 @@ plain values, so a caller chooses its own error type and text.
 
 ## Decode loops
 
+`nonzero_prefix_len` returns the number of bytes before the first zero byte
+in a prefix scanned for byte-stream start codes.
+
 [`BitReader`] and [`CachedBitReader`] read MSB-first bits of a slice and yield zeros past
 what they can reach, so a decoder polls [`Reader::overrun`] at syntax boundaries instead
 of branching on every field. They share every method and differ in how they reach the

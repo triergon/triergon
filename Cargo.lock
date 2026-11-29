@@ -469,6 +469,7 @@ dependencies = [
 name = "triergon-raw-video"
 version = "0.0.0"
 dependencies = [
+ "triergon-bitstream",
  "triergon-core",
  "triergon-framing",
 ]

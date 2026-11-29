@@ -4,10 +4,10 @@ use super::{AnnexBPrefix, NalFacts, NalUnit, ReaderLimits};
 use crate::nal::{ANNEX_B_LEADING_BYTES, Codec, NalHeader};
 use crate::{freeze_whole, retryable};
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_bitstream::nonzero_prefix_len;
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
     SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
-    nonzero_prefix_len,
 };
 
 /// The prefix fields before a start code is read.
