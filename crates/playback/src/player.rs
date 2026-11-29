@@ -127,7 +127,7 @@ pub enum Delivery {
     UnknownTime,
 }
 /// Matches outputs by source, pool, session, epoch and generation.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct OutputScope {
     source: triergon_core::SourceId,
     pool: Budget,
@@ -140,22 +140,19 @@ impl OutputScope {
     /// Whether `output` belongs to this scope.
     #[inline]
     pub fn matches(&self, output: &Output) -> bool {
-        self.source == output.source
-            && self.session == output.session
-            && self.epoch == output.epoch
-            && self.generation == output.generation
-            && self.pool.same_pool(output.pool())
+        let scope = &output.scope;
+        self.source == scope.source
+            && self.session == scope.session
+            && self.epoch == scope.epoch
+            && self.generation == scope.generation
+            && self.pool.same_pool(&scope.pool)
     }
 }
 
 /// An event with its delivery decision and playback scope.
 #[derive(Debug)]
 pub struct Output {
-    source: triergon_core::SourceId,
-    pool: Budget,
-    session: u64,
-    epoch: u64,
-    generation: u64,
+    scope: OutputScope,
     event: Event,
     delivery: Delivery,
     bytes: usize,
@@ -168,13 +165,7 @@ impl Output {
             return None;
         };
         Some(MatroskaReplayOutput {
-            scope: OutputScope {
-                source: self.source,
-                pool: self.pool,
-                session: self.session,
-                epoch: self.epoch,
-                generation: self.generation,
-            },
+            scope: self.scope,
             event,
             delivery: self.delivery,
             bytes: self.bytes,
@@ -184,7 +175,7 @@ impl Output {
     /// The source the output came from.
     #[inline]
     pub fn source_id(&self) -> triergon_core::SourceId {
-        self.source
+        self.scope.source
     }
     /// Whether the output's storage is charged to `pool`.
     #[inline]
@@ -193,19 +184,13 @@ impl Output {
     }
     /// The budget the output's storage is charged to.
     pub fn pool(&self) -> &Budget {
-        &self.pool
+        &self.scope.pool
     }
 
     /// The playback state this output belongs to.
     #[inline]
     pub fn scope(&self) -> OutputScope {
-        OutputScope {
-            source: self.source,
-            pool: self.pool().clone(),
-            session: self.session,
-            epoch: self.epoch,
-            generation: self.generation,
-        }
+        self.scope.clone()
     }
     /// The event.
     #[inline]
@@ -225,12 +210,12 @@ impl Output {
     /// The delivery epoch; each seek and selection change starts a new one.
     #[inline]
     pub fn epoch(&self) -> u64 {
-        self.epoch
+        self.scope.epoch
     }
     /// The input generation the output was read in.
     #[inline]
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.scope.generation
     }
     /// Takes the event.
     #[inline]
@@ -253,11 +238,7 @@ impl MatroskaReplayOutput {
     /// The output again, for delivery.
     pub fn into_output(self) -> Output {
         Output {
-            source: self.scope.source,
-            pool: self.scope.pool,
-            session: self.scope.session,
-            epoch: self.scope.epoch,
-            generation: self.scope.generation,
+            scope: self.scope,
             event: Event::Matroska(self.event),
             delivery: self.delivery,
             bytes: self.bytes,
@@ -532,9 +513,9 @@ impl<S: Source> Player<S> {
             self.state,
             State::Stopped | State::Cancelled | State::Failed
         ) && self.pool.same_pool(output.pool())
-            && self.session == output.session
-            && self.generation == output.generation
-            && self.epoch == output.epoch
+            && self.session == output.scope.session
+            && self.generation == output.scope.generation
+            && self.epoch == output.scope.epoch
     }
     /// Whether `output` is current and the player is not paused.
     pub fn may_deliver(&self, output: &Output) -> bool {
@@ -1495,11 +1476,13 @@ impl<S: Source> Player<S> {
             &mut self.queue.as_mut_slice()[at]
         };
         *destination = Some(Output {
-            source,
-            pool: self.pool.clone(),
-            session: self.session,
-            epoch: self.epoch,
-            generation: self.generation,
+            scope: OutputScope {
+                source,
+                pool: self.pool.clone(),
+                session: self.session,
+                epoch: self.epoch,
+                generation: self.generation,
+            },
             event,
             delivery,
             bytes,
