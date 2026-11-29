@@ -1,7 +1,7 @@
 //! Frame buffers, per-picture motion storage, the frame stores of the decoded picture
 //! buffer, and fixed-size views of their rows.
 
-use std::num::NonZeroU8;
+use std::num::{NonZeroU8, NonZeroU32};
 use triergon_codec::{Budget, BudgetVec, Error};
 use triergon_framing::picture_output::Parity;
 
@@ -47,8 +47,7 @@ pub(crate) struct Motion {
     /// stream with direct_8x8_inference_flag, whose co-located blocks are always corners).
     pub(crate) corners: bool,
     pub(crate) ref_idx: [BudgetVec<RefIndex>; 2],
-    // Encoding both reference arrays as niche options adds 0.059229% instructions on interlaced AVC.
-    pub(crate) ref_id: [BudgetVec<i32>; 2],
+    pub(crate) ref_id: [BudgetVec<RefIdentity>; 2],
     /// Per MB: bit 0 intra, bit 1 field macroblock.
     pub(crate) mb_flags: BudgetVec<MacroblockFlags>,
     pub(crate) mbs: usize,
@@ -74,6 +73,28 @@ impl RefIndex {
     #[inline(always)]
     pub(crate) const fn is_unused(self) -> bool {
         self.0.is_none()
+    }
+}
+
+/// Identity of a reference frame or field, with zero in storage for an unused list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct RefIdentity(Option<NonZeroU32>);
+
+impl RefIdentity {
+    #[inline(always)]
+    pub(crate) const fn from_signed(id: i32) -> Self {
+        Self(NonZeroU32::new((id as u32).wrapping_add(1)))
+    }
+
+    #[inline(always)]
+    pub(crate) fn signed(self) -> i32 {
+        self.0.map_or(0, NonZeroU32::get).wrapping_sub(1) as i32
+    }
+
+    #[inline(always)]
+    pub(crate) const fn is_used(self) -> bool {
+        self.0.is_some()
     }
 }
 
@@ -129,8 +150,8 @@ impl Motion {
                 BudgetVec::try_filled(&budget, RefIndex::default(), blocks)?,
             ],
             ref_id: [
-                BudgetVec::try_filled(&budget, -1, blocks)?,
-                BudgetVec::try_filled(&budget, -1, blocks)?,
+                BudgetVec::try_filled(&budget, RefIdentity::default(), blocks)?,
+                BudgetVec::try_filled(&budget, RefIdentity::default(), blocks)?,
             ],
             mb_flags: BudgetVec::try_filled(&budget, MacroblockFlags::default(), mbs)?,
             mbs,

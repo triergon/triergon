@@ -2,7 +2,7 @@
 //! its slices are reconstructed. Supports frames, field pictures and MBAFF frames.
 
 use crate::mbinfo::{MbInfo, MbWidth, SliceDbk};
-use crate::picture::{FrameBuf, Motion, Structure, array, array_mut, copied};
+use crate::picture::{FrameBuf, Motion, RefIdentity, Structure, array, array_mut, copied};
 use crate::slicedec::CurPic;
 use crate::tables::{ALPHA, BETA, TC0};
 use core::num::{NonZeroI32, NonZeroU16};
@@ -92,28 +92,31 @@ struct BsCtx<'a> {
 struct Uni {
     /// The first reference identifier with its sign bit flipped, leaving zero for no summary.
     first: NonZeroI32,
-    second: i32,
+    second: RefIdentity,
     mv: [[i16; 2]; 2],
 }
 
 impl Uni {
     #[inline(always)]
-    fn ids(self) -> [i32; 2] {
-        [self.first.get() ^ i32::MIN, self.second]
+    fn ids(self) -> [RefIdentity; 2] {
+        [
+            RefIdentity::from_signed(self.first.get() ^ i32::MIN),
+            self.second,
+        ]
     }
 }
 
 #[inline]
 fn uniform_motion(m: &Motion, q: usize) -> Option<Uni> {
-    let mut rid = [-1; 2];
+    let mut rid = [RefIdentity::default(); 2];
     let mut motion = [[0; 2]; 2];
     for l in 0..2 {
-        let r: &[i32; 4] = array(&m.ref_id[l], q * 4);
+        let r: &[RefIdentity; 4] = array(&m.ref_id[l], q * 4);
         if r[1] != r[0] || r[2] != r[0] || r[3] != r[0] {
             return None;
         }
         rid[l] = r[0];
-        if r[0] >= 0 {
+        if r[0].is_used() {
             let mv: &[[i16; 2]; 16] = array(&m.mv[l], q * 16);
             if mv.iter().any(|v| *v != mv[0]) {
                 return None;
@@ -122,7 +125,7 @@ fn uniform_motion(m: &Motion, q: usize) -> Option<Uni> {
         }
     }
     Some(Uni {
-        first: NonZeroI32::new(rid[0] ^ i32::MIN)?,
+        first: NonZeroI32::new(rid[0].signed() ^ i32::MIN)?,
         second: rid[1],
         mv: motion,
     })
@@ -168,10 +171,10 @@ impl BsCtx<'_> {
         let mvp1: &[[i16; 2]; 16] = array(&m.mv[1], p * 16);
         let mvq0: &[[i16; 2]; 16] = array(&m.mv[0], q * 16);
         let mvq1: &[[i16; 2]; 16] = array(&m.mv[1], q * 16);
-        let rp0: &[i32; 4] = array(&m.ref_id[0], p * 4);
-        let rp1: &[i32; 4] = array(&m.ref_id[1], p * 4);
-        let rq0: &[i32; 4] = array(&m.ref_id[0], q * 4);
-        let rq1: &[i32; 4] = array(&m.ref_id[1], q * 4);
+        let rp0: &[RefIdentity; 4] = array(&m.ref_id[0], p * 4);
+        let rp1: &[RefIdentity; 4] = array(&m.ref_id[1], p * 4);
+        let rq0: &[RefIdentity; 4] = array(&m.ref_id[0], q * 4);
+        let rq1: &[RefIdentity; 4] = array(&m.ref_id[1], q * 4);
         let mut out = [0u8; 4];
         for k in 0..4 {
             let (a, b) = (pb[k] & 15, qb[k] & 15);
@@ -820,24 +823,30 @@ fn advance(pic: &mut CurPic, all: bool) {
 /// bS = 1 / 0 decision from motion data (8.7.2.1, the "different reference pictures or motion
 /// vectors" conditions) for two blocks that are not intra and have no coefficients.
 #[inline(always)]
-fn motion_bs(rp: [i32; 2], mp: [[i16; 2]; 2], rq: [i32; 2], mq: [[i16; 2]; 2], limy: i32) -> u8 {
+fn motion_bs(
+    rp: [RefIdentity; 2],
+    mp: [[i16; 2]; 2],
+    rq: [RefIdentity; 2],
+    mq: [[i16; 2]; 2],
+    limy: i32,
+) -> u8 {
     let diff = |a: [i16; 2], b: [i16; 2]| -> bool {
         (a[0] as i32 - b[0] as i32).abs() >= 4 || (a[1] as i32 - b[1] as i32).abs() >= limy
     };
-    let np = (rp[0] >= 0) as u8 + (rp[1] >= 0) as u8;
-    let nq = (rq[0] >= 0) as u8 + (rq[1] >= 0) as u8;
+    let np = (rp[0].is_used()) as u8 + (rp[1].is_used()) as u8;
+    let nq = (rq[0].is_used()) as u8 + (rq[1].is_used()) as u8;
     if np != nq {
         return 1;
     }
     match np {
         0 => 0,
         1 => {
-            let (r1, m1) = if rp[0] >= 0 {
+            let (r1, m1) = if rp[0].is_used() {
                 (rp[0], mp[0])
             } else {
                 (rp[1], mp[1])
             };
-            let (r2, m2) = if rq[0] >= 0 {
+            let (r2, m2) = if rq[0].is_used() {
                 (rq[0], mq[0])
             } else {
                 (rq[1], mq[1])
@@ -869,8 +878,8 @@ fn internal_bs(ctx: &BsCtx<'_>, q: usize, t8: bool) -> ([[u8; 4]; 4], [[u8; 4]; 
     let mq = &ctx.mbs[q];
     let nz = u32::from(mq.nzmask.0);
     let m = ctx.motion;
-    let r0: [i32; 4] = copied(&m.ref_id[0], q * 4);
-    let r1: [i32; 4] = copied(&m.ref_id[1], q * 4);
+    let r0: [RefIdentity; 4] = copied(&m.ref_id[0], q * 4);
+    let r1: [RefIdentity; 4] = copied(&m.ref_id[1], q * 4);
     let mv0: [[i16; 2]; 16] = copied(&m.mv[0], q * 16);
     let mv1: [[i16; 2]; 16] = copied(&m.mv[1], q * 16);
     let limy = if mq.field || ctx.field_pic { 2 } else { 4 };

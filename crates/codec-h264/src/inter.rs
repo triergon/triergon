@@ -7,7 +7,8 @@ use crate::mc::{
     NARROW_IN_SCRATCH, PlaneRef, chroma_mc, luma_mc, weight_bi, weight_bi_narrow, weight_uni,
 };
 use crate::picture::{
-    Coding, Field, FrameBuf, MacroblockFlags, Motion, RefIndex, RefPic, Structure, ref_id,
+    Coding, Field, FrameBuf, MacroblockFlags, Motion, RefIdentity, RefIndex, RefPic, Structure,
+    ref_id,
 };
 use crate::slicedec::{MbGeom, MbMotion, SliceCtx, SliceDecoder, SpatialMotion, Wp};
 use crate::tables::{B_SUB_TYPES, SUB_PARTS};
@@ -58,7 +59,7 @@ impl Colocated {
         Ok(Self {
             vector: motion.mv_at(list, mb, b4).map(i32::from),
             ref_idx,
-            ref_id: motion.ref_id[list][b8],
+            ref_id: motion.ref_id[list][b8].signed(),
             scale,
         })
     }
@@ -250,7 +251,7 @@ impl SliceDecoder<'_> {
         };
         let m = &mut self.pic.motion;
         m.ref_idx[list][cur * 4 + b8] = RefIndex::from_signed(r);
-        m.ref_id[list][cur * 4 + b8] = id;
+        m.ref_id[list][cur * 4 + b8] = RefIdentity::from_signed(id);
     }
 
     /// Reference picture for refIdx (field MBs in MBAFF index the derived field list).
@@ -295,7 +296,7 @@ impl SliceDecoder<'_> {
         for l in 0..2 {
             for b8 in 0..4 {
                 self.pic.motion.ref_idx[l][cur * 4 + b8] = RefIndex::default();
-                self.pic.motion.ref_id[l][cur * 4 + b8] = -1;
+                self.pic.motion.ref_id[l][cur * 4 + b8] = RefIdentity::default();
             }
             self.pic.motion.mv[l][cur * 16..cur * 16 + 16].fill([0, 0]);
         }
@@ -526,7 +527,7 @@ impl SliceDecoder<'_> {
             };
             let m = &mut self.pic.motion;
             m.ref_idx[list][cur * 4..cur * 4 + 4].fill(RefIndex::from_signed(refs[list]));
-            m.ref_id[list][cur * 4..cur * 4 + 4].fill(id);
+            m.ref_id[list][cur * 4..cur * 4 + 4].fill(RefIdentity::from_signed(id));
         }
         if zero || (refs[0] < 0 && refs[1] < 0) {
             self.mb_motion = Some(MbMotion {
