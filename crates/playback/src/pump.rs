@@ -392,20 +392,16 @@ impl<S: Source, T: Sink> Pump<S, T> {
             Run::Ended => return self.complete(w),
             Run::Running => {}
         }
-        if let Some(feed) = self.pending.as_ref() {
-            let player = &self.player;
-            if !player.current(&feed.output) {
-                self.pending = None;
+        if let Some(feed) = self.pending.take() {
+            if !self.player.current(&feed.output) {
                 return Err(Error::Invalid("retired producer output"));
             }
             let Some(slot) = self.credits.as_slice().iter().position(Option::is_none) else {
+                self.pending = Some(feed);
                 return self.complete(w);
             };
-            if !w.try_charge(1) {
-                return Ok(PumpStep::Yield);
-            }
+            w.try_charge(1);
             let token = feed.token.clone();
-            let feed = self.pending.take().ok_or(Error::Closed)?;
             match self.sink.as_mut().ok_or(Error::Closed)?.submit(feed) {
                 Submission::Accepted(receipt) if receipt == token => {
                     self.credits.as_mut_slice()[slot] = Some(token);
