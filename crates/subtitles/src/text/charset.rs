@@ -207,10 +207,7 @@ impl CharsetJob {
         .into_iter()
         .filter_map(|(v, m)| v.map(|b| (b, m)))
         {
-            if !bytes.belongs_to(pool) {
-                return Err(Error::ForeignPool);
-            }
-            crate::bound_bytes(bytes.len(), maximum)?;
+            super::check_bytes(pool, bytes, maximum)?;
         }
         let range = 0..source.len();
         Ok(Self {

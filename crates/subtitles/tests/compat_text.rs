@@ -595,6 +595,62 @@ fn ass_charset_labels_open_and_convert_as_the_receiver_does() {
 }
 
 #[test]
+fn ass_checks_the_header_and_unconverted_packet_limits() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let other = Budget::new(1 << 20).unwrap();
+    let limits = ass::Limits {
+        max_config_bytes: 1,
+        max_label_bytes: 3,
+        max_input_bytes: 3,
+        max_decoded_bytes: 2,
+        ..ass::Limits::default()
+    };
+    let options = ass::Options::default();
+    let owned = |bytes| Bytes::copy_from_slice(&pool, bytes).unwrap();
+    let foreign = Bytes::copy_from_slice(&other, b"a").unwrap();
+    assert!(matches!(
+        ass::Decoder::new(&pool, Some(&foreign), None, options, limits),
+        Err(Error::ForeignPool)
+    ));
+    assert!(matches!(
+        ass::Decoder::new(&pool, Some(&owned(b"ab")), None, options, limits),
+        Err(Error::Limit {
+            requested: 2,
+            maximum: 1
+        })
+    ));
+    assert!(matches!(
+        ass::Decoder::new(&pool, None, Some(&owned(b"big5")), options, limits),
+        Err(Error::Limit {
+            requested: 4,
+            maximum: 3
+        })
+    ));
+    let mut decoder = ass::Decoder::new(&pool, None, None, options, limits).unwrap();
+    let clock = ass::Clock::default();
+    assert_eq!(decoder.provide(&foreign, clock), Err(Error::ForeignPool));
+    assert_eq!(
+        decoder.provide(&owned(b"abcd"), clock),
+        Err(Error::Limit {
+            requested: 4,
+            maximum: 3
+        })
+    );
+    decoder.provide(&owned(b"abc"), clock).unwrap();
+    assert!(matches!(
+        decoder.poll(&mut WorkBudget::new(16), &AtomicBool::new(false)),
+        Err(Error::Limit {
+            requested: 3,
+            maximum: 2
+        })
+    ));
+    assert_eq!(
+        decode(&mut decoder, b"ab", &pool).unwrap().ass.as_ref(),
+        b"ab"
+    );
+}
+
+#[test]
 fn an_ass_conversion_beyond_its_limits_is_an_error_not_a_refusal() {
     let pool = Budget::new(1 << 20).unwrap();
     let label = Bytes::copy_from_slice(&pool, b"windows-1252").unwrap();

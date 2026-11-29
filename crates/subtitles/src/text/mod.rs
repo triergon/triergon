@@ -38,7 +38,7 @@ pub use self::model::{
 
 use self::session::Session;
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Backpressure, Budget, Error, Refused, Result, SourceId, WorkBudget};
+use triergon_core::{Backpressure, Budget, Bytes, Error, Refused, Result, SourceId, WorkBudget};
 
 // Failure must return the exact input even when no output budget is available.
 // The Result envelope permits one extra 16-byte alignment unit for its tag.
@@ -336,6 +336,13 @@ impl<M> Reading<M> {
     }
 }
 
+fn check_bytes(pool: &Budget, bytes: &Bytes, maximum: usize) -> Result<()> {
+    if !bytes.belongs_to(pool) {
+        return Err(Error::ForeignPool);
+    }
+    crate::bound_bytes(bytes.len(), maximum)
+}
+
 fn validate_input(pool: &Budget, limits: Limits, generation: u64, input: &Input) -> Result<()> {
     if input.generation != generation {
         return Err(Error::StaleGeneration {
@@ -356,10 +363,7 @@ fn validate_input(pool: &Budget, limits: Limits, generation: u64, input: &Input)
     .into_iter()
     .filter_map(|(bytes, maximum)| bytes.map(|bytes| (bytes, maximum)))
     {
-        if !bytes.belongs_to(pool) {
-            return Err(Error::ForeignPool);
-        }
-        crate::bound_bytes(bytes.len(), maximum)?;
+        check_bytes(pool, bytes, maximum)?;
     }
     Ok(())
 }

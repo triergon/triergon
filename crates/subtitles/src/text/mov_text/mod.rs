@@ -235,10 +235,7 @@ impl Decoder {
         .into_iter()
         .filter_map(|(v, m)| v.map(|b| (b, m)))
         {
-            if !owner.belongs_to(&self.pool) {
-                return Err(Error::ForeignPool);
-            }
-            crate::bound_bytes(owner.len(), maximum)?;
+            super::check_bytes(&self.pool, owner, maximum)?;
         }
         i32::try_from(input.payload.len()).map_err(|_| Error::Overflow)?;
         Ok(())
