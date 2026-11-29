@@ -4,6 +4,7 @@
 use super::number::{Operand, number_length};
 use super::path::Fixed;
 use crate::fixed::mul_fix;
+use crate::fixed_list::FixedList;
 use crate::read::Reader;
 use crate::work::charge;
 use triergon_core::{Error, Result, WorkBudget};
@@ -139,55 +140,27 @@ impl Weights<'_> {
 }
 
 /// An operand stack: DICT operands, or charstring numbers as 16.16.
-pub(crate) struct Stack<T, const N: usize> {
-    values: [T; N],
-    len: usize,
-}
+pub(crate) type Stack<T, const N: usize> = FixedList<T, N>;
 
-impl<T: Copy + Default, const N: usize> Stack<T, N> {
-    pub(crate) fn new() -> Self {
-        Self {
-            values: [T::default(); N],
-            len: 0,
-        }
+impl<T: Copy, const N: usize> Stack<T, N> {
+    pub(crate) fn push_operand(&mut self, value: T) -> Result<()> {
+        self.try_push(value)
+            .then_some(())
+            .ok_or(Error::Invalid("CFF operand stack overflow"))
     }
 
-    pub(crate) fn push(&mut self, value: T) -> Result<()> {
-        let slot = self
-            .values
-            .get_mut(self.len)
-            .ok_or(Error::Invalid("CFF operand stack overflow"))?;
-        *slot = value;
-        self.len += 1;
-        Ok(())
-    }
-
-    pub(crate) fn pop(&mut self) -> Result<T> {
-        self.len = self
-            .len
-            .checked_sub(1)
-            .ok_or(Error::Invalid("CFF operand stack underflow"))?;
-        Ok(self.values[self.len])
-    }
-
-    pub(crate) fn as_slice(&self) -> &[T] {
-        &self.values[..self.len]
+    pub(crate) fn pop_operand(&mut self) -> Result<T> {
+        self.pop()
+            .ok_or(Error::Invalid("CFF operand stack underflow"))
     }
 
     /// Removes the bottom operand.
     pub(crate) fn shift(&mut self) {
-        if self.len > 0 {
-            self.values.copy_within(1..self.len, 0);
-            self.len -= 1;
+        let len = self.len();
+        if len != 0 {
+            self.as_mut_slice().copy_within(1.., 0);
+            self.truncate(len - 1);
         }
-    }
-
-    pub(crate) const fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    pub(crate) const fn len(&self) -> usize {
-        self.len
     }
 
     /// Rotates the top `count` operands upward by `shift`.
@@ -196,11 +169,11 @@ impl<T: Copy + Default, const N: usize> Stack<T, N> {
             return Ok(());
         }
         let start = self
-            .len
+            .len()
             .checked_sub(count as usize)
             .ok_or(Error::Invalid("charstring roll"))?;
         let rotation = i64::from(shift).rem_euclid(i64::from(count)) as usize;
-        self.values[start..self.len].rotate_right(rotation);
+        self.as_mut_slice()[start..].rotate_right(rotation);
         Ok(())
     }
 
@@ -215,17 +188,17 @@ impl<T: Copy + Default, const N: usize> Stack<T, N> {
         let size = count
             .checked_mul(regions + 1)
             .ok_or(Error::Invalid("CFF2 blend operands"))?;
-        if size > self.len {
-            return Err(Error::Invalid("CFF2 blend operands"));
-        }
-        let start = self.len - size;
-        let (defaults, deltas) = self.values[start..self.len].split_at_mut(count);
+        let start = self
+            .len()
+            .checked_sub(size)
+            .ok_or(Error::Invalid("CFF2 blend operands"))?;
+        let (defaults, deltas) = self.as_mut_slice()[start..].split_at_mut(count);
         if regions > 0 {
             for (value, deltas) in defaults.iter_mut().zip(deltas.chunks_exact(regions)) {
                 *value = mix(*value, deltas);
             }
         }
-        self.len = start + count;
+        self.truncate(start + count);
         Ok(())
     }
 }
@@ -249,7 +222,7 @@ pub(crate) fn parse<'a, 's, const N: usize>(
     mut apply: impl FnMut(Entry<'a, '_>) -> Result<()>,
 ) -> Result<()> {
     let mut r = Reader::new(bytes);
-    let mut stack = Stack::<Operand<'a>, N>::new();
+    let mut stack = Stack::<Operand<'a>, N>::default();
     let (mut vsindex, mut blended) = (0, false);
     while !r.at_end() {
         charge(work, 1)?;
@@ -265,7 +238,7 @@ pub(crate) fn parse<'a, 's, const N: usize>(
                     break;
                 };
                 r.skip(len - 1)?;
-                stack.push(Operand::Encoded(number))?;
+                stack.push_operand(Operand::Encoded(number))?;
                 continue;
             }
         };
@@ -286,7 +259,7 @@ pub(crate) fn parse<'a, 's, const N: usize>(
             }
             (op::BLEND, Some(scalars)) => {
                 let weights = scalars(vsindex)?;
-                let count = stack.pop()?.unsigned();
+                let count = stack.pop_operand()?.unsigned();
                 stack.blend(count, weights.len(), |default, deltas| {
                     let sum = deltas
                         .iter()
@@ -444,11 +417,11 @@ mod tests {
             private(&[149, 159, 140, 23, 19, 139, 22], &[0x10000]),
             Err(Error::Invalid("CFF2 vsindex after blend"))
         );
-        let mut stack = Stack::<i32, 4>::new();
+        let mut stack = Stack::<i32, 4>::default();
         for v in [1, 2, 3, 4] {
-            stack.push(v).unwrap();
+            stack.push_operand(v).unwrap();
         }
-        assert!(stack.push(5).is_err());
+        assert!(stack.push_operand(5).is_err());
         assert!(stack.blend(2, 1, |v, d| v + d[0]).is_ok());
         assert_eq!(stack.as_slice(), [4, 6]);
         assert!(stack.blend(3, 0, |v, _| v).is_err());

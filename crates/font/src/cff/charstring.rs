@@ -370,7 +370,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         self.observer.move_to();
         let mut s = State::<N> {
             private,
-            stack: Stack::new(),
+            stack: Stack::default(),
             transient: [ZERO; TRANSIENT_SLOTS],
             pen: Pen {
                 x: origin.0,
@@ -420,7 +420,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
             charge(self.work, 1)?;
             let op = match decode(&mut r, CFF2)? {
                 Token::Number(v) => {
-                    s.stack.push(v)?;
+                    s.stack.push_operand(v)?;
                     continue;
                 }
                 Token::Operator(op) => op,
@@ -512,7 +512,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 if s.blended {
                     return Err(Error::Invalid("CFF2 vsindex after blend"));
                 }
-                if let Ok(vsindex) = usize::try_from(s.stack.pop()?.rounded_integer()) {
+                if let Ok(vsindex) = usize::try_from(s.stack.pop_operand()?.rounded_integer()) {
                     s.vsindex = vsindex;
                 }
                 s.stack.clear();
@@ -694,7 +694,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         } else {
             &self.cff.global
         };
-        let biased = i64::from(s.stack.pop()?.rounded_integer()) + bias(subrs.len());
+        let biased = i64::from(s.stack.pop_operand()?.rounded_integer()) + bias(subrs.len());
         let number =
             u32::try_from(biased).map_err(|_| Error::Invalid("charstring subroutine number"))?;
         let subr = subrs.get(self.table, number)?;
@@ -713,7 +713,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
     }
 
     fn blend<const N: usize>(&mut self, s: &mut State<'_, N>) -> Result<()> {
-        let count = index(s.stack.pop()?)?;
+        let count = index(s.stack.pop_operand()?)?;
         let scalars = self.cff.blend_scalars(s.vsindex)?;
         s.stack.blend(count, scalars.len(), |value, deltas| {
             deltas
@@ -797,9 +797,9 @@ fn arithmetic<const N: usize, const CFF2: bool>(
     match op {
         Op::DotSection => {} // Deprecated, a no-op.
         Op::And | Op::Or | Op::Add | Op::Sub | Op::Div | Op::Eq | Op::Mul => {
-            let b = stack.pop()?;
-            let a = stack.pop()?;
-            stack.push(match op {
+            let b = stack.pop_operand()?;
+            let a = stack.pop_operand()?;
+            stack.push_operand(match op {
                 Op::And => truth(a != ZERO && b != ZERO),
                 Op::Or => truth(a != ZERO || b != ZERO),
                 Op::Add => a.wrapping_add(b),
@@ -810,8 +810,8 @@ fn arithmetic<const N: usize, const CFF2: bool>(
             })?;
         }
         Op::Not | Op::Abs | Op::Neg | Op::Sqrt => {
-            let a = stack.pop()?;
-            stack.push(match op {
+            let a = stack.pop_operand()?;
+            stack.push_operand(match op {
                 Op::Not => truth(a == ZERO),
                 Op::Abs => Number(a.0.saturating_abs()),
                 Op::Neg => Number(a.0.saturating_neg()),
@@ -820,11 +820,11 @@ fn arithmetic<const N: usize, const CFF2: bool>(
             })?;
         }
         Op::Drop => {
-            stack.pop()?;
+            stack.pop_operand()?;
         }
         Op::Put => {
-            let slot = stack.pop()?.rounded_integer();
-            let value = stack.pop()?;
+            let slot = stack.pop_operand()?.rounded_integer();
+            let value = stack.pop_operand()?;
             if let Some(cell) = usize::try_from(slot)
                 .ok()
                 .and_then(|i| s.transient.get_mut(i))
@@ -833,46 +833,46 @@ fn arithmetic<const N: usize, const CFF2: bool>(
             }
         }
         Op::Get => {
-            let slot = stack.pop()?.rounded_integer();
+            let slot = stack.pop_operand()?.rounded_integer();
             if let Some(&value) = usize::try_from(slot).ok().and_then(|i| s.transient.get(i)) {
-                stack.push(value)?;
+                stack.push_operand(value)?;
             }
         }
         Op::IfElse => {
-            let v2 = stack.pop()?;
-            let v1 = stack.pop()?;
-            let b = stack.pop()?;
-            let a = stack.pop()?;
-            stack.push(if v1 <= v2 { a } else { b })?;
+            let v2 = stack.pop_operand()?;
+            let v1 = stack.pop_operand()?;
+            let b = stack.pop_operand()?;
+            let a = stack.pop_operand()?;
+            stack.push_operand(if v1 <= v2 { a } else { b })?;
         }
         Op::Random => {
             // The range is (0, 1]; FreeType seeds its generator per font.
             s.random = s.random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            stack.push(Number(((s.random >> 16) & 0xffff).cast_signed() + 1))?;
+            stack.push_operand(Number(((s.random >> 16) & 0xffff).cast_signed() + 1))?;
         }
         Op::Dup => {
-            let a = stack.pop()?;
-            stack.push(a)?;
-            stack.push(a)?;
+            let a = stack.pop_operand()?;
+            stack.push_operand(a)?;
+            stack.push_operand(a)?;
         }
         Op::Exch => {
-            let b = stack.pop()?;
-            let a = stack.pop()?;
-            stack.push(b)?;
-            stack.push(a)?;
+            let b = stack.pop_operand()?;
+            let a = stack.pop_operand()?;
+            stack.push_operand(b)?;
+            stack.push_operand(a)?;
         }
         Op::Index => {
-            let i = stack.pop()?.rounded_integer();
+            let i = stack.pop_operand()?.rounded_integer();
             if let Some(last) = stack.len().checked_sub(1) {
                 // Negative indexes copy the top, ones beyond the stack the bottom.
                 let from = usize::try_from(i).map_or(last, |i| last.saturating_sub(i));
                 let value = stack.as_slice()[from];
-                stack.push(value)?;
+                stack.push_operand(value)?;
             }
         }
         Op::Roll => {
-            let shift = stack.pop()?.rounded_integer();
-            let count = stack.pop()?.rounded_integer();
+            let shift = stack.pop_operand()?.rounded_integer();
+            let count = stack.pop_operand()?.rounded_integer();
             stack.roll(count, shift)?;
         }
     }
