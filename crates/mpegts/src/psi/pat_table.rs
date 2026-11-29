@@ -36,7 +36,6 @@ struct Build {
     number: u16,
     entry: usize,
     range: usize,
-    copied: Option<u8>,
     programs: BudgetVec<ProgramAssociation>,
     sources: BudgetVec<Bytes>,
     ranges: BudgetVec<PatSourceRange>,
@@ -44,20 +43,18 @@ struct Build {
 impl Build {
     /// Retain the section, its source ranges and program entries in wire order.
     fn append(&mut self, version: &Version) -> Result<()> {
-        let sections = version.sections.as_slice();
-        let Some(index) = self.copied else {
-            let (index, section) = sections
-                .iter()
-                .enumerate()
-                .find(|(_, section)| u16::from(section.header.section_number) == self.number)
-                .ok_or(Error::Invalid("complete PAT missing section"))?;
+        let number = usize::from(self.number);
+        let section = version
+            .sections
+            .as_slice()
+            .get(number)
+            .ok_or(Error::Invalid("complete PAT missing section"))?;
+        if self.sources.len() == number {
             self.sources
                 .try_push(section.source.clone())
                 .map_err(|error| error.error)?;
-            self.copied = Some(u8::try_from(index).map_err(|_| Error::Overflow)?);
             return Ok(());
-        };
-        let section = &sections[usize::from(index)];
+        }
         if let Some(range) = section.source_ranges.as_slice().get(self.range) {
             self.ranges
                 .try_push(PatSourceRange {
@@ -86,7 +83,6 @@ impl Build {
         self.number += 1;
         self.entry = 0;
         self.range = 0;
-        self.copied = None;
         Ok(())
     }
 }
@@ -258,18 +254,22 @@ impl PatCollector {
                 });
                 (slot, version)
             };
-            if let Some(old) = version
+            let section_index = match version
                 .sections
                 .as_slice()
-                .iter()
-                .find(|old| old.header.section_number == identity.section_number)
-            {
-                if old.source.as_ref() != section.source.as_ref() {
-                    return Err(Error::Invalid("PAT conflicting repeat"));
+                .binary_search_by_key(&identity.section_number, |section| {
+                    section.header.section_number
+                }) {
+                Ok(index) => {
+                    if version.sections.as_slice()[index].source.as_ref() != section.source.as_ref()
+                    {
+                        return Err(Error::Invalid("PAT conflicting repeat"));
+                    }
+                    self.input = None;
+                    return Ok(TableStep::Done);
                 }
-                self.input = None;
-                return Ok(TableStep::Done);
-            }
+                Err(index) => index,
+            };
             let total = version
                 .program_count
                 .checked_add(section.programs.len())
@@ -286,6 +286,7 @@ impl PatCollector {
                 .sections
                 .try_push(section)
                 .map_err(|error| error.error)?;
+            version.sections.as_mut_slice()[section_index..].rotate_right(1);
             version.program_count = total;
             if version.sections.len() == usize::from(version.header.last_section_number) + 1 {
                 self.building = Some(Build {
@@ -293,7 +294,6 @@ impl PatCollector {
                     number: 0,
                     entry: 0,
                     range: 0,
-                    copied: None,
                     programs: BudgetVec::new(&self.budget),
                     sources: BudgetVec::new(&self.budget),
                     ranges: BudgetVec::new(&self.budget),
