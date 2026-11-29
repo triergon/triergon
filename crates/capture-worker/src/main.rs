@@ -266,7 +266,7 @@ impl Frames {
         println!(
             "{}",
             BenchLine {
-                schema: false, // The capture result line has no schema field.
+                schema: false, // The capture comparison uses an unversioned benchmark record.
                 iterations,
                 elapsed_ns: elapsed,
                 packets: self.count as u64 * iterations,
