@@ -41,7 +41,7 @@ use mapping::{Mapping, Mode, decouple};
 use residue::Member;
 use setup::{Floor, Setup, ilog};
 use spectra::Spectra;
-use window::{Block, Blocks, Slopes, fade_out, fold, overlap_add};
+use window::{Block, Blocks, Slopes, fold, overlap_add};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,13 +390,13 @@ impl Decoder {
             };
             if !active {
                 if let Some((previous, slope)) = lapped {
-                    fade_out(previous, slope, out);
+                    overlap_add::<true>(previous, &[], slope, out);
                 }
                 saved[..quarter].fill(0.0);
             } else {
                 imdct.dct4(&spectrum[..half], dct);
                 if let Some((previous, slope)) = lapped {
-                    overlap_add(previous, dct, slope, out);
+                    overlap_add::<false>(previous, dct, slope, out);
                 }
                 fold(dct, &mut saved[..quarter]);
             }

@@ -90,37 +90,47 @@ impl Slopes {
 /// The previous block's three-quarter point aligns with the current block's quarter
 /// point; outside the overlap each window is one on the side of its centre that is output
 /// and zero beyond.
-pub(crate) fn overlap_add(previous: &[f32], current: &[f32], slope: &Slope, out: &mut [f32]) {
-    let half = slope.len() / 2;
-    let quarter = current.len() / 2;
-    let from = quarter - half;
-    let b = &current[quarter..];
-    let lap = Lap::new(previous, half, out);
-    let b_lapped = &b[from..from + half];
-    let (w_in, w_out) = (&slope.rising[..half], &slope.falling[..half]);
-    for j in 0..half {
-        let (p, b) = (lap.previous[j], b_lapped[j]);
-        lap.rising[j] = p * w_out[j] + b * w_in[j];
-        lap.falling[half - 1 - j] = p * w_in[j] + -b * w_out[j];
-    }
-    for (out, &b) in lap.tail.iter_mut().zip(b[..from].iter().rev()) {
-        *out = -b;
-    }
-}
-
-// Combining fade and overlap adds 10.290688% instructions on 5.1.
-/// [`overlap_add`] with a silent current block: the previous block fades out.
-pub(crate) fn fade_out(previous: &[f32], slope: &Slope, out: &mut [f32]) {
+// A runtime choice between fade and overlap adds 10.290688% instructions on 5.1.
+#[inline(always)]
+pub(crate) fn overlap_add<const SILENT: bool>(
+    previous: &[f32],
+    current: &[f32],
+    slope: &Slope,
+    out: &mut [f32],
+) {
     let half = slope.len() / 2;
     let lap = Lap::new(previous, half, out);
+    let source = if SILENT {
+        &[]
+    } else {
+        &current[current.len() / 2..]
+    };
+    let from = if SILENT { 0 } else { source.len() - half };
+    let lapped = if SILENT {
+        source
+    } else {
+        &source[from..from + half]
+    };
     let (w_in, w_out) = (&slope.rising[..half], &slope.falling[..half]);
-    // Adding the silent block’s +0.0 also gives its overlap-add sign of zero.
     for j in 0..half {
         let p = lap.previous[j];
-        lap.rising[j] = p * w_out[j] + 0.0;
-        lap.falling[half - 1 - j] = p * w_in[j] + 0.0;
+        // Add +0.0 for silence so the sign of each overlap sample also matches.
+        let incoming = if SILENT {
+            (0.0, 0.0)
+        } else {
+            let value = lapped[j];
+            (value * w_in[j], -value * w_out[j])
+        };
+        lap.rising[j] = p * w_out[j] + incoming.0;
+        lap.falling[half - 1 - j] = p * w_in[j] + incoming.1;
     }
-    lap.tail.fill(0.0);
+    if SILENT {
+        lap.tail.fill(0.0);
+    } else {
+        for (out, &b) in lap.tail.iter_mut().zip(source[..from].iter().rev()) {
+            *out = -b;
+        }
+    }
 }
 
 /// The regions of one overlap-add's output, with the samples before the overlap, where
@@ -238,14 +248,14 @@ mod tests {
             fold(&previous, &mut saved);
             let mut out = vec![0.0; p / 2 + c / 2];
             let current = values(c, 7.0);
-            overlap_add(&saved, &current, &lap, &mut out);
+            overlap_add::<false>(&saved, &current, &lap, &mut out);
             assert_eq!(
                 bits(&out),
                 bits(&reference(&previous, &current, slope)),
                 "{p} then {c}"
             );
             // A silent block's inverse MDCT is +0.0 throughout.
-            fade_out(&saved, &lap, &mut out);
+            overlap_add::<true>(&saved, &[], &lap, &mut out);
             let want = reference(&previous, &vec![0.0; c], slope);
             let lapped: Vec<f32> = want.iter().map(|&v| v + 0.0).collect();
             assert_eq!(bits(&out), bits(&lapped), "{p} then silence");
