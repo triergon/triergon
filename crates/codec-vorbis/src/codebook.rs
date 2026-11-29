@@ -190,25 +190,16 @@ impl Lengths {
         Ok(Lengths::Listed(lengths))
     }
 
-    /// The longest codeword length, 0 without used entries.
-    fn max(&self) -> u32 {
+    fn counts(&self) -> [u32; MAX_LENGTH as usize + 1] {
         match self {
-            Lengths::Ordered(counts) => counts.iter().rposition(|&n| n != 0).unwrap_or(0) as u32,
-            Lengths::Listed(lengths) => u32::from(lengths.iter().copied().max().unwrap_or(0)),
-        }
-    }
-
-    /// The number of used entries whose codewords are longer than `bits`.
-    fn longer_than(&self, bits: u32) -> usize {
-        match self {
-            Lengths::Ordered(counts) => counts[bits as usize + 1..]
-                .iter()
-                .map(|&n| n as usize)
-                .sum(),
-            Lengths::Listed(lengths) => lengths
-                .iter()
-                .filter(|&&length| u32::from(length) > bits)
-                .count(),
+            Lengths::Ordered(counts) => *counts,
+            Lengths::Listed(lengths) => {
+                let mut counts = [0; MAX_LENGTH as usize + 1];
+                for &length in lengths.iter() {
+                    counts[usize::from(length)] += 1;
+                }
+                counts
+            }
         }
     }
 }
@@ -342,9 +333,12 @@ impl Tree {
     /// entries fit the fast table before the tree is overspecified; every other entry
     /// takes a slot of the long table.
     fn build(lengths: &Lengths, budget: &Budget) -> Result<Tree, DecodeError> {
-        let fast_bits = lengths.max().clamp(1, FAST_BITS);
+        let counts = lengths.counts();
+        let longest = counts.iter().rposition(|&count| count != 0).unwrap_or(0);
+        let fast_bits = (longest as u32).clamp(1, FAST_BITS);
+        let long_count = counts[fast_bits as usize + 1..].iter().sum::<u32>() as usize;
         let fast = BudgetVec::try_filled(budget, 0u32, 1 << fast_bits)?;
-        let long = BudgetVec::try_filled(budget, (0, 0), lengths.longer_than(fast_bits))?;
+        let long = BudgetVec::try_filled(budget, (0, 0), long_count)?;
         let mut tree = Tree {
             fast_bits,
             fast,
