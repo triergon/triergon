@@ -179,12 +179,9 @@ impl Residue {
     /// Classification storage a decode of up to `channels` vectors of `half` values each
     /// may need.
     pub(crate) fn class_slots(&self, channels: usize, half: usize) -> usize {
-        let partitions = |len: usize| {
-            self.end.min(len).saturating_sub(self.begin.min(len)) / self.partition_size
-        };
         match self.format {
-            Format::Interleaved => partitions(channels.saturating_mul(half)),
-            _ => channels.saturating_mul(partitions(half)),
+            Format::Interleaved => self.coded(channels.saturating_mul(half)).1,
+            _ => channels.saturating_mul(self.coded(half).1),
         }
     }
 
@@ -274,6 +271,7 @@ impl Residue {
         let classbook = &codebooks[usize::from(self.classbook)];
         let per_word = classbook.dimensions();
         let count = vectors.count();
+        // Setup allocates classifications for the largest bundle at the long block size.
         let Some(classes) = classes.get_mut(..count * partitions) else {
             return;
         };
@@ -397,6 +395,7 @@ fn add_vectors<const D: usize, const ZERO_EXTEND: bool>(
 ) -> bool {
     let mut chunks = out.chunks_exact_mut(D);
     book.vectors::<ZERO_EXTEND>(r, chunks.len(), |vector| {
+        // Both the chunk width and the vector dimension are D.
         if let (Some(chunk), Ok(vector)) = (chunks.next(), <&[f32; D]>::try_from(vector)) {
             for (slot, &value) in chunk.iter_mut().zip(vector) {
                 *slot += value;
@@ -429,6 +428,7 @@ fn deinterleave(vector: &[f32], members: &[Member], half: usize, spectra: &mut S
 /// [`deinterleave`] for `C` members, frame by frame.
 fn spread<const C: usize>(vector: &[f32], members: &[Member], half: usize, spectra: &mut Spectra) {
     let channels: [usize; C] = core::array::from_fn(|j| usize::from(members[j].channel));
+    // The mapping assigns each channel to exactly one position in its submap.
     let Some(mut channels) = spectra.disjoint_mut(channels) else {
         return;
     };
