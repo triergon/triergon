@@ -923,22 +923,13 @@ impl GlyphHints {
             else {
                 continue;
             };
-            let mut p = first_touched;
-            let last_touched = loop {
-                // Skip touched neighbours.
-                while p < end_point && touched(&points[p + 1]) {
-                    p += 1;
+            let mut last_touched = first_touched;
+            for next in first_touched + 1..=end_point {
+                if touched(&points[next]) {
+                    interpolate(points, last_touched + 1, next - 1, last_touched, next);
+                    last_touched = next;
                 }
-                let last_touched = p;
-                // The next touched point, if any.
-                match (p + 1..=end_point).find(|&q| touched(&points[q])) {
-                    Some(next) => {
-                        interpolate(points, last_touched + 1, next - 1, last_touched, next);
-                        p = next;
-                    }
-                    None => break last_touched,
-                }
-            };
+            }
             if last_touched == first_touched {
                 shift(points, first_point, end_point, first_touched);
             } else {
@@ -951,9 +942,7 @@ impl GlyphHints {
                         first_touched,
                     );
                 }
-                // The test is against the glyph's first point, not the
-                // contour's; an empty range does nothing either way.
-                if first_touched > 0 {
+                if first_touched > first_point {
                     interpolate(
                         points,
                         first_point,
