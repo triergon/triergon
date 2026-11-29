@@ -8,11 +8,10 @@
 //! remove. The sibling `avc` and `hevc` modules read the parameter sets and slice
 //! headers.
 
-use triergon_bitstream::{BitError, BitSource};
 use triergon_core::{Budget, BudgetVec};
 use triergon_framing::{
     avc, hevc,
-    nal::{AnnexBUnits, skip_vui_to_timing, split_length_prefixed},
+    nal::{AnnexBUnits, split_length_prefixed},
 };
 
 pub use triergon_framing::nal::Codec;
@@ -70,22 +69,6 @@ pub(crate) fn is_sei(codec: Codec, nal_type: u8) -> bool {
 pub(crate) struct Timing {
     pub num_units_in_tick: u32,
     pub time_scale: u32,
-}
-
-/// The VUI's timing, `None` without it or with a zero field.
-pub(crate) fn vui_timing(
-    bits: &mut impl BitSource,
-    codec: Codec,
-) -> Result<Option<Timing>, BitError> {
-    if !skip_vui_to_timing(bits, codec)? {
-        return Ok(None);
-    }
-    let num_units_in_tick = bits.read(32)?;
-    let time_scale = bits.read(32)?;
-    Ok((num_units_in_tick > 0 && time_scale > 0).then_some(Timing {
-        num_units_in_tick,
-        time_scale,
-    }))
 }
 
 /// The payload of the last parameter set of a kind read, so that a repeated

@@ -112,6 +112,7 @@ that parse configurations or assemble decoder input. Comparison projections requ
 | `nal` | `NalReader`, `AnnexBUnits`, `RawAnnexBReader`, `AnnexBConfigParser`, `DeclaredConfigParser` | AVC/HEVC NAL units, raw access units and declared configurations with original bytes and offsets |
 | `avc` | `AvcConfigParser`, `AvcAnnexBJob`, `read_sps`, `read_pps`, `read_slice_header` | avcC records, Annex B samples and validated SPS, PPS and slice syntax |
 | `hevc` | `HvcConfigParser`, `HevcAnnexBJob`, `HvcAnnexBWriter`, `HvcDecoderConfigWriter`, `read_sps_prefix` | hvcC records, Annex B samples and parameter-set prefixes |
+| `compat::hevc` | `read_hevc_picture_sps`, `read_hevc_slice_reference_set` | Picture-order fields and bounded reference sets with compatibility parsing for optional VUI syntax |
 | `compat::nal` | `NalPacketSession`, `NalPacketConfigWriter`, `AvcRecordParser`, `HevcRecordParser` | Annex B packets and configuration as FFmpeg's `mp4toannexb` filters frame them, with in-band parameter sets |
 | `compat::nal::access` | `AccessUnits`, `AccessUnitLimits` | Decoder access units from container packets, with compatibility parameter-set insertion |
 | `picture_output` | `DecodedPictures`, `order::{AvcOrder, HevcOrder}`, `levels::{max_dpb_mbs, max_dpb_frames}` | Picture order, marking and bounded output for H.264 and H.265 |

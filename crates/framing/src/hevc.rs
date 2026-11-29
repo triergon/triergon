@@ -16,7 +16,7 @@ mod access_unit;
 pub(crate) mod config;
 mod config_annexb;
 mod config_decoder;
-mod prefix;
+pub(crate) mod prefix;
 
 pub use access_unit::{HevcAnnexBAccessUnit, HevcAnnexBConfig, HevcAnnexBJob, HevcAnnexBLimits};
 pub use config::{

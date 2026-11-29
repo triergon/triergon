@@ -10,4 +10,5 @@
 //! are compiled only with the `reference-trace` feature.
 
 pub mod adts;
+pub mod hevc;
 pub mod nal;
