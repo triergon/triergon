@@ -422,11 +422,16 @@ impl PreparedMp4 {
     }
     /// The plan track with ID `id`. Fails with `Invalid` for an unknown ID.
     pub fn track(&self, id: u32) -> Result<&PlanTrack> {
-        self.tracks
-            .as_slice()
-            .iter()
-            .find(|t| t.snapshot.track_id == id)
+        self.track_index(id)
+            .map(|index| &self.tracks()[index])
             .ok_or(Error::Invalid("unknown plan track"))
+    }
+
+    #[inline]
+    pub(crate) fn track_index(&self, id: u32) -> Option<usize> {
+        self.tracks()
+            .iter()
+            .position(|track| track.snapshot.track_id == id)
     }
     pub(crate) fn demux_row(&self, at: usize) -> Option<&PacketOccurrence> {
         if self.view == PlanView::Demux {

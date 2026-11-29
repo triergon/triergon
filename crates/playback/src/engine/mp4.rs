@@ -575,10 +575,7 @@ impl Mp4Engine {
         }
         let at = self
             .plan
-            .tracks
-            .as_slice()
-            .iter()
-            .position(|t| t.snapshot.track_id == row.track_id)
+            .track_index(row.track_id)
             .ok_or(Error::Invalid("sample track missing"))?;
         if self.configs[at].is_none_or(|d| d.description != row.sample.description_index) {
             return self.publish_configuration(at, &row, w);

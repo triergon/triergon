@@ -512,10 +512,7 @@ impl ProgressiveState {
                     let id = word(header.payload(), 4)?;
                     let at = engine
                         .plan
-                        .tracks
-                        .as_slice()
-                        .iter()
-                        .position(|track| track.snapshot.track_id == id)
+                        .track_index(id)
                         .ok_or(Error::Invalid("progressive fragment unknown source track"))?;
                     let track = &engine.plan.tracks.as_slice()[at];
                     let trex = track
@@ -823,10 +820,7 @@ impl ProgressiveState {
             if engine.plan.demux_front && engine.plan.front_boundary.is_none() {
                 let at = engine
                     .plan
-                    .tracks
-                    .as_slice()
-                    .iter()
-                    .position(|t| t.snapshot.track_id == row.source.track_id)
+                    .track_index(row.source.track_id)
                     .ok_or(Error::Invalid("front continuation track"))?;
                 let head = row.front.as_ref().ok_or(Error::Invalid(
                     "front demux continuation is missing its next occurrence",
