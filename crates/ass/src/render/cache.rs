@@ -18,8 +18,7 @@
 //! from can leave the cache.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use std::collections::HashMap;
-use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher, RandomState};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -301,23 +300,103 @@ impl Hasher for KeyState {
     }
 }
 
-/// The hasher of a map whose keys are hashes already.
-#[derive(Default)]
-struct Prehashed(u64);
+#[derive(Clone, Copy, Debug, Default)]
+struct Bucket {
+    hash: u64,
+    head: Option<SlotId>,
+}
 
-impl Hasher for Prehashed {
-    fn finish(&self) -> u64 {
-        self.0
-    }
+/// One bucket per distinct hash. Full buckets probe towards higher indices,
+/// wrapping at the end. Removing a bucket closes the gap in the probe chain.
+#[derive(Debug)]
+struct Index {
+    buckets: BudgetVec<Bucket>,
+    len: usize,
+}
 
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 << 8) | u64::from(b);
+impl Index {
+    fn new(budget: &Budget) -> Self {
+        Self {
+            buckets: BudgetVec::new(budget),
+            len: 0,
         }
     }
 
-    fn write_u64(&mut self, value: u64) {
-        self.0 = value;
+    fn position(buckets: &[Bucket], hash: u64) -> usize {
+        let mask = buckets.len() - 1;
+        let mut index = hash as usize & mask;
+        while buckets[index].head.is_some() && buckets[index].hash != hash {
+            index = (index + 1) & mask;
+        }
+        index
+    }
+
+    fn get(&self, hash: u64) -> Option<SlotId> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        self.buckets[Self::position(&self.buckets, hash)].head
+    }
+
+    fn insert(&mut self, hash: u64, head: SlotId) -> Option<SlotId> {
+        let index = Self::position(&self.buckets, hash);
+        let old = std::mem::replace(
+            &mut self.buckets[index],
+            Bucket {
+                hash,
+                head: Some(head),
+            },
+        );
+        self.len += usize::from(old.head.is_none());
+        old.head
+    }
+
+    fn remove(&mut self, hash: u64) {
+        let mask = self.buckets.len() - 1;
+        let mut gap = Self::position(&self.buckets, hash);
+        let mut next = (gap + 1) & mask;
+        while self.buckets[next].head.is_some() {
+            let home = self.buckets[next].hash as usize & mask;
+            if gap.wrapping_sub(home) & mask < next.wrapping_sub(home) & mask {
+                self.buckets[gap] = self.buckets[next];
+                gap = next;
+            }
+            next = (next + 1) & mask;
+        }
+        self.buckets[gap] = Bucket::default();
+        self.len -= 1;
+    }
+
+    fn reserve(&mut self) -> Result<()> {
+        let buckets = self.buckets.len();
+        // Leave at least one bucket empty so every probe terminates.
+        if self.len + (buckets / 8).max(1) >= buckets {
+            self.resize(buckets.checked_mul(2).ok_or(Error::Overflow)?.max(4))?;
+        }
+        Ok(())
+    }
+
+    fn shrink(&mut self) {
+        if self.buckets.len() > 4 * self.len + 64 {
+            let buckets = if self.len == 0 {
+                0
+            } else {
+                (2 * self.len).next_power_of_two().max(4)
+            };
+            let _ = self.resize(buckets);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resize(&mut self, size: usize) -> Result<()> {
+        let mut buckets = BudgetVec::try_filled(self.buckets.budget(), Bucket::default(), size)?;
+        for &bucket in self.buckets.iter().filter(|bucket| bucket.head.is_some()) {
+            let index = Self::position(&buckets, bucket.hash);
+            buckets[index] = bucket;
+        }
+        self.buckets = buckets;
+        Ok(())
     }
 }
 
@@ -330,8 +409,7 @@ pub(super) struct Cache<K, T> {
     slots: BudgetVec<SlotState<K, T>>,
     /// The first free slot.
     free: Option<SlotId>,
-    /// The first entry of each hash.
-    index: HashMap<u64, SlotId, BuildHasherDefault<Prehashed>>,
+    index: Index,
     hasher: KeyHasher,
     /// The use queue, oldest and newest.
     oldest: Option<SlotId>,
@@ -345,18 +423,11 @@ pub(super) struct Cache<K, T> {
     /// What the entries kept count, held ones too.
     size: usize,
     limit: usize,
-    /// The index's and the values' storage.
+    /// The values' storage.
     charge: Reservation,
 }
 
 impl<K: CacheKey, T> Cache<K, T> {
-    /// The bytes an index bucket takes: a hash, a slot and a control byte.
-    const BUCKET_BYTES: usize = size_of::<(u64, SlotId)>() + 1;
-
-    /// The control bytes an index adds past its buckets, at most: a group
-    /// of the widest probe.
-    const INDEX_TAIL_BYTES: usize = 16;
-
     /// A value's shared allocation: the node and its two reference counts.
     const NODE_BYTES: usize = size_of::<Node<T>>() + 2 * size_of::<usize>();
 
@@ -364,7 +435,7 @@ impl<K: CacheKey, T> Cache<K, T> {
         Self {
             slots: BudgetVec::new(budget),
             free: None,
-            index: HashMap::default(),
+            index: Index::new(budget),
             hasher: KeyHasher::new(),
             oldest: None,
             newest: None,
@@ -510,11 +581,9 @@ impl<K: CacheKey, T> Cache<K, T> {
             }
             self.take_released();
         }
-        if self.index.capacity() > 4 * self.index.len() + 64 {
-            self.index.shrink_to(2 * self.index.len());
-        }
+        self.index.shrink();
         // Shrinking a charge does not fail.
-        let _ = self.charge.resize_to(self.charged_bytes());
+        let _ = self.charge.resize_to(self.values * Self::NODE_BYTES);
     }
 
     /// Takes out the entries whose values were let go, cut while held.
@@ -552,7 +621,7 @@ impl<K: CacheKey, T> Cache<K, T> {
             }
             at
         };
-        self.index.try_reserve(1).map_err(|_| Error::Allocation)?;
+        self.index.reserve()?;
         let records = self.slots.capacity();
         if self.records < records {
             self.released
@@ -561,32 +630,11 @@ impl<K: CacheKey, T> Cache<K, T> {
                 .try_resize(records, Release::Idle)?;
             self.records = records;
         }
-        let bytes = self.charged_bytes().saturating_add(value_bytes);
+        let bytes = (self.values * Self::NODE_BYTES)
+            .checked_add(value_bytes)
+            .ok_or(Error::Overflow)?;
         self.charge.resize_to(bytes)?;
         Ok(at)
-    }
-
-    /// What the cache charges beyond its slots: its index, by buckets as
-    /// the map lays them out, and its values' shared allocations.
-    fn charged_bytes(&self) -> usize {
-        // The map's buckets are a power of two, all but an eighth of them
-        // usable past eight, all but one below.
-        let capacity = self.index.capacity();
-        let buckets = match capacity {
-            0 => 0,
-            1..=3 => 4,
-            4..=7 => 8,
-            _ => capacity / 7 * 8,
-        };
-        let index = if buckets == 0 {
-            0
-        } else {
-            buckets
-                .saturating_mul(Self::BUCKET_BYTES)
-                .saturating_add(Self::INDEX_TAIL_BYTES)
-        };
-        let values = self.values.saturating_mul(Self::NODE_BYTES);
-        index.saturating_add(values)
     }
 
     /// A free slot, from the free list or new.
@@ -602,7 +650,7 @@ impl<K: CacheKey, T> Cache<K, T> {
 
     fn find(&self, key: &K::View<'_>) -> Option<SlotId> {
         let hash = self.hasher.hash_one(key);
-        let mut next = self.index.get(&hash).copied();
+        let mut next = self.index.get(hash);
         while let Some(at) = next {
             let entry = self.entry(at);
             if K::same(&entry.key.view(), key) {
@@ -674,14 +722,15 @@ impl<K: CacheKey, T> Cache<K, T> {
             (entry.hash, entry.chain)
         };
         // Unlink it from its hash's chain.
-        if self.index.get(&hash) == Some(&at) {
+        let head = self.index.get(hash);
+        if head == Some(at) {
             if let Some(chain) = chain {
                 self.index.insert(hash, chain);
             } else {
-                self.index.remove(&hash);
+                self.index.remove(hash);
             }
         } else {
-            let mut before = self.index.get(&hash).copied();
+            let mut before = head;
             while let Some(previous) = before {
                 let next = self.entry(previous).chain;
                 if next == Some(at) {
@@ -840,7 +889,9 @@ mod tests {
 
     use std::hash::BuildHasher;
 
-    use super::{CacheKey, Found, ITEM_BYTES, Kept, KeyHasher, Release, ReleaseLog, SlotId};
+    use super::{
+        Bucket, CacheKey, Found, ITEM_BYTES, Index, Kept, KeyHasher, Release, ReleaseLog, SlotId,
+    };
 
     type Cache<T = u32> = super::Cache<u32, T>;
 
@@ -1003,12 +1054,54 @@ mod tests {
         let values = 99 * Cache::<u32>::NODE_BYTES;
         assert!(budget.used() >= one + values, "{} {one}", budget.used());
         // At least a bucket per entry besides.
-        let buckets = 100 * Cache::<u32>::BUCKET_BYTES;
+        let buckets = 100 * size_of::<Bucket>();
         let full = budget.used();
         assert!(full >= values + buckets);
         // The values' charges go with them.
         cache.cut(0);
         assert!(budget.used() + values <= full, "{} {full}", budget.used());
+    }
+
+    #[test]
+    fn an_index_refusal_leaves_no_uncharged_buckets() {
+        let budget = Budget::new(4096).unwrap();
+        let mut cache: Cache = Cache::new(&budget);
+        cache.slots.try_reserve_exact(16).unwrap();
+        cache
+            .released
+            .lock()
+            .slots
+            .try_resize(16, Release::Idle)
+            .unwrap();
+        cache.records = 16;
+        let blocker = budget.reserve(budget.available()).unwrap();
+
+        assert!(cache.insert_absent(0, 1).is_err());
+        assert_eq!(cache.index.buckets.capacity(), 0);
+
+        drop(blocker);
+        cache.insert_absent(0, 1).unwrap();
+        assert!(matches!(cache.get(0), Some(Found::Absent)));
+    }
+
+    #[test]
+    fn removing_a_wrapped_probe_chain_keeps_its_storage_charged() {
+        let budget = Budget::new(4096).unwrap();
+        let mut index = Index::new(&budget);
+        let slot = SlotId::new(0).unwrap();
+        for hash in [3, 7, 4] {
+            index.reserve().unwrap();
+            index.insert(hash, slot);
+        }
+        let charged = Budget::control_storage_bytes() + 4 * size_of::<Bucket>();
+        assert_eq!(budget.used(), charged);
+        index.remove(3);
+        assert_eq!(index.get(3), None);
+        assert_eq!(index.get(7), Some(slot));
+        assert_eq!(index.get(4), Some(slot));
+        assert_eq!(budget.used(), charged);
+        drop(index);
+        assert_eq!(budget.used(), Budget::control_storage_bytes());
     }
 
     #[test]
