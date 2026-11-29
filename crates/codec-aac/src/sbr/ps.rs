@@ -1010,7 +1010,6 @@ impl Ps {
         matches!((self.previous_bands, self.bands), (Some(a), Some(b)) if a != b)
     }
 
-    // Separating the slot interpolation over paired slices adds 0.077% instructions on HE-AAC v2 stereo.
     /// Write the frame's per-slot matrices into the synthesis scratch.
     fn matrices(&mut self, synth: &mut Synth) {
         let f = self.frame;
@@ -1068,25 +1067,19 @@ impl Ps {
             let last = usize::from(f.last_slot[e]);
             if last + 1 > first {
                 let width = (last + 1 - first) as f32;
-                let matrix = &mut synth.matrix;
-                for slot in first..=last {
-                    let w = (slot + 1 - first) as f32 / width;
-                    let row = &mut matrix[slot];
-                    for b in 0..pars {
-                        let m = &mut row[b];
-                        for i in 0..4 {
-                            let (r0, r1) = (re0[b][i], re1[b][i]);
-                            m.re[i] = r0 + (r1 - r0) * w;
-                            if has_phase {
-                                let (i0, i1) = (im0[b][i], im1[b][i]);
-                                m.im[i] = i0 + (i1 - i0) * w;
-                                if image_pars[b] {
-                                    m.image_im[i] = -i0 + (i1 + i0) * w;
-                                }
-                            } else {
-                                m.im[i] = 0.0;
-                                m.image_im[i] = 0.0;
+                for (slot, row) in synth.matrix[first..=last].iter_mut().enumerate() {
+                    let w = (slot + 1) as f32 / width;
+                    let lerp = |a: f32, b: f32| a + (b - a) * w;
+                    for (b, m) in row[..pars].iter_mut().enumerate() {
+                        m.re = core::array::from_fn(|i| lerp(re0[b][i], re1[b][i]));
+                        if has_phase {
+                            m.im = core::array::from_fn(|i| lerp(im0[b][i], im1[b][i]));
+                            if image_pars[b] {
+                                m.image_im = core::array::from_fn(|i| lerp(-im0[b][i], im1[b][i]));
                             }
+                        } else {
+                            m.im = [0.0; 4];
+                            m.image_im = [0.0; 4];
                         }
                     }
                 }
