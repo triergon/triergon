@@ -137,7 +137,6 @@ impl<'a> DolbyJob<'a> {
                 return Ok(BuildStep::Yield);
             }
             self.frames = self.frames.checked_add(1).ok_or(Error::Overflow)?;
-            // Using policy errors for the three discovery and clock count bounds raises gated Matroska counts by 0.113%.
             if self.frames > self.maximum_syncframes {
                 return Err(Error::Policy("Matroska Dolby syncframe count"));
             }
