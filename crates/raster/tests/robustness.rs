@@ -14,6 +14,18 @@ fn limits() -> Limits {
     }
 }
 
+#[test]
+fn shifting_a_zero_width_bitmap_moves_its_origin() {
+    use triergon_core::Budget;
+    use triergon_raster::{Bitmap, Vector};
+
+    let budget = Budget::new(1024).unwrap();
+    let mut bitmap = Bitmap::new(&budget, 0, usize::MAX, &limits()).unwrap();
+    bitmap.shift_by(Vector::new(65, -1));
+    assert_eq!(bitmap.position, Vector::new(1, -1));
+    assert!(bitmap.data().is_empty());
+}
+
 /// The work units each exercise may spend.
 const WORK: u64 = 1 << 20;
 

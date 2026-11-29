@@ -232,7 +232,7 @@ impl Bitmap {
                 }
             }
         }
-        if shift_y != 0 && self.height > 1 {
+        if shift_y != 0 && self.height > 1 && self.width != 0 {
             let (width, stride) = (self.width, self.stride);
             let data = self.data.as_mut_slice();
             for y in (1..self.height).rev() {
