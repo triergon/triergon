@@ -35,7 +35,7 @@ pub struct MatroskaHevcDolbyLimits {
 pub struct MatroskaDolbyLimits {
     /// The largest packet accepted, in bytes.
     pub maximum_packet_bytes: usize,
-    /// The most syncframes accepted in one packet.
+    /// The most syncframes accepted in one packet. Exceeding it is `Policy`.
     pub maximum_syncframes: usize,
 }
 
@@ -414,7 +414,9 @@ impl<'a> DolbyJob<'a> {
             }
             self.frames = self.frames.checked_add(1).ok_or(Error::Overflow)?;
             // Using policy errors for the three discovery and clock count bounds raises gated Matroska counts by 0.113%.
-            check_limit(self.frames, self.maximum_syncframes)?;
+            if self.frames > self.maximum_syncframes {
+                return Err(Error::Policy("Matroska Dolby syncframe count"));
+            }
             let header = ac3::probe_header(remaining)?;
             if header.family != self.codec.family()
                 || matches!(self.codec, DolbyCodec::Ac3Bsid(bsid) if bsid != header.bsid)
@@ -520,10 +522,7 @@ mod tests {
                     maximum_syncframes: 1,
                     ..LIMITS
                 },
-                Error::Limit {
-                    requested: 2,
-                    maximum: 1,
-                },
+                Error::Policy("Matroska Dolby syncframe count"),
             ),
         ];
         for (codec, data, limits, expected) in cases {

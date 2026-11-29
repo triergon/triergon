@@ -74,6 +74,8 @@ inspects up to 32 syncframes to infer a missing duration. Demux clock errors
 identify a wrong packet codec, a mismatched feed, or a video sample that cannot
 extend the decode clock.
 An AC-3 Block without its opening syncword fails the Dolby clock probe.
+The Dolby packet feed reports `Error::Policy` when a packet exceeds its
+configured syncframe count.
 
 ## Subtitles
 
