@@ -185,7 +185,7 @@ impl BoxReader {
         Ok(())
     }
     /// Supplies input from `feed` until a box event, or returns `None` at source end.
-    /// Each poll gets `work` units.
+    /// Each poll gets `work` units. `Error::Invalid` if that grant is zero.
     // A one-byte window needs a poll per byte. This loop stays out of line.
     #[inline(never)]
     pub fn next_event<S: Read + Seek>(
@@ -199,6 +199,9 @@ impl BoxReader {
         // position, and a failed poll returns at once, so the checks that
         // open every poll hold for each one after the first.
         self.check(input)?;
+        if work == 0 {
+            return Err(Error::Invalid("zero blocking work grant"));
+        }
         loop {
             let step = self.poll_inner(input, &mut WorkBudget::new(work), cancel);
             match self.record(step)? {

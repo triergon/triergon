@@ -300,6 +300,9 @@ metadata. `DemuxMovie::into_source` releases those plans and returns the movie.
 
 ## Behaviour and limits
 
+`BoxReader::next_event` requires a positive work grant per poll when driven
+through a blocking source.
+
 - **Input.** `BoxReader` retains only boxes the caller asks for with
   `read_metadata`; `mdat` is never retained. A reader is bound to one input
   transaction: after a reset, build a new reader. `BoxReader::new` rejects boxes

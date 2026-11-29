@@ -1,13 +1,61 @@
 use crate::common;
-use std::sync::atomic::AtomicBool;
+use std::{
+    io::{self, Cursor, Read, Seek, SeekFrom},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use triergon_core::{
     Budget, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure, SourceId, Step,
-    WorkBudget,
+    WorkBudget, blocking::Feed,
 };
 use triergon_isobmff::{
     boxes::{BoxEvent, BoxReader},
     open::{MovieOpen, OpenLimits, OpenStep},
 };
+
+#[test]
+fn blocking_box_reader_refuses_a_zero_grant_before_reading() {
+    struct CancelOnRead<'a>(Cursor<&'a [u8]>, &'a AtomicBool);
+    impl Read for CancelOnRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.1.store(true, Ordering::Relaxed);
+            self.0.read(buf)
+        }
+    }
+    impl Seek for CancelOnRead<'_> {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.0.seek(position)
+        }
+    }
+
+    let bytes = b"\0\0\0\x08free";
+    let pool = Budget::new(4096).unwrap();
+    let mut input = InputCursor::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: Some(8),
+            random_access: true,
+        },
+        8,
+    )
+    .unwrap();
+    let mut reader = BoxReader::new(&input, 8).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut probe = Feed::new(CancelOnRead(Cursor::new(bytes), &cancelled), &pool).unwrap();
+    assert_eq!(
+        reader
+            .next_event(&mut input, &mut probe, 0, &cancelled)
+            .unwrap_err(),
+        Error::Invalid("zero blocking work grant")
+    );
+    assert!(!cancelled.load(Ordering::Relaxed));
+
+    let mut feed = Feed::new(Cursor::new(bytes), &pool).unwrap();
+    assert!(matches!(
+        reader.next_event(&mut input, &mut feed, 1, &cancelled),
+        Ok(Some(BoxEvent::Header(header))) if header.kind == *b"free"
+    ));
+}
 
 #[test]
 fn opener_retries_a_retained_root_after_pool_backpressure() {
