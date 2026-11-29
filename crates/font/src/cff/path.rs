@@ -28,17 +28,23 @@ pub(super) type Fixed = i32;
 
 /// A character-space position in signed 16.16.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct CharCoord(pub(super) i32);
 
 impl CharCoord {
+    pub(super) const ZERO: Self = Self(0);
+
     pub(super) const fn shifted(self, delta: i32) -> Self {
         Self(self.0.wrapping_add(delta))
+    }
+
+    pub(super) const fn distance_from(self, origin: Self) -> i32 {
+        self.0.wrapping_sub(origin.0)
     }
 }
 
 pub(super) type CharPoint = (CharCoord, CharCoord);
-pub(super) const ORIGIN: CharPoint = (CharCoord(0), CharCoord(0));
+pub(super) const ORIGIN: CharPoint = (CharCoord::ZERO, CharCoord::ZERO);
 
 /// How a glyph's path reaches device space: 16.16 scales, and the blue zones
 /// of its Private DICT when hinting.
@@ -99,7 +105,7 @@ impl<'s> Path<'s> {
     pub(super) fn new(scaling: &'s Scaling, origin: CharCoord) -> Self {
         Self {
             scaling,
-            hints: Hints::new(scaling.blues.as_ref(), origin.0),
+            hints: Hints::new(scaling.blues.as_ref(), origin),
             current: ORIGIN,
             start: ORIGIN,
             device: (0, 0),
@@ -138,7 +144,7 @@ impl<'s> Path<'s> {
     fn device_point(&self, map: Option<&HintMap>, (x, y): CharPoint) -> (Fixed, Fixed) {
         let y = map.map_or_else(
             || self.scaling.y.apply(y.0),
-            |map| map.map(y.0, self.scaling.y).0,
+            |map| map.map(y, self.scaling.y).0,
         );
         (self.scaling.x.apply(x.0), y)
     }
