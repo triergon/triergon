@@ -81,8 +81,8 @@ impl Decoder {
     /// A decoder for the canonical configuration `configuration` (`fLaC` and the
     /// metadata blocks, STREAMINFO first), with a pool of the default limit.
     ///
-    /// Empty `configuration` decodes a stream picked up at a frame header, as FFmpeg
-    /// does without extradata: each frame must code its sample rate and size.
+    /// Empty `configuration` starts at a frame header. Each frame must carry its sample
+    /// rate. The first accepted frame after construction or reset supplies the sample size.
     pub fn new(configuration: &[u8]) -> Result<Decoder, DecodeError> {
         Decoder::with_limits(configuration, Limits::default())
     }
