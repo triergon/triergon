@@ -320,8 +320,11 @@ impl Sample {
             }
             let (nal, consumed) = split_nal(&raw[self.cursor..], chain.length)?;
             if (self.picture || !self.repeats_parameter_set(&chain, packet, nal))
-                && let Some((first, random_access, pps)) =
-                    picture_nal(chain.codec, nal, chain.reorders)?
+                && let hevc::StartupNal::Picture {
+                    first,
+                    random_access,
+                    pps,
+                } = picture_nal(chain.codec, nal, chain.reorders)?
             {
                 if pps != chain.pps || first == self.picture || (first_packet && !random_access) {
                     return Ok(Observed::NotReady);

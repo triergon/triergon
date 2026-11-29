@@ -126,8 +126,11 @@ impl DecodeClock {
             if !picture && repeated_parameter_set(nal)? {
                 continue;
             }
-            let Some((first, random_access, pps)) =
-                picture_nal(self.codec, nal, self.reorder != 0)?
+            let hevc::StartupNal::Picture {
+                first,
+                random_access,
+                pps,
+            } = picture_nal(self.codec, nal, self.reorder != 0)?
             else {
                 continue;
             };
@@ -188,11 +191,7 @@ pub(super) fn avc_chain<'a>(nals: impl Iterator<Item = &'a [u8]>) -> Result<(u8,
 /// The AVC NAL unit type of filler data (H.264 Table 7-1).
 const FILLER_DATA: u8 = 12;
 
-pub(super) fn picture_nal(
-    codec: Codec,
-    nal: &[u8],
-    reorders: bool,
-) -> Result<Option<(bool, bool, u8)>> {
+pub(super) fn picture_nal(codec: Codec, nal: &[u8], reorders: bool) -> Result<hevc::StartupNal> {
     match NalHeader::parse(codec, nal)? {
         NalHeader::Avc {
             nal_unit_type: kind @ (avc::SLICE | avc::IDR),
@@ -202,20 +201,17 @@ pub(super) fn picture_nal(
             if !(matches!(slice_type, 0 | 2) || reorders && slice_type == 1) {
                 return Err(Error::Unsupported("AVC clock slice type"));
             }
-            Ok(Some((address == 0, kind == avc::IDR, pps)))
+            Ok(hevc::StartupNal::Picture {
+                first: address == 0,
+                random_access: kind == avc::IDR,
+                pps,
+            })
         }
         NalHeader::Avc {
             nal_unit_type: avc::SEI | avc::AUD | FILLER_DATA,
             ..
-        } => Ok(None),
-        header @ NalHeader::Hevc { .. } => match hevc::startup_nal(nal, header)? {
-            hevc::StartupNal::Picture {
-                first,
-                random_access,
-                pps,
-            } => Ok(Some((first, random_access, pps))),
-            hevc::StartupNal::Supplemental => Ok(None),
-        },
+        } => Ok(hevc::StartupNal::Supplemental),
+        header @ NalHeader::Hevc { .. } => hevc::startup_nal(nal, header),
         _ => Err(Error::Unsupported("AVC clock sample NAL")),
     }
 }
