@@ -157,6 +157,29 @@ struct PendingPes {
     offset: usize,
 }
 
+impl PendingPes {
+    // Keep span admission out of the byte-copy loop.
+    #[inline(never)]
+    fn admit_span(&mut self, pool: &Budget, work: &mut WorkBudget) -> Result<bool> {
+        if !work.try_charge(1) {
+            return Ok(false);
+        }
+        let bytes = self
+            .spans
+            .next_bytes()
+            .ok_or(Error::Invalid("AVC TS missing PES span"))?;
+        if !bytes.belongs_to(pool) {
+            return Err(Error::ForeignPool);
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len())
+            .ok_or(Error::Invalid("AVC TS PES payload extent"))?;
+        self.offset = 0;
+        Ok(true)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Prefix {
     start: usize,
@@ -437,7 +460,6 @@ impl AvcTsReader {
         }
     }
 
-    // The two-block span walk raises gated HLS counts by 0.071% and progressive counts by 0.112%.
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -485,13 +507,13 @@ impl AvcTsReader {
                 }
                 continue;
             }
-            if let Some(PendingPes {
-                spans,
-                remaining,
-                may_reserve,
-                offset,
-            }) = &mut self.pending_pes
-            {
+            if let Some(pending) = &mut self.pending_pes {
+                let PendingPes {
+                    spans,
+                    remaining,
+                    may_reserve,
+                    offset,
+                } = pending;
                 if let Some(span) = spans.current_bytes() {
                     let span_len = span.len();
                     if *offset == span_len {
@@ -559,19 +581,9 @@ impl AvcTsReader {
                         .take()
                         .map(|pending| pending.spans.into_spans());
                 } else {
-                    if !work.try_charge(1) {
+                    if !pending.admit_span(&self.pool, work)? {
                         return Ok(AssemblyStep::Yield);
                     }
-                    let bytes = spans
-                        .next_bytes()
-                        .ok_or(Error::Invalid("AVC TS missing PES span"))?;
-                    if !bytes.belongs_to(&self.pool) {
-                        return Err(Error::ForeignPool);
-                    }
-                    *remaining = remaining
-                        .checked_sub(bytes.len())
-                        .ok_or(Error::Invalid("AVC TS PES payload extent"))?;
-                    *offset = 0;
                     continue;
                 }
             }
