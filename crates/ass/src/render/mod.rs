@@ -12,6 +12,10 @@
 mod bitmaps;
 mod cache;
 mod collisions;
+#[cfg(test)]
+#[path = "../../../font/tests/support/mod.rs"]
+#[allow(unreachable_pub, reason = "the fixture also serves integration tests")]
+mod font_fixture;
 mod fonts;
 mod geometry;
 mod images;

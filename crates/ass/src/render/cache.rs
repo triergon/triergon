@@ -234,7 +234,7 @@ impl<T> Found<T> {
 }
 
 /// Storage for a sized value and the two counts in its shared allocation.
-const fn arc_bytes<T>() -> usize {
+pub(super) const fn arc_bytes<T>() -> usize {
     ((2 * size_of::<usize>()).next_multiple_of(align_of::<T>()) + size_of::<T>())
         .next_multiple_of(align_of::<usize>())
 }

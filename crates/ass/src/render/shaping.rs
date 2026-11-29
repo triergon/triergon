@@ -831,15 +831,11 @@ impl Bidi {
 }
 
 #[cfg(test)]
-#[path = "../../../font/tests/support/mod.rs"]
-#[allow(unreachable_pub, reason = "the fixture also serves integration tests")]
-mod font_fixture;
-
-#[cfg(test)]
 mod tests {
+    use super::super::font_fixture;
     use super::{
         Budget, Direction, Face, Features, Language, MAX_PLANS, Plan, PlanKey, Plans,
-        VerticalFonts, WritingScript, font_fixture,
+        VerticalFonts, WritingScript,
     };
     use triergon_core::Bytes;
     use triergon_font::{Font, Limits};

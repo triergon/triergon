@@ -13,6 +13,7 @@ use triergon_core::{Budget, BudgetVec, Bytes, Charged, Error, Reservation, Resul
 use triergon_font::compat::libass::{self, FaceInfo, Request, select};
 use triergon_font::{Charmap, Font, GlyphId, Limits};
 
+use super::cache::arc_bytes;
 use crate::{EmbeddedFont, FontDesc, charge};
 
 /// Faces libass keeps per requested font at most.
@@ -43,7 +44,7 @@ pub struct Fonts {
 /// so each font's copy keeps its own.
 #[derive(Clone, Debug)]
 pub(super) struct Face {
-    pub(super) font: Arc<Font>,
+    pub(super) font: Arc<Charged<Font>>,
     pub(super) uid: u32,
     /// The selected charmap's index in [`Font::charmaps`]: the one libass
     /// selects on opening the face until a lookup leaves it on another.
@@ -51,13 +52,14 @@ pub(super) struct Face {
 }
 
 impl Face {
-    fn new(font: Font, uid: u32) -> Self {
+    fn new(font: Font, uid: u32, budget: &Budget) -> Result<Self> {
         let charmap = libass::text_charmap_index(&font);
-        Self {
+        let font = Charged::try_new(budget, arc_bytes::<Charged<Font>>(), || font)?;
+        Ok(Self {
             font: Arc::new(font),
             uid,
             charmap,
-        }
+        })
     }
 
     /// The charmap the face has selected.
@@ -163,7 +165,7 @@ enum DefaultFont {
     None,
 }
 
-/// Bytes charged for each requested font, description and registered face
+/// Bytes charged for each requested font, description and embedded registration
 /// beyond the storage that charges itself and the family names, which are
 /// charged by length: the map slots and handles.
 const ENTRY_BYTES: usize = 128;
@@ -281,21 +283,20 @@ impl Library {
             if !FaceInfo::new(&font).has_family_name() {
                 continue;
             }
-            let face = Face::new(font, self.next_uid());
+            let face = self.share(font)?;
             self.faces.try_push(face).map_err(|e| e.error)?;
-            self.charge_entries()?;
         }
         Ok(())
     }
 
-    fn next_uid(&mut self) -> u32 {
-        let uid = self.next_uid;
+    fn share(&mut self, font: Font) -> Result<Face> {
+        let face = Face::new(font, self.next_uid, &self.budget)?;
         self.next_uid = self.next_uid.wrapping_add(1);
-        uid
+        Ok(face)
     }
 
     fn charge_entries(&mut self) -> Result<()> {
-        let entries = self.faces.len() + self.requested + self.fonts.len() + self.embedded.len();
+        let entries = self.requested + self.fonts.len() + self.embedded.len();
         self.charge.resize_to(
             entries
                 .saturating_mul(ENTRY_BYTES)
@@ -367,7 +368,7 @@ impl Library {
         }
         let choice = self.choose(desc, 0, work)?;
         let mut faces = BudgetVec::new(&self.budget);
-        if let Some(face) = self.open(choice) {
+        if let Some(face) = self.open(choice)? {
             faces.try_push(face).map_err(|e| e.error)?;
         }
         let has_font = !faces.is_empty();
@@ -450,7 +451,7 @@ impl Library {
             return Ok((0, GlyphId(0)));
         }
         let choice = self.choose(&font.description(), symbol, work)?;
-        let Some(face) = self.open(choice) else {
+        let Some(face) = self.open(choice)? else {
             return Ok((0, GlyphId(0)));
         };
         let Some(font) = self.fonts.get_mut(&id) else {
@@ -470,10 +471,11 @@ impl Library {
         Ok((index, glyph.unwrap_or(GlyphId(0))))
     }
 
-    fn open(&mut self, choice: Option<Choice>) -> Option<Face> {
-        match choice? {
-            Choice::Registered(index) => Some(self.faces[index].clone()),
-            Choice::Default => self.default_face(),
+    fn open(&mut self, choice: Option<Choice>) -> Result<Option<Face>> {
+        match choice {
+            Some(Choice::Registered(index)) => Ok(Some(self.faces[index].clone())),
+            Some(Choice::Default) => self.default_face(),
+            None => Ok(None),
         }
     }
 
@@ -518,16 +520,19 @@ impl Library {
 
     /// The default font file's first face, opened once; `None` when it does
     /// not open.
-    fn default_face(&mut self) -> Option<Face> {
+    fn default_face(&mut self) -> Result<Option<Face>> {
         if let DefaultFont::Unopened(file) = &self.default_font {
             self.default_font = match Font::new(file.clone(), 0, &self.budget, self.limits) {
-                Ok(font) => DefaultFont::Opened(Face::new(font, self.next_uid())),
+                Ok(font) => DefaultFont::Opened(self.share(font)?),
+                Err(error @ (Error::Allocation | Error::Backpressure(_) | Error::Limit { .. })) => {
+                    return Err(error);
+                }
                 Err(_) => DefaultFont::None,
             };
         }
         match &self.default_font {
-            DefaultFont::Opened(face) => Some(face.clone()),
-            _ => None,
+            DefaultFont::Opened(face) => Ok(Some(face.clone())),
+            _ => Ok(None),
         }
     }
 }
@@ -551,6 +556,40 @@ mod tests {
         assert_eq!(budget.used(), control + 5);
         drop(library);
         assert_eq!(budget.used(), control);
+    }
+
+    #[test]
+    fn the_default_face_is_unopened_when_its_shared_storage_is_refused() {
+        let (probe, data) = super::super::font_fixture::bytes(&super::super::font_fixture::font(
+            b"\0\x01\0\0",
+            &super::super::font_fixture::truetype_tables(400, 0x40, "Face", "Regular"),
+        ));
+        let with_input = probe.used();
+        let font = super::Font::new(data.clone(), 0, &probe, super::Limits::default()).unwrap();
+        let budget =
+            Budget::new(Budget::control_storage_bytes() + probe.peak() - with_input).unwrap();
+        drop(font);
+        let fonts = Fonts {
+            default_font: Some(data),
+            ..Fonts::default()
+        };
+        let mut library = Library::new(&budget, &fonts).unwrap();
+        let desc = crate::FontDesc {
+            family: b"",
+            vertical: false,
+            weight: 400,
+            slant: 0,
+        };
+        assert!(
+            library
+                .font(&desc, &mut triergon_core::WorkBudget::new(64))
+                .is_err()
+        );
+        assert!(matches!(
+            library.default_font,
+            super::DefaultFont::Unopened(_)
+        ));
+        assert_eq!(budget.used(), Budget::control_storage_bytes());
     }
 
     #[test]
