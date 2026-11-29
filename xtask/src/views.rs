@@ -203,7 +203,7 @@ fn compare_inputs(
                     selected,
                 )?;
             }
-            report::save_checkpoint(&corpus_path, &listing)?;
+            manifest::save(&corpus_path, &listing)?;
             println!("recorded {}", corpus_path.display());
         } else {
             let directory = oracle_compare::corpus_directory(root, &contract, &listing);

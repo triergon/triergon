@@ -2,6 +2,7 @@
 """Expand input inventories and operation variants into comparison cases."""
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -73,7 +74,10 @@ def cases(feature):
 
 
 def load(feature):
-    document = json.loads((FEATURES / feature / "corpus.json").read_text())
+    path = FEATURES / feature / "corpus.json"
+    if not path.is_file() and path.with_name("pins.json").is_file():
+        return manifest(feature)
+    document = json.loads(path.read_text())
     for case in document["cases"]:
         for key in PIN_FIELDS:
             case.pop(key, None)
@@ -172,6 +176,27 @@ def check(feature):
     return len(generated["cases"])
 
 
+def split(feature):
+    """Extract recorded folds after reproducing the complete manifest bytes."""
+    path = FEATURES / feature / "corpus.json"
+    original = path.read_bytes()
+    recorded = json.loads(original)
+    generated = manifest(feature)
+    pins = {}
+    for row, pinned in zip(generated["cases"], recorded["cases"], strict=True):
+        label = row["id"]
+        if label != pinned["id"] or label in pins:
+            raise SystemExit(f"{feature}: case order or identity changed at {label}")
+        pin = {key: value for key, value in pinned.items() if key in PIN_FIELDS}
+        pins[label] = pin
+        row.update(pin)
+    if (json.dumps(generated, indent=2) + "\n").encode() != original:
+        raise SystemExit(f"{feature}: generated manifest bytes differ")
+    return {"schema": "triergon.views.pins.v1",
+            "manifest_sha256": sha256(original).hexdigest(),
+            "pins": pins}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     authored = ("ts-epoch-index-seek", "ts-bounded-time", "ts-bounded-time-oracle",
@@ -188,9 +213,19 @@ def main():
     )
     parser.add_argument("feature", choices=features)
     parser.add_argument("--check", action="store_true", help="check the recorded manifest")
+    parser.add_argument("--split", action="store_true", help="extract folds from an identical manifest")
     args = parser.parse_args()
     if args.check:
         print(f"{args.feature}: {check(args.feature)} cases match")
+    elif args.split:
+        document = split(args.feature)
+        print("{")
+        for key in ("schema", "manifest_sha256"):
+            print(f"  {json.dumps(key)}: {json.dumps(document[key])},")
+        print('  "pins": {')
+        print(",\n".join(f"    {json.dumps(label)}: {json.dumps(pin)}"
+                         for label, pin in document["pins"].items()))
+        print("  }\n}")
     else:
         print(json.dumps(manifest(args.feature), indent=2))
 

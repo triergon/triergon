@@ -496,8 +496,10 @@ fn features_with_committed_inputs_are_preflighted_against_them() {
             }
             // A manifest can locate its inputs without a corpus override.
             // Check the paths and pins the generated preflight actually uses.
-            let inputs =
-                crate::harness::preflight::inputs(root, &feature_args, &json::read).unwrap();
+            let inputs = crate::harness::preflight::inputs(root, &feature_args, &|path| {
+                crate::harness::manifest::read(root, path).map(|(manifest, _)| manifest)
+            })
+            .unwrap();
             let mut pinned = inputs
                 .iter()
                 .filter_map(|input| Some((&input.path, input.sha256.as_deref()?)))

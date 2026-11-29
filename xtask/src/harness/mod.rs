@@ -36,4 +36,5 @@ mod tests;
 pub mod timing;
 pub(crate) mod validation;
 pub mod vectors;
+mod view_corpus;
 pub mod worker;

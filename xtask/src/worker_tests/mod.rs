@@ -441,7 +441,8 @@ pub fn items<'v>(value: &'v Value, key: &str) -> Result<&'v [Value], String> {
 
 /// The `cases` of a feature corpus manifest.
 pub fn corpus_cases(root: &Path, feature: &str) -> Result<Vec<Value>, String> {
-    let manifest = json::read(&root.join(format!("harness/features/{feature}/corpus.json")))?;
+    let path = root.join(format!("harness/features/{feature}/corpus.json"));
+    let (manifest, _) = crate::harness::manifest::read(root, &path)?;
     Ok(items(&manifest, "cases")?.to_vec())
 }
 

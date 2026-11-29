@@ -1068,7 +1068,9 @@ fn shared_operation_selection_covers_every_registered_corpus_case() {
         ),
     ] {
         let contract = load(&format!("harness/features/{feature}/contract.json"));
-        let manifest = load(&format!("harness/features/{feature}/corpus.json"));
+        let root = crate::root();
+        let path = root.join(format!("harness/features/{feature}/corpus.json"));
+        let (manifest, _) = super::manifest::read(&root, &path).unwrap();
         for case in manifest.get("cases").unwrap().as_array().unwrap() {
             let selected =
                 super::validation::selected_operation(case, &contract, &identity).unwrap();

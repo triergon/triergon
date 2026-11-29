@@ -204,9 +204,12 @@ fn contract_fields(root: &Path) -> Vec<String> {
                         crate::harness::oracle_compare::kind(&contract)
                             .err()
                             .or_else(|| {
-                                let manifest = json::read(&path.with_file_name("corpus.json"));
+                                let manifest = crate::harness::manifest::read(
+                                    root,
+                                    &path.with_file_name("corpus.json"),
+                                );
                                 manifest
-                                    .and_then(|manifest| {
+                                    .and_then(|(manifest, _)| {
                                         crate::harness::manifest::validate_required(
                                             &contract, &manifest,
                                         )

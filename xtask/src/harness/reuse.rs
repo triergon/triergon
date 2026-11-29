@@ -72,10 +72,14 @@ impl Key {
         let files = files
             .iter()
             .map(|path| {
-                Ok((
-                    relative(root, path),
-                    Value::str(crate::files::sha256(path)?),
-                ))
+                let digest = if !path.is_file()
+                    && path.file_name().is_some_and(|name| name == "corpus.json")
+                {
+                    super::manifest::read(root, path)?.1
+                } else {
+                    crate::files::sha256(path)?
+                };
+                Ok((relative(root, path), Value::str(digest)))
             })
             .collect::<R<Vec<_>>>()?;
         let workers = workers

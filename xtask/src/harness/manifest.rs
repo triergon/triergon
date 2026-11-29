@@ -209,12 +209,30 @@ pub fn sources(root: &Path, path: &Path) -> Vec<PathBuf> {
             .iter()
             .map(|f| root.join(f))
             .collect(),
+        None if view_pins(path, contract.as_ref()).is_some() => {
+            super::view_corpus::sources(root, path.with_file_name("pins.json"))
+        }
         None => vec![path.with_file_name("pins.json")],
     }
 }
 
-/// The generated manifest for a `corpus.json` path beside a generated feature's
-/// contract.
+/// Save the folds without materializing a corpus whose case grid is generated.
+pub(crate) fn save(path: &Path, listing: &Value) -> Result<(), String> {
+    if path.is_file() {
+        return super::report::save_checkpoint(path, listing);
+    }
+    let contract = json::read(&path.with_file_name("contract.json"))?;
+    let pins = view_pins(path, Some(&contract)).ok_or("use the feature's own recorder")?;
+    super::view_corpus::save(&pins, listing)
+}
+
+fn view_pins(path: &Path, contract: Option<&Value>) -> Option<PathBuf> {
+    let pins = path.with_file_name("pins.json");
+    (contract.is_some_and(|doc| crate::generators::for_contract(doc).is_none()) && pins.is_file())
+        .then_some(pins)
+}
+
+/// The generated manifest at the registered corpus path for a feature.
 pub(crate) fn generated(root: &Path, path: &Path) -> Option<Result<Value, String>> {
     if path.file_name().is_none_or(|n| n != "corpus.json")
         || !path.with_file_name("contract.json").is_file()
@@ -226,6 +244,9 @@ pub(crate) fn generated(root: &Path, path: &Path) -> Option<Result<Value, String
         Ok(document) => document,
         Err(error) => return Some(Err(error)),
     };
+    if let Some(pins) = view_pins(path, Some(&document)) {
+        return Some(super::view_corpus::read(root, id, &pins));
+    }
     let generator = crate::generators::for_contract(&document)?;
     Some(generator.manifest(root, id))
 }

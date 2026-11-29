@@ -1,0 +1,22 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "d68470f49adb6f043a0e2536bb5bce055e670f92c0f837b5205b09af8194d27e",
+  "pins": {
+    "replay-avc-aac-00": {"expected": {"packets": 120, "bytes": 26592, "digest": 14932758184395747169}},
+    "replay-avc-aac-01": {"expected": {"packets": 119, "bytes": 25236, "digest": 8124344173272054589}},
+    "replay-avc-aac-02": {"expected": {"packets": 119, "bytes": 25195, "digest": 197147228348874388}},
+    "replay-avc-aac-03": {"expected": {"packets": 118, "bytes": 24937, "digest": 17635924257523781405}},
+    "replay-avc-aac-04": {"expected": {"packets": 119, "bytes": 25267, "digest": 13104862194677094287}},
+    "replay-avc-aac-05": {"expected": {"packets": 119, "bytes": 25263, "digest": 17327959664115015148}},
+    "replay-avc-aac-06": {"expected": {"packets": 119, "bytes": 25139, "digest": 702462903419701451}},
+    "replay-avc-aac-07": {"expected": {"packets": 118, "bytes": 25038, "digest": 5300069111194663776}},
+    "replay-avc-aac-08": {"expected": {"packets": 119, "bytes": 25221, "digest": 11163701961880046837}},
+    "replay-avc-aac-09": {"expected": {"packets": 119, "bytes": 25287, "digest": 10139065402169285687}},
+    "allocating-control": {"expected": {"packets": 14, "bytes": 2498, "digest": 11575408298802979839}},
+    "continuous-44100": {"expected": {"packets": 295, "bytes": 22945, "digest": 11446905220611300018}},
+    "reordered-48000": {"expected": {"packets": 1136, "bytes": 458820, "digest": 13944743043487284971}},
+    "later-entry-48000": {"expected": {"packets": 571, "bytes": 227934, "digest": 14213543919228276027}},
+    "duplicate-control-44100": {"expected": {"packets": 37, "bytes": 5573, "digest": 14787444044414406557}},
+    "legal-duplicate-44100": {"expected": {"packets": 1, "bytes": 0, "digest": 8}, "candidate_expected": {"packets": 37, "bytes": 5573, "digest": 14787444044414406557}}
+  }
+}

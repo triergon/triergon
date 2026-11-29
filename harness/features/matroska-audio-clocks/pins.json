@@ -1,0 +1,16 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "d2e36cad2262728316f6007012da978566d6278e2caff6ee23bc2e37b4cc9063",
+  "pins": {
+    "aac-pair": {"expected": {"packets": 13, "bytes": 1137, "digest": 13332195889420051873}},
+    "audio-mixed": {"expected": {"packets": 21, "bytes": 7281, "digest": 18368739302135961132}},
+    "dolby-pair": {"expected": {"packets": 8, "bytes": 6144, "digest": 3621307738388448621}},
+    "dolby-bad-first": {"expected": {"packets": 8, "bytes": 6144, "digest": 7852203219391588648}},
+    "damaged-lace-before-valid-anchor": {"expected": {"packets": 4, "bytes": 3072, "digest": 15027024093118728631}},
+    "initial-negative-cluster-relative": {"expected": {"packets": 3, "bytes": 2304, "digest": 5824272408970911841}},
+    "laced-fractional-cadence": {"expected": {"packets": 8, "bytes": 3342, "digest": 9736466787568309955}},
+    "laced-unknown-duration": {"expected": {"packets": 4, "bytes": 3072, "digest": 1999376642824555384}},
+    "no-absolute-anchor": {"expected": {"packets": 2, "bytes": 1536, "digest": 5460683411682874560}},
+    "two-laced-before-first-known-pts": {"expected": {"packets": 4, "bytes": 3072, "digest": 9893875284257753976}}
+  }
+}

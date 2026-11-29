@@ -510,7 +510,7 @@ fn fate_corpus_pins(root: &Path) -> Result<Vec<Pin>, String> {
         if contract.document.get("fetch_fate_cases") != Some(&Value::Bool(true)) {
             continue;
         }
-        let manifest = json::read(&contract.manifest())?;
+        let (manifest, _) = crate::harness::manifest::read(root, &contract.manifest())?;
         let directory = manifest
             .get("directory")
             .and_then(Value::as_str)

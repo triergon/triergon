@@ -1,0 +1,29 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "ba938b8a2c0f485e499f8bcfa6c8537027f3bb768012c1e66364f0773b8705d8",
+  "pins": {
+    "regular-r-ctts-v1": {"expected": {"trace_sha256": "68d229e078325c3063471a3a71e56168811661402c331073e7beedd20b42937c"}},
+    "regular-r-edits-repeat": {"expected": {"trace_sha256": "8742f1c70755d21a35cd181c592d0f9f67878e79779cbbc82476ae220050a3e9"}},
+    "regular-r-negative-cts": {"expected": {"trace_sha256": "426dd1f4bfa96a01152b102523ea0f64a0ceab95d32ea9fca54b4e3a16f75b4e"}},
+    "regular-f-ctts-v1": {"expected": {"trace_sha256": "68d229e078325c3063471a3a71e56168811661402c331073e7beedd20b42937c"}},
+    "regular-unknown-clock-terminal": {"expected": {"trace_sha256": "ae937edd0d85e9716d557d23aab0978fee32b87814a6c79050b883457b3ba442"}},
+    "progressive-pending-unknown-clock": {"expected": {"trace_sha256": "ae937edd0d85e9716d557d23aab0978fee32b87814a6c79050b883457b3ba442"}},
+    "progressive-f-ctts-v1": {"expected": {"trace_sha256": "68d229e078325c3063471a3a71e56168811661402c331073e7beedd20b42937c"}},
+    "progressive-unknown-clock-terminal": {"expected": {"trace_sha256": "ae937edd0d85e9716d557d23aab0978fee32b87814a6c79050b883457b3ba442"}},
+    "progressive-aac-priming": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-aac-tail-trim": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-aac-fractional-edit": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-fragment-aac-edit": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-fragment-aac-late-track": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-fragment-mp3-edit": {"expected": {"trace_sha256": "f5a51d05dee3b9f1e86fbefdc8a1048754bcf2d5f440f3b04dba43788af927e3"}},
+    "progressive-leading-video-edit": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-leading-video-edit-trimmed": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-leading-video-edit-single-sync": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-leading-video-edit-rounded-end": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "progressive-leading-video-edit-overlapping-sync": {"expected": {"trace_sha256": "92b70bb198e87e9a37921d888f5af28089d6faea54054f637d5082eac1fe9e3d"}},
+    "mp4-bad-ctts-count-mismatch": {"expected": {"trace_sha256": "fa66c5ef1003b3ee63efcfebd49585c9f1e7625a18da8744be0d35315e54a2d9"}},
+    "mp4-timing-policy-bad-ctts-count-mismatch": {"expected": {"trace_sha256": "fa66c5ef1003b3ee63efcfebd49585c9f1e7625a18da8744be0d35315e54a2d9"}},
+    "mp4-bad-stts-count-mismatch": {"expected": {"trace_sha256": "8742f1c70755d21a35cd181c592d0f9f67878e79779cbbc82476ae220050a3e9"}},
+    "mp4-timing-policy-bad-stts-count-mismatch": {"expected": {"trace_sha256": "8742f1c70755d21a35cd181c592d0f9f67878e79779cbbc82476ae220050a3e9"}}
+  }
+}

@@ -107,16 +107,27 @@ pub fn shared_inputs(root: &Path) -> Result<Vec<String>, String> {
     for contract in super::features::discover(root)? {
         let id = &contract.id;
         names.push(format!("harness/features/{id}/contract.json"));
-        let generator =
-            crate::generators::for_contract(&contract.document).filter(|_| contract.generated());
         let manifest = contract.manifest();
-        if manifest.is_file() {
-            names.push(format!("harness/features/{id}/corpus.json"));
-        } else if generator.is_none() {
+        if !manifest.is_file()
+            && crate::generators::for_contract(&contract.document).is_none()
+            && !manifest.with_file_name("pins.json").is_file()
+        {
             return Err(format!("{}: no corpus manifest", manifest.display()));
         }
-        if let Some(generator) = generator {
+        if manifest.is_file()
+            && contract.generated()
+            && let Some(generator) = crate::generators::for_contract(&contract.document)
+        {
             names.extend(generator.inputs(root, id));
+        }
+        for input in super::manifest::sources(root, &manifest) {
+            names.push(
+                input
+                    .strip_prefix(root)
+                    .map_err(|_| "manifest input outside workspace")?
+                    .display()
+                    .to_string(),
+            );
         }
     }
     names.extend(crate::transport_fixtures::source_inputs());

@@ -1,0 +1,9 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "efa2314d0d3a656c48c49d995b3559c68661dcc69684b79e5144215f87ff423d",
+  "pins": {
+    "prepare-r-multitrack": {"expected": {"packets": 17, "bytes": 136, "digest": 1204130881314071251}},
+    "replace-f-multitrack": {"expected": {"packets": 10, "bytes": 108, "digest": 17961837663684708413}},
+    "replace-encoded-avc-aac-front": {"expected": {"packets": 5, "bytes": 4738, "digest": 6627454790630712387}}
+  }
+}
