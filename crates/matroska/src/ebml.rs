@@ -120,15 +120,34 @@ pub(crate) fn header(data: &[u8]) -> Result<Header> {
     })
 }
 
-/// Whether this is the first occurrence of the child that owns `bit`. A child that
-/// may occur once is read at its first occurrence and passed over after it
-/// (RFC 8794 §12).
-#[inline(always)]
-pub(crate) fn once(seen: &mut u16, bit: u16) -> bool {
-    let first = *seen & (1 << bit) == 0;
-    *seen |= 1 << bit;
-    first
+/// Presence bits for children the schema identifies by field.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Occurrences<W = u16>(W);
+
+impl<W> Occurrences<W>
+where
+    W: Copy + Default + Eq + std::ops::BitAnd<Output = W> + std::ops::BitOrAssign,
+{
+    #[inline(always)]
+    pub(crate) fn contains_any(self, mask: W) -> bool {
+        self.0 & mask != W::default()
+    }
+
+    #[inline(always)]
+    pub(crate) fn insert(&mut self, mask: W) {
+        self.0 |= mask;
+    }
+
+    /// Marks a single-occurrence child. Only its first value is read (RFC 8794 §12).
+    #[inline(always)]
+    pub(crate) fn first(&mut self, mask: W) -> bool {
+        let first = !self.contains_any(mask);
+        self.insert(mask);
+        first
+    }
 }
+
 /// A big-endian unsigned integer of zero to eight bytes (RFC 8794 §7.2).
 pub(crate) fn uint(data: &[u8]) -> Result<u64> {
     if data.len() > 8 {

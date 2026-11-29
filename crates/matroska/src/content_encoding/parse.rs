@@ -1,6 +1,6 @@
 //! Resumable parsing of up to eight ContentEncoding entries.
 use super::{DecodeStep, Decoder, Encodings};
-use crate::ebml::{ChildCursor, ChildStep};
+use crate::ebml::{ChildCursor, ChildStep, Occurrences};
 use crate::step::check;
 use crate::zlib::restore::CopyJob;
 use crate::{Error, Result, ebml, step::ParseStep, storage::SharedBytes};
@@ -50,7 +50,7 @@ pub(crate) struct EncodingsJob {
     compression_range: Option<Range<usize>>,
     entries: [Entry; 8],
     count: usize,
-    seen: u16,
+    seen: Occurrences,
     order: u64,
     scope: u64,
     kind: u64,
@@ -95,7 +95,7 @@ impl EncodingsJob {
             compression_range: None,
             entries: std::array::from_fn(|_| Entry::default()),
             count: 0,
-            seen: 0,
+            seen: Occurrences::default(),
             order: 0,
             scope: 1,
             kind: 0,
@@ -166,7 +166,7 @@ impl EncodingsJob {
                                 self.order = 0;
                                 self.scope = 1;
                                 self.kind = 0;
-                                self.seen = 0;
+                                self.seen = Occurrences::default();
                                 self.compression_range = None;
                                 self.phase = Phase::Entry(ChildCursor::new(child.payload));
                             }
@@ -175,13 +175,13 @@ impl EncodingsJob {
                     Phase::Entry(entry) => match entry.step(&self.source, work, cancel)? {
                         ChildStep::Yield => return Ok(ParseStep::Yield),
                         ChildStep::Child(child) => match child.id {
-                            0x5031 if ebml::once(&mut self.seen, ORDER_SEEN) => {
+                            0x5031 if self.seen.first(1 << ORDER_SEEN) => {
                                 self.order = ebml::uint(&self.source[child.payload])?;
                             }
-                            0x5032 if ebml::once(&mut self.seen, SCOPE_SEEN) => {
+                            0x5032 if self.seen.first(1 << SCOPE_SEEN) => {
                                 self.scope = ebml::uint(&self.source[child.payload])?;
                             }
-                            0x5033 if ebml::once(&mut self.seen, KIND_SEEN) => {
+                            0x5033 if self.seen.first(1 << KIND_SEEN) => {
                                 self.kind = ebml::uint(&self.source[child.payload])?;
                             }
                             // A repeated ContentCompression is passed over (RFC 8794 §12).
@@ -214,10 +214,10 @@ impl EncodingsJob {
                         match compression.step(&self.source, work, cancel)? {
                             ChildStep::Yield => return Ok(ParseStep::Yield),
                             ChildStep::Child(child) => match child.id {
-                                0x4254 if ebml::once(&mut self.seen, ALGORITHM_SEEN) => {
+                                0x4254 if self.seen.first(1 << ALGORITHM_SEEN) => {
                                     self.algorithm = ebml::uint(&self.source[child.payload])?;
                                 }
-                                0x4255 if ebml::once(&mut self.seen, SETTINGS_SEEN) => {
+                                0x4255 if self.seen.first(1 << SETTINGS_SEEN) => {
                                     self.settings = child.payload;
                                 }
                                 _ => (),

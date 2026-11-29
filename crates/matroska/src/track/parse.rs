@@ -4,7 +4,7 @@ use super::{Track, static_metadata_text};
 use crate::colour::parse::ColourJob;
 use crate::configuration::{Configuration, ConfigurationJob};
 use crate::content_encoding::{Encodings, parse::EncodingsJob};
-use crate::ebml::{ChildCursor, ChildStep, once};
+use crate::ebml::{ChildCursor, ChildStep, Occurrences};
 use crate::ids::{
     AUDIO, BLOCK_ADDITION_MAPPING, CHANNELS, CODEC_DELAY, CODEC_ID, CODEC_PRIVATE,
     CONTENT_ENCODINGS, DEFAULT_DURATION, FLAG_COMMENTARY, FLAG_DEFAULT, FLAG_ENABLED, FLAG_FORCED,
@@ -24,6 +24,23 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, WorkBudget};
 
 pub(crate) use crate::ids::VIDEO;
+
+const NUMBER_SEEN: u16 = 1;
+const UID_SEEN: u16 = 1 << 1;
+const TYPE_SEEN: u16 = 1 << 2;
+const PRIVATE_SEEN: u16 = 1 << 3;
+const CODEC_SEEN: u16 = 1 << 4;
+const NAME_SEEN: u16 = 1 << 5;
+const DURATION_SEEN: u16 = 1 << 6;
+const DELAY_SEEN: u16 = 1 << 7;
+const PREROLL_SEEN: u16 = 1 << 8;
+const SCALE_SEEN: u16 = 1 << 9;
+const VIDEO_SEEN: u16 = 1 << 10;
+const AUDIO_SEEN: u16 = 1 << 11;
+const WIDTH_SEEN: u16 = 1 << 12;
+const HEIGHT_SEEN: u16 = 1 << 13;
+const CHANNELS_SEEN: u16 = 1 << 14;
+const RATE_SEEN: u16 = 1 << 15;
 
 // The first nine occurrence slots are track flags.
 const LANGUAGE_SEEN: u16 = 9;
@@ -168,9 +185,9 @@ struct TrackJob {
     side: TrackSide,
     codec_nonempty: bool,
     prefixes: Encodings,
-    options_seen: u16,
-    // The single-occurrence children read so far, one bit each (`once`).
-    seen: u16,
+    options_seen: Occurrences,
+    // The single-occurrence children read so far, one bit each.
+    seen: Occurrences,
     compressed_private: bool,
     has_extensions: bool,
     private_bytes: usize,
@@ -200,8 +217,8 @@ impl TrackJob {
             side: TrackSide::Idle,
             codec_nonempty: false,
             prefixes: Encodings::default(),
-            options_seen: 0,
-            seen: 0,
+            options_seen: Occurrences::default(),
+            seen: Occurrences::default(),
             compressed_private: false,
             has_extensions: false,
             private_bytes: 0,
@@ -293,14 +310,16 @@ impl TrackJob {
                             let t = &mut self.out;
                             let bytes = &self.source[child.payload.clone()];
                             match child.id {
-                                TRACK_NUMBER if once(&mut self.seen, 0) => {
+                                TRACK_NUMBER if self.seen.first(NUMBER_SEEN) => {
                                     t.number = ebml::uint(bytes)?;
                                 }
-                                TRACK_UID if once(&mut self.seen, 1) => t.uid = ebml::uint(bytes)?,
-                                TRACK_TYPE if once(&mut self.seen, 2) => {
+                                TRACK_UID if self.seen.first(UID_SEEN) => {
+                                    t.uid = ebml::uint(bytes)?;
+                                }
+                                TRACK_TYPE if self.seen.first(TYPE_SEEN) => {
                                     t.kind = ebml::uint(bytes)?;
                                 }
-                                CODEC_PRIVATE if once(&mut self.seen, 3) => {
+                                CODEC_PRIVATE if self.seen.first(PRIVATE_SEEN) => {
                                     t.codec_private = self.source.slice(child.payload)?;
                                     t.codec_private_present = true;
                                 }
@@ -309,10 +328,11 @@ impl TrackJob {
                                 }
                                 CODEC_ID | TRACK_NAME | LANGUAGE | LANGUAGE_BCP_47 => {
                                     if matches!(child.id, CODEC_ID | TRACK_NAME)
-                                        && !once(
-                                            &mut self.seen,
-                                            if child.id == CODEC_ID { 4 } else { 5 },
-                                        )
+                                        && !self.seen.first(if child.id == CODEC_ID {
+                                            CODEC_SEEN
+                                        } else {
+                                            NAME_SEEN
+                                        })
                                     {
                                         continue;
                                     }
@@ -322,7 +342,7 @@ impl TrackJob {
                                         } else {
                                             LANGUAGE_BCP_47_SEEN
                                         };
-                                        if !once(&mut self.options_seen, slot) {
+                                        if !self.options_seen.first(1 << slot) {
                                             continue;
                                         }
                                         if child.id == LANGUAGE && bytes.is_empty() {
@@ -367,7 +387,7 @@ impl TrackJob {
                                         FLAG_DEFAULT => 2,
                                         _ => 3 + (child.id - FLAG_FORCED) as u16,
                                     };
-                                    if !once(&mut self.options_seen, index) {
+                                    if !self.options_seen.first(1 << index) {
                                         continue;
                                     }
                                     let value = if bytes.is_empty()
@@ -395,17 +415,17 @@ impl TrackJob {
                                         _ => t.commentary = Some(value),
                                     }
                                 }
-                                DEFAULT_DURATION if once(&mut self.seen, 6) => {
+                                DEFAULT_DURATION if self.seen.first(DURATION_SEEN) => {
                                     t.default_duration_ns = Some(ebml::uint(bytes)?);
                                 }
-                                CODEC_DELAY if once(&mut self.seen, 7) => {
+                                CODEC_DELAY if self.seen.first(DELAY_SEEN) => {
                                     t.codec_delay_ns = ebml::uint(bytes)?;
                                 }
-                                SEEK_PRE_ROLL if once(&mut self.seen, 8) => {
+                                SEEK_PRE_ROLL if self.seen.first(PREROLL_SEEN) => {
                                     t.seek_preroll_ns = ebml::uint(bytes)?;
                                 }
                                 TRACK_TIMESTAMP_SCALE
-                                    if once(&mut self.seen, 9)
+                                    if self.seen.first(SCALE_SEEN)
                                         && !ebml::float(bytes, 1.0, "TrackTimestampScale")
                                             .is_ok_and(|scale| {
                                                 scale.to_bits() == 1_f64.to_bits()
@@ -414,7 +434,7 @@ impl TrackJob {
                                     return Err(Error::Unsupported("TrackTimestampScale"));
                                 }
                                 CONTENT_ENCODINGS
-                                    if once(&mut self.options_seen, CONTENT_ENCODINGS_SEEN) =>
+                                    if self.options_seen.first(1 << CONTENT_ENCODINGS_SEEN) =>
                                 {
                                     self.side = TrackSide::Encodings(EncodingsJob::new(
                                         self.source.clone(),
@@ -425,10 +445,11 @@ impl TrackJob {
                                     continue 'entry;
                                 }
                                 VIDEO | AUDIO
-                                    if once(
-                                        &mut self.seen,
-                                        if child.id == VIDEO { 10 } else { 11 },
-                                    ) =>
+                                    if self.seen.first(if child.id == VIDEO {
+                                        VIDEO_SEEN
+                                    } else {
+                                        AUDIO_SEEN
+                                    }) =>
                                 {
                                     let cursor = ChildCursor::new(child.payload);
                                     self.phase = if child.id == VIDEO {
@@ -453,10 +474,10 @@ impl TrackJob {
                                 let bytes = &self.source[child.payload.clone()];
                                 if video {
                                     match child.id {
-                                        PIXEL_WIDTH if once(&mut self.seen, 12) => {
+                                        PIXEL_WIDTH if self.seen.first(WIDTH_SEEN) => {
                                             t.width = ebml::uint(bytes)?;
                                         }
-                                        PIXEL_HEIGHT if once(&mut self.seen, 13) => {
+                                        PIXEL_HEIGHT if self.seen.first(HEIGHT_SEEN) => {
                                             t.height = ebml::uint(bytes)?;
                                         }
                                         // A repeated Colour is ignored (RFC 8794 §12).
@@ -471,14 +492,14 @@ impl TrackJob {
                                     }
                                 } else {
                                     match child.id {
-                                        CHANNELS if once(&mut self.seen, 14) => {
+                                        CHANNELS if self.seen.first(CHANNELS_SEEN) => {
                                             t.channels = if bytes.is_empty() {
                                                 1
                                             } else {
                                                 ebml::uint(bytes)?
                                             };
                                         }
-                                        SAMPLING_FREQUENCY if once(&mut self.seen, 15) => {
+                                        SAMPLING_FREQUENCY if self.seen.first(RATE_SEEN) => {
                                             t.sample_rate = ebml::float(
                                                 bytes,
                                                 8000.,

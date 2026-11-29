@@ -1,5 +1,5 @@
 //! Bounded Colour/MasteringMetadata fields over the original TrackEntry owner.
-use crate::ebml::{ChildCursor, ChildStep};
+use crate::ebml::{ChildCursor, ChildStep, Occurrences};
 use crate::step::check;
 use crate::{
     Error, Result,
@@ -23,8 +23,8 @@ pub(crate) struct ColourJob {
     cursor: ChildCursor,
     mastering: Option<(ChildCursor, MasteringMetadata)>,
     out: Colour,
-    seen: u16,
-    master_seen: u16,
+    seen: Occurrences,
+    master_seen: Occurrences,
     done: bool,
     failed: bool,
 }
@@ -35,8 +35,8 @@ impl ColourJob {
             cursor: ChildCursor::new(range),
             mastering: None,
             out: Colour::default(),
-            seen: 0,
-            master_seen: 0,
+            seen: Occurrences::default(),
+            master_seen: Occurrences::default(),
             done: false,
             failed: false,
         }
@@ -76,7 +76,7 @@ impl ColourJob {
                             continue;
                         }
                         let index = (child.id - 0x55d1) as u16;
-                        if !ebml::once(&mut self.master_seen, index) {
+                        if !self.master_seen.first(1 << index) {
                             continue;
                         }
                         let bytes = &self.source[child.payload];
@@ -95,7 +95,7 @@ impl ColourJob {
                 ChildStep::End => self.done = true,
                 ChildStep::Child(child) => {
                     if child.id == 0x55d0 {
-                        if !ebml::once(&mut self.seen, 13) {
+                        if !self.seen.first(1 << 13) {
                             continue;
                         }
                         self.mastering = Some((
@@ -107,7 +107,10 @@ impl ColourJob {
                     if !(MATRIX_COEFFICIENTS..=MAX_FALL).contains(&child.id) {
                         continue;
                     }
-                    if !ebml::once(&mut self.seen, (child.id - MATRIX_COEFFICIENTS) as u16) {
+                    if !self
+                        .seen
+                        .first(1 << (child.id - MATRIX_COEFFICIENTS) as u16)
+                    {
                         continue;
                     }
                     let bytes = &self.source[child.payload];

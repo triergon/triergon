@@ -1,5 +1,5 @@
 //! Bounded EBML document and SeekHead syntax. No blocking parser calls.
-use crate::ebml::{self, ChildCursor, ChildStep, once};
+use crate::ebml::{self, ChildCursor, ChildStep, Occurrences};
 use crate::ids::{
     DOC_TYPE, DOC_TYPE_READ_VERSION, EBML_MAX_ID_LENGTH, EBML_MAX_SIZE_LENGTH, EBML_READ_VERSION,
     SEEK, SEEK_ID, SEEK_POSITION,
@@ -11,6 +11,12 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, WorkBudget};
 
 const MAX_METADATA_SEEK_TARGETS: usize = 256;
+
+const TYPE_SEEN: u16 = 1;
+const DOC_READ_VERSION_SEEN: u16 = 1 << 1;
+const EBML_READ_VERSION_SEEN: u16 = 1 << 2;
+const ID_LENGTH_SEEN: u16 = 1 << 3;
+const SIZE_LENGTH_SEEN: u16 = 1 << 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DocType {
@@ -37,8 +43,8 @@ pub(super) struct EbmlJob {
     source: SharedBytes,
     cursor: ChildCursor,
     doctype: Option<DocType>,
-    // The single-occurrence children read so far, one bit each (`once`).
-    seen: u16,
+    // The single-occurrence children read so far, one bit each.
+    seen: Occurrences,
 }
 impl EbmlJob {
     /// The EBML header element's data.
@@ -51,7 +57,7 @@ impl EbmlJob {
             source,
             cursor: ChildCursor::new(0..end),
             doctype: None,
-            seen: 0,
+            seen: Occurrences::default(),
         }
     }
     pub(super) fn step(
@@ -67,7 +73,7 @@ impl EbmlJob {
     }
     fn read(
         &mut self,
-        seen: &mut u16,
+        seen: &mut Occurrences,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<DocType>> {
@@ -83,19 +89,27 @@ impl EbmlJob {
                 ChildStep::Child(child) => {
                     let bytes = &self.source[child.payload];
                     match child.id {
-                        DOC_TYPE if once(seen, 0) => {
+                        DOC_TYPE if seen.first(TYPE_SEEN) => {
                             self.doctype = DocType::from_element(bytes);
                         }
-                        DOC_TYPE_READ_VERSION if once(seen, 1) && ebml::uint(bytes)? > 4 => {
+                        DOC_TYPE_READ_VERSION
+                            if seen.first(DOC_READ_VERSION_SEEN) && ebml::uint(bytes)? > 4 =>
+                        {
                             return Err(Error::Unsupported("DocTypeReadVersion"));
                         }
-                        EBML_READ_VERSION if once(seen, 2) && ebml::uint(bytes)? > 1 => {
+                        EBML_READ_VERSION
+                            if seen.first(EBML_READ_VERSION_SEEN) && ebml::uint(bytes)? > 1 =>
+                        {
                             return Err(Error::Unsupported("EBMLReadVersion"));
                         }
-                        EBML_MAX_ID_LENGTH if once(seen, 3) && ebml::uint(bytes)? > 4 => {
+                        EBML_MAX_ID_LENGTH
+                            if seen.first(ID_LENGTH_SEEN) && ebml::uint(bytes)? > 4 =>
+                        {
                             return Err(Error::Unsupported("EBML ID width"));
                         }
-                        EBML_MAX_SIZE_LENGTH if once(seen, 4) && ebml::uint(bytes)? > 8 => {
+                        EBML_MAX_SIZE_LENGTH
+                            if seen.first(SIZE_LENGTH_SEEN) && ebml::uint(bytes)? > 8 =>
+                        {
                             return Err(Error::Unsupported("EBML size width"));
                         }
                         _ => (),

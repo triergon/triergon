@@ -3,7 +3,7 @@ use super::{
     ATTACHMENTS, CHAPTERS, Catalogue, Document, INFO, Node, SharedDocument, TAGS, ascii, boolean,
     default_uint, master, unsigned, utf8,
 };
-use crate::ebml::{ChildCursor, ChildStep};
+use crate::ebml::{ChildCursor, ChildStep, Occurrences};
 use crate::ids::{
     ATTACHED_FILE, CHAP_PROCESS, CHAP_PROCESS_CODEC_ID, CHAP_PROCESS_COMMAND, CHAP_PROCESS_DATA,
     CHAP_PROCESS_PRIVATE, CHAP_PROCESS_TIME, CHAP_STRING, CHAPTER_ATOM, CHAPTER_DISPLAY,
@@ -60,7 +60,7 @@ const NO_CONTEXT: Context = Context {
 };
 #[derive(Debug, Clone, Copy, Default)]
 struct Fields {
-    presence: u64,
+    presence: Occurrences<u64>,
     start: Option<u64>,
     end: Option<u64>,
     ordered: Option<u64>,
@@ -207,7 +207,7 @@ fn singleton_mask(id: u64) -> u64 {
     }
 }
 fn require(fields: Fields, ids: &[u64]) -> Result<()> {
-    if ids.iter().any(|id| fields.presence & bit(*id) == 0) {
+    if ids.iter().any(|id| !fields.presence.contains_any(bit(*id))) {
         Err(Error::Invalid("missing metadata field"))
     } else {
         Ok(())
@@ -444,10 +444,10 @@ impl DocumentJob {
         let id = u64::from(self.nodes.as_slice()[child].id);
         let field = bit(id);
         // A child that may occur once counts at its first occurrence (RFC 8794 §12).
-        if fields.presence & singletons & field != 0 {
+        if fields.presence.contains_any(singletons & field) {
             return Ok(());
         }
-        fields.presence |= field;
+        fields.presence.insert(field);
         match id {
             CHAPTER_TIME_START => fields.start = Some(self.uint(raw, child)?),
             CHAPTER_TIME_END => fields.end = Some(self.uint(raw, child)?),
@@ -887,14 +887,19 @@ impl DocumentJob {
                                 if fields.end.is_some_and(|end| end < start) {
                                     return Err(Error::Invalid("chapter time range"));
                                 }
-                                if fields.presence & bit(CHAPTER_SEGMENT_EDITION_UID) != 0 {
+                                if fields
+                                    .presence
+                                    .contains_any(bit(CHAPTER_SEGMENT_EDITION_UID))
+                                {
                                     require(fields, &[CHAPTER_SEGMENT_UUID])?;
                                 }
                                 let context = self.validation_context()?;
                                 if start < context.lower || start > context.upper {
                                     return Err(Error::Invalid("nested chapter time range"));
                                 }
-                                if context.ordered && fields.presence & bit(CHAPTER_ATOM) == 0 {
+                                if context.ordered
+                                    && !fields.presence.contains_any(bit(CHAPTER_ATOM))
+                                {
                                     require(fields, &[CHAPTER_TIME_END])?;
                                 }
                                 self.opened = Context {
@@ -907,8 +912,8 @@ impl DocumentJob {
                             TAG => require(fields, &[SIMPLE_TAG])?,
                             SIMPLE_TAG => {
                                 require(fields, &[TAG_NAME])?;
-                                if fields.presence & bit(TAG_STRING) != 0
-                                    && fields.presence & bit(TAG_BINARY) != 0
+                                if fields.presence.contains_any(bit(TAG_STRING))
+                                    && fields.presence.contains_any(bit(TAG_BINARY))
                                 {
                                     return Err(Error::Invalid("text and binary tag"));
                                 }
