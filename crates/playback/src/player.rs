@@ -128,9 +128,9 @@ pub enum Delivery {
 }
 /// Matches outputs by source, pool, session, epoch and generation.
 #[derive(Debug)]
-pub struct OutputScope<Pool = Budget> {
+pub struct OutputScope {
     source: triergon_core::SourceId,
-    pool: Pool,
+    pool: Budget,
     session: u64,
     epoch: u64,
     generation: u64,
@@ -152,7 +152,7 @@ impl OutputScope {
 #[derive(Debug)]
 pub struct Output {
     source: triergon_core::SourceId,
-    pool: Option<Budget>,
+    pool: Budget,
     session: u64,
     epoch: u64,
     generation: u64,
@@ -192,32 +192,8 @@ impl Output {
         self.pool().same_pool(pool)
     }
     /// The budget the output's storage is charged to.
-    #[expect(
-        clippy::expect_used,
-        reason = "an output without a payload budget of its own stores the player's"
-    )]
     pub fn pool(&self) -> &Budget {
-        // Only events without a payload budget keep a separate budget handle.
-        Self::event_budget(&self.event)
-            .or(self.pool.as_ref())
-            .expect("output without a payload budget retains its allocation budget")
-    }
-
-    #[inline]
-    fn event_budget(event: &Event) -> Option<&Budget> {
-        match event {
-            Event::Matroska(triergon_matroska::Event::Packet(packet)) => {
-                Some(packet.configuration.budget())
-            }
-            Event::DemuxPes { packet, .. } => Some(packet.spans.budget()),
-            Event::Ts(event) => match &event.source {
-                TraceEvent::Transport(packet) => Some(packet.source.budget()),
-                TraceEvent::Section(section) => Some(section.bytes().budget()),
-                TraceEvent::Pes(packet) => Some(packet.header_source_ranges.budget()),
-                _ => None,
-            },
-            _ => None,
-        }
+        &self.pool
     }
 
     /// The playback state this output belongs to.
@@ -265,9 +241,7 @@ impl Output {
 /// A retained Matroska output, which a caller can deliver later in order.
 #[derive(Debug)]
 pub struct MatroskaReplayOutput {
-    // Packet configurations already retain the pool. Other events carry the
-    // same explicit budget handle as their original output.
-    scope: OutputScope<Option<Budget>>,
+    scope: OutputScope,
     /// The Matroska reader's event, as the player read it.
     pub event: triergon_matroska::Event,
     /// How the output was to be delivered.
@@ -1540,9 +1514,7 @@ impl<S: Source> Player<S> {
         };
         *destination = Some(Output {
             source,
-            pool: Output::event_budget(&event)
-                .is_none()
-                .then(|| self.pool.clone()),
+            pool: self.pool.clone(),
             session: self.session,
             epoch: self.epoch,
             generation: self.generation,
