@@ -1214,21 +1214,21 @@ impl<S: Source> Player<S> {
         if slot.is_none() && self.queue.is_empty() {
             Self::allocate_slots(&mut self.queue, self.policy.slots)?;
         }
-        if let Some(pending) = self.pending.as_ref() {
-            let Some(Admitted { bytes, delivery }) = self.admit(&pending.event, w, *events)? else {
-                return Ok(Progress::Yield);
+        if let Some(PendingEvent { event, source }) = self.pending.take() {
+            return match self.admit(&event, w, *events) {
+                Ok(Some(Admitted {
+                    bytes,
+                    delivery: Some(delivery),
+                })) => Ok(self.publish(source, event, bytes, delivery, slot, events)),
+                Ok(Some(Admitted { delivery: None, .. })) => {
+                    *events += 1;
+                    Ok(Progress::Yield)
+                }
+                result => {
+                    self.pending = Some(PendingEvent { event, source });
+                    result.map(|_| Progress::Yield)
+                }
             };
-            let Some(delivery) = delivery else {
-                self.pending = None;
-                *events += 1;
-                return Ok(Progress::Yield);
-            };
-            // Using take_if with disjoint admission fields raises gated Matroska counts by up to 1.018%.
-            let PendingEvent { event, source } = self
-                .pending
-                .take()
-                .ok_or(Error::Invalid("pending event missing"))?;
-            return Ok(self.publish(source, event, bytes, delivery, slot, events));
         }
         if let Some(r) = self.request.clone() {
             let reply = self
