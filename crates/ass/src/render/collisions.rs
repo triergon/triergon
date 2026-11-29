@@ -306,26 +306,20 @@ fn shift(event: &mut EventBox, images: &mut [Image], shift: i32, frame_height: i
 /// The shift that moves `s` clear of every fixed box it meets, down or up;
 /// the moved box joins them.
 fn fit(s: Rect, fixed: &mut Fixed, up: bool, work: &mut WorkBudget) -> Result<i32> {
-    let mut shift: i32 = 0;
-    let meets = |f: &Rect, shift: i32| {
-        !(s.y1.wrapping_add(shift) <= f.y0
-            || s.y0.wrapping_add(shift) >= f.y1
-            || s.x1 <= f.x0
-            || s.x0 >= f.x1)
+    let mut shift = 0;
+    let clear = |fixed: &Rect| {
+        if s.shifted(shift).overlaps(fixed) {
+            shift = if up {
+                fixed.y0.wrapping_sub(s.y1)
+            } else {
+                fixed.y1.wrapping_sub(s.y0)
+            };
+        }
     };
-    let boxes = fixed.as_slice();
     if up {
-        for f in boxes.iter().rev() {
-            if meets(f, shift) {
-                shift = f.y0.wrapping_sub(s.y1);
-            }
-        }
+        fixed.as_slice().iter().rev().for_each(clear);
     } else {
-        for f in boxes {
-            if meets(f, shift) {
-                shift = f.y1.wrapping_sub(s.y0);
-            }
-        }
+        fixed.as_slice().iter().for_each(clear);
     }
     fixed.insert(s.shifted(shift), work)?;
     Ok(shift)
