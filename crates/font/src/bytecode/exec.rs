@@ -599,6 +599,30 @@ impl Machine<'_> {
         }
     }
 
+    fn vector_instruction(&mut self, op: u8) -> Run {
+        match op {
+            0x00..=0x05 => self.set_axis_vectors(op),
+            0x06..=0x09 | 0x86 | 0x87 => self.set_line_vectors(op),
+            0x0A | 0x0B => {
+                if let Some(v) = self.stack_vector() {
+                    self.set_vector(op == 0x0A, v);
+                }
+            }
+            0x0C | 0x0D => {
+                let v = if op == 0x0C {
+                    self.state.projection
+                } else {
+                    self.state.freedom
+                };
+                self.push_value(v.x)?;
+                self.push_value(v.y)?;
+            }
+            0x0E => self.state.freedom = self.state.projection,
+            _ => return Err(Stop::Program),
+        }
+        Ok(())
+    }
+
     fn set_axis_vectors(&mut self, op: u8) {
         let vector = if op & 1 == 0 { Vector::Y } else { Vector::X };
         // SVTCA sets both vectors, SPVTCA projection, and SFVTCA freedom.
@@ -705,23 +729,7 @@ impl Machine<'_> {
 
     fn instruction(&mut self, op: u8) -> Run {
         match op {
-            0x00..=0x05 => self.set_axis_vectors(op),
-            0x06..=0x09 | 0x86 | 0x87 => self.set_line_vectors(op),
-            0x0A | 0x0B => {
-                if let Some(v) = self.stack_vector() {
-                    self.set_vector(op == 0x0A, v);
-                }
-            }
-            0x0C | 0x0D => {
-                let v = if op == 0x0C {
-                    self.state.projection
-                } else {
-                    self.state.freedom
-                };
-                self.push_value(v.x)?;
-                self.push_value(v.y)?;
-            }
-            0x0E => self.state.freedom = self.state.projection,
+            0x00..=0x0E | 0x86 | 0x87 => return self.vector_instruction(op),
             0x0F => self.intersect(),
             0x10..=0x12 => self.state.rp[usize::from(op - 0x10)] = self.pop().max(0) as usize,
             0x13..=0x16 => {
