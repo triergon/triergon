@@ -55,14 +55,7 @@ fn case(id: &str, file: &str, digest: &str, args: &[&str]) -> Value {
 }
 
 pub(crate) fn draft(root: &Path, output: &Path) -> Result<(), String> {
-    let inputs = authored();
-    let catalogue =
-        json::read(&root.join("harness/features/matroska-segment-metadata/corpus.json"))?;
-    let catalogue = catalogue
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing catalogue cases")?;
-    for (id, family) in IDS.iter().zip([0, 1, 1, 2, 3, 3, 3]) {
+    for id in IDS {
         let path = output.join(id).join("corpus.json");
         if path.exists() {
             return Err(format!(
@@ -70,45 +63,60 @@ pub(crate) fn draft(root: &Path, output: &Path) -> Result<(), String> {
                 path.display()
             ));
         }
-        let source = id.ends_with("-oracle");
-        let mut rows = Vec::new();
-        for (name, bytes) in &inputs[family] {
-            let args: &[&str] = match family {
-                0 if name.contains("webm") => &["webm"],
-                0 => &["matroska"],
-                _ if source => &["source"],
-                _ => &[],
+        json::write(&path, &manifest(root, id)?)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn manifest(root: &Path, id: &str) -> Result<Value, String> {
+    let family = IDS
+        .iter()
+        .zip([0, 1, 1, 2, 3, 3, 3])
+        .find_map(|(name, family)| (*name == id).then_some(family))
+        .ok_or("unknown Matroska corpus")?;
+    let source = id.ends_with("-oracle");
+    let mut rows = Vec::new();
+    for (name, bytes) in &authored()[family] {
+        let args: &[&str] = match family {
+            0 if name.contains("webm") => &["webm"],
+            0 => &["matroska"],
+            _ if source => &["source"],
+            _ => &[],
+        };
+        rows.push(case(
+            name,
+            &format!("{DIRECTORY}/{name}.mkv"),
+            &sha256::hex(bytes),
+            args,
+        ));
+    }
+    if family == 1 {
+        let file = "crates/playback/tests/fixtures/mkv-feed/hevc-dolby.mkv";
+        let bytes = fs::read(root.join(file)).map_err(|error| format!("{file}: {error}"))?;
+        let args: &[&str] = if source { &["source"] } else { &[] };
+        rows.push(case("hevc-dolby", file, &sha256::hex(&bytes), args));
+    }
+    if family == 3 {
+        let catalogue =
+            json::read(&root.join("harness/features/matroska-segment-metadata/corpus.json"))?;
+        let catalogue = catalogue
+            .get("cases")
+            .and_then(Value::as_array)
+            .ok_or("missing catalogue cases")?;
+        for old in catalogue {
+            let string = |key| {
+                old.get(key)
+                    .and_then(Value::as_str)
+                    .ok_or("invalid catalogue case")
             };
+            let args: &[&str] = if source { &["source"] } else { &[] };
             rows.push(case(
-                name,
-                &format!("{DIRECTORY}/{name}.mkv"),
-                &sha256::hex(bytes),
+                string("id")?,
+                &format!(".research/catalogue-fixtures/{}", string("file")?),
+                string("sha256")?,
                 args,
             ));
         }
-        if family == 1 {
-            let file = "crates/playback/tests/fixtures/mkv-feed/hevc-dolby.mkv";
-            let bytes = fs::read(root.join(file)).map_err(|error| format!("{file}: {error}"))?;
-            let args: &[&str] = if source { &["source"] } else { &[] };
-            rows.push(case("hevc-dolby", file, &sha256::hex(&bytes), args));
-        }
-        if family == 3 {
-            for old in catalogue {
-                let string = |key| {
-                    old.get(key)
-                        .and_then(Value::as_str)
-                        .ok_or("invalid catalogue case")
-                };
-                let args: &[&str] = if source { &["source"] } else { &[] };
-                rows.push(case(
-                    string("id")?,
-                    &format!(".research/catalogue-fixtures/{}", string("file")?),
-                    string("sha256")?,
-                    args,
-                ));
-            }
-        }
-        Rows(rows).draft(&path, ".")?;
     }
-    Ok(())
+    Ok(Rows(rows).manifest("."))
 }

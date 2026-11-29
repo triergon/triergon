@@ -5,7 +5,10 @@ use std::fs;
 use std::path::Path;
 
 use crate::corpus::Paths;
-use crate::fixtures::bmff::{atom, locate_ranges, number, replace};
+use crate::fixtures::{
+    Row, Rows,
+    bmff::{atom, locate_ranges, number, replace},
+};
 use crate::json::{self, Value};
 
 const FIXTURES: &str = "crates/isobmff/tests/fixtures";
@@ -17,11 +20,16 @@ const STSD: &[[u8; 4]] = &[*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"
 type Result<T> = std::result::Result<T, String>;
 
 pub(crate) fn author(root: &Path, out: &Path) -> Result<()> {
-    generate(&Paths {
+    let manifest = recovery_manifest(&Paths {
         root: root.into(),
         out: out.into(),
     })?;
-    recovery_corpus(root, out)
+    json::write(
+        &out.join("harness/features")
+            .join(RECOVERY)
+            .join("corpus.json"),
+        &manifest,
+    )
 }
 
 fn variant_path(feature: &str, name: &str) -> String {
@@ -92,8 +100,9 @@ pub(crate) fn generate(paths: &Paths) -> Result<String> {
     Ok(format!("Generated {count} ISO BMFF packet controls"))
 }
 
-fn recovery_corpus(root: &Path, out: &Path) -> Result<()> {
-    let mut cases = Vec::new();
+pub(crate) fn recovery_manifest(paths: &Paths) -> Result<Value> {
+    generate(paths)?;
+    let mut cases = Rows::default();
     let mut seen = BTreeSet::new();
     let mut add = |prefix: &str, name: &str, mode: &str, base: &Path| -> Result<()> {
         let file = format!("{prefix}/{name}");
@@ -101,14 +110,17 @@ fn recovery_corpus(root: &Path, out: &Path) -> Result<()> {
         let stem = name.trim_end_matches(".mov");
         for (schedule, window, quantum) in [("ordinary", "65536", "4096"), ("tiny", "1", "3")] {
             if seen.insert((hash.clone(), mode.to_owned(), schedule)) {
-                cases.push(Value::object([
-                    ("id", Value::str(format!("{stem}-{schedule}"))),
-                    ("profile", Value::str(format!("{mode}-{schedule}"))),
-                    ("file", Value::str(&file)),
-                    ("sha256", Value::str(&hash)),
-                    ("rights", Value::str("authored-synthetic")),
-                    ("arguments", Value::strings([window, quantum, mode])),
-                ]));
+                cases.push(
+                    Row {
+                        id: &format!("{stem}-{schedule}"),
+                        profile: &format!("{mode}-{schedule}"),
+                        file: &file,
+                        sha256: &hash,
+                        rights: "authored-synthetic",
+                        required: None,
+                    },
+                    [window, quantum, mode],
+                );
             }
         }
         Ok(())
@@ -120,7 +132,7 @@ fn recovery_corpus(root: &Path, out: &Path) -> Result<()> {
         ("field-recovery", "physical"),
     ] {
         let prefix = format!("{FIXTURES}/{directory}");
-        let mut names = fs::read_dir(root.join(&prefix))
+        let mut names = fs::read_dir(paths.root.join(&prefix))
             .map_err(|error| error.to_string())?
             .map(|entry| {
                 entry
@@ -133,7 +145,7 @@ fn recovery_corpus(root: &Path, out: &Path) -> Result<()> {
             let name = name.to_str().ok_or("non-UTF-8 recovery fixture name")?;
             let is_movie = Path::new(name).extension().is_some_and(|ext| ext == "mov");
             if is_movie && name.starts_with("tail-") == (mode == "physical") {
-                add(&prefix, name, mode, root)?;
+                add(&prefix, name, mode, &paths.root)?;
             }
         }
     }
@@ -147,19 +159,10 @@ fn recovery_corpus(root: &Path, out: &Path) -> Result<()> {
             ".research/isobmff-packet-controls/mov-run-recovery",
             &format!("{name}.mov"),
             "physical",
-            out,
+            &paths.out,
         )?;
     }
-    let directory = out.join("harness/features").join(RECOVERY);
-    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    json::write(
-        &directory.join("corpus.json"),
-        &Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(".")),
-            ("cases", Value::Array(cases)),
-        ]),
-    )
+    Ok(cases.manifest("."))
 }
 
 type Variants = Vec<(&'static str, String, Vec<u8>)>;

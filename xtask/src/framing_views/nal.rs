@@ -727,11 +727,10 @@ fn hevc_controls(corpora: &mut Corpora<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
-    let output = paths.out.join(DIRECTORY);
-    fs::create_dir_all(&output).map_err(|e| e.to_string())?;
+fn rows(paths: &Paths, output: &Path) -> Result<[Rows; 3]> {
+    fs::create_dir_all(output).map_err(|e| e.to_string())?;
     let mut corpora = Corpora {
-        output: &output,
+        output,
         units: Rows::default(),
         config: Rows::default(),
         hvcc: Rows::default(),
@@ -751,44 +750,29 @@ pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
     hevc_controls(&mut corpora)?;
     corpora.config.retain_distinct();
     corpora.units.retain_distinct();
+    Ok([corpora.units, corpora.config, corpora.hvcc])
+}
+
+pub(crate) fn manifest(paths: &Paths, id: &str) -> Result<Value> {
+    IDS.into_iter()
+        .zip(rows(paths, &paths.out.join(DIRECTORY))?)
+        .find_map(|(name, rows)| (name == id).then(|| rows.manifest(DIRECTORY)))
+        .ok_or_else(|| format!("unknown NAL corpus {id}"))
+}
+
+pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
+    let output = paths.out.join(DIRECTORY);
     let mut total = 0;
-    for (id, corpus) in IDS
-        .into_iter()
-        .zip([corpora.units, corpora.config, corpora.hvcc])
-    {
+    for (id, corpus) in IDS.into_iter().zip(rows(paths, &output)?) {
         total += corpus.0.len();
         let expected = corpus.manifest(DIRECTORY);
         if manifests {
             json::write(&output.join(format!("{id}-draft.json")), &expected)?;
         } else {
-            let path = paths
-                .root
-                .join(format!("harness/features/{id}/corpus.json"));
-            verify_membership(&paths.root, &path, &expected)?;
+            crate::harness::view_corpus::verify(&paths.root, id, expected)?;
         }
     }
     Ok(format!(
         "generated {total} NAL framing and configuration cases"
     ))
-}
-
-fn verify_membership(root: &Path, path: &Path, expected: &Value) -> Result<()> {
-    let (mut pinned, _) = crate::harness::manifest::read(root, path)?;
-    if let Value::Object(fields) = &mut pinned
-        && let Some((_, Value::Array(cases))) = fields.iter_mut().find(|(key, _)| key == "cases")
-    {
-        for case in cases {
-            if let Value::Object(fields) = case {
-                // The recorder's pins are not part of the membership.
-                fields.retain(|(key, _)| key != "expected" && key != "candidate_expected");
-            }
-        }
-    }
-    if !crate::harness::diff::equal(&pinned, expected) {
-        return Err(format!(
-            "{}: generated NAL corpus membership changed",
-            path.display()
-        ));
-    }
-    Ok(())
 }

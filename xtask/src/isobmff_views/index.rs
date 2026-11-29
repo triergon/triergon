@@ -65,30 +65,35 @@ impl Corpus<'_> {
             vec![kind.into(), offset.to_string(), len.to_string(), "1".into()],
         )
     }
+}
 
-    fn finish(self, id: &str, manifest: bool) -> R<()> {
-        if manifest {
-            self.cases
-                .draft(&self.directory.join(format!("{id}-draft.json")), ".")?;
-        }
-        Ok(())
-    }
+const AUTHORS: [fn(&mut Corpus<'_>) -> R<()>; 3] = [wire, landings, trace];
+
+fn rows(paths: &Paths, directory: &Path, index: usize) -> R<Rows> {
+    let mut corpus = Corpus {
+        paths,
+        directory,
+        cases: Rows::default(),
+    };
+    AUTHORS[index](&mut corpus)?;
+    Ok(corpus.cases)
+}
+
+pub(crate) fn manifest(paths: &Paths, id: &str) -> R<Value> {
+    let index = IDS
+        .iter()
+        .position(|name| *name == id)
+        .ok_or("unknown index corpus")?;
+    Ok(rows(paths, &paths.fixtures(DIRECTORY)?, index)?.manifest("."))
 }
 
 pub(crate) fn fixtures(paths: &Paths, manifest: bool) -> R<String> {
     let dir = paths.fixtures(DIRECTORY)?;
-    for (id, author) in [
-        (WIRE, wire as fn(&mut Corpus<'_>) -> R<()>),
-        (LANDINGS, landings),
-        (TRACE, trace),
-    ] {
-        let mut corpus = Corpus {
-            paths,
-            directory: &dir,
-            cases: Rows::default(),
-        };
-        author(&mut corpus)?;
-        corpus.finish(id, manifest)?;
+    for (index, id) in IDS.into_iter().enumerate() {
+        let rows = rows(paths, &dir, index)?;
+        if manifest {
+            rows.draft(&dir.join(format!("{id}-draft.json")), ".")?;
+        }
     }
     Ok(format!(
         "ISO BMFF index and model fixtures at {}",

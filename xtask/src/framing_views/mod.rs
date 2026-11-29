@@ -9,7 +9,6 @@ mod obu;
 use std::path::{Path, PathBuf};
 
 use crate::fixtures::{Row, Rows};
-use crate::harness::manifest;
 use crate::json::Value;
 
 pub(crate) fn prepare(
@@ -173,21 +172,16 @@ fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
     for (ids, corpus) in [(obu::IDS, av1), (adts::IDS, adts)] {
         for id in ids {
             let cases = stream_rows(id, &corpus);
+            let count = cases.0.len();
+            let manifest = cases.manifest(&format!(".research/{STREAM_DIRECTORY}"));
             if drafts {
-                cases.draft(
+                crate::json::write(
                     &corpus.directory.join(format!("{id}-draft.json")),
-                    &format!(".research/{STREAM_DIRECTORY}"),
+                    &manifest,
                 )?;
             } else {
-                let path = root.join(format!("harness/features/{id}/corpus.json"));
-                let (listing, _) = manifest::read(root, &path)?;
-                if !cases.verify(&listing)? {
-                    return Err(format!(
-                        "{}: stream parser corpus membership changed",
-                        path.display()
-                    ));
-                }
-                println!("verified {} cases for {id}", cases.0.len());
+                crate::harness::view_corpus::verify(root, id, manifest)?;
+                println!("verified {count} cases for {id}");
             }
         }
     }

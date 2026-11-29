@@ -95,15 +95,27 @@ impl Cases {
             );
         }
     }
-
-    fn save(self, out: &Path, path: &str) -> R<()> {
-        let dir = out.join(path);
-        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-        self.rows.draft(&dir.join("corpus.json"), ".")
-    }
 }
 
 pub(crate) fn author(root: &Path, out: &Path) -> R<()> {
+    let [track, source] = rows(root, out)?;
+    for (directory, rows) in [(TRACK, track), (SOURCE, source)] {
+        rows.draft(&out.join(directory).join("corpus.json"), ".")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn manifest(paths: &Paths, id: &str) -> R<Value> {
+    let [track, source] = rows(&paths.root, &paths.out)?;
+    Ok(if id == "mov-track-seek" {
+        track
+    } else {
+        source
+    }
+    .manifest("."))
+}
+
+fn rows(root: &Path, out: &Path) -> R<[Rows; 2]> {
     let (listing, _) = crate::harness::manifest::read(
         root,
         &root.join("harness/features/isobmff-seek/corpus.json"),
@@ -206,8 +218,7 @@ pub(crate) fn author(root: &Path, out: &Path) -> R<()> {
             track,
         );
     }
-    seek.save(out, TRACK)?;
-    source.save(out, SOURCE)
+    Ok([seek.rows, source.rows])
 }
 
 fn add_track(cases: &mut Cases, input: &Input, label: &str, track: &Track, tiny: bool) {

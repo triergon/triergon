@@ -68,58 +68,27 @@ impl Author {
     fn rows(&self, root: &Path, id: &str) -> R<Value> {
         use crate::{corpus::Paths, framing_views, isobmff_views, matroska_views};
 
-        if matches!(self, Self::Python | Self::BmffSuite) {
-            return python_rows(root, id);
-        }
-        let overlay = process::TempDir::new(None)?;
-        let paths = Paths {
-            root: root.to_path_buf(),
-            out: overlay.0.clone(),
-        };
-        let draft = format!("{id}-draft.json");
-        let path = match self {
+        let author: fn(&Paths, &str) -> R<Value> = match self {
             Self::Python | Self::BmffSuite => return python_rows(root, id),
-            Self::Nal => {
-                framing_views::nal::fixtures(&paths, true)?;
-                paths.out.join(framing_views::nal::DIRECTORY).join(draft)
-            }
-            Self::Configuration => {
-                framing_views::config::fixtures(&paths, true)?;
-                paths
-                    .out
-                    .join(".research")
-                    .join(framing_views::config::DIRECTORY)
-                    .join(draft)
-            }
             Self::Checksum => return crate::codec_views::checksum_manifest(root),
             Self::Audio => return crate::codec_views::audio_manifest(root, id),
-            Self::CodecControls => return crate::codec_views::control_manifest(&paths, id),
-            Self::Streams => return framing_views::stream_manifest(&paths, id),
-            Self::Matroska => {
-                matroska_views::draft(root, &paths.out)?;
-                paths.out.join(id).join("corpus.json")
-            }
-            Self::BmffIndex => {
-                isobmff_views::index::fixtures(&paths, true)?;
-                paths
-                    .out
-                    .join(".research")
-                    .join(isobmff_views::index::DIRECTORY)
-                    .join(draft)
-            }
-            Self::BmffPackets | Self::BmffSeek => {
-                match self {
-                    Self::BmffPackets => isobmff_views::packets::author(root, &paths.out)?,
-                    _ => isobmff_views::seek::author(root, &paths.out)?,
-                }
-                paths
-                    .out
-                    .join("harness/features")
-                    .join(id)
-                    .join("corpus.json")
-            }
+            Self::Matroska => return matroska_views::manifest(root, id),
+            Self::Nal => framing_views::nal::manifest,
+            Self::Configuration => framing_views::config::manifest,
+            Self::CodecControls => crate::codec_views::control_manifest,
+            Self::Streams => framing_views::stream_manifest,
+            Self::BmffIndex => isobmff_views::index::manifest,
+            Self::BmffPackets => |paths, _| isobmff_views::packets::recovery_manifest(paths),
+            Self::BmffSeek => isobmff_views::seek::manifest,
         };
-        json::read(&path)
+        let overlay = process::TempDir::new(None)?;
+        author(
+            &Paths {
+                root: root.to_path_buf(),
+                out: overlay.0.clone(),
+            },
+            id,
+        )
     }
 
     fn inputs(&self) -> &[&str] {
@@ -190,6 +159,20 @@ fn python_rows(root: &Path, id: &str) -> R<Value> {
 }
 
 pub(super) fn read(root: &Path, id: &str, path: &Path) -> R<Value> {
+    apply_pins(id, path, Author::for_feature(id).rows(root, id)?)
+}
+
+/// Check the same expanded digest during fixture preparation without authoring the rows again.
+pub(crate) fn verify(root: &Path, id: &str, manifest: Value) -> R<()> {
+    apply_pins(
+        id,
+        &root.join("harness/features").join(id).join("pins.json"),
+        manifest,
+    )
+    .map(drop)
+}
+
+fn apply_pins(id: &str, path: &Path, mut manifest: Value) -> R<Value> {
     let document = json::read(path)?;
     if document.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
         return Err(format!("{}: unknown corpus pin format", path.display()));
@@ -197,7 +180,6 @@ pub(super) fn read(root: &Path, id: &str, path: &Path) -> R<Value> {
     let Some(Value::Object(pins)) = document.get("pins") else {
         return Err(format!("{}: no case pins", path.display()));
     };
-    let mut manifest = Author::for_feature(id).rows(root, id)?;
     let Value::Object(fields) = &mut manifest else {
         return Err(format!(
             "{id}: the author did not produce a manifest object"

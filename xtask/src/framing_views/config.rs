@@ -107,7 +107,7 @@ fn bytes(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
+fn rows(paths: &Paths) -> Result<(PathBuf, [Rows; 4])> {
     let directory = paths.fixtures(DIRECTORY)?;
     let mut corpus = Corpus {
         root: directory
@@ -120,19 +120,23 @@ pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
     vpcc(&paths.root, &mut corpus)?;
     asc(&paths.root, &mut corpus)?;
     eac3(&paths.root, &mut corpus)?;
-    for (id, cases) in IDS.into_iter().zip(corpus.cases) {
+    Ok((directory, corpus.cases))
+}
+
+pub(crate) fn manifest(paths: &Paths, id: &str) -> Result<Value> {
+    IDS.into_iter()
+        .zip(rows(paths)?.1)
+        .find_map(|(name, rows)| (name == id).then(|| rows.manifest(".research")))
+        .ok_or_else(|| format!("unknown configuration corpus {id}"))
+}
+
+pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
+    let (directory, rows) = rows(paths)?;
+    for (id, cases) in IDS.into_iter().zip(rows) {
         if drafts {
             cases.draft(&directory.join(format!("{id}-draft.json")), ".research")?;
         } else {
-            let path = paths
-                .root
-                .join(format!("harness/features/{id}/corpus.json"));
-            if !cases.verify(&crate::harness::manifest::read(&paths.root, &path)?.0)? {
-                return Err(format!(
-                    "{}: configuration corpus membership or input changed",
-                    path.display()
-                ));
-            }
+            crate::harness::view_corpus::verify(&paths.root, id, cases.manifest(".research"))?;
         }
     }
     Ok("Prepared the authored codec configuration views".into())
