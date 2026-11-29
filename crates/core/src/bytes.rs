@@ -27,17 +27,18 @@ pub struct Bytes {
 #[derive(Clone, Copy)]
 pub struct BytesView<'a> {
     backing: &'a Bytes,
-    data: &'a [u8],
+    start: usize,
+    end: usize,
 }
 
 impl<'a> BytesView<'a> {
     /// Bytes in the range.
     pub fn len(self) -> usize {
-        self.data.len()
+        self.end - self.start
     }
     /// Whether the range holds no bytes.
     pub fn is_empty(self) -> bool {
-        self.data.is_empty()
+        self.start == self.end
     }
     /// The handle this range was borrowed from, which may show more or other
     /// bytes of the allocation.
@@ -55,41 +56,31 @@ impl<'a> BytesView<'a> {
     /// The sub-range `range`, relative to this one. A reversed range or one
     /// past the end is [`Error::Invalid`].
     pub fn slice(self, range: Range<usize>) -> Result<Self> {
-        let data = self
-            .data
-            .get(range)
-            .ok_or(Error::Invalid("byte span range"))?;
+        if range.start > range.end || range.end > self.len() {
+            return Err(Error::Invalid("byte span range"));
+        }
         Ok(Self {
             backing: self.backing,
-            data,
+            start: self.start + range.start,
+            end: self.start + range.end,
         })
     }
     /// An owner of exactly this range, sharing the allocation.
     pub fn into_bytes(self) -> Result<Bytes> {
-        let start = self.offset()?;
-        let end = start.checked_add(self.len()).ok_or(Error::Overflow)?;
-        self.backing.slice(start..end)
-    }
-
-    fn offset(self) -> Result<usize> {
-        // Construction and subslicing keep both slices in the same allocation.
-        self.data
-            .as_ptr()
-            .addr()
-            .checked_sub(self.backing.as_ref().as_ptr().addr())
-            .ok_or(Error::Invalid("byte span range"))
+        Ok(Bytes {
+            storage: Arc::clone(&self.backing.storage),
+            range: self.start..self.end,
+        })
     }
 }
 
 impl std::fmt::Debug for BytesView<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let start = self.offset().map_err(|_| std::fmt::Error)?;
-        let end = start.checked_add(self.len()).ok_or(std::fmt::Error)?;
         formatter
             .debug_struct("BytesView")
             .field("backing", &self.backing)
-            .field("start", &start)
-            .field("end", &end)
+            .field("start", &(self.start - self.backing.range.start))
+            .field("end", &(self.end - self.backing.range.start))
             .finish()
     }
 }
@@ -97,7 +88,7 @@ impl std::fmt::Debug for BytesView<'_> {
 impl AsRef<[u8]> for BytesView<'_> {
     #[inline]
     fn as_ref(&self) -> &[u8] {
-        self.data
+        &self.backing.storage.data[self.start..self.end]
     }
 }
 
@@ -155,7 +146,8 @@ impl Bytes {
         let range = self.subrange(range)?;
         Ok(BytesView {
             backing: self,
-            data: &self.storage.data[range],
+            start: range.start,
+            end: range.end,
         })
     }
     /// [`slice`](Self::slice) of this handle itself, which adds no owner. An
