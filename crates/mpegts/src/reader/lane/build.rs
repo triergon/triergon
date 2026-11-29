@@ -101,6 +101,66 @@ impl Build {
             recovered_adts_bytes: false,
         }
     }
+    fn record_sources(
+        &mut self,
+        pieces: &[Piece],
+        (range, anchor_offset): (&Range<u64>, u64),
+        track: &Track,
+        time_policy: SourceTimePolicy,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let pool = self.buffer.budget();
+        while let Some(piece) = pieces.get(self.origin) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if !work.try_charge(1) {
+                return Ok(false);
+            }
+            let start = range.start.max(piece.range.start);
+            let end = range.end.min(piece.range.end);
+            if start < end {
+                if !self.unit.sources().is_empty()
+                    && track.stream().stream_type == stream_type::ATSC_EAC3
+                    && matches!(&self.unit, BuildUnit::Packet(AccessUnit::Ac3(_), _))
+                {
+                    return Err(Error::Invalid("ATSC E-AC-3 access unit crosses PES"));
+                }
+                self.unit.push_source(
+                    pool,
+                    PayloadSource {
+                        elementary_range: start..end,
+                        payload_range: usize::try_from(start - piece.range.start)
+                            .map_err(|_| Error::Overflow)?
+                            ..usize::try_from(end - piece.range.start)
+                                .map_err(|_| Error::Overflow)?,
+                        pes: piece.source.clone(),
+                    },
+                )?;
+                self.recovered_adts_bytes |= piece.source.is_unbounded_adts();
+            }
+            if piece.range.start <= anchor_offset && piece.serial > self.last_anchor {
+                let pes = piece.source.pes();
+                let policy = if piece.clock.quarantined {
+                    SourceTimePolicy::Unanchored
+                } else {
+                    time_policy
+                };
+                self.clock = Some(PacketClock {
+                    key: piece.clock.key,
+                    quarantined: piece.clock.quarantined,
+                    pts: source_timestamp(pes.header.pts_raw33, piece.clock.key, policy)?,
+                    dts: source_timestamp(pes.header.dts_raw33, piece.clock.key, policy)?,
+                    pes: piece.source.clone(),
+                });
+                self.last_anchor = piece.serial;
+            }
+            self.origin += 1;
+        }
+        Ok(true)
+    }
+
     fn finish_piece_walk(
         &mut self,
         pieces: &[Piece],
@@ -332,52 +392,15 @@ impl Lane {
             BuildUnit::Packet(AccessUnit::DvbSubtitle(unit), _) => unit.pes_end,
             _ => range.end,
         };
-        while let Some(piece) = self.pieces.as_slice().get(build.origin) {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(LaneStep::Yield);
-            }
-            let start = range.start.max(piece.range.start);
-            let end = range.end.min(piece.range.end);
-            if start < end {
-                if !build.unit.sources().is_empty()
-                    && self.track.stream().stream_type == stream_type::ATSC_EAC3
-                    && matches!(&build.unit, BuildUnit::Packet(AccessUnit::Ac3(_), _))
-                {
-                    return Err(Error::Invalid("ATSC E-AC-3 access unit crosses PES"));
-                }
-                build.unit.push_source(
-                    &self.pool,
-                    PayloadSource {
-                        elementary_range: start..end,
-                        payload_range: usize::try_from(start - piece.range.start)
-                            .map_err(|_| Error::Overflow)?
-                            ..usize::try_from(end - piece.range.start)
-                                .map_err(|_| Error::Overflow)?,
-                        pes: piece.source.clone(),
-                    },
-                )?;
-                build.recovered_adts_bytes |= piece.source.is_unbounded_adts();
-            }
-            if piece.range.start <= anchor_offset && piece.serial > build.last_anchor {
-                let pes = piece.source.pes();
-                let policy = if piece.clock.quarantined {
-                    SourceTimePolicy::Unanchored
-                } else {
-                    self.limits.time_policy
-                };
-                build.clock = Some(PacketClock {
-                    key: piece.clock.key,
-                    quarantined: piece.clock.quarantined,
-                    pts: source_timestamp(pes.header.pts_raw33, piece.clock.key, policy)?,
-                    dts: source_timestamp(pes.header.dts_raw33, piece.clock.key, policy)?,
-                    pes: piece.source.clone(),
-                });
-                build.last_anchor = piece.serial;
-            }
-            build.origin += 1;
+        if !build.record_sources(
+            self.pieces.as_slice(),
+            (&range, anchor_offset),
+            &self.track,
+            self.limits.time_policy,
+            work,
+            cancel,
+        )? {
+            return Ok(LaneStep::Yield);
         }
         if !build.finish_piece_walk(self.pieces.as_slice(), consumed_end, work, cancel)? {
             return Ok(LaneStep::Yield);
