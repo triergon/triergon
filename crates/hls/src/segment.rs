@@ -83,7 +83,7 @@ enum Lane {
 }
 
 /// The tracks a segment reads, as the active PMT of its program names them.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ProgramTracks {
     program: u16,
     video: u16,
@@ -234,8 +234,10 @@ enum Phase {
     Audio,
     EndVideo,
     EndAudio,
-    // Carrying the tracks and tail clock in Sealed increases gated segment counts by up to 0.287%.
-    Sealed,
+    Sealed {
+        tracks: ProgramTracks,
+        video_tail90: i64,
+    },
     Taken,
     Failed,
 }
@@ -539,9 +541,13 @@ where
         if self.phase == Phase::Failed {
             return Err(Error::Closed);
         }
-        if self.phase != Phase::Sealed {
+        let Phase::Sealed {
+            tracks,
+            video_tail90,
+        } = self.phase
+        else {
             return Ok(None);
-        }
+        };
         let clocks = match resolve(self) {
             Ok(clocks) => clocks,
             Err(error) => {
@@ -552,11 +558,6 @@ where
             }
         };
         let initial_raster = self.video.as_slice()[0].raster();
-        // Sealing sets the tail clock and retains the selected PMT tracks for the segment.
-        let video_tail90 = self
-            .video_tail90
-            .ok_or(Error::Invalid("sealed video clock"))?;
-        let tracks = self.tracks.ok_or(Error::Invalid("sealed segment tracks"))?;
         self.phase = Phase::Taken;
         Ok(Some(HlsSegment {
             video_pid: tracks.video,
@@ -665,10 +666,10 @@ where
                     self.seal()?;
                 }
             }
-            Phase::Sealed => return Ok(HlsSegmentProgress::Ready(())),
+            Phase::Sealed { .. } => return Ok(HlsSegmentProgress::Ready(())),
             Phase::Taken | Phase::Failed => return Err(Error::Closed),
         }
-        if self.phase == Phase::Sealed {
+        if matches!(self.phase, Phase::Sealed { .. }) {
             Ok(HlsSegmentProgress::Ready(()))
         } else {
             Ok(HlsSegmentProgress::Yield)
@@ -856,7 +857,14 @@ where
                 "HLS segment produced no required audio frames",
             ));
         }
-        self.phase = Phase::Sealed;
+        let video_tail90 = self
+            .video_tail90
+            .ok_or(Error::Invalid("sealed video clock"))?;
+        let tracks = self.tracks.ok_or(Error::Invalid("sealed segment tracks"))?;
+        self.phase = Phase::Sealed {
+            tracks,
+            video_tail90,
+        };
         Ok(())
     }
 
