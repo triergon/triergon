@@ -83,6 +83,23 @@ fn cropping_offsets_must_leave_samples_inside_the_frame() {
 }
 
 #[test]
+fn a_four_four_four_slice_is_refused_before_its_entropy_decoder_starts() {
+    // High 4:4:4 profile, chroma_format_idc 3, 8-bit, one macroblock; a CABAC PPS; then
+    // an I slice. The CABAC tables hold only the contexts below 4:4:4's.
+    let mut decoder = Decoder::new();
+    assert!(
+        decoder
+            .send_nal(&[0x67, 244, 0, 30, 0x91, 0x96, 0x9e, 0x40], None)
+            .is_ok()
+    );
+    assert!(decoder.send_nal(&[0x68, 0xee, 0x38, 0x80], None).is_ok());
+    assert_eq!(
+        decoder.send_nal(&[0x65, 0x88, 0xc0, 0x80, 0x80], None),
+        Err(DecodeError::Unsupported("chroma format 4:2:2 / 4:4:4"))
+    );
+}
+
+#[test]
 fn the_parameter_sets_of_these_tests_are_valid() {
     let mut decoder = Decoder::new();
     assert!(decoder.send_nal(&SPS, None).is_ok());

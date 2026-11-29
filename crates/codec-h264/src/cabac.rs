@@ -19,12 +19,20 @@ pub(crate) struct Cabac<'a> {
 
 #[inline(always)]
 fn decide(e: &mut Engine<'_>, ctx: &mut [u8; NUM_CTX], ctx_idx: usize) -> u32 {
+    debug_assert!(
+        ctx_idx < CABAC_INIT_MN.len(),
+        "ctxIdx {ctx_idx} has no initial state"
+    );
     e.decision(&mut ctx[ctx_idx & (NUM_CTX - 1)])
 }
 
 /// `decide` without the look-ahead refill.
 #[inline(always)]
 fn decide_nr(e: &mut Engine<'_>, ctx: &mut [u8; NUM_CTX], ctx_idx: usize) -> u32 {
+    debug_assert!(
+        ctx_idx < CABAC_INIT_MN.len(),
+        "ctxIdx {ctx_idx} has no initial state"
+    );
     e.decision_unfilled(&mut ctx[ctx_idx & (NUM_CTX - 1)])
 }
 
