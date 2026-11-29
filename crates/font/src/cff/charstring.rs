@@ -76,7 +76,7 @@ impl Number {
         Self(self.0.wrapping_sub(other.0))
     }
 
-    const fn wrapping_neg(self) -> Self {
+    pub(super) const fn wrapping_neg(self) -> Self {
         Self(self.0.wrapping_neg())
     }
 
@@ -572,8 +572,8 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         };
         s.stack.clear();
         let pen = &mut s.pen;
-        pen.x = pen.x.shifted(dx.0);
-        pen.y = pen.y.shifted(dy.0);
+        pen.x = pen.x.shifted(dx);
+        pen.y = pen.y.shifted(dy);
         self.observer.move_to();
         pen.path
             .move_to(&mut self.builder, (pen.x, pen.y), self.work)
@@ -729,17 +729,17 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
 
     fn line_by(&mut self, pen: &mut Pen<'_>, dx: Number, dy: Number) -> Result<()> {
         let from = (pen.x, pen.y);
-        pen.x = pen.x.shifted(dx.0);
-        pen.y = pen.y.shifted(dy.0);
+        pen.x = pen.x.shifted(dx);
+        pen.y = pen.y.shifted(dy);
         self.observer.draw(from, &[(pen.x, pen.y)]);
         pen.path
             .line_to(&mut self.builder, (pen.x, pen.y), self.work)
     }
 
     fn curve_by(&mut self, pen: &mut Pen<'_>, d: [Number; 6]) -> Result<()> {
-        let c1 = (pen.x.shifted(d[0].0), pen.y.shifted(d[1].0));
-        let c2 = (c1.0.shifted(d[2].0), c1.1.shifted(d[3].0));
-        let end = (c2.0.shifted(d[4].0), c2.1.shifted(d[5].0));
+        let c1 = (pen.x.shifted(d[0]), pen.y.shifted(d[1]));
+        let c2 = (c1.0.shifted(d[2]), c1.1.shifted(d[3]));
+        let end = (c2.0.shifted(d[4]), c2.1.shifted(d[5]));
         self.observer.draw((pen.x, pen.y), &[c1, c2, end]);
         (pen.x, pen.y) = end;
         pen.path.curve_to(&mut self.builder, c1, c2, end, self.work)

@@ -24,7 +24,7 @@ use crate::read::Reader;
 use crate::type2::Number;
 use triergon_core::{Result, WorkBudget};
 
-/// A 16.16 charstring number; sums wrap at 32 bits.
+/// The bits of a signed 16.16 factor or device-space value.
 pub(super) type Fixed = i32;
 
 /// A character-space position in signed 16.16.
@@ -35,8 +35,8 @@ pub(super) struct CharCoord(pub(super) i32);
 impl CharCoord {
     pub(super) const ZERO: Self = Self(0);
 
-    pub(super) const fn shifted(self, delta: i32) -> Self {
-        Self(self.0.wrapping_add(delta))
+    pub(super) const fn shifted(self, delta: Number) -> Self {
+        Self(self.0.wrapping_add(delta.0))
     }
 
     pub(super) const fn distance_from(self, origin: Self) -> i32 {
@@ -403,11 +403,11 @@ impl Contours for Builder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::CharCoord;
+    use super::{CharCoord, Number};
 
     #[test]
     fn character_coordinates_wrap_on_both_sides_of_the_signed_range() {
-        assert_eq!(CharCoord(i32::MAX).shifted(1), CharCoord(i32::MIN));
-        assert_eq!(CharCoord(i32::MIN).shifted(-1), CharCoord(i32::MAX));
+        assert_eq!(CharCoord(i32::MAX).shifted(Number(1)), CharCoord(i32::MIN));
+        assert_eq!(CharCoord(i32::MIN).shifted(Number(-1)), CharCoord(i32::MAX));
     }
 }

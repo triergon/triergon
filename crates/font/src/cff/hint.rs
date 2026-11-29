@@ -361,7 +361,7 @@ pub(super) struct Blues {
     zones: FixedList<Zone, MAX_ZONES>,
     suppress_overshoot: bool,
     shift: Fixed,
-    fuzz: Fixed,
+    fuzz: Number,
     /// Synthetic ghost hints at the em box, bottom and top, which replace the
     /// zones of ideographic fonts without real ones.
     em_box: Option<[Edge; 2]>,
@@ -375,7 +375,7 @@ impl Blues {
             zones: FixedList::new(Zone::default()),
             suppress_overshoot: false,
             shift: int_to_fixed(dict.blue_shift),
-            fuzz: int_to_fixed(dict.blue_fuzz),
+            fuzz: Number(int_to_fixed(dict.blue_fuzz)),
             em_box: None,
         };
         let blue = &dict.blue_values;
@@ -386,7 +386,10 @@ impl Blues {
                 || (blue.count == 4 && below(0) && below(1) && above(2) && above(3)))
         {
             // Outward by one so that real hints at the em box do not clash.
-            let (bottom, top) = (EM_BOX_BOTTOM.shifted(-1), EM_BOX_TOP.shifted(1));
+            let (bottom, top) = (
+                EM_BOX_BOTTOM.shifted(Number(-1)),
+                EM_BOX_TOP.shifted(Number(1)),
+            );
             blues.em_box = Some([
                 Edge::synthetic(
                     EdgeFlags::GHOST_BOTTOM,
@@ -596,7 +599,7 @@ impl HintMap {
                 // The initial map places the stem's middle; the stem keeps its
                 // width at the nominal scale.
                 let half = second.cs.distance_from(first.cs) / 2;
-                let middle = initial.map(first.cs.shifted(half), scale);
+                let middle = initial.map(first.cs.shifted(Number(half)), scale);
                 let half = scale.apply(half);
                 first.ds = middle.shifted(half.wrapping_neg());
                 second.ds = middle.shifted(half);
@@ -712,7 +715,7 @@ impl StemEdges {
     fn edges(stems: &Stems, i: usize, origin: CharCoord, scale: HintScale) -> Self {
         let stem = stems[i];
         let edge = |position: CharCoord, flags| {
-            Edge::new(stem, i, position.shifted(origin.0), scale, flags)
+            Edge::new(stem, i, position.shifted(Number(origin.0)), scale, flags)
         };
         let width = stem.max.distance_from(stem.min);
         match width {
@@ -931,8 +934,8 @@ impl<'b> Hints<'b> {
             .iter_mut()
             .zip(operands[operands.len() % 2..].chunks_exact(2))
         {
-            let min = position.shifted(pair[0].0);
-            position = min.shifted(pair[1].0);
+            let min = position.shifted(pair[0]);
+            position = min.shifted(pair[1]);
             *stem = Stem {
                 min,
                 max: position,
