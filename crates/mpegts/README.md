@@ -74,7 +74,7 @@ assert!(pes_count > 0);
 ```
 
 `examples/mpegts_packets.rs FILE [PROGRAM]` prints the streams and PES packets of a
-file.
+file. It retains at most three transport access hints per PID.
 
 | Task | Entry points |
 | --- | --- |

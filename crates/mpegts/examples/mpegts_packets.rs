@@ -45,8 +45,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
     let mut buffer = vec![0; 64 * 1024];
     let mut streams_epoch = None;
-    // random_access_indicator of each PES-starting transport packet, by payload offset.
-    let mut starts = HashMap::new();
+    // An open PES, its permitted duplicate and the next start can precede publication.
+    let mut starts = HashMap::<u16, [Option<u64>; 3]>::new();
     loop {
         match ts.poll(&mut input, &mut WorkBudget::new(1 << 16), &cancel)? {
             Step::NeedInput(request) => {
@@ -66,12 +66,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Step::Yield => {}
             Step::End(_) => ts.end_of_source()?, // this file is the whole stream
-            Step::Ready(TraceEvent::Transport(packet)) if packet.payload_unit_start => {
+            Step::Ready(TraceEvent::Transport(packet))
+                if packet.payload_unit_start && packet.payload.is_some() =>
+            {
                 let key = packet
                     .adaptation
                     .as_ref()
                     .is_some_and(|a| a.random_access_indicator);
-                starts.insert((packet.pid, packet.payload_source_offset), key);
+                let offsets = starts.entry(packet.pid).or_default();
+                offsets.rotate_right(1);
+                offsets[0] = key.then_some(packet.payload_source_offset);
             }
             Step::Ready(TraceEvent::ProgramMap {
                 map,
@@ -94,14 +98,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .as_slice()
                     .first()
                     .map(|r| r.offset);
-                let key = start.and_then(|offset| starts.remove(&(pes.pid, offset)));
+                let key = start.is_some_and(|offset| {
+                    starts
+                        .get(&pes.pid)
+                        .is_some_and(|offsets| offsets.contains(&Some(offset)))
+                });
                 println!(
                     "track {} dts {} pts {} size {} key {}",
                     pes.pid,
                     optional(pes.header.dts_raw33),
                     optional(pes.header.pts_raw33),
                     pes.payload_len,
-                    key.unwrap_or(false)
+                    key
                 );
             }
             Step::Ready(TraceEvent::Diagnostic(fault)) => {
