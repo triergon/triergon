@@ -95,13 +95,13 @@ impl<S: Source> Startup<S> {
         Ok(startup)
     }
 
-    /// Reads within `w`. A failure closes the source and is final, except backpressure
+    /// Reads within `work`. A failure closes the source and is final, except backpressure
     /// or an allocation failure while reading an M2TS prefix.
-    pub fn advance(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<StartupStep> {
+    pub fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<StartupStep> {
         if matches!(self.phase, Phase::Failed) {
             return Err(Error::Closed);
         }
-        let result = self.inner(w, c);
+        let result = self.inner(work, cancel);
         let retry = matches!(self.phase, Phase::Prefix(_))
             && matches!(&result, Err(Error::Backpressure { .. } | Error::Allocation));
         if result.is_err() && !retry {

@@ -377,19 +377,19 @@ impl<S: Source, T: Sink> Pump<S, T> {
             Ok(PumpStep::StaleCompletion)
         }
     }
-    /// Completes, feeds or produces within `w`. Cancellation and a player failure stop
+    /// Completes, feeds or produces within `work`. Cancellation and a player failure stop
     /// the pump.
-    pub fn step(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<PumpStep> {
-        if c.load(Ordering::Relaxed) {
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PumpStep> {
+        if cancel.load(Ordering::Relaxed) {
             self.stop();
             return Err(Error::Cancelled);
         }
         match self.run {
             Run::Stopped => return Ok(PumpStep::Stopped),
             Run::Paused => return Ok(PumpStep::Paused),
-            _ if w.remaining() == 0 => return Ok(PumpStep::Yield),
+            _ if work.remaining() == 0 => return Ok(PumpStep::Yield),
             Run::Ended if self.in_flight() == 0 => return Ok(PumpStep::Ended),
-            Run::Ended => return self.complete(w),
+            Run::Ended => return self.complete(work),
             Run::Running => {}
         }
         if let Some(feed) = self.pending.take() {
@@ -398,9 +398,9 @@ impl<S: Source, T: Sink> Pump<S, T> {
             }
             let Some(slot) = self.credits.as_slice().iter().position(Option::is_none) else {
                 self.pending = Some(feed);
-                return self.complete(w);
+                return self.complete(work);
             };
-            w.try_charge(1);
+            work.try_charge(1);
             let token = feed.token.clone();
             match self.sink.as_mut().ok_or(Error::Closed)?.submit(feed) {
                 Submission::Accepted(receipt) if receipt == token => {
@@ -427,11 +427,11 @@ impl<S: Source, T: Sink> Pump<S, T> {
             }
         }
         if self.in_flight() == self.credits.len() {
-            return self.complete(w);
+            return self.complete(work);
         }
         let player = &mut self.player;
         if let Some(output) = player.pop() {
-            w.try_charge(1);
+            work.try_charge(1);
             self.ordinal = self.ordinal.checked_add(1).ok_or(Error::Overflow)?;
             self.pending = Some(Feed {
                 token: FeedToken {
@@ -442,7 +442,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             });
             return Ok(PumpStep::Produced);
         }
-        match player.advance_ready(w, c) {
+        match player.advance_ready(work, cancel) {
             Ok(Progress::Ended) => {
                 self.run = Run::Ended;
                 Ok(PumpStep::Yield)

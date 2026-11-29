@@ -879,30 +879,30 @@ impl<'a> Mp4IndexJob<'a> {
             edits: None,
         })
     }
-    /// Indexes within `w`, and returns whether the plan is complete.
-    pub fn poll(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        if c.load(Ordering::Relaxed) {
+    /// Indexes within `work`, and returns whether the plan is complete.
+    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
+        if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         if self.phase >= IndexPhase::Ready {
             return if self.phase == IndexPhase::Ready {
                 Ok(true)
             } else {
-                self.read_edits(w, c)
+                self.read_edits(work, cancel)
             };
         }
-        if w.remaining() == 0 {
+        if work.remaining() == 0 {
             return Ok(false);
         }
         match self.phase {
-            IndexPhase::Tracks => self.index_tracks(w),
-            IndexPhase::Media => self.copy_media(w),
-            IndexPhase::SourceRows => self.merge_source_rows(w, c),
-            IndexPhase::RangeCheck => self.check_range(w, c),
-            IndexPhase::FragmentTrim => self.read_fragment_trim(w, c),
-            IndexPhase::FrontTracks => self.project_front_tracks(w),
+            IndexPhase::Tracks => self.index_tracks(work),
+            IndexPhase::Media => self.copy_media(work),
+            IndexPhase::SourceRows => self.merge_source_rows(work, cancel),
+            IndexPhase::RangeCheck => self.check_range(work, cancel),
+            IndexPhase::FragmentTrim => self.read_fragment_trim(work, cancel),
+            IndexPhase::FrontTracks => self.project_front_tracks(work),
             IndexPhase::Ready => Ok(true),
-            IndexPhase::Edits => self.read_edits(w, c),
+            IndexPhase::Edits => self.read_edits(work, cancel),
         }
     }
 
@@ -1447,9 +1447,9 @@ impl PreparedMp4 {
     }
 }
 impl MovieSeekJob<'_> {
-    /// Maps within `w`, and returns whether the mapping is complete.
-    pub fn poll(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        Ok(self.locator.poll(w, c)? == BuildStatus::Ready)
+    /// Maps within `work`, and returns whether the mapping is complete.
+    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
+        Ok(self.locator.poll(work, cancel)? == BuildStatus::Ready)
     }
     /// The command. Fails as the edit search does before it is complete.
     pub fn finish(self) -> Result<MovieSeekCommand> {
