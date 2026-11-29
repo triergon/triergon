@@ -136,6 +136,18 @@ impl DescriptionView {
     }
 }
 
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the completed catalogue inline within the opening job"
+)]
+enum StreamState {
+    Reading,
+    Ready(EncodedStream),
+    Taken,
+    Failed(Error),
+}
+
 /// Reads one sample entry of a track and its configuration as FFmpeg's MOV demuxer
 /// admits them, and returns an [`EncodedStream`]. The constructor chooses which entries
 /// and metadata forms are admitted. The job reads only metadata already held; poll it
@@ -153,9 +165,7 @@ pub struct EncodedStreamJob<'a> {
     pool: Budget,
     source: SourceId,
     token: InputToken,
-    result: Option<EncodedStream>,
-    failed: Option<Error>,
-    finished: bool,
+    state: StreamState,
     view: DescriptionView,
     major: Option<[u8; 4]>,
     sound_source: Option<crate::compat::mov::encoded_metadata::SoundV1Source>,
@@ -389,9 +399,7 @@ impl<'a> EncodedStreamJob<'a> {
             pool: input.budget().clone(),
             source: input.source(),
             token: input.token(),
-            result: None,
-            failed: None,
-            finished: false,
+            state: StreamState::Reading,
             view,
             major,
             sound_source,
@@ -477,13 +485,12 @@ impl<'a> EncodedStreamJob<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<CursorStatus> {
-        if let Some(e) = self.failed {
-            return Err(e);
+        if let StreamState::Failed(error) = self.state {
+            return Err(error);
         }
         let answer = self.inner(input, work, cancel);
-        if let Err(e) = answer {
-            self.failed = Some(e);
-            self.result = None;
+        if let Err(error) = answer {
+            self.state = StreamState::Failed(error);
         }
         answer
     }
@@ -494,11 +501,11 @@ impl<'a> EncodedStreamJob<'a> {
         cancel: &AtomicBool,
     ) -> Result<CursorStatus> {
         self.check(input, work, cancel)?;
-        if self.result.is_some() {
-            return Ok(CursorStatus::Ready);
-        }
-        if self.finished {
-            return Ok(CursorStatus::End);
+        match self.state {
+            StreamState::Reading => {}
+            StreamState::Ready(_) => return Ok(CursorStatus::Ready),
+            StreamState::Taken => return Ok(CursorStatus::End),
+            StreamState::Failed(error) => return Err(error),
         }
         loop {
             self.check(input, work, cancel)?;
@@ -756,7 +763,7 @@ impl<'a> EncodedStreamJob<'a> {
             if !work.try_charge(1) {
                 return Ok(CursorStatus::Yield);
             }
-            self.result = Some(self.build_stream()?);
+            self.state = StreamState::Ready(self.build_stream()?);
             return Ok(CursorStatus::Ready);
         }
     }
@@ -855,25 +862,19 @@ impl<'a> EncodedStreamJob<'a> {
     /// Takes the stream once [`poll`](Self::poll) returned `Ready`; `Error::Invalid`
     /// before that. Later polls return `End`.
     pub fn take(&mut self, input: &mut InputCursor, cancel: &AtomicBool) -> Result<EncodedStream> {
-        if let Some(e) = self.failed {
-            return Err(e);
+        if let StreamState::Failed(error) = self.state {
+            return Err(error);
         }
-        let answer = (|| {
-            self.check(input, &mut WorkBudget::new(0), cancel)?;
-            self.result
-                .take()
-                .ok_or(Error::Invalid("encoded catalogue not ready"))
-        })();
-        match answer {
-            Ok(value) => {
-                self.finished = true;
-                Ok(value)
-            }
-            Err(error) => {
-                self.failed = Some(error);
-                self.result = None;
-                Err(error)
-            }
+        if let Err(error) = self.check(input, &mut WorkBudget::new(0), cancel) {
+            self.state = StreamState::Failed(error);
+            return Err(error);
+        }
+        if let StreamState::Ready(stream) = std::mem::replace(&mut self.state, StreamState::Taken) {
+            Ok(stream)
+        } else {
+            let error = Error::Invalid("encoded catalogue not ready");
+            self.state = StreamState::Failed(error);
+            Err(error)
         }
     }
 }
