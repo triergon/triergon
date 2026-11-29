@@ -44,8 +44,10 @@ reads, such as consecutive codewords, which then cost a shift and a mask each.
 ## Checked reads
 
 [`BitCursor`] reads MSB-first bits of a slice and fails at its end. Headers and parameter
-sets use it, or [`bits_at`] where a parser keeps its own position. The [`BitSource`] trait
-adds Exp-Golomb codes over any such source.
+sets use it, or [`bits_at`] where a parser keeps its own position. Reads and skips
+cannot advance beyond the largest representable bit position. Alignment stops at that
+limit if the next byte boundary is beyond it. The [`BitSource`] trait adds Exp-Golomb
+codes over any such source.
 
 ```rust
 use triergon_bitstream::{BitCursor, BitError, BitSource};
