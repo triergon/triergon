@@ -16,7 +16,7 @@ impl Substream {
         cplinu: bool,
     ) -> Result<(), DecodeError> {
         let nfch = self.nfchans;
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         if !eac3 {
             self.expstr[CPL][blk] = if cplinu {
                 ExpStrategy::from_code(br.read(2))
@@ -71,7 +71,7 @@ impl Substream {
         new_cpl_strategy: bool,
     ) -> Result<(), DecodeError> {
         let nfch = self.nfchans;
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         if cplinu && self.expstr[CPL][blk] != ExpStrategy::Reuse {
             let cplabsexp = (br.read(4) as u8) << 1;
             let gs = self.expstr[CPL][blk].group_size();

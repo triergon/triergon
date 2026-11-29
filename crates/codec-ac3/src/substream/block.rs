@@ -27,7 +27,7 @@ impl Substream {
         self.parse_dynrng(br);
 
         // Spectral extension strategy and coordinates (E-AC-3).
-        if self.eac3 {
+        if self.is_eac3() {
             let spxstre = blk == 0 || br.bit();
             if spxstre {
                 self.parse_spx_strategy(br)?;
@@ -54,7 +54,12 @@ impl Substream {
         }
 
         // Skip field.
-        if (!self.eac3 || self.audio_frame.skip_fields) && br.bit() {
+        if self
+            .audio_frame
+            .as_ref()
+            .is_none_or(|frame| frame.skip_fields)
+            && br.bit()
+        {
             let skipl = br.read(9) as usize;
             br.skip(skipl * 8);
             self.features.skip_fields = true;
@@ -73,8 +78,11 @@ impl Substream {
     #[inline(always)]
     fn parse_block_switch_and_dither(&mut self, br: &mut BitReader<'_>, trace: &mut Trace) {
         let nfch = self.nfchans;
-        let eac3 = self.eac3;
-        if !eac3 || self.audio_frame.block_switches {
+        if self
+            .audio_frame
+            .as_ref()
+            .is_none_or(|frame| frame.block_switches)
+        {
             for ch in 0..nfch {
                 self.blksw[ch] = br.bit();
             }
@@ -84,7 +92,11 @@ impl Substream {
         if let Some(t) = trace.cur() {
             t.dithflag_insert_bits.push(br.position());
         }
-        if !eac3 || self.audio_frame.dither_flags {
+        if self
+            .audio_frame
+            .as_ref()
+            .is_none_or(|frame| frame.dither_flags)
+        {
             for ch in 0..nfch {
                 if let Some(t) = trace.cur() {
                     t.dithflag_bits.push(br.position());
@@ -113,7 +125,7 @@ impl Substream {
     /// Rematrixing strategy and flags (2/0 mode only).
     #[inline(always)]
     fn parse_rematrix(&mut self, br: &mut BitReader<'_>, blk: usize) {
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         let rematstr = if eac3 { blk == 0 || br.bit() } else { br.bit() };
         if rematstr {
             self.nrematbd = self.rematrix_bands();
@@ -137,7 +149,7 @@ impl Substream {
             } else {
                 4
             }
-        } else if self.eac3
+        } else if self.is_eac3()
             && self
                 .spectral
                 .range

@@ -1,7 +1,10 @@
 //! Bit stream information (5.3.2, Annex E 2.3.1) and the E-AC-3 audio frame element
 //! (Annex E 2.3.2).
 
-use super::{Aht, CPL, DownmixCodes, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets, Substream};
+use super::{
+    Aht, AudioFrameFields, CPL, DownmixCodes, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets,
+    Substream,
+};
 use crate::error::DecodeError;
 use crate::header::{AudioCodingMode, Eac3Prefix, FrameHeader, StreamType, read_eac3_prefix};
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
@@ -50,7 +53,7 @@ impl Substream {
             br.skip(14);
         }
         skip_additional_bsi(br);
-        self.eac3 = false;
+        self.audio_frame = None;
         self.stream_type = StreamType::Independent;
         let shift = crate::header::ac3_rate_shift(header.bsid);
         self.set_config(header, usize::from(header.fscod), shift);
@@ -86,7 +89,6 @@ impl Substream {
             }
         }
         skip_additional_bsi(br);
-        self.eac3 = true;
         self.stream_type = stream_type;
         self.set_config(header, rate_index, 0);
         self.dialnorm = dialnorm;
@@ -224,7 +226,6 @@ impl Substream {
         } else {
             (true, false)
         };
-        self.audio_frame.aht_enabled = ahte;
         self.snr_offsets = match br.read(2) {
             0 => SnrOffsets::Frame,
             1 => SnrOffsets::Block,
@@ -235,18 +236,28 @@ impl Substream {
             t.transproce_bit = Some(br.position());
         }
         let transproce = br.bit();
-        self.audio_frame.block_switches = br.bit();
+        let block_switches = br.bit();
         if let Some(t) = trace.cur() {
             t.dithflage_bit = Some(br.position());
         }
-        self.audio_frame.dither_flags = br.bit();
-        self.audio_frame.allocation_params = br.bit();
-        self.audio_frame.fast_gain = br.bit();
+        let dither_flags = br.bit();
+        let allocation_params = br.bit();
+        let fast_gain = br.bit();
         if let Some(t) = trace.cur() {
             t.dbaflde_bit = Some(br.position());
         }
-        self.audio_frame.delta_allocation = br.bit();
-        self.audio_frame.skip_fields = br.bit();
+        let delta_allocation = br.bit();
+        let skip_fields = br.bit();
+        self.audio_frame = Some(AudioFrameFields {
+            block_switches,
+            dither_flags,
+            allocation_params,
+            fast_gain,
+            delta_allocation,
+            skip_fields,
+            #[cfg(target_pointer_width = "64")]
+            _padding: 0,
+        });
         let spxattene = br.bit();
         let ncplblks = self.read_coupling_strategy(br, nblk);
         self.read_frame_exponents(br, expstre, nblk, nfch, ncplblks);

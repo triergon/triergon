@@ -40,9 +40,13 @@ impl Substream {
         cplinu: bool,
         new_cpl_strategy: bool,
     ) -> Result<BaRerun, DecodeError> {
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         let mut rerun_all = BaRerun::Nothing;
-        if !eac3 || self.audio_frame.allocation_params {
+        if self
+            .audio_frame
+            .as_ref()
+            .is_none_or(|frame| frame.allocation_params)
+        {
             if br.bit() {
                 self.allocation.params = BaParams {
                     sdcycod: br.read(2) as u8,
@@ -101,7 +105,7 @@ impl Substream {
         mut rerun_all: BaRerun,
     ) -> Result<BaRerun, DecodeError> {
         let nfch = self.nfchans;
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         if !eac3 {
             if br.bit() {
                 self.allocation.coarse_offset = br.read(6) as u8;
@@ -155,7 +159,11 @@ impl Substream {
                     rerun_all = rerun_all.max(BaRerun::Bap);
                 }
             }
-            let fgaincode = self.audio_frame.fast_gain && br.bit();
+            let fgaincode = self
+                .audio_frame
+                .as_ref()
+                .is_some_and(|frame| frame.fast_gain)
+                && br.bit();
             let mut new = [4u8; NCH];
             if fgaincode {
                 if cplinu {
@@ -191,7 +199,6 @@ impl Substream {
         trace: &mut Trace,
     ) -> Result<bool, DecodeError> {
         let nfch = self.nfchans;
-        let eac3 = self.eac3;
         if let Some(t) = trace.cur() {
             if t.blocks.last().map(|b| b.blk) != Some(blk) {
                 t.blocks.push(BlockTrace {
@@ -203,7 +210,11 @@ impl Substream {
                 b.dba_bit = br.position();
             }
         }
-        let dbaie = (!eac3 || self.audio_frame.delta_allocation) && br.bit();
+        let dbaie = self
+            .audio_frame
+            .as_ref()
+            .is_none_or(|frame| frame.delta_allocation)
+            && br.bit();
         if !dbaie {
             return Ok(false);
         }

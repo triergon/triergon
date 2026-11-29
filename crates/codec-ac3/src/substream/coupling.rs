@@ -19,7 +19,7 @@ impl Substream {
         blk: usize,
         trace: &mut Trace,
     ) -> Result<bool, DecodeError> {
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         let cplstre = if eac3 {
             self.cplstre_blk[blk]
         } else {
@@ -57,7 +57,7 @@ impl Substream {
         trace: &mut Trace,
     ) {
         let nfch = self.nfchans;
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         let mode = self.audio_coding_mode;
         let mut cplcoe0 = [false; 2];
         for ch in 0..nfch {
@@ -212,7 +212,7 @@ impl Substream {
     }
 
     fn parse_cpl_strategy(&mut self, br: &mut BitReader<'_>) -> Result<(), DecodeError> {
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         if eac3 && br.bit() {
             self.features.ecpl = true;
             return Err(DecodeError::Unsupported(Feature::EnhancedCoupling));

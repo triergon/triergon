@@ -71,7 +71,7 @@ impl Substream {
             self.coef_end[ch] = n;
         }
         // Spectral extension (Annex E 3.6).
-        if self.eac3
+        if self.is_eac3()
             && let Some(range) = self.spectral.range
         {
             for ch in 0..nfch {

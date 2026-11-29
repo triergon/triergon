@@ -191,13 +191,14 @@ impl Aht {
 #[derive(Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct AudioFrameFields {
-    aht_enabled: bool,
     block_switches: bool,
     dither_flags: bool,
     allocation_params: bool,
     fast_gain: bool,
     delta_allocation: bool,
     skip_fields: bool,
+    #[cfg(target_pointer_width = "64")]
+    _padding: u8,
 }
 
 #[derive(Debug)]
@@ -250,9 +251,10 @@ pub(crate) struct Substream {
     expstr: [[ExpStrategy; 6]; NCH],
     /// Coupling band index of each coupling sub-band (relative to cplbegf).
     cpl_sb_band: [u8; 18],
-    pub eac3: bool,
+    #[cfg(target_pointer_width = "64")]
+    _syntax_padding: u8,
     pub lfeon: bool,
-    audio_frame: AudioFrameFields,
+    audio_frame: Option<AudioFrameFields>,
     aht: [Aht; NCH],
     // Preserve the offsets of the following fields on 64-bit targets.
     #[cfg(target_pointer_width = "64")]
@@ -304,13 +306,18 @@ impl BlockSink<'_> {
 }
 
 impl Substream {
+    pub(crate) fn is_eac3(&self) -> bool {
+        self.audio_frame.is_some()
+    }
+
     #[expect(
         clippy::large_stack_arrays,
         reason = "built once per substream, then boxed"
     )]
     pub(crate) fn new() -> Self {
         Substream {
-            eac3: false,
+            #[cfg(target_pointer_width = "64")]
+            _syntax_padding: 0,
             stream_type: StreamType::Independent,
             audio_coding_mode: AudioCodingMode::DualMono,
             lfeon: false,
@@ -321,7 +328,7 @@ impl Substream {
             dialnorm: 0,
             downmix: DownmixCodes::default(),
             configuration: None,
-            audio_frame: AudioFrameFields::default(),
+            audio_frame: None,
             snr_offsets: SnrOffsets::Frame,
             cplstre_blk: [false; 6],
             cplinu_blk: [false; 6],
@@ -527,7 +534,16 @@ mod noise_tests {
     #[test]
     fn spx_draws_in_channel_then_bin_order_even_for_a_zero_blend() {
         let mut sub = Substream::new();
-        sub.eac3 = true;
+        sub.audio_frame = Some(AudioFrameFields {
+            block_switches: false,
+            dither_flags: false,
+            allocation_params: false,
+            fast_gain: false,
+            delta_allocation: false,
+            skip_fields: false,
+            #[cfg(target_pointer_width = "64")]
+            _padding: 0,
+        });
         sub.nfchans = 2;
         sub.chinspx[..2].fill(true);
         sub.spectral.range = Some(SpectralRange {

@@ -350,7 +350,7 @@ impl Decoder {
         self.decode_substreams(au, &program, &maps, out, &mut info)?;
         self.remember_last_block(out, dual_mono);
         if self.opts.compat == Policy::Specification {
-            info.downmix = self.specification_downmix();
+            info.downmix = self.specification_downmix(first.syntax);
         }
         self.last_downmix = info.downmix;
         Ok(info)
@@ -417,7 +417,7 @@ impl Decoder {
             }
             info.downmix = downmix_info(
                 Policy::Reference,
-                sub.eac3,
+                h.syntax == Syntax::Eac3,
                 sub.audio_coding_mode,
                 &sub.downmix,
             );
@@ -524,10 +524,10 @@ impl Decoder {
 
     // Keeps the Annex D projection out of the per-substream loop.
     #[inline(never)]
-    fn specification_downmix(&self) -> Option<DownmixInfo> {
+    fn specification_downmix(&self, syntax: Syntax) -> Option<DownmixInfo> {
         downmix_info(
             Policy::Specification,
-            self.indep.eac3,
+            syntax == Syntax::Eac3,
             self.indep.audio_coding_mode,
             &self.indep.downmix,
         )
