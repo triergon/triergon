@@ -18,9 +18,8 @@ available for finer control. The crate exposes two views of the same file:
   `None`.
 - **FFmpeg-compatible view** (`compat::mov`). It reproduces the packet order,
   timestamps, flags and seek behaviour of FFmpeg's MOV demuxer run with
-  `+noparse+nofillin` (`DemuxProfile::NoParseNoFillin`), for a consumer that
-  chooses FFmpeg's result. It is a separate projection and never rewrites source
-  facts. The `compat::mov` documentation names the FFmpeg revision it reproduces.
+  `+noparse+nofillin`. The `compat::mov` documentation names the FFmpeg
+  revision it reproduces.
 
 ## Features
 
