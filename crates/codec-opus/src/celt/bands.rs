@@ -246,73 +246,49 @@ pub(super) fn decode(
             }
         }
 
-        let xb = &mut x[lo..lo + n];
         let out = lo..lo + n;
+        let left = &mut x[out.clone()];
+        let lowband = fold_source(&mut lowband_scratch, norm_x, fold_from, n);
+        let norm_left = &mut norm_x[out.clone()];
+        let shape = Shape {
+            blocks: blocks as u32,
+            depth: SplitDepth::from_scale(lm),
+            gain: 1.0,
+            fill: x_cm,
+        };
         match y.as_deref_mut() {
-            Some(y) if dual_stereo => {
-                let lowband = fold_source(&mut lowband_scratch, norm_x, fold_from, n);
-                let out_x = Some(&mut norm_x[out.clone()]);
-                x_cm = state.band(
-                    xb,
-                    b / 2,
-                    lowband,
-                    out_x,
-                    Shape {
-                        blocks: blocks as u32,
-                        depth: SplitDepth::from_scale(lm),
-                        gain: 1.0,
-                        fill: x_cm,
-                    },
-                );
-                let lowband = fold_source(&mut lowband_scratch, norm_y, fold_from, n);
-                let out_y = Some(&mut norm_y[out]);
-                y_cm = state.band(
-                    &mut y[lo..lo + n],
-                    b / 2,
-                    lowband,
-                    out_y,
-                    Shape {
-                        blocks: blocks as u32,
-                        depth: SplitDepth::from_scale(lm),
-                        gain: 1.0,
-                        fill: y_cm,
-                    },
-                );
-            }
-            Some(y) => {
-                let lowband = fold_source(&mut lowband_scratch, norm_x, fold_from, n);
-                let yb = &mut y[lo..lo + n];
+            Some(right) if !dual_stereo => {
                 x_cm = state.stereo(
-                    xb,
-                    yb,
+                    left,
+                    &mut right[out],
                     b,
                     lowband,
-                    &mut norm_x[out],
+                    norm_left,
                     Shape {
-                        blocks: blocks as u32,
-                        depth: SplitDepth::from_scale(lm),
-                        gain: 1.0,
                         fill: x_cm | y_cm,
+                        ..shape
                     },
                 );
                 y_cm = x_cm;
             }
-            None => {
-                let lowband = fold_source(&mut lowband_scratch, norm_x, fold_from, n);
-                let out_x = Some(&mut norm_x[out]);
-                x_cm = state.band(
-                    xb,
-                    b,
-                    lowband,
-                    out_x,
-                    Shape {
-                        blocks: blocks as u32,
-                        depth: SplitDepth::from_scale(lm),
-                        gain: 1.0,
-                        fill: x_cm,
-                    },
-                );
-                y_cm = x_cm;
+            right => {
+                let budget = if right.is_some() { b / 2 } else { b };
+                x_cm = state.band(left, budget, lowband, Some(norm_left), shape);
+                y_cm = if let Some(right) = right {
+                    let lowband = fold_source(&mut lowband_scratch, norm_y, fold_from, n);
+                    state.band(
+                        &mut right[out.clone()],
+                        budget,
+                        lowband,
+                        Some(&mut norm_y[out]),
+                        Shape {
+                            fill: y_cm,
+                            ..shape
+                        },
+                    )
+                } else {
+                    x_cm
+                };
             }
         }
         collapse[i] = [x_cm as u8, y_cm as u8];
