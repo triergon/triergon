@@ -5,9 +5,9 @@ pub(crate) mod feed;
 pub(crate) mod tracks;
 
 use crate::compat::pes::{AdmittedCarriage, Carriage, MAXIMUM_SELECTIONS, PidSelection};
+use crate::engine::TrackFact;
 use crate::engine::ts::feed::{FeedStep, TsStepProjection};
 use crate::engine::ts::tracks::{PesTrack, PesTracks, TrackUpdate};
-use crate::engine::{TrackFact, track_kind};
 use crate::event::TsEvent;
 use crate::{MAXIMUM_TRACKS, Result, SeekIntent, TrackKey};
 use std::sync::atomic::AtomicBool;
@@ -892,7 +892,7 @@ impl TsEngine {
                     .pes_tracks
                     .index(e.pid)
                     .and_then(|i| self.pes_tracks.as_slice()[i].observer.as_ref());
-                let kind = track_kind(selected_track_kind(e, observer));
+                let kind = selected_track_kind(e, observer);
                 self.facts
                     .try_push(TrackFact {
                         key: TrackKey::Ts {
@@ -900,7 +900,6 @@ impl TsEngine {
                             pid: e.pid,
                         },
                         kind,
-                        enabled: true,
                     })
                     .map_err(|e| e.error)?;
             }

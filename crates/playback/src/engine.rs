@@ -13,14 +13,11 @@ use crate::event::EngineStep;
 use crate::{
     MAXIMUM_TRACKS, Result, SeekIntent, TrackKey,
     mp4::plan::{PlanTrack, PreparedMp4},
-    player::TrackKind,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{CodecId, ColourDescription, MediaKind, TrackId, TrackInfo};
 use triergon_core::source::SourceReply;
-use triergon_core::{
-    Budget, BudgetVec, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget,
-};
+use triergon_core::{Budget, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 use triergon_isobmff::compat::mov::packets::PacketCursor;
 use triergon_matroska::Reader;
 use triergon_mpegts::psi::DescriptorNamespace;
@@ -29,17 +26,7 @@ use triergon_mpegts::{self as mpegts, clock::SourceTimePolicy};
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TrackFact {
     pub key: TrackKey,
-    pub kind: TrackKind,
-    pub enabled: bool,
-}
-
-pub(crate) fn track_kind(kind: MediaKind) -> TrackKind {
-    match kind {
-        MediaKind::Video => TrackKind::Video,
-        MediaKind::Audio => TrackKind::Audio,
-        MediaKind::Subtitle => TrackKind::Subtitle,
-        MediaKind::Data | MediaKind::Unknown => TrackKind::Other,
-    }
+    pub kind: MediaKind,
 }
 
 /// The format-neutral view of a track of an engine: a borrow of the format's own
@@ -378,42 +365,37 @@ impl Engine {
             _ => Err(Error::Invalid("demux range cursor requires MP4")),
         }
     }
-    pub(crate) fn facts(&self) -> Result<BudgetVec<TrackFact>> {
-        let mut out = BudgetVec::new(self.pool());
-        match self {
-            Self::Matroska(r) => {
-                let tracks = r.reader.tracks();
-                if tracks.len() > MAXIMUM_TRACKS {
-                    return Err(Error::Limit {
-                        requested: tracks.len(),
-                        maximum: MAXIMUM_TRACKS,
-                    });
-                }
-                for t in tracks {
-                    out.try_push(TrackFact {
-                        key: TrackKey::Matroska(t.number),
-                        kind: track_kind(t.kind()),
-                        enabled: t.enabled,
-                    })
-                    .map_err(|e| e.error)?;
-                }
-            }
-            Self::Mp4(r) => {
-                for t in r.plan.tracks.as_slice() {
-                    let h = &t.snapshot;
-                    out.try_push(TrackFact {
-                        key: TrackKey::Mp4(h.track_id),
-                        kind: track_kind(triergon_isobmff::media_kind(&h.handler)),
-                        enabled: h.enabled,
-                    })
-                    .map_err(|e| e.error)?;
-                }
-            }
-            Self::Ts(r) => {
-                out.try_extend_from_slice(r.facts.as_slice())?;
+    pub(crate) fn check_track_count(&self) -> Result<()> {
+        if let Self::Matroska(engine) = self {
+            let tracks = engine.reader.tracks().len();
+            if tracks > MAXIMUM_TRACKS {
+                return Err(Error::Limit {
+                    requested: tracks,
+                    maximum: MAXIMUM_TRACKS,
+                });
             }
         }
-        Ok(out)
+        Ok(())
+    }
+
+    pub(crate) fn permits_track(&self, key: TrackKey, kind: MediaKind) -> bool {
+        match (self, key) {
+            (Self::Matroska(engine), TrackKey::Matroska(number)) => engine
+                .reader
+                .tracks()
+                .iter()
+                .any(|track| track.number == number && track.enabled && track.kind() == kind),
+            (Self::Mp4(engine), TrackKey::Mp4(id)) => engine.plan.track(id).is_ok_and(|track| {
+                track.snapshot.enabled
+                    && triergon_isobmff::media_kind(&track.snapshot.handler) == kind
+            }),
+            (Self::Ts(engine), TrackKey::Ts { .. }) => engine
+                .facts
+                .as_slice()
+                .iter()
+                .any(|track| track.key == key && track.kind == kind),
+            _ => false,
+        }
     }
     /// Matroska uses validated Cues, and MP4 can use a checked sync landing.
     /// Without an indexed landing, MP4 and TS replay preceding state.

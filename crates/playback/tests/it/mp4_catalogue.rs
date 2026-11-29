@@ -581,7 +581,7 @@ fn catalogue_identity_selection_and_foreign_pool_refusals_are_non_destructive() 
 }
 
 #[test]
-fn catalogue_selection_storage_pressure_retries_before_retiring_any_owner() {
+fn catalogue_selection_reuses_track_facts_when_the_pool_is_full() {
     let b = Budget::new(64 << 20).unwrap();
     let (mut p, old) = player(&b, SourceId(8701), &gold::CASES[0], PlayerPolicy::default());
     let (mut next, new) = candidate(&b, SourceId(8702), &gold::CASES[0], View::Source);
@@ -591,17 +591,15 @@ fn catalogue_selection_storage_pressure_retries_before_retiring_any_owner() {
         subtitle: None,
     };
     let hold = b.reserve(b.available()).unwrap();
-    assert!(matches!(
-        p.replace_mp4_catalogue(&mut next, selected, &mut WorkBudget::new(1), &off()),
-        Err(C::Backpressure { .. })
-    ));
-    untouched(&old);
-    untouched(&new);
-    assert!(next.is_some());
-    drop(hold);
-    p.replace_mp4_catalogue(&mut next, selected, &mut WorkBudget::new(1), &off())
+    let retired = p
+        .replace_mp4_catalogue(&mut next, selected, &mut WorkBudget::new(1), &off())
         .unwrap()
         .unwrap();
+    assert_eq!(retired.queued(), 0);
+    assert!(next.is_none());
+    once(&old);
+    untouched(&new);
+    drop(hold);
     check_outputs(
         &collect(&mut p, 1).unwrap(),
         &gold::CASES[0],

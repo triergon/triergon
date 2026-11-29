@@ -202,7 +202,8 @@ Opus the leading count is in track media ticks.
 
 **Generations.** A seek, track switch or configuration change starts a new
 generation. Check outputs with `Player::may_deliver`. `Delivery::DecodeOnly`
-marks preroll before the seek target.
+marks preroll before the seek target. Track selection validates the formats'
+current track metadata in place.
 
 **Matroska.** `SharedBounded` payload ownership lets packets borrow complete
 blocks from the source window; a borrowed packet keeps the whole backing

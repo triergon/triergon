@@ -4,6 +4,7 @@ use crate::mp4::catalogue::{
 };
 use crate::{Engine, EngineStep, Event, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::container::MediaKind;
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Budget, BudgetVec, Error, InputRequest, Step, Time, TimeBase, WorkBudget};
 use triergon_isobmff::compat::mov::packets::PacketCursor;
@@ -29,13 +30,6 @@ pub enum TrackKey {
         /// The PID the elementary stream is carried on.
         pid: u16,
     },
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrackKind {
-    Video,
-    Audio,
-    Subtitle,
-    Other,
 }
 /// The tracks a player delivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,17 +66,14 @@ impl Selection {
         else {
             return Ok(());
         };
-        let facts = engine.facts()?;
+        engine.check_track_count()?;
         for (key, kind) in [
-            (video, TrackKind::Video),
-            (audio, TrackKind::Audio),
-            (subtitle, TrackKind::Subtitle),
+            (video, MediaKind::Video),
+            (audio, MediaKind::Audio),
+            (subtitle, MediaKind::Subtitle),
         ] {
             if let Some(key) = key
-                && !facts
-                    .as_slice()
-                    .iter()
-                    .any(|f| f.key == key && f.kind == kind && f.enabled)
+                && !engine.permits_track(key, kind)
             {
                 return Err(Error::Invalid(
                     "selected source track missing/disabled/kind",
@@ -628,19 +619,8 @@ impl<S: Source> Player<S> {
         }
         let engine = self.engine.as_mut().ok_or(Error::Closed)?;
         selection.validate(engine)?;
-        let enabled_video = match (&*engine, track) {
-            (Engine::Mp4(mp4), TrackKey::Mp4(id)) => mp4
-                .plan
-                .track(id)
-                .is_ok_and(crate::mp4::plan::PlanTrack::is_enabled_video),
-            (Engine::Mp4(_), _) => false,
-            _ => engine
-                .facts()?
-                .as_slice()
-                .iter()
-                .any(|f| f.key == track && f.kind == TrackKind::Video && f.enabled),
-        };
-        if !enabled_video {
+        engine.check_track_count()?;
+        if !engine.permits_track(track, MediaKind::Video) {
             return Err(Error::Invalid("seek target must be source video"));
         }
         let epoch = self.epoch.checked_add(1).ok_or(Error::Overflow)?;

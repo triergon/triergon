@@ -85,11 +85,8 @@ impl<'a> Mp4RangeOpen<'a> {
             return Err(Error::Unsupported("MP4 range playback needs random access"));
         }
         let (plan, mut cursor, duration_us) = self.index.finish_demux_range()?;
-        // Leave space for packet/input staging and selection validation.
-        // The fact vector grows over at most `MAXIMUM_TRACKS` tracks, including its
-        // old allocation during a growth step.
-        let fact_bytes = 2 * crate::MAXIMUM_TRACKS * size_of::<crate::engine::TrackFact>();
-        if input.budget().available() < maximum_packet.saturating_mul(2).max(fact_bytes) {
+        // Leave space for packet and input staging.
+        if input.budget().available() < maximum_packet.saturating_mul(2) {
             cursor.discard_seek_checkpoints();
         }
         let engine = Engine::mp4(input, plan, maximum_packet)?;
@@ -257,33 +254,17 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
                 received: scope.generation,
             });
         }
-        let replacement = command
-            .cursor
-            .as_mut()
-            .ok_or(Error::Invalid("MP4 range seek command already applied"))?;
-        let mut apply = |work: &mut WorkBudget| {
-            self.player.apply_seek(
-                TrackKey::Mp4(scope.video),
-                scope.target,
-                self.player.selection,
-                Some(Mp4RangeLanding::DemuxCursor(command.offset)),
-                work,
-                cancel,
-            )
-        };
-        let applied = match apply(work) {
-            Err(Error::Backpressure { .. })
-                if {
-                    // Only the selection/fact allocation can return backpressure,
-                    // before the engine starts the seek transaction.
-                    let current = self.cursor.discard_seek_checkpoints();
-                    replacement.discard_seek_checkpoints() || current
-                } =>
-            {
-                apply(work)?
-            }
-            result => result?,
-        };
+        if command.cursor.is_none() {
+            return Err(Error::Invalid("MP4 range seek command already applied"));
+        }
+        let applied = self.player.apply_seek(
+            TrackKey::Mp4(scope.video),
+            scope.target,
+            self.player.selection,
+            Some(Mp4RangeLanding::DemuxCursor(command.offset)),
+            work,
+            cancel,
+        )?;
         if applied.is_some() {
             self.cursor = command
                 .cursor
