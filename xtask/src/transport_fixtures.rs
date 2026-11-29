@@ -12,6 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::corpus::{Paths, authored};
+use crate::fixtures::ts::{
+    CLOCK_MODULUS, Fill, Mux as Transport, Pes as Part, m2ts as wrap_m2ts, pat, pmt,
+};
 use crate::harness::worker;
 use crate::json::{self, Value};
 use crate::sha256;
@@ -28,7 +31,6 @@ const ORIGINAL_INPUTS_SHA: &str =
 const OPERATION: &str = "mpegts-access-unit-packets";
 const PROGRAM: u16 = 7;
 const PID: u16 = 256;
-const CLOCK_MODULUS: u64 = 1 << 33;
 const DVB_EAC3: &str = "harness/fixtures/hls/dvb-hevc-eac3-32000.ts";
 
 const ATSC_EAC3_SEED: &str = "harness/fixtures/hls/replay-avc-eac3-00.ts";
@@ -191,57 +193,7 @@ fn original(root: &Path) -> R<Vec<Case>> {
         .collect()
 }
 
-// Independent fixture writer: H.222.0 PAT/PMT CRC, adaptation stuffing,
-// continuity counters and finite PES.
-struct Transport {
-    bytes: Vec<u8>,
-    counters: [u8; 8192],
-}
-
 impl Transport {
-    fn new() -> Self {
-        Self {
-            bytes: Vec::new(),
-            counters: [0; 8192],
-        }
-    }
-
-    fn payload(&mut self, pid: u16, raw: &[u8]) {
-        self.payload_chunks(pid, raw, 184);
-    }
-
-    fn payload_chunks(&mut self, pid: u16, raw: &[u8], size: usize) {
-        for (index, chunk) in raw.chunks(size).enumerate() {
-            let mut packet = [0xff; 188];
-            let cc = &mut self.counters[usize::from(pid)];
-            packet[..4].copy_from_slice(&[
-                0x47,
-                ((pid >> 8) as u8) | if index == 0 { 0x40 } else { 0 },
-                pid as u8,
-                0x10 | *cc,
-            ]);
-            *cc = (*cc + 1) & 15;
-            let at = if chunk.len() == 184 {
-                4
-            } else {
-                packet[3] |= 0x20;
-                packet[4] = (183 - chunk.len()) as u8;
-                if packet[4] != 0 {
-                    packet[5] = 0;
-                }
-                188 - chunk.len()
-            };
-            packet[at..].copy_from_slice(chunk);
-            self.bytes.extend_from_slice(&packet);
-        }
-    }
-
-    fn section(&mut self, pid: u16, mut section: Vec<u8>) {
-        section.extend_from_slice(&crate::fixtures::crc32_mpeg(&section).to_be_bytes());
-        section.insert(0, 0);
-        self.payload(pid, &section);
-    }
-
     fn tables(&mut self, codec: &Codec, descriptors: &[u8]) -> R<()> {
         self.tables_for(&[(codec, PID, descriptors)])
     }
@@ -260,57 +212,12 @@ impl Transport {
                 return Err("DVB AC-3 descriptor requires its flags byte".into());
             }
         }
-        self.section(
-            0,
-            vec![0, 0xb0, 13, 0, 9, 0xc1, 0, 0, 0, PROGRAM as u8, 0xf0, 0],
-        );
-        let mut pmt = vec![
-            2,
-            0xb0,
-            (13 + streams.iter().map(|(_, _, d)| 5 + d.len()).sum::<usize>()) as u8,
-            0,
-            PROGRAM as u8,
-            0xc1 | (version << 1),
-            0,
-            0,
-            0xe1,
-            0,
-            0xf0,
-            0,
-        ];
-        for (codec, pid, descriptors) in streams {
-            pmt.extend_from_slice(&[
-                codec.stream_type,
-                0xe0 | (pid >> 8) as u8,
-                *pid as u8,
-                0xf0,
-                descriptors.len() as u8,
-            ]);
-            pmt.extend_from_slice(descriptors);
-        }
-        self.section(4096, pmt);
+        self.section(0, &pat(9, &[(PROGRAM, 4096)]), Fill::Adaptation);
+        let streams = streams
+            .iter()
+            .map(|(codec, pid, descriptors)| (codec.stream_type, *pid, *descriptors));
+        self.section(4096, &pmt(PROGRAM, version, PID, streams), Fill::Adaptation);
         Ok(())
-    }
-
-    fn pcr(&mut self, base: u64, discontinuity: bool) {
-        let mut packet = [0xff; 188];
-        packet[..6].copy_from_slice(&[
-            0x47,
-            (PID >> 8) as u8,
-            PID as u8,
-            0x20 | (self.counters[usize::from(PID)].wrapping_sub(1) & 15),
-            183,
-            0x10 | if discontinuity { 0x80 } else { 0 },
-        ]);
-        packet[6..12].copy_from_slice(&[
-            (base >> 25) as u8,
-            (base >> 17) as u8,
-            (base >> 9) as u8,
-            (base >> 1) as u8,
-            ((base & 1) as u8) << 7 | 0x7e,
-            0,
-        ]);
-        self.bytes.extend_from_slice(&packet);
     }
 
     fn pes(&mut self, stream_id: u8, part: &Part<'_>) -> R<()> {
@@ -318,54 +225,7 @@ impl Transport {
     }
 
     fn pes_at(&mut self, pid: u16, stream_id: u8, part: &Part<'_>) -> R<()> {
-        self.pes_at_chunks(pid, stream_id, part, 184)
-    }
-
-    fn pes_at_chunks(&mut self, pid: u16, stream_id: u8, part: &Part<'_>, size: usize) -> R<()> {
-        let mut optional = Vec::new();
-        for (value, prefix) in [
-            (part.pts, if part.dts.is_some() { 3 } else { 2 }),
-            (part.dts, 1),
-        ] {
-            if let Some(value) = value {
-                if value >= CLOCK_MODULUS {
-                    return Err("clock exceeds 33 source bits".into());
-                }
-                optional.extend_from_slice(&[
-                    (prefix << 4) | ((value >> 29) as u8 & 0x0e) | 1,
-                    (value >> 22) as u8,
-                    ((value >> 14) as u8 & 0xfe) | 1,
-                    (value >> 7) as u8,
-                    ((value << 1) as u8 & 0xfe) | 1,
-                ]);
-            }
-        }
-        let length = if part.unbounded {
-            0
-        } else {
-            u16::try_from(part.body.len() + optional.len() + 3).map_err(|e| e.to_string())?
-        };
-        let mut pes = vec![
-            0,
-            0,
-            1,
-            stream_id,
-            (length >> 8) as u8,
-            length as u8,
-            if part.aligned { 0x84 } else { 0x80 },
-            if part.dts.is_some() {
-                0xc0
-            } else if part.pts.is_some() {
-                0x80
-            } else {
-                0
-            },
-            optional.len() as u8,
-        ];
-        pes.extend(optional);
-        pes.extend_from_slice(part.body);
-        self.payload_chunks(pid, &pes, size);
-        Ok(())
+        self.append_pes(pid, stream_id, part, 184)
     }
 
     fn finish(self, m2ts: bool) -> Vec<u8> {
@@ -374,16 +234,6 @@ impl Transport {
         }
         wrap_m2ts(&self.bytes, |index| 0x8000_0000 | index)
     }
-}
-
-/// Give each whole transport packet the four-byte extra header of its carrier.
-fn wrap_m2ts(input: &[u8], header: impl Fn(u32) -> u32) -> Vec<u8> {
-    let mut output = Vec::with_capacity(input.len() / 188 * 192);
-    for (index, packet) in input.chunks_exact(188).enumerate() {
-        output.extend_from_slice(&header(index as u32).to_be_bytes());
-        output.extend_from_slice(packet);
-    }
-    output
 }
 
 /// Convert a TS188 fixture with 100 microseconds between packet arrivals.
@@ -407,14 +257,6 @@ struct Codec {
     bytes: Vec<u8>,
     first: usize,
     header: usize,
-}
-
-struct Part<'a> {
-    body: &'a [u8],
-    pts: Option<u64>,
-    dts: Option<u64>,
-    unbounded: bool,
-    aligned: bool,
 }
 
 fn part(body: &[u8], pts: Option<u64>, dts: Option<u64>) -> Part<'_> {

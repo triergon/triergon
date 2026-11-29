@@ -2,28 +2,22 @@
 use std::path::Path;
 
 use super::write;
+use crate::fixtures::ts::{Fill::Trailing, Mux, pat, pmt as section_pmt};
 
 pub(super) fn fixtures(dir: &Path) -> Result<(), String> {
-    let mut two_programs = Vec::new();
-    section_packets(
-        &mut two_programs,
-        0,
-        &mut 0,
-        &pat(&[(1, 0x1000), (2, 0x1001)]),
-    );
-    section_packets(
-        &mut two_programs,
+    let mut two_programs = Mux::new();
+    two_programs.section(0, &pat(1, &[(1, 0x1000), (2, 0x1001)]), Trailing);
+    two_programs.section(
         0x1000,
-        &mut 0,
         &pmt(1, 0, 0x100, &[(0x1b, 0x100, vec![])]),
+        Trailing,
     );
-    section_packets(
-        &mut two_programs,
+    two_programs.section(
         0x1001,
-        &mut 0,
         &pmt(2, 0, 0x101, &[(0x24, 0x101, vec![])]),
+        Trailing,
     );
-    write(dir, "two-programs.ts", &two_programs)?;
+    write(dir, "two-programs.ts", &two_programs.bytes)?;
 
     for (name, pcr_pid, stream) in [
         ("no-pcr.ts", 0x1fff, (0x1b, 0x100, vec![])),
@@ -42,15 +36,14 @@ pub(super) fn fixtures(dir: &Path) -> Result<(), String> {
             ),
         ),
     ] {
-        let mut data = Vec::new();
-        section_packets(&mut data, 0, &mut 0, &pat(&[(1, 0x1000)]));
-        section_packets(&mut data, 0x1000, &mut 0, &pmt(1, 0, pcr_pid, &[stream]));
-        write(dir, name, &data)?;
+        let mut data = Mux::new();
+        data.section(0, &pat(1, &[(1, 0x1000)]), Trailing);
+        data.section(0x1000, &pmt(1, 0, pcr_pid, &[stream]), Trailing);
+        write(dir, name, &data.bytes)?;
     }
 
-    let mut video = Vec::new();
-    section_packets(&mut video, 0, &mut 0, &pat(&[(1, 0x1000)]));
-    let mut count = 0;
+    let mut video = Mux::new();
+    video.section(0, &pat(1, &[(1, 0x1000)]), Trailing);
     // Each of the nine AVC flags, and each of the nine HEVC flags, takes
     // both values with every combination of the other eight in its descriptor.
     // Vary the non-flag fields independently of the presence of the temporal tail.
@@ -70,14 +63,9 @@ pub(super) fn fixtures(dir: &Path) -> Result<(), String> {
             streams.push((0x1b, 0x100 + index * 2, avc));
             streams.push((0x24, 0x101 + index * 2, hevc));
         }
-        section_packets(
-            &mut video,
-            0x1000,
-            &mut count,
-            &pmt(1, version, 0x100, &streams),
-        );
+        video.section(0x1000, &pmt(1, version, 0x100, &streams), Trailing);
     }
-    write(dir, "video-descriptor-flags.ts", &video)
+    write(dir, "video-descriptor-flags.ts", &video.bytes)
 }
 
 pub(super) fn recovery_rebind(root: &Path, dir: &Path) -> Result<(), String> {
@@ -100,16 +88,15 @@ pub(super) fn recovery_rebind(root: &Path, dir: &Path) -> Result<(), String> {
     hevc_carrier[pes + 4..pes + 6].copy_from_slice(&((hevc.len() + 8) as u16).to_be_bytes());
     hevc_carrier[pes + 14..].copy_from_slice(&hevc);
 
-    let mut data = Vec::new();
-    section_packets(&mut data, 0, &mut 0, &pat(&[(0, 0x10), (1, 0x1000)]));
-    let mut counter = 0;
+    let mut data = Mux::new();
+    data.section(0, &pat(1, &[(0, 0x10), (1, 0x1000)]), Trailing);
     let tracks = [(0x1b, 0x100, Vec::new())];
-    section_packets(&mut data, 0x1000, &mut counter, &pmt(1, 0, 0x100, &tracks));
-    data.extend_from_slice(sample);
+    data.section(0x1000, &pmt(1, 0, 0x100, &tracks), Trailing);
+    data.bytes.extend_from_slice(sample);
     let retyped = [(0x24, 0x100, Vec::new())];
-    section_packets(&mut data, 0x1000, &mut counter, &pmt(1, 1, 0x100, &retyped));
-    data.extend_from_slice(&hevc_carrier);
-    write(dir, "selected-pmt-rebind.ts", &data)
+    data.section(0x1000, &pmt(1, 1, 0x100, &retyped), Trailing);
+    data.bytes.extend_from_slice(&hevc_carrier);
+    write(dir, "selected-pmt-rebind.ts", &data.bytes)
 }
 
 fn hevc(flags: u16) -> Vec<u8> {
@@ -132,51 +119,13 @@ fn hevc(flags: u16) -> Vec<u8> {
     descriptor
 }
 
-fn pat(programs: &[(u16, u16)]) -> Vec<u8> {
-    let mut body = Vec::new();
-    for &(program, pid) in programs {
-        body.extend(program.to_be_bytes());
-        body.extend((0xe000 | pid).to_be_bytes());
-    }
-    section(0, 1, 0, &body)
-}
-
 fn pmt(program: u16, version: u8, pcr_pid: u16, streams: &[(u8, u16, Vec<u8>)]) -> Vec<u8> {
-    let mut body = (0xe000 | pcr_pid).to_be_bytes().to_vec();
-    body.extend([0xf0, 0]);
-    for (kind, pid, descriptors) in streams {
-        body.push(*kind);
-        body.extend((0xe000 | pid).to_be_bytes());
-        body.extend((0xf000 | descriptors.len() as u16).to_be_bytes());
-        body.extend(descriptors);
-    }
-    section(2, program, version, &body)
-}
-
-fn section(tag: u8, identity: u16, version: u8, body: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![tag];
-    bytes.extend((0xb000 | (body.len() + 9) as u16).to_be_bytes());
-    bytes.extend(identity.to_be_bytes());
-    bytes.extend([0xc1 | version << 1, 0, 0]);
-    bytes.extend(body);
-    bytes.extend(crate::fixtures::crc32_mpeg(&bytes).to_be_bytes());
-    bytes
-}
-
-fn section_packets(out: &mut Vec<u8>, pid: u16, counter: &mut u8, section: &[u8]) {
-    let [high, low] = pid.to_be_bytes();
-    let mut payload = vec![0];
-    payload.extend(section);
-    for (index, chunk) in payload.chunks(184).enumerate() {
-        let mut carrier = [0xff; 188];
-        carrier[..4].copy_from_slice(&[
-            0x47,
-            high | if index == 0 { 0x40 } else { 0 },
-            low,
-            0x10 | *counter,
-        ]);
-        carrier[4..4 + chunk.len()].copy_from_slice(chunk);
-        out.extend(carrier);
-        *counter = (*counter + 1) & 15;
-    }
+    section_pmt(
+        program,
+        version,
+        pcr_pid,
+        streams
+            .iter()
+            .map(|(kind, pid, descriptors)| (*kind, *pid, descriptors.as_slice())),
+    )
 }

@@ -182,7 +182,12 @@ fn physical_video_seek_cases(root: &Path, reference: &Path, cases: &mut Vec<Valu
         }
         let mut ts = Transport::new();
         for _ in 0..17 {
-            ts.payload(0x1fff, &[0xff; 184]);
+            ts.append_payload(
+                0x1fff,
+                &[0xff; 184],
+                184,
+                crate::fixtures::ts::Fill::Adaptation,
+            );
         }
         for index in 0..10 {
             ts.tables(&codec, &[])?;
@@ -225,7 +230,7 @@ fn epoch_video(root: &Path, configuration: bool, m2ts: bool, equal_pts: bool) ->
     }
     let mut ts = Transport::new();
     ts.tables(&codec, &[])?;
-    ts.pcr(89_000, false);
+    ts.append_pcr(PID, 89_000, false);
     let mut boundary = 0;
     for (epoch, base) in [if equal_pts { 90_000 } else { 99_000 }, 90_000]
         .into_iter()
@@ -235,8 +240,8 @@ fn epoch_video(root: &Path, configuration: bool, m2ts: bool, equal_pts: bool) ->
             if configuration {
                 ts.tables_for_version(&[(&codec, PID, &[0x0a, 4, b'e', b'n', b'g', 0])], 1)?;
             } else {
-                ts.pcr(80_000, true);
-                ts.pcr(81_000, false);
+                ts.append_pcr(PID, 80_000, true);
+                ts.append_pcr(PID, 81_000, false);
             }
             boundary = ts.bytes.len() / 188 * if m2ts { 192 } else { 188 };
         }
@@ -903,7 +908,12 @@ fn physical_audio_seek_cases(
         // A physical prefix has no elementary coordinates. Each later landing
         // starts at its local PAT/PMT, independently of this discarded prefix.
         for _ in 0..17 {
-            ts.payload(0x1fff, &[0xff; 184]);
+            ts.append_payload(
+                0x1fff,
+                &[0xff; 184],
+                184,
+                crate::fixtures::ts::Fill::Adaptation,
+            );
         }
         for index in 0..10 {
             // Identical CRC-checked sections bootstrap the program at every

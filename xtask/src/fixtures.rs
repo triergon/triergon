@@ -2,6 +2,7 @@
 
 pub(crate) mod font_probe;
 pub(crate) mod font_store;
+pub(crate) mod ts;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};

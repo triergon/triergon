@@ -270,7 +270,7 @@ pub fn author(root: &Path, args: &[String]) -> R<()> {
                 Some(87000 + u64::from(index) * 3600),
             );
             packet.aligned = true;
-            ts.pes_at_chunks(PID, 0xe0, &packet, size)?;
+            ts.append_pes(PID, 0xe0, &packet, size)?;
         }
         let input = Input {
             name,
