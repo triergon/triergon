@@ -1,9 +1,8 @@
 //! CFF DICT data (Adobe Technical Note 5176, section 4; OpenType CFF2 DICTs).
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
+use super::RegionScalar;
 use super::number::{Operand, number_length};
-use super::path::Fixed;
-use crate::fixed::mul_fix;
 use crate::fixed_list::FixedList;
 use crate::read::Reader;
 use crate::work::charge;
@@ -120,7 +119,7 @@ pub(crate) enum Weights<'s> {
     /// Every one of so many regions weighs zero, as FreeType's blend vector
     /// without a design vector.
     Zero(usize),
-    Regions(&'s [Fixed]),
+    Regions(&'s [RegionScalar]),
 }
 
 impl Weights<'_> {
@@ -131,9 +130,9 @@ impl Weights<'_> {
         }
     }
 
-    fn get(&self, i: usize) -> Fixed {
+    fn get(&self, i: usize) -> RegionScalar {
         match self {
-            Self::Zero(_) => 0,
+            Self::Zero(_) => RegionScalar::ZERO,
             Self::Regions(scalars) => scalars[i],
         }
     }
@@ -265,7 +264,7 @@ pub(crate) fn parse<'a, 's, const N: usize>(
                         .iter()
                         .enumerate()
                         .fold(default.fixed(0), |sum, (i, d)| {
-                            sum.wrapping_add(mul_fix(d.fixed(0), i64::from(weights.get(i))))
+                            sum.wrapping_add(weights.get(i).apply(d.fixed(0)))
                         });
                     Operand::Blended(sum as i32)
                 })?;
@@ -293,6 +292,7 @@ pub(crate) fn first<'a>(operands: &[Operand<'a>]) -> Result<Operand<'a>> {
 
 #[cfg(test)]
 mod tests {
+    use super::RegionScalar;
     use super::{
         CFF_PRIVATE_STACK, CFF_TOP_STACK, CFF2_PRIVATE_STACK, CFF2_TOP_STACK, Stack, Weights, op,
         parse,
@@ -306,7 +306,13 @@ mod tests {
         scalars: Option<&[i32]>,
     ) -> Result<Vec<(u16, Vec<i64>)>> {
         let mut out = Vec::new();
-        let variations = |_| Ok(Weights::Regions(scalars.unwrap_or_default()));
+        let weights: Vec<_> = scalars
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .map(RegionScalar)
+            .collect();
+        let variations = |_| Ok(Weights::Regions(&weights));
         let variations = scalars.map(|_| &variations as &dyn Fn(usize) -> _);
         parse::<N>(bytes, &mut WorkBudget::new(1000), variations, |entry| {
             out.push((

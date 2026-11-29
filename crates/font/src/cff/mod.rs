@@ -31,7 +31,7 @@ use hint::{Blues, HintDict, HintScale};
 pub use index::Index;
 use matrix::FontMatrix;
 use number::Operand;
-use path::{Fixed, Scaling};
+use path::Scaling;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +166,7 @@ struct Charset {
 
 #[derive(Debug)]
 struct VariationStore {
-    scalars: BudgetVec<Fixed>,
+    scalars: BudgetVec<RegionScalar>,
     data: BudgetVec<(u32, u32)>,
     axes: u16,
     face_axes: u16,
@@ -668,7 +668,7 @@ impl Cff {
     /// The region scalars a `blend` applies under `vsindex`. The variation
     /// store must have as many axes as `fvar`, as FreeType requires to build
     /// its blend vector.
-    fn blend_scalars(&self, vsindex: usize) -> Result<&[Fixed]> {
+    fn blend_scalars(&self, vsindex: usize) -> Result<&[RegionScalar]> {
         let store = self.variations()?;
         if store.face_axes != 0 && store.face_axes != store.axes {
             return Err(Error::Invalid(
@@ -678,7 +678,7 @@ impl Cff {
         Self::lookup_scalars(store, vsindex)
     }
 
-    fn region_scalars(&self, vsindex: usize) -> Result<&[Fixed]> {
+    fn region_scalars(&self, vsindex: usize) -> Result<&[RegionScalar]> {
         Self::lookup_scalars(self.variations()?, vsindex)
     }
 
@@ -689,7 +689,7 @@ impl Cff {
         }
     }
 
-    fn lookup_scalars(store: &VariationStore, vsindex: usize) -> Result<&[Fixed]> {
+    fn lookup_scalars(store: &VariationStore, vsindex: usize) -> Result<&[RegionScalar]> {
         let &(first, len) = store
             .data
             .as_slice()
@@ -994,7 +994,7 @@ impl Cff {
             return Err(Error::Invalid("CFF hinting scale below 1/64"));
         }
         let units = self.face_units_per_em;
-        let most = div_fix(2000 << 16, i64::from(units) << 16) as Fixed;
+        let most = div_fix(2000 << 16, i64::from(units) << 16) as i32;
         if units > 0x7fff || x > most || y > most {
             return self.load(data, glyph, scale, outline, limits, work);
         }
@@ -1079,13 +1079,26 @@ fn private_location(operands: &[Operand<'_>]) -> Result<(usize, usize)> {
     Ok((size as usize, offset as usize))
 }
 
+/// A CFF2 variation region's weight in signed 16.16.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RegionScalar(i32);
+
+impl RegionScalar {
+    const ZERO: Self = Self(0);
+
+    fn apply(self, delta: i64) -> i64 {
+        mul_fix(delta, i64::from(self.0))
+    }
+}
+
 /// The scalar of the region whose `axes` axes `axis` reads, at the default
 /// instance: zero without `fvar`; else, at a coordinate of zero on every
 /// axis, one, scaled down by each axis that peaks away from zero with a
 /// range around it, and zero when such an axis's range excludes zero.
-fn region_scalar(fvar_axes: u16, axes: u16, axis: &mut Reader<'_>) -> Result<Fixed> {
+fn region_scalar(fvar_axes: u16, axes: u16, axis: &mut Reader<'_>) -> Result<RegionScalar> {
     if fvar_axes == 0 {
-        return Ok(0);
+        return Ok(RegionScalar::ZERO);
     }
     let mut scalar: i64 = 0x10000;
     for _ in 0..axes {
@@ -1095,7 +1108,7 @@ fn region_scalar(fvar_axes: u16, axes: u16, axis: &mut Reader<'_>) -> Result<Fix
             continue;
         }
         if start >= 0 || end <= 0 {
-            return Ok(0);
+            return Ok(RegionScalar::ZERO);
         }
         scalar = if peak > 0 {
             mul_div(scalar, -start, peak - start)
@@ -1103,7 +1116,7 @@ fn region_scalar(fvar_axes: u16, axes: u16, axis: &mut Reader<'_>) -> Result<Fix
             mul_div(scalar, end, end - peak)
         };
     }
-    Ok(scalar as Fixed)
+    Ok(RegionScalar(scalar as i32))
 }
 
 /// The FD of `glyph` in an FDSelect whose header [`Cff::check_fd_select`] checked.
@@ -1158,8 +1171,8 @@ mod authoring;
 mod tests {
     use super::authoring::{CffProgram, charstring, number};
     use super::{
-        Cff, FdSelect, FdSelectFormat, HintDict, Keying, VariationStore, Version, dict, fd_index,
-        region_scalar,
+        Cff, FdSelect, FdSelectFormat, HintDict, Keying, RegionScalar, VariationStore, Version,
+        dict, fd_index, region_scalar,
     };
     use crate::fixed::Scale;
     use crate::outline::Outline;
@@ -1240,7 +1253,9 @@ mod tests {
                 .flatten()
                 .flat_map(|v| v.to_be_bytes())
                 .collect();
-            region_scalar(fvar, axes.len() as u16, &mut Reader::new(&bytes)).unwrap()
+            region_scalar(fvar, axes.len() as u16, &mut Reader::new(&bytes))
+                .unwrap()
+                .0
         };
         let half = 1 << 13;
         // Without fvar, FreeType has no design vector: every region weighs 0.
@@ -1282,7 +1297,10 @@ mod tests {
         let mut cff = parsed(&table)?;
         let (budget, mut work) = (Budget::new(1 << 20).unwrap(), WorkBudget::new(1 << 20));
         let mut store = VariationStore::new(&budget, 0);
-        store.scalars.try_push(0x10000).map_err(|e| e.error)?;
+        store
+            .scalars
+            .try_push(RegionScalar(0x10000))
+            .map_err(|e| e.error)?;
         store.data.try_push((0, 1)).map_err(|e| e.error)?;
         cff.keying = Keying::Cff2 {
             select: None,

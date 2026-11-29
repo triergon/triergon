@@ -720,7 +720,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 .iter()
                 .zip(scalars)
                 .fold(value, |sum, (&d, &weight)| {
-                    sum.wrapping_add(d.scaled(weight))
+                    sum.wrapping_add(Number(weight.apply(i64::from(d.0)) as i32))
                 })
         })?;
         s.blended = true;

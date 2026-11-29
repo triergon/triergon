@@ -23,9 +23,6 @@ use crate::outline::{Outline, Point, PointKind};
 use crate::type2::Number;
 use triergon_core::{Result, WorkBudget};
 
-/// The bits of a signed 16.16 factor or device-space value.
-pub(super) type Fixed = i32;
-
 /// A character-space position in signed 16.16.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
