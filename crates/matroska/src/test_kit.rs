@@ -2,9 +2,11 @@
 use crate::BlockingSource;
 use crate::configuration::{Configuration, ConfigurationJob};
 use crate::ebml_kit::{element, mkv, track};
-use crate::{BlockingReader, step::ParseStep};
+use crate::{BlockingReader, Limits, Reader, element::ElementReader, step::ParseStep};
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, BudgetVec, Bytes, InputRequest, InputWindow, WorkBudget};
+use triergon_core::{
+    Budget, BudgetVec, Bytes, InputRequest, InputWindow, SourceCapabilities, SourceId, WorkBudget,
+};
 
 /// The configuration of one TrackEntry with `extra` fields, read by the blocking
 /// reader, so packet-job tests do not depend on the Tracks job they may test.
@@ -17,7 +19,7 @@ pub(crate) fn seed_configuration_tracks(pool: &Budget, entries: &[u8]) -> Config
     let raw = mkv(&[element(0x1654ae6b, entries), element(0x1f43b675, &[])].concat());
     let reader = BlockingReader::open_in(
         BlockingSource::stream(std::io::Cursor::new(raw)),
-        crate::Limits::default(),
+        Limits::default(),
         pool,
     )
     .unwrap();
@@ -38,4 +40,44 @@ pub(crate) fn seed_configuration_tracks(pool: &Budget, entries: &[u8]) -> Config
 /// Supply the request at its original source offset and generation.
 pub(crate) fn window(request: InputRequest, bytes: Bytes) -> InputWindow {
     InputWindow::new(request.source, request.token, request.offset, bytes).unwrap()
+}
+
+pub(crate) fn envelope(
+    pool: &Budget,
+    source: SourceId,
+    length: Option<u64>,
+    random_access: bool,
+    window: usize,
+) -> ElementReader {
+    ElementReader::new(
+        pool,
+        source,
+        SourceCapabilities {
+            length,
+            random_access,
+        },
+        Limits::default(),
+        window,
+    )
+    .unwrap()
+}
+
+pub(crate) fn reader(
+    pool: &Budget,
+    source: SourceId,
+    length: Option<u64>,
+    random_access: bool,
+    window: usize,
+) -> Reader {
+    Reader::new(
+        pool,
+        source,
+        SourceCapabilities {
+            length,
+            random_access,
+        },
+        Limits::default(),
+        window,
+    )
+    .unwrap()
 }

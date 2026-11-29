@@ -2,6 +2,7 @@
 //! headers, transport and cancellation, and scan limits inside a buffered header.
 use crate::ebml_kit::element;
 use crate::element::*;
+use crate::test_kit;
 use crate::test_kit::window;
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, WorkBudget};
 
@@ -24,17 +25,7 @@ fn fixture(width: usize) -> Vec<u8> {
 }
 
 fn reader(pool: &Budget) -> ElementReader {
-    ElementReader::new(
-        pool,
-        SourceId(9160),
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        Limits::default(),
-        8192,
-    )
-    .unwrap()
+    test_kit::envelope(pool, SourceId(9160), None, false, 8192)
 }
 
 fn provide_prefix(reader: &mut ElementReader, pool: &Budget, source: &[u8], chunk: usize) {

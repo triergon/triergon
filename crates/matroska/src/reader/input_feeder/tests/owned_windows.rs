@@ -2,6 +2,7 @@
 //! positions, cancellation, transport failures, and work traces.
 use super::*;
 use crate::ebml_kit::{element, mkv};
+use crate::test_kit;
 use crate::{element::ElementEvent, storage::PayloadOwnership};
 use triergon_core::OwnedInputBytes;
 
@@ -265,17 +266,7 @@ fn trace(raw: &[u8], owned: bool, quantum: u64, policy: PayloadOwnership) -> Vec
     } else {
         InputFeeder::new(cursor, 8192).unwrap()
     };
-    let mut parser = ElementReader::new(
-        &pool,
-        SourceId(7033),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        8192,
-    )
-    .unwrap();
+    let mut parser = test_kit::envelope(&pool, SourceId(7033), None, true, 8192);
     parser.set_payload_ownership(policy);
     let cancel = AtomicBool::new(false);
     let mut rows = Vec::new();

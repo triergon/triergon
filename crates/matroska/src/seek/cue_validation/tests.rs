@@ -1,24 +1,15 @@
 use super::*;
 use crate::ebml_kit::{abc_laces, element, mkv, track, uint, zlib_encoding};
 use crate::seek::plan::{LandingPlan, RecoveryAudio, SeekPlanJob};
+use crate::test_kit;
 use crate::test_kit::window;
 use crate::test_kit::{seed_configuration, seed_configuration_tracks};
-use triergon_core::{Bytes, InputWindow, SourceCapabilities, SourceId};
+use triergon_core::{Bytes, InputWindow, SourceId};
 
 fn cluster_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
-    use crate::element::{ElementEvent, ElementReader};
+    use crate::element::ElementEvent;
     let raw = mkv(tail);
-    let mut reader = ElementReader::new(
-        pool,
-        SourceId(11),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        1,
-    )
-    .unwrap();
+    let mut reader = test_kit::envelope(pool, SourceId(11), None, true, 1);
     let mut anchor = None;
     for _ in 0..100_000 {
         match reader

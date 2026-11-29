@@ -3,6 +3,7 @@
 use crate::BlockingSource;
 use crate::reader::blocking::*;
 use crate::seek_window_kit::{facts, fixture, policy_cases, source};
+use crate::test_kit;
 use crate::test_kit::window;
 use std::sync::Arc;
 use triergon_core::{Bytes, InputWindow};
@@ -78,17 +79,7 @@ fn seek_window_epoch_certificate_keeps_public_hint_and_stops_before_replay() {
     let pool = Budget::new(512 * 1024).unwrap();
     let base = pool.used();
     let bytes = Bytes::copy_from_slice(&pool, raw).unwrap();
-    let mut reader = Reader::new(
-        &pool,
-        SourceId(2497),
-        SourceCapabilities {
-            length: Some(raw.len() as u64),
-            random_access: true,
-        },
-        Limits::default(),
-        8192,
-    )
-    .unwrap();
+    let mut reader = test_kit::reader(&pool, SourceId(2497), Some(raw.len() as u64), true, 8192);
     let cancel = AtomicBool::new(false);
     let mut sought = false;
     let mut checked = false;
@@ -169,17 +160,8 @@ fn scan_projection_public_work_trace_and_held_alias_survive_seek() {
             let raw = fixture();
             let pool = Budget::new(512 * 1024).unwrap();
             let base = pool.used();
-            let mut reader = Reader::new(
-                &pool,
-                SourceId(9517),
-                SourceCapabilities {
-                    length: Some(raw.len() as u64),
-                    random_access: true,
-                },
-                Limits::default(),
-                8192,
-            )
-            .unwrap();
+            let mut reader =
+                test_kit::reader(&pool, SourceId(9517), Some(raw.len() as u64), true, 8192);
             let cancel = AtomicBool::new(false);
             let mut sought = false;
             let mut receipt = false;

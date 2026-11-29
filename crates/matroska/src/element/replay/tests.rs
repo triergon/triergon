@@ -2,6 +2,7 @@
 use super::super::{Document, Master};
 use super::*;
 use crate::Limits;
+use crate::test_kit;
 use triergon_core::{Budget, SourceCapabilities, SourceFailure, SourceId};
 
 fn pending(length: Option<u64>, window: usize) -> (ElementReader, InputRequest) {
@@ -148,17 +149,7 @@ fn header_refill_rejects_changed_identity_before_any_io() {
 }
 
 fn setup(pool: &Budget) -> ElementReader {
-    let mut reader = ElementReader::new(
-        pool,
-        SourceId(701),
-        SourceCapabilities {
-            length: Some(1000),
-            random_access: true,
-        },
-        Limits::default(),
-        64,
-    )
-    .unwrap();
+    let mut reader = test_kit::envelope(pool, SourceId(701), Some(1000), true, 64);
     reader.document = Document::Segment {
         segment: Master {
             id: 0x18538067,

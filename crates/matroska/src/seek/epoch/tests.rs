@@ -1,23 +1,14 @@
 use super::*;
 use crate::ebml_kit::{crc32, element, mkv, track, uint};
+use crate::test_kit;
 use crate::test_kit::seed_configuration;
 use crate::test_kit::window;
 use std::io::Cursor;
-use triergon_core::{Bytes, SourceCapabilities, SourceId};
+use triergon_core::{Bytes, SourceId};
 
 fn prefix_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
     let raw = mkv(tail);
-    let mut reader = ElementReader::new(
-        pool,
-        SourceId(2011),
-        SourceCapabilities {
-            length: Some(raw.len() as u64),
-            random_access: true,
-        },
-        Limits::default(),
-        4096,
-    )
-    .unwrap();
+    let mut reader = test_kit::envelope(pool, SourceId(2011), Some(raw.len() as u64), true, 4096);
     for _ in 0..100_000 {
         match reader
             .step(&mut WorkBudget::new(7), &AtomicBool::new(false))

@@ -1,21 +1,12 @@
 //! Controller polling after an inline span allocation is rejected.
 use crate::element::control::CompactEnvelopeProgress;
 use crate::reader::*;
+use crate::test_kit;
 
 fn pressure_trace(original_workspace: bool) -> Vec<String> {
     let pool = Budget::new(65536).unwrap();
     let baseline = pool.used();
-    let mut reader = Reader::new(
-        &pool,
-        SourceId(4017),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        32,
-    )
-    .unwrap();
+    let mut reader = test_kit::reader(&pool, SourceId(4017), None, true, 32);
     let request = reader.request();
     reader
         .stream

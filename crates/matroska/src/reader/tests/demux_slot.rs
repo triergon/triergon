@@ -2,6 +2,7 @@
 //! recovery, pending failures, and full-pool rejection.
 use crate::ebml_kit::{element, mkv, uint};
 use crate::reader::*;
+use crate::test_kit;
 use triergon_core::Bytes;
 
 fn track(number: u64, kind: u64, codec: &[u8], extra: &[u8]) -> Vec<u8> {
@@ -120,17 +121,7 @@ fn make(kind: u8) -> (Budget, usize, Bytes, Reader) {
         .unwrap();
     let bytes = root.slice(1..1 + raw.len()).unwrap();
     drop(root);
-    let reader = Reader::new(
-        &pool,
-        SourceId(9193),
-        SourceCapabilities {
-            length: Some(bytes.len() as u64),
-            random_access: true,
-        },
-        Limits::default(),
-        8192,
-    )
-    .unwrap();
+    let reader = test_kit::reader(&pool, SourceId(9193), Some(bytes.len() as u64), true, 8192);
     (pool, baseline, bytes, reader)
 }
 fn supply(reader: &mut Reader, request: InputRequest, bytes: &Bytes) {

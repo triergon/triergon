@@ -1,22 +1,13 @@
 //! Empty and fragmented bodies with a lazily allocated builder: one publication
 //! unit, exact capacity, freeze pressure, cancellation and transport.
 use crate::element::*;
+use crate::test_kit;
 use crate::test_kit::window;
 
 const EMPTY: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3, 0x80];
 
 fn new(pool: &Budget) -> ElementReader {
-    ElementReader::new(
-        pool,
-        SourceId(4016),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        32,
-    )
-    .unwrap()
+    test_kit::envelope(pool, SourceId(4016), None, true, 32)
 }
 
 fn before_empty_publication(pool: &Budget) -> ElementReader {

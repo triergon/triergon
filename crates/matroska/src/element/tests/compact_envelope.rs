@@ -2,6 +2,7 @@
 //! single-use ready leaf, cancellation, transport, discard and freeze pressure.
 use crate::element::control::{CompactElementEvent, CompactEnvelopeProgress, EnvelopeProgress};
 use crate::element::*;
+use crate::test_kit;
 use crate::test_kit::window;
 
 // Envelope-only document: a three-byte EBML leaf, unknown Segment and Cluster,
@@ -12,17 +13,7 @@ const WIRE: &[u8] = &[
     0x75, 0xff, 0xe7, 0x81, 0, 0xa3, 0x85, 0x81, 0, 0, 0x80, b'B', 0xec, 0x83, b'a', b'b', b'c',
 ];
 fn new(pool: &Budget, policy: PayloadOwnership) -> ElementReader {
-    let mut reader = ElementReader::new(
-        pool,
-        SourceId(3012),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        32,
-    )
-    .unwrap();
+    let mut reader = test_kit::envelope(pool, SourceId(3012), None, true, 32);
     reader.set_payload_ownership(policy);
     reader
 }
@@ -468,17 +459,7 @@ fn compact_envelope_progress_has_no_leaf_owner_and_uses_bounded_existing_state()
 fn compact_envelope_shared_hidden_parent_is_charged_once_through_reset_and_aliases() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
-    let mut reader = ElementReader::new(
-        &pool,
-        SourceId(3012),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        128,
-    )
-    .unwrap();
+    let mut reader = test_kit::envelope(&pool, SourceId(3012), None, true, 128);
     reader.set_payload_ownership(PayloadOwnership::SharedBounded);
     let mut raw = Vec::with_capacity(128);
     raw.extend_from_slice(b"pre");

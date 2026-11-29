@@ -2,19 +2,10 @@
 //! keeps the unpublished body owner until reset.
 use crate::element::control::CompactEnvelopeProgress;
 use crate::reader::*;
+use crate::test_kit;
 
 fn admitted_body(pool: &Budget) -> Reader {
-    let mut reader = Reader::new(
-        pool,
-        SourceId(3013),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        32,
-    )
-    .unwrap();
+    let mut reader = test_kit::reader(pool, SourceId(3013), None, true, 32);
     let request = reader.request();
     reader
         .stream
