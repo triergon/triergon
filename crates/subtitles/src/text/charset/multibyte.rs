@@ -522,9 +522,9 @@ impl MultibyteDecoder {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<DecodeStep> {
-        let step = self.push_table(byte, work, cancel);
-        match step {
-            Err(error) => self.outside_table(byte).ok_or(error),
+        let fresh = self.failed.is_none();
+        match self.push_table(byte, work, cancel) {
+            Err(error @ Error::Invalid(_)) if fresh => self.outside_table(byte).ok_or(error),
             step => step,
         }
     }

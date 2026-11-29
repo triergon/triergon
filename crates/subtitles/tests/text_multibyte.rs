@@ -48,6 +48,29 @@ fn multibyte_missing_api_and_four_selected_scripts() {
     }
 }
 #[test]
+fn a_refused_multibyte_trail_cannot_be_replaced_after_failure() {
+    let mut decoder = MultibyteDecoder::new(M::GBK);
+    let cancel = AtomicBool::new(false);
+    let mut work = WorkBudget::new(8);
+    assert_eq!(
+        decoder.push(0x81, &mut work, &cancel),
+        Ok(DecodeStep::NeedInput)
+    );
+    let error = decoder.push(0xff, &mut work, &cancel).unwrap_err();
+    assert_eq!(error, Error::Invalid("invalid multibyte trail"));
+    let spent = work.spent();
+    cancel.store(true, Ordering::Relaxed);
+    assert_eq!(
+        decoder.push(0x30, &mut work, &cancel),
+        Err(Error::Cancelled)
+    );
+    cancel.store(false, Ordering::Relaxed);
+    assert_eq!(decoder.push(0x30, &mut work, &cancel), Err(error));
+    assert_eq!(decoder.position(), 1);
+    assert_eq!(work.spent(), spent);
+}
+
+#[test]
 fn windows_variants_are_observably_distinct() {
     assert_eq!(
         decode(&[0x81, 0x60], RECEIVER_SHIFT_JIS, 1).unwrap(),
