@@ -81,7 +81,7 @@
       },
       {
         "name": "bit-position-trace",
-        "entry_points": ["Decoder::set_trace", "Decoder::trace", "Trace"],
+        "entry_points": ["Decoder::set_trace", "Decoder::trace", "reference_trace::Trace"],
         "degree": "no-reference",
         "needs": "The reference does not publish coded bit positions or full per-block trace state. The dither-free lane compares the pinned result of rewriting the coded dither fields and grades the stripped stream."
       }
@@ -105,7 +105,7 @@
       {
         "name": "blocking-seek-receipt",
         "entry_points": [
-          "Blocking::seek"
+          "blocking::Blocking::seek"
         ],
         "degree": "unit-tests",
         "needs": "Extend facade-seek to drive blocking seek and compare the receipt and resumed packets. Keep the existing begin_seek event ordering cases."

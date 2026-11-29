@@ -10,6 +10,7 @@ use crate::files;
 use crate::json::{self, Value};
 use crate::process::git;
 
+mod api;
 mod registry;
 
 /// Every relative link target in a tracked-style Markdown file must exist.

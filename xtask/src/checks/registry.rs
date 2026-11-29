@@ -8,10 +8,11 @@
 //! How a listed case is judged when a comparison runs is in
 //! [`crate::harness::report::ratchet`]; these check the registry itself.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::api::Api;
 use crate::files;
 use crate::harness::registry::{self, Form};
 use crate::json::Value;
@@ -22,11 +23,24 @@ use crate::json::string_field as text;
 /// error per file.
 pub fn compat_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
     let modules = compat_roots(root);
+    let mut apis = BTreeMap::new();
     let mut errors = Vec::new();
     for (file, document) in data {
         let mut missing = Vec::new();
         for path in compat_mentions(document) {
-            if !modules.iter().any(|module| defines(module, &path)) && !missing.contains(&path) {
+            let exists = modules.iter().any(|module| {
+                if let Some((receiver, method)) = associated_name(&path) {
+                    let Some(source) = module.1.parent() else {
+                        return false;
+                    };
+                    apis.entry(source)
+                        .or_insert_with(|| Api::read(source))
+                        .associated(receiver, method)
+                } else {
+                    defines(module, &path)
+                }
+            });
+            if !exists && !missing.contains(&path) {
                 missing.push(path);
             }
         }
@@ -39,6 +53,16 @@ pub fn compat_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
         }
     }
     errors
+}
+
+fn associated_name(path: &str) -> Option<(&str, &str)> {
+    let (owner, name) = path.rsplit_once("::")?;
+    (owner
+        .rsplit("::")
+        .next()?
+        .starts_with(|c: char| c.is_ascii_uppercase())
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'))
+    .then_some((owner, name))
 }
 
 /// The `compat::…` paths in every `compat` string of `value`, in order.
@@ -210,9 +234,10 @@ fn feature<'a>(file: &'a str, name: &str) -> Option<&'a str> {
 /// the reference, carries no reference pin.
 pub fn listing_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
     let mut errors = Vec::new();
+    let mut apis = BTreeMap::new();
     for (file, document) in data {
         if file == crate::exceptions::NOT_COMPARED {
-            errors.extend(entry_point_errors(root, document));
+            errors.extend(entry_point_errors(root, document, &mut apis));
             continue;
         }
         let found = if let Some(id) = feature(file, "contract.json") {
@@ -233,12 +258,13 @@ pub fn listing_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
         for (form, entry) in registry::groups(document) {
             if matches!(form, Form::Policy | Form::Unimplemented)
                 && let Some(documented) = text(entry, "documented")
-                && let Some(error) = documented_error(root, documented, text(entry, "states"))
+                && let Some(error) =
+                    documented_error(root, documented, text(entry, "states"), &mut apis)
             {
                 errors.push(format!("{file}: {}: {error}", form.list()));
             }
             for name in api_mentions(entry) {
-                if let Some(error) = documented_error(root, name, None) {
+                if let Some(error) = documented_error(root, name, None, &mut apis) {
                     errors.push(format!("{file}: {}: {error}", form.list()));
                 }
             }
@@ -247,7 +273,11 @@ pub fn listing_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
     errors
 }
 
-fn entry_point_errors(root: &Path, document: &Value) -> Vec<String> {
+fn entry_point_errors(
+    root: &Path,
+    document: &Value,
+    apis: &mut BTreeMap<String, Api>,
+) -> Vec<String> {
     let Some(Value::Object(crates)) = document.get("crates") else {
         return Vec::new();
     };
@@ -271,7 +301,7 @@ fn entry_point_errors(root: &Path, document: &Value) -> Vec<String> {
                         || !(path.join("main.rs").is_file() || path.with_extension("rs").is_file()))
                     .then(|| format!("{krate} has no example {example}"))
                 } else {
-                    documented_error(root, &format!("{package}::{point}"), None)
+                    documented_error(root, &format!("{package}::{point}"), None, apis)
                 };
                 errors.extend(problem.map(|problem| {
                     format!(
@@ -499,7 +529,12 @@ fn codec_errors(document: &Value, pins: Option<&Value>) -> Vec<String> {
 /// Why `documented` does not name a place a consumer reads a rule: a section of a
 /// crate README (`crates/NAME/README.md#anchor`, the anchor of one of its headings)
 /// or a public item of a workspace crate (`triergon_core::signature::select`).
-fn documented_error(root: &Path, documented: &str, states: Option<&str>) -> Option<String> {
+fn documented_error(
+    root: &Path,
+    documented: &str,
+    states: Option<&str>,
+    apis: &mut BTreeMap<String, Api>,
+) -> Option<String> {
     if let Some((file, anchor)) = documented.split_once('#') {
         let readme = file.starts_with("crates/") && file.ends_with("/README.md");
         let Some(text) = readme
@@ -525,6 +560,15 @@ fn documented_error(root: &Path, documented: &str, states: Option<&str>) -> Opti
     let Some(source) = crate_sources(root, package) else {
         return Some(format!("documented: no workspace crate is named {package}"));
     };
+    let name = path.rsplit("::").next().unwrap_or(path);
+    if !path.contains("::") || name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') {
+        let api = apis
+            .entry(package.to_owned())
+            .or_insert_with(|| Api::read(&source));
+        return (!api.names_public_item(path)).then(|| {
+            format!("documented: {package} cannot resolve public item {path} in {documented}")
+        });
+    }
     let mut missing: BTreeSet<&str> = path.split("::").collect();
     for file in files::walk(&source, &|rel| rel.extension().is_some_and(|e| e == "rs")) {
         for line in read(&file).lines().map(str::trim_start) {
@@ -684,6 +728,7 @@ mod tests {
         let root = files::scratch("registry-compat");
         let compat = root.join("crates/demo/src/compat");
         fs::create_dir_all(compat.join("pes")).unwrap();
+        fs::write(root.join("crates/demo/src/lib.rs"), "pub mod compat;").unwrap();
         fs::write(
             root.join("crates/demo/src/compat.rs"),
             "pub mod clock;\npub mod pes;\n",
@@ -772,16 +817,74 @@ mod tests {
         .unwrap();
         fs::write(
             demo.join("src/lib.rs"),
-            "pub fn probe() {}\nfn hidden() {}\npub enum Probed {\n    Need(usize),\n}\n// pub fn mentioned() {}\n",
+            r#"
+pub fn probe() {}
+fn hidden() {}
+mod shadowed { pub fn shadowed() {} }
+pub use shadowed::shadowed;
+pub enum Probed {
+    Need(usize),
+}
+pub use inner::{Good as Exported, Wrong};
+pub use triergon_other::Foreign;
+pub type Alias = inner::Good<i32>;
+pub type GenericAlias<T> = inner::Good<T>;
+#[path = "elsewhere.rs"]
+pub mod alternative;
+pub mod compat {
+    pub use super::{Exported, Wrong};
+}
+mod inner {
+    pub struct Good<T> {
+        pub field: T,
+        #[cfg(test)]
+        pub test_field: T,
+    }
+    pub struct Wrong;
+    pub mod helpers {
+        use super::Good as Owner;
+        impl<T> Owner<T> { pub fn found(&self) {} }
+    }
+    impl Wrong {
+        pub const fn other(&self) {}
+        #[cfg(test)]
+        pub fn found(&self) {}
+    }
+}
+// pub fn mentioned() {}
+const STRING: &str = r"impl Wrong { pub fn found(&self) {} }";
+"#,
         )
         .unwrap();
+        fs::write(
+            demo.join("src/alternative.rs"),
+            "pub struct Claim; impl Claim { pub fn found(&self) {} }",
+        )
+        .unwrap();
+        let mut apis = BTreeMap::new();
         for (documented, holds) in [
             ("crates/demo/README.md#recovery-from-bad-input", true),
             ("crates/demo/README.md#not-a-heading", false),
             ("crates/demo/README.md#limits", false),
             ("docs/quality.md#gates", false),
             ("triergon_demo::probe", true),
+            ("triergon_demo::shadowed", true),
+            ("triergon_demo::shadowed::shadowed", false),
+            ("triergon_demo::Foreign", true),
+            ("triergon_demo::Foreign::found", false),
             ("triergon_demo::Probed::Need", true),
+            ("triergon_demo::Exported::found", true),
+            ("triergon_demo::Exported::field", true),
+            ("triergon_demo::Alias::found", true),
+            ("triergon_demo::GenericAlias::found", true),
+            ("triergon_demo::Wrong::other", true),
+            ("triergon_demo::Exported::other", false),
+            ("triergon_demo::Wrong::found", false),
+            ("triergon_demo::Wrong::field", false),
+            ("triergon_demo::Exported::test_field", false),
+            ("triergon_demo::inner::Good::found", false),
+            ("triergon_demo::alternative::Claim::found", false),
+            ("triergon_demo::unknown::Exported::found", false),
             ("triergon_demo::Unknown::Need", false),
             ("triergon_demo::unknown::probe", false),
             ("triergon_demo::mentioned", false),
@@ -790,16 +893,26 @@ mod tests {
             ("the README says so", false),
         ] {
             assert_eq!(
-                documented_error(&root, documented, Some("Checks every carrier.")).is_none(),
+                documented_error(&root, documented, Some("Checks every carrier."), &mut apis)
+                    .is_none(),
                 holds,
                 "{documented}"
             );
         }
+        let data = [(
+            "contract.json".to_owned(),
+            parse(r#"{"open_policies":[{"compat":"compat::Exported::found"},{"compat":"compat::Wrong::found"}]}"#).unwrap(),
+        )];
+        let errors = compat_errors(&root, &data);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].ends_with(": compat::Wrong::found"));
         let recovery = "crates/demo/README.md#recovery-from-bad-input";
-        assert!(documented_error(&root, recovery, None).is_some());
-        assert!(documented_error(&root, recovery, Some("Checks every carrier.")).is_none());
-        assert!(documented_error(&root, recovery, Some("Not a heading")).is_some());
-        assert!(documented_error(&root, recovery, Some("Unrelated rule")).is_some());
+        assert!(documented_error(&root, recovery, None, &mut apis).is_some());
+        assert!(
+            documented_error(&root, recovery, Some("Checks every carrier."), &mut apis).is_none()
+        );
+        assert!(documented_error(&root, recovery, Some("Not a heading"), &mut apis).is_some());
+        assert!(documented_error(&root, recovery, Some("Unrelated rule"), &mut apis).is_some());
         fs::remove_dir_all(root).unwrap();
     }
 
