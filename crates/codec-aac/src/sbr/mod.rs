@@ -170,6 +170,29 @@ type SavedGrid = (
 );
 
 /// Per-channel SBR data and state.
+/// Inverse filtering strength for a noise band.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+#[repr(u8)]
+enum InverseFilter {
+    #[default]
+    Off,
+    Low,
+    Mid,
+    High,
+}
+
+impl InverseFilter {
+    fn read(br: &mut CachedBitReader<'_>) -> Self {
+        match br.read(2) {
+            0 => Self::Off,
+            1 => Self::Low,
+            2 => Self::Mid,
+            _ => Self::High,
+        }
+    }
+}
+
 #[derive(Debug)]
 // The pinned 64-bit field order preserves HE-AAC instruction counts (+0.000%).
 // Pin the channel layout on 64-bit targets: moving the live grid fields added 0.251% instructions.
@@ -219,8 +242,8 @@ pub(crate) struct Chan {
     env_prev_res: bool,
     add_harmonic_flag: bool,
     add_harmonic: [bool; 49],
-    invf: [u8; 5],
-    invf_prev: [u8; 5],
+    invf: [InverseFilter; 5],
+    invf_prev: [InverseFilter; 5],
 }
 
 impl Chan {
@@ -243,8 +266,8 @@ impl Chan {
             amp_res: false,
             df_env: [false; 5],
             df_noise: [false; 2],
-            invf: [0; 5],
-            invf_prev: [0; 5],
+            invf: [InverseFilter::Off; 5],
+            invf_prev: [InverseFilter::Off; 5],
             bw_prev: [0.0; 5],
             env_q: [[0; 49]; 6],
             env_prev_res: false,
@@ -311,7 +334,7 @@ impl Chan {
         self.env_q = [[0; 49]; 6];
         self.noise_q = [[0; 5]; 3];
         self.bw_prev = [0.0; 5];
-        self.invf_prev = [0; 5];
+        self.invf_prev = [InverseFilter::Off; 5];
         self.s_index_prev = [false; 64];
         self.index_noise = 0;
         self.index_sine = 0;
@@ -329,7 +352,7 @@ impl Chan {
         self.amp_res = false;
         self.df_env = [false; 5];
         self.df_noise = [false; 2];
-        self.invf = [0; 5];
+        self.invf = [InverseFilter::Off; 5];
         self.env_prev_res = false;
         self.add_harmonic_flag = false;
         self.add_harmonic = [false; 49];
@@ -1061,7 +1084,7 @@ fn parse_harmonics(br: &mut CachedBitReader<'_>, channel: &mut Chan, bands: usiz
 
 fn parse_invf(br: &mut CachedBitReader<'_>, c: &mut Chan, n_q: usize) {
     for v in &mut c.invf[..n_q] {
-        *v = br.read(2) as u8;
+        *v = InverseFilter::read(br);
     }
 }
 
@@ -1236,12 +1259,13 @@ fn chirp(c: &mut Chan, n_q: usize) -> [f32; 5] {
     let mut bw = [0f32; 5];
     for i in 0..n_q {
         let new = match (c.invf[i], c.invf_prev[i]) {
-            (0, 1) => 0.6,
-            (0, _) => 0.0,
-            (1, 0) => 0.6,
-            (1, _) => 0.75,
-            (2, _) => 0.9,
-            _ => 0.98,
+            (InverseFilter::Off, InverseFilter::Low) | (InverseFilter::Low, InverseFilter::Off) => {
+                0.6
+            }
+            (InverseFilter::Off, _) => 0.0,
+            (InverseFilter::Low, _) => 0.75,
+            (InverseFilter::Mid, _) => 0.9,
+            (InverseFilter::High, _) => 0.98,
         };
         let mut b = if new < c.bw_prev[i] {
             0.75 * new + 0.25 * c.bw_prev[i]
