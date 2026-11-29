@@ -163,12 +163,7 @@ fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> R
     if kind == Track::AUDIO
         && let Some(cutoff_ticks) = cutoff.block_start_ticks
     {
-        let timing = packet.timing;
-        return Ok(crate::compat::clock::block_start_ticks(
-            timing.timestamp_ticks,
-            timing.codec_delay_ns,
-            timing.scale_ns,
-        )? >= i128::from(cutoff_ticks));
+        return crate::compat::seek::keeps_block(packet.timing, cutoff_ticks);
     }
     let Some(pts) = packet.pts_ns else {
         return Ok(true);

@@ -294,11 +294,8 @@ clock, `compat::seek` its block-start audio selection after a subtitle seek, and
 `compat::block_additions` configures readers to admit WebM VP9's implicit ITU-T T.35
 addition (BlockAddID 4 without a declared MaxBlockAdditionID) and projects block
 additions to the packet side data and HDR10+ events FFmpeg attaches to packets.
-The reader's compatibility policy enables implicit WebM additions in block
-validation and uses block-start audio selection for the compatibility seek.
-The compatibility seek clock uses the integral sample rate for recovery delay
-and 48 kHz for Opus. For immutable input, the source created by
-`compat::block_additions::owned_source` enables the same admission policy.
+The compatibility seek uses the integral sample rate for recovery delay and
+48 kHz for Opus.
 
 **Segment metadata.** Each `metadata::SharedDocument` owns one source buffer; `Edition`,
 `Chapter`, `Tag`, `SimpleTag`, `SegmentInfo` and `Attachment` are borrowed views with no

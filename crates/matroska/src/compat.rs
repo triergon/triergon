@@ -32,9 +32,7 @@ pub mod clock;
 /// after a bounded search finds no earlier landing.
 ///
 /// Reference: Matroska playback seek observations at FFmpeg revision `d32b387f`.
-pub mod seek {
-    pub use crate::reader::blocking::at_block_start;
-}
+pub mod seek;
 
 /// Block additions as FFmpeg's Matroska demuxer accepts and exports them.
 ///

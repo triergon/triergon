@@ -108,26 +108,6 @@ pub struct BlockingReader<R: Read> {
     seek: Option<Seeking<R>>,
 }
 
-/// Seek for playback with audio selected by whole block in the prefix
-/// recovered for subtitles. Packet timing and the video landing stay in the
-/// normal reader's source clock.
-pub fn at_block_start<R: Read>(
-    reader: &mut BlockingReader<R>,
-    track: usize,
-    requested_ns: i64,
-    cancel: &AtomicBool,
-) -> Result<SeekReceipt> {
-    reader.seek_request(
-        SeekRequest {
-            track,
-            requested_ns,
-            playback_preroll: true,
-        },
-        RecoveryAudio::BlockStart,
-        cancel,
-    )
-}
-
 /// Whether the seek trace includes initial padding after reopening at the start.
 #[cfg(feature = "reference-trace")]
 pub fn seek_initial_trim<R: Read>(
@@ -522,7 +502,7 @@ impl<R: Read> BlockingReader<R> {
         .neutral()
     }
 
-    fn seek_request(
+    pub(crate) fn seek_request(
         &mut self,
         request: SeekRequest,
         audio: RecoveryAudio,

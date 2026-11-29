@@ -544,13 +544,12 @@ impl Operation {
         let lower_ns = i64::try_from(i128::from(completion.actual_ns) - i128::from(delay_ns))
             .map_err(|_| Error::Overflow)?;
         let block_start_ticks = if self.audio == RecoveryAudio::BlockStart {
-            let video_delay_ns = stream.tracks()[self.request.track].codec_delay_ns;
-            let ticks = (i128::from(completion.actual_ns) + i128::from(video_delay_ns))
-                / i128::from(stream.scale.get());
-            let start =
-                crate::compat::clock::block_start_ticks(ticks, video_delay_ns, stream.scale)?;
-            let cutoff = start - i128::from(delay_ns / stream.scale.get());
-            Some(i64::try_from(cutoff).map_err(|_| Error::Overflow)?)
+            Some(crate::compat::seek::cutoff_ticks(
+                completion.actual_ns,
+                stream.tracks()[self.request.track].codec_delay_ns,
+                delay_ns,
+                stream.scale,
+            )?)
         } else {
             None
         };

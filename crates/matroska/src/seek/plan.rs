@@ -8,7 +8,6 @@ use crate::track::Track;
 use crate::{Error, Result};
 use std::num::NonZeroU64;
 use std::sync::atomic::AtomicBool;
-use triergon_core::container::{CodecId, TrackInfo};
 use triergon_core::{Rounding, Time, TimeBase, WorkBudget};
 
 #[derive(Clone, Copy, Debug)]
@@ -46,37 +45,10 @@ pub(crate) enum RecoveryAudio {
 
 impl RecoveryAudio {
     pub(crate) fn delay_ns(self, track: &Track, scale_ns: NonZeroU64) -> Result<u64> {
-        if self == Self::Overlap || track.codec_delay_ns == 0 {
-            return Ok(track.codec_delay_ns);
+        match self {
+            Self::Overlap => Ok(track.codec_delay_ns),
+            Self::BlockStart => crate::compat::seek::delay_ns(track, scale_ns),
         }
-        let rate = track.sample_rate;
-        if !rate.is_finite() || rate <= 0.0 {
-            return Err(Error::Invalid("seek codec-delay sample rate"));
-        }
-        // The packet comparison uses the integral audio sample rate and
-        // counts initial padding in samples before rescaling to Segment ticks.
-        let rate = rate as i32;
-        if rate == 0 {
-            // A positive sub-Hz rate has no integral comparison clock.
-            return Ok(0);
-        }
-        let rate = rate as u64;
-        // Opus pre-skip counts samples at 48 kHz (RFC 7845 §5.1).
-        let padding_rate = if track.codec() == CodecId::Opus {
-            48_000
-        } else {
-            rate
-        };
-        let samples = Time::new(i128::from(track.codec_delay_ns), 1_000_000_000)?
-            .to_ticks(TimeBase::new(1, padding_rate)?, Rounding::NearestAway)?;
-        let ticks = Time::new(samples, u128::from(rate))?.to_ticks(
-            TimeBase::new(scale_ns.get(), 1_000_000_000)?,
-            Rounding::NearestAway,
-        )?;
-        u64::try_from(ticks)
-            .ok()
-            .and_then(|ticks| ticks.checked_mul(scale_ns.get()))
-            .ok_or(Error::Overflow)
     }
 }
 
