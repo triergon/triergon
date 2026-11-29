@@ -1,7 +1,6 @@
 //! HEVC Annex B and AC-3 family feeds with borrowed packet storage.
 
 mod clock;
-mod dolby_clock;
 pub use clock::MatroskaHevcClock;
 
 use super::{check_limit, probe_clock::syncframe_duration_ns};
@@ -30,7 +29,7 @@ pub(super) enum DolbyCodec {
 }
 
 impl DolbyCodec {
-    fn family(self) -> Ac3Family {
+    pub(super) fn family(self) -> Ac3Family {
         match self {
             Self::Ac3 | Self::Ac3Bsid(_) => Ac3Family::Ac3,
             Self::Eac3 => Ac3Family::Eac3,
@@ -44,7 +43,7 @@ pub(super) fn dolby_duration_ns(family: Ac3Family, raw: &[u8], scale_ns: u64) ->
     syncframe_duration_ns(frame.coded_samples(), frame.sample_rate_hz, scale_ns)
 }
 
-fn dolby_final_syncframe(family: Ac3Family, mut raw: &[u8]) -> Option<Ac3FrameHeader> {
+pub(super) fn dolby_final_syncframe(family: Ac3Family, mut raw: &[u8]) -> Option<Ac3FrameHeader> {
     for _ in 0..32 {
         let header = ac3::probe_header(raw).ok()?;
         if header.family != family

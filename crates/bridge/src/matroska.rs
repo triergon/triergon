@@ -1,6 +1,6 @@
 //! Feed packets for an explicitly selected Matroska track.
 
-mod aac_clock;
+mod audio_clock;
 mod discovery;
 mod hevc_dolby;
 mod probe_clock;
