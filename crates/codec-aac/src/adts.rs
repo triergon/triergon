@@ -75,29 +75,26 @@ impl AdtsHeader {
 /// must be followed by another syncword, an ID3 or APEv2 tag, or the end of `data`.
 /// A final frame that runs past the end is returned for truncation reporting.
 pub fn find_frame(data: &[u8], from: usize) -> Option<(usize, AdtsHeader)> {
-    let mut i = from;
-    while let Some(rest) = data.get(i..).filter(|rest| rest.len() >= 7) {
-        if data[i] == 0xff
-            && (data[i + 1] & 0xf6) == 0xf0
-            && let Ok(h) = AdtsHeader::parse(rest)
-        {
-            let end = i + h.frame_length;
-            if h.sf_index < 13 && end <= data.len() {
-                let next_ok = i == from
-                    || end + 2 > data.len()
-                    || (data[end] == 0xff && (data[end + 1] & 0xf6) == 0xf0)
-                    || data[end..].starts_with(b"TAG")
-                    || data[end..].starts_with(b"ID3")
-                    || data[end..].starts_with(b"APETAGEX");
-                if next_ok {
-                    return Some((i, h));
-                }
-            } else if h.sf_index < 13 && end > data.len() {
-                // truncated final frame: report it, the decoder sees the short buffer
-                return Some((i, h));
-            }
+    let suffix = data.get(from..)?;
+    for (offset, prefix) in suffix.windows(7).enumerate() {
+        let Ok(header) = AdtsHeader::parse(prefix) else {
+            continue;
+        };
+        if header.sf_index >= 13 {
+            continue;
         }
-        i += 1;
+        let tail = suffix.get(offset + header.frame_length..);
+        if offset == 0
+            || tail.is_none_or(|tail| {
+                tail.len() < 2
+                    || (tail[0] == 0xff && (tail[1] & 0xf6) == 0xf0)
+                    || [b"TAG".as_slice(), b"ID3", b"APETAGEX"]
+                        .into_iter()
+                        .any(|tag| tail.starts_with(tag))
+            })
+        {
+            return Some((from + offset, header));
+        }
     }
     None
 }
