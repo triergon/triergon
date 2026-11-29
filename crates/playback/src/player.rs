@@ -955,7 +955,8 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
     }
     /// Supplies a reply to the pending request, and returns whether the engine accepted
     /// it. Fails with `Invalid` without a pending request, and with `Limit` for more
-    /// data than requested or more seek input than the policy allows.
+    /// data than requested or more seek input than the policy allows. A reply
+    /// that crosses the seek budget fails the player and closes its source.
     pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         let r = self
             .request
@@ -979,17 +980,27 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
                     .checked_add(window.bytes().len() as u64)
                     .ok_or(Error::Overflow)?;
                 if self.seek_read > self.policy.seek_input_bytes {
-                    return Err(Error::Limit {
-                        requested: usize::try_from(self.seek_read).map_err(|_| Error::Overflow)?,
-                        maximum: usize::try_from(self.policy.seek_input_bytes)
-                            .map_err(|_| Error::Overflow)?,
-                    });
+                    return Err(self.fail_seek_budget());
                 }
             }
             self.request = None;
         }
         Ok(accepted)
     }
+    #[cold]
+    #[inline(never)]
+    fn fail_seek_budget(&mut self) -> Error {
+        let error = match (
+            usize::try_from(self.seek_read),
+            usize::try_from(self.policy.seek_input_bytes),
+        ) {
+            (Ok(requested), Ok(maximum)) => Error::Limit { requested, maximum },
+            _ => Error::Overflow,
+        };
+        self.shutdown(Terminal::Failed);
+        error
+    }
+
     /// Fills an empty slot, transferring the oldest queued output first.
     /// Returns `Queued` once the slot is filled, `OutputFull` for an occupied
     /// slot, or `NeedInput` when the source is waiting. Direct reads use the

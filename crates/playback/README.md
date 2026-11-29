@@ -205,6 +205,10 @@ before reading and can be retried after pool pressure. `Player::read_output`
 delivers into a caller-owned slot before any FIFO allocation. Each output
 retains the allocation budget of the player that delivered it.
 
+A source reply that would exceed the seek input budget fails the player and
+closes its source. This also applies when supplying the reply directly to
+`Player::provide`.
+
 **Clocks.** Every packet keeps its exact source timestamps. FFmpeg-compatible
 packet clocks are explicit opt-in views (`ClockChoice::Demux`, the MOV demux
 plans of `compat::mov`, the demux clocks of the Matroska feeds and the

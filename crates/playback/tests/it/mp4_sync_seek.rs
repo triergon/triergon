@@ -125,6 +125,59 @@ fn indexed_mp4_seek_refuses_a_command_after_the_clock_changes() {
 }
 
 #[test]
+fn an_external_reply_over_the_seek_budget_ends_playback() {
+    let raw = include_bytes!("../fixtures/mp4/r-description-change.mov");
+    let (opened, _) = open(raw, 7, 64).unwrap();
+    let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
+    bounded("MP4 plan", || index.poll(&mut WorkBudget::new(64), &off())).unwrap();
+    let engine = Engine::mp4(opened.input, index.finish().unwrap(), 1 << 20).unwrap();
+    let mut player = QueuedPlayer::new_queued(
+        engine,
+        opened.source,
+        Selection::All,
+        PlayerPolicy {
+            seek_input_bytes: 1,
+            ..PlayerPolicy::default()
+        },
+    )
+    .unwrap();
+    let mut seek = player
+        .prepare_mp4_sync_seek(
+            indexed_seek_request(Time::new(7, 2).unwrap()),
+            Selection::All,
+        )
+        .unwrap();
+    bounded("MP4 seek", || seek.poll(&mut WorkBudget::new(64), &off())).unwrap();
+    assert!(
+        player
+            .apply_mp4_sync_seek(&seek.finish().unwrap(), &mut WorkBudget::new(64), &off())
+            .unwrap()
+    );
+    bounded("seek input request", || {
+        player.advance(&mut WorkBudget::new(1), &off())?;
+        Ok(player.pending_request().is_some())
+    })
+    .unwrap();
+    let request = player.pending_request().unwrap().clone();
+    let reply = player
+        .source_mut()
+        .unwrap()
+        .poll(&request, &mut WorkBudget::new(64), &off())
+        .unwrap();
+
+    assert!(matches!(
+        player.provide(&reply),
+        Err(C::Limit {
+            requested: 7,
+            maximum: 1
+        })
+    ));
+    assert_eq!(player.state(), State::Failed);
+    assert!(player.pending_request().is_none());
+    assert!(player.pop().is_none());
+}
+
+#[test]
 fn indexed_mp4_seek_budget_covers_preroll_and_stops_at_the_target() {
     let raw = include_bytes!("../fixtures/mp4/r-description-change.mov");
     let target = Time::new(7, 2).unwrap();
