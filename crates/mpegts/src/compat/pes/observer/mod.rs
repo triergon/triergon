@@ -781,8 +781,8 @@ impl DemuxObserver {
             if work.remaining() == 0 {
                 return Ok(AssemblyStep::Yield);
             }
-            if self.emission.is_some() {
-                return self.poll_emit(work, cancel);
+            if let Some(emission) = self.emission {
+                return self.poll_emit(emission, work, cancel);
             }
             if self.active && self.header.is_some() && self.body_limit == Some(self.payload_len()) {
                 if self.pending.as_ref().is_some_and(|pending| {
@@ -797,7 +797,7 @@ impl DemuxObserver {
                 self.schedule(DemuxBoundary::FiniteLength, false, false)?;
                 continue;
             }
-            if self.pending.is_none() {
+            let Some(pending) = &self.pending else {
                 if !self.ended {
                     return Ok(AssemblyStep::NeedPayload);
                 }
@@ -806,14 +806,8 @@ impl DemuxObserver {
                 }
                 self.schedule(DemuxBoundary::LogicalEof, false, false)?;
                 continue;
-            }
-            if self
-                .pending
-                .as_ref()
-                .ok_or(Error::Internal("PES observer input missing"))?
-                .step
-                < CarrierStep::Started
-            {
+            };
+            if pending.step < CarrierStep::Started {
                 if !self.poll_start(work)? {
                     return Ok(AssemblyStep::Yield);
                 }

@@ -197,6 +197,7 @@ impl DemuxObserver {
 
     pub(super) fn poll_emit(
         &mut self,
+        emission: Emission,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<CompactDemuxPacket>> {
@@ -218,9 +219,6 @@ impl DemuxObserver {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        let emission = self
-            .emission
-            .ok_or(Error::Internal("pending PES emission missing"))?;
         let origin = self.origin.ok_or(Error::Internal(
             "PES emission is missing its source position",
         ))?;
