@@ -331,8 +331,9 @@ impl RawVideoConfigTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RawVideoSource;
     use std::sync::atomic::AtomicBool;
-    use triergon_core::{InputWindow, SourceCapabilities, Step, WorkBudget};
+    use triergon_core::{SourceCapabilities, Step, WorkBudget, source::ByteSource};
     use triergon_framing::nal::{RawAnnexBLimits, RawAnnexBReader};
 
     const SOURCE: SourceId = SourceId(77);
@@ -430,7 +431,7 @@ mod tests {
 
     fn read_annex_b(pool: &Budget, codec: Codec, input: &[u8]) -> Vec<RawAccessUnit> {
         let bytes = Bytes::copy_from_slice(pool, input).unwrap();
-        let mut reader = RawAnnexBReader::new(
+        let reader = RawAnnexBReader::new(
             pool,
             codec,
             SOURCE,
@@ -441,30 +442,13 @@ mod tests {
             RawAnnexBLimits::default(),
         )
         .unwrap();
+        let source = ByteSource::new(SOURCE, bytes, input.len().max(1)).unwrap();
+        let mut source = RawVideoSource::new(reader, source);
         let mut out = Vec::new();
         for _ in 0..8192 {
-            match reader.step(&mut WorkBudget::new(128), &NO).unwrap() {
+            match source.poll(&mut WorkBudget::new(128), &NO).unwrap() {
                 Step::Ready(unit) => out.push(unit),
-                Step::NeedInput(request) => {
-                    let at = request.offset as usize;
-                    if at == input.len() {
-                        reader.finish(request.source, request.token).unwrap();
-                    } else {
-                        let end = (at + request.maximum).min(input.len());
-                        reader
-                            .provide(
-                                &InputWindow::new(
-                                    request.source,
-                                    request.token,
-                                    request.offset,
-                                    bytes.slice(at..end).unwrap(),
-                                )
-                                .unwrap(),
-                            )
-                            .unwrap();
-                    }
-                }
-                Step::Yield => {}
+                Step::NeedInput(_) | Step::Yield => {}
                 Step::End(_) => return out,
             }
         }
@@ -678,30 +662,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hevc_active_timing_matches_annex_b_fixture() {
-        let pool = Budget::new(256 * 1024).unwrap();
-        let input = include_bytes!("../../framing/fixtures/raw-annex-b/hevc-aud0.hevc");
-        let units = read_annex_b(&pool, Codec::Hevc, input);
-        let mut tracker = RawVideoConfigTracker::new(&pool, Codec::Hevc, 4096).unwrap();
-        let mut pictures = 0;
-        for unit in units {
-            if let Some(config) = tracker.observe(&unit).unwrap() {
-                assert_eq!(
-                    config.timing().unwrap(),
-                    Some(RawVideoTiming::Hevc(HevcVuiTiming {
-                        num_units_in_tick: 1,
-                        time_scale: 12,
-                        poc_proportional_to_timing_flag: false,
-                        num_ticks_poc_diff_one_minus1: None,
-                    }))
-                );
-                pictures += 1;
-            }
-        }
-        assert!(pictures > 0);
-    }
-
     fn avc_sps_prefix() -> Bits {
         let mut bits = Bits::default();
         bits.fixed(66, 8);
@@ -824,26 +784,44 @@ mod tests {
     }
 
     #[test]
-    fn avc_active_timing_matches_annex_b_fixture() {
-        let pool = Budget::new(256 * 1024).unwrap();
-        let input = include_bytes!("../../playback/tests/fixtures/raw-video/avc-80x48.h264");
-        let units = read_annex_b(&pool, Codec::Avc, input);
-        let mut tracker = RawVideoConfigTracker::new(&pool, Codec::Avc, 4096).unwrap();
-        let configurations: Vec<_> = units
-            .iter()
-            .filter_map(|unit| tracker.observe(unit).unwrap())
-            .collect();
-        assert!(!configurations.is_empty());
-        for config in configurations {
-            assert_eq!((config.width, config.height), (80, 48));
-            assert_eq!(
-                config.timing().unwrap(),
-                Some(RawVideoTiming::Avc(AvcVuiTiming {
+    fn active_timing_matches_annex_b_fixtures() {
+        let cases = [
+            (
+                Codec::Avc,
+                include_bytes!("../../playback/tests/fixtures/raw-video/avc-80x48.h264").as_slice(),
+                Some((80, 48)),
+                RawVideoTiming::Avc(AvcVuiTiming {
                     num_units_in_tick: 1,
                     time_scale: 16,
                     fixed_frame_rate_flag: false,
-                }))
-            );
+                }),
+            ),
+            (
+                Codec::Hevc,
+                include_bytes!("../../framing/fixtures/raw-annex-b/hevc-aud0.hevc").as_slice(),
+                None,
+                RawVideoTiming::Hevc(HevcVuiTiming {
+                    num_units_in_tick: 1,
+                    time_scale: 12,
+                    poc_proportional_to_timing_flag: false,
+                    num_ticks_poc_diff_one_minus1: None,
+                }),
+            ),
+        ];
+        for (codec, bytes, raster, timing) in cases {
+            let pool = Budget::new(256 * 1024).unwrap();
+            let mut tracker = RawVideoConfigTracker::new(&pool, codec, 4096).unwrap();
+            let mut seen = false;
+            for unit in read_annex_b(&pool, codec, bytes) {
+                if let Some(config) = tracker.observe(&unit).unwrap() {
+                    seen = true;
+                    if let Some(raster) = raster {
+                        assert_eq!((config.width, config.height), raster);
+                    }
+                    assert_eq!(config.timing().unwrap(), Some(timing));
+                }
+            }
+            assert!(seen, "{codec:?} fixture did not produce a configuration");
         }
     }
 
