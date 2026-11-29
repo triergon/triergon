@@ -7,7 +7,7 @@
 //! The arithmetic is 16.16 in 32 bits: sums and differences wrap, and
 //! products, quotients and scaled ratios are narrowed to 32 bits.
 
-use super::path::{CharCoord, Fixed};
+use super::path::CharCoord;
 use crate::fixed::{div_fix, mul_div, mul_fix};
 use crate::fixed_list::FixedList;
 use crate::read::Reader;
@@ -21,9 +21,6 @@ const MAX_HINTS: usize = 96;
 const MAX_EDGES: usize = 2 * MAX_HINTS;
 /// Zones of BlueValues and OtherBlues: seven pairs and five.
 const MAX_ZONES: usize = 12;
-const ONE: Fixed = 0x1_0000;
-/// The least distance kept between hint edges: half a pixel.
-const MIN_COUNTER: Fixed = 0x8000;
 /// The em box of ideographic fonts, bottom and top.
 const EM_BOX_BOTTOM: CharCoord = CharCoord(-120 << 16);
 const EM_BOX_TOP: CharCoord = CharCoord(880 << 16);
@@ -31,30 +28,30 @@ const EM_BOX_TOP: CharCoord = CharCoord(880 << 16);
 /// A signed 16.16 ratio between character space and device space.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct HintScale(pub(super) Fixed);
+pub(super) struct HintScale(pub(super) i32);
 
 impl HintScale {
-    fn ratio(numerator: Fixed, denominator: Number) -> Self {
-        Self(div_fix(i64::from(numerator), i64::from(denominator.0)) as Fixed)
+    fn ratio(numerator: DeviceDelta, denominator: Number) -> Self {
+        Self(div_fix(i64::from(numerator.0), i64::from(denominator.0)) as i32)
     }
 
     pub(super) fn position(self, value: CharCoord) -> DeviceCoord {
-        DeviceCoord(self.position_wide(value) as Fixed)
+        DeviceCoord(self.position_wide(value) as i32)
     }
 
     fn character_units_per_pixel(self) -> Number {
-        Number(div_fix(i64::from(ONE), i64::from(self.0)) as Fixed)
+        Number(div_fix(crate::fixed::ONE, i64::from(self.0)) as i32)
     }
 
     fn position_wide(self, value: CharCoord) -> i64 {
         self.scale(value.0)
     }
 
-    fn displacement(self, value: Number) -> Fixed {
-        self.scale(value.0) as Fixed
+    fn displacement(self, value: Number) -> DeviceDelta {
+        DeviceDelta(self.scale(value.0) as i32)
     }
 
-    fn scale(self, value: Fixed) -> i64 {
+    fn scale(self, value: i32) -> i64 {
         mul_fix(i64::from(value), i64::from(self.0))
     }
 }
@@ -62,17 +59,17 @@ impl HintScale {
 /// A position in device space, in signed 16.16 pixels.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct DeviceCoord(pub(super) Fixed);
+pub(super) struct DeviceCoord(pub(super) i32);
 
 impl DeviceCoord {
     pub(super) const ZERO: Self = Self(0);
 
-    const fn shifted(self, pixels: Fixed) -> Self {
-        Self(self.0.wrapping_add(pixels))
+    const fn shifted(self, pixels: DeviceDelta) -> Self {
+        Self(self.0.wrapping_add(pixels.0))
     }
 
-    const fn distance_from(self, other: Self) -> Fixed {
-        self.0.wrapping_sub(other.0)
+    const fn distance_from(self, other: Self) -> DeviceDelta {
+        DeviceDelta(self.0.wrapping_sub(other.0))
     }
 
     /// Rounds to the nearest pixel, with halves rounded up.
@@ -81,8 +78,40 @@ impl DeviceCoord {
     }
 
     /// The fraction of a pixel above the whole number at or below it.
-    const fn fraction(self) -> Fixed {
-        self.0 & 0xffff
+    const fn fraction(self) -> DeviceDelta {
+        DeviceDelta(self.0 & 0xffff)
+    }
+}
+
+/// A signed displacement in 16.16 device pixels.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DeviceDelta(i32);
+
+impl DeviceDelta {
+    const ZERO: Self = Self(0);
+    const PIXEL: Self = Self(0x1_0000);
+    const HALF_PIXEL: Self = Self(0x8000);
+
+    const fn add(self, other: Self) -> Self {
+        Self(self.0.wrapping_add(other.0))
+    }
+
+    const fn sub(self, other: Self) -> Self {
+        self.add(other.neg())
+    }
+
+    const fn neg(self) -> Self {
+        Self(self.0.wrapping_neg())
+    }
+
+    /// The distance up to the next pixel boundary from an edge's fraction.
+    fn up_to_pixel(self) -> Self {
+        if self == Self::ZERO {
+            self
+        } else {
+            Self::PIXEL.sub(self)
+        }
     }
 }
 
@@ -401,13 +430,19 @@ impl Blues {
                 Edge::synthetic(
                     EdgeFlags::GHOST_BOTTOM,
                     bottom,
-                    scale.position(bottom).rounded().shifted(-MIN_COUNTER),
+                    scale
+                        .position(bottom)
+                        .rounded()
+                        .shifted(DeviceDelta::HALF_PIXEL.neg()),
                     scale,
                 ),
                 Edge::synthetic(
                     EdgeFlags::GHOST_TOP,
                     top,
-                    scale.position(top).rounded().shifted(MIN_COUNTER),
+                    scale
+                        .position(top)
+                        .rounded()
+                        .shifted(DeviceDelta::HALF_PIXEL),
                     scale,
                 ),
             ]);
@@ -468,11 +503,11 @@ impl Blues {
                 }
             }
         }
-        let mut blue_scale = HintScale(div_fix(dict.blue_scale, 1000 << 16) as Fixed);
+        let mut blue_scale = HintScale(div_fix(dict.blue_scale, 1000 << 16) as i32);
         if max_height > Number::ZERO {
-            let most = div_fix(i64::from(ONE), i64::from(max_height.0));
+            let most = div_fix(crate::fixed::ONE, i64::from(max_height.0));
             if i64::from(blue_scale.0) > most {
-                blue_scale = HintScale(most as Fixed);
+                blue_scale = HintScale(most as i32);
             }
         }
         // Below BlueScale, overshoot is suppressed and zones are boosted, by
@@ -482,7 +517,7 @@ impl Blues {
             blues.suppress_overshoot = true;
             let six_tenths = 39322;
             boost = (six_tenths - mul_div(six_tenths, i64::from(scale.0), i64::from(blue_scale.0)))
-                as Fixed;
+                as i32;
             boost = boost.min(0x7fff);
         }
         for zone in blues.zones.as_mut_slice() {
@@ -492,7 +527,7 @@ impl Blues {
             } else {
                 device + i64::from(boost)
             };
-            zone.device_flat = DeviceCoord(boosted as Fixed).rounded();
+            zone.device_flat = DeviceCoord(boosted as i32).rounded();
         }
         blues
     }
@@ -515,9 +550,9 @@ impl Blues {
             let fitted = if self.suppress_overshoot {
                 zone.device_flat
             } else if zone.is_bottom && zone.top.distance_from(edge.cs) >= self.shift {
-                rounded.min(zone.device_flat.shifted(-ONE))
+                rounded.min(zone.device_flat.shifted(DeviceDelta::PIXEL.neg()))
             } else if !zone.is_bottom && edge.cs.distance_from(zone.bottom) >= self.shift {
-                rounded.max(zone.device_flat.shifted(ONE))
+                rounded.max(zone.device_flat.shifted(DeviceDelta::PIXEL))
             } else {
                 rounded
             };
@@ -607,7 +642,7 @@ impl HintMap {
                 let half = second.cs.distance_from(first.cs).halved();
                 let middle = initial.map(first.cs.shifted(half), scale);
                 let half = scale.displacement(half);
-                first.ds = middle.shifted(half.wrapping_neg());
+                first.ds = middle.shifted(half.neg());
                 second.ds = middle.shifted(half);
             } else {
                 first.ds = initial.map(first.cs, scale);
@@ -643,7 +678,7 @@ impl HintMap {
         let count = self.count;
         charge(work, count)?;
         let edges = &mut self.edges;
-        let mut retries = FixedList::<_, MAX_EDGES>::new((0_usize, 0 as Fixed));
+        let mut retries = FixedList::<_, MAX_EDGES>::new((0_usize, DeviceDelta::ZERO));
         let mut i = 0;
         while i < count {
             // Pairs are inserted together, so a pair's top edge follows.
@@ -652,20 +687,20 @@ impl HintMap {
             let (ds_i, ds_j) = (edges[i].ds, edges[j].ds);
             if !edges[i].is_locked() {
                 let (down, up) = (ds_i.fraction(), ds_j.fraction());
-                let up_to_pixel = |frac: Fixed| if frac == 0 { 0 } else { ONE - frac };
-                let move_up = up_to_pixel(down).min(up_to_pixel(up));
-                let move_down = (-down).max(-up);
-                let room_up =
-                    j + 1 >= count || edges[j + 1].ds >= ds_j.shifted(move_up + MIN_COUNTER);
-                let room_down = i == 0 || edges[i - 1].ds <= ds_i.shifted(move_down - MIN_COUNTER);
+                let move_up = down.up_to_pixel().min(up.up_to_pixel());
+                let move_down = down.neg().max(up.neg());
+                let room_up = j + 1 >= count
+                    || edges[j + 1].ds >= ds_j.shifted(move_up.add(DeviceDelta::HALF_PIXEL));
+                let room_down = i == 0
+                    || edges[i - 1].ds <= ds_i.shifted(move_down.sub(DeviceDelta::HALF_PIXEL));
                 let (moved, retry) = match (room_up, room_down) {
-                    (true, true) if -move_down < move_up => (move_down, false),
+                    (true, true) if move_down.neg() < move_up => (move_down, false),
                     (true, _) => (move_up, false),
-                    (false, true) => (move_down, move_up < -move_down),
-                    (false, false) => (0, true),
+                    (false, true) => (move_down, move_up < move_down.neg()),
+                    (false, false) => (DeviceDelta::ZERO, true),
                 };
                 if retry && j + 1 < count && !edges[j + 1].is_locked() {
-                    retries.push((j, move_up - moved));
+                    retries.push((j, move_up.sub(moved)));
                 }
                 edges[i].ds = ds_i.shifted(moved);
                 if pair {
@@ -683,7 +718,7 @@ impl HintMap {
             i = j + 1;
         }
         for &(j, move_up) in retries.as_slice().iter().rev() {
-            if edges[j + 1].ds >= edges[j].ds.shifted(move_up + MIN_COUNTER) {
+            if edges[j + 1].ds >= edges[j].ds.shifted(move_up.add(DeviceDelta::HALF_PIXEL)) {
                 edges[j].ds = edges[j].ds.shifted(move_up);
                 if edges[j].is_pair() && j > 0 {
                     edges[j - 1].ds = edges[j - 1].ds.shifted(move_up);
