@@ -20,19 +20,37 @@ fn reader(maximum: usize, source: u64, length: Option<u64>, window: usize) -> (R
     (reader, pool)
 }
 
-fn provide(reader: &mut Reader, pool: &Budget, request: InputRequest, window: usize) {
-    let start = request.offset as usize;
-    let end = VIDEO.len().min(start + request.maximum.min(window));
+pub(super) fn provide(
+    reader: &mut Reader,
+    pool: &Budget,
+    raw: &[u8],
+    request: InputRequest,
+    window: usize,
+) {
+    let start = usize::try_from(request.offset).unwrap();
+    let end = raw.len().min(start + request.maximum.min(window));
     if start == end {
         reader.finish(request.source, request.token).unwrap();
     } else {
-        let bytes = Bytes::copy_from_slice(pool, &VIDEO[start..end]).unwrap();
+        let bytes = Bytes::copy_from_slice(pool, &raw[start..end]).unwrap();
         reader
             .provide(
                 &InputWindow::new(request.source, request.token, request.offset, bytes).unwrap(),
             )
             .unwrap();
     }
+}
+
+pub(super) fn expect_backpressure(reader: &mut Reader, pool: &Budget, cancel: &AtomicBool) {
+    let _pressure = pool.reserve(pool.available()).unwrap();
+    for _ in 0..10_000 {
+        match reader.step(&mut WorkBudget::new(1), cancel).unwrap() {
+            Step::Yield => (),
+            Step::Backpressure(_) => return,
+            other => panic!("pending publication advanced under pressure: {other:?}"),
+        }
+    }
+    panic!("publication did not report backpressure");
 }
 
 #[test]
@@ -62,20 +80,7 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
             } else {
                 assert_eq!(expected, bytes);
             }
-            let pressure = pool.reserve(pool.available()).unwrap();
-            let mut refused = false;
-            for _ in 0..10_000 {
-                match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                    Step::Yield => (),
-                    Step::Backpressure(_) => {
-                        refused = true;
-                        break;
-                    }
-                    other => panic!("pending publication advanced under pressure: {other:?}"),
-                }
-            }
-            assert!(refused);
-            drop(pressure);
+            expect_backpressure(&mut reader, &pool, &cancel);
             checkpoints += 1;
         }
         match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
@@ -92,7 +97,7 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
                 );
                 return;
             }
-            Step::NeedInput(r) => provide(&mut reader, &pool, r, 7),
+            Step::NeedInput(r) => provide(&mut reader, &pool, VIDEO, r, 7),
             Step::Yield | Step::Ready(_) => (),
             other => panic!("publication retry ended early: {other:?}"),
         }
@@ -118,7 +123,7 @@ fn a_framed_copy_that_cannot_fit_beside_its_source_is_a_limit() {
                 }
             }
             match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                Step::NeedInput(r) => provide(&mut reader, &pool, r, 188),
+                Step::NeedInput(r) => provide(&mut reader, &pool, VIDEO, r, 188),
                 Step::Ready(_) | Step::Yield => (),
                 other => panic!("video copy was not staged: {other:?}"),
             }
