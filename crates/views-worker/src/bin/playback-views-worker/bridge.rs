@@ -211,7 +211,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     };
     let raw = invocation.input(MAX_INPUT)?;
     let pool = Budget::new(128 << 20)?;
-    let data = Bytes::copy_from_slice(&pool, &raw)?;
+    let data = crate::load(&pool, raw)?;
     measure(&invocation, name, None, || {
         let mut rows = Records {
             trace: invocation.mode == Mode::Trace,

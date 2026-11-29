@@ -438,8 +438,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let case = Case::parse(arguments, is_text)?;
     let file = invocation.input(MAX_INPUT)?;
     let pool = Budget::new(256 << 20)?;
-    let raw = Bytes::copy_from_slice(&pool, &file)?;
-    drop(file);
+    let raw = crate::load(&pool, file)?;
     let name = if is_text {
         "text-subtitle-bridge"
     } else {
