@@ -23,26 +23,15 @@ impl Substream {
         }
         br.skip(1); // lfeon, already in the header
         let dialnorm = br.read(5) as u8;
-        if br.bit() {
-            br.skip(8); // compr
-        }
-        if br.bit() {
-            br.skip(8); // langcod
-        }
-        if br.bit() {
-            br.skip(7); // mixlevel, roomtyp
-        }
+        // Each program may carry compr, langcod and production information.
+        skip_present::<8>(br);
+        skip_present::<8>(br);
+        skip_present::<7>(br);
         if mode == AudioCodingMode::DualMono {
             br.skip(5); // dialnorm2
-            if br.bit() {
-                br.skip(8);
-            }
-            if br.bit() {
-                br.skip(8);
-            }
-            if br.bit() {
-                br.skip(7);
-            }
+            skip_present::<8>(br);
+            skip_present::<8>(br);
+            skip_present::<7>(br);
         }
         br.skip(2); // copyrightb, origbs
         // timecod1e/timecod2e, or for bsid 6 (Annex D) xbsi1e/xbsi2e: both carry 14 bits.
@@ -60,10 +49,7 @@ impl Substream {
         if br.bit() {
             br.skip(14);
         }
-        if br.bit() {
-            let addbsil = br.read(6) as usize;
-            br.skip((addbsil + 1) * 8);
-        }
+        skip_additional_bsi(br);
         self.eac3 = false;
         self.stream_type = StreamType::Independent;
         let shift = crate::header::ac3_rate_shift(header.bsid);
@@ -99,10 +85,7 @@ impl Substream {
                 br.skip(6); // frmsizecod
             }
         }
-        if br.bit() {
-            let addbsil = br.read(6) as usize;
-            br.skip((addbsil + 1) * 8);
-        }
+        skip_additional_bsi(br);
         self.eac3 = true;
         self.stream_type = stream_type;
         self.set_config(header, rate_index, 0);
@@ -418,5 +401,19 @@ impl Substream {
             }
             self.features.aht |= self.aht.iter().copied().any(Aht::enabled);
         }
+    }
+}
+
+#[inline(always)]
+fn skip_present<const BITS: usize>(br: &mut BitReader<'_>) {
+    if br.bit() {
+        br.skip(BITS);
+    }
+}
+
+fn skip_additional_bsi(br: &mut BitReader<'_>) {
+    if br.bit() {
+        let addbsil = br.read(6) as usize;
+        br.skip((addbsil + 1) * 8);
     }
 }
