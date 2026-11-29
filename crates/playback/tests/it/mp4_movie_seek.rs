@@ -11,7 +11,7 @@ fn movie_time_maps_to_a_source_seek_that_lands_on_the_sync_sample() {
     let plan = p.engine().and_then(Engine::mp4_plan).unwrap();
     // 4.5 s lies in the third edit, which presents media time 0.5 s again.
     let mut job = plan.movie_seek(1, Time::new(9, 2).unwrap(), 1024).unwrap();
-    while !job.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let command = job.finish().unwrap();
     let triergon_isobmff::seek::MoviePoint::Media(point) = command.point() else {
         panic!("frozen edit fixture must contain this movie point")
@@ -28,7 +28,7 @@ fn movie_time_maps_to_a_source_seek_that_lands_on_the_sync_sample() {
     assert_eq!((request.video, request.source_time), (1, target));
     let seek = {
         let mut job = p.prepare_mp4_sync_seek(request, Selection::All).unwrap();
-        while !job.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+        bounded("MP4 plan", || job.poll(&mut WorkBudget::new(1), &off())).unwrap();
         job.finish().unwrap()
     };
     assert!(
@@ -61,7 +61,7 @@ fn movie_time_in_an_empty_edit_or_outside_the_edits_has_no_seek() {
     for (ticks, empty) in [(0, true), (1179, true), (1_000_000, false)] {
         let time = Time::new(ticks, 12288).unwrap();
         let mut job = plan.movie_seek(1, time, 16).unwrap();
-        while !job.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+        bounded("MP4 plan", || job.poll(&mut WorkBudget::new(1), &off())).unwrap();
         let command = job.finish().unwrap();
         assert_eq!(
             matches!(

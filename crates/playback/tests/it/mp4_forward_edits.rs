@@ -42,7 +42,7 @@ fn forward_encoded_edits_keep_aac_preroll_and_trim_in_source_order() {
     let plans = encoded_plans(&mut opened);
     let limits = PlanLimits::default();
     let mut index = compat::mov::forward_encoded_edits(&opened.movie, &plans, limits).unwrap();
-    while !index.poll(&mut WorkBudget::new(17), &off()).unwrap() {}
+    bounded("MP4 plan", || index.poll(&mut WorkBudget::new(17), &off())).unwrap();
     let engine = compat::mov::open_front(
         opened.input,
         index.finish().unwrap(),

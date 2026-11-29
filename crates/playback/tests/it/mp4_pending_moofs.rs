@@ -1,5 +1,5 @@
 use crate::support::golds::progressive as art;
-use crate::support::{collect, off, packets, run_open};
+use crate::support::{bounded, collect, off, packets, run_open};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -83,7 +83,7 @@ fn make(
     run_open(&mut open, 1).unwrap();
     let opened = open.finish().unwrap();
     let mut j = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !j.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || j.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let plan = j.finish().unwrap();
     let engine = Engine::mp4_progressive(opened.input, plan, 1 << 20, limits).unwrap();
     (

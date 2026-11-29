@@ -1,5 +1,5 @@
 use crate::support::terminal as gold;
-use crate::support::{View, collect, index_job, off, packets, run_open};
+use crate::support::{View, bounded, collect, index_job, off, packets, run_open};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -415,7 +415,7 @@ fn ordinary_progressive_native_context_stays_refused() {
     run_open(&mut open, 4096).unwrap();
     let opened = open.finish().unwrap();
     let mut job = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !job.poll(&mut WorkBudget::new(4096), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(4096), &off())).unwrap();
     let plan = job.finish().unwrap();
     assert!(
         compat::mov::open_front(opened.input, plan, 1 << 20, ProgressiveLimits::default()).is_err()

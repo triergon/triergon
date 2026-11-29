@@ -1,6 +1,6 @@
 use crate::support::golds::mp4 as regular_gold;
 use crate::support::golds::progressive as fragment_gold;
-use crate::support::{off, packets, read, run_open};
+use crate::support::{bounded, off, packets, read, run_open};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -502,7 +502,7 @@ fn open_ended_unproven_native_and_unattached_completion_are_refused() {
         Err(Error::Unsupported(_))
     ));
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !index.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || index.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let plan = index.finish().unwrap();
     assert!(matches!(
         Engine::mp4(opened.input, plan, 1 << 20),

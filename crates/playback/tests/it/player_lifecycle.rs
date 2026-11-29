@@ -368,7 +368,7 @@ fn mp4_plan_cannot_attach_to_another_entity_or_generation() {
     let raw = include_bytes!("../fixtures/mp4/r-front-stco.mov");
     let (opened, b) = open(raw, 7, 1).unwrap();
     let mut job = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !job.poll(&mut WorkBudget::new(11), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(11), &off())).unwrap();
     let plan = job.finish().unwrap();
     let other = InputCursor::new(
         &b,
@@ -385,7 +385,7 @@ fn mp4_plan_cannot_attach_to_another_entity_or_generation() {
         Err(C::SourceMismatch)
     ));
     let mut job = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !job.poll(&mut WorkBudget::new(11), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(11), &off())).unwrap();
     let plan = job.finish().unwrap();
     let other = InputCursor::new(
         &b,

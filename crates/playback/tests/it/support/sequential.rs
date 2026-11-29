@@ -93,7 +93,7 @@ pub(crate) fn player(
     run_open(&mut open, 1).unwrap();
     let opened = open.finish().unwrap();
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !index.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || index.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let plan = index.finish().unwrap();
     let engine = if live {
         Engine::mp4_progressive(opened.input, plan, 1 << 20, limits).unwrap()
