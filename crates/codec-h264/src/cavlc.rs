@@ -4,8 +4,7 @@
 #[cfg(test)]
 use crate::tables_vlc::RUN_BEFORE;
 use crate::tables_vlc::{
-    COEFF_TOKEN_0, COEFF_TOKEN_1, COEFF_TOKEN_2, COEFF_TOKEN_3, COEFF_TOKEN_4, TOTAL_ZEROS_2X2,
-    TOTAL_ZEROS_4X4,
+    COEFF_TOKEN_0, COEFF_TOKEN_1, COEFF_TOKEN_2, COEFF_TOKEN_DC, TOTAL_ZEROS_2X2, TOTAL_ZEROS_4X4,
 };
 use std::sync::LazyLock;
 use triergon_bitstream::BitReader;
@@ -86,8 +85,9 @@ impl Vlc {
 }
 
 pub(crate) struct CavlcTables {
-    /// coeff_token for nC ranges 0..2, 2..4, 4..8, >=8, -1 (chroma DC 4:2:0). Symbol = tc * 4 + t1.
-    pub(crate) coeff_token: [Vlc; 5],
+    /// coeff_token for nC ranges 0..2, 2..4, 4..8 and -1 (chroma DC 4:2:0); nC >= 8 is a
+    /// fixed-length code. Symbol = tc * 4 + t1.
+    pub(crate) coeff_token: [Vlc; 4],
     pub(crate) total_zeros: [Vlc; 15],
     pub(crate) total_zeros_dc: [Vlc; 3],
 }
@@ -110,8 +110,7 @@ pub(crate) fn tables() -> &'static CavlcTables {
                 ct(&COEFF_TOKEN_0),
                 ct(&COEFF_TOKEN_1),
                 ct(&COEFF_TOKEN_2),
-                ct(&COEFF_TOKEN_3),
-                ct(&COEFF_TOKEN_4),
+                ct(&COEFF_TOKEN_DC),
             ],
             total_zeros: std::array::from_fn(|i| Vlc::build(&cvt3(TOTAL_ZEROS_4X4[i]), 6)),
             total_zeros_dc: std::array::from_fn(|i| Vlc::build(&cvt3(TOTAL_ZEROS_2X2[i]), 3)),
@@ -230,13 +229,13 @@ fn residual_block_inner(
     map: &[u8],
 ) -> Option<u32> {
     let vt = match nc {
-        -1 => 4,
+        -1 => 3,
         0..=1 => 0,
         2..=3 => 1,
         4..=7 => 2,
-        _ => 3,
+        _ => 4,
     };
-    let sym = if vt == 3 {
+    let sym = if vt == 4 {
         // 8 <= nC: 6-bit fixed length code (Table 9-5 column 4: xxxxyy with special 000011).
         let v = r.read(6);
         if v == 3 {
@@ -395,7 +394,7 @@ mod tests {
             &COEFF_TOKEN_0[..],
             &COEFF_TOKEN_1[..],
             &COEFF_TOKEN_2[..],
-            &COEFF_TOKEN_4[..],
+            &COEFF_TOKEN_DC[..],
         ]
         .iter()
         .map(|t| {
