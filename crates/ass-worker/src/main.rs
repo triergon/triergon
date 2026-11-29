@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use triergon_ass::{Options, Script};
 use triergon_core::Budget;
 use triergon_harness_runner::records::Dump;
-use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, measure};
+use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, byte_lines, measure};
 
 const MAX_INPUT: u64 = 64 << 20;
 const USAGE: &str = "usage: ass-worker ass-fold FILE MODE | ass-bench FILE ITERATIONS MODE

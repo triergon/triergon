@@ -39,6 +39,11 @@ use triergon_core::{Budget, Bytes};
 
 const USAGE: &str = "usage: equivalence FONTS FIXTURES SEED RANDOM MUTATIONS JOBS OUTPUT [CACHE]";
 
+fn byte_lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    data.split_inclusive(|&byte| byte == b'\n')
+        .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (fixed, cache) = match args.split_at_checked(7) {
