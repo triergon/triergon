@@ -112,5 +112,3 @@ impl Syntax for Adts {
         self.first = None;
     }
 }
-
-impl crate::Format for Adts {}

@@ -456,5 +456,3 @@ impl Syntax for Flac {
         self.seek_points.clear();
     }
 }
-
-impl crate::Format for Flac {}

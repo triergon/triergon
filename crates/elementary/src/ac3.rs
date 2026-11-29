@@ -100,5 +100,3 @@ impl Syntax for Ac3 {
         self.first = None;
     }
 }
-
-impl crate::Format for Ac3 {}

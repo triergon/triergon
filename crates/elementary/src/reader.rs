@@ -27,6 +27,7 @@ use triergon_core::{
 /// A format an elementary [`Reader`] reads: [`crate::Flac`], [`crate::MpegAudio`],
 /// [`crate::Adts`] or [`crate::Ac3`].
 pub trait Format: Syntax {}
+impl<F: Syntax> Format for F {}
 
 /// Bytes a sync scan examines before it drops what it has passed.
 const SCAN_CHUNK: usize = 4096;

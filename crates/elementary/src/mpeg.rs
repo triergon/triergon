@@ -318,5 +318,3 @@ impl Syntax for MpegAudio {
         };
     }
 }
-
-impl crate::Format for MpegAudio {}
