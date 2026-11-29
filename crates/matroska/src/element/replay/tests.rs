@@ -29,6 +29,33 @@ fn pending(length: Option<u64>, window: usize) -> (ElementReader, InputRequest) 
 }
 
 #[test]
+fn owned_prefix_charges_header_work_and_leaves_a_unit_for_replay_or_fallback() {
+    let mut root = crate::ebml_kit::element(CLUSTER, &[0xec, 0x80]);
+    let boundary = root.len() as u64;
+    root.extend(crate::ebml_kit::element(CLUSTER, &[]));
+    let (mut reader, _) = pending(Some(root.len() as u64), 4096);
+    let cancel = AtomicBool::new(false);
+    for allowance in 0..=4 {
+        let mut work = WorkBudget::new(allowance);
+        let found = reader.owned_plain_prefix(&root, 0..boundary, None, 64, &mut work, &cancel);
+        assert_eq!(work.spent(), allowance.saturating_sub(1));
+        assert_eq!(
+            found.map(|prefix| prefix.consumed),
+            (allowance == 4).then_some(root.len() as u64)
+        );
+        assert_eq!(reader.position(), 0);
+    }
+    reader.limits.elements = 3;
+    let mut work = WorkBudget::new(4);
+    assert!(
+        reader
+            .owned_plain_prefix(&root, 0..boundary, None, 64, &mut work, &cancel)
+            .is_none()
+    );
+    assert_eq!(work.spent(), 2);
+}
+
+#[test]
 fn header_refill_is_bounded_without_mutating_the_exact_leaf_engine() {
     let (reader, exact) = pending(Some(5000), 4096);
     assert_eq!(exact.maximum, 1);

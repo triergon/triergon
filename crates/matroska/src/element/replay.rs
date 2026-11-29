@@ -10,6 +10,7 @@ use super::{
 };
 use crate::step::Required;
 use crate::{Error, Result};
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{InputCursor, InputRequest, WorkBudget};
 
@@ -225,25 +226,42 @@ impl ElementReader {
     /// including the header of the Cluster at `boundary`. Only finite Clusters
     /// whose children are SimpleBlocks, Timestamps and other non-master leaves
     /// qualify; segment-level Void/CRC-32 are skipped. Any BlockGroup, unknown
-    /// size, level-one element, malformed/truncated header, limit or parent
-    /// violation returns `None`, leaving the ordinary scan to report it.
+    /// size, level-one element, malformed or over-limit input returns `None`.
+    /// Each inspected header costs one work unit. One unit remains for replay
+    /// or the ordinary scan.
     pub(crate) fn owned_plain_prefix(
         &self,
         root: &[u8],
-        start: u64,
-        boundary: u64,
+        offsets: Range<u64>,
         segment_end: Option<u64>,
         scan_left: u64,
+        work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Option<PrefixBoundary> {
-        let header = |at: u64| -> Option<(u64, Option<u64>, u64)> {
+        let Range {
+            start,
+            end: boundary,
+        } = offsets;
+        let initial_work = work.remaining();
+        let reserve = initial_work
+            .saturating_sub(self.limits.elements.saturating_sub(1))
+            .max(1);
+        let mut header = |at: u64| -> Option<(u64, Option<u64>, u64)> {
+            if work.remaining() <= reserve {
+                return None;
+            }
+            work.take(1);
+            if (initial_work - work.remaining()).is_multiple_of(1024)
+                && cancel.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return None;
+            }
             let bytes = root.get(usize::try_from(at).ok()?..)?;
             let head = crate::ebml::header(bytes).ok()?;
             let data = at.checked_add(head.len as u64)?;
             Some((head.id, head.size, data))
         };
         let mut left = scan_left;
-        let mut elements = 0_u64;
         let consume = |bytes: u64, left: &mut u64| -> Option<()> {
             *left = left.checked_sub(bytes)?;
             Some(())
@@ -253,13 +271,6 @@ impl ElementReader {
             let (id, size, data) = header(position)?;
             // The ordinary range reader requires the anchor to be a Cluster.
             if position == start && id != CLUSTER {
-                return None;
-            }
-            elements += 1;
-            if elements.is_multiple_of(1024) && cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return None;
-            }
-            if elements >= self.limits.elements {
                 return None;
             }
             consume(data - position, &mut left)?;
@@ -280,15 +291,6 @@ impl ElementReader {
                     let mut child = data;
                     while child < end {
                         let (id, size, child_data) = header(child)?;
-                        elements += 1;
-                        if elements.is_multiple_of(1024)
-                            && cancel.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            return None;
-                        }
-                        if elements >= self.limits.elements {
-                            return None;
-                        }
                         consume(child_data - child, &mut left)?;
                         let size = size?;
                         let child_end = child_data.checked_add(size)?;

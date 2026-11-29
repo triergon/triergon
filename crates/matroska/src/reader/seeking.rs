@@ -1110,7 +1110,7 @@ impl Seek {
                         return Err(Error::Invalid("missing state reconstruction job"));
                     };
                     if let Some(root) = root {
-                        job.try_owned_prefix(&mut stream.envelope, root, cancel)?;
+                        job.try_owned_prefix(&mut stream.envelope, root, work, cancel)?;
                     }
                     match job.step(&mut stream.envelope, work, cancel)? {
                         ParseStep::Event(epoch) => {

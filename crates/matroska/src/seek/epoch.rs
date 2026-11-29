@@ -227,6 +227,7 @@ impl EpochRestoreJob {
         &mut self,
         reader: &mut ElementReader,
         root: &[u8],
+        work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
         // The ordinary step's own entry checks come first; any failure is left
@@ -250,10 +251,10 @@ impl EpochRestoreJob {
         }
         let Some(found) = reader.owned_plain_prefix(
             root,
-            self.target.anchor.offset(),
-            boundary,
+            self.target.anchor.offset()..boundary,
             self.target.anchor.segment_end(),
             self.remaining,
+            work,
             cancel,
         ) else {
             return Ok(false);
