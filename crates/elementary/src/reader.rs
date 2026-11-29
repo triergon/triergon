@@ -883,6 +883,14 @@ impl<F: Format> Reader<F> {
             };
             cut.header = Some(header);
             let unit = *cut.unit.get_or_insert(header);
+            let framed = |len, complete, after| {
+                Ok(Flow::Ready(Some(Unit {
+                    len,
+                    header: unit,
+                    complete,
+                    after,
+                })))
+            };
             let end = match cut.end {
                 Some(end) => end,
                 None => match self.format.length(&header) {
@@ -918,20 +926,10 @@ impl<F: Format> Reader<F> {
             };
             let view_len = self.input.view().len();
             if end > view_len {
-                return Ok(Flow::Ready(Some(Unit {
-                    len: view_len,
-                    header: unit,
-                    complete: false,
-                    after: After::End,
-                })));
+                return framed(view_len, false, After::End);
             }
             if end == view_len && at_end {
-                return Ok(Flow::Ready(Some(Unit {
-                    len: end,
-                    header: unit,
-                    complete: true,
-                    after: After::End,
-                })));
+                return framed(end, true, After::End);
             }
             let mut decision =
                 trailing(&self.input.view()[end..], self.remaining_after(end), at_end);
@@ -943,44 +941,27 @@ impl<F: Format> Reader<F> {
                 decision = trailing(&self.input.view()[end..], self.remaining_after(end), at_end);
             }
             if let Trailing::Tag(_) = decision {
-                return Ok(Flow::Ready(Some(Unit {
-                    len: end,
-                    header: unit,
-                    complete: true,
-                    after: After::Trailing,
-                })));
+                return framed(end, true, After::Trailing);
             }
-            if let Probe::Header(next) = self.format.probe(&self.input.view()[end..])
-                && self.continues(&next)
-            {
-                if self.format.joins(&unit, &next) {
-                    cut.frame = end;
-                    cut.header = Some(next);
-                    cut.end = None;
-                    continue;
-                }
-                return Ok(Flow::Ready(Some(Unit {
-                    len: end,
-                    header: unit,
-                    complete: true,
-                    after: After::Frame { lead: 0 },
-                })));
-            }
-            if F::SEQUENCE_CLOCK_HZ != 0
-                && let Probe::Header(next) = self.format.probe(&self.input.view()[end..])
-            {
-                match self.confirmed_sequence(end, &next, work, cancel)? {
-                    Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                    Flow::Ready(true) => {
-                        self.sequence_pending = true;
-                        return Ok(Flow::Ready(Some(Unit {
-                            len: end,
-                            header: unit,
-                            complete: true,
-                            after: After::End,
-                        })));
+            if let Probe::Header(next) = self.format.probe(&self.input.view()[end..]) {
+                if self.continues(&next) {
+                    if self.format.joins(&unit, &next) {
+                        cut.frame = end;
+                        cut.header = Some(next);
+                        cut.end = None;
+                        continue;
                     }
-                    Flow::Ready(false) => {}
+                    return framed(end, true, After::Frame { lead: 0 });
+                }
+                if F::SEQUENCE_CLOCK_HZ != 0 {
+                    match self.confirmed_sequence(end, &next, work, cancel)? {
+                        Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
+                        Flow::Ready(true) => {
+                            self.sequence_pending = true;
+                            return framed(end, true, After::End);
+                        }
+                        Flow::Ready(false) => {}
+                    }
                 }
             }
             let found = match self.resync(cut, end, work, cancel)? {
@@ -1001,12 +982,7 @@ impl<F: Format> Reader<F> {
                 (Gap::Drop, Some(next)) => (end, After::Drop(next - end)),
                 (Gap::Drop, None) => (end, After::End),
             };
-            return Ok(Flow::Ready(Some(Unit {
-                len,
-                header: unit,
-                complete: true,
-                after,
-            })));
+            return framed(len, true, after);
         }
     }
 
