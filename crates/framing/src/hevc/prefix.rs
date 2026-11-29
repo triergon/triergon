@@ -244,11 +244,11 @@ fn sps_before_vui<const LENIENT: bool, const SET_CAPACITY: usize>(
     bits.ue()?; // Luma bit depth minus eight.
     bits.ue()?; // Chroma bit depth minus eight.
     let poc_width = if LENIENT {
-        let minus_four = bits.ue()?;
-        if minus_four > 12 {
-            return Err(Error::Invalid("HEVC picture order count width"));
+        match bits.ue()? {
+            width @ 0..=12 => width as u8 + 4,
+            0xffff_fffe => 2,
+            _ => return Err(Error::Invalid("HEVC picture order count width")),
         }
-        minus_four as u8 + 4
     } else {
         bits.bounded(12)? as u8 + 4
     };
@@ -475,6 +475,7 @@ pub struct HevcPictureSps {
 
 /// Reads picture-order fields from an SPS payload after the two-byte NAL header.
 /// Tolerates reserved profile fields, optional VUI truncation and unescaped zeros.
+/// The compatibility code `0xfffffffe` denotes a two-bit picture order count.
 /// Reference sets go to `visit` in coded order. The callback's error is returned
 /// as given. Earlier visits may have occurred if the SPS ends inside a field
 /// or exceeds a picture-order bound.
@@ -713,7 +714,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_compatibility_sps_cannot_wrap_a_coded_picture_order_width() {
+    fn compatibility_picture_order_widths_are_explicit() {
         let prefix = [
             0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00,
             0x03, 0x00, 0x5d, 0xa0, 0x20, 0x81, 0x05,
@@ -723,6 +724,14 @@ mod tests {
         };
         assert_eq!(read(&[0xe5, 0xff, 0x08, 0x40]), Ok(4));
         assert_eq!(read(&[0x8d, 0x97, 0xfc, 0x21]), Ok(16));
+        let special = [
+            0x80, 0x00, 0x00, 0x03, 0x00, 0xff, 0xff, 0xff, 0xff, 0x97, 0xfc, 0x21,
+        ];
+        assert_eq!(read(&special), Ok(2));
+        assert_eq!(
+            read_sps_timing(&[&prefix, special.as_slice()].concat()),
+            Err(Error::Invalid("HEVC configuration field out of range"))
+        );
         assert_eq!(
             read(&[
                 0x80, 0x00, 0x00, 0x03, 0x00, 0xff, 0xff, 0xff, 0xfe, 0x97, 0xfc, 0x21
