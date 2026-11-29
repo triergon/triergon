@@ -30,6 +30,7 @@ pub(super) fn sps(payload: &[u8]) -> Result<(u8, Sps)> {
 
 /// One active single-layer VPS, SPS and PPS, as NAL payloads after their headers.
 #[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub struct StartupChain<'a> {
     /// The video parameter set the SPS names.
     pub vps: &'a [u8],
@@ -189,10 +190,7 @@ mod tests {
         let nals = [vps.as_slice(), sps.as_slice(), pps.as_slice()];
         let single = startup_chain(nals.into_iter()).unwrap();
         let repeated = startup_chain(nals.into_iter().flat_map(|nal| [nal, nal])).unwrap();
-        assert_eq!(repeated.vps, single.vps);
-        assert_eq!(repeated.sps, single.sps);
-        assert_eq!(repeated.pps_id, single.pps_id);
-        assert_eq!(repeated.reorder, single.reorder);
+        assert_eq!(repeated, single);
 
         for (index, nal) in nals.into_iter().enumerate() {
             let mut truncated = nals;

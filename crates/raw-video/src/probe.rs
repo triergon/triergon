@@ -193,7 +193,6 @@ impl<S: Source> SignatureProbe<S> {
         result
     }
 
-    // Inlining container detection into this walk costs 0.07–0.10% against an out-of-line call.
     fn read(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<SignatureStep> {
         loop {
             if cancel.load(Ordering::Relaxed) {
