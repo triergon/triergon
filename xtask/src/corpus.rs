@@ -1319,6 +1319,12 @@ fn deflate(data: &[u8], kind: Kind) -> Result<Vec<u8>, String> {
     }
 }
 
+pub(crate) fn zlib_payload() -> Vec<u8> {
+    let mut unit = b"bounded zlib track, signed timestamps, cues and decoder preroll. ".to_vec();
+    unit.extend(0..32u8);
+    unit.repeat(256)
+}
+
 pub fn zlib_case(source: &Source, c: ZlibCase) -> Result<Vec<u8>, String> {
     let mut payload = if c.empty {
         Vec::new()
@@ -1326,10 +1332,7 @@ pub fn zlib_case(source: &Source, c: ZlibCase) -> Result<Vec<u8>, String> {
         let mut rng = PyRandom::new(1951);
         (0..32_768).map(|_| rng.byte()).collect()
     } else {
-        let mut unit =
-            b"bounded zlib track, signed timestamps, cues and decoder preroll. ".to_vec();
-        unit.extend(0..32u8);
-        unit.repeat(256)
+        zlib_payload()
     };
     if c.aac {
         payload = source.audio_packet()?;

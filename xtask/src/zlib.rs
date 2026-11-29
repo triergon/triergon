@@ -810,8 +810,56 @@ impl Tables {
 mod tests {
     use super::*;
 
+    const PINNED_OUTPUTS: &str = include_str!("../../harness/fixtures/zlib-outputs.json");
+
+    fn pin_key(input: &[u8], strategy: Strategy) -> String {
+        let strategy = match strategy {
+            Strategy::Default => "default",
+            Strategy::Fixed => "fixed",
+        };
+        format!("{}-6-{strategy}", crate::sha256::hex(input))
+    }
+
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub(crate) fn pinned_inputs() -> [(Vec<u8>, Strategy); 7] {
+        use Strategy::{Default, Fixed};
+
+        let text = crate::corpus::zlib_payload();
+        [
+            (text.clone(), Default),
+            (text.clone(), Fixed),
+            (text[4..].to_vec(), Default),
+            (Vec::new(), Default),
+            (b"abcd".to_vec(), Default),
+            (b"\x11\x88\x56\xe5\x00".to_vec(), Default),
+            (b"\0\xff\0\0\xff".to_vec(), Default),
+        ]
+    }
+
+    #[test]
+    fn pinned_streams_match_the_fixture_compressor() {
+        let crate::json::Value::Object(pins) = crate::json::parse(PINNED_OUTPUTS).unwrap() else {
+            panic!("expected a table of pinned zlib streams");
+        };
+        assert_eq!(pins.len(), pinned_inputs().len());
+        for (input, strategy) in pinned_inputs() {
+            let key = pin_key(&input, strategy);
+            let expected = pins
+                .iter()
+                .find(|(id, _)| *id == key)
+                .unwrap()
+                .1
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                hex(&compress(&input, 6, strategy).unwrap()),
+                expected,
+                "{key}"
+            );
+        }
     }
 
     #[test]
