@@ -510,17 +510,32 @@ impl Head {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+enum AvcSignature {
+    #[default]
+    None = 0,
+    Sps = 1,
+    Pps = 2,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+enum HevcSignature {
+    #[default]
+    None = 0,
+    Vps = 1,
+    Sps = 2,
+    Pps = 3,
+}
+
 #[derive(Debug, Default)]
 struct Signatures {
     zeros: usize,
     count: usize,
     head: Option<Head>,
-    // Using one ordered signature phase per codec increases gated AVC probe counts by up to 0.068%.
-    avc_sps: bool,
-    avc_pps: bool,
-    hevc_vps: bool,
-    hevc_sps: bool,
-    hevc_pps: bool,
+    avc: AvcSignature,
+    hevc: HevcSignature,
 }
 
 impl Signatures {
@@ -584,7 +599,7 @@ impl Signatures {
         }
         head.push(byte)?;
         if head.len <= 5 {
-            if self.avc_pps
+            if self.avc == AvcSignature::Pps
                 && head.len >= 2
                 && matches!(
                     head.header(Codec::Avc),
@@ -596,7 +611,7 @@ impl Signatures {
             {
                 return Ok(Some(Codec::Avc));
             }
-            if self.hevc_pps
+            if self.hevc == HevcSignature::Pps
                 && head.len >= 3
                 && matches!(
                     head.hevc_base_header(),
@@ -621,21 +636,27 @@ impl Signatures {
         {
             match nal_unit_type {
                 avc::SPS if head.len >= 5 && head.prefix[1] != 0 && head.prefix[2] & 3 == 0 => {
-                    self.avc_sps = true;
+                    self.avc = self.avc.max(AvcSignature::Sps);
                 }
-                avc::PPS if self.avc_sps && head.len >= 2 => self.avc_pps = true,
+                avc::PPS if self.avc >= AvcSignature::Sps && head.len >= 2 => {
+                    self.avc = AvcSignature::Pps;
+                }
                 _ => {}
             }
         }
         // H.265 7.4.2.2 requires temporal id zero on VPS/SPS. PPS
         // can carry a greater temporal id than the following picture.
         match head.hevc_base_header() {
-            Some((hevc::VPS, 1)) if head.len >= 3 => self.hevc_vps = true,
-            Some((hevc::SPS, 1)) if self.hevc_vps && head.len >= 4 => self.hevc_sps = true,
-            Some((hevc::PPS, _)) if self.hevc_sps && head.len >= 3 => self.hevc_pps = true,
+            Some((hevc::VPS, 1)) if head.len >= 3 => self.hevc = self.hevc.max(HevcSignature::Vps),
+            Some((hevc::SPS, 1)) if self.hevc >= HevcSignature::Vps && head.len >= 4 => {
+                self.hevc = self.hevc.max(HevcSignature::Sps);
+            }
+            Some((hevc::PPS, _)) if self.hevc >= HevcSignature::Sps && head.len >= 3 => {
+                self.hevc = HevcSignature::Pps;
+            }
             _ => {}
         }
-        if self.avc_pps && self.hevc_pps {
+        if self.avc == AvcSignature::Pps && self.hevc == HevcSignature::Pps {
             return Err(Error::Invalid(
                 "ambiguous raw Annex B parameter-set signatures",
             ));
