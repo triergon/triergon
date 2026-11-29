@@ -2,7 +2,7 @@
 //! 8.3): one second-order lattice LMS predictor per spectral line, state kept in 16-bit
 //! (bfloat-like) precision with the rounding modes the standard prescribes.
 
-use crate::ics::{ChannelData, CoreCfg, NOISE_HCB, WindowSequence};
+use crate::ics::{BandType, ChannelData, CoreCfg, WindowSequence};
 use crate::tables::PRED_SFB_MAX;
 use triergon_codec::{Budget, BudgetVec, Error};
 
@@ -105,7 +105,7 @@ pub(crate) fn apply(ps: &mut PredState, cd: &mut ChannelData, cfg: &CoreCfg) {
     let nsfb = (PRED_SFB_MAX[cfg.sf_index] as usize).min(info.num_swb);
     for sfb in 0..nsfb {
         let enable = info.prediction_used[sfb];
-        let noise = sfb < info.max_sfb && cd.band_type[sfb] == NOISE_HCB;
+        let noise = sfb < info.max_sfb && cd.band_type[sfb] == BandType::Noise;
         for k in info.swb[sfb] as usize..info.swb[sfb + 1] as usize {
             if noise {
                 // PNS band: the predictor is reset instead of being run (4.6.13.3)

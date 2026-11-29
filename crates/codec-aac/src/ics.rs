@@ -32,12 +32,59 @@ impl WindowSequence {
     }
 }
 
-pub(crate) const ZERO_HCB: u8 = 0;
-pub(crate) const ESC_HCB: u8 = 11;
-pub(crate) const RESERVED_HCB: u8 = 12;
-pub(crate) const NOISE_HCB: u8 = 13;
-pub(crate) const INTENSITY_HCB2: u8 = 14;
-pub(crate) const INTENSITY_HCB: u8 = 15;
+/// Huffman book selected by one AAC section. Wire code 12 is reserved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum BandType {
+    Zero,
+    Spectral1,
+    Spectral2,
+    Spectral3,
+    Spectral4,
+    Spectral5,
+    Spectral6,
+    Spectral7,
+    Spectral8,
+    Spectral9,
+    Spectral10,
+    Escape,
+    Noise = 13,
+    IntensityInverted,
+    Intensity,
+}
+
+impl BandType {
+    fn read(br: &mut CachedBitReader<'_>) -> Result<Self> {
+        use BandType::*;
+        const CODEBOOK: [Option<BandType>; 16] = [
+            Some(Zero),
+            Some(Spectral1),
+            Some(Spectral2),
+            Some(Spectral3),
+            Some(Spectral4),
+            Some(Spectral5),
+            Some(Spectral6),
+            Some(Spectral7),
+            Some(Spectral8),
+            Some(Spectral9),
+            Some(Spectral10),
+            Some(Escape),
+            None,
+            Some(Noise),
+            Some(IntensityInverted),
+            Some(Intensity),
+        ];
+        CODEBOOK[br.read(4) as usize].ok_or(DecodeError::Invalid("reserved codebook 12"))
+    }
+
+    fn is_spectral(self) -> bool {
+        (1..=11).contains(&(self as u8))
+    }
+
+    fn permits_ms(self) -> bool {
+        (self as u8) < Self::Noise as u8
+    }
+}
 
 /// Core audio object types (ISO/IEC 14496-3 Table 1.17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,7 +256,7 @@ pub(crate) struct ChannelData {
     pub info: IcsInfo,
     pub global_gain: u8,
     /// band_type[g * MAX_SFB + sfb]
-    pub band_type: [u8; 8 * MAX_SFB],
+    pub band_type: [BandType; 8 * MAX_SFB],
     /// scalefactor / intensity position / noise energy per band
     pub sf: [i32; 8 * MAX_SFB],
     pub tns: Option<Tns>,
@@ -223,7 +270,7 @@ impl ChannelData {
         ChannelData {
             info: IcsInfo::default(),
             global_gain: 0,
-            band_type: [0; 8 * MAX_SFB],
+            band_type: [BandType::Zero; 8 * MAX_SFB],
             sf: [0; 8 * MAX_SFB],
             tns: None,
             coef: [0.0; 1024],
@@ -414,10 +461,7 @@ fn parse_section_data(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Res
     for g in 0..info.num_window_groups {
         let mut k = 0usize;
         while k < info.max_sfb {
-            let cb = br.read(4) as u8;
-            if cb == RESERVED_HCB {
-                return Err(DecodeError::Invalid("reserved codebook 12"));
-            }
+            let cb = BandType::read(br)?;
             let mut len = 0usize;
             loop {
                 let inc = br.read(bits) as usize;
@@ -441,7 +485,7 @@ fn parse_section_data(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Res
             }
         }
         for sfb in info.max_sfb..MAX_SFB {
-            ch.band_type[g * MAX_SFB + sfb] = ZERO_HCB;
+            ch.band_type[g * MAX_SFB + sfb] = BandType::Zero;
         }
     }
     Ok(())
@@ -456,8 +500,8 @@ fn parse_scalefactors(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Res
     for group in ch.info.groups() {
         for i in group.indices() {
             match ch.band_type[i] {
-                ZERO_HCB => ch.sf[i] = 0,
-                INTENSITY_HCB | INTENSITY_HCB2 => {
+                BandType::Zero => ch.sf[i] = 0,
+                BandType::Intensity | BandType::IntensityInverted => {
                     let d = vlc
                         .decode(br)
                         .ok_or(DecodeError::Invalid("scalefactor code"))?
@@ -466,7 +510,7 @@ fn parse_scalefactors(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Res
                     is_pos += d;
                     ch.sf[i] = is_pos;
                 }
-                NOISE_HCB => {
+                BandType::Noise => {
                     if noise_pcm {
                         noise_pcm = false;
                         noise += br.read(9) as i32 - 256;
@@ -780,13 +824,13 @@ fn decode_bands(
             let end = swb[sfb + 1] as usize;
             let width = end - start;
             match cb {
-                ZERO_HCB | INTENSITY_HCB | INTENSITY_HCB2 => {
+                BandType::Zero | BandType::Intensity | BandType::IntensityInverted => {
                     for w in win..win + glen {
                         let off = w * 128 + start;
                         coef[off..off + width].fill(0.0);
                     }
                 }
-                NOISE_HCB => {
+                BandType::Noise => {
                     let scale0 = quarter(quarters, ch.sf[bi]);
                     for w in win..win + glen {
                         let off = w * 128 + start;
@@ -803,17 +847,22 @@ fn decode_bands(
                         }
                     }
                 }
-                1..=11 => {
+                _ => {
                     let book = &bk.spectral[cb as usize - 1];
                     let gain = quarter(quarters, ch.sf[bi] - 100);
                     for w in win..win + glen {
                         let off = w * 128 + start;
                         if need_int {
-                            band_int(br, book, cb == ESC_HCB, &mut qbuf[off..off + width])?;
+                            band_int(
+                                br,
+                                book,
+                                cb == BandType::Escape,
+                                &mut qbuf[off..off + width],
+                            )?;
                             continue;
                         }
                         let out = &mut coef[off..off + width];
-                        match cb {
+                        match cb as u8 {
                             1 | 2 => band::<4, false>(br, book, p43, gain, out)?,
                             3 | 4 => band::<4, true>(br, book, p43, gain, out)?,
                             5 | 6 => band::<2, false>(br, book, p43, gain, out)?,
@@ -822,7 +871,6 @@ fn decode_bands(
                         }
                     }
                 }
-                _ => return Err(DecodeError::Invalid("band type")),
             }
             if br.overrun() {
                 return Err(DecodeError::Invalid("spectral data overrun"));
@@ -844,7 +892,7 @@ fn decode_bands(
         }
         for sfb in 0..info.max_sfb {
             let cb = ch.band_type[sfb];
-            if (1..=11).contains(&cb) {
+            if cb.is_spectral() {
                 let gain = quarter(quarters, ch.sf[sfb] - 100);
                 for k in swb[sfb] as usize..swb[sfb + 1] as usize {
                     coef[k] = dequant(qbuf[k], pow43, gain);
@@ -860,7 +908,8 @@ pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) 
     for group in l.info.groups() {
         for band in group.bands() {
             let index = band.index;
-            if !mask[index] || l.band_type[index] >= NOISE_HCB || r.band_type[index] >= NOISE_HCB {
+            if !mask[index] || !l.band_type[index].permits_ms() || !r.band_type[index].permits_ms()
+            {
                 continue;
             }
             for range in band.coefficients() {
@@ -882,8 +931,8 @@ pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, mask: &[bool
         for band in group.bands() {
             let i = band.index;
             let sign = match r.band_type[i] {
-                INTENSITY_HCB => 1.0,
-                INTENSITY_HCB2 => -1.0,
+                BandType::Intensity => 1.0,
+                BandType::IntensityInverted => -1.0,
                 _ => continue,
             };
             let sign = if mask[i] { -sign } else { sign };

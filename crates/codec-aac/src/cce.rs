@@ -7,7 +7,7 @@
 use crate::decoder::{Core, ElementId, Framing};
 use crate::error::{DecodeError, Result};
 use crate::huffman::books;
-use crate::ics::{ChannelData, CoreCfg, MAX_SFB, WindowShape, ZERO_HCB, parse_ics};
+use crate::ics::{BandType, ChannelData, CoreCfg, MAX_SFB, WindowShape, parse_ics};
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{Budget, BudgetVec, Charged};
 
@@ -162,7 +162,7 @@ pub(crate) fn parse_cce<F: Framing>(
             let mut cur = 1.0f32;
             for group in info.groups() {
                 for i in group.indices() {
-                    if c.cd.band_type[i] == ZERO_HCB {
+                    if c.cd.band_type[i] == BandType::Zero {
                         continue;
                     }
                     let t = vlc
@@ -230,7 +230,7 @@ pub(crate) fn apply_spectral(
         for group in c.cd.info.groups() {
             for band in group.bands() {
                 let i = band.index;
-                if c.cd.band_type[i] == ZERO_HCB {
+                if c.cd.band_type[i] == BandType::Zero {
                     continue;
                 }
                 let gain = gains[i];
