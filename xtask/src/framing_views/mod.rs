@@ -7,6 +7,7 @@ pub(crate) mod nal;
 mod obu;
 
 use crate::DECODER;
+use crate::harness::view_corpus;
 use std::path::Path;
 
 use crate::fixtures::{Rows, Writer};
@@ -14,42 +15,33 @@ use crate::json::Value;
 
 pub(crate) fn prepare(
     root: &Path,
-    feature: Option<&str>,
+    id: &str,
+    drafts: bool,
 ) -> Result<Option<&'static [&'static str]>> {
-    use crate::corpus::Paths;
-    let Some(id) = feature else {
-        return Ok(None);
-    };
-    if id == "streams" || obu::IDS.contains(&id) || adts::IDS.contains(&id) {
-        stream_fixtures(root, false)?;
+    if id == "streams" || (!drafts && stream_feature(id)) {
+        stream_fixtures(root, drafts)?;
         return Ok((id == "streams").then_some(&[]));
     }
-    let paths = Paths::at(root);
-    if id == "config" || config::IDS.contains(&id) {
-        println!("{}", config::fixtures(&paths, false)?);
-        config::ensure_fetched(root)?;
+    let paths = crate::corpus::Paths::at(root);
+    if id == "config" || (!drafts && config::IDS.contains(&id)) {
+        println!("{}", config::fixtures(&paths, drafts)?);
+        if !drafts {
+            config::ensure_fetched(root)?;
+        }
         return Ok((id == "config").then_some(&config::IDS));
     }
-    if id == "nal" || nal::IDS.contains(&id) {
-        println!("{}", nal::fixtures(&paths, false)?);
+    if id == "nal" || (!drafts && nal::IDS.contains(&id)) {
+        println!("{}", nal::fixtures(&paths, drafts)?);
         return Ok((id == "nal").then_some(&nal::IDS));
+    }
+    if drafts {
+        return Err(crate::views::USAGE.into());
     }
     if id == "dts" {
         dts::fixtures(root)?;
         return Ok(Some(&dts::IDS));
     }
     Ok(None)
-}
-
-pub(crate) fn author(root: &Path, name: &str) -> Result<()> {
-    let paths = crate::corpus::Paths::at(root);
-    match name {
-        "config" => println!("{}", config::fixtures(&paths, true)?),
-        "nal" => println!("{}", nal::fixtures(&paths, true)?),
-        "streams" => stream_fixtures(root, true)?,
-        _ => return Err(crate::views::USAGE.into()),
-    }
-    Ok(())
 }
 
 pub(crate) fn record_dts_order() -> impl Iterator<Item = &'static str> {
@@ -146,10 +138,8 @@ fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
             let cases = stream_rows(id, &corpus);
             let count = cases.0.len();
             let manifest = cases.manifest(&format!(".research/{STREAM_DIRECTORY}"));
-            if drafts {
-                crate::json::write(&corpus.writer.path(&format!("{id}-draft.json")), &manifest)?;
-            } else {
-                crate::harness::view_corpus::verify(root, id, manifest)?;
+            view_corpus::publish(root, &corpus.writer.path(""), id, manifest, drafts)?;
+            if !drafts {
                 println!("verified {count} cases for {id}");
             }
         }

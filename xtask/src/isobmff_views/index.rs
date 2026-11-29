@@ -2,6 +2,7 @@
 
 use std::{fs, path::Path};
 
+use crate::harness::view_corpus;
 use crate::{
     corpus::Paths,
     files,
@@ -82,11 +83,7 @@ pub(crate) fn fixtures(paths: &Paths, manifest: bool) -> R<String> {
     let dir = paths.fixtures(DIRECTORY)?;
     for (index, id) in IDS.into_iter().enumerate() {
         let rows = rows(paths, &dir, index)?;
-        if manifest {
-            rows.draft(&dir.join(format!("{id}-draft.json")), ".")?;
-        } else {
-            crate::harness::view_corpus::verify(&paths.root, id, rows.manifest("."))?;
-        }
+        view_corpus::publish(&paths.root, &dir, id, rows.manifest("."), manifest)?;
     }
     Ok(format!(
         "ISO BMFF index and model fixtures at {}",

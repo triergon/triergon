@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::corpus::Paths;
 use crate::files::unhex;
 use crate::fixtures::{Rows, Writer, be32};
+use crate::harness::view_corpus;
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -721,12 +722,13 @@ pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
     let mut total = 0;
     for (id, corpus) in IDS.into_iter().zip(rows(paths, &output)?) {
         total += corpus.0.len();
-        let expected = corpus.manifest(DIRECTORY);
-        if manifests {
-            json::write(&output.join(format!("{id}-draft.json")), &expected)?;
-        } else {
-            crate::harness::view_corpus::verify(&paths.root, id, expected)?;
-        }
+        view_corpus::publish(
+            &paths.root,
+            &output,
+            id,
+            corpus.manifest(DIRECTORY),
+            manifests,
+        )?;
     }
     Ok(format!(
         "generated {total} NAL framing and configuration cases"

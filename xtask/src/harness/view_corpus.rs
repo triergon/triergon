@@ -220,6 +220,15 @@ pub(super) fn read(root: &Path, id: &str, path: &Path) -> R<Value> {
     apply_pins(id, path, author.rows(root, id)?)
 }
 
+/// Write the generated draft or check the same rows against their seal.
+pub(crate) fn publish(root: &Path, dir: &Path, id: &str, rows: Value, draft: bool) -> R<()> {
+    if draft {
+        json::write(&dir.join(format!("{id}-draft.json")), &rows)
+    } else {
+        verify(root, id, rows)
+    }
+}
+
 /// Check the same expanded digest during fixture preparation without authoring the rows again.
 pub(crate) fn verify(root: &Path, id: &str, manifest: Value) -> R<()> {
     apply_pins(

@@ -100,7 +100,9 @@ pub(crate) fn fixtures(root: &Path, family: Family, feature: Option<&str>) -> R<
             }
         }
         Family::Framing => {
-            if let Some(ids) = framing_views::prepare(root, feature)? {
+            if let Some(id) = feature
+                && let Some(ids) = framing_views::prepare(root, id, false)?
+            {
                 for id in ids {
                     compare_inputs(root, family.candidate(), Some(id), false, &[])?;
                 }
@@ -134,7 +136,7 @@ fn author(root: &Path, family: Family, name: &str, args: &[String]) -> R<()> {
         (Family::Codec, "media", []) => codec_views::prepare_media(root),
         (Family::Codec, "audio", []) => codec_views::prepare_audio(root),
         (Family::Codec, "corpus", [feature]) => codec_views::prepare(root, feature, true),
-        (Family::Framing, name, []) => framing_views::author(root, name),
+        (Family::Framing, name, []) => framing_views::prepare(root, name, true).map(drop),
         (Family::IsoBmff, name, args) => isobmff_views::author(root, name, args),
         (Family::Matroska, "fixtures", []) => {
             matroska_views::generate(root).map(|s| println!("{s}"))

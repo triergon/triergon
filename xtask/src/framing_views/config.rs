@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::fixtures::{BitWriter, Input, Rows, Writer};
+use crate::harness::view_corpus;
 use crate::{
     DECODER,
     codecs::derived,
@@ -100,11 +101,8 @@ pub(crate) fn manifest(paths: &Paths, id: &str) -> Result<Value> {
 pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
     let (directory, rows) = rows(paths)?;
     for (id, cases) in IDS.into_iter().zip(rows) {
-        if drafts {
-            cases.draft(&directory.join(format!("{id}-draft.json")), ".research")?;
-        } else {
-            crate::harness::view_corpus::verify(&paths.root, id, cases.manifest(".research"))?;
-        }
+        let manifest = cases.manifest(".research");
+        view_corpus::publish(&paths.root, &directory, id, manifest, drafts)?;
     }
     Ok("Prepared the authored codec configuration views".into())
 }
