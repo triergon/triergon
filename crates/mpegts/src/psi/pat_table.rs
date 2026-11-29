@@ -41,6 +41,56 @@ struct Build {
     sources: BudgetVec<Bytes>,
     ranges: BudgetVec<PatSourceRange>,
 }
+impl Build {
+    /// Retain the section, its source ranges and program entries in wire order.
+    fn append(&mut self, version: &Version) -> Result<()> {
+        let sections = version.sections.as_slice();
+        let Some(index) = self.copied else {
+            let (index, section) = sections
+                .iter()
+                .enumerate()
+                .find(|(_, section)| u16::from(section.header.section_number) == self.number)
+                .ok_or(Error::Invalid("complete PAT missing section"))?;
+            self.sources
+                .try_push(section.source.clone())
+                .map_err(|error| error.error)?;
+            self.copied = Some(u8::try_from(index).map_err(|_| Error::Overflow)?);
+            return Ok(());
+        };
+        let section = &sections[usize::from(index)];
+        if let Some(range) = section.source_ranges.as_slice().get(self.range) {
+            self.ranges
+                .try_push(PatSourceRange {
+                    section_number: section.header.section_number,
+                    range: *range,
+                })
+                .map_err(|error| error.error)?;
+            self.range += 1;
+            return Ok(());
+        }
+        if let Some(entry) = section.programs.as_slice().get(self.entry) {
+            if self
+                .programs
+                .as_slice()
+                .iter()
+                .any(|old| old.program_number == entry.program_number)
+            {
+                return Err(Error::Invalid("PAT duplicate program across sections"));
+            }
+            self.programs
+                .try_push(*entry)
+                .map_err(|error| error.error)?;
+            self.entry += 1;
+            return Ok(());
+        }
+        self.number += 1;
+        self.entry = 0;
+        self.range = 0;
+        self.copied = None;
+        Ok(())
+    }
+}
+
 // Keep the version refusal outside the section collection loop.
 #[cold]
 #[inline(never)]
@@ -161,54 +211,7 @@ impl PatCollector {
                 if !work.try_charge(1) {
                     return Ok(TableStep::Yield);
                 }
-                let sections = version.sections.as_slice();
-                let Some(index) = build.copied else {
-                    let (index, section) = sections
-                        .iter()
-                        .enumerate()
-                        .find(|(_, section)| {
-                            u16::from(section.header.section_number) == build.number
-                        })
-                        .ok_or(Error::Invalid("complete PAT missing section"))?;
-                    build
-                        .sources
-                        .try_push(section.source.clone())
-                        .map_err(|error| error.error)?;
-                    build.copied = Some(u8::try_from(index).map_err(|_| Error::Overflow)?);
-                    continue;
-                };
-                let section = &sections[usize::from(index)];
-                if let Some(range) = section.source_ranges.as_slice().get(build.range) {
-                    build
-                        .ranges
-                        .try_push(PatSourceRange {
-                            section_number: section.header.section_number,
-                            range: *range,
-                        })
-                        .map_err(|error| error.error)?;
-                    build.range += 1;
-                    continue;
-                }
-                if let Some(entry) = section.programs.as_slice().get(build.entry) {
-                    if build
-                        .programs
-                        .as_slice()
-                        .iter()
-                        .any(|old| old.program_number == entry.program_number)
-                    {
-                        return Err(Error::Invalid("PAT duplicate program across sections"));
-                    }
-                    build
-                        .programs
-                        .try_push(*entry)
-                        .map_err(|error| error.error)?;
-                    build.entry += 1;
-                    continue;
-                }
-                build.number += 1;
-                build.entry = 0;
-                build.range = 0;
-                build.copied = None;
+                build.append(version)?;
                 continue;
             }
             let Some(section) = self.input.as_ref() else {
