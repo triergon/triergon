@@ -523,7 +523,7 @@ mod tests {
     use std::io::Cursor;
     use triergon_matroska::Limits;
 
-    fn check_language(input: &[u8], legacy: &str, bcp47: Option<&str>, expected: &str) {
+    fn check_language(input: &[u8], legacy: &str, bcp47: Option<&str>, language_tag: Option<&str>) {
         let mut demux = Demuxer::open(Cursor::new(input).into(), Limits::default()).unwrap();
         while demux
             .next_packet(&AtomicBool::new(false))
@@ -537,6 +537,15 @@ mod tests {
         let view = CatalogueView::new(&demux).unwrap();
         let mut actual = String::new();
         view.tracks[0].2.output(Some(&mut actual), &mut 0).unwrap();
+        let expected = language_tag.map_or_else(
+            || r#"[["title","Language probe"]]"#.to_owned(),
+            |tag| {
+                format!(
+                    r#"[["language",{}],["title","Language probe"]]"#,
+                    quoted(tag)
+                )
+            },
+        );
         assert_eq!(actual, expected);
     }
 
@@ -556,14 +565,9 @@ mod tests {
             fixture!("und").as_slice(),
             fixture!("nul-padded").as_slice(),
         ] {
-            check_language(input, "und", None, r#"[["title","Language probe"]]"#);
+            check_language(input, "und", None, None);
         }
-        check_language(
-            fixture!("legacy-und-ietf"),
-            "und",
-            Some("en-GB"),
-            r#"[["title","Language probe"]]"#,
-        );
+        check_language(fixture!("legacy-und-ietf"), "und", Some("en-GB"), None);
     }
 
     #[test]
@@ -576,52 +580,27 @@ mod tests {
             (fixture!("no-linguistic").as_slice(), "zxx"),
             (fixture!("multi").as_slice(), "mul"),
         ] {
-            check_language(
-                input,
-                language,
-                None,
-                &format!(r#"[["language","{language}"],["title","Language probe"]]"#),
-            );
+            check_language(input, language, None, Some(language));
         }
     }
 
     #[test]
     fn native_language_defaults_do_not_replace_source_bcp47() {
         for input in [fixture!("absent").as_slice(), fixture!("empty").as_slice()] {
-            check_language(
-                input,
-                "eng",
-                None,
-                r#"[["language","eng"],["title","Language probe"]]"#,
-            );
+            check_language(input, "eng", None, Some("eng"));
         }
         for (input, ietf) in [
             (fixture!("ietf-only").as_slice(), "en-GB"),
             (fixture!("legacy-eng-ietf-und").as_slice(), "und"),
         ] {
-            check_language(
-                input,
-                "eng",
-                Some(ietf),
-                r#"[["language","eng"],["title","Language probe"]]"#,
-            );
+            check_language(input, "eng", Some(ietf), Some("eng"));
         }
     }
 
     #[test]
     fn explicit_language_tags_override_the_native_track_dictionary() {
-        check_language(
-            fixture!("tag-overrides-und"),
-            "und",
-            None,
-            r#"[["language","French"],["title","Language probe"]]"#,
-        );
-        check_language(
-            fixture!("tag-und-overrides-eng"),
-            "eng",
-            None,
-            r#"[["language","und"],["title","Language probe"]]"#,
-        );
+        check_language(fixture!("tag-overrides-und"), "und", None, Some("French"));
+        check_language(fixture!("tag-und-overrides-eng"), "eng", None, Some("und"));
     }
 
     #[test]
