@@ -80,3 +80,60 @@ fn reset_rearms_the_program_element_until_a_frame_is_published() {
     assert_eq!(payload(&mut units), with_program);
     assert_eq!(payload(&mut units), BLOCK);
 }
+
+#[test]
+fn a_refused_program_allocation_keeps_the_parsed_configuration() {
+    use triergon_core::{Bytes, Error, SourceId, WorkBudget};
+    use triergon_framing::{
+        BuildStep,
+        aac::{AacAscParser, AacConfigLimits, AacSource},
+    };
+
+    let pool = Budget::new(1 << 20).unwrap();
+    let cancel = AtomicBool::new(false);
+    let limits = AccessUnitLimits::default();
+    let mut parser = AacAscParser::new(
+        &pool,
+        AacSource {
+            source: SourceId(0),
+            generation: 0,
+            offset: 0,
+        },
+        Bytes::copy_from_slice(&pool, CONFIGURATION).unwrap(),
+        AacConfigLimits {
+            maximum_record_bytes: limits.configuration_bytes,
+            maximum_pce_elements: limits.pce_elements,
+            maximum_comment_bytes: limits.pce_comment_bytes,
+        },
+    )
+    .unwrap();
+    let mut yields = 0;
+    while matches!(
+        parser.step(&mut WorkBudget::new(1), &cancel).unwrap(),
+        BuildStep::Yield
+    ) {
+        yields += 1;
+    }
+    drop(parser);
+
+    let mut setup = AccessUnits::for_track(&pool, &Audio, limits).unwrap();
+    for _ in 0..yields {
+        assert!(matches!(
+            setup.step(&mut WorkBudget::new(1), &cancel),
+            Ok(BuildStep::Yield)
+        ));
+    }
+    let blocker = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        setup.step(&mut WorkBudget::new(2), &cancel),
+        Err(Error::Backpressure { .. })
+    ));
+    drop(blocker);
+
+    let mut units = run_build(|work| setup.step(work, &cancel))
+        .unwrap()
+        .unwrap();
+    let mut job = units.packet(&Audio).unwrap();
+    let frame = run_build(|work| job.step(work, &cancel)).unwrap().unwrap();
+    assert_eq!(&frame.payload()[7..], [PROGRAM, BLOCK].concat());
+}

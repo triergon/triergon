@@ -15,6 +15,8 @@ program config elements, including the element's comment.
 Call `AccessUnits::reset` after a seek or discontinuity to retain the parsed
 configuration and restart parameter-set and AAC program-element insertion. An
 AAC program element stays charged to the track's pool until the framer is dropped.
+If allocating that element during setup hits backpressure, release storage and
+resume the setup job with its parsed configuration.
 
 For copy-pressure accounting, `RawAccessUnit::nal_table_bytes` reports the
 charged NAL table capacity, and `RawAnnexBReader::live_storage` exposes the reader's

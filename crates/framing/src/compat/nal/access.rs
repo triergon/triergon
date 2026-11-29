@@ -7,13 +7,14 @@ use super::{NalPacket, NalPacketConfiguration, NalPacketJob, NalPacketLimits, Na
 use crate::{
     BuildStep,
     aac::{
-        AacAdtsParameters, AacAdtsWriter, AacAscParser, AacConfigLimits, AacProgramElement,
-        AacSource,
+        AacAdtsParameters, AacAdtsWriter, AacAscParser, AacAudioSpecificConfig, AacConfigLimits,
+        AacProgramElement, AacSource,
     },
     avc::{AvcConfigLimits, AvcConfigParser, AvcConfigSource},
     hevc::{HvcConfigLimits, HvcConfigParser, HvcConfigSource},
+    retryable,
 };
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{CodecId, PacketInfo, RandomAccess, TrackId, TrackInfo, Trim};
 use triergon_core::{Budget, Bytes, Error, Result, SourceId, SourceLocation, TimeBase, WorkBudget};
 
@@ -93,6 +94,10 @@ enum Setup {
     Avc(AvcConfigParser),
     Hevc(HvcConfigParser),
     Aac(AacAscParser),
+    AacProgram {
+        record: AacAudioSpecificConfig,
+        parameters: AacAdtsParameters,
+    },
     Ready(Option<Framing>),
 }
 
@@ -287,6 +292,8 @@ fn program_writer(
 
 impl AccessUnitsSetup {
     /// Reads the record within `work`: `Ready` once, then `Complete`.
+    /// A refused allocation for the AAC program element keeps the parsed record
+    /// so the caller can release storage and retry.
     pub fn step(
         &mut self,
         work: &mut WorkBudget,
@@ -305,6 +312,16 @@ impl AccessUnitsSetup {
             )
             .map(Framing::Nal)
         };
+        let aac = |record: &AacAudioSpecificConfig, parameters| {
+            Ok(match AacProgramElement::from_config(&self.pool, record)? {
+                Some(program) => Framing::AdtsProgram {
+                    parameters,
+                    program,
+                    pending: true,
+                },
+                None => Framing::Adts(parameters),
+            })
+        };
         let framing = match &mut self.setup {
             Setup::Avc(parser) => match parser.step(work, cancel)? {
                 BuildStep::Ready(record) => session(NalPacketConfiguration::Avc(record))?,
@@ -319,18 +336,27 @@ impl AccessUnitsSetup {
             Setup::Aac(parser) => match parser.step(work, cancel)? {
                 BuildStep::Ready(record) => {
                     let parameters = AacAdtsParameters::from_asc(record.facts())?;
-                    match AacProgramElement::from_config(&self.pool, &record)? {
-                        Some(program) => Framing::AdtsProgram {
-                            parameters,
-                            program,
-                            pending: true,
-                        },
-                        None => Framing::Adts(parameters),
+                    match aac(&record, parameters) {
+                        Err(error) if retryable(error) => {
+                            self.setup = Setup::AacProgram { record, parameters };
+                            return Err(error);
+                        }
+                        result => result?,
                     }
                 }
                 BuildStep::Yield => return Ok(BuildStep::Yield),
                 BuildStep::Complete => return Ok(BuildStep::Complete),
             },
+            Setup::AacProgram { record, parameters } => {
+                if cancel.load(Ordering::Relaxed) {
+                    self.setup = Setup::Ready(None);
+                    return Err(Error::Cancelled);
+                }
+                if !work.try_charge(1) {
+                    return Ok(BuildStep::Yield);
+                }
+                aac(record, *parameters)?
+            }
             Setup::Ready(framing) => match framing.take() {
                 Some(framing) => framing,
                 None => return Ok(BuildStep::Complete),
