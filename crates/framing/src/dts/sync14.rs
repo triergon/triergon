@@ -360,22 +360,16 @@ impl Dts14SyncReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Frame::Ended(end) = self.reader.stage {
-                return Ok(Step::End(end));
-            }
-            if work.remaining() == 0 {
-                return Ok(Step::Yield);
-            }
             match &mut self.reader.stage {
+                Frame::Ended(end) => return Ok(Step::End(*end)),
+                _ if work.remaining() == 0 => return Ok(Step::Yield),
                 Frame::Header => {
                     if let Some(step) = self.read_header(work, cancel)? {
                         return Ok(step);
                     }
                 }
                 Frame::Probe => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
+                    work.take(1);
                     self.reader.stage = Frame::Body {
                         header: self.probe_header()?,
                         buffer: BudgetVec::new(&self.pool),
@@ -388,9 +382,7 @@ impl Dts14SyncReader {
                     step,
                 } => match *step {
                     BodyStep::Reserve => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         buffer.try_reserve_exact(self.limits.maximum_physical_frame_bytes)?;
                         *step = BodyStep::CopyHeader { copied: 0 };
                     }
@@ -443,9 +435,7 @@ impl Dts14SyncReader {
                         }
                     }
                     BodyStep::CheckSync => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         let normal_sync = normal_sync(&self.lookahead, self.order);
                         let bits = (buffer.len() / 2).checked_mul(14).ok_or(Error::Overflow)?;
                         let declared = header.frame_bytes.checked_mul(8).ok_or(Error::Overflow)?;
@@ -465,9 +455,7 @@ impl Dts14SyncReader {
                         }
                     }
                     BodyStep::Append { count, copied } => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         if copied < count {
                             let next = buffer.len().checked_add(1).ok_or(Error::Overflow)?;
                             check_limit(next, self.limits.maximum_physical_frame_bytes)?;
@@ -489,9 +477,7 @@ impl Dts14SyncReader {
                         }
                     }
                     BodyStep::Geometry => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         let length = buffer.len();
                         let bits = (length / 2).checked_mul(14).ok_or(Error::Overflow)?;
                         if length % 2 != 0 || bits % 8 != 0 || bits / 8 != header.frame_bytes {
@@ -544,17 +530,13 @@ impl Dts14SyncReader {
                         };
                     }
                     BodyStep::Freeze { facts } => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         let raw = freeze_whole(buffer)?;
                         self.reader.stage = Frame::Frozen { facts, raw };
                     }
                 },
                 Frame::Frozen { facts, raw } => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
+                    work.take(1);
                     let facts = *facts;
                     let unpacker = Dts14BitUnpacker::new(
                         &self.pool,
@@ -581,7 +563,6 @@ impl Dts14SyncReader {
                     self.reader.stage = Frame::Header;
                     return self.publish(ready);
                 }
-                Frame::Ended(end) => return Ok(Step::End(*end)),
             }
         }
     }

@@ -552,13 +552,9 @@ impl DtsCoreFrameReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Frame::Ended(end) = self.reader.stage {
-                return Ok(Step::End(end));
-            }
-            if work.remaining() == 0 {
-                return Ok(Step::Yield);
-            }
             match &mut self.reader.stage {
+                Frame::Ended(end) => return Ok(Step::End(*end)),
+                _ if work.remaining() == 0 => return Ok(Step::Yield),
                 Frame::Header(part) => {
                     let part = *part;
                     if let Some(step) = self.read_header(part, work, cancel)? {
@@ -567,9 +563,7 @@ impl DtsCoreFrameReader {
                 }
                 Frame::Check(part) => {
                     let part = *part;
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
+                    work.take(1);
                     self.check_header(part)?;
                 }
                 Frame::Body {
@@ -578,9 +572,7 @@ impl DtsCoreFrameReader {
                     step,
                 } => match step {
                     BodyStep::Reserve => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         buffer.try_reserve_exact(header.frame_bytes)?;
                         *step = BodyStep::Copy {
                             source: CopySource::Prefix,
@@ -660,7 +652,6 @@ impl DtsCoreFrameReader {
                         Step::End(_) => return Err(Error::Truncated),
                     }
                 }
-                Frame::Ended(end) => return Ok(Step::End(*end)),
             }
         }
     }

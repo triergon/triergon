@@ -370,22 +370,16 @@ impl DtsNormalSourceReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Frame::Ended(end) = self.reader.stage {
-                return Ok(Step::End(end));
-            }
-            if work.remaining() == 0 {
-                return Ok(Step::Yield);
-            }
             match &mut self.reader.stage {
+                Frame::Ended(end) => return Ok(Step::End(*end)),
+                _ if work.remaining() == 0 => return Ok(Step::Yield),
                 Frame::Header => {
                     if let Some(step) = self.read_header(work, cancel)? {
                         return Ok(step);
                     }
                 }
                 Frame::Probe => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
+                    work.take(1);
                     let header = self.probe()?;
                     self.reader.stage = Frame::Body {
                         header,
@@ -399,9 +393,7 @@ impl DtsNormalSourceReader {
                     step,
                 } => match *step {
                     BodyStep::Reserve => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         buffer.try_reserve_exact(self.limits.maximum_source_frame_bytes)?;
                         *step = BodyStep::CopyHeader { copied: 0 };
                     }
@@ -459,9 +451,7 @@ impl DtsNormalSourceReader {
                         }
                     }
                     BodyStep::CheckSync => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         let sync = self.packing.frame_sync(&self.lookahead)?;
                         let shortest = header.shortest_source_extent;
                         if sync && buffer.len() >= shortest {
@@ -480,9 +470,7 @@ impl DtsNormalSourceReader {
                         }
                     }
                     BodyStep::Append { count, copied } => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         if copied < count {
                             let next = buffer.len().checked_add(1).ok_or(Error::Overflow)?;
                             check_limit(next, self.limits.maximum_source_frame_bytes)?;
@@ -502,18 +490,14 @@ impl DtsNormalSourceReader {
                         }
                     }
                     BodyStep::Freeze => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         let header = *header;
                         let raw = freeze_whole(buffer)?;
                         self.reader.stage = Frame::Frozen { header, raw };
                     }
                 },
                 Frame::Frozen { header, raw } => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
+                    work.take(1);
                     let identity = DtsSourceIdentity {
                         source: self.reader.input.source(),
                         generation: self.reader.input.generation(),
@@ -540,7 +524,6 @@ impl DtsNormalSourceReader {
                     let facts = self.measure(header, &payload)?;
                     return self.publish(DtsNormalSourceFrame { payload, facts });
                 }
-                Frame::Ended(end) => return Ok(Step::End(*end)),
             }
         }
     }

@@ -357,17 +357,11 @@ impl Dts14CarrierReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Packet::Ended(end) = self.reader.stage {
-                return Ok(Step::End(end));
-            }
-            if work.remaining() == 0 {
-                return Ok(Step::Yield);
-            }
             match &mut self.reader.stage {
+                Packet::Ended(end) => return Ok(Step::End(*end)),
+                _ if work.remaining() == 0 => return Ok(Step::Yield),
                 Packet::Reserve => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
+                    work.take(1);
                     let mut buffer = BudgetVec::new(&self.pool);
                     buffer.try_reserve_exact(self.limits.maximum_packet_bytes.min(128))?;
                     self.reader.stage = Packet::Body {
@@ -410,15 +404,11 @@ impl Dts14CarrierReader {
                         }
                     }
                     BodyStep::Check => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         *step = check_boundary(buffer, &self.look, self.order, extent)?;
                     }
                     BodyStep::Append(append) => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         let Append { at, count } = *append;
                         if at < count {
                             if buffer.len() >= self.limits.maximum_packet_bytes {
@@ -452,9 +442,7 @@ impl Dts14CarrierReader {
                         next,
                         step: grow,
                     } => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         match *grow {
                             GrowStep::Reserve => {
                                 let target = buffer
@@ -489,9 +477,7 @@ impl Dts14CarrierReader {
                         }
                     }
                     BodyStep::Freeze => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         if buffer.is_empty()
                             && let Some(end) = self.source_end
                         {
@@ -509,9 +495,7 @@ impl Dts14CarrierReader {
                     }
                 },
                 Packet::Frozen { raw } => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
+                    work.take(1);
                     let raw = raw.clone();
                     // The whole words; a last byte the source ends inside stays raw.
                     let words = raw.slice(0..raw.len() - raw.len() % 2)?;
@@ -551,7 +535,6 @@ impl Dts14CarrierReader {
                     let raw = raw.clone();
                     return self.publish(raw, payload, syntax);
                 }
-                Packet::Ended(end) => return Ok(Step::End(*end)),
             }
         }
     }
