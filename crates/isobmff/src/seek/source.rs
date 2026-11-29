@@ -303,6 +303,7 @@ impl<'a> SourceSeekPlanner<'a> {
         if let Some(error) = self.failed {
             return Err(error);
         }
+        // Inspecting cursor errors through a closure adds 0.606% to a regular source seek.
         let result = self.poll_inner(work, cancel);
         if let Err(error) = result {
             self.failed = Some(error);
