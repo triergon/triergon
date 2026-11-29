@@ -20,7 +20,7 @@ use triergon_mpegts::{ParseLimits, clock::SourceTimePolicy, psi::DescriptorNames
 use triergon_playback::mp4::{Mp4IndexJob, Mp4Open, OpenLimits, OpenProgress, PlanLimits};
 use triergon_playback::probe::{Probe, ProbeProgress};
 use triergon_playback::{
-    ByteSource, Delivery, Engine, Format, Player, PlayerPolicy, Progress, Selection,
+    ByteSource, Delivery, Engine, Format, Player, PlayerPolicy, ProgramOptions, Progress, Selection,
 };
 
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mkv/observed-11.mkv");
@@ -49,10 +49,13 @@ let (engine, source) = match selected.format {
         (Engine::mp4(opened.input, index.finish()?, 1 << 20)?, opened.source)
     }
     Format::Ts(format) => {
-        let (program, policy) = (1, SourceTimePolicy::RelativeEpochZero);
-        let namespace = DescriptorNamespace::Unspecified;
-        let limits = ParseLimits::default();
-        let engine = Engine::ts(selected.input, format, program, limits, policy, namespace)?;
+        let options = ProgramOptions {
+            program: 1,
+            limits: ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace: DescriptorNamespace::Unspecified,
+        };
+        let engine = Engine::ts(selected.input, format, options)?;
         (engine, selected.source)
     }
 };
@@ -103,6 +106,10 @@ demux_pts, payload_bytes}` still describe them. Access units of TS media come
 from [`triergon-hls`](../hls/README.md) (HLS segments and progressive TS188) or
 from `triergon_mpegts::Reader`, and raw Annex B input is
 [`triergon-raw-video`](../raw-video/README.md).
+
+Transport engines take `ProgramOptions` for the selected program and its
+clock and descriptor policies. A PES startup's `BoundInput::into_player`
+takes the same options and the elementary PIDs to observe.
 
 **Two clocks.** A packet keeps its source timestamps: `PacketInfo` on a `Packet`
 reports them. The demux clock is what FFmpeg's demuxers report for the same

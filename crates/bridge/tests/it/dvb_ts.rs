@@ -7,6 +7,7 @@ use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, Wo
 use triergon_mpegts::psi::{DescriptorNamespace, PsiCrc32};
 use triergon_mpegts::stream::{FaultKind, TraceEvent, TraceFault};
 use triergon_mpegts::{PacketFormat, ParseLimits, clock::SourceTimePolicy};
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
     ByteSource, Engine, Event, Output, Player, PlayerPolicy, Progress, Selection, SourceOwner,
     TsEvent,
@@ -37,10 +38,12 @@ fn play(
     let engine = Engine::ts(
         input,
         PacketFormat::Ts188,
-        1,
-        ParseLimits::default(),
-        policy,
-        DescriptorNamespace::Dvb,
+        ProgramOptions {
+            program: 1,
+            limits: ParseLimits::default(),
+            clock: policy,
+            namespace: DescriptorNamespace::Dvb,
+        },
     )
     .unwrap();
     let source =

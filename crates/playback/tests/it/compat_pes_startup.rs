@@ -5,6 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use triergon_core::{Budget, Bytes, Error as C, InputCursor, SourceCapabilities, Time, WorkBudget};
+use triergon_playback::ProgramOptions;
 use triergon_playback::compat::pes::startup;
 use triergon_playback::{ByteSource, Source, SourceReply};
 use triergon_playback::{SourceOwner, probe::SelectedInput, *};
@@ -96,16 +97,52 @@ fn prepared_native() -> (startup::BoundInput<StartupSource>, Budget) {
 }
 
 #[test]
+fn bound_program_refuses_reserved_pids_before_playback() {
+    use compat::pes::PidSelection;
+    use triergon_mpegts::{
+        ParseLimits, clock::SourceTimePolicy, compat::pes::RegisteredCarriage,
+        psi::DescriptorNamespace, transport::pid,
+    };
+
+    let options = ProgramOptions {
+        program: 1,
+        limits: ParseLimits::default(),
+        clock: SourceTimePolicy::Unanchored,
+        namespace: DescriptorNamespace::Unspecified,
+    };
+    for pid in [pid::PAT, pid::NULL] {
+        let (input, budget) = prepared_native();
+        assert!(matches!(
+            input.into_player(
+                options,
+                &[PidSelection::registered(pid, RegisteredCarriage::Avc)],
+                Selection::All,
+                PlayerPolicy::default(),
+            ),
+            Err(Error::Invalid(
+                "selected PES PID must be between 1 and 8190"
+            ))
+        ));
+        assert_eq!(budget.used(), Budget::control_storage_bytes());
+    }
+}
+
+#[test]
 fn native_m2ts_context_uses_real_complete_window_and_positive_eof_reply() {
     let (prepared, b) = prepared_native();
     assert_eq!(prepared.context().inspected_bytes(), 576);
     let mut p = prepared
         .into_player(
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            triergon_mpegts::clock::SourceTimePolicy::Unanchored,
-            256,
-            triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: triergon_mpegts::clock::SourceTimePolicy::Unanchored,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
+            &[compat::pes::PidSelection::registered(
+                256,
+                triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            )],
             Selection::All,
             PlayerPolicy::default(),
         )
@@ -212,11 +249,16 @@ fn native_m2ts_seek_requires_new_context_and_keeps_old_output_scope() {
     let (prepared, _) = prepared_native();
     let mut p = prepared
         .into_player(
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            triergon_mpegts::clock::SourceTimePolicy::RelativeEpochZero,
-            256,
-            triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: triergon_mpegts::clock::SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
+            &[compat::pes::PidSelection::registered(
+                256,
+                triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            )],
             Selection::All,
             PlayerPolicy::default(),
         )
@@ -338,11 +380,16 @@ fn open_prefix(mut startup: startup::Startup<SequentialStartup>) -> Player<Seque
             assert_eq!(prepared.context().inspected_bytes(), 8192);
             let mut player = prepared
                 .into_player(
-                    1,
-                    triergon_mpegts::ParseLimits::default(),
-                    triergon_mpegts::clock::SourceTimePolicy::Unanchored,
-                    256,
-                    triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+                    ProgramOptions {
+                        program: 1,
+                        limits: triergon_mpegts::ParseLimits::default(),
+                        clock: triergon_mpegts::clock::SourceTimePolicy::Unanchored,
+                        namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+                    },
+                    &[compat::pes::PidSelection::registered(
+                        256,
+                        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+                    )],
                     Selection::All,
                     PlayerPolicy::default(),
                 )

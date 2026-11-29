@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error as C, InputCursor, SourceCapabilities, Step, WorkBudget};
 use triergon_framing::nal::RawAnnexBLimits;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
     SourceOwner,
     mp4::{Mp4Open, OpenLimits},
@@ -45,10 +46,12 @@ fn sequential_ts_probe_replays_owned_prefix_without_transport_rewind() {
         let engine = Engine::ts(
             input,
             PacketFormat::Ts188,
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            SourceTimePolicy::RelativeEpochZero,
-            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
         )
         .unwrap();
         let mut player = Player::new(

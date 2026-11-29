@@ -5,8 +5,9 @@ use triergon_mpegts::{
     PacketFormat, ParseLimits, clock::SourceTimePolicy, compat::pes::RegisteredCarriage,
     psi::DescriptorNamespace, stream::TraceEvent,
 };
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
-    ByteSource, ClockChoice, Event, Format, Player, PlayerPolicy, Progress, SourceOwner,
+    ByteSource, ClockChoice, Event, Format, Player, PlayerPolicy, Progress, Selection, SourceOwner,
     compat::pes::{
         Carriage, PidSelection,
         startup::{Startup, StartupStep},
@@ -46,11 +47,13 @@ fn open_program(pool: &Budget, raw: &[u8], length: usize, quantum: usize) -> Pla
             let mut player = startup
                 .finish()
                 .unwrap()
-                .into_program_player(
-                    1,
-                    ParseLimits::default(),
-                    SourceTimePolicy::Unanchored,
-                    DescriptorNamespace::Unspecified,
+                .into_player(
+                    ProgramOptions {
+                        program: 1,
+                        limits: ParseLimits::default(),
+                        clock: SourceTimePolicy::Unanchored,
+                        namespace: DescriptorNamespace::Unspecified,
+                    },
                     &[
                         PidSelection {
                             pid: 257,
@@ -61,6 +64,7 @@ fn open_program(pool: &Budget, raw: &[u8], length: usize, quantum: usize) -> Pla
                             carriage: Carriage::Registered(RegisteredCarriage::Avc),
                         },
                     ],
+                    Selection::All,
                     PlayerPolicy::default(),
                 )
                 .unwrap();

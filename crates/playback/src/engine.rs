@@ -98,6 +98,19 @@ impl TrackInfo for Track<'_> {
     }
 }
 
+/// The program, parse limits and clocks of a transport-stream playback engine.
+#[derive(Clone, Copy, Debug)]
+pub struct ProgramOptions {
+    /// Program number as carried by the PAT.
+    pub program: u16,
+    /// Transport parser and observer bounds.
+    pub limits: mpegts::ParseLimits,
+    /// How the source timestamps are anchored.
+    pub clock: SourceTimePolicy,
+    /// Descriptor namespace when it is known outside the stream.
+    pub namespace: DescriptorNamespace,
+}
+
 /// The demuxer of one container input, as a [`Player`](crate::Player) drives it.
 #[expect(
     clippy::large_enum_variant,
@@ -191,12 +204,9 @@ impl Engine {
     pub fn ts(
         input: InputCursor,
         format: mpegts::PacketFormat,
-        program: u16,
-        limits: mpegts::ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: DescriptorNamespace,
+        options: ProgramOptions,
     ) -> Result<Self> {
-        TsEngine::program(input, format, program, limits, policy, namespace).map(Self::Ts)
+        TsEngine::program(input, format, options).map(Self::Ts)
     }
 
     /// [`Self::ts`] over a sequence of entities: each entity's end is reported
@@ -205,12 +215,9 @@ impl Engine {
     pub fn ts_entities(
         input: InputCursor,
         format: mpegts::PacketFormat,
-        program: u16,
-        limits: mpegts::ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: DescriptorNamespace,
+        options: ProgramOptions,
     ) -> Result<Self> {
-        let mut engine = TsEngine::program(input, format, program, limits, policy, namespace)?;
+        let mut engine = TsEngine::program(input, format, options)?;
         engine.entities = Entities::Sequence;
         Ok(Self::Ts(engine))
     }

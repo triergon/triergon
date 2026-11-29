@@ -19,6 +19,7 @@ use triergon_mpegts::{
     compat::pes::{DemuxPacket, DemuxTimeView, PrivateAudioCarriage, RegisteredCarriage},
     psi::DescriptorNamespace,
 };
+use triergon_playback::ProgramOptions;
 use triergon_playback::compat::pes::{
     self, Carriage, PidSelection,
     startup::{Startup, StartupStep},
@@ -98,11 +99,14 @@ fn player(
     };
     let input = InputCursor::new(pool, id, caps, WINDOW)?;
     let source = SourceOwner::new(ByteSource::new(id, raw.clone(), WINDOW)?);
-    let limits = ParseLimits::default();
-    let policy = SourceTimePolicy::Unanchored;
+    let mut options = ProgramOptions {
+        program: PROGRAM,
+        limits: ParseLimits::default(),
+        clock: SourceTimePolicy::Unanchored,
+        namespace: NAMESPACE,
+    };
     let mut player = if format == PacketFormat::Ts188 {
-        let engine = pes::open(input, PROGRAM, limits, policy, NAMESPACE, selections)?;
-        // The TS188 contract includes construction through the eager player.
+        let engine = pes::open(input, options, selections)?;
         Player::new(engine, source, Selection::All, PlayerPolicy::default())?
     } else {
         let mut startup = Startup::new_m2ts_prefix(SelectedInput {
@@ -111,33 +115,21 @@ fn player(
             format: Format::Ts(format),
         })?;
         while startup.advance(&mut WorkBudget::new(WORK), &cancel)? != StartupStep::Ready {}
-        let bound = startup.finish()?;
-        if let [
-            PidSelection {
-                pid,
-                carriage: Carriage::Registered(carriage),
-            },
-        ] = selections
-        {
-            bound.into_player(
-                PROGRAM,
-                limits,
-                policy,
-                *pid,
-                *carriage,
-                Selection::All,
-                PlayerPolicy::default(),
-            )?
-        } else {
-            bound.into_program_player(
-                PROGRAM,
-                limits,
-                policy,
-                NAMESPACE,
-                selections,
-                PlayerPolicy::default(),
-            )?
+        if matches!(
+            selections,
+            [PidSelection {
+                carriage: Carriage::Registered(_),
+                ..
+            }]
+        ) {
+            options.namespace = DescriptorNamespace::Unspecified;
         }
+        startup.finish()?.into_player(
+            options,
+            selections,
+            Selection::All,
+            PlayerPolicy::default(),
+        )?
     };
     player.set_clock_view(ClockChoice::Demux)?;
     Ok(player)

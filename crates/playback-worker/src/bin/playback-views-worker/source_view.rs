@@ -18,6 +18,7 @@ mod worker {
         PacketFormat, ParseLimits, clock::SourceTimePolicy, psi::DescriptorNamespace,
         stream::TraceEvent,
     };
+    use triergon_playback::ProgramOptions;
     use triergon_playback::{
         ByteSource, ClockChoice, DemuxTimes, Engine, Event, Format, Packet, Player, PlayerPolicy,
         Progress, Selection, SourceOwner, Track, TrackKey,
@@ -183,10 +184,12 @@ mod worker {
                 Engine::ts(
                     InputCursor::new(pool, SOURCE, capabilities, WINDOW)?,
                     format,
-                    1,
-                    ParseLimits::default(),
-                    SourceTimePolicy::RelativeEpochZero,
-                    DescriptorNamespace::default(),
+                    ProgramOptions {
+                        program: 1,
+                        limits: ParseLimits::default(),
+                        clock: SourceTimePolicy::RelativeEpochZero,
+                        namespace: DescriptorNamespace::default(),
+                    },
                 )?,
                 source,
             ),
@@ -194,10 +197,12 @@ mod worker {
                 Engine::ts_entities(
                     InputCursor::new(pool, SOURCE, capabilities, WINDOW)?,
                     PacketFormat::Ts188,
-                    1,
-                    ParseLimits::default(),
-                    SourceTimePolicy::RelativeEpochZero,
-                    DescriptorNamespace::default(),
+                    ProgramOptions {
+                        program: 1,
+                        limits: ParseLimits::default(),
+                        clock: SourceTimePolicy::RelativeEpochZero,
+                        namespace: DescriptorNamespace::default(),
+                    },
                 )?,
                 source,
             ),

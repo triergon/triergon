@@ -27,6 +27,7 @@ mod worker {
         compat::pes::{PrivateAudioCarriage, RegisteredCarriage},
         psi::DescriptorNamespace,
     };
+    use triergon_playback::ProgramOptions;
     use triergon_playback::{
         ByteSource, ClockChoice, Delivery, Engine, Event, Format, Output, Player, PlayerPolicy,
         Progress, Selection, SourceOwner, TrackKey,
@@ -1174,11 +1175,13 @@ mod worker {
                 let mut startup = Startup::new(selected)?;
                 while startup.advance(&mut geometry.work(), cancel)? != StartupStep::Ready {}
                 startup.finish()?.into_player(
-                    1,
-                    limits,
-                    policy,
-                    *pid,
-                    *carriage,
+                    ProgramOptions {
+                        program: 1,
+                        limits,
+                        clock: policy,
+                        namespace: DescriptorNamespace::Unspecified,
+                    },
+                    &[PidSelection::registered(*pid, *carriage)],
                     Selection::All,
                     PlayerPolicy::default(),
                 )?
@@ -1194,10 +1197,12 @@ mod worker {
             ) if format == PacketFormat::Ts188 => {
                 let engine = pes::open(
                     selected.input,
-                    1,
-                    limits,
-                    policy,
-                    DescriptorNamespace::Unspecified,
+                    ProgramOptions {
+                        program: 1,
+                        limits,
+                        clock: policy,
+                        namespace: DescriptorNamespace::Unspecified,
+                    },
                     &[PidSelection::private_audio(*pid, *carriage)],
                 )?;
                 new_player(engine, selected.source, Selection::All, Pathway::Direct)?

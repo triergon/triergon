@@ -18,7 +18,7 @@ mod player;
 pub mod probe;
 pub mod pump;
 
-pub use engine::{Engine, Track};
+pub use engine::{Engine, ProgramOptions, Track};
 pub(crate) use event::EngineStep;
 pub use event::{DemuxTimes, Event, Packet, TsEvent};
 pub use player::{

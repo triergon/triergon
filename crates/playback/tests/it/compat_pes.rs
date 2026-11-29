@@ -4,6 +4,7 @@ use triergon_core::{Budget, Bytes, Error as C, InputCursor, SourceCapabilities, 
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
 use triergon_playback::ByteSource;
+use triergon_playback::ProgramOptions;
 use triergon_playback::{SourceOwner, *};
 
 #[test]
@@ -44,10 +45,12 @@ fn full_native_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields()
         .unwrap();
         let engine = compat::pes::open(
             input,
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            SourceTimePolicy::Unanchored,
-            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::Unanchored,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
             &[compat::pes::PidSelection::registered(pid, carriage)],
         )
         .unwrap();
@@ -127,10 +130,12 @@ fn native_carriage_refusal_keeps_source_and_is_not_a_native_codec_error() {
     .unwrap();
     let engine = compat::pes::open(
         input,
-        1,
-        triergon_mpegts::ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        ProgramOptions {
+            program: 1,
+            limits: triergon_mpegts::ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        },
         &[compat::pes::PidSelection::registered(
             256,
             RegisteredCarriage::Hevc,
@@ -212,10 +217,12 @@ fn native_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
     .unwrap();
     let engine = compat::pes::open(
         input,
-        1,
-        triergon_mpegts::ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        ProgramOptions {
+            program: 1,
+            limits: triergon_mpegts::ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        },
         &[compat::pes::PidSelection::registered(
             256,
             RegisteredCarriage::Avc,
@@ -303,10 +310,12 @@ fn private_audio_player(
     .unwrap();
     let engine = compat::pes::open(
         input,
-        1,
-        triergon_mpegts::ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        ProgramOptions {
+            program: 1,
+            limits: triergon_mpegts::ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        },
         &[compat::pes::PidSelection::private_audio(257, carriage)],
     )
     .unwrap();
@@ -464,10 +473,12 @@ fn private_audio_policy_and_pid_selection_replay_the_same_packets_after_seek() {
         };
         let engine = compat::pes::open(
             io.input,
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            SourceTimePolicy::RelativeEpochZero,
-            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
             &[selection],
         )
         .unwrap();

@@ -4,6 +4,7 @@ use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, Wo
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
 use triergon_playback::ByteSource;
+use triergon_playback::ProgramOptions;
 use triergon_playback::{SourceOwner, *};
 
 #[test]
@@ -24,10 +25,12 @@ fn real_ts_entity_transition_preserves_partial_pes_and_requires_explicit_logical
     let engine = Engine::ts_entities(
         input,
         PacketFormat::Ts188,
-        1,
-        triergon_mpegts::ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        ProgramOptions {
+            program: 1,
+            limits: triergon_mpegts::ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        },
     )
     .unwrap();
     let mut player = Player::new(

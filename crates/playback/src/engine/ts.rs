@@ -295,19 +295,23 @@ impl TsEngine {
     pub(crate) fn program(
         input: InputCursor,
         format: ts::PacketFormat,
-        program: u16,
-        limits: ts::ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: DescriptorNamespace,
+        options: crate::ProgramOptions,
     ) -> Result<Self> {
         let stream = TransportStream::new_with_namespace(
             input.budget().clone(),
             format,
-            limits,
-            program,
-            namespace,
+            options.limits,
+            options.program,
+            options.namespace,
         )?;
-        Self::from_stream(input, format, limits, policy, namespace, stream)
+        Self::from_stream(
+            input,
+            format,
+            options.limits,
+            options.clock,
+            options.namespace,
+            stream,
+        )
     }
 
     /// The source events of `program` and the demux PES of the selected
@@ -315,10 +319,7 @@ impl TsEngine {
     pub(crate) fn with_selections(
         input: InputCursor,
         format: ts::PacketFormat,
-        program: u16,
-        limits: ts::ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: DescriptorNamespace,
+        options: crate::ProgramOptions,
         selections: &[PidSelection],
     ) -> Result<Self> {
         if selections.is_empty() {
@@ -335,7 +336,7 @@ impl TsEngine {
                 "selected PES PID must be between 1 and 8190",
             ));
         }
-        let engine = Self::program(input, format, program, limits, policy, namespace)?;
+        let engine = Self::program(input, format, options)?;
         let pes_tracks = if let [selection] = selections {
             PesTracks::Inline(Some(PesTrack::new(*selection)))
         } else {
@@ -358,33 +359,6 @@ impl TsEngine {
         };
         Ok(Self {
             pes_tracks,
-            ..engine
-        })
-    }
-
-    /// The source events of `program` and the demux PES of one PID, with the
-    /// observer bound to the startup context of this input.
-    pub(crate) fn with_bound_input(
-        input: InputCursor,
-        format: ts::PacketFormat,
-        program: u16,
-        limits: ts::ParseLimits,
-        policy: SourceTimePolicy,
-        selection: PidSelection,
-        context: ts::compat::input::InputContext,
-    ) -> Result<Self> {
-        context.validate_cursor(&input)?;
-        let engine = Self::program(
-            input,
-            format,
-            program,
-            limits,
-            policy,
-            DescriptorNamespace::Unspecified,
-        )?;
-        Ok(Self {
-            pes_tracks: PesTracks::Inline(Some(PesTrack::new(selection))),
-            binding: Binding::Bound(context),
             ..engine
         })
     }

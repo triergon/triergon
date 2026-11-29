@@ -18,6 +18,7 @@ use triergon_isobmff::{Limits, Next, config::ConfigurationLimits, movie::EntryLa
 use triergon_mpegts::psi::DescriptorNamespace;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, ParseLimits, clock::SourceTimePolicy};
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
     SourceOwner,
     mp4::{Mp4Event, Mp4IndexJob, Mp4Open, Mp4Packet, OpenLimits, PlanLimits},
@@ -56,10 +57,12 @@ fn ts_player(
     let engine = Engine::ts(
         input,
         format,
-        1,
-        ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        namespace,
+        ProgramOptions {
+            program: 1,
+            limits: ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace,
+        },
     )
     .unwrap();
     let source = ByteSource::new(ID, Bytes::copy_from_slice(pool, raw).unwrap(), 512).unwrap();

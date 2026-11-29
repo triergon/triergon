@@ -5,7 +5,7 @@ pub mod startup;
 pub use triergon_mpegts::compat::pes::Carriage;
 
 use crate::engine::ts::{Delivery, TsEngine};
-use crate::{Engine, Result, TrackKey};
+use crate::{Engine, ProgramOptions, Result, TrackKey};
 use triergon_core::InputCursor;
 use triergon_mpegts::{
     PacketFormat, ParseLimits,
@@ -29,22 +29,10 @@ pub const MAXIMUM_SELECTIONS: usize = 64;
 /// `Policy` for more than [`MAXIMUM_SELECTIONS`]; allocation failures.
 pub fn open(
     input: InputCursor,
-    program: u16,
-    limits: ParseLimits,
-    policy: SourceTimePolicy,
-    namespace: DescriptorNamespace,
+    options: ProgramOptions,
     selections: &[PidSelection],
 ) -> Result<Engine> {
-    TsEngine::with_selections(
-        input,
-        PacketFormat::Ts188,
-        program,
-        limits,
-        policy,
-        namespace,
-        selections,
-    )
-    .map(Engine::Ts)
+    TsEngine::with_selections(input, PacketFormat::Ts188, options, selections).map(Engine::Ts)
 }
 
 /// The source events of one independent TS188 media segment with an in-band PAT

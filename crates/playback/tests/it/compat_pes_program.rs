@@ -10,6 +10,7 @@ use triergon_mpegts::{
     clock::SourceTimePolicy,
     compat::pes::{DemuxBoundary, DemuxPacket, PrivateAudioCarriage, RegisteredCarriage},
 };
+use triergon_playback::ProgramOptions;
 use triergon_playback::compat;
 use triergon_playback::{
     ByteSource, ClockChoice, Delivery, Engine, Event, Player, PlayerPolicy, Progress, Selection,
@@ -64,10 +65,12 @@ fn engine(
     .unwrap();
     compat::pes::open(
         input,
-        1,
-        ParseLimits::default(),
-        SourceTimePolicy::Unanchored,
-        namespace,
+        ProgramOptions {
+            program: 1,
+            limits: ParseLimits::default(),
+            clock: SourceTimePolicy::Unanchored,
+            namespace,
+        },
         selections,
     )
 }

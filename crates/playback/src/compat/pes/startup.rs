@@ -4,16 +4,15 @@
 use super::PidSelection;
 use crate::engine::ts::{Binding, TsEngine};
 use crate::{
-    Engine, Format, Player, PlayerPolicy, Result, Selection, SourceOwner, probe::SelectedInput,
+    Engine, Format, Player, PlayerPolicy, ProgramOptions, Result, Selection, SourceOwner,
+    probe::SelectedInput,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::{Source, SourceReply};
 use triergon_core::{BudgetVec, Error, InputCursor, InputRequest, InputWindow, WorkBudget};
 use triergon_mpegts::{
-    PacketFormat, ParseLimits,
-    clock::SourceTimePolicy,
+    PacketFormat,
     compat::input::{InputBootstrap, InputContext, InputStep},
-    compat::pes::RegisteredCarriage,
 };
 /// One step of a TS [`Startup`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,59 +357,16 @@ impl<S: Source> BoundInput<S> {
     ///
     /// Returns an error for a mismatched startup context, an invalid PID selection,
     /// or a storage limit.
-    pub fn into_program_player(
-        self,
-        program: u16,
-        limits: ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: triergon_mpegts::psi::DescriptorNamespace,
-        selections: &[PidSelection],
-        player_policy: PlayerPolicy,
-    ) -> Result<Player<S>> {
-        self.context.validate_cursor(&self.input)?;
-        let mut engine = TsEngine::with_selections(
-            self.input,
-            self.format,
-            program,
-            limits,
-            policy,
-            namespace,
-            selections,
-        )?;
-        engine.binding = Binding::Bound(self.context);
-        Player::new(
-            Engine::Ts(engine),
-            self.source,
-            Selection::All,
-            player_policy,
-        )
-    }
-
-    /// A player of `program` with the demux PES of `pid`, whose observer is
-    /// bound to this input's startup context.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the program, clock and player choices of one TS engine"
-    )]
     pub fn into_player(
         self,
-        program: u16,
-        limits: ParseLimits,
-        policy: SourceTimePolicy,
-        pid: u16,
-        carriage: RegisteredCarriage,
+        options: ProgramOptions,
+        selections: &[PidSelection],
         selection: Selection,
         player_policy: PlayerPolicy,
     ) -> Result<Player<S>> {
-        let engine = TsEngine::with_bound_input(
-            self.input,
-            self.format,
-            program,
-            limits,
-            policy,
-            PidSelection::registered(pid, carriage),
-            self.context,
-        )?;
+        self.context.validate_cursor(&self.input)?;
+        let mut engine = TsEngine::with_selections(self.input, self.format, options, selections)?;
+        engine.binding = Binding::Bound(self.context);
         Player::new(Engine::Ts(engine), self.source, selection, player_policy)
     }
 }

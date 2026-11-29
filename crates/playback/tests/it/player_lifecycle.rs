@@ -7,6 +7,7 @@ use triergon_core::{
 };
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
     SourceOwner,
     mp4::{Mp4IndexJob, Mp4Open, OpenLimits, OpenProgress, PlanLimits},
@@ -324,10 +325,12 @@ fn actual_queue_pressure_stops_read_and_release_resumes_whole_operation() {
         Engine::ts(
             input,
             PacketFormat::Ts188,
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            SourceTimePolicy::RelativeEpochZero,
-            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
         )
         .unwrap(),
         SourceOwner::new(source),

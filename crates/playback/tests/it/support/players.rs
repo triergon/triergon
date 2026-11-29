@@ -97,10 +97,12 @@ pub(crate) fn ts(
             Engine::ts(
                 input,
                 format,
-                1,
-                triergon_mpegts::ParseLimits::default(),
-                policy,
-                triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+                ProgramOptions {
+                    program: 1,
+                    limits: triergon_mpegts::ParseLimits::default(),
+                    clock: policy,
+                    namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+                },
             )?,
             source,
             Selection::All,
@@ -288,10 +290,12 @@ pub(crate) fn observed_ts() -> (Player<Observed>, Budget, Calls, Arc<AtomicBool>
         Engine::ts(
             input,
             PacketFormat::Ts188,
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            SourceTimePolicy::RelativeEpochZero,
-            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
         )
         .unwrap(),
         SourceOwner::new(source),
