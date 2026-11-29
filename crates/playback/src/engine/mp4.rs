@@ -25,10 +25,9 @@ use triergon_isobmff::{
     payload::{SampleReader, SourcePacket},
 };
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CachedDescription {
-    pub(crate) track: u32,
-    pub(crate) description: u32,
-    pub(crate) revision: u64,
+struct CachedDescription {
+    description: u32,
+    revision: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -72,7 +71,7 @@ pub struct Mp4Engine {
     pub(crate) progressive: Option<progressive::ProgressiveState>,
     /// The front read boundary, once a packet reached it.
     front_boundary: Option<FrontReadBoundary>,
-    pub(crate) configs: [Option<CachedDescription>; MAXIMUM_TRACKS],
+    configs: [Option<CachedDescription>; MAXIMUM_TRACKS],
     pub(crate) seek: SeekReplay,
     pub(crate) input: InputCursor,
     /// The media a demux-order replay serves from memory, until it is read.
@@ -477,7 +476,6 @@ impl Mp4Engine {
         let cfg = self.plan.tracks.as_slice()[at]
             .configuration(row.sample.description_index, revision)?;
         self.configs[at] = Some(CachedDescription {
-            track: row.track_id,
             description: row.sample.description_index,
             revision,
         });
@@ -582,10 +580,7 @@ impl Mp4Engine {
             .iter()
             .position(|t| t.snapshot.track_id == row.track_id)
             .ok_or(Error::Invalid("sample track missing"))?;
-        let changed = self.configs[at].is_none_or(|d| {
-            d.track != row.track_id || d.description != row.sample.description_index
-        });
-        if changed {
+        if self.configs[at].is_none_or(|d| d.description != row.sample.description_index) {
             return self.publish_configuration(at, &row, w);
         }
         let sequential = !self.input.capabilities().random_access;
