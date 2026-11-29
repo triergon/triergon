@@ -528,8 +528,10 @@ name = "views-worker"
 version = "0.0.0"
 dependencies = [
  "codec-worker",
+ "playback-worker",
  "triergon",
  "triergon-bitstream",
+ "triergon-bridge",
  "triergon-codec",
  "triergon-codec-aac",
  "triergon-codec-ac3",
@@ -539,10 +541,18 @@ dependencies = [
  "triergon-codec-mpeg1",
  "triergon-codec-opus",
  "triergon-core",
+ "triergon-framing",
  "triergon-harness-protocol",
  "triergon-harness-runner",
+ "triergon-hls",
+ "triergon-isobmff",
+ "triergon-matroska",
+ "triergon-mpegts",
  "triergon-pixel",
+ "triergon-playback",
+ "triergon-raw-video",
  "triergon-session",
+ "triergon-subtitles",
  "triergon-worker-entry",
 ]
 

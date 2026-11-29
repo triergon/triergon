@@ -11,8 +11,10 @@ autobins = false
 
 [dependencies]
 codec-worker = { path = "../codec-worker", optional = true }
+playback-worker = { path = "../playback-worker", optional = true }
 triergon = { path = "../triergon", features = ["matroska", "ogg", "elementary", "framing"] }
 triergon-bitstream = { path = "../bitstream", optional = true }
+triergon-bridge = { path = "../bridge", optional = true, features = ["reference-trace"] }
 triergon-codec = { path = "../codec" }
 triergon-codec-aac = { path = "../codec-aac" }
 triergon-codec-ac3 = { path = "../codec-ac3" }
@@ -22,13 +24,34 @@ triergon-codec-hevc = { path = "../codec-hevc" }
 triergon-codec-mpeg1 = { path = "../codec-mpeg1", optional = true }
 triergon-codec-opus = { path = "../codec-opus", optional = true }
 triergon-core = { path = "../core", optional = true }
+triergon-framing = { path = "../framing", optional = true }
 triergon-harness-protocol = { path = "../harness-protocol" }
 triergon-harness-runner = { path = "../harness-runner" }
+triergon-hls = { path = "../hls", optional = true }
+triergon-isobmff = { path = "../isobmff", optional = true }
+triergon-matroska = { path = "../matroska", optional = true }
+triergon-mpegts = { path = "../mpegts", optional = true }
 triergon-pixel = { path = "../pixel" }
+triergon-playback = { path = "../playback", optional = true, features = ["reference-trace"] }
+triergon-raw-video = { path = "../raw-video", optional = true }
 triergon-session = { path = "../session", features = ["codecs"] }
+triergon-subtitles = { path = "../subtitles", optional = true }
 triergon-worker-entry = { path = "../worker-entry" }
 
 [features]
+playback-views = [
+    "dep:playback-worker",
+    "dep:triergon-core",
+    "dep:triergon-bridge",
+    "dep:triergon-framing",
+    "dep:triergon-hls",
+    "dep:triergon-isobmff",
+    "dep:triergon-matroska",
+    "dep:triergon-mpegts",
+    "dep:triergon-playback",
+    "dep:triergon-raw-video",
+    "dep:triergon-subtitles",
+]
 play = ["dep:triergon-core", "triergon/playback", "triergon/codecs", "triergon/render", "triergon/isobmff", "triergon/mpegts"]
 views = ["dep:codec-worker", "triergon-codec/reference-trace", "dep:triergon-bitstream", "dep:triergon-codec-mpeg1", "dep:triergon-codec-opus", "dep:triergon-core", "triergon/codecs", "triergon/framing", "triergon/render", "triergon-codec-h264/inspect"]
 
@@ -41,6 +64,11 @@ required-features = ["views"]
 name = "play-views-worker"
 path = "src/bin/play-views-worker/main.rs"
 required-features = ["play"]
+
+[[bin]]
+name = "playback-views-worker"
+path = "src/bin/playback-views-worker/main.rs"
+required-features = ["playback-views"]
 
 [lints]
 workspace = true

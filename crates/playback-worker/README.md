@@ -38,8 +38,9 @@ A capsule is `SMVCL001`, one operation byte (0 startup, 1 seek after discovery,
 MP4 range inputs under `.research/`. In the `mkv-audio-`, `mp4-forward-`, `ts-program-`
 and `raw-video-` families `trace` prints one line per packet.
 
-The `views` feature builds the `playback-views-worker` sources in
-[`views-worker`](../views-worker). This executable is the candidate of
+[`views-worker`](../views-worker) builds `playback-views-worker` with its
+`playback-views` feature. The `views` feature in this package exposes the same
+executable. It is the candidate of
 the features that compare the public views of `triergon-playback`, `triergon-hls`,
 `triergon-raw-video` and `triergon-bridge`: probing (`probe-`, `probe-lifecycle-`),
 source views (`source-view-`), player delivery, selection, catalogues, MP4 seeks and
