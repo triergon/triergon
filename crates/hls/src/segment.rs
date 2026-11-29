@@ -1113,10 +1113,7 @@ mod tests {
                 &AtomicBool::new(false),
                 fixture.len()
             ),
-            Err(Error::Limit {
-                requested: 2,
-                maximum: 1
-            })
+            Err(Error::Policy("HLS segment source event count"))
         ));
         assert!(transport.pending.is_none());
     }

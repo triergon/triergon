@@ -164,11 +164,7 @@ impl<S: Source, const PROGRESSIVE: bool> Transport<S, PROGRESSIVE> {
         if !PROGRESSIVE {
             self.events = self.events.checked_add(count).ok_or(Error::Overflow)?;
             if self.events > self.maximum_events {
-                return Err(Error::Limit {
-                    requested: usize::try_from(self.maximum_events + 1)
-                        .map_err(|_| Error::Overflow)?,
-                    maximum: usize::try_from(self.maximum_events).map_err(|_| Error::Overflow)?,
-                });
+                return Err(event_count_limit());
             }
         }
         Ok(())
@@ -182,6 +178,12 @@ impl<S: Source, const PROGRESSIVE: bool> Drop for Transport<S, PROGRESSIVE> {
             self.source.abort();
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn event_count_limit() -> Error {
+    Error::Policy("HLS segment source event count")
 }
 
 // The cursor's hard limit takes precedence over token mismatches. The narrower
