@@ -292,13 +292,13 @@ pub(crate) fn parse_slice_header(
             return Err(inval("disable_deblocking_filter_idc"));
         }
         if disable_deblocking_filter_idc != 1 {
-            slice_alpha_c0_offset = r.se().wrapping_mul(2);
-            slice_beta_offset = r.se().wrapping_mul(2);
-            if !(-12..=12).contains(&slice_alpha_c0_offset)
-                || !(-12..=12).contains(&slice_beta_offset)
-            {
+            let alpha_div2 = r.se();
+            let beta_div2 = r.se();
+            if !(-6..=6).contains(&alpha_div2) || !(-6..=6).contains(&beta_div2) {
                 return Err(inval("slice_alpha/beta_offset_div2"));
             }
+            slice_alpha_c0_offset = alpha_div2 * 2;
+            slice_beta_offset = beta_div2 * 2;
         }
     }
     if r.overrun() {
@@ -454,4 +454,59 @@ fn read_prediction_weights(
         entries: w,
         log2_denom: [luma_log2_wd, chroma_log2_wd],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ps::{parse_pps, parse_sps};
+
+    #[test]
+    fn deblocking_offsets_must_fit_before_scaling() {
+        // Each buffer carries the eight bytes of padding the reader's window loads.
+        let sps = [66, 0, 30, 0xda, 0x79, 0, 0, 0, 0, 0, 0, 0, 0];
+        let sps = parse_sps(&mut BitReader::with_end(&sps, 40)).unwrap();
+        // CAVLC, with deblocking_filter_control_present_flag set.
+        let pps = [0xce, 0x3c, 0x80, 0, 0, 0, 0, 0, 0, 0, 0];
+        let pps = parse_pps(&mut BitReader::with_end(&pps, 24), &[]).unwrap();
+        assert!(pps.deblocking_filter_control_present);
+        let prefix = Prefix {
+            first_mb: 0,
+            slice_type: SliceType::I,
+            pps_id: 0,
+        };
+        let nal = NalHeader {
+            nal_ref_idc: 0,
+            nal_unit_type: 1,
+        };
+
+        let parse = |alpha: i32, beta: i32| {
+            let mut bits = String::from("000011"); // frame_num, slice_qp_delta, filter idc
+            for value in [alpha, beta] {
+                let code = 2 * u64::from(value.unsigned_abs()) + u64::from(value <= 0);
+                bits.push_str(&"0".repeat(code.ilog2() as usize));
+                bits.push_str(&format!("{code:b}"));
+            }
+            let mut data = [0; 18];
+            for (i, bit) in bits.bytes().enumerate() {
+                data[i / 8] |= (bit - b'0') << (7 - i % 8);
+            }
+            parse_slice_header(
+                &mut BitReader::with_end(&data, bits.len()),
+                prefix,
+                nal,
+                &sps,
+                &pps,
+            )
+            .map(|h| (h.slice_alpha_c0_offset, h.slice_beta_offset))
+        };
+
+        assert_eq!(parse(-6, 6), Ok((-12, 12)));
+        for (alpha, beta) in [(i32::MAX, 0), (0, i32::MAX)] {
+            assert_eq!(
+                parse(alpha, beta),
+                Err(DecodeError::Invalid("slice_alpha/beta_offset_div2"))
+            );
+        }
+    }
 }
