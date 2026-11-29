@@ -438,10 +438,6 @@ impl Plan {
         lookups.get(start..end).unwrap_or_default()
     }
 
-    fn feature_index(&self, table: usize, tag: &[u8; 4]) -> Option<u16> {
-        self.feature(tag).and_then(|f| f.index[table])
-    }
-
     /// Chooses glyph classes, substitution and positioning as HarfBuzz's planner.
     fn decide(&mut self, face: &Face<'_>) {
         let fraction = self.one_mask(b"frac");
@@ -455,7 +451,7 @@ impl Plan {
             });
         self.rtlm_mask = self.one_mask(b"rtlm");
         self.kern_mask = self.mask(b"kern").0;
-        let has_gpos_kern = self.feature_index(1, b"kern").is_some();
+        let has_gpos_kern = self.feature(b"kern").is_some_and(|f| f.index[1].is_some());
         let disable_gpos = self
             .shaper
             .gpos_tag()

@@ -616,7 +616,7 @@ impl Buffer {
         self.info.as_slice().get(self.idx + offset)
     }
 
-    /// The output glyph at `i`.
+    /// The output glyph at `i`, or the input glyph before an output pass.
     pub(crate) fn out_info(&self, i: usize) -> &Info {
         if self.output == Output::Separate {
             &self.out.as_slice()[i]
@@ -658,13 +658,9 @@ impl Buffer {
         }
     }
 
-    pub(crate) fn lookahead_len(&self) -> usize {
-        self.len() - self.idx
-    }
-
-    /// The glyph `i` of the backtrack: the output when writing one, else the input.
-    pub(crate) fn backtrack_info(&self, i: usize) -> &Info {
-        self.out_info(i)
+    /// The output so far and the input that remains.
+    pub(crate) fn sequence_len(&self) -> usize {
+        self.backtrack_len() + (self.len() - self.idx)
     }
 
     pub(crate) fn clear_output(&mut self) {

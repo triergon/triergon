@@ -302,7 +302,7 @@ impl<'a, 'b> Apply<'a, 'b> {
         while i > 0 {
             i -= 1;
             self.buffer.charge(1)?;
-            let info = *self.buffer.backtrack_info(i);
+            let info = *self.buffer.out_info(i);
             match self.outcome(m, &info, value) {
                 Outcome::Match => return Ok(Some(i)),
                 Outcome::NotMatch => return Ok(None),
@@ -548,7 +548,7 @@ impl<'a, 'b> Apply<'a, 'b> {
             if index >= count {
                 continue;
             }
-            let orig_len = self.buffer.backtrack_len() + self.buffer.lookahead_len();
+            let orig_len = self.buffer.sequence_len();
             if self.positions[index] >= orig_len {
                 continue;
             }
@@ -556,7 +556,7 @@ impl<'a, 'b> Apply<'a, 'b> {
             if !self.recurse(lookup)? {
                 continue;
             }
-            let new_len = self.buffer.backtrack_len() + self.buffer.lookahead_len();
+            let new_len = self.buffer.sequence_len();
             let mut delta = new_len as isize - orig_len as isize;
             if delta == 0 {
                 continue;
