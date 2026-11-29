@@ -52,6 +52,40 @@ impl Drop for Output {
 }
 
 #[test]
+fn case_report_preserves_the_ordered_wire_fields() {
+    let entities = Value::strings(["first", "second"]);
+    let row = CaseReport {
+        id: "sample",
+        profile: Value::str("native"),
+        reference_worker: Some("comparison"),
+        reference: Value::Null,
+        measurement: Some(("measurement", Value::Null)),
+        input: Some(CaseInput {
+            sha256: "input-digest",
+            entities: Some(&entities),
+            candidate: Some("candidate"),
+            operation: Value::str("fold"),
+        }),
+        parity: Value::str("observed"),
+        unmeasured: Some(Value::strings(["rss"])),
+        timing: Some(MeasurementFile {
+            name: "measurements/0000-timing.json".into(),
+            sha256: "timing-digest".into(),
+        }),
+    };
+    assert_eq!(
+        json::observations(&row.into_value()),
+        concat!(
+            r#"{"id":"sample","profile":"native","reference_worker":"comparison","reference":null,"#,
+            r#""measurement_worker":"measurement","measurement_reference":null,"input_sha256":"input-digest","#,
+            r#""input_entities":["first","second"],"candidate_worker":"candidate","operation":"fold","#,
+            r#""parity":"observed","not_measured":["rss"],"timing":{"raw":"measurements/0000-timing.json","#,
+            r#""raw_sha256":"timing-digest"}}"#,
+        )
+    );
+}
+
+#[test]
 fn measured_checkpoint_keeps_samples_separate_and_checks_their_digest() {
     let output = Output::new();
     fs::create_dir(output.0.join("measurements")).unwrap();
@@ -67,11 +101,15 @@ fn measured_checkpoint_keeps_samples_separate_and_checks_their_digest() {
         ("id", Value::str("sample")),
         (
             "timing",
-            store_measurement(&output.0, 0, "timing", &timing).unwrap(),
+            store_measurement(&output.0, 0, "timing", &timing)
+                .unwrap()
+                .into_value(),
         ),
         (
             "memory",
-            store_measurement(&output.0, 0, "memory", &memory).unwrap(),
+            store_measurement(&output.0, 0, "memory", &memory)
+                .unwrap()
+                .into_value(),
         ),
     ]);
     let checkpoint = Value::object([

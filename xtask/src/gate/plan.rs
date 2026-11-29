@@ -470,6 +470,91 @@ pub(super) fn items(
     items
 }
 
+struct Example {
+    codec: &'static str,
+    example: &'static str,
+    feature: Option<&'static str>,
+    nightly: bool,
+}
+
+/// The shell steps of the gate. The recorded argv preserves each script's spacing
+/// and the order of its positional arguments.
+enum Shell<'a> {
+    InstallExample {
+        directory: &'a str,
+        source: &'a str,
+        destination: &'a str,
+        cargo: Vec<String>,
+    },
+    BuildExamples {
+        directory: &'a str,
+        release: &'a str,
+        target: &'a str,
+        examples: &'a [Example],
+    },
+    SessionReference(&'a str),
+}
+
+impl Shell<'_> {
+    fn arguments(self) -> Vec<String> {
+        let mut command = owned(&["sh", "-c"]);
+        match self {
+            Self::InstallExample { directory, source, destination, cargo } => {
+                command.extend(owned(&[
+                    r#"dir=$1 from=$2 to=$3; shift 3; mkdir -p -- "$dir" && "$@" && cp -- "$from" "$to""#,
+                    "codec-example",
+                    directory,
+                    source,
+                    destination,
+                ]));
+                command.extend(cargo);
+            }
+            Self::BuildExamples { directory, release, target, examples } => {
+                use std::fmt::Write as _;
+
+                let mut script = format!("mkdir -p {directory}");
+                for Example { codec, example, feature, nightly } in examples {
+                    script.push_str(" && cargo");
+                    if *nightly {
+                        write!(script, " +{}", crate::NIGHTLY).unwrap();
+                    }
+                    write!(script, " build --release --locked {target} ").unwrap();
+                    if *nightly {
+                        script.push_str("--target-dir target/nightly ");
+                    }
+                    write!(script, "-p triergon-codec-{codec}").unwrap();
+                    if let Some(feature) = feature {
+                        write!(script, " --features {feature}").unwrap();
+                    }
+                    write!(script, " --example {example}").unwrap();
+                }
+                let nightly_release = release.replacen("target/", "target/nightly/", 1);
+                for Example { codec, example, nightly, .. } in examples {
+                    let source = if *nightly { &nightly_release } else { release };
+                    write!(
+                        script,
+                        " && cp {source}/examples/{example} {directory}/codec-{codec}-decode"
+                    )
+                    .unwrap();
+                }
+                command.push(script);
+            }
+            Self::SessionReference(output) => command.extend(owned(&[
+                r#"set -e; export PKG_CONFIG_LIBDIR="$PWD/.research/reference-decode/install/lib/pkgconfig"; "${CC:-cc}" -O2 -Wall -Wextra -Werror harness/reference_session.c $(pkg-config --static --cflags --libs libavformat libavcodec libavfilter libavutil libswscale libswresample) -o "$1""#,
+                "build-session-reference",
+                output,
+            ])),
+        }
+        command
+    }
+}
+
+struct CodecGradeWorkers<'a> {
+    candidate: &'a str,
+    candidate_for: Option<&'a str>,
+    reference: &'a str,
+}
+
 /// What every item of one plan shares.
 struct Plan<'a> {
     /// The directory every step writes under.
@@ -854,17 +939,13 @@ impl Plan<'_> {
         if let Some(feature) = feature {
             cargo.extend(owned(&["--features", feature]));
         }
-        let mut command = owned(&[
-            "sh",
-            "-c",
-            r#"dir=$1 from=$2 to=$3; shift 3; mkdir -p -- "$dir" && "$@" && cp -- "$from" "$to""#,
-            "codec-example",
-            bin,
-            &format!("{release}/examples/{example}"),
-            &format!("{bin}/{name}"),
-        ]);
-        command.extend(cargo);
-        command
+        Shell::InstallExample {
+            directory: bin,
+            source: &format!("{release}/examples/{example}"),
+            destination: &format!("{bin}/{name}"),
+            cargo,
+        }
+        .arguments()
     }
 
     fn codec_grade(
@@ -875,6 +956,29 @@ impl Plan<'_> {
         bin: &str,
         options: &[&str],
     ) -> Step {
+        self.codec_grade_with(
+            name,
+            manifest,
+            grade_lanes,
+            bin,
+            CodecGradeWorkers {
+                candidate: &self.codec_worker(),
+                candidate_for: None,
+                reference: DECODE_REFERENCE,
+            },
+            options,
+        )
+    }
+
+    fn codec_grade_with(
+        &self,
+        name: &str,
+        manifest: &str,
+        lanes: &str,
+        bin: &str,
+        workers: CodecGradeWorkers<'_>,
+        options: &[&str],
+    ) -> Step {
         let run = format!("{}/{name}.jsonl", self.out);
         let mut command = xtask(&[
             "codecs",
@@ -882,7 +986,7 @@ impl Plan<'_> {
             "--manifest",
             manifest,
             "--lanes",
-            grade_lanes,
+            lanes,
             "--root",
             ".",
             "--bin",
@@ -892,12 +996,12 @@ impl Plan<'_> {
             "--ffprobe",
             &format!("{FFMPEG_BIN}/ffprobe"),
             "--codec-worker",
-            &self.codec_worker(),
-            "--reference",
-            DECODE_REFERENCE,
-            "--out",
-            &run,
+            workers.candidate,
         ]);
+        if let Some(candidate) = workers.candidate_for {
+            command.extend(owned(&["--codec-worker-for", candidate]));
+        }
+        command.extend(owned(&["--reference", workers.reference, "--out", &run]));
         command.extend(owned(options));
         step(name, Stage::Timing, Placement::Free, command)
     }
@@ -921,15 +1025,26 @@ impl Plan<'_> {
     fn video_codecs(&self) -> Item {
         let (out, release) = (self.out, self.release);
         let bin = format!("{out}/codec-bin");
-        let cargo_target = self.cross_target().join(" ");
-        let mut build = owned(&["sh", "-c"]);
-        build.push(format!(
-            "mkdir -p {bin} && \
-             cargo build --release --locked {cargo_target} -p triergon-codec-h264 --features reference-trace --example decode_h264 && \
-             cargo build --release --locked {cargo_target} -p triergon-codec-hevc --features reference-trace --example decode_hevc && \
-             cp {release}/examples/decode_h264 {bin}/codec-h264-decode && \
-             cp {release}/examples/decode_hevc {bin}/codec-hevc-decode"
-        ));
+        let build = Shell::BuildExamples {
+            directory: &bin,
+            release,
+            target: &self.cross_target().join(" "),
+            examples: &[
+                Example {
+                    codec: "h264",
+                    example: "decode_h264",
+                    feature: Some("reference-trace"),
+                    nightly: false,
+                },
+                Example {
+                    codec: "hevc",
+                    example: "decode_hevc",
+                    feature: Some("reference-trace"),
+                    nightly: false,
+                },
+            ],
+        }
+        .arguments();
         let stable = lanes::item(&self.lanes, "codecs")
             .filter(|lane| *lane != "hevc-simd")
             .collect::<Vec<_>>()
@@ -1048,21 +1163,32 @@ impl Plan<'_> {
     fn audio_codecs(&self) -> Item {
         let (out, release) = (self.out, self.release);
         let audio_bin = format!("{out}/codec-audio-bin");
-        let nightly_release = release.replacen("target/", "target/nightly/", 1);
-        let nightly = crate::NIGHTLY;
-        let cargo_target = self.cross_target().join(" ");
-        let mut build = owned(&["sh", "-c"]);
-        build.push(format!(
-            "mkdir -p {audio_bin} && \
-             cargo +{nightly} build --release --locked {cargo_target} --target-dir target/nightly \
-               -p triergon-codec-aac --features simd --example decode_aac && \
-             cargo build --release --locked {cargo_target} -p triergon-codec-ac3 --example decode_ac3 && \
-             cargo build --release --locked {cargo_target} -p triergon-codec-dca --example decode_dts && \
-             cp {nightly_release}/examples/decode_aac {audio_bin}/codec-aac-decode && \
-             cp {release}/examples/decode_ac3 {audio_bin}/codec-ac3-decode && \
-             cp {release}/examples/decode_dts {audio_bin}/codec-dca-decode"
-        ));
-        let audio_run = format!("{out}/codecs-audio-grade.jsonl");
+        let build = Shell::BuildExamples {
+            directory: &audio_bin,
+            release,
+            target: &self.cross_target().join(" "),
+            examples: &[
+                Example {
+                    codec: "aac",
+                    example: "decode_aac",
+                    feature: Some("simd"),
+                    nightly: true,
+                },
+                Example {
+                    codec: "ac3",
+                    example: "decode_ac3",
+                    feature: None,
+                    nightly: false,
+                },
+                Example {
+                    codec: "dca",
+                    example: "decode_dts",
+                    feature: None,
+                    nightly: false,
+                },
+            ],
+        }
+        .arguments();
         let (variants, standard): (Vec<_>, Vec<_>) = lanes::item(&self.lanes, "codecs-audio")
             .partition(|lane| crate::codecs::correctness::variant_manifest(lane).is_some());
         let audio = standard
@@ -1076,47 +1202,19 @@ impl Plan<'_> {
             weight: 1,
             steps: vec![
                 step("codec-audio-bin", Stage::Timing, Placement::Free, build),
-                step(
+                self.codec_grade_with(
                     "codecs-audio-grade",
-                    Stage::Timing,
-                    Placement::Free,
-                    xtask(&[
-                        "codecs",
-                        "grade",
-                        "--manifest",
-                        crate::codecs::derived::MANIFEST,
-                        "--lanes",
-                        &audio,
-                        "--root",
-                        ".",
-                        "--bin",
-                        &audio_bin,
-                        "--ffmpeg",
-                        &format!("{FFMPEG_BIN}/ffmpeg"),
-                        "--ffprobe",
-                        &format!("{FFMPEG_BIN}/ffprobe"),
-                        "--codec-worker",
-                        &self.codec_worker(),
-                        "--codec-worker-for",
-                        &self.aac_worker(),
-                        "--reference",
-                        "target/harness/ffmpeg-decode-worker",
-                        "--out",
-                        &audio_run,
-                    ]),
+                    CORRECTNESS,
+                    &audio,
+                    &audio_bin,
+                    CodecGradeWorkers {
+                        candidate: &self.codec_worker(),
+                        candidate_for: Some(&self.aac_worker()),
+                        reference: DECODE_REFERENCE,
+                    },
+                    &[],
                 ),
-                step(
-                    "codecs-audio-summary",
-                    Stage::Timing,
-                    Placement::Free,
-                    xtask(&[
-                        "codecs",
-                        "summarize",
-                        &audio_run,
-                        &format!("{out}/codecs-audio-summary.json"),
-                        "--require-pass",
-                    ]),
-                ),
+                self.codec_summary("codecs-audio-summary", "codecs-audio-grade"),
                 step(
                     "codec-audio-bin-default",
                     Stage::Timing,
@@ -1369,13 +1467,7 @@ impl Plan<'_> {
                     "codec-session-reference-bin",
                     Stage::Timing,
                     Placement::Free,
-                    owned(&[
-                        "sh",
-                        "-c",
-                        r#"set -e; export PKG_CONFIG_LIBDIR="$PWD/.research/reference-decode/install/lib/pkgconfig"; "${CC:-cc}" -O2 -Wall -Wextra -Werror harness/reference_session.c $(pkg-config --static --cflags --libs libavformat libavcodec libavfilter libavutil libswscale libswresample) -o "$1""#,
-                        "build-session-reference",
-                        &format!("{bin}/reference-session"),
-                    ]),
+                    Shell::SessionReference(&format!("{bin}/reference-session")).arguments(),
                 ),
                 self.codec_grade("codecs-session-grade", CORRECTNESS, &selected, &bin, &[]),
                 self.codec_summary("codecs-session-summary", "codecs-session-grade"),
@@ -1402,32 +1494,17 @@ impl Plan<'_> {
                 "harness/codecs/play-workloads.json",
             ]),
             steps: vec![
-                step(
+                self.codec_grade_with(
                     grade,
-                    Stage::Timing,
-                    Placement::Free,
-                    xtask(&[
-                        "codecs",
-                        "grade",
-                        "--manifest",
-                        "harness/codecs/play-manifest.json",
-                        "--lanes",
-                        &selected,
-                        "--root",
-                        ".",
-                        "--bin",
-                        self.release,
-                        "--ffmpeg",
-                        &format!("{FFMPEG_BIN}/ffmpeg"),
-                        "--ffprobe",
-                        &format!("{FFMPEG_BIN}/ffprobe"),
-                        "--codec-worker",
-                        &format!("{}/play-views-worker", self.release),
-                        "--reference",
-                        "target/harness/ffmpeg-play-views-worker",
-                        "--out",
-                        &format!("{}/{grade}.jsonl", self.out),
-                    ]),
+                    "harness/codecs/play-manifest.json",
+                    &selected,
+                    self.release,
+                    CodecGradeWorkers {
+                        candidate: &format!("{}/play-views-worker", self.release),
+                        candidate_for: None,
+                        reference: "target/harness/ffmpeg-play-views-worker",
+                    },
+                    &[],
                 ),
                 self.codec_summary("codecs-play-summary", grade),
             ],

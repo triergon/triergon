@@ -834,12 +834,26 @@ fn publish(
     result.map_err(|error| format!("{}: {error}", destination.display()))
 }
 
+struct MeasurementFile {
+    name: String,
+    sha256: String,
+}
+
+impl MeasurementFile {
+    fn into_value(self) -> Value {
+        Value::object([
+            ("raw", Value::str(self.name)),
+            ("raw_sha256", Value::str(self.sha256)),
+        ])
+    }
+}
+
 fn store_measurement(
     output: &Path,
     case: usize,
     kind: &str,
     measurement: &Value,
-) -> Result<Value, String> {
+) -> Result<MeasurementFile, String> {
     let name = format!("measurements/{case:04}-{kind}.json");
     let path = output.join(&name);
     let data = json::observations(measurement) + "\n";
@@ -849,10 +863,10 @@ fn store_measurement(
         .open(&path)
         .and_then(|mut file| file.write_all(data.as_bytes()))
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Value::object([
-        ("raw", Value::str(name)),
-        ("raw_sha256", Value::str(sha256::hex(data.as_bytes()))),
-    ]))
+    Ok(MeasurementFile {
+        name,
+        sha256: sha256::hex(data.as_bytes()),
+    })
 }
 
 /// Stream canonical report JSON for callers with a canonical output format.
@@ -1080,6 +1094,60 @@ pub(crate) fn collect(
     collect_with_inputs(root, options, controls, None)
 }
 
+struct CaseReport<'a> {
+    id: &'a str,
+    profile: Value,
+    reference_worker: Option<&'a str>,
+    reference: Value,
+    measurement: Option<(&'a str, Value)>,
+    input: Option<CaseInput<'a>>,
+    parity: Value,
+    unmeasured: Option<Value>,
+    timing: Option<MeasurementFile>,
+}
+
+struct CaseInput<'a> {
+    sha256: &'a str,
+    entities: Option<&'a Value>,
+    candidate: Option<&'a str>,
+    operation: Value,
+}
+
+impl CaseReport<'_> {
+    fn into_value(self) -> Value {
+        let mut fields = vec![("id", Value::str(self.id)), ("profile", self.profile)];
+        fields.extend(
+            self.reference_worker
+                .map(|name| ("reference_worker", Value::str(name))),
+        );
+        fields.push(("reference", self.reference));
+        if let Some((name, reference)) = self.measurement {
+            fields.extend([
+                ("measurement_worker", Value::str(name)),
+                ("measurement_reference", reference),
+            ]);
+        }
+        if let Some(input) = self.input {
+            fields.push(("input_sha256", Value::str(input.sha256)));
+            fields.extend(
+                input
+                    .entities
+                    .map(|entities| ("input_entities", entities.clone())),
+            );
+            fields.extend(
+                input
+                    .candidate
+                    .map(|name| ("candidate_worker", Value::str(name))),
+            );
+            fields.push(("operation", input.operation));
+        }
+        fields.push(("parity", self.parity));
+        fields.extend(self.unmeasured.map(|value| ("not_measured", value)));
+        fields.extend(self.timing.map(|file| ("timing", file.into_value())));
+        object(fields)
+    }
+}
+
 fn collect_with_inputs(
     root: &Path,
     options: &Options,
@@ -1220,27 +1288,11 @@ fn collect_with_inputs(
     for case in cases {
         let id = s(case, "id").unwrap_or_default().to_owned();
         let mut timed: Option<(PathBuf, PathBuf, Operation)> = None;
-        let mut row = vec![
-            ("id", Value::str(&id)),
-            (
-                "profile",
-                case.get("profile").cloned().unwrap_or(Value::Null),
-            ),
-        ];
+        let mut input = None;
+        let mut timing_file = None;
         let selected = selected_operation(case, &contract, &identity)?;
         let rule = selected.rule;
-        if let Some(name) = selected.reference_worker {
-            row.push(("reference_worker", Value::str(name)));
-        }
         let reference = root.join(s(&selected.reference, "path").unwrap_or_default());
-        row.push(("reference", reference_summary(&selected.reference)));
-        if let Some(name) = selected.measurement_worker {
-            row.push(("measurement_worker", Value::str(name)));
-            row.push((
-                "measurement_reference",
-                reference_summary(&selected.measured),
-            ));
-        }
         let measured = root.join(s(&selected.measured, "path").unwrap_or_default());
         if ((options.benchmark && !unmeasured.skips(&id, "timing"))
             || (options.memory && !unmeasured.skips(&id, "memory")))
@@ -1275,12 +1327,12 @@ fn collect_with_inputs(
             Value::object([("status", Value::str(status))])
         } else if let Some(prefix) = &worker_operation {
             let arguments = resolved_case_arguments(&corpus, case, case_arguments(case))?;
-            row.push(("input_sha256", Value::str(sha)));
-            if let Some(entities) = case.get("entities") {
-                row.push(("input_entities", entities.clone()));
-            }
-            row.push(("candidate_worker", Value::str(&candidate_name)));
-            row.push(("operation", selected.operation));
+            input = Some(CaseInput {
+                sha256: sha,
+                entities: case.get("entities"),
+                candidate: Some(&candidate_name),
+                operation: selected.operation,
+            });
             let run = Run {
                 root,
                 candidate: &candidate,
@@ -1339,14 +1391,18 @@ fn collect_with_inputs(
                 unpinned(ran, &contract, &id, &target)
             }
         } else {
-            row.push(("input_sha256", Value::str(sha)));
+            input = Some(CaseInput {
+                sha256: sha,
+                entities: None,
+                candidate: None,
+                operation: selected.operation,
+            });
             let seek = case
                 .get("seek_target_ns")
                 .filter(|v| **v != Value::Null)
                 .cloned();
             let catalogue = contract_id.as_deref() == Some("matroska-segment-metadata");
             let colour = contract_id.as_deref() == Some("matroska-colour");
-            row.push(("operation", selected.operation));
             let run = Run {
                 root,
                 candidate: &candidate,
@@ -1418,13 +1474,10 @@ fn collect_with_inputs(
             None => println!("{id} {}", s(&parity, "status").unwrap_or_default()),
         }
         let passed = s(&parity, "status") == Some("pass");
-        row.push(("parity", parity));
-        let causes = unmeasured.annotation(&id);
-        if unmeasured.causes(&id).next().is_some() {
-            for (bound, cause) in unmeasured.causes(&id) {
-                println!("{id}: {bound} not measured: {cause}");
-            }
-            row.push(("not_measured", causes));
+        let mut causes = unmeasured.causes(&id).peekable();
+        let unmeasured_report = causes.peek().is_some().then(|| unmeasured.annotation(&id));
+        for (bound, cause) in causes {
+            println!("{id}: {bound} not measured: {cause}");
         }
         if let (true, Some((measured, input, operation))) = (passed, timed) {
             let reference = options.baseline_worker.clone().unwrap_or(measured);
@@ -1444,10 +1497,12 @@ fn collect_with_inputs(
                         )
                     },
                 )?;
-                row.push((
+                timing_file = Some(store_measurement(
+                    &options.output,
+                    rows.len(),
                     "timing",
-                    store_measurement(&options.output, rows.len(), "timing", &timing)?,
-                ));
+                    &timing,
+                )?);
             }
             if options.memory && !unmeasured.skips(&id, "memory") {
                 use super::bounds::Bound;
@@ -1489,11 +1544,27 @@ fn collect_with_inputs(
                         },
                     )?;
                     store_measurement(&options.output, index, "memory", &memory)
+                        .map(MeasurementFile::into_value)
                 });
                 memory_jobs.push((index, job));
             }
         }
-        rows.push(object(row));
+        rows.push(
+            CaseReport {
+                id: &id,
+                profile: case.get("profile").cloned().unwrap_or(Value::Null),
+                reference_worker: selected.reference_worker,
+                reference: reference_summary(&selected.reference),
+                measurement: selected
+                    .measurement_worker
+                    .map(|name| (name, reference_summary(&selected.measured))),
+                input,
+                parity,
+                unmeasured: unmeasured_report,
+                timing: timing_file,
+            }
+            .into_value(),
+        );
         // Workspace parity also runs corpora with thousands of cases. Their
         // progress is logged per case, so rewrite the accumulated JSON in batches.
         if optional.is_none() || rows.len().is_multiple_of(64) || rows.len() == cases.len() {
