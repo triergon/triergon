@@ -235,13 +235,7 @@ impl Encoder {
         for mb_y in 0..g.macroblock_height() {
             let mut row = 0.0;
             for mb_x in 0..g.macroblock_width() {
-                let cost = intra_activity(&input.y()[mb_y * 16 * stride + mb_x * 16..], stride);
-                self.analysis[mb_y * g.macroblock_width() + mb_x] = Decision {
-                    mv: Mv::ZERO,
-                    sad: 0,
-                    intra: true,
-                };
-                row += cost as f64;
+                row += intra_activity(&input.y()[mb_y * 16 * stride + mb_x * 16..], stride) as f64;
             }
             self.row_activity[mb_y] = row;
         }

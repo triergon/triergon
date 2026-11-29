@@ -168,7 +168,7 @@ pub struct Encoder {
     probe: Option<BitWriter>,
     quant: Box<Quantizer>,
     rc: RateControl,
-    /// The analysis of every macroblock of the picture being coded.
+    /// Motion decisions for the P picture being analysed or coded.
     analysis: BudgetVec<Decision>,
     /// Rate-model activity of every macroblock row.
     row_activity: BudgetVec<f64>,
