@@ -117,28 +117,10 @@ impl AnnexBWriter {
             output.try_reserve_exact(self.total)?;
             self.reserved = true;
         }
-        while output.len() < self.total {
-            let copied = output.len();
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let available = if copied < 4 {
-                4 - copied
-            } else {
-                (self.total - copied).min(4096)
-            };
-            let count =
-                usize::try_from(work.take(u64::try_from(available).map_err(|_| Error::Overflow)?))
-                    .map_err(|_| Error::Overflow)?;
-            if count == 0 {
-                return Ok(BuildStep::Yield);
-            }
-            if copied < 4 {
-                output.extend_reserved(&START_CODE[copied..copied + count])?;
-            } else {
-                let start = copied - 4;
-                output.extend_reserved(&input.bytes()[start..start + count])?;
-            }
+
+        let mut copied = output.len();
+        if !copy_annex_b_segment(4, input.bytes(), output, &mut copied, work, cancel)? {
+            return Ok(BuildStep::Yield);
         }
         if !work.try_charge(1) {
             return Ok(BuildStep::Yield);
@@ -286,4 +268,63 @@ pub(crate) fn sample_nals(
         rest = tail;
         Some(nal)
     })
+}
+
+/// The most bytes copied between two work and cancellation checkpoints.
+pub(crate) const COPY_CHUNK: usize = 4096;
+
+/// Resume copying one start code and its payload without crossing a work or
+/// cancellation checkpoint. The cursor is relative to the start code.
+#[inline(never)]
+pub(crate) fn copy_annex_b_segment(
+    prefix: usize,
+    payload: &[u8],
+    output: &mut BudgetVec<u8>,
+    copied: &mut usize,
+    work: &mut WorkBudget,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let end = payload.len().checked_add(prefix).ok_or(Error::Overflow)?;
+    // A segment that fits one chunk and the remaining work is copied in one
+    // pass, with the charge and cancellation check of the chunked copy.
+    if *copied == 0 && end != 0 && end <= COPY_CHUNK && end as u64 <= work.remaining() {
+        push_start_code(output, prefix)?;
+        output.try_extend_from_slice(payload)?;
+        work.take(end as u64);
+        *copied = end;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        return Ok(true);
+    }
+    while *copied < end {
+        let remaining = if *copied < prefix {
+            &START_CODE[4 - prefix + *copied..]
+        } else {
+            &payload[*copied - prefix..]
+        };
+        let count = (work.remaining().min(COPY_CHUNK as u64) as usize).min(remaining.len());
+        if count == 0 {
+            return Ok(false);
+        }
+        output.try_extend_from_slice(&remaining[..count])?;
+        work.take(count as u64);
+        *copied += count;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+    }
+    Ok(true)
+}
+
+/// Append the last `prefix` bytes of the four-byte start code. The three- and
+/// four-byte codes are fixed-size copies, which compile to stores rather than
+/// a call to copy a few bytes.
+#[inline(always)]
+pub(crate) fn push_start_code(output: &mut BudgetVec<u8>, prefix: usize) -> Result<()> {
+    match prefix {
+        4 => output.try_extend_from_slice(&START_CODE),
+        3 => output.try_extend_from_slice(&START_CODE[1..]),
+        _ => output.try_extend_from_slice(&START_CODE[4 - prefix..]),
+    }
 }

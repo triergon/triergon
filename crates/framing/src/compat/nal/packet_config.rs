@@ -1,8 +1,9 @@
 //! The configuration of a packet session as Annex B extradata, in a bounded output.
 use super::NalPacketConfiguration;
 use crate::compat::nal::packet::{
-    NalConfigurationRefusal, copy_annex_b_segment, copy_annex_b_whole, start_annex_b_output,
+    NalConfigurationRefusal, copy_annex_b_whole, start_annex_b_output,
 };
+use crate::nal::annexb::copy_annex_b_segment;
 use crate::retryable;
 use crate::{BuildStep, avc::AvcConfigArrayKind};
 use std::sync::atomic::{AtomicBool, Ordering};

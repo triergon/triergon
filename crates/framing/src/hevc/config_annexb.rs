@@ -1,7 +1,7 @@
 //! Every NAL unit of an `hvcC` record in record order, as Annex B. The record stays
 //! available; unknown arrays, duplicates and mismatched declarations are written as
 //! they are.
-use crate::nal::annexb::START_CODE;
+use crate::nal::annexb::copy_annex_b_segment;
 use crate::retryable;
 use crate::{BuildStep, hevc::HvcConfiguration};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -170,48 +170,25 @@ impl HvcAnnexBWriter {
                         self.phase = Phase::Freeze;
                         continue;
                     };
-                    let end = nal
-                        .source_bytes()
-                        .len()
-                        .checked_add(4)
-                        .ok_or(Error::Overflow)?;
-                    if self.nal_offset == end {
-                        if !work.try_charge(1) {
-                            return Ok(BuildStep::Yield);
-                        }
-                        self.index += 1;
-                        self.nal_offset = 0;
-                        continue;
-                    }
-                    let available = if self.nal_offset < 4 {
-                        4 - self.nal_offset
-                    } else {
-                        (end - self.nal_offset).min(4096)
-                    };
-                    let count = usize::try_from(
-                        work.take(u64::try_from(available).map_err(|_| Error::Overflow)?),
-                    )
-                    .map_err(|_| Error::Overflow)?;
-                    if count == 0 {
+                    if !copy_annex_b_segment(
+                        4,
+                        nal.source_bytes(),
+                        output,
+                        &mut self.nal_offset,
+                        work,
+                        cancel,
+                    )? || !work.try_charge(1)
+                    {
                         return Ok(BuildStep::Yield);
                     }
-                    if self.nal_offset < 4 {
-                        output.try_extend_from_slice(
-                            &START_CODE[self.nal_offset..self.nal_offset + count],
-                        )?;
-                    } else {
-                        let start = self.nal_offset - 4;
-                        output.try_extend_from_slice(&nal.source_bytes()[start..start + count])?;
-                    }
-                    self.nal_offset += count;
+                    self.index += 1;
+                    self.nal_offset = 0;
                 }
                 Phase::Freeze => {
                     if !work.try_charge(1) {
                         return Ok(BuildStep::Yield);
                     }
-                    if output.len() != self.total {
-                        return Err(Error::Invalid("hvcC framing byte count"));
-                    }
+                    debug_assert_eq!(output.len(), self.total);
                     let bytes = crate::freeze_whole(output)?;
                     return Ok(writing.take().map_or(BuildStep::Complete, |writing| {
                         BuildStep::Ready(HvcAnnexBOutput {

@@ -4,9 +4,10 @@
 use super::{
     AvcState, ConfigurationRef, EmissionPhase, Injection, NalPacket, NalPacketJob, NalPacketOutput,
     NalPacketRejectionKind, NalPacketSegment, PacketEmission, PacketInput, PacketPhase, PacketPlan,
-    PacketSegmentStorage, PacketState, PlanPhase, copy_annex_b_segment, copy_annex_b_whole,
-    empty_packet_segments, freeze_annex_b_output, start_annex_b_output,
+    PacketSegmentStorage, PacketState, PlanPhase, copy_annex_b_whole, empty_packet_segments,
+    freeze_annex_b_output, start_annex_b_output,
 };
+use crate::nal::annexb::copy_annex_b_segment;
 use crate::nal::header::NalHeaderError;
 use crate::{SlotProgress, started};
 use crate::{
