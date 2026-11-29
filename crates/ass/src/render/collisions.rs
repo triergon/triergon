@@ -213,13 +213,12 @@ impl Fixed {
         }
     }
 
-    /// Empties the boxes and reserves room for `events` of them and for the
-    /// sort's scratch.
+    /// Reserves one box per event and scratch for the sort's first half.
     fn reset(&mut self, events: usize) -> Result<()> {
         self.boxes.clear();
         self.merge.clear();
         self.boxes.try_reserve_exact(events)?;
-        self.merge.try_resize(events, Rect::default())
+        self.merge.try_resize(events / 2, Rect::default())
     }
 
     /// Adds `rect` after the boxes, unsorted.
@@ -237,7 +236,7 @@ impl Fixed {
         let n = boxes.len();
         if n > 1 {
             charge(work, n.saturating_mul(n.ilog2() as usize + 1))?;
-            merge_sort(boxes, &mut self.merge.as_mut_slice()[..n]);
+            merge_sort(boxes, self.merge.as_mut_slice());
         }
         Ok(())
     }
