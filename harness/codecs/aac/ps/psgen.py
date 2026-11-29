@@ -24,8 +24,15 @@ SWB_LONG_24 = [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 52, 60, 68, 76, 84, 
 def load_book(name):
     text = open(TABLES).read()
     m = re.search(r'static %s: \[\(u32, u8\); (\d+)\] = \[(.*?)\];' % name, text, re.S)
-    pairs = re.findall(r'\((0x[0-9a-f]+|\d+), (\d+)\)', m.group(2))
-    book = [(int(c, 0), int(n)) for c, n in pairs]
+    if m is not None:
+        pairs = re.findall(r'\((0x[0-9a-f]+|\d+), (\d+)\)', m.group(2))
+        book = [(int(c, 0), int(n)) for c, n in pairs]
+    else:
+        pattern = r'static %s: \[\(u32, u8\); (\d+)\] = word_runs\(&\[(.*?)\]\);'
+        m = re.search(pattern % name, text, re.S)
+        runs = re.findall(r'WordRun::new\((0x[0-9a-f]+|\d+), (\d+), (\d+)\)', m.group(2))
+        book = [(int(c, 0) + offset, int(n))
+                for c, n, count in runs for offset in range(int(count))]
     assert len(book) == int(m.group(1))
     return book
 
