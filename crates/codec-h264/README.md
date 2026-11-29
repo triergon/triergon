@@ -65,12 +65,16 @@ The `decode_h264` example writes raw yuv420p and one JSON line per picture.
 
 ## Behaviour and limits
 
+- Out-of-range header counts, bit depths and picture number widths return a typed
+  error before the syntax offsets can wrap. Explicit slice-group maps may declare at
+  most 1,048,576 map units.
 - Sequence parameter sets are refused when frame cropping offsets leave no visible
   samples along either axis (§7.4.2.1.1).
-- `Picture` carries cropped `width`/`height`, three `Plane`s that share the decoder's
-  frame buffer (no copy; `row(y)`, `data()`, `raw()`), `bit_depth`, `pts`, `poc`, `sar`,
-  `colour` and `interlaced`. Each picture keeps the timestamp of the access unit that
-  carried it through reordering.
+- `Picture` carries its cropped dimensions, 8-bit samples, optional `sar`, `colour`
+  and `field_coded` flag. Its three planes share the charged frame storage.
+  `row(y)` returns visible samples, `view()` borrows the samples and their stride,
+  and `write_raw()` appends visible bytes. The caller's `pts` stays with the
+  picture through reordering. The optional `reference-trace` feature exposes `poc()`.
 - Errors are `triergon_codec::DecodeError`: `Unsupported(&str)` names the feature,
   `Invalid(&str)` the failed check, `Policy(&str)` the exceeded cap, and
   `Budget(triergon_core::Error)` a refused storage charge. The decoder does not panic on

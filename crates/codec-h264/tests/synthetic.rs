@@ -49,6 +49,18 @@ const SPS: [u8; 6] = [0x67, 66, 0, 30, 0xda, 0x79];
 const PPS: [u8; 4] = [0x68, 0xce, 0x38, 0x80];
 
 #[test]
+fn frame_number_width_must_fit_before_adding_the_syntax_offset() {
+    // A baseline SPS with log2_max_frame_num_minus4 outside its 0..=12 range.
+    let sps = [
+        0x67, 0x42, 0x00, 0x1e, 0x80, 0x00, 0x00, 0x03, 0x00, 0xff, 0xff, 0xff, 0xff, 0x69, 0xe4,
+    ];
+    assert_eq!(
+        Decoder::new().send_nal(&sps, None),
+        Err(DecodeError::Invalid("log2_max_frame_num_minus4"))
+    );
+}
+
+#[test]
 fn cropping_offsets_must_leave_samples_inside_the_frame() {
     let mut decoder = Decoder::new();
     // One 4:2:0 macroblock with left/right offsets of 7/0, 7/1, and 2^31/0.

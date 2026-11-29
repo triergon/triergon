@@ -262,7 +262,7 @@ fn parse_scaling_matrix(
 
 /// hrd_parameters() (E.1.2), which the decoder skips.
 fn hrd(r: &mut BitReader<'_>) -> R<()> {
-    let cpb_cnt = r.ue().wrapping_add(1);
+    let cpb_cnt = r.ue().saturating_add(1);
     if cpb_cnt > 32 {
         return Err(inval("cpb_cnt_minus1"));
     }
@@ -388,8 +388,8 @@ pub(crate) fn parse_sps(r: &mut BitReader<'_>) -> R<Sps> {
         if sps.chroma_format_idc == 3 {
             sps.separate_colour_plane = r.bit();
         }
-        sps.bit_depth_luma = r.ue().wrapping_add(8);
-        sps.bit_depth_chroma = r.ue().wrapping_add(8);
+        sps.bit_depth_luma = r.ue().saturating_add(8);
+        sps.bit_depth_chroma = r.ue().saturating_add(8);
         if sps.bit_depth_luma > 14 || sps.bit_depth_chroma > 14 {
             return Err(inval("bit_depth"));
         }
@@ -404,13 +404,13 @@ pub(crate) fn parse_sps(r: &mut BitReader<'_>) -> R<Sps> {
             sps.scaling8 = s8;
         }
     }
-    sps.log2_max_frame_num = r.ue().wrapping_add(4);
+    sps.log2_max_frame_num = r.ue().saturating_add(4);
     if sps.log2_max_frame_num > 16 {
         return Err(inval("log2_max_frame_num_minus4"));
     }
     sps.poc = match r.ue() {
         0 => {
-            let log2_max_lsb = r.ue().wrapping_add(4);
+            let log2_max_lsb = r.ue().saturating_add(4);
             if log2_max_lsb > 16 {
                 return Err(inval("log2_max_pic_order_cnt_lsb_minus4"));
             }
@@ -468,7 +468,7 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
     }
     let entropy_coding_mode = r.bit();
     let bottom_field_pic_order_in_frame_present = r.bit();
-    let num_slice_groups = r.ue().wrapping_add(1);
+    let num_slice_groups = r.ue().saturating_add(1);
     if num_slice_groups > 8 {
         return Err(inval("num_slice_groups_minus1"));
     }
@@ -492,17 +492,20 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
                 r.ue();
             }
             6 => {
-                let n = r.ue().wrapping_add(1);
+                let n = r.ue().saturating_add(1);
+                if n > 1 << 20 {
+                    return Err(DecodeError::Policy("slice group map units"));
+                }
                 let bits = 32 - (num_slice_groups - 1).leading_zeros();
-                for _ in 0..n.min(1 << 20) {
+                for _ in 0..n {
                     r.read(bits);
                 }
             }
             _ => {}
         }
     }
-    let l0 = r.ue().wrapping_add(1);
-    let l1 = r.ue().wrapping_add(1);
+    let l0 = r.ue().saturating_add(1);
+    let l1 = r.ue().saturating_add(1);
     if l0 > 32 || l1 > 32 {
         return Err(inval("num_ref_idx_default_active_minus1"));
     }

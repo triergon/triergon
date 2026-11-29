@@ -235,9 +235,9 @@ pub(crate) fn parse_slice_header(
     let mut num_ref_idx_active = pps.num_ref_idx_default;
     if matches!(slice_type, SliceType::P | SliceType::SP | SliceType::B) {
         if r.bit() {
-            num_ref_idx_active[0] = r.ue().wrapping_add(1);
+            num_ref_idx_active[0] = r.ue().saturating_add(1);
             if slice_type == SliceType::B {
-                num_ref_idx_active[1] = r.ue().wrapping_add(1);
+                num_ref_idx_active[1] = r.ue().saturating_add(1);
             }
         }
         let max = if field_pic { 32 } else { 16 };
