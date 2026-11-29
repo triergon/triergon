@@ -461,12 +461,10 @@ impl ParserOperation {
             .take()
             .ok_or(Error::Invalid("DTS event slot empty"))
     }
-    fn publish(&mut self, event: ParserOperationEvent) -> Result<ParserOperationStep> {
-        if self.ready_event.is_some() {
-            return Err(Error::Invalid("DTS event slot occupied"));
-        }
+    fn publish(&mut self, event: ParserOperationEvent) -> ParserOperationStep {
+        debug_assert!(self.ready_event.is_none());
         self.ready_event = Some(event);
-        Ok(ParserOperationStep::Event)
+        ParserOperationStep::Event
     }
     fn healthy(&self) -> Result<()> {
         self.failure.map_or(Ok(()), Err)
@@ -577,11 +575,11 @@ impl ParserOperation {
         };
         self.stop(lane, terminal);
         self.next_turn();
-        self.publish(ParserOperationEvent::ViewRefusal {
+        Ok(self.publish(ParserOperationEvent::ViewRefusal {
             lane,
             error,
             request,
-        })
+        }))
     }
     /// Advances the two readers in turns, as far as `work` allows. Besides the
     /// readers' own work, one unit is charged for each turn and 168 for the clock of
@@ -607,18 +605,13 @@ impl ParserOperation {
         }
         loop {
             if self.pending_packet.is_some() {
-                // Bound the core probe, optional extension extent and clock
-                // arithmetic even when the caller grants one unit at a time.
-                while self.clock_charge < 168 {
-                    if !work.try_charge(1) {
-                        return Ok(ParserOperationStep::Yield);
-                    }
-                    self.clock_charge += 1;
+                // Charge the core probe, extension extent and clock projection together.
+                self.clock_charge += work.take(u64::from(168 - self.clock_charge)) as u16;
+                if self.clock_charge < 168 {
+                    return Ok(ParserOperationStep::Yield);
                 }
-                let raw = self
-                    .pending_packet
-                    .take()
-                    .ok_or(Error::Invalid("DTS pending clock packet"))?;
+            }
+            if let Some(raw) = self.pending_packet.take() {
                 let clock = self.clock_state.project(&raw);
                 let packet = match ParserPacket::new(raw, self.context, clock) {
                     Ok(packet) => packet,
@@ -629,7 +622,7 @@ impl ParserOperation {
                 };
                 self.clock_charge = 0;
                 self.next_turn();
-                return self.publish(ParserOperationEvent::ParserPacket(packet));
+                return Ok(self.publish(ParserOperationEvent::ParserPacket(packet)));
             }
             if let (Some(source), Some(parser)) = (self.source.terminal(), self.parser.terminal()) {
                 if let (ParserOperationTerminal::End(a), ParserOperationTerminal::End(b)) =
@@ -674,7 +667,7 @@ impl ParserOperation {
             match result {
                 Ok(Step::Ready(LaneOutput::Frame(frame))) => {
                     self.next_turn();
-                    return self.publish(ParserOperationEvent::SourceFrame(frame));
+                    return Ok(self.publish(ParserOperationEvent::SourceFrame(frame)));
                 }
                 Ok(Step::Ready(LaneOutput::Packet(packet))) => {
                     self.pending_packet = Some(packet);
