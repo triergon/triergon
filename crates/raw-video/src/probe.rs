@@ -144,8 +144,6 @@ pub struct SignatureProbe<S: Source> {
     window: usize,
     container_policy: Option<&'static Policy>,
     end: Option<u64>,
-    // Checking only the source slot raises gated AVC Annex B counts by 0.087%.
-    failed: bool,
 }
 
 impl<S: Source> SignatureProbe<S> {
@@ -180,20 +178,18 @@ impl<S: Source> SignatureProbe<S> {
             window,
             container_policy,
             end: None,
-            failed: false,
         })
     }
 
     /// Advance within `work`. Container signatures, when configured, take precedence
     /// over raw Annex B. A failure other than backpressure or allocation closes the probe.
     pub fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<SignatureStep> {
-        if self.failed || self.source.is_none() {
+        if self.source.is_none() {
             return Err(Error::Closed);
         }
         let result = self.read(work, cancel);
         if result.is_err() && !matches!(result, Err(Error::Backpressure { .. } | Error::Allocation))
         {
-            self.failed = true;
             self.prefix = BudgetVec::new(self.input.budget());
             self.source.take();
         }
