@@ -557,13 +557,13 @@ impl FieldReader {
     /// bit; `None` when the work runs out first.
     fn read(&mut self, input: &mut Input<'_>, width: u8) -> Result<Option<u16>> {
         if width == 0 || width > 16 {
-            return Err(Error::Invalid("E-AC-3 BSI field width"));
+            return Err(Error::Internal("E-AC-3 BSI field width"));
         }
         if self.partial_width == 0 {
             self.partial_width = width;
         }
         if self.partial_width != width {
-            return Err(Error::Invalid("E-AC-3 partial field state"));
+            return Err(Error::Internal("E-AC-3 partial field state"));
         }
         while self.partial_seen < width {
             if input.cancel.load(Ordering::Relaxed) {
