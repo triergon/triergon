@@ -506,40 +506,42 @@ impl SliceDecoder<'_> {
         }
     }
 
-    /// coded_block_flag ctxIdxInc for luma 4x4 block at raster (bx, by) (cat 1, 2) using cbf of
-    /// the current MB (`cur_cbf`) for in-MB neighbours.
-    fn cbf_inc_luma(&self, bx: i32, by: i32, cur_cbf: u32, intra: bool) -> usize {
-        let mut inc = 0;
-        for (k, (xn, yn)) in [(bx * 4 - 1, by * 4), (bx * 4, by * 4 - 1)]
-            .into_iter()
-            .enumerate()
-        {
-            let c = match self.loc(xn, yn, 16, 16) {
-                None => intra as usize,
-                Some((n, xw, yw)) => {
-                    let bit = 1u32 << ((yw / 4) * 4 + xw / 4);
-                    if n == self.cur {
-                        ((cur_cbf & bit) != 0) as usize
-                    } else {
-                        self.cbf_cond(Some(n), bit, intra)
-                    }
-                }
-            };
-            inc += c << k;
-        }
-        inc
+    /// The macroblock holding the neighbouring sample (xN, yN) of a luma (`N` 16) or chroma
+    /// (`N` 8, component `comp`) block grid, and the index of its 4x4 block among a
+    /// macroblock's 24: luma raster 0–15, then four per chroma component from 16.
+    #[inline(always)]
+    fn nb_block<const N: i32>(&self, comp: usize, xn: i32, yn: i32) -> Option<(usize, usize)> {
+        let (n, xw, yw) = self.loc(xn, yn, N, N)?;
+        let raster = ((yw / 4) * (N / 4) + xw / 4) as usize;
+        Some((
+            n,
+            if N == 16 {
+                raster
+            } else {
+                16 + comp * 4 + raster
+            },
+        ))
     }
 
-    fn cbf_inc_chroma_ac(&self, comp: usize, bx: i32, by: i32, cur_cbf: u32, intra: bool) -> usize {
+    /// coded_block_flag ctxIdxInc of the 4x4 block (bx, by) of a luma (`N` 16, cat 1 and 2)
+    /// or chroma AC (`N` 8, cat 4) grid, using `cur_cbf` for blocks in the current MB.
+    fn cbf_inc_4x4<const N: i32>(
+        &self,
+        comp: usize,
+        bx: i32,
+        by: i32,
+        cur_cbf: u32,
+        intra: bool,
+    ) -> usize {
         let mut inc = 0;
         for (k, (xn, yn)) in [(bx * 4 - 1, by * 4), (bx * 4, by * 4 - 1)]
             .into_iter()
             .enumerate()
         {
-            let c = match self.loc(xn, yn, 8, 8) {
+            let c = match self.nb_block::<N>(comp, xn, yn) {
                 None => intra as usize,
-                Some((n, xw, yw)) => {
-                    let bit = 1u32 << (16 + comp * 4 + ((yw / 4) * 2 + xw / 4) as usize);
+                Some((n, r)) => {
+                    let bit = 1u32 << r;
                     if n == self.cur {
                         ((cur_cbf & bit) != 0) as usize
                     } else {
@@ -564,27 +566,19 @@ impl SliceDecoder<'_> {
             let r = (by * 4 + bx) as usize;
             return (self.mb.total[r - 1] as i32 + self.mb.total[r - 4] as i32 + 1) >> 1;
         }
-        let get = |xn: i32, yn: i32| -> Option<i32> {
-            let (n, xw, yw) = self.loc(xn, yn, 16, 16)?;
-            let r = ((yw / 4) * 4 + xw / 4) as usize;
-            if n == self.cur {
-                Some(self.mb.total[r] as i32)
-            } else {
-                Some(self.pic.mbs[n].nz[r] as i32)
-            }
-        };
-        nc_combine(get(bx * 4 - 1, by * 4), get(bx * 4, by * 4 - 1))
+        self.nc_4x4::<16>(0, bx, by)
     }
 
-    fn nc_chroma(&self, comp: usize, bx: i32, by: i32) -> i32 {
-        let get = |xn: i32, yn: i32| -> Option<i32> {
-            let (n, xw, yw) = self.loc(xn, yn, 8, 8)?;
-            let r = 16 + comp * 4 + ((yw / 4) * 2 + xw / 4) as usize;
-            if n == self.cur {
-                Some(self.mb.total[r] as i32)
+    /// nC (9.2.1) of the 4x4 block (bx, by) of a luma (`N` 16) or chroma AC (`N` 8) grid.
+    fn nc_4x4<const N: i32>(&self, comp: usize, bx: i32, by: i32) -> i32 {
+        let get = |xn: i32, yn: i32| {
+            let (n, r) = self.nb_block::<N>(comp, xn, yn)?;
+            let total = if n == self.cur {
+                self.mb.total[r]
             } else {
-                Some(self.pic.mbs[n].nz[r] as i32)
-            }
+                self.pic.mbs[n].nz[r]
+            };
+            Some(i32::from(total))
         };
         nc_combine(get(bx * 4 - 1, by * 4), get(bx * 4, by * 4 - 1))
     }
@@ -949,7 +943,7 @@ impl SliceDecoder<'_> {
                 let by = (r / 4) as i32;
                 let base = r * 16;
                 let cat = if kind == Kind::I16x16 { 1 } else { 2 };
-                let inc = self.cbf_inc_luma(bx, by, self.mb.cbf.0, intra);
+                let inc = self.cbf_inc_4x4::<16>(0, bx, by, self.mb.cbf.0, intra);
                 let n = if c.decision(off::CBF + CBF_CAT_OFF[cat] + inc) == 1 {
                     self.mb.cbf.insert(1 << r);
                     c.residual(cat, field, &mut self.mb.coef[base..base + 16])
@@ -983,7 +977,7 @@ impl SliceDecoder<'_> {
                         let bx = (k & 1) as i32;
                         let by = (k >> 1) as i32;
                         let base = 256 + comp * 64 + k * 16;
-                        let inc = self.cbf_inc_chroma_ac(comp, bx, by, self.mb.cbf.0, intra);
+                        let inc = self.cbf_inc_4x4::<8>(comp, bx, by, self.mb.cbf.0, intra);
                         let n = if c.decision(off::CBF + CBF_CAT_OFF[4] + inc) == 1 {
                             self.mb.cbf.insert(1 << (16 + comp * 4 + k));
                             c.residual(4, field, &mut self.mb.coef[base..base + 16])
@@ -1069,7 +1063,7 @@ impl SliceDecoder<'_> {
                         let bx = (k & 1) as i32;
                         let by = (k >> 1) as i32;
                         let base = 256 + comp * 64 + k * 16;
-                        let nc = self.nc_chroma(comp, bx, by);
+                        let nc = self.nc_4x4::<8>(comp, bx, by);
                         let n = cavlc::residual_block(
                             &mut self.br,
                             self.vlc,
