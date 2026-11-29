@@ -221,19 +221,20 @@ const fn exact_edges(axis: Axis) -> (LineFlag, LineFlag) {
 }
 
 /// How one group of segments covers a tile region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fill {
+#[derive(Clone, Copy, Debug)]
+enum Fill<'a> {
     Empty,
     Solid,
     /// One segment; `reverse` fills the other side.
     Halfplane {
+        line: &'a Line,
         reverse: bool,
     },
     Generic,
 }
 
-impl Fill {
-    fn of(lines: &[Line], winding: i32) -> Self {
+impl<'a> Fill<'a> {
+    fn of(lines: &'a [Line], winding: i32) -> Self {
         match lines {
             [] if winding != 0 => Self::Solid,
             [] => Self::Empty,
@@ -246,8 +247,10 @@ impl Fill {
                     winding += 1;
                 }
                 match winding {
-                    0 => Self::Halfplane { reverse: true },
-                    1 => Self::Halfplane { reverse: false },
+                    0 | 1 => Self::Halfplane {
+                        line,
+                        reverse: winding == 0,
+                    },
                     _ => Self::Solid,
                 }
             }
@@ -440,19 +443,15 @@ impl Rasterizer {
                 charge(work, tiles)?;
                 solid(canvas, region, false);
             }
-            [Fill::Halfplane { reverse }, Fill::Empty] => {
+            [Fill::Halfplane { line, reverse }, Fill::Empty]
+            | [Fill::Empty, Fill::Halfplane { line, reverse }] => {
                 charge(work, tiles)?;
-                halfplane(canvas, region, &group0[0], reverse);
-            }
-            [Fill::Empty, Fill::Halfplane { reverse }] => {
-                charge(work, tiles)?;
-                halfplane(canvas, region, &group1[0], reverse);
+                halfplane(canvas, region, line, reverse);
             }
             [first, second] if single => {
                 let mut tile = canvas.tile(region.x, region.y);
                 let draw = |tile: &mut TileMut<'_>, fill, lines: &[Line], winding| match fill {
-                    Fill::Halfplane { reverse } => {
-                        let line = &lines[0];
+                    Fill::Halfplane { line, reverse } => {
                         tile::fill_halfplane(
                             tile,
                             line.a,
