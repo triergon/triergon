@@ -9,6 +9,7 @@ use crate::qmf::{Qmf, QmfState};
 use crate::subframe::{HIST, SubBuf};
 use crate::{AudioFrame, ChannelLayout, DecodeError, Speaker};
 use triergon_codec::Error;
+use triergon_codec::SampleFormat;
 
 impl Synthesis {
     /// Charges synthesis scratch, then saves the predictor history and resets filter
@@ -175,6 +176,7 @@ impl Synthesis {
             h.sample_rate
         };
         out.samples_per_channel = nsamples;
+        out.sample_format = SampleFormat::Float;
         out.layout = ChannelLayout::new(order.iter().map(|e| e.0))
             .ok_or(DecodeError::Invalid("more than 16 output planes"))?;
         for (i, &(_, src)) in order.iter().enumerate() {

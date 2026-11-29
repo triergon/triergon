@@ -126,11 +126,15 @@ fn silence_decodes_to_zero() {
 #[test]
 fn refused_frames_empty_the_output_and_keep_the_decoder_usable() {
     let mut dec = Decoder::new();
-    let mut out = AudioFrame::default();
+    let mut out = AudioFrame {
+        sample_format: triergon_codec::SampleFormat::S32,
+        ..AudioFrame::default()
+    };
     let bytes = scenario("basic");
     let frames = harness::split(&bytes);
     let good = frames[0];
     dec.decode(good, &mut out).unwrap();
+    assert_eq!(out.sample_format, triergon_codec::SampleFormat::Float);
     assert!(matches!(
         dec.decode(&good[..good.len() / 2], &mut out),
         Err(DecodeError::Invalid(_))
