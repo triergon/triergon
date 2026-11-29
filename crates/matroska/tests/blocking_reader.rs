@@ -46,10 +46,7 @@ fn fixture_with_duration(clusters: Vec<u8>, unknown_segment: bool, with_duration
     }
 }
 fn collect(bytes: &[u8], limits: Limits) -> triergon_matroska::Result<Vec<Packet>> {
-    let mut d = BlockingReader::open(
-        triergon_matroska::BlockingSource::stream(Cursor::new(bytes)),
-        limits,
-    )?;
+    let mut d = BlockingReader::open(BlockingSource::stream(Cursor::new(bytes)), limits)?;
     let mut out = Vec::new();
     while let Some(p) = d.next_packet(&AtomicBool::new(false))? {
         out.push(p);
@@ -70,7 +67,7 @@ fn metadata_only_segment_opens_and_yields_no_packets() {
     let source = fixture(Vec::new(), false);
     let cancel = AtomicBool::new(false);
     let mut sequential = BlockingReader::open(
-        triergon_matroska::BlockingSource::stream(Cursor::new(&source)),
+        BlockingSource::stream(Cursor::new(&source)),
         Limits::default(),
     )
     .unwrap();
@@ -80,6 +77,20 @@ fn metadata_only_segment_opens_and_yields_no_packets() {
     assert_eq!(seekable.tracks().len(), 1);
     assert!(sequential.next_packet(&cancel).unwrap().is_none());
     assert!(seekable.next_packet(&cancel).unwrap().is_none());
+}
+
+#[test]
+fn empty_cues_still_count_toward_the_segment_limit() {
+    let empty_cues = element(0x1c53bb6b, &[]);
+    let media = cluster(0, block(0, true));
+    let one_cues = fixture([empty_cues.clone(), media.clone()].concat(), false);
+    assert_eq!(collect(&one_cues, Limits::default()).unwrap().len(), 1);
+
+    let two_cues = fixture([empty_cues.clone(), empty_cues, media].concat(), false);
+    assert!(matches!(
+        collect(&two_cues, Limits::default()),
+        Err(Error::Invalid("duplicate Cues"))
+    ));
 }
 
 #[test]
@@ -410,7 +421,7 @@ fn a_sequential_reader_can_restart_in_its_pool_after_a_bad_block() {
     let malformed = simple(1, 1, 0x84, &[1, 1, 2, 3]);
     let source = fixture(cluster(0, [block(0, true), malformed].concat()), false);
     let mut reader = BlockingReader::open(
-        triergon_matroska::BlockingSource::stream(Cursor::new(source)),
+        BlockingSource::stream(Cursor::new(source)),
         Limits::default(),
     )
     .unwrap();

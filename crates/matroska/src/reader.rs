@@ -1087,7 +1087,7 @@ impl Stream {
                 };
             }
             CUES => {
-                if self.cues.as_ref().is_some_and(|cues| !cues.is_empty()) {
+                if self.cues.is_some() {
                     return Err(Error::Invalid("duplicate Cues"));
                 }
                 self.state = State::Cues {

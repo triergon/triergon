@@ -256,9 +256,10 @@ document stays in its element tree. Repeated cue integers are passed over before
 their values are decoded. Distinct tracks must have distinct TrackNumbers
 and TrackUIDs. Additions in the same BlockGroup must have distinct BlockAddIDs, and
 ContentEncodings must have distinct orders. A second Cues or Attachments element is
-refused after it is read (`duplicate Cues` or `duplicate Attachments`). Additional Tracks
-elements extend the current configuration. Each Info or Chapters element is
-available as a separate document.
+refused after it is read (`duplicate Cues` or `duplicate Attachments`).
+An empty Cues still counts as the Segment's Cues. Additional Tracks elements
+extend the current configuration. Each Info or Chapters element is available
+as a separate document.
 
 **Reference compatibility.** The reader follows the specifications. The `compat`
 modules reproduce FFmpeg's Matroska demuxer where a consumer needs its result, and
