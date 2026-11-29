@@ -1024,25 +1024,31 @@ mod tests {
     use triergon_core::source::ByteSource;
     use triergon_core::{Bytes, SourceCapabilities, SourceId};
 
-    #[test]
-    fn borrowed_media_spans_match_contiguous_feed_after_reader_drop() {
-        let fixture = include_bytes!("../../playback/tests/fixtures/hls/baseline-stereo.ts");
+    const BASELINE: &[u8] = include_bytes!("../../playback/tests/fixtures/hls/baseline-stereo.ts");
+
+    fn baseline() -> (Budget, InputCursor, ByteSource) {
         let pool = Budget::new(1024 * 1024).unwrap();
         let source = SourceId(1);
         let cursor = InputCursor::new(
             &pool,
             source,
             SourceCapabilities {
-                length: Some(fixture.len() as u64),
+                length: Some(BASELINE.len() as u64),
                 random_access: false,
             },
             4096,
         )
         .unwrap();
-        let bytes = Bytes::copy_from_slice(&pool, fixture).unwrap();
+        let bytes = Bytes::copy_from_slice(&pool, BASELINE).unwrap();
+        (pool, cursor, ByteSource::new(source, bytes, 4096).unwrap())
+    }
+
+    #[test]
+    fn borrowed_media_spans_match_contiguous_feed_after_reader_drop() {
+        let (pool, cursor, source) = baseline();
         let mut reader = HlsMediaSegmentReader::new(
             cursor,
-            ByteSource::new(source, bytes, 4096).unwrap(),
+            source,
             HlsMediaProfile {
                 video: HlsVideoCodec::Avc,
                 audio: Some(HlsAudioCodec::Aac),
@@ -1081,30 +1087,16 @@ mod tests {
 
     #[test]
     fn suppressed_source_events_charge_the_segment_event_limit() {
-        let fixture = include_bytes!("../../playback/tests/fixtures/hls/baseline-stereo.ts");
-        let pool = Budget::new(1024 * 1024).unwrap();
-        let source = SourceId(1);
-        let cursor = InputCursor::new(
-            &pool,
-            source,
-            SourceCapabilities {
-                length: Some(fixture.len() as u64),
-                random_access: false,
-            },
-            4096,
-        )
-        .unwrap();
-        let bytes = Bytes::copy_from_slice(&pool, fixture).unwrap();
+        let (_pool, cursor, source) = baseline();
         let feed =
             SegmentFeed::new(cursor, ParseLimits::default(), SegmentProfile::AvcAac).unwrap();
-        let source = SourceOwner::new(ByteSource::new(source, bytes, 4096).unwrap());
-        let mut transport = Transport::new(feed, source);
+        let mut transport = Transport::new(feed, SourceOwner::new(source));
         transport.maximum_events = 1;
         assert!(matches!(
             transport.poll(
                 &mut WorkBudget::new(4096),
                 &AtomicBool::new(false),
-                fixture.len()
+                BASELINE.len()
             ),
             Err(Error::Policy("HLS segment source event count"))
         ));
