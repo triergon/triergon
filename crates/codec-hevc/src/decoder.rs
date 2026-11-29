@@ -97,16 +97,12 @@ struct CurPic {
 
 /// Coded video sequence entry and the associated IRAP's NoRaslOutputFlag (8.1.3).
 #[derive(Clone, Copy, Debug)]
-#[repr(u8)] // Retains the one-byte representation in the decoder context.
+#[repr(u8)] // The tag and flag fit in the 64-bit context's tail padding.
 enum SequenceEntry {
-    /// The associated IRAP had NoRaslOutputFlag 0.
-    Running,
-    /// The associated IRAP had NoRaslOutputFlag 1, so its RASL pictures are skipped.
-    SuppressRasl,
+    /// A picture has begun in the current coded video sequence.
+    Running { skip_rasl: bool },
     /// An EOS unit was read. The next IRAP starts a coded video sequence.
-    AfterEos,
-    /// After EOS, RASL suppression still applies until a picture starts.
-    AfterEosSuppressRasl,
+    AfterEos { skip_rasl: bool },
     /// Joining a bitstream: skip pictures until the first IRAP.
     AwaitingIrap,
     /// The first IRAP had NoRaslOutputFlag 1, but picture 0 has not started.
@@ -119,33 +115,33 @@ impl SequenceEntry {
     }
 
     fn suppresses_rasl(self) -> bool {
-        matches!(
-            self,
-            Self::SuppressRasl | Self::AfterEosSuppressRasl | Self::FirstIrapSeen
-        )
+        match self {
+            Self::Running { skip_rasl } | Self::AfterEos { skip_rasl } => skip_rasl,
+            Self::FirstIrapSeen => true,
+            Self::AwaitingIrap => false,
+        }
     }
 
     fn observe_irap(&mut self, nal_type: u8) {
         *self = match *self {
             Self::AwaitingIrap | Self::FirstIrapSeen => Self::FirstIrapSeen,
-            Self::AfterEos | Self::AfterEosSuppressRasl => Self::AfterEosSuppressRasl,
-            _ if hevc::is_idr(nal_type) || hevc::is_bla(nal_type) => Self::SuppressRasl,
-            _ => Self::Running,
+            Self::AfterEos { .. } => Self::AfterEos { skip_rasl: true },
+            Self::Running { .. } => Self::Running {
+                skip_rasl: hevc::is_idr(nal_type) || hevc::is_bla(nal_type),
+            },
         };
     }
 
     fn end_sequence(&mut self) {
-        *self = match *self {
-            Self::Running => Self::AfterEos,
-            Self::SuppressRasl => Self::AfterEosSuppressRasl,
-            state => state,
-        };
+        if let Self::Running { skip_rasl } = *self {
+            *self = Self::AfterEos { skip_rasl };
+        }
     }
 
     fn picture_started(&mut self) {
         *self = match *self {
-            Self::FirstIrapSeen | Self::AfterEosSuppressRasl => Self::SuppressRasl,
-            Self::AfterEos => Self::Running,
+            Self::FirstIrapSeen => Self::Running { skip_rasl: true },
+            Self::AfterEos { skip_rasl } => Self::Running { skip_rasl },
             state => state,
         };
     }
