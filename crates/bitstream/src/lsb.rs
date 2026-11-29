@@ -123,20 +123,24 @@ impl<'a> LsbReader<'a> {
         self.overrun
     }
 
-    /// Bits consumed so far (the total once overrun).
+    /// Bits consumed so far, or the slice's bit length after overrun.
+    /// Counts greater than `usize::MAX` saturate.
     #[must_use]
     pub fn position(&self) -> usize {
-        if self.overrun {
-            return self.data.len() * 8;
-        }
-        self.next * 8 - self.bits as usize
+        let unread = self.bits as usize;
+        let bytes = self.next - unread.div_ceil(8);
+        bit_count(bytes, unread.wrapping_neg() % 8)
     }
 
-    /// Bits left before the end of the slice.
+    /// Bits left before the end of the slice, saturating at `usize::MAX`.
     #[must_use]
     pub fn left(&self) -> usize {
-        self.data.len() * 8 - self.position()
+        bit_count(self.data.len() - self.next, self.bits as usize)
     }
+}
+
+fn bit_count(bytes: usize, bits: usize) -> usize {
+    bytes.saturating_mul(8).saturating_add(bits)
 }
 
 /// Bits of one [`LsbWindow`].
@@ -215,7 +219,16 @@ impl Drop for LsbWindow<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LsbReader, LsbWindow, WINDOW};
+    use super::{LsbReader, LsbWindow, WINDOW, bit_count};
+
+    #[test]
+    fn bit_counts_saturate_only_after_the_last_representable_bit() {
+        let full_bytes = usize::MAX / 8;
+        assert_eq!(bit_count(full_bytes, 6), usize::MAX - 1);
+        assert_eq!(bit_count(full_bytes, 7), usize::MAX);
+        assert_eq!(bit_count(full_bytes, 8), usize::MAX);
+        assert_eq!(bit_count(full_bytes + 1, 0), usize::MAX);
+    }
 
     #[test]
     fn reads_fields_least_significant_bit_first() {

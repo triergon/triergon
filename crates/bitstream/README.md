@@ -43,6 +43,7 @@ once before accepting any of its values.
 [`LsbReader`] reads LSB-first bits, as Vorbis I packs them, and also yields zeros past
 the end ([`LsbReader::overrun`]). [`LsbWindow`] lends its next 32 bits to a run of short
 reads, such as consecutive codewords, which then cost a shift and a mask each.
+Position and remaining-bit counts saturate at `usize::MAX`.
 
 ## Checked reads
 
