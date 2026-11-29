@@ -471,7 +471,7 @@ impl Context {
                 l
             }
         };
-        let poc = self.picture_order_count(&sps, sh, irap);
+        let poc = self.picture_order_count(&sps, sh, irap)?;
         let max_lsb = 1i32 << sps.log2_max_poc_lsb;
         let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
         if irap_no_rasl_output {
@@ -534,23 +534,12 @@ impl Context {
     }
 
     /// PicOrderCntVal of a picture starting with `sh` (8.3.1).
-    fn picture_order_count(&self, sps: &Sps, sh: &SliceHeader, irap: bool) -> i32 {
-        let max_lsb = 1i32 << sps.log2_max_poc_lsb;
+    fn picture_order_count(&self, sps: &Sps, sh: &SliceHeader, irap: bool) -> Result<i32> {
         let lsb = sh.poc_lsb as i32;
-        let poc_msb = if irap && self.entry.suppresses_rasl() {
-            0
-        } else {
-            let prev_lsb = self.prev_tid0_poc & (max_lsb - 1);
-            let prev_msb = self.prev_tid0_poc - prev_lsb;
-            if lsb < prev_lsb && prev_lsb - lsb >= max_lsb / 2 {
-                prev_msb + max_lsb
-            } else if lsb > prev_lsb && lsb - prev_lsb > max_lsb / 2 {
-                prev_msb - max_lsb
-            } else {
-                prev_msb
-            }
-        };
-        poc_msb + lsb
+        if irap && self.entry.suppresses_rasl() {
+            return Ok(lsb);
+        }
+        order_count_after(self.prev_tid0_poc, lsb, 1 << sps.log2_max_poc_lsb)
     }
 
     /// Marks the stored pictures the reference picture set names as long-term or keeps
@@ -785,6 +774,21 @@ impl Context {
             .map_err(|refused| refused.error)?;
         Ok(())
     }
+}
+
+/// PicOrderCntVal (8-1, 8-2) of a picture with `lsb` after prevTid0Pic's `prev`. The
+/// value is formed in 64 bits and refused outside -2^31..2^31-1, the range 8.3.1 gives it.
+fn order_count_after(prev: i32, lsb: i32, max_lsb: i32) -> Result<i32> {
+    let prev_lsb = prev & (max_lsb - 1);
+    let prev_msb = i64::from(prev - prev_lsb);
+    let msb = if lsb < prev_lsb && prev_lsb - lsb >= max_lsb / 2 {
+        prev_msb + i64::from(max_lsb)
+    } else if lsb > prev_lsb && lsb - prev_lsb > max_lsb / 2 {
+        prev_msb - i64::from(max_lsb)
+    } else {
+        prev_msb
+    };
+    i32::try_from(msb + i64::from(lsb)).map_err(|_| DecodeError::Invalid("PicOrderCntVal"))
 }
 
 /// The order counts of a picture's reference picture set (8.3.2); long-term entries
@@ -1118,4 +1122,19 @@ fn decode_slice_generic<P: Pixel>(
         sps, pps, sh, layout, frame, st, &refs, sc, rbsp, slice_idx, poc,
     )?;
     dec.decode()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_order_count_must_fit_32_bits() {
+        assert_eq!(order_count_after(0, 3, 16), Ok(3));
+        assert_eq!(order_count_after(14, 1, 16), Ok(17));
+        assert_eq!(order_count_after(17, 14, 16), Ok(14));
+        let refused = Err(DecodeError::Invalid("PicOrderCntVal"));
+        assert_eq!(order_count_after(i32::MAX - 3, 0, 16), refused);
+        assert_eq!(order_count_after(i32::MIN, 15, 16), refused);
+    }
 }
