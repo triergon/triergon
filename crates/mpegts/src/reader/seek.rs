@@ -632,17 +632,14 @@ impl Reader {
         )
     }
 
-    // Outlining the options wrapper added 12–13 instructions per seek comparison.
-    #[inline(never)]
-    fn begin_seek(
-        &mut self,
-        request: SeekRequest,
-        index_entries: Option<usize>,
-        entities: Option<Charged<Box<EntityPlan>>>,
+    fn validate_seek(
+        &self,
+        track: TrackId,
+        entities: Option<&EntityPlan>,
         selected_epochs: Option<SourceEpochs>,
-    ) -> Result<InputRequest> {
+    ) -> Result<u64> {
         self.healthy()?;
-        let length = if let Some(plan) = &entities {
+        let length = if let Some(plan) = entities {
             plan.total
         } else {
             self.run
@@ -668,7 +665,7 @@ impl Reader {
         if self.session.limits.time_policy == SourceTimePolicy::Unanchored {
             return Err(Error::Unsupported("MPEG-TS seek needs a resolved clock"));
         }
-        let pid = u16::try_from(request.track.0)
+        let pid = u16::try_from(track.0)
             .ok()
             .filter(|pid| {
                 crate::transport::pid::ELEMENTARY.contains(pid) && self.selected_track(*pid)
@@ -684,6 +681,23 @@ impl Reader {
                 "MPEG-TS seek requires a supported video or audio track",
             ));
         }
+        Ok(length)
+    }
+
+    // Outlining the options wrapper added 12–13 instructions per seek comparison.
+    #[inline(never)]
+    fn begin_seek(
+        &mut self,
+        request: SeekRequest,
+        index_entries: Option<usize>,
+        entities: Option<Charged<Box<EntityPlan>>>,
+        selected_epochs: Option<SourceEpochs>,
+    ) -> Result<InputRequest> {
+        let length = self.validate_seek(
+            request.track,
+            entities.as_deref().map(Box::as_ref),
+            selected_epochs,
+        )?;
         let mut seek = BudgetVec::new(&self.session.pool);
         seek.try_reserve_exact(1)?;
         let index = self
