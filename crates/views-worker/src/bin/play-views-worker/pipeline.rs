@@ -1,3 +1,4 @@
+use crate::playback_fixture;
 use std::{
     fs::File,
     io::{Cursor, Read},
@@ -14,7 +15,7 @@ use triergon::{
     playback::{
         ByteSource, Engine, Format, Output, Player, PlayerPolicy, Progress, Selection, Source,
         mp4::{Mp4IndexJob, Mp4Open, OpenLimits, OpenProgress, PlanLimits},
-        probe::{Probe, ProbeProgress},
+        probe::Probe,
     },
     render::ass::{
         Fonts, Frame, Options as ScriptOptions, Renderer, Script, Settings, Size, Timestamp,
@@ -64,10 +65,7 @@ fn play_movie(pool: &Budget, media: Bytes, cancel: &AtomicBool) -> Result<Player
         WINDOW,
         ByteSource::new(SourceId(1), media, WINDOW)?,
     )?;
-    while !matches!(
-        probe.advance(&mut work(), cancel)?,
-        ProbeProgress::Selected(_)
-    ) {}
+    playback_fixture::select(&mut probe, work().remaining(), cancel)?;
     let mut open = Mp4Open::new(probe.finish()?, OpenLimits::default())?;
     while !matches!(open.advance(&mut work(), cancel)?, OpenProgress::Ready) {}
     let opened = open.finish()?;
@@ -89,25 +87,20 @@ fn work() -> WorkBudget {
 }
 
 fn next_output(player: &mut Player<impl Source>, cancel: &AtomicBool) -> Result<Option<Output>> {
-    let mut output = None;
-    loop {
-        match player.read_output(&mut output, &mut work(), cancel)? {
-            Progress::Queued => return Ok(output),
-            Progress::Ended => return Ok(None),
-            Progress::Yield | Progress::NeedInput(_) => {}
+    playback_fixture::next_output(
+        |output| player.read_output(output, &mut work(), cancel),
+        |progress| match progress {
             Progress::Backpressure {
                 requested,
                 available,
-            } => {
-                return Err(Backpressure {
-                    requested,
-                    available,
-                }
-                .into());
+            } => Backpressure {
+                requested,
+                available,
             }
-            _ => return Err(Error::Invalid("unexpected state of local file playback")),
-        }
-    }
+            .into(),
+            _ => Error::Invalid("unexpected state of local file playback"),
+        },
+    )
 }
 
 struct Decode<'a, O> {

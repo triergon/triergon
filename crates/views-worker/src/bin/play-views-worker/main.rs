@@ -6,9 +6,12 @@ mod facade;
 #[path = "../../fixture.rs"]
 mod fixture;
 mod pipeline;
+#[path = "../../playback_fixture.rs"]
+mod playback_fixture;
 mod raw;
 
 use std::process::ExitCode;
+use triergon::playback;
 
 use triergon_harness_runner::{Prepare, smoke};
 

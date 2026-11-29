@@ -2,6 +2,8 @@ mod bridge;
 #[path = "../../fixture.rs"]
 mod fixture;
 mod hls;
+#[path = "../../playback_fixture.rs"]
+mod playback_fixture;
 mod player;
 mod probe;
 mod source_view;
@@ -12,6 +14,7 @@ use playback_worker::runner;
 use std::ffi::OsString;
 use std::process::ExitCode;
 use triergon_harness_runner::dispatch;
+use triergon_playback as playback;
 
 const RUNNERS: &[(&str, runner::Run)] = &[
     ("views-smoke-", smoke),

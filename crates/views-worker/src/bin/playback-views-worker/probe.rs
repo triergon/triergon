@@ -112,12 +112,9 @@ fn compare(pool: &Budget, data: &Bytes, window: usize, raw: bool, trace: bool) -
         }
     } else {
         let mut probe = Probe::new(pool, ID, caps, window, source)?;
-        let format = loop {
-            match probe.advance(&mut WorkBudget::new(WORK), &cancel) {
-                Ok(ProbeProgress::Selected(format)) => break format,
-                Ok(ProbeProgress::NeedInput(_) | ProbeProgress::Yield) => {}
-                Err(error) => return refused(error, data, trace),
-            }
+        let format = match crate::playback_fixture::select(&mut probe, WORK, &cancel) {
+            Ok(format) => format,
+            Err(error) => return refused(error, data, trace),
         };
         let selected = probe.finish()?;
         if format != selected.format {

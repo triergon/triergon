@@ -111,14 +111,9 @@ fn selected(
     if request.source != ID || request.offset != 0 || request.maximum != WINDOW {
         return Err(format!("unexpected opening probe request: {request:?}").into());
     }
-    loop {
-        match next(&mut probe)? {
-            ProbeProgress::Selected(Format::Matroska) => break,
-            ProbeProgress::Yield | ProbeProgress::NeedInput(_) => {}
-            ProbeProgress::Selected(format) => {
-                return Err(format!("unexpected probe selection: {format:?}").into());
-            }
-        }
+    let format = crate::playback_fixture::select(&mut probe, WORK, &cancel)?;
+    if format != Format::Matroska {
+        return Err(format!("unexpected probe selection: {format:?}").into());
     }
     let mut selected = probe.finish()?;
     if selected.format != Format::Matroska || selected.input.position() != 0 {

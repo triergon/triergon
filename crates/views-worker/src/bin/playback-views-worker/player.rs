@@ -3,7 +3,7 @@
 pub(super) use worker::run;
 
 mod worker {
-    use crate::load;
+    use crate::{load, playback_fixture};
     use playback_worker::packet_fold::{Packet, Work};
     use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals};
     use std::{path::Path, sync::atomic::AtomicBool};
@@ -453,35 +453,35 @@ mod worker {
         geometry: Geometry,
         cancel: &AtomicBool,
     ) -> Result<Option<Output>> {
-        loop {
-            let mut slot = None;
-            let mut work = geometry.work();
-            let progress = match pathway {
-                Pathway::Direct => player.read_output(&mut slot, &mut work, cancel)?,
-                Pathway::Fifo => {
-                    let progress = player.advance(&mut work, cancel)?;
-                    slot = player.pop();
-                    progress
+        playback_fixture::next_output(
+            |slot| {
+                let mut work = geometry.work();
+                let progress = match pathway {
+                    Pathway::Direct => player.read_output(slot, &mut work, cancel)?,
+                    Pathway::Fifo => {
+                        let progress = player.advance(&mut work, cancel)?;
+                        *slot = player.pop();
+                        progress
+                    }
+                    Pathway::Ready => {
+                        let progress = player.advance_ready(&mut work, cancel)?;
+                        *slot = player.pop();
+                        progress
+                    }
+                    Pathway::Pump => return Err("pump output is delivered by its sink".into()),
+                };
+                if slot
+                    .take_if(|output| {
+                        !player.may_deliver(output) || output.delivery() == Delivery::Unselected
+                    })
+                    .is_some()
+                {
+                    return Ok(Progress::Yield);
                 }
-                Pathway::Ready => {
-                    let progress = player.advance_ready(&mut work, cancel)?;
-                    slot = player.pop();
-                    progress
-                }
-                Pathway::Pump => return Err("pump output is delivered by its sink".into()),
-            };
-            if let Some(output) = slot {
-                if player.may_deliver(&output) && output.delivery() != Delivery::Unselected {
-                    return Ok(Some(output));
-                }
-                continue;
-            }
-            match progress {
-                Progress::Ended => return Ok(None),
-                Progress::Queued | Progress::NeedInput(_) | Progress::Yield => {}
-                _ => return Err(format!("unexpected player progress {progress:?}").into()),
-            }
-        }
+                Ok(progress)
+            },
+            |progress| format!("unexpected player progress {progress:?}").into(),
+        )
     }
 
     fn drain(
@@ -956,17 +956,13 @@ mod worker {
             while !player.apply_seek(&mut command, &mut g.work(), cancel)? {}
             rows.landing = Some(video);
         }
-        loop {
-            let progress = player.read_output(&mut slot, &mut g.work(), cancel)?;
-            if let Some(output) = slot.take() {
-                rows.output(&output)?;
-            }
-            match progress {
-                Progress::Ended => return Ok(()),
-                Progress::Queued | Progress::NeedInput(_) | Progress::Yield => {}
-                _ => return Err(format!("unexpected range progress {progress:?}").into()),
-            }
+        while let Some(output) = playback_fixture::next_output::<_, Box<dyn std::error::Error>>(
+            |slot| Ok(player.read_output(slot, &mut g.work(), cancel)?),
+            |progress| format!("unexpected range progress {progress:?}").into(),
+        )? {
+            rows.output(&output)?;
         }
+        Ok(())
     }
 
     #[derive(Clone, Copy)]
