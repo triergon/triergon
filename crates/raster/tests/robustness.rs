@@ -15,7 +15,7 @@ fn limits() -> Limits {
 }
 
 #[test]
-fn shifting_a_zero_width_bitmap_moves_its_origin() {
+fn a_zero_width_bitmap_keeps_its_metadata_without_stored_rows() {
     use triergon_core::Budget;
     use triergon_raster::{Bitmap, Vector};
 
@@ -23,7 +23,12 @@ fn shifting_a_zero_width_bitmap_moves_its_origin() {
     let mut bitmap = Bitmap::new(&budget, 0, usize::MAX, &limits()).unwrap();
     bitmap.shift_by(Vector::new(65, -1));
     assert_eq!(bitmap.position, Vector::new(1, -1));
+    assert_eq!(bitmap.height(), usize::MAX);
     assert!(bitmap.data().is_empty());
+    assert!(bitmap.row(0).is_empty());
+    assert_eq!(bitmap.rows().len(), 0);
+    assert_eq!(bitmap.rows().count(), 0);
+    assert_eq!(bitmap.rows_mut().count(), 0);
 }
 
 /// The work units each exercise may spend.

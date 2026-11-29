@@ -89,7 +89,7 @@ impl Bitmap {
         self.width
     }
 
-    /// The height in pixels: the number of rows.
+    /// The nominal height in pixels, including when the width is zero.
     pub fn height(&self) -> usize {
         self.height
     }
@@ -109,13 +109,13 @@ impl Bitmap {
         &self.data.as_slice()[y * self.stride..][..self.width]
     }
 
-    /// The rows, each `width` bytes.
+    /// Stored rows in top-to-bottom order, each `width` bytes. A zero-width
+    /// bitmap has no stored rows, even when its height is positive.
     pub fn rows(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {
         let width = self.width;
         self.data
             .as_slice()
             .chunks_exact(self.stride.max(1))
-            .take(self.height)
             .map(move |row| &row[..width])
     }
 
@@ -124,14 +124,12 @@ impl Bitmap {
         self.data.as_mut_slice()
     }
 
-    /// The rows, each `width` bytes, mutable.
+    /// Mutable stored rows, each `width` bytes. Empty when the width is zero.
     pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut [u8]> + '_ {
         let width = self.width;
-        let height = self.height;
         self.data
             .as_mut_slice()
             .chunks_exact_mut(self.stride.max(1))
-            .take(height)
             .map(move |row| &mut row[..width])
     }
 
