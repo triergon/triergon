@@ -94,40 +94,26 @@ const TRANS_IDX_MPS: [u8; 64] = [
     51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 62, 63,
 ];
 
-/// The four rangeTabLPS values of a state packed into one word (qCodIRangeIdx k in byte k), so
-/// the range-dependent selection is a shift instead of a dependent table load.
-static LPS_ROW: [u32; 128] = {
-    let mut table = [0; 128];
+const CONTEXT_TABLES: ([u32; 128], [u8; 128], [u8; 128]) = {
+    let (mut ranges, mut next_mps, mut next_lps) = ([0; 128], [0; 128], [0; 128]);
     let mut state = 0;
     while state < 128 {
-        let row = RANGE_TAB_LPS[state >> 1];
-        table[state] =
-            row[0] as u32 | (row[1] as u32) << 8 | (row[2] as u32) << 16 | (row[3] as u32) << 24;
+        let index = state >> 1;
+        let mps = state as u8 & 1;
+        ranges[state] = u32::from_le_bytes(RANGE_TAB_LPS[index]);
+        next_mps[state] = (TRANS_IDX_MPS[index] << 1) | mps;
+        next_lps[state] = (TRANS_IDX_LPS[index] << 1) | (mps ^ (index == 0) as u8);
         state += 1;
     }
-    table
+    (ranges, next_mps, next_lps)
 };
+
+/// The four LPS range values of each state packed in order into one word.
+static LPS_ROW: [u32; 128] = CONTEXT_TABLES.0;
 /// The next state after a most probable symbol.
-static NEXT_MPS: [u8; 128] = {
-    let mut table = [0; 128];
-    let mut state = 0;
-    while state < 128 {
-        table[state] = (TRANS_IDX_MPS[state >> 1] << 1) | (state as u8 & 1);
-        state += 1;
-    }
-    table
-};
-/// The next state after a least probable symbol. valMPS toggles at pStateIdx 0.
-static NEXT_LPS: [u8; 128] = {
-    let mut table = [0; 128];
-    let mut state = 0;
-    while state < 128 {
-        let mps = (state as u8 & 1) ^ ((state >> 1) == 0) as u8;
-        table[state] = (TRANS_IDX_LPS[state >> 1] << 1) | mps;
-        state += 1;
-    }
-    table
-};
+static NEXT_MPS: [u8; 128] = CONTEXT_TABLES.1;
+/// The next state after a least probable symbol. valMPS toggles at index zero.
+static NEXT_LPS: [u8; 128] = CONTEXT_TABLES.2;
 
 /// The engine's register.
 #[cfg(target_pointer_width = "64")]
