@@ -48,8 +48,8 @@ pub use fault::{
     MalformedSourceEvent, NoPacketsConfirmation,
 };
 pub use fault::{
-    PesFaultCarrier, PesFaultHeader, PesFaultKind, PesFaultPacket, PesFaultPolicy, RecoveredPes,
-    TransportFaultRecovery, TransportTailConfirmation,
+    PROGRAM_LEVEL_READER_REQUIRED, PesFaultCarrier, PesFaultHeader, PesFaultKind, PesFaultPacket,
+    PesFaultPolicy, RecoveredPes, TransportFaultRecovery, TransportTailConfirmation,
 };
 pub use feed::{Carriage, FeedPacket, PesFacts, PesInput, SpentLists};
 pub use observer::{

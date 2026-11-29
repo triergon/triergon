@@ -325,6 +325,9 @@ and never reconstructing source clocks or validated PES:
   (`confirm_source_timeline`) or a final partial carrier (`TransportTailConfirmation`).
   `RecoveredPes::Faulted` carries the source fault, original carrier, encoded PES
   header and charged payload ranges. `DemuxClock::project_pes_fault` places its encoded PTS.
+  `TransportFaultRecovery::for_selected_program` binds a drained observer
+  to the only supported stream in an active PMT and enables these isolated
+  recoveries. A PMT outside that scope returns `PROGRAM_LEVEL_READER_REQUIRED`.
 - With `reference-trace`, `RecoveryObserver` also reports `PesFaultPacket` for a
   checked AVC carrier rejected solely for an OPCR without a PCR.
 - `MalformedInputCompletion` reports AVC carriers with reserved adaptation control,

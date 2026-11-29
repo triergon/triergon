@@ -32,12 +32,10 @@ use triergon_core::{
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 use triergon_harness_runner::RefusalCause;
 use triergon_mpegts::compat::pes::{
-    DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DvbSubtitlesDescriptors,
-    MalformedInputCompletion, MalformedSourceDisposition, NoMediaConfirmation, PacketCompletion,
-    PesFaultKind, PesFaultPolicy, PrivateAudioCarriage, PrivateAudioDescriptors, RecoveredPes,
-    RegisteredCarriage, SourceContext, TransportFaultRecovery,
+    DemuxClock, DemuxPacket, DemuxScope, MalformedInputCompletion, MalformedSourceDisposition,
+    NoMediaConfirmation, PROGRAM_LEVEL_READER_REQUIRED, PacketCompletion, PesFaultKind,
+    RecoveredPes, SourceContext, TransportFaultRecovery,
 };
-use triergon_mpegts::psi::{DescriptorNamespace, Descriptors, ProgramMap};
 use triergon_mpegts::stream::{
     FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TransportStream,
 };
@@ -58,8 +56,6 @@ const WORK: u64 = 4096;
 const NO_TIME: i64 = i64::MIN;
 /// FFmpeg's `AV_PKT_DATA_MPEGTS_STREAM_ID` side-data type.
 const STREAM_ID_SIDE_DATA: u64 = 19;
-/// What every refusal of a context outside the observer's profile names.
-const UNROUTED: &str = "needs a program-level reader";
 
 /// Fold one packet with its demuxer timestamps in 90 kHz units.
 fn fold_packet(
@@ -200,93 +196,6 @@ impl Cause {
     }
 }
 
-/// The observer of the program's one elementary stream, built from its PMT with the
-/// constructor its carriage selects.
-// Moving PMT binding behind a library call adds 28,750 instructions to the finite surplus case.
-fn observer(
-    input: &InputCursor,
-    program: u16,
-    map: &ProgramMap,
-    epochs: SourceEpochs,
-) -> triergon_core::Result<TransportFaultRecovery> {
-    let pool = input.budget();
-    let unrouted = Error::Unsupported(UNROUTED);
-    let [stream] = map.streams.as_slice() else {
-        return Err(unrouted);
-    };
-    if map.header.extension != program {
-        return Err(unrouted);
-    }
-    let descriptors = PrivateAudioDescriptors {
-        program: map.program_descriptors.as_ref(),
-        elementary: stream.descriptor_bytes.as_ref(),
-    };
-    let has_tag = |tags: &[u8]| {
-        Descriptors::new(descriptors.elementary)
-            .any(|entry| entry.is_ok_and(|view| tags.contains(&view.tag)))
-    };
-    let registered = match stream.stream_type {
-        0x1b => Some(RegisteredCarriage::Avc),
-        0x24 => Some(RegisteredCarriage::Hevc),
-        0x0f => Some(RegisteredCarriage::AacAdts),
-        0x11 => Some(RegisteredCarriage::AacLatm),
-        _ => None,
-    };
-    // DVB subtitles need the declared namespace and a subtitling descriptor; AC-3
-    // and E-AC-3 a DVB tag or their ATSC stream type. Nothing else is inferred.
-    let dvb_subtitles = stream.stream_type == 6
-        && matches!(map.descriptor_namespace, DescriptorNamespace::Dvb)
-        && has_tag(&[0x59]);
-    let private_audio = matches!(stream.stream_type, 0x81 | 0x87)
-        || (stream.stream_type == 6 && !dvb_subtitles && has_tag(&[0x6a, 0x7a]));
-    let stream_id = match registered {
-        Some(RegisteredCarriage::AacAdts | RegisteredCarriage::AacLatm) => 0xc0,
-        Some(_) => 0xe0,
-        None => 0xbd,
-    };
-    let scope = DemuxScope {
-        program,
-        pid: stream.pid,
-        stream_type: stream.stream_type,
-        stream_id,
-        entity: input.source(),
-        epochs,
-    };
-    let (budget, limits) = (pool.clone(), ParseLimits::default());
-    let observer = if let Some(carriage) = registered {
-        DemuxObserver::new_registered(scope, carriage, budget, limits)
-    } else if dvb_subtitles {
-        DemuxObserver::new_dvb_subtitles(
-            scope,
-            map.descriptor_namespace,
-            DvbSubtitlesDescriptors {
-                program: descriptors.program,
-                elementary: descriptors.elementary,
-            },
-            budget,
-            limits,
-        )
-    } else if private_audio {
-        let carriage =
-            PrivateAudioCarriage::from_observed_pmt(stream.stream_type, descriptors, limits)?;
-        DemuxObserver::new_private_audio(scope, carriage, descriptors, budget, limits)
-    } else {
-        Err(unrouted)
-    }?;
-    let mut recovery = TransportFaultRecovery::with_policy(
-        observer,
-        PesFaultPolicy {
-            timing_headers: true,
-            rejected_clock_fields: true,
-            source_pcr_pid: Some(map.pcr_pid),
-            terminal_transport: true,
-        },
-    )
-    .map_err(|rejected| rejected.error)?;
-    recovery.bind_source_input(input)?;
-    Ok(recovery)
-}
-
 /// The observer, its clock and the folded packets of one operation.
 struct Session {
     clock: DemuxClock,
@@ -331,7 +240,7 @@ impl Session {
         quarantined: bool,
         hold_terminal: impl FnOnce(&mut TransportFaultRecovery) -> triergon_core::Result<()>,
     ) -> triergon_core::Result<()> {
-        let unrouted = || Error::Unsupported(UNROUTED);
+        let unrouted = || PROGRAM_LEVEL_READER_REQUIRED;
         let boundary_error = |error| match error {
             Error::Unsupported(_) => unrouted(),
             error => error,
@@ -374,7 +283,13 @@ impl Session {
                 if self.observer.is_some() || quarantined {
                     return Err(unrouted());
                 }
-                let observer = observer(input, program, map, context.epochs)?;
+                let observer = TransportFaultRecovery::for_selected_program(
+                    input,
+                    program,
+                    map,
+                    context.epochs,
+                    ParseLimits::default(),
+                )?;
                 let scope = observer.scope();
                 if self.route.is_some_and(|old| {
                     (old.pid, old.stream_type, old.stream_id)
@@ -522,7 +437,7 @@ impl Session {
             return Err(Error::Cancelled);
         }
         if demux.clock_is_quarantined() {
-            return Err(Error::Unsupported(UNROUTED));
+            return Err(PROGRAM_LEVEL_READER_REQUIRED);
         }
         if next.discontinuity
             && self
@@ -597,7 +512,7 @@ impl Session {
     fn logical_end(&mut self, cancel: &AtomicBool) -> Result<()> {
         self.observer
             .as_mut()
-            .ok_or(Error::Unsupported(UNROUTED))?
+            .ok_or(PROGRAM_LEVEL_READER_REQUIRED)?
             .end_of_source()?;
         self.drain(cancel)?;
         if !self.finished {
@@ -698,7 +613,7 @@ fn packet_operation(
                     Err(error) => Err(error),
                 };
                 if let Err(error) = routed {
-                    let eligible = error == Error::Unsupported(UNROUTED);
+                    let eligible = error == PROGRAM_LEVEL_READER_REQUIRED;
                     let cause = Cause::event(observed.event(), context, observed.input().source());
                     return refused(session, &error, cause, eligible);
                 }
@@ -739,10 +654,8 @@ fn packet_operation(
                         }
                     }
                     if let Err(error) = session.logical_end(cancel) {
-                        let eligible = matches!(
-                            error.downcast_ref::<Error>(),
-                            Some(Error::Unsupported(UNROUTED))
-                        );
+                        let eligible =
+                            error.downcast_ref::<Error>() == Some(&PROGRAM_LEVEL_READER_REQUIRED);
                         return refused(session, &error, eof, eligible);
                     }
                     break;

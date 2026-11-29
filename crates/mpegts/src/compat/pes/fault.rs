@@ -224,6 +224,9 @@ pub enum RecoveredPes {
     Faulted(PesFaultPacket),
 }
 
+/// The selected stream recovery requires a program outside its single-stream scope.
+pub const PROGRAM_LEVEL_READER_REQUIRED: Error = Error::Unsupported("needs a program-level reader");
+
 /// A [`DemuxObserver`] that also cuts the demuxer's packet from a finite AVC PES in a TS188
 /// carrier with a transport error or scrambling, and with [`PesFaultPolicy`] from the further
 /// faults it names.
@@ -281,6 +284,104 @@ impl TransportFaultRecovery {
             boundaries: boundaries::Boundaries::default(),
         })
     }
+    /// Bind recovery to the only elementary stream of the active PMT. Registered
+    /// AVC, HEVC and AAC, DVB subtitles and signalled private audio are admitted.
+    /// The observer follows the map's PCR PID and allows isolated timing and
+    /// terminal transport faults under their source confirmations.
+    ///
+    /// Returns [`PROGRAM_LEVEL_READER_REQUIRED`] when the PMT does not describe
+    /// exactly one supported stream in the selected program.
+    #[inline(always)]
+    pub fn for_selected_program(
+        input: &triergon_core::InputCursor,
+        program: u16,
+        map: &crate::psi::ProgramMap,
+        epochs: SourceEpochs,
+        limits: crate::ParseLimits,
+    ) -> Result<Self> {
+        use super::{
+            DvbSubtitlesDescriptors, PrivateAudioCarriage, PrivateAudioDescriptors,
+            RegisteredCarriage,
+        };
+        use crate::psi::{DescriptorNamespace, Descriptors, descriptor_tag, stream_type};
+
+        let unrouted = PROGRAM_LEVEL_READER_REQUIRED;
+        let [stream] = map.streams.as_slice() else {
+            return Err(unrouted);
+        };
+        if map.header.extension != program {
+            return Err(unrouted);
+        }
+        let descriptors = PrivateAudioDescriptors {
+            program: map.program_descriptors.as_ref(),
+            elementary: stream.descriptor_bytes.as_ref(),
+        };
+        let has_tag = |tags: &[u8]| {
+            Descriptors::new(descriptors.elementary)
+                .any(|entry| entry.is_ok_and(|view| tags.contains(&view.tag)))
+        };
+        let registered = match stream.stream_type {
+            stream_type::H264 => Some(RegisteredCarriage::Avc),
+            stream_type::HEVC => Some(RegisteredCarriage::Hevc),
+            stream_type::AAC_ADTS => Some(RegisteredCarriage::AacAdts),
+            stream_type::AAC_LATM => Some(RegisteredCarriage::AacLatm),
+            _ => None,
+        };
+        // DVB subtitles need the declared namespace and a subtitling descriptor; AC-3
+        // and E-AC-3 a DVB tag or their ATSC stream type. Nothing else is inferred.
+        let dvb_subtitles = stream.stream_type == stream_type::PES_PRIVATE_DATA
+            && matches!(map.descriptor_namespace, DescriptorNamespace::Dvb)
+            && has_tag(&[descriptor_tag::DVB_SUBTITLING]);
+        let private_audio = matches!(
+            stream.stream_type,
+            stream_type::ATSC_AC3 | stream_type::ATSC_EAC3
+        ) || (stream.stream_type == stream_type::PES_PRIVATE_DATA
+            && !dvb_subtitles
+            && has_tag(&[descriptor_tag::DVB_AC3, descriptor_tag::DVB_EAC3]));
+        let scope = DemuxScope {
+            program,
+            pid: stream.pid,
+            stream_type: stream.stream_type,
+            stream_id: registered
+                .map_or(stream_id::PRIVATE_STREAM_1, RegisteredCarriage::stream_id),
+            entity: input.source(),
+            epochs,
+        };
+        let budget = input.budget().clone();
+        let observer = if let Some(carriage) = registered {
+            DemuxObserver::new_registered(scope, carriage, budget, limits)
+        } else if dvb_subtitles {
+            DemuxObserver::new_dvb_subtitles(
+                scope,
+                map.descriptor_namespace,
+                DvbSubtitlesDescriptors {
+                    program: descriptors.program,
+                    elementary: descriptors.elementary,
+                },
+                budget,
+                limits,
+            )
+        } else if private_audio {
+            let carriage =
+                PrivateAudioCarriage::from_observed_pmt(stream.stream_type, descriptors, limits)?;
+            DemuxObserver::new_private_audio(scope, carriage, descriptors, budget, limits)
+        } else {
+            Err(unrouted)
+        }?;
+        let mut recovery = Self::with_policy(
+            observer,
+            PesFaultPolicy {
+                timing_headers: true,
+                rejected_clock_fields: true,
+                source_pcr_pid: Some(map.pcr_pid),
+                terminal_transport: true,
+            },
+        )
+        .map_err(|rejected| rejected.error)?;
+        recovery.bind_source_input(input)?;
+        Ok(recovery)
+    }
+
     /// The program, elementary PID, input entity and epochs accepted for recovery.
     pub fn scope(&self) -> DemuxScope {
         self.inner.scope()
