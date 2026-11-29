@@ -11,7 +11,7 @@ const A: f32 = 0.953125;
 
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq))]
-struct P {
+struct Predictor {
     r0: f32,
     r1: f32,
     cor0: f32,
@@ -20,7 +20,7 @@ struct P {
     var1: f32,
 }
 
-const RESET: P = P {
+const RESET: Predictor = Predictor {
     r0: 0.0,
     r1: 0.0,
     cor0: 0.0,
@@ -31,23 +31,51 @@ const RESET: P = P {
 
 #[derive(Debug)]
 pub(crate) struct PredState {
-    s: BudgetVec<P>,
+    lines: BudgetVec<Predictor>,
 }
 
 impl PredState {
     #[cfg(test)]
     pub(crate) fn assert_same_state(&self, fresh: &Self) {
-        assert_state_fields!(self, fresh; [], [s]);
+        assert_state_fields!(self, fresh; [], [lines]);
     }
 
     pub(crate) fn new(budget: &Budget) -> Result<PredState, Error> {
         Ok(PredState {
-            s: BudgetVec::try_filled(budget, RESET, 1024)?,
+            lines: BudgetVec::try_filled(budget, RESET, 1024)?,
         })
     }
 
     pub(crate) fn reset(&mut self) {
-        self.s.fill(RESET);
+        self.lines.fill(RESET);
+    }
+
+    pub(crate) fn apply(&mut self, cd: &mut ChannelData, cfg: &CoreCfg) {
+        let info = cd.info;
+        if info.window_sequence == WindowSequence::EightShort {
+            self.lines.fill(RESET);
+            return;
+        }
+        let nsfb = (PRED_SFB_MAX[cfg.sf_index] as usize).min(info.num_swb);
+        for sfb in 0..nsfb {
+            let enable = info.prediction_used[sfb];
+            let noise = sfb < info.max_sfb && cd.band_type[sfb] == BandType::Noise;
+            for k in info.swb[sfb] as usize..info.swb[sfb + 1] as usize {
+                if noise {
+                    // PNS band: the predictor is reset instead of being run (4.6.13.3)
+                    self.lines[k] = RESET;
+                } else {
+                    predict(&mut self.lines[k], &mut cd.coef[k], enable);
+                }
+            }
+        }
+        if let Some(group) = info.predictor_reset_group {
+            let mut k = usize::from(group.get()) - 1;
+            while k < 1024 {
+                self.lines[k] = RESET;
+                k += 30;
+            }
+        }
     }
 }
 
@@ -71,7 +99,7 @@ fn trunc16(x: f32) -> f32 {
 }
 
 #[inline(always)]
-fn predict(p: &mut P, coef: &mut f32, enable: bool) {
+fn predict(p: &mut Predictor, coef: &mut f32, enable: bool) {
     let k1 = if p.var0 > 1.0 {
         p.cor0 * even16(A / p.var0)
     } else {
@@ -94,32 +122,4 @@ fn predict(p: &mut P, coef: &mut f32, enable: bool) {
     p.var0 = trunc16(ALPHA * p.var0 + 0.5 * (p.r0 * p.r0 + e0 * e0));
     p.r1 = trunc16(A * (p.r0 - k1 * e0));
     p.r0 = trunc16(A * e0);
-}
-
-pub(crate) fn apply(ps: &mut PredState, cd: &mut ChannelData, cfg: &CoreCfg) {
-    let info = cd.info;
-    if info.window_sequence == WindowSequence::EightShort {
-        ps.s.fill(RESET);
-        return;
-    }
-    let nsfb = (PRED_SFB_MAX[cfg.sf_index] as usize).min(info.num_swb);
-    for sfb in 0..nsfb {
-        let enable = info.prediction_used[sfb];
-        let noise = sfb < info.max_sfb && cd.band_type[sfb] == BandType::Noise;
-        for k in info.swb[sfb] as usize..info.swb[sfb + 1] as usize {
-            if noise {
-                // PNS band: the predictor is reset instead of being run (4.6.13.3)
-                ps.s[k] = RESET;
-            } else {
-                predict(&mut ps.s[k], &mut cd.coef[k], enable);
-            }
-        }
-    }
-    if let Some(group) = info.predictor_reset_group {
-        let mut k = usize::from(group.get()) - 1;
-        while k < 1024 {
-            ps.s[k] = RESET;
-            k += 30;
-        }
-    }
 }

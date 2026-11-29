@@ -888,7 +888,7 @@ impl Core {
         let e: &mut ElementState = &mut self.elements[ei];
         parse_ics(br, cfg, false, &mut e.cd[chan], &mut self.random)?;
         if let Prediction::Main(p) = &mut e.ch[chan].prediction {
-            pred::apply(p, &mut e.cd[chan], cfg);
+            p.apply(&mut e.cd[chan], cfg);
         }
         e.decoded = e.decoded.with(chan);
         Ok(())
@@ -918,10 +918,10 @@ impl Core {
             apply_ms(&mut a[0], &mut b[0], &ms_mask);
         }
         if let Prediction::Main(p) = &mut e.ch[0].prediction {
-            pred::apply(p, &mut a[0], cfg);
+            p.apply(&mut a[0], cfg);
         }
         if let Prediction::Main(p) = &mut e.ch[1].prediction {
-            pred::apply(p, &mut b[0], cfg);
+            p.apply(&mut b[0], cfg);
         }
         apply_intensity(&a[0], &mut b[0], &ms_mask);
         e.decoded = DecodedChannels::Both;
