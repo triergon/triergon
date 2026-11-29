@@ -4,7 +4,7 @@
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PointFlags,
+    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PointFlags,
     balance_three_stems, place_blue,
 };
 use super::{Axis, Metrics, analysis};
@@ -240,21 +240,21 @@ impl Fitter<'_> {
         skipped
     }
 
+    /// Fills each gap between fitted edges, visiting the endpoints once.
     #[inline]
     fn interpolate_remaining(&mut self) {
-        let count = self.edges.len();
-        let done = |edge: &Edge| edge.flags.contains(EdgeFlags::DONE);
-        // The other edges, between the fitted ones around them; these are not
-        // marked fitted, so later ones look past them.
-        for e in (0..count).map(EdgeId) {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+        let end = EdgeId(self.edges.len());
+        let fitted = |edges: &EdgeSlice<'_>, from: EdgeId| {
+            from.until(end)
+                .find(|&i| edges[i].flags.contains(EdgeFlags::DONE))
+        };
+        let (mut before, mut after) = (None, fitted(&self.edges, EdgeId(0)));
+        for e in EdgeId(0).until(end) {
+            if Some(e) == after {
+                before = after;
+                after = fitted(&self.edges, e.next());
                 continue;
             }
-            let before = e.before().rev().find(|&b| done(&self.edges[b]));
-            let after = e
-                .next()
-                .until(EdgeId(count))
-                .find(|&a| done(&self.edges[a]));
             match (before, after) {
                 (None, None) => {}
                 (None, Some(a)) => self.align_serif(a, e),
