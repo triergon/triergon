@@ -3,6 +3,8 @@
 #![cfg_attr(not(test), no_main)]
 
 mod facade;
+#[path = "../../fixture.rs"]
+mod fixture;
 mod pipeline;
 mod raw;
 

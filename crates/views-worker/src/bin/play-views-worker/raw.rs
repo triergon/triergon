@@ -186,8 +186,10 @@ fn word(value: Option<i64>) -> u64 {
     signed(value.unwrap_or(i64::MIN))
 }
 
+const INPUT_POOL_BYTES: usize = 384 << 20;
+
 fn preload(input: &[u8]) -> std::result::Result<(Budget, Bytes), String> {
-    let pool = Budget::new(384 << 20).map_err(|error| error.to_string())?;
+    let pool = Budget::new(INPUT_POOL_BYTES).map_err(|error| error.to_string())?;
     let bytes = Bytes::copy_from_slice(&pool, input).map_err(|error| error.to_string())?;
     Ok((pool, bytes))
 }
@@ -255,7 +257,8 @@ pub(super) fn command(arguments: &[OsString]) -> std::result::Result<(), String>
             trace: Some(&mut stdout),
             work: &mut work,
         };
-        let (pool, bytes) = preload(&input)?;
+        let pool = Budget::new(INPUT_POOL_BYTES)?;
+        let bytes = super::fixture::retain(&pool, input)?;
         let result = if let Some((script, _, times)) = subtitles {
             pipeline::play_with_subtitles(
                 &pool,
