@@ -269,9 +269,10 @@ impl Reader {
                     }
                     if let Some(group) = &mut self.group {
                         if self.direct_carriage && group.blocks < 6 {
-                            group.append_primary(
+                            group.append(
                                 &self.pool,
                                 &mut self.pending,
+                                Member::Primary,
                                 self.maximum_group_bytes,
                             )?;
                         } else {
@@ -314,7 +315,7 @@ impl Reader {
                     group.append(
                         &self.pool,
                         &mut self.pending,
-                        substream_id,
+                        Member::Dependent(substream_id),
                         self.maximum_group_bytes,
                     )?;
                 }
@@ -329,6 +330,12 @@ impl Reader {
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Member {
+    Primary,
+    Dependent(u8),
 }
 
 struct Group {
@@ -392,32 +399,6 @@ impl Group {
             })
     }
 
-    // Cloning the dependent into a reserved slot measured +0.161%, a cold refusal +0.226%.
-    fn append(
-        &mut self,
-        pool: &Budget,
-        pending: &mut Option<Ac3Frame>,
-        substream_id: u8,
-        maximum_bytes: usize,
-    ) -> Result<()> {
-        let frame = pending
-            .as_ref()
-            .ok_or(Error::Invalid("staged E-AC-3 dependent"))?;
-        let first = self.first.header;
-        let facts = frame.facts();
-        let header = facts.header;
-        if !matches!(first.details, Ac3FrameDetails::Eac3 { stream_type: 0, .. })
-            || substream_id != self.dependent_count
-            || first.sample_rate_hz != header.sample_rate_hz
-            || self.current_blocks != header.blocks
-        {
-            return Err(Error::Invalid("DVB E-AC-3 dependent substream sequence"));
-        }
-        self.retain_frame(pool, pending, maximum_bytes)?;
-        self.dependent_count += 1;
-        Ok(())
-    }
-
     fn validate_complete(&self) -> Result<()> {
         if self.blocks != 6
             || self
@@ -429,39 +410,46 @@ impl Group {
         Ok(())
     }
 
-    fn append_primary(
+    // Cloning the dependent into a reserved slot measured +0.161%, a cold refusal +0.226%.
+    fn append(
         &mut self,
         pool: &Budget,
         pending: &mut Option<Ac3Frame>,
+        member: Member,
         maximum_bytes: usize,
     ) -> Result<()> {
-        let facts = pending.as_ref().ok_or(Error::Truncated)?.facts();
-        let blocks = self.blocks + facts.header.blocks;
-        if blocks > 6 || facts.header.sample_rate_hz != self.first.header.sample_rate_hz {
-            return Err(Error::Invalid("ATSC E-AC-3 independent block sequence"));
-        }
-        if self
-            .expected_dependents
-            .is_some_and(|count| count != self.dependent_count)
-        {
-            return Err(Error::Invalid("ATSC E-AC-3 incomplete dependent group"));
-        }
-        self.retain_frame(pool, pending, maximum_bytes)?;
-        self.expected_dependents = Some(self.dependent_count);
-        self.dependent_count = 0;
-        self.current_blocks = facts.header.blocks;
-        self.blocks = blocks;
-        Ok(())
-    }
-
-    fn retain_frame(
-        &mut self,
-        pool: &Budget,
-        pending: &mut Option<Ac3Frame>,
-        maximum_bytes: usize,
-    ) -> Result<()> {
-        let frame = pending.as_ref().ok_or(Error::Truncated)?;
+        let frame = pending.as_ref().ok_or(match member {
+            Member::Primary => Error::Truncated,
+            Member::Dependent(_) => Error::Invalid("staged E-AC-3 dependent"),
+        })?;
+        let first = self.first.header;
         let facts = frame.facts();
+        let header = facts.header;
+        let blocks = match member {
+            Member::Primary => {
+                let blocks = self.blocks + header.blocks;
+                if blocks > 6 || first.sample_rate_hz != header.sample_rate_hz {
+                    return Err(Error::Invalid("ATSC E-AC-3 independent block sequence"));
+                }
+                if self
+                    .expected_dependents
+                    .is_some_and(|count| count != self.dependent_count)
+                {
+                    return Err(Error::Invalid("ATSC E-AC-3 incomplete dependent group"));
+                }
+                blocks
+            }
+            Member::Dependent(id) => {
+                if !matches!(first.details, Ac3FrameDetails::Eac3 { stream_type: 0, .. })
+                    || id != self.dependent_count
+                    || first.sample_rate_hz != header.sample_rate_hz
+                    || self.current_blocks != header.blocks
+                {
+                    return Err(Error::Invalid("DVB E-AC-3 dependent substream sequence"));
+                }
+                self.blocks
+            }
+        };
         let count = self.dependents.as_ref().map_or(0, BudgetVec::len);
         let length = self
             .length
@@ -511,6 +499,15 @@ impl Group {
             })
             .map_err(|refused| refused.error)?;
         self.length = length;
+        match member {
+            Member::Primary => {
+                self.expected_dependents = Some(self.dependent_count);
+                self.dependent_count = 0;
+                self.current_blocks = header.blocks;
+                self.blocks = blocks;
+            }
+            Member::Dependent(_) => self.dependent_count += 1,
+        }
         Ok(())
     }
 
@@ -728,7 +725,7 @@ mod tests {
         let pressure = pool.reserve(pool.available()).unwrap();
         assert_eq!(
             group
-                .append(&pool, &mut pending, 0, GROUP_BYTES)
+                .append(&pool, &mut pending, Member::Dependent(0), GROUP_BYTES)
                 .unwrap_err(),
             Error::Backpressure(triergon_core::Backpressure {
                 requested: size_of::<DependentSyncframe>(),
@@ -740,7 +737,9 @@ mod tests {
         drop(pressure);
         assert_eq!(pool.used(), before);
 
-        group.append(&pool, &mut pending, 0, GROUP_BYTES).unwrap();
+        group
+            .append(&pool, &mut pending, Member::Dependent(0), GROUP_BYTES)
+            .unwrap();
         assert!(pending.is_none());
         let frame = &group.dependents.as_ref().unwrap().as_slice()[0];
         assert_eq!(frame.facts, facts);
