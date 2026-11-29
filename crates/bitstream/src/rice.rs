@@ -73,7 +73,8 @@ impl<'a> RiceReader<'a> {
     /// Like [`Self::take`], low bits beyond the slice read as zero.
     ///
     /// Returns `None` without advancing if `k >= 32`, the code crosses `end`,
-    /// or its value exceeds 32 bits.
+    /// or its value is `u32::MAX` or more: the zigzag fold of a residual of −2^31 or of
+    /// more than 32 bits, outside the range RFC 9639 §9.2.7.3 allows a residual.
     #[inline]
     pub fn rice(&mut self, k: u32, end: usize) -> Option<u32> {
         if k >= 32 {
@@ -92,8 +93,8 @@ impl<'a> RiceReader<'a> {
     /// `end` bounds the search through runs of zero bits. A successful code can
     /// consume bits past `end`, including a cached stop bit or low bits.
     /// Discard the group on `None` or if [`Self::past_end`] is true after the
-    /// final code. A value of more than 32 bits is `None`. Use [`Self::rice`]
-    /// for a checked code.
+    /// final code. A value of `u32::MAX` or more is `None`, as for [`Self::rice`],
+    /// which checks a single code.
     #[inline(always)]
     pub fn rice_in_partition(&mut self, k: u32, end: usize) -> Option<u32> {
         // A short code fits in the high register of the 64-bit cache on 32-bit
@@ -110,11 +111,12 @@ impl<'a> RiceReader<'a> {
         }
         let zeros = self.cache.leading_zeros();
         let len = zeros + 1 + k;
-        // A quotient of 2^(32 - k) or more shifts out of the 32-bit value; the cache can hold
-        // one only for k > 26, and the slow path refuses it. A bound on the quotient set from
-        // `k` measured +7.9% on 24-bit FLAC; this test +0.79%, and nothing where the caller
-        // reads k > 26 in a loop of its own.
-        if len > self.valid || (k > 26 && zeros >> (32 - k) != 0) {
+        // A quotient of `u32::MAX >> k` or more gives a value of at least `u32::MAX` with
+        // some low bits; the cache can hold one only for k > 26, and the slow path refuses
+        // the values that reach `u32::MAX`. A bound on the quotient set from `k` measured
+        // +7.9% on 24-bit FLAC; this test +0.79%, and nothing where the caller reads
+        // k > 26 in a loop of its own.
+        if len > self.valid || (k > 26 && (zeros + 1) >> (32 - k) != 0) {
             // The slow path takes the reader by value, so the hot loop's copy never has
             // its address taken and stays in registers.
             let value;
@@ -156,7 +158,9 @@ fn long_rice(mut reader: RiceReader<'_>, k: u32, end: usize) -> (RiceReader<'_>,
     }
     reader.refill();
     let low = reader.take(k);
-    let value = (quotient <= u64::from(u32::MAX >> k)).then_some(((quotient as u32) << k) | low);
+    let value = (quotient <= u64::from(u32::MAX >> k))
+        .then_some(((quotient as u32) << k) | low)
+        .filter(|&value| value != u32::MAX);
     (reader, value)
 }
 
@@ -237,19 +241,32 @@ mod tests {
 
     #[test]
     fn a_value_beyond_32_bits_is_refused_in_the_cache() {
-        // k = 30: three leading zeros give the largest value, four give 2^32 plus the
-        // low bits; both codes fit the cache.
-        let largest = [0b0001_1111, 0xff, 0xff, 0xff, 0b1100_0000, 0, 0, 0, 0];
+        // k = 30: three leading zeros give at most u32::MAX, four give 2^32 plus the
+        // low bits; both codes fit the cache. u32::MAX itself, a folded -2^31, is refused.
+        let largest = [0b0001_1111, 0xff, 0xff, 0xff, 0b1000_0000, 0, 0, 0, 0];
+        let most_negative = [0b0001_1111, 0xff, 0xff, 0xff, 0b1100_0000, 0, 0, 0, 0];
         let beyond = [0b0000_1111, 0xff, 0xff, 0xff, 0b1110_0000, 0, 0, 0, 0];
-        assert_eq!(RiceReader::at(&largest, 0).rice(30, 72), Some(u32::MAX));
+        assert_eq!(RiceReader::at(&largest, 0).rice(30, 72), Some(u32::MAX - 1));
         assert_eq!(
             RiceReader::at(&largest, 0).rice_in_partition(30, 72),
-            Some(u32::MAX)
+            Some(u32::MAX - 1)
         );
-        let mut bits = RiceReader::at(&beyond, 0);
-        assert_eq!(bits.rice(30, 72), None);
-        assert_eq!(bits.position(), 0);
-        assert_eq!(bits.rice_in_partition(30, 72), None);
+        for data in [most_negative, beyond] {
+            let mut bits = RiceReader::at(&data, 0);
+            assert_eq!(bits.rice(30, 72), None);
+            assert_eq!(bits.position(), 0);
+            assert_eq!(bits.rice_in_partition(30, 72), None);
+        }
+        // k = 8: a quotient of u32::MAX >> 8 is far longer than the cache.
+        let mut long = vec![0; 1 << 21];
+        long[(1 << 21) - 1] = 1;
+        long.extend([0xff, 0]);
+        assert_eq!(RiceReader::at(&long, 0).rice(8, long.len() * 8), None);
+        long[1 << 21] = 0xfe;
+        assert_eq!(
+            RiceReader::at(&long, 0).rice(8, long.len() * 8),
+            Some(u32::MAX - 1)
+        );
         // k = 27: the cache holds 31 zeros, but not 32.
         let mut edge = [0; 9];
         edge[3] = 0b0000_0001;
