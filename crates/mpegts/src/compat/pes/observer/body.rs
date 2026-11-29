@@ -1,5 +1,6 @@
 //! The start and body of the packet being cut.
 use super::{Arena, CarrierStep, DEFAULT_PACKET_CAP, DemuxBoundary, DemuxObserver, DemuxSpan};
+use crate::pes::body_bytes;
 use crate::{SourceRange, limit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
@@ -111,19 +112,17 @@ impl DemuxObserver {
             self.pending = None;
             return Ok(true);
         }
-        let mut count = available;
-        if let Some(limit) = self.body_limit {
-            let remaining = limit.checked_sub(self.payload_len()).ok_or(Error::Invalid(
-                "PES buffer already exceeds the declared payload length",
-            ))?;
-            if available > remaining {
-                let Some(in_bound) =
-                    self.finite_overrun(pending.carrier.payload_unit_start, remaining)?
-                else {
-                    return Ok(true);
-                };
-                count = in_bound;
-            }
+        let remaining = self
+            .body_limit
+            .map(|limit| {
+                limit.checked_sub(self.payload_len()).ok_or(Error::Invalid(
+                    "PES buffer already exceeds the declared payload length",
+                ))
+            })
+            .transpose()?;
+        let count = body_bytes(available, remaining);
+        if count < available && !self.trim_finite_surplus(pending.carrier.payload_unit_start)? {
+            return Ok(true);
         }
         let next = self
             .payload_len()
@@ -211,7 +210,7 @@ impl DemuxObserver {
     }
 
     #[inline(always)]
-    fn finite_overrun(&mut self, start: bool, remaining: usize) -> Result<Option<usize>> {
+    fn trim_finite_surplus(&mut self, start: bool) -> Result<bool> {
         if self.finite_private() {
             return Err(self.finite_private_error(
                 "private audio payload exceeds the declared PES length",
@@ -220,9 +219,9 @@ impl DemuxObserver {
         }
         if start {
             // Admit only the declared PES bytes and preserve the raw carrier.
-            return Ok(Some(remaining));
+            return Ok(true);
         }
         self.schedule(DemuxBoundary::FiniteOverrun, true, true)?;
-        Ok(None)
+        Ok(false)
     }
 }
