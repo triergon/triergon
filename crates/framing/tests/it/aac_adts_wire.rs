@@ -176,6 +176,34 @@ fn every_boolean_header_field_frequency_channel_and_fullness_is_independent() {
 }
 
 #[test]
+fn aac_lc_parameters_infer_only_one_to_six_channels() {
+    for channels in 1..=6 {
+        let params = aac::AacAdtsParameters::from_lc_channels(3, channels).unwrap();
+        let bytes = params.header_for_payload(10).unwrap();
+        let header = aac::inspect_adts_header(&bytes).unwrap();
+        assert_eq!(header.coded_frequency_hz(), Some(48_000));
+        assert_eq!(header.channel_configuration(), channels);
+        assert_eq!(header.coded_channel_count(), Some(channels));
+        assert_eq!(header.profile_code(), 1);
+        assert_eq!(header.buffer_fullness(), 0x7ff);
+        assert!(header.protection_absent());
+        assert!(!header.mpeg2_id());
+        assert_eq!(bytes[2] & 2, 0);
+        assert_eq!(bytes[3] & 0x3c, 0);
+    }
+    for channels in [0, 7, 8, u8::MAX] {
+        assert_eq!(
+            aac::AacAdtsParameters::from_lc_channels(3, channels),
+            Err(Error::Unsupported("AAC-LC ADTS channel layout"))
+        );
+    }
+    assert_eq!(
+        aac::AacAdtsParameters::from_lc_channels(13, 2),
+        Err(Error::Unsupported("AAC-LC ADTS sampling frequency"))
+    );
+}
+
+#[test]
 fn protected_single_block_retains_exact_crc_word_and_every_payload_byte() {
     let pool = Budget::new(100_000).unwrap();
     for word in [0, 1, 0x8000, 0xffff] {

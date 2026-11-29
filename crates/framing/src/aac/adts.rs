@@ -396,6 +396,20 @@ pub struct AacAdtsParameters {
     pub copyright_id_start: bool,
 }
 impl AacAdtsParameters {
+    /// MPEG-4 AAC LC parameters for an indexed sample rate and one to six channels.
+    /// The buffer fullness is set for variable bitrate and optional flags are clear.
+    /// An unknown sampling index or a channel count without an inferred layout is
+    /// unsupported. Supply an explicit layout for channel configuration seven.
+    pub fn from_lc_channels(frequency_index: u8, channels: u8) -> Result<Self> {
+        if indexed_frequency(frequency_index).is_none() {
+            return Err(Error::Unsupported("AAC-LC ADTS sampling frequency"));
+        }
+        if !(1..=6).contains(&channels) {
+            return Err(Error::Unsupported("AAC-LC ADTS channel layout"));
+        }
+        Ok(Self::lc(frequency_index, channels))
+    }
+
     /// The parameters for the AAC LC core of the configuration `f`: an MPEG-4 header
     /// with its sampling frequency index and channel configuration, buffer fullness
     /// `0x7ff` and the other bits clear.
@@ -424,18 +438,23 @@ impl AacAdtsParameters {
                 "ASC frame/core-dependency fields not advertised by ADTS header",
             ));
         }
-        Ok(Self {
+        Ok(Self::lc(f.core_frequency.index, f.channel_configuration))
+    }
+
+    fn lc(frequency_index: u8, channel_configuration: u8) -> Self {
+        Self {
             mpeg2_id: false,
-            frequency_index: f.core_frequency.index,
-            channel_configuration: f.channel_configuration,
+            frequency_index,
+            channel_configuration,
             buffer_fullness: 0x7ff,
             private_bit: false,
             original_copy: false,
             home: false,
             copyright_id_bit: false,
             copyright_id_start: false,
-        })
+        }
     }
+
     /// Builds a header for an access unit the consumer already owns. The payload stays
     /// in its original storage. Fails when `frequency_index`, `channel_configuration`
     /// or `buffer_fullness` is out of range, or the frame of `payload_bytes` and the

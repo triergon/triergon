@@ -19,6 +19,9 @@ If allocating that element during setup hits backpressure, release storage and
 resume the setup job with its parsed configuration.
 `AacAdtsOutput::payload_bytes` borrows the payload view. Clone the view to
 retain the shared frame allocation beyond the lifetime of the output.
+`AacAdtsParameters::from_lc_channels` constructs an MPEG-4 AAC LC header from an
+indexed sampling rate and a known layout of one to six channels. Supply an
+explicit channel configuration when the layout requires code seven.
 
 For copy-pressure accounting, `RawAccessUnit::nal_table_bytes` reports the
 charged NAL table capacity, and `RawAnnexBReader::live_storage` exposes the reader's
