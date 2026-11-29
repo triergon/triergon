@@ -2,9 +2,9 @@
 //! fields of a Matroska WebVTT block addition. Modifier boxes are kept as byte
 //! ranges; nothing in them is interpreted.
 use super::{
-    Encoding, Field, FieldOwner, Limits, Modifier,
+    Field, FieldOwner, Limits, Modifier,
     emit::Fields,
-    unicode::{Cursor, Poll},
+    unicode::{Cursor, Poll, Resolved},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -166,7 +166,7 @@ impl Addition {
     pub(super) fn new(bytes: &Bytes) -> Self {
         Self {
             bytes: bytes.clone(),
-            cursor: Cursor::new(0..bytes.len(), Encoding::Utf8),
+            cursor: Cursor::new(0..bytes.len(), Resolved::UTF8),
             first: None,
             second: None,
         }

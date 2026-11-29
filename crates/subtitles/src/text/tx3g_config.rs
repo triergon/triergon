@@ -4,7 +4,7 @@
 //! guessed.
 use super::{
     Encoding, Modifier,
-    unicode::{Cursor, Poll, Probe},
+    unicode::{Cursor, Poll, Probe, Resolved},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -496,7 +496,7 @@ impl Children {
                         let decoder = if unicode_font_names {
                             Name::Probe(Probe::new(name.clone(), Encoding::Tx3gInBand))
                         } else {
-                            Name::Scalars(Cursor::new(name.clone(), Encoding::Utf8))
+                            Name::Scalars(Cursor::new(name.clone(), Resolved::UTF8))
                         };
                         self.at = name.end;
                         self.step = Child::FontName {

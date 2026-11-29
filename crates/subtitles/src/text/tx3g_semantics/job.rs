@@ -3,7 +3,7 @@ use super::super::{
     charset::{Charset, CharsetJob, CharsetStatus},
     session::Session,
     tx3g_config::{ConfigJob, ConfigLayout, ConfigStatus},
-    unicode::{Cursor, Poll},
+    unicode::{Cursor, Poll, Resolved},
 };
 use super::parse::{Item, Reader};
 use super::*;
@@ -612,13 +612,16 @@ impl Found {
 
     /// The text's characters in the payload, the UTF-16 byte-order mark left
     /// out, and their encoding.
-    fn text(&self) -> Result<(Range<usize>, Encoding)> {
+    fn text(&self) -> Result<(Range<usize>, Resolved)> {
         let cue = &self.semantics.source;
         let mut range = cue.text_range.clone();
-        if cue.effective_encoding == Encoding::Utf16Be {
+        let encoding = if cue.effective_encoding == Encoding::Utf16Be {
             range.start = range.start.checked_add(2).ok_or(Error::Overflow)?;
-        }
-        Ok((range, cue.effective_encoding))
+            Resolved::UTF16_BE
+        } else {
+            Resolved::UTF8
+        };
+        Ok((range, encoding))
     }
 
     fn span(&self, declared_start: u16, end: u16, sentinel: bool) -> Result<CharacterSpan> {

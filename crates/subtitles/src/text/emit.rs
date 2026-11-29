@@ -2,7 +2,7 @@
 //! exactly the counted size, or shared with the payload when it is UTF-8.
 use super::{
     Cue, Encoding, Field, Input, Limits, Modifier,
-    unicode::{Cursor, Poll, Scalar},
+    unicode::{Cursor, Poll, Resolved, Scalar},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -43,7 +43,7 @@ pub(crate) struct TextSpan {
     pub raw: Range<usize>,
     pub text: Range<usize>,
     pub decode: Range<usize>,
-    pub encoding: Encoding,
+    pub encoding: Option<Resolved>,
     /// The UTF-8 length the validation counted.
     pub decoded_len: usize,
 }
@@ -91,17 +91,15 @@ pub(crate) struct Emitter {
 impl Emitter {
     pub(super) fn new(plan: Plan, pool: &Budget) -> Self {
         let text = match plan.span.encoding {
-            Encoding::Utf16Be | Encoding::Utf16Le | Encoding::Multibyte(_) => {
-                Text::Transcode(Transcode {
-                    cursor: Cursor::new(plan.span.decode.clone(), plan.span.encoding),
-                    output: BudgetVec::new(pool),
-                    reserved: false,
-                    pending: None,
-                    encoded: false,
-                })
-            }
-            Encoding::Opaque => Text::Opaque,
-            _ => Text::Shared,
+            None => Text::Opaque,
+            Some(Resolved::UTF8) => Text::Shared,
+            Some(encoding) => Text::Transcode(Transcode {
+                cursor: Cursor::new(plan.span.decode.clone(), encoding),
+                output: BudgetVec::new(pool),
+                reserved: false,
+                pending: None,
+                encoded: false,
+            }),
         };
         Self { plan, text }
     }
@@ -120,7 +118,7 @@ impl Emitter {
         cancelled(cancel)?;
         let span = &self.plan.span;
         let length = span.decoded_len;
-        if span.encoding != Encoding::Opaque && length > limits.max_decoded_bytes {
+        if span.encoding.is_some() && length > limits.max_decoded_bytes {
             return Err(Error::Limit {
                 requested: length,
                 maximum: limits.max_decoded_bytes,
@@ -129,9 +127,6 @@ impl Emitter {
         match &mut self.text {
             Text::Opaque | Text::Decoded(_) => {}
             Text::Shared => {
-                if span.encoding != Encoding::Utf8 {
-                    return Err(Error::Invalid("unresolved cue encoding"));
-                }
                 if !work.try_charge(1) {
                     return Ok(None);
                 }
@@ -161,7 +156,7 @@ impl Emitter {
             raw_range: plan.span.raw.clone(),
             text_range: plan.span.text.clone(),
             decoded_utf8,
-            effective_encoding: plan.span.encoding,
+            effective_encoding: plan.span.encoding.map_or(Encoding::Opaque, Encoding::from),
             identifier: plan.fields.identifier.take(),
             settings: plan.fields.settings.take(),
             comments: plan.fields.comments.take(),

@@ -4,7 +4,7 @@ use super::{
     Cue, Encoding, Format, Input, Limits, Modifier,
     emit::{Emitter, Fields, Plan, TextSpan, Times},
     sample,
-    unicode::{Cursor, Poll, Probe},
+    unicode::{Cursor, Poll, Probe, Resolved},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -51,7 +51,7 @@ pub(crate) struct Session {
     iso_tx3g: bool,
     text_range: Range<usize>,
     decode_range: Range<usize>,
-    encoding: Encoding,
+    encoding: Option<Resolved>,
     decoded_len: usize,
 }
 
@@ -62,7 +62,7 @@ impl Session {
             iso_tx3g,
             text_range: 0..input.payload.len(),
             decode_range: 0..input.payload.len(),
-            encoding: Encoding::Opaque,
+            encoding: None,
             decoded_len: 0,
         }
     }
@@ -109,7 +109,6 @@ impl Session {
                     }
                     self.phase = match input.format {
                         Format::OpaqueAss => {
-                            self.encoding = Encoding::Opaque;
                             self.emit(input, pool, Fields::default(), BudgetVec::new(pool))?
                         }
                         Format::Tx3g => Phase::Length(sample::Length::default()),
@@ -141,7 +140,7 @@ impl Session {
                     let Some((encoding, range)) = probe.poll(payload, work, cancel)? else {
                         return Ok(None);
                     };
-                    self.encoding = encoding;
+                    self.encoding = Some(encoding);
                     self.decode_range = range.clone();
                     self.phase = Phase::Validate(Cursor::new(range, encoding), *next);
                 }

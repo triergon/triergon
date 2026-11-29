@@ -499,6 +499,10 @@ impl MultibyteDecoder {
         }
     }
 
+    pub(crate) fn profile(&self) -> MultibyteCharset {
+        MultibyteCharset(self.profile)
+    }
+
     /// The position of the next byte to push.
     pub fn position(&self) -> usize {
         self.position

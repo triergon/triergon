@@ -1,9 +1,9 @@
 //! Reads the records of one modifier box forward, a byte at a time; the box
 //! ranges come from the tx3g extractor or the description parser.
 use super::super::{
-    Encoding, Modifier,
+    Modifier,
     tx3g_config::StyleRecord,
-    unicode::{Cursor, Poll},
+    unicode::{Cursor, Poll, Resolved},
 };
 use super::{RecordSource, WrapMode};
 use crate::cancelled;
@@ -210,7 +210,7 @@ impl Reader {
                 Phase::Records { left } => return self.record(left).map(Poll::Ready),
                 Phase::AltLength => {
                     self.alternate = self.string_range(self.buffer[0])?;
-                    self.phase = Phase::Alt(Cursor::new(self.alternate.clone(), Encoding::Utf8));
+                    self.phase = Phase::Alt(Cursor::new(self.alternate.clone(), Resolved::UTF8));
                 }
                 _ => {
                     if let Some(item) = self.header()? {
@@ -294,7 +294,7 @@ impl Reader {
                 self.start = self.u16(0);
                 self.finish = self.u16(2);
                 self.url = self.string_range(self.buffer[4])?;
-                self.phase = Phase::Url(Cursor::new(self.url.clone(), Encoding::Utf8));
+                self.phase = Phase::Url(Cursor::new(self.url.clone(), Resolved::UTF8));
                 return Ok(None);
             }
             Kind::Highlight => Item::Highlight(source, self.u16(0), self.u16(2)),
