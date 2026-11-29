@@ -22,13 +22,9 @@ pub(crate) trait Stored {
     fn has(&self, marking: Marking) -> bool {
         self.mark(Structure::Top) == marking || self.mark(Structure::Bottom) == marking
     }
-    fn is_short_frame(&self) -> bool {
-        self.mark(Structure::Top) == Marking::ShortTerm
-            && self.mark(Structure::Bottom) == Marking::ShortTerm
-    }
-    fn is_long_frame(&self) -> bool {
-        self.mark(Structure::Top) == Marking::LongTerm
-            && self.mark(Structure::Bottom) == Marking::LongTerm
+    /// Both fields are marked `marking`.
+    fn is_frame(&self, marking: Marking) -> bool {
+        self.mark(Structure::Top) == marking && self.mark(Structure::Bottom) == marking
     }
     /// Non-existing frames (frame_num gaps) are excluded from B-slice lists when POC is
     /// unknown.
@@ -203,6 +199,39 @@ impl PicNums {
         self.picture_number(fs.long_term_frame_idx as i32, par)
     }
 
+    /// The stored frames marked `kind`, or in a field picture the stored fields, whose
+    /// PicNum (short term) or LongTermPicNum (long term) is `number`, in storage order.
+    /// `current` is the position of the current picture's first field when the current
+    /// picture is its second field, which is never one of the results.
+    fn numbered<'a, T: Stored>(
+        &'a self,
+        dpb: &'a [T],
+        kind: Marking,
+        number: i32,
+        current: Option<usize>,
+    ) -> impl Iterator<Item = (usize, Structure)> + 'a {
+        let field = self.structure.is_field();
+        dpb.iter().enumerate().flat_map(move |(i, d)| {
+            let fs = d.store();
+            let frame = (!field && d.is_frame(kind)).then_some(Structure::Frame);
+            let fields = Field::ALL
+                .into_iter()
+                .filter(move |&par| field && fs.has_field(par) && d.mark(par.structure()) == kind);
+            frame
+                .into_iter()
+                .chain(fields.map(Field::structure))
+                .filter(move |&par| {
+                    let n = if kind == Marking::LongTerm {
+                        self.long_term_pic_num(fs, par)
+                    } else {
+                        self.pic_num(fs, par)
+                    };
+                    n == number && !(current == Some(i) && par == self.structure)
+                })
+                .map(move |par| (i, par))
+        })
+    }
+
     fn picture_number(&self, frame_number: i32, par: Structure) -> i32 {
         if self.structure.is_field() {
             frame_number
@@ -231,7 +260,7 @@ fn frame_ref(dpb: &[View<'_, FrameStore>], idx: usize) -> RefPic {
         idx,
         parity: Structure::Frame,
         poc: fs.frame_poc(),
-        long: dpb[idx].is_long_frame(),
+        long: dpb[idx].is_frame(Marking::LongTerm),
         id: ref_id(fs.uid, Structure::Frame),
     }
 }
@@ -362,37 +391,12 @@ pub(crate) fn modify_ref_list(
     mods: &[ListModification],
     num_active: usize,
 ) -> Result<(), DecodeError> {
-    let field = nums.structure.is_field();
-    // Find a picture by PicNum (`kind` short-term) or LongTermPicNum among stored references.
-    let find = |pn: i32, kind: Marking| -> Option<RefPic> {
-        let num = |fs: &FrameStore, par: Structure| {
-            if kind == Marking::LongTerm {
-                nums.long_term_pic_num(fs, par)
-            } else {
-                nums.pic_num(fs, par)
-            }
-        };
-        for (i, d) in dpb.iter().enumerate() {
-            let fs = d.store();
-            if !field {
-                if d.mark(Structure::Top) == kind
-                    && d.mark(Structure::Bottom) == kind
-                    && num(fs, Structure::Frame) == pn
-                {
-                    return Some(frame_ref(dpb, i));
-                }
-            } else {
-                for par in Field::ALL {
-                    if fs.has_field(par)
-                        && d.mark(par.structure()) == kind
-                        && num(fs, par.structure()) == pn
-                    {
-                        return Some(field_ref(dpb, i, par));
-                    }
-                }
-            }
-        }
-        None
+    let find = |pn: i32, kind: Marking| {
+        let (i, par) = nums.numbered(dpb, kind, pn, None).next()?;
+        Some(
+            par.field()
+                .map_or_else(|| frame_ref(dpb, i), |f| field_ref(dpb, i, f)),
+        )
     };
     if !mods.is_empty() {
         let curr = nums.curr_pic_num();
@@ -506,7 +510,14 @@ pub(crate) enum Current<'a> {
 
 impl Current<'_> {
     fn is(&self, i: usize) -> bool {
-        matches!(*self, Current::Stored(at) if at == i)
+        self.stored() == Some(i)
+    }
+
+    fn stored(&self) -> Option<usize> {
+        match *self {
+            Current::New(_) => None,
+            Current::Stored(at) => Some(at),
+        }
     }
 
     /// Marks the current picture, of structure `structure`, and gives it
@@ -545,16 +556,11 @@ pub(crate) fn apply_mmcos(
     operations: &[Mmco],
     max_lt_idx: &mut Option<u32>,
 ) -> bool {
-    let curr = nums.curr_pic_num();
     let mut mmco5 = false;
-    let pic_num =
-        |difference_minus1: u32| curr.wrapping_sub((difference_minus1 as i32).wrapping_add(1));
     for &m in operations {
         match m {
             Mmco::ShortTermUnused { difference_minus1 } => {
-                if let Some((i, par)) =
-                    short_term_picture(dpb, cur, nums, pic_num(difference_minus1))
-                {
+                if let Some((i, par)) = short_term_picture(dpb, cur, nums, difference_minus1) {
                     dpb[i].set_marking(par.is_field().then(|| par.parity()), Marking::Unused);
                 }
             }
@@ -565,9 +571,7 @@ pub(crate) fn apply_mmcos(
                 difference_minus1,
                 long_term_frame_idx,
             } => {
-                if let Some((i, par)) =
-                    short_term_picture(dpb, cur, nums, pic_num(difference_minus1))
-                {
+                if let Some((i, par)) = short_term_picture(dpb, cur, nums, difference_minus1) {
                     mark_picture_long_term(dpb, cur, i, par, long_term_frame_idx);
                 }
             }
@@ -588,67 +592,37 @@ pub(crate) fn apply_mmcos(
     mmco5
 }
 
-/// Locate the short-term frame or field by PicNum (8.2.5.4.1 and 8.2.5.4.3).
-#[inline]
+/// The short-term frame or field that `difference_of_pic_nums_minus1` names (8.2.5.4.1
+/// and 8.2.5.4.3); of several, the last stored.
 fn short_term_picture(
     dpb: &[Entry<'_, FrameStore>],
     cur: &Current<'_>,
     nums: &PicNums,
-    pn: i32,
+    difference_minus1: u32,
 ) -> Option<(usize, Structure)> {
-    let field = nums.structure.is_field();
-    // Locate the short-term picture/field with PicNum pn.
-    let mut found = None;
-    for (i, d) in dpb.iter().enumerate() {
-        let fs = d.store();
-        if !field {
-            if !cur.is(i) && d.is_short_frame() && nums.pic_num(fs, Structure::Frame) == pn {
-                found = Some((i, Structure::Frame));
-            }
-        } else {
-            for par in Field::ALL {
-                if fs.has_field(par)
-                    && d.mark(par.structure()) == Marking::ShortTerm
-                    && nums.pic_num(fs, par.structure()) == pn
-                    && !(cur.is(i) && par.structure() == nums.structure)
-                {
-                    found = Some((i, par.structure()));
-                }
-            }
-        }
-    }
-    found
+    let pn = nums
+        .curr_pic_num()
+        .wrapping_sub((difference_minus1 as i32).wrapping_add(1));
+    nums.numbered(dpb, Marking::ShortTerm, pn, cur.stored())
+        .last()
 }
 
 /// Mark the long-term picture with this LongTermPicNum unused (8.2.5.4.2).
-#[inline]
 fn remove_long_term_picture(
     dpb: &mut [Entry<'_, FrameStore>],
     cur: &Current<'_>,
     nums: &PicNums,
     long_term_pic_num: u32,
 ) {
-    let field = nums.structure.is_field();
     let lpn = long_term_pic_num as i32;
-    for (i, d) in dpb.iter_mut().enumerate() {
-        if !field {
-            if !cur.is(i)
-                && d.is_long_frame()
-                && nums.long_term_pic_num(d.store(), Structure::Frame) == lpn
-            {
-                d.set_marking(None, Marking::Unused);
-            }
-        } else {
-            for par in Field::ALL {
-                if d.store().has_field(par)
-                    && d.mark(par.structure()) == Marking::LongTerm
-                    && nums.long_term_pic_num(d.store(), par.structure()) == lpn
-                    && !(cur.is(i) && par.structure() == nums.structure)
-                {
-                    d.set_marking(Some(par.structure().parity()), Marking::Unused);
-                }
-            }
-        }
+    loop {
+        let Some((i, par)) = nums
+            .numbered(dpb, Marking::LongTerm, lpn, cur.stored())
+            .next()
+        else {
+            break;
+        };
+        dpb[i].set_marking(par.is_field().then(|| par.parity()), Marking::Unused);
     }
 }
 
