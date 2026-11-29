@@ -853,21 +853,56 @@ enum OpenMode {
     Recovery,
 }
 
+#[derive(Debug)]
+enum PendingRoot {
+    Next,
+    Header(BoxHeader),
+    Metadata(BoxView),
+    Media(PendingMedia),
+}
+
+#[derive(Debug)]
+struct MovieMetadata {
+    header: Option<MovieHeader>,
+    trex: BudgetVec<Trex>,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Hold each bounded opening stage inline"
+)]
+enum OpenStage {
+    Roots {
+        reader: BoxReader,
+        pending: PendingRoot,
+    },
+    Indexing {
+        walk: Walk,
+        at: usize,
+        build: Option<TrackBuild>,
+    },
+    Fragments {
+        metadata: MovieMetadata,
+        at: usize,
+        walk: Option<MoofWalk>,
+    },
+    Ready(MovieMetadata),
+    Taken,
+}
+
 /// The resumable opener over a caller-driven [`InputCursor`]: it walks the root
 /// boxes, the movie and every fragment, and validates each track.
-// An inline phase enum adds 0.466% instructions to a terminal playback open.
 #[derive(Debug)]
-#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct MovieOpen {
-    reader: BoxReader,
-    pending_header: Option<BoxHeader>,
+    stage: OpenStage,
+    data: OpenData,
+}
+
+#[derive(Debug)]
+struct OpenData {
     read_scope: MetadataReadScope,
-    track_build: Option<TrackBuild>,
-    fragment_walk: Option<MoofWalk>,
-    // The walk of moov after the root boxes are read.
-    walk: Option<Walk>,
     terminal_mdat: Option<TerminalMdat>,
-    pending_metadata: Option<BoxView>,
     moov: Option<BoxView>,
     roots: BudgetVec<BoxView>,
     media: BudgetVec<Range<u64>>,
@@ -875,20 +910,13 @@ pub struct MovieOpen {
     moofs: BudgetVec<BoxView>,
     tracks: BudgetVec<MovieTrack>,
     references: BudgetVec<bool>,
-    pending_media: Option<PendingMedia>,
     pool: Budget,
     limits: OpenLimits,
     remaining_cache_bytes: usize,
     top_count: usize,
-    track_at: usize,
-    fragment_moof: usize,
     mode: OpenMode,
     timing_policy: TimingRunPolicy,
-    // The embedded opener preserves these offsets; the pin adds 0.028% on subtitle startup.
-    #[cfg(target_pointer_width = "64")]
-    reserved: [u8; 1],
     brand: Option<[u8; 4]>,
-    ready: bool,
 }
 impl MovieOpen {
     /// An opener reading every root box from the cursor's position; `Error::Invalid` for
@@ -899,7 +927,7 @@ impl MovieOpen {
 
     /// Sets the surplus timing policy for tables whose build has yet to start.
     pub fn set_timing_policy(&mut self, policy: TimingRunPolicy) {
-        self.timing_policy = policy;
+        self.data.timing_policy = policy;
     }
 
     /// Opens a metadata-first movie through the first media header, even on a
@@ -936,40 +964,36 @@ impl MovieOpen {
         let pool = input.budget().clone();
         let reader = box_reader(input, limits.metadata_bytes, mode == OpenMode::Recovery)?;
         Ok(Self {
-            reader,
-            mode,
-            timing_policy: TimingRunPolicy::default(),
-            #[cfg(target_pointer_width = "64")]
-            reserved: [0],
-            limits,
-            pool: pool.clone(),
-            roots: BudgetVec::new(&pool),
-            media: BudgetVec::new(&pool),
-            media_cache: BudgetVec::new(&pool),
-            pending_media: None,
-            remaining_cache_bytes: RETAINED_MEDIA_BYTES,
-            terminal_mdat: None,
-            pending_header: None,
-            pending_metadata: None,
-            moofs: BudgetVec::new(&pool),
-            moov: None,
-            brand: None,
-            read_scope: MetadataReadScope::CompleteEntity,
-            top_count: 0,
-            walk: None,
-            tracks: BudgetVec::new(&pool),
-            track_at: 0,
-            track_build: None,
-            references: BudgetVec::new(&pool),
-            fragment_moof: 0,
-            fragment_walk: None,
-            ready: false,
+            stage: OpenStage::Roots {
+                reader,
+                pending: PendingRoot::Next,
+            },
+            data: OpenData {
+                mode,
+                timing_policy: TimingRunPolicy::default(),
+                limits,
+                pool: pool.clone(),
+                roots: BudgetVec::new(&pool),
+                media: BudgetVec::new(&pool),
+                media_cache: BudgetVec::new(&pool),
+                remaining_cache_bytes: RETAINED_MEDIA_BYTES,
+                terminal_mdat: None,
+                moofs: BudgetVec::new(&pool),
+                moov: None,
+                brand: None,
+                read_scope: MetadataReadScope::CompleteEntity,
+                top_count: 0,
+                tracks: BudgetVec::new(&pool),
+                references: BudgetVec::new(&pool),
+            },
         })
     }
+
     /// `true` once [`MovieOpen::advance`] has returned [`OpenStep::Ready`].
     pub fn is_ready(&self) -> bool {
-        self.ready
+        matches!(self.stage, OpenStage::Ready(_) | OpenStage::Taken)
     }
+
     /// One bounded step. Cancellation is checked during input reads and the `moov` walk.
     pub fn advance(
         &mut self,
@@ -977,286 +1001,321 @@ impl MovieOpen {
         w: &mut WorkBudget,
         c: &AtomicBool,
     ) -> Result<OpenStep> {
-        if self.ready {
+        if self.is_ready() {
             return Ok(OpenStep::Ready);
         }
         if w.remaining() == 0 {
             return Ok(OpenStep::Yield);
         }
-        if let Some(header) = self.pending_header {
-            return self.announced_header(header, input, w);
-        }
-        if let Some(raw) = self.pending_metadata.as_ref() {
-            if !w.try_charge(1) {
-                return Ok(OpenStep::Yield);
-            }
-            if self.roots.len() >= self.limits.roots {
-                return Err(Error::Limit {
-                    requested: self.roots.len() + 1,
-                    maximum: self.limits.roots,
-                });
-            }
-            let brand = match &raw.header().kind {
-                b"moov" if self.moov.is_some() => {
-                    return Err(Error::Invalid("duplicate structural movie box"));
+        let data = &mut self.data;
+        loop {
+            match &mut self.stage {
+                OpenStage::Roots { reader, pending } => {
+                    let walk = match pending {
+                        PendingRoot::Next => match reader.poll(input, w, c)? {
+                            Step::NeedInput(request) => return Ok(OpenStep::NeedInput(request)),
+                            Step::Yield => return Ok(OpenStep::Yield),
+                            Step::End(_) => data.index_walk()?,
+                            Step::Ready(BoxEvent::Header(header)) => {
+                                data.top_count =
+                                    data.top_count.checked_add(1).ok_or(Error::Overflow)?;
+                                if data.top_count > data.limits.roots {
+                                    return Err(Error::Limit {
+                                        requested: data.top_count,
+                                        maximum: data.limits.roots,
+                                    });
+                                }
+                                *pending = PendingRoot::Header(header);
+                                return Ok(OpenStep::Yield);
+                            }
+                            Step::Ready(BoxEvent::Metadata(raw)) => {
+                                *pending = PendingRoot::Metadata(raw);
+                                return Ok(OpenStep::Yield);
+                            }
+                            Step::Ready(BoxEvent::Skipped(header)) => {
+                                return Ok(OpenStep::Root(header));
+                            }
+                        },
+                        PendingRoot::Header(header) => {
+                            let h = *header;
+                            if !w.try_charge(1) {
+                                return Ok(OpenStep::Yield);
+                            }
+                            if h.kind == *b"mdat" {
+                                if data.media.len() >= data.limits.roots {
+                                    return Err(Error::Limit {
+                                        requested: data.media.len() + 1,
+                                        maximum: data.limits.roots,
+                                    });
+                                }
+                                if data.mode == OpenMode::Progressive && data.moov.is_none() {
+                                    return Err(Error::Unsupported(
+                                        "progressive MP4 needs front metadata",
+                                    ));
+                                }
+                                if let Some(moov) = data.moov.as_ref().filter(|_| {
+                                    data.mode == OpenMode::Progressive
+                                        || !input.capabilities().random_access
+                                }) {
+                                    let terminal = if h.size.is_none() {
+                                        if !data.media.is_empty() {
+                                            return Err(Error::Unsupported(
+                                                "open MDAT startup needs front movie before media",
+                                            ));
+                                        }
+                                        Some(TerminalMdat::new(h)?)
+                                    } else {
+                                        None
+                                    };
+                                    let walk = data.walk(moov)?;
+                                    if terminal.is_none() {
+                                        push(&mut data.media, h.payload_range()?)?;
+                                    }
+                                    data.terminal_mdat = terminal;
+                                    data.read_scope = MetadataReadScope::FrontMetadataBeforeMdat(h);
+                                    walk
+                                } else {
+                                    *pending = data.pass_media(reader, h, input)?;
+                                    return Ok(OpenStep::Yield);
+                                }
+                            } else {
+                                if [*b"moov", *b"moof", *b"ftyp"].contains(&h.kind) {
+                                    reader.read_metadata(input)?;
+                                } else {
+                                    reader.skip(input)?;
+                                }
+                                *pending = PendingRoot::Next;
+                                return Ok(OpenStep::Yield);
+                            }
+                        }
+                        PendingRoot::Metadata(raw) => {
+                            if !w.try_charge(1) {
+                                return Ok(OpenStep::Yield);
+                            }
+                            let header = data.accept_metadata(raw)?;
+                            *pending = PendingRoot::Next;
+                            return Ok(OpenStep::Root(header));
+                        }
+                        PendingRoot::Media(media) => {
+                            return match media.poll(input, w, c)? {
+                                Step::Ready(cached) => {
+                                    data.remaining_cache_bytes -= cached.bytes.len();
+                                    push(&mut data.media_cache, cached)?;
+                                    *pending = PendingRoot::Next;
+                                    *reader = box_reader(
+                                        input,
+                                        data.limits.metadata_bytes,
+                                        data.mode == OpenMode::Recovery,
+                                    )?;
+                                    Ok(OpenStep::Yield)
+                                }
+                                Step::NeedInput(request) => Ok(OpenStep::NeedInput(request)),
+                                Step::Yield => Ok(OpenStep::Yield),
+                                Step::End(_) => Err(Error::Truncated),
+                            };
+                        }
+                    };
+                    self.stage = OpenStage::Indexing {
+                        walk,
+                        at: 0,
+                        build: None,
+                    };
+                    return Ok(OpenStep::Yield);
                 }
-                b"moof" => {
-                    if self.moofs.len() >= self.limits.fragments {
-                        return Err(Error::Limit {
-                            requested: self.moofs.len() + 1,
-                            maximum: self.limits.fragments,
-                        });
+                OpenStage::Indexing { walk, at, build } => {
+                    if !walk.frames.is_empty() {
+                        walk.poll(w, c, data.limits)?;
+                        return Ok(OpenStep::Yield);
                     }
-                    reserve_index_entry(&mut self.moofs)?;
-                    None
-                }
-                b"ftyp" => Some(
-                    raw.payload()
-                        .get(..4)
-                        .ok_or(Error::Truncated)?
-                        .try_into()
-                        .map_err(|_| Error::Truncated)?,
-                ),
-                _ => None,
-            };
-            reserve_index_entry(&mut self.roots)?;
-            // Both destination capacities are present before changing source facts.
-            match &raw.header().kind {
-                b"moov" => self.moov = Some(raw.clone()),
-                b"moof" => push(&mut self.moofs, raw.clone())?,
-                b"ftyp" => self.brand = self.brand.or(brand),
-                _ => {}
-            }
-            // Taking the pending box before reserving adds up to 0.141% seek instructions.
-            push(&mut self.roots, raw.clone())?;
-            let header = *raw.header();
-            self.pending_metadata = None;
-            return Ok(OpenStep::Root(header));
-        }
-        if let Some(pending) = self.pending_media.as_mut() {
-            return match pending.poll(input, w, c)? {
-                Step::Ready(cached) => {
-                    self.remaining_cache_bytes -= cached.bytes.len();
-                    push(&mut self.media_cache, cached)?;
-                    self.pending_media = None;
-                    // The cursor is at the next top-level header after the retained MDAT.
-                    self.reader = box_reader(
-                        input,
-                        self.limits.metadata_bytes,
-                        self.mode == OpenMode::Recovery,
-                    )?;
-                    Ok(OpenStep::Yield)
-                }
-                Step::NeedInput(r) => Ok(OpenStep::NeedInput(r)),
-                Step::Yield => Ok(OpenStep::Yield),
-                Step::End(_) => Err(Error::Truncated),
-            };
-        }
-        let Some(walk) = self.walk.as_mut() else {
-            return match self.reader.poll(input, w, c)? {
-                Step::NeedInput(r) => Ok(OpenStep::NeedInput(r)),
-                Step::Yield => Ok(OpenStep::Yield),
-                Step::End(_) => {
-                    let walk = Walk::new(
-                        self.moov
-                            .as_ref()
-                            .ok_or(Error::Invalid("MP4 missing moov"))?,
-                        &self.pool,
-                        self.limits,
-                        self.brand,
-                        self.mode == OpenMode::Recovery,
-                    )?;
-                    self.walk = Some(walk);
-                    Ok(OpenStep::Yield)
-                }
-                Step::Ready(BoxEvent::Header(h)) => {
-                    self.top_count = self.top_count.checked_add(1).ok_or(Error::Overflow)?;
-                    if self.top_count > self.limits.roots {
-                        return Err(Error::Limit {
-                            requested: self.top_count,
-                            maximum: self.limits.roots,
-                        });
+                    if let Some(part) = walk.parts.as_mut_slice().get_mut(*at) {
+                        return TrackIndexing {
+                            part,
+                            at,
+                            build,
+                            tracks: &mut data.tracks,
+                            references: &mut data.references,
+                            pool: &data.pool,
+                            limits: data.limits.format,
+                            timing_policy: data.timing_policy,
+                            recovery: data.mode == OpenMode::Recovery,
+                        }
+                        .poll(w);
                     }
-                    self.pending_header = Some(h);
-                    Ok(OpenStep::Yield)
+                    let metadata = MovieMetadata {
+                        header: walk.movie.take(),
+                        trex: std::mem::replace(&mut walk.trex, BudgetVec::new(&data.pool)),
+                    };
+                    self.stage = OpenStage::Fragments {
+                        metadata,
+                        at: 0,
+                        walk: None,
+                    };
                 }
-                Step::Ready(BoxEvent::Metadata(raw)) => {
-                    self.pending_metadata = Some(raw);
-                    Ok(OpenStep::Yield)
+                OpenStage::Fragments { metadata, at, walk } => {
+                    if let Some(moof) = data.moofs.as_slice().get(*at) {
+                        let current = match walk {
+                            Some(current) => current,
+                            None => walk.insert(MoofWalk::new(moof, data.limits.format)?),
+                        };
+                        let trex = metadata.trex.as_slice();
+                        if current.poll(
+                            data.tracks.as_mut_slice(),
+                            |id| fragment_defaults(trex, id),
+                            &data.pool,
+                            data.limits.format,
+                            data.mode == OpenMode::Recovery,
+                            w,
+                        )? {
+                            *walk = None;
+                            *at += 1;
+                        }
+                        return Ok(OpenStep::Yield);
+                    }
+                    let movie = MovieMetadata {
+                        header: metadata.header.take(),
+                        trex: std::mem::replace(&mut metadata.trex, BudgetVec::new(&data.pool)),
+                    };
+                    self.stage = OpenStage::Ready(movie);
+                    return Ok(OpenStep::Ready);
                 }
-                Step::Ready(BoxEvent::Skipped(header)) => Ok(OpenStep::Root(header)),
-            };
-        };
-        if !walk.frames.is_empty() {
-            walk.poll(w, c, self.limits)?;
-            return Ok(OpenStep::Yield);
-        }
-        if let Some(part) = walk.parts.as_mut_slice().get_mut(self.track_at) {
-            return TrackIndexing {
-                part,
-                tracks: &mut self.tracks,
-                at: &mut self.track_at,
-                build: &mut self.track_build,
-                references: &mut self.references,
-                pool: &self.pool,
-                limits: self.limits.format,
-                timing_policy: self.timing_policy,
-                recovery: self.mode == OpenMode::Recovery,
+                OpenStage::Ready(_) | OpenStage::Taken => return Ok(OpenStep::Ready),
             }
-            .poll(w);
         }
-        if self.fragment_moof < self.moofs.len() {
-            return self.fragment(w);
-        }
-        self.ready = true;
-        Ok(OpenStep::Ready)
     }
-    fn announced_header(
-        &mut self,
-        h: BoxHeader,
-        input: &mut InputCursor,
-        w: &mut WorkBudget,
-    ) -> Result<OpenStep> {
-        if !w.try_charge(1) {
-            return Ok(OpenStep::Yield);
-        }
-        if h.kind == *b"mdat" {
-            if self.media.len() >= self.limits.roots {
-                return Err(Error::Limit {
-                    requested: self.media.len() + 1,
-                    maximum: self.limits.roots,
-                });
-            }
-            if self.mode == OpenMode::Progressive && self.moov.is_none() {
-                return Err(Error::Unsupported("progressive MP4 needs front metadata"));
-            }
-            let front = ((self.mode == OpenMode::Progressive)
-                || !input.capabilities().random_access)
-                && self.moov.is_some();
-            let file_end = if self.mode == OpenMode::Recovery
-                && input.capabilities().random_access
-                && self.moov.is_some()
-            {
-                h.end()?
-                    .zip(input.capabilities().length)
-                    .and_then(|(declared, physical)| (declared > physical).then_some(physical))
-            } else {
-                None
-            };
-            let terminal = if h.size.is_none() {
-                if !front || !self.media.is_empty() {
-                    return Err(Error::Unsupported(
-                        "open MDAT startup needs front movie before media",
-                    ));
-                }
-                Some(TerminalMdat::new(h)?)
-            } else {
-                None
-            };
-            // Reserve fallible metadata before committing the MDAT/header state.
-            // Borrowing the front movie adds 0.194% on an open with several `mdat` boxes.
-            let walk = if front {
-                Some(Walk::new(
-                    self.moov.as_ref().ok_or(Error::Invalid("moov missing"))?,
-                    &self.pool,
-                    self.limits,
-                    self.brand,
-                    self.mode == OpenMode::Recovery,
-                )?)
-            } else {
-                None
-            };
-            let mut pending_media = None;
-            if terminal.is_none() {
-                let range = h.payload_range()?;
-                let length = range.end - range.start;
-                if !input.capabilities().random_access
-                    && !front
-                    && (1..=self.remaining_cache_bytes as u64).contains(&length)
-                {
-                    let length = length as usize; // bounded by remaining_cache_bytes
-                    pending_media = Some(PendingMedia::new(range.start, length, &self.pool)?);
-                    self.media_cache.try_reserve_exact(1)?;
-                }
-                push(&mut self.media, range)?;
-            }
-            if front {
-                self.terminal_mdat = terminal;
-                self.walk = walk;
-                self.read_scope = MetadataReadScope::FrontMetadataBeforeMdat(h);
-            } else if pending_media.is_some() {
-                self.pending_media = pending_media;
-            } else if let Some(end) = file_end {
-                // The checked declaration extends past the physical entity.
-                // Still obtain a matching End before completing the open.
-                input.request_range(end)?;
-                self.reader = box_reader(
-                    input,
-                    self.limits.metadata_bytes,
-                    self.mode == OpenMode::Recovery,
-                )?;
-            } else {
-                self.reader.skip(input)?;
-            }
-        } else if [*b"moov", *b"moof", *b"ftyp"].contains(&h.kind) {
-            self.reader.read_metadata(input)?;
-        } else {
-            self.reader.skip(input)?;
-        }
-        self.pending_header = None;
-        Ok(OpenStep::Yield)
-    }
-    fn fragment(&mut self, w: &mut WorkBudget) -> Result<OpenStep> {
-        let walk = match &mut self.fragment_walk {
-            Some(walk) => walk,
-            None => self.fragment_walk.insert(MoofWalk::new(
-                &self.moofs.as_slice()[self.fragment_moof],
-                self.limits.format,
-            )?),
-        };
-        // Holding defaults in the opener adds 0.333% instructions on a fragmented playback open.
-        let movie = &self.walk;
-        let defaults = |id| {
-            let movie = movie.as_ref().ok_or(Error::Invalid("walk missing"))?;
-            fragment_defaults(movie.trex.as_slice(), id)
-        };
-        if walk.poll(
-            self.tracks.as_mut_slice(),
-            defaults,
-            &self.pool,
-            self.limits.format,
-            self.mode == OpenMode::Recovery,
-            w,
-        )? {
-            self.fragment_walk = None;
-            self.fragment_moof += 1;
-        }
-        Ok(OpenStep::Yield)
-    }
+
     /// Takes the opened movie from the opener. Returns `Error::Invalid` before
     /// [`OpenStep::Ready`] or after the movie has been taken.
     pub fn finish(&mut self, input: &InputCursor) -> Result<Movie> {
-        if !self.ready {
+        if !self.is_ready() {
             return Err(Error::Invalid("movie not ready"));
         }
-        let walk = self.walk.take().ok_or(Error::Invalid("walk missing"))?;
+        let OpenStage::Ready(metadata) = std::mem::replace(&mut self.stage, OpenStage::Taken)
+        else {
+            return Err(Error::Invalid("walk missing"));
+        };
+        let data = &mut self.data;
         Ok(Movie {
-            read_scope: self.read_scope,
-            recovery: self.mode == OpenMode::Recovery,
+            read_scope: data.read_scope,
+            recovery: data.mode == OpenMode::Recovery,
             source: input.source(),
             generation: input.generation(),
             source_length: input.capabilities().length,
-            movie: required(walk.movie, "missing movie header")?,
-            trex: walk.trex,
-            tracks: std::mem::replace(&mut self.tracks, BudgetVec::new(&self.pool)),
-            media: std::mem::replace(&mut self.media, BudgetVec::new(&self.pool)),
-            media_cache: std::mem::replace(&mut self.media_cache, BudgetVec::new(&self.pool)),
-            terminal_mdat: self.terminal_mdat,
-            raw_roots: std::mem::replace(&mut self.roots, BudgetVec::new(&self.pool)),
-            major_brand: self.brand,
-            pool: self.pool.clone(),
+            movie: required(metadata.header, "missing movie header")?,
+            trex: metadata.trex,
+            tracks: std::mem::replace(&mut data.tracks, BudgetVec::new(&data.pool)),
+            media: std::mem::replace(&mut data.media, BudgetVec::new(&data.pool)),
+            media_cache: std::mem::replace(&mut data.media_cache, BudgetVec::new(&data.pool)),
+            terminal_mdat: data.terminal_mdat,
+            raw_roots: std::mem::replace(&mut data.roots, BudgetVec::new(&data.pool)),
+            major_brand: data.brand,
+            pool: data.pool.clone(),
             demux_edits: std::sync::OnceLock::new(),
         })
+    }
+}
+
+impl OpenData {
+    fn index_walk(&self) -> Result<Walk> {
+        self.walk(required(self.moov.as_ref(), "MP4 missing moov")?)
+    }
+
+    fn walk(&self, moov: &BoxView) -> Result<Walk> {
+        Walk::new(
+            moov,
+            &self.pool,
+            self.limits,
+            self.brand,
+            self.mode == OpenMode::Recovery,
+        )
+    }
+
+    fn accept_metadata(&mut self, raw: &BoxView) -> Result<BoxHeader> {
+        if self.roots.len() >= self.limits.roots {
+            return Err(Error::Limit {
+                requested: self.roots.len() + 1,
+                maximum: self.limits.roots,
+            });
+        }
+        let brand = match &raw.header().kind {
+            b"moov" if self.moov.is_some() => {
+                return Err(Error::Invalid("duplicate structural movie box"));
+            }
+            b"moof" => {
+                if self.moofs.len() >= self.limits.fragments {
+                    return Err(Error::Limit {
+                        requested: self.moofs.len() + 1,
+                        maximum: self.limits.fragments,
+                    });
+                }
+                reserve_index_entry(&mut self.moofs)?;
+                None
+            }
+            b"ftyp" => Some(
+                raw.payload()
+                    .get(..4)
+                    .ok_or(Error::Truncated)?
+                    .try_into()
+                    .map_err(|_| Error::Truncated)?,
+            ),
+            _ => None,
+        };
+        reserve_index_entry(&mut self.roots)?;
+        // Both destination capacities are present before changing source facts.
+        match &raw.header().kind {
+            b"moov" => self.moov = Some(raw.clone()),
+            b"moof" => push(&mut self.moofs, raw.clone())?,
+            b"ftyp" => self.brand = self.brand.or(brand),
+            _ => {}
+        }
+        // Taking the pending box before reserving adds up to 0.141% seek instructions.
+        push(&mut self.roots, raw.clone())?;
+        Ok(*raw.header())
+    }
+
+    fn pass_media(
+        &mut self,
+        reader: &mut BoxReader,
+        header: BoxHeader,
+        input: &mut InputCursor,
+    ) -> Result<PendingRoot> {
+        if header.size.is_none() {
+            return Err(Error::Unsupported(
+                "open MDAT startup needs front movie before media",
+            ));
+        }
+        let end = if self.mode == OpenMode::Recovery
+            && input.capabilities().random_access
+            && self.moov.is_some()
+        {
+            header
+                .end()?
+                .zip(input.capabilities().length)
+                .and_then(|(declared, physical)| (declared > physical).then_some(physical))
+        } else {
+            None
+        };
+        let range = header.payload_range()?;
+        let length = range.end - range.start;
+        let retain = !input.capabilities().random_access
+            && (1..=self.remaining_cache_bytes as u64).contains(&length);
+        let pending = if retain {
+            let media = PendingMedia::new(range.start, length as usize, &self.pool)?;
+            self.media_cache.try_reserve_exact(1)?;
+            PendingRoot::Media(media)
+        } else {
+            PendingRoot::Next
+        };
+        push(&mut self.media, range)?;
+        if !retain {
+            if let Some(end) = end {
+                // Obtain a matching End for the physical end of the declared entity.
+                input.request_range(end)?;
+                *reader = box_reader(input, self.limits.metadata_bytes, true)?;
+            } else {
+                reader.skip(input)?;
+            }
+        }
+        Ok(pending)
     }
 }
 
