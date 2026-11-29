@@ -611,16 +611,16 @@ pub(super) fn compute_blue_edges(
             if !(top != major || neutral) {
                 continue;
             }
-            let dist = scale.pixels(abs(fpos - zone.reference.org));
+            let dist = scale.pixels(abs(fpos - zone.reference.org.units()));
             if dist < best_dist {
                 best_dist = dist;
                 best = Some((zone.reference.fit, neutral));
             }
             // The overshoot, for a round edge beyond the reference.
             if edge.flags.contains(EdgeFlags::ROUND) && dist != 0 && !neutral {
-                let under = fpos < zone.reference.org;
+                let under = fpos < zone.reference.org.units();
                 if top != under {
-                    let dist = scale.pixels(abs(fpos - zone.shoot.org));
+                    let dist = scale.pixels(abs(fpos - zone.shoot.org.units()));
                     if dist < best_dist {
                         best_dist = dist;
                         best = Some((zone.shoot.fit, neutral));

@@ -146,10 +146,27 @@ pub(super) fn direction_of(dx: i64, dy: i64) -> Direction {
     }
 }
 
+/// An unscaled position from a font outline.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct FontPosition(i32);
+
+impl FontPosition {
+    pub(super) const ZERO: Self = Self(0);
+
+    pub(super) const fn from_units(units: i64) -> Self {
+        Self(units as i32)
+    }
+
+    pub(super) const fn units(self) -> i64 {
+        self.0 as i64
+    }
+}
+
 /// A blue-zone position in font units and its scaled and fitted positions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct BluePosition {
-    pub(super) org: i64,
+    pub(super) org: FontPosition,
     pub(super) cur: PixelPosition,
     pub(super) fit: PixelPosition,
 }
@@ -157,7 +174,7 @@ pub(super) struct BluePosition {
 impl BluePosition {
     pub(super) const fn new(org: i64) -> Self {
         Self {
-            org,
+            org: FontPosition::from_units(org),
             cur: PixelPosition::ZERO,
             fit: PixelPosition::ZERO,
         }
@@ -165,10 +182,10 @@ impl BluePosition {
 
     /// Scales a blue zone and rounds its reference when its overshoot fits.
     pub(super) fn scale_blue(&mut self, shoot: &mut Self, scale: HintScale) -> Option<i64> {
-        self.cur = scale.position(self.org);
-        shoot.cur = scale.position(shoot.org);
+        self.cur = scale.position(self.org.units());
+        shoot.cur = scale.position(shoot.org.units());
         shoot.fit = shoot.cur;
-        let distance = scale.pixels(self.org - shoot.org);
+        let distance = scale.pixels(self.org.units() - shoot.org.units());
         let overshoot = (-48..=48).contains(&distance).then_some(distance);
         self.fit = overshoot.map_or(self.cur, |_| self.cur.rounded());
         overshoot

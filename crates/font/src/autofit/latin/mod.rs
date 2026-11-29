@@ -19,7 +19,7 @@ pub(super) use fit::{Glyph, Scope, apply};
 
 use super::Face;
 use super::hints::{
-    BluePosition, Dimension, GlyphHints, HintScale, HintScales, PixelDelta,
+    BluePosition, Dimension, FontPosition, GlyphHints, HintScale, HintScales, PixelDelta,
     sort_and_quantize_widths,
 };
 use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
@@ -154,8 +154,8 @@ pub(super) fn digits_have_same_width(face: &Face<'_>) -> bool {
 struct Blue {
     reference: BluePosition,
     shoot: BluePosition,
-    ascender: i64,
-    descender: i64,
+    ascender: FontPosition,
+    descender: FontPosition,
     flags: BlueFlags,
 }
 
@@ -181,8 +181,8 @@ impl Axis {
         blues: FixedList::new(Blue {
             reference: BluePosition::new(0),
             shoot: BluePosition::new(0),
-            ascender: 0,
-            descender: 0,
+            ascender: FontPosition::ZERO,
+            descender: FontPosition::ZERO,
             flags: BlueFlags::EMPTY,
         }),
     };
@@ -248,7 +248,7 @@ impl Metrics {
             let properties = BlueProperties(string.properties);
             let mut flats = FixedList::<_, MAX_CLUSTERS>::new(0);
             let mut rounds = flats;
-            let (mut ascender, mut descender) = (0, 0);
+            let (mut ascender, mut descender) = (FontPosition::ZERO, FontPosition::ZERO);
             for c in clusters(string.text) {
                 // Clusters of several characters are unavailable.
                 let Some(c) = c else {
@@ -369,17 +369,18 @@ impl Metrics {
                 .iter()
                 .find(|b| b.flags.intersects(BlueFlags::ADJUSTMENT))
         {
-            let scaled = scale.pixels(x_height.shoot.org);
+            let scaled = scale.pixels(x_height.shoot.org.units());
             let fitted = wrap((scaled + 40) & !63);
             if scaled != fitted {
                 let new_scale = scale.adjusted(fitted, scaled);
-                let max_height = vertical
-                    .blues
-                    .as_slice()
-                    .iter()
-                    .fold(i64::from(self.units_per_em), |height, b| {
-                        height.max(b.ascender).max(wrap(-b.descender))
-                    });
+                let max_height = vertical.blues.as_slice().iter().fold(
+                    i64::from(self.units_per_em),
+                    |height, b| {
+                        height
+                            .max(b.ascender.units())
+                            .max(wrap(-b.descender.units()))
+                    },
+                );
                 let distance = new_scale.difference(scale).pixels(max_height);
                 if -128 < distance && distance < 128 {
                     scale = new_scale;
@@ -447,8 +448,8 @@ fn extremum(
     ends: &[u32],
     properties: BlueProperties,
     units_per_em: i64,
-    ascender: &mut i64,
-    descender: &mut i64,
+    ascender: &mut FontPosition,
+    descender: &mut FontPosition,
 ) -> Option<(i64, bool)> {
     let upward = properties.intersects(BlueProperties::TOP.union(BlueProperties::SUB_TOP));
     let mut best: Option<(i64, usize, usize, usize)> = None;
@@ -459,17 +460,16 @@ fn extremum(
         if end.saturating_sub(first) >= 2 {
             for (index, point) in (first..end).zip(&points[first..end]) {
                 let y = i64::from(point.point.y);
-                if best.is_none_or(|(best_y, ..)| if upward { y > best_y } else { y < best_y }) {
+                let near =
+                    best.is_none_or(|(best_y, ..)| if upward { y > best_y } else { y < best_y });
+                if near {
                     best = Some((y, index, first, end - 1));
-                    if upward {
-                        *ascender = (*ascender).max(y);
-                    } else {
-                        *descender = (*descender).min(y);
-                    }
-                } else if upward {
-                    *descender = (*descender).min(y);
+                }
+                let position = FontPosition::from_units(y);
+                if near == upward {
+                    *ascender = (*ascender).max(position);
                 } else {
-                    *ascender = (*ascender).max(y);
+                    *descender = (*descender).min(position);
                 }
             }
         }
@@ -663,12 +663,12 @@ impl BlueContour<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlueProperties, extremum};
+    use super::{BlueProperties, FontPosition, extremum};
     use crate::outline::{OutlinePoint, Point, PointKind};
 
     #[test]
     fn extrema_on_the_32_bit_limits_are_skipped() {
-        let (mut ascender, mut descender) = (0, 0);
+        let (mut ascender, mut descender) = (FontPosition::ZERO, FontPosition::ZERO);
         let mut top_of = |top: i32| {
             let points = [(0, 0), (100, top), (200, 0)].map(|(x, y)| OutlinePoint {
                 point: Point::new(x, y),

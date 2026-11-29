@@ -190,7 +190,7 @@ impl Metrics {
         for zone in axis.blues.as_mut_slice() {
             zone.flags.remove(BlueFlags::ACTIVE);
             if zone.reference.scale_blue(&mut zone.shoot, scale).is_some() {
-                let delta1 = wrap(scale.units(zone.reference.fit.bits()) - zone.shoot.org);
+                let delta1 = wrap(scale.units(zone.reference.fit.bits()) - zone.shoot.org.units());
                 let mut delta2 = scale.pixels(abs(delta1));
                 delta2 = if delta2 < 32 { 0 } else { pix_round(delta2) };
                 if delta1 < 0 {

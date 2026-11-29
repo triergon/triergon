@@ -244,12 +244,13 @@ pub(super) fn compute_blue_edges(
             if top == (edge.dir == major_dir) {
                 continue;
             }
-            let compare = if abs(fpos - zone.reference.org) > abs(fpos - zone.shoot.org) {
-                zone.shoot
-            } else {
-                zone.reference
-            };
-            let dist = scale.pixels(abs(fpos - compare.org));
+            let compare =
+                if abs(fpos - zone.reference.org.units()) > abs(fpos - zone.shoot.org.units()) {
+                    zone.shoot
+                } else {
+                    zone.reference
+                };
+            let dist = scale.pixels(abs(fpos - compare.org.units()));
             if dist < best_dist {
                 best_dist = dist;
                 best = Some(compare.fit);
