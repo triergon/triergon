@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::atomic::AtomicBool};
 use triergon_core::container::{CodecId, Event, TrackInfo};
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
 use triergon_mpegts::reader::SourceEventView;
-use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits, stream::TraceEvent};
+use triergon_mpegts::{Reader, ReaderConfig, ReaderEvent, stream::TraceEvent};
 
 fn original(name: &str, hash: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -28,9 +28,9 @@ fn read(bytes: &[u8], program: Option<u16>, chunk: usize, grant: u64) -> Vec<Str
             length: Some(bytes.len() as u64),
             random_access: false,
         },
-        ReaderLimits {
+        ReaderConfig {
             program,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         32768,
         &[],

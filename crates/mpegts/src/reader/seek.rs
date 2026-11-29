@@ -1064,7 +1064,7 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PacketFormat, ReaderLimits};
+    use crate::{PacketFormat, ReaderConfig};
     use triergon_core::{Bytes, InputWindow};
 
     #[test]
@@ -1080,9 +1080,9 @@ mod tests {
             &pool,
             source,
             caps,
-            ReaderLimits {
+            ReaderConfig {
                 format: PacketFormat::Ts188,
-                ..ReaderLimits::default()
+                ..ReaderConfig::default()
             },
             4096,
         )

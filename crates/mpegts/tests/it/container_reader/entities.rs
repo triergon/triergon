@@ -10,7 +10,7 @@ use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedVideoPolicy;
 use triergon_mpegts::reader::{AudioEofPolicy, EntityTransition};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
-use triergon_mpegts::{Packet, Reader, ReaderEvent, ReaderLimits};
+use triergon_mpegts::{Packet, Reader, ReaderConfig, ReaderEvent};
 
 struct Entity<'a> {
     source: SourceId,
@@ -30,9 +30,9 @@ impl Entity<'_> {
 fn read(entities: &[Entity<'_>]) -> Vec<Event<Packet, ReaderEvent>> {
     read_with_limits(
         entities,
-        ReaderLimits {
+        ReaderConfig {
             audio_eof_policy: AudioEofPolicy::Report,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         None,
     )
@@ -40,7 +40,7 @@ fn read(entities: &[Entity<'_>]) -> Vec<Event<Packet, ReaderEvent>> {
 
 fn read_with_limits(
     entities: &[Entity<'_>],
-    limits: ReaderLimits,
+    limits: ReaderConfig,
     tracks: Option<&[TrackId]>,
 ) -> Vec<Event<Packet, ReaderEvent>> {
     let pool = Budget::new(1 << 20).unwrap();
@@ -217,7 +217,7 @@ fn packet_selection_keeps_unselected_pes_and_faults_across_a_discontinuity() {
                 transition: EntityTransition::Discontinuity,
             },
         ],
-        ReaderLimits::default(),
+        ReaderConfig::default(),
         Some(&[TrackId(PID.into())]),
     );
     let mut packets = Vec::new();
@@ -450,9 +450,9 @@ fn open_pes_at_pmt_boundary(signal_drop: bool) {
 
 #[test]
 fn opaque_video_waits_across_continuation_and_discards_on_discontinuity() {
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         unframed_video_policy: UnframedVideoPolicy::Report,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let mut transport = Transport::new();
     transport.tables(&[(0x1b, PID, &[])], 0);
@@ -569,7 +569,7 @@ fn continuity_catalogue_is_atomic_with_unit_work() {
                 length: Some(raw.len() as u64),
                 random_access: false,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             64,
         )
         .unwrap();

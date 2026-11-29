@@ -6,7 +6,7 @@ mod continuity;
 
 use crate::reader::{EntityTransition, SourceEventView, UnframedVideoPolicy};
 use crate::stream::{CarrierObservation, TraceEvent};
-use crate::{Packet, Reader, ReaderEvent, ReaderLimits, Track};
+use crate::{Packet, Reader, ReaderConfig, ReaderEvent, Track};
 use continuity::{EofStep, Proof, SourceJob};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{ContainerReader, Event, ReaderStep, SeekRequest};
@@ -43,7 +43,7 @@ pub enum ContinuityEvent {
 /// carrier history and the scan through the final residue.
 pub struct ContinuityReader {
     reader: Reader,
-    limits: ReaderLimits,
+    limits: ReaderConfig,
     proof: Proof,
     pending: Option<SourceJob>,
     end: Option<SourceLocation>,
@@ -68,7 +68,7 @@ impl ContinuityReader {
         pool: &Budget,
         source: SourceId,
         caps: SourceCapabilities,
-        mut limits: ReaderLimits,
+        mut limits: ReaderConfig,
         input_window: usize,
     ) -> Result<Self> {
         limits.unframed_video_policy = UnframedVideoPolicy::Report;

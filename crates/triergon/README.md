@@ -194,7 +194,7 @@ The meaning of each type is documented in
   reader the entire source, including any bytes before that packet.
 - **Opening.** MPEG-TS opens through `AnyReader::MpegTs` with its `mpegts`
   feature. Its default program selection requires a single PAT media program;
-  use `mpegts::ReaderLimits` for an explicit selection. An unrecognised source (`source
+  use `mpegts::ReaderConfig` for an explicit selection. An unrecognised source (`source
   format not recognised`) and a format without its feature (`reader feature not
   enabled`) are `Error::Unsupported`.
 - **ISO BMFF from a sequential source.** With random access the ISO BMFF reader reads
@@ -207,7 +207,7 @@ The meaning of each type is documented in
   random access")`. See [the reader's limits](../isobmff/README.md#container-reader).
 - **Defaults.** `open` builds each reader with its default limits
   (`triergon_matroska::Limits`, `triergon_isobmff::ReaderLimits`,
-  `triergon_mpegts::ReaderLimits`) and asks for at most
+  `triergon_mpegts::ReaderConfig`) and asks for at most
   64 KiB per `NeedInput`. For other limits or windows, construct
   `matroska::Reader` or `isobmff::Reader` directly and wrap it as
   `AnyReader::Matroska` or `AnyReader::Isobmff`.

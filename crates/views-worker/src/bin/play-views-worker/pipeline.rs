@@ -9,7 +9,7 @@ use triergon::{
     PacketInfo, Result, Rounding, SourceCapabilities, SourceId, TimeBase, TrackInfo, WorkBudget,
     access::{AccessUnitLimits, AccessUnits},
     isobmff::config::ConfigurationLimits,
-    mpegts::{Reader, ReaderLimits, psi::DescriptorNamespace},
+    mpegts::{Reader, ReaderConfig, psi::DescriptorNamespace},
     open_seekable,
     playback::{
         ByteSource, Engine, Format, Output, Player, PlayerPolicy, Progress, Selection, Source,
@@ -297,10 +297,10 @@ pub(super) fn play_with(
     } else {
         let mut driver = if let Format::Ts(format) = format {
             let caps = capabilities(&media);
-            let limits = ReaderLimits {
+            let limits = ReaderConfig {
                 format,
                 descriptor_namespace: opts.namespace,
-                ..ReaderLimits::default()
+                ..ReaderConfig::default()
             };
             let reader = Reader::new(pool, SourceId(1), caps, limits, WINDOW)?;
             Blocking::seekable(AnyReader::MpegTs(reader), Cursor::new(media), pool)

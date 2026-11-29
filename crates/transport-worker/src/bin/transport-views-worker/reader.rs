@@ -12,7 +12,7 @@ use triergon_mpegts::clock::{
 };
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedVideoPolicy;
-use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits};
+use triergon_mpegts::{Reader, ReaderConfig, ReaderEvent};
 
 use triergon_harness_runner::{Operation, Totals};
 
@@ -180,11 +180,11 @@ impl ClockCase {
         mut trace: Option<&mut dyn Write>,
     ) -> Result<(), String> {
         let policy = SourceTimePolicy::Bounded(self.anchor);
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             program: Some(self.anchor.key.program),
             time_policy: policy,
             unframed_video_policy: UnframedVideoPolicy::Report,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut reader = Reader::new(
             pool,

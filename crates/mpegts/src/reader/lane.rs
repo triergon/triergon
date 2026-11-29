@@ -19,7 +19,7 @@ use super::model::{
 use super::seek::{PictureDelivery, SeekProbe};
 use super::{
     Ac3AccessUnit, AccessUnit, AudioEofPolicy, DtsAudioFrame, DtsExtensionFrame, FramedSource,
-    LoasFrame, PacketClock, PayloadSource, PesSource, ReaderLimits, Track,
+    LoasFrame, PacketClock, PayloadSource, PesSource, ReaderConfig, Track,
 };
 use super::{LatmPes, UnframedAudioPolicy, UnframedVideoPolicy};
 use crate::clock::{SourceTimePolicy, source_timestamp};
@@ -122,7 +122,7 @@ impl Framer {
         })
     }
 
-    fn new(pool: &Budget, track: &Track, limits: ReaderLimits) -> Result<Self> {
+    fn new(pool: &Budget, track: &Track, limits: ReaderConfig) -> Result<Self> {
         // Private concatenated elementary view, never an external source request.
         let source = SourceId(0);
         let caps = SourceCapabilities {
@@ -284,7 +284,7 @@ impl Framer {
     }
     fn ac3(
         pool: &Budget,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
         source: SourceId,
         caps: SourceCapabilities,
     ) -> Result<Self> {
@@ -457,7 +457,7 @@ pub(super) enum PesRun {
 
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(super) struct Lane {
-    limits: ReaderLimits,
+    limits: ReaderConfig,
     build: Option<Build>,
     incomplete: Option<Incomplete>,
     pub run: PesRun,
@@ -493,7 +493,7 @@ impl Lane {
     pub(super) fn new(
         pool: &Budget,
         track: Track,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
         frame: bool,
     ) -> Result<Self> {
         let mut track = track;

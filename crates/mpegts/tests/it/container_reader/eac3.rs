@@ -1,5 +1,5 @@
 use super::{
-    AccessUnit, Drive, Event, PID, PacketInfo, ReaderEvent, ReaderLimits, Time, Transport,
+    AccessUnit, Drive, Event, PID, PacketInfo, ReaderConfig, ReaderEvent, Time, Transport,
 };
 use super::{AudioEofPolicy, CodecId, Error, TrackInfo, audio_eof_limits};
 use triergon_framing::ac3::Ac3FrameDetails;
@@ -72,7 +72,7 @@ fn queued_eac3_pes_survives_lane_pressure_and_short_elementary_windows() {
     let frame = coded_primary();
     let mut ts = transport(EAC3_TAG);
     ts.pes(PID, 0xbd, &frame, Some(90_000), Some(80_000));
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         elementary_input_window: 7,
         ..audio_eof_limits()
     };
@@ -200,7 +200,7 @@ fn coded_primary_and_dependents_share_one_span_and_keep_their_pes_anchors() {
 fn eac3_requires_unambiguous_dvb_descriptor_evidence() {
     let frame = coded_primary();
     for (stream_type, descriptor, config) in [
-        (0x06, EAC3_TAG, ReaderLimits::default()),
+        (0x06, EAC3_TAG, ReaderConfig::default()),
         (0x87, EAC3_TAG, audio_eof_limits()),
         (0x06, &[0x6a, 1, 0, 0x7a, 1, 0][..], audio_eof_limits()),
         (0x06, &[0x7a, 2, 4, 0][..], audio_eof_limits()),
@@ -229,7 +229,7 @@ fn eac3_requires_unambiguous_dvb_descriptor_evidence() {
     }
 }
 
-fn expect_error(body: &[u8], stream_id: u8, config: ReaderLimits, expected: Error) {
+fn expect_error(body: &[u8], stream_id: u8, config: ReaderConfig, expected: Error) {
     let mut ts = transport(EAC3_TAG);
     ts.pes(PID, stream_id, body, Some(90_000), None);
     let mut drive = Drive::new(&ts.bytes, config, 13, 3);
@@ -286,7 +286,7 @@ fn malformed_dependents_and_syncframe_limit_prevent_publication() {
     expect_error(
         &first,
         0xbd,
-        ReaderLimits {
+        ReaderConfig {
             maximum_audio_frame_bytes: first.len() - 1,
             ..audio_eof_limits()
         },
@@ -328,7 +328,7 @@ fn group_may_exceed_the_default_syncframe_limit() {
         ts.pes(PID, 0xbd, &payload, Some(90_000), None);
         let mut drive = Drive::new(
             &ts.bytes,
-            ReaderLimits {
+            ReaderConfig {
                 audio_eof_policy: if incomplete {
                     AudioEofPolicy::Report
                 } else {
@@ -385,7 +385,7 @@ fn eight_dependents_count_as_one_access_unit() {
     ts.pes(PID, 0xbd, &[&group[..], &first].concat(), None, None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             maximum_access_units: std::num::NonZeroUsize::new(1),
             ..audio_eof_limits()
         },
@@ -423,7 +423,7 @@ fn truncated_next_syncframe_leaves_the_group_unfinished() {
         ts.pes(PID, 0xbd, &payload, Some(90_000), None);
         let mut drive = Drive::new(
             &ts.bytes,
-            ReaderLimits {
+            ReaderConfig {
                 audio_eof_policy: AudioEofPolicy::Report,
                 ..audio_eof_limits()
             },

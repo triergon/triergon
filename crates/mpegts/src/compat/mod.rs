@@ -41,7 +41,7 @@ pub mod dts {
     //! DTS core on a private-data route without a DTS descriptor, which the demuxer opens as
     //! DTS when it is selected so.
     //!
-    //! [`UnlabelledCore`] names the route; `ReaderLimits::probe_unlabelled_dts_core` instead
+    //! [`UnlabelledCore`] names the route; `ReaderConfig::probe_unlabelled_dts_core` instead
     //! admits it when its program has empty program descriptors and exactly one private-data
     //! entry with an empty descriptor loop, and the route's first `private_stream_1` PES, at
     //! elementary offset zero, starts with two complete canonical big-endian core frames whose

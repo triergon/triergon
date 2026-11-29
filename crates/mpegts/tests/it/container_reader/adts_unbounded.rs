@@ -1,6 +1,6 @@
 use super::{
     AccessUnit, AtomicBool, Budget, Bytes, Drive, Error, Event, ID, InputWindow, OFF, PID,
-    PacketInfo, Reader, ReaderEvent, ReaderLimits, SourceCapabilities, Step, TraceEvent, Transport,
+    PacketInfo, Reader, ReaderConfig, ReaderEvent, SourceCapabilities, Step, TraceEvent, Transport,
     WorkBudget, adts,
 };
 use triergon_core::InputRequest;
@@ -10,18 +10,18 @@ use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::FaultKind;
 use triergon_mpegts::transport::TransportPacket;
 
-fn recovery() -> ReaderLimits {
-    ReaderLimits {
+fn recovery() -> ReaderConfig {
+    ReaderConfig {
         adts_packet_policy: PacketPolicy::ReportFragments,
         adts_pes_policy: PesPolicy::ReportUnbounded,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
 #[test]
 fn zero_length_adts_stays_a_wire_error_and_reports_original_bytes_by_policy() {
     let bytes = include_bytes!("../../data/pes-audio-zero-length-invalid.ts");
-    let mut strict = Drive::new(bytes, ReaderLimits::default(), 1, 1);
+    let mut strict = Drive::new(bytes, ReaderConfig::default(), 1, 1);
     let mut diagnostic = false;
     while let Some(event) = strict.next().unwrap() {
         match event {

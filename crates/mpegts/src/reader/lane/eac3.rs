@@ -2,7 +2,7 @@
 use crate::pes::Pes;
 use crate::psi::{descriptor_tag, stream_type};
 use crate::reader::model::{DependentSyncframe, Shared};
-use crate::reader::{Ac3AccessUnit, ReaderLimits, Track};
+use crate::reader::{Ac3AccessUnit, ReaderConfig, Track};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputRequest, InputWindow, Result, SourceCapabilities,
@@ -47,7 +47,7 @@ impl Reader {
     pub(super) fn new(
         pool: &Budget,
         track: &Track,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
         source: SourceId,
         caps: SourceCapabilities,
     ) -> Result<Self> {

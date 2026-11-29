@@ -13,7 +13,7 @@ fn reader(maximum: usize, source: u64, length: Option<u64>, window: usize) -> (R
             length,
             random_access: false,
         },
-        ReaderLimits::default(),
+        ReaderConfig::default(),
         window,
     )
     .unwrap();

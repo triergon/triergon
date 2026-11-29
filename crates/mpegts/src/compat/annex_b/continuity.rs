@@ -7,7 +7,7 @@ use crate::psi::stream_type;
 use crate::reader::SourceEvent;
 use crate::stream::{FaultKind, TraceEvent, TransportStream};
 use crate::transport::{ContinuityOutcome, TransportPacket};
-use crate::{AssemblyStep, Reader, ReaderEvent, ReaderLimits};
+use crate::{AssemblyStep, Reader, ReaderConfig, ReaderEvent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     BudgetVec, Charged, Error, InputCursor, InputToken, Result, SourceLocation, WorkBudget,
@@ -175,7 +175,7 @@ impl Proof {
         &mut self,
         reader: &Reader,
         job: &mut SourceJob,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<bool>> {
@@ -233,7 +233,7 @@ impl Proof {
         &mut self,
         reader: &Reader,
         event: &ReaderEvent,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
     ) -> Result<Effect> {
         let ordinal = self.ordinal;
         self.ordinal = ordinal.checked_add(1).ok_or(Error::Overflow)?;
@@ -406,7 +406,7 @@ impl Route {
         source: Option<&TransportStream>,
         ordinal: u64,
         event: &ReaderEvent,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
     ) -> Result<Effect> {
         if self.token != input.token() || input.source() != self.scope.entity {
             return Err(UNOBSERVED);
@@ -520,7 +520,7 @@ impl Route {
         Ok(())
     }
 
-    fn activate(&mut self, input: &InputCursor, limits: ReaderLimits) -> Result<()> {
+    fn activate(&mut self, input: &InputCursor, limits: ReaderConfig) -> Result<()> {
         if self.run.is_some() {
             return Ok(());
         }

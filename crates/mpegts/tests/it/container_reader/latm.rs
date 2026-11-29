@@ -1,5 +1,5 @@
 use super::{
-    AccessUnit, CodecId, Drive, Error, Event, PID, PacketInfo, ReaderEvent, ReaderLimits,
+    AccessUnit, CodecId, Drive, Error, Event, PID, PacketInfo, ReaderConfig, ReaderEvent,
     TrackInfo, Transport,
 };
 use triergon_mpegts::compat::latm::PacketPolicy;
@@ -32,7 +32,7 @@ fn strict_loas_assembles_split_headers_and_preserves_pes_clocks() {
         Some(179_000),
     );
     for (window, work) in [(1, 1), (4096, 4096)] {
-        let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), window, work);
+        let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), window, work);
         let mut packets = Vec::new();
         while let Some(event) = reader.next().unwrap() {
             if let Event::Packet(packet) = event {
@@ -80,7 +80,7 @@ fn split_loas_retains_a_following_header_across_buffered_and_borrowed_input() {
     );
 
     for (window, work) in [(7, 1), (4096, 4096)] {
-        let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), window, work);
+        let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), window, work);
         let mut count = 0;
         while let Some(event) = reader.next().unwrap() {
             let Event::Packet(packet) = event else {
@@ -101,7 +101,7 @@ fn complete_buffered_loas_reuses_source_storage() {
     let frame = envelope(&[0x24; 23]);
     let mut ts = transport();
     ts.pes(PID, 0xc0, &frame.repeat(2), Some(90_000), None);
-    let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), 4096, 4096);
+    let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), 4096, 4096);
     let mut found = 0;
     while let Some(event) = reader.next().unwrap() {
         let Event::Packet(packet) = event else {
@@ -145,9 +145,9 @@ fn strict_loas_rejects_bad_prefix_empty_body_and_truncation() {
     ] {
         let mut ts = transport();
         ts.pes(PID, 0xc0, body, Some(90_000), None);
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             maximum_audio_frame_bytes: 16,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut reader = Drive::new(&ts.bytes, limits, 1, 1);
         loop {
@@ -170,9 +170,9 @@ fn compatibility_observes_pes_boundaries_and_keeps_original_sources() {
     let mut ts = transport();
     ts.pes(PID, 0xc0, &payload, Some(90_000), None);
     ts.pes(PID, 0xc0, &frame, Some(180_000), Some(179_000));
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         latm_packet_policy: PacketPolicy::PreservePes,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let mut reader = Drive::new(&ts.bytes, limits, 1, 1);
     let mut sources = Vec::new();

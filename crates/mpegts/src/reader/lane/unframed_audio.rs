@@ -2,7 +2,7 @@
 use super::{SpanCursor, Track};
 use crate::pes::{Pes, stream_id};
 use crate::psi::{DescriptorNamespace, PrivateAudioCarriage, PrivateAudioDescriptors, stream_type};
-use crate::reader::{ReaderLimits, UnframedAudioPolicy};
+use crate::reader::{ReaderConfig, UnframedAudioPolicy};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -16,7 +16,7 @@ pub(super) struct Scan {
 }
 
 impl Scan {
-    pub(super) fn for_track(track: &Track, limits: ReaderLimits) -> Result<Option<Self>> {
+    pub(super) fn for_track(track: &Track, limits: ReaderConfig) -> Result<Option<Self>> {
         let stream = track.stream();
         if limits.unframed_audio_policy == UnframedAudioPolicy::Refuse
             || stream.descriptor_namespace() != DescriptorNamespace::Unspecified

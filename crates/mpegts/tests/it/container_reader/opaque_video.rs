@@ -9,14 +9,14 @@ use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedVideoPolicy;
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
-use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits};
+use triergon_mpegts::{Reader, ReaderConfig, ReaderEvent};
 
 const LEADING_BYTES: Error = Error::Invalid("Annex B leading bytes");
 
-fn report() -> ReaderLimits {
-    ReaderLimits {
+fn report() -> ReaderConfig {
+    ReaderConfig {
         unframed_video_policy: UnframedVideoPolicy::Report,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
@@ -28,7 +28,7 @@ fn opaque_avc_and_hevc_report_one_original_run_at_eof() {
         transport.pes(PID, 0xe0, b"opaque\0", Some(90_000), None);
         transport.pes(PID, 0xe0, b"\0\x02tail", Some(93_000), None);
 
-        let mut strict = Drive::new(&transport.bytes, ReaderLimits::default(), 23, 1);
+        let mut strict = Drive::new(&transport.bytes, ReaderConfig::default(), 23, 1);
         loop {
             match strict.next() {
                 Err(error) => {

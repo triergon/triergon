@@ -10,16 +10,16 @@ use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedAudioPolicy;
 use triergon_mpegts::reader::{EntityTransition, SourceEvent};
 use triergon_mpegts::stream::TraceEvent;
-use triergon_mpegts::{AccessUnit, ReaderEvent, ReaderLimits};
+use triergon_mpegts::{AccessUnit, ReaderConfig, ReaderEvent};
 
 const PAYLOAD: &[u8] = b"lane-ts-original-payload\0\x47\xff";
 const NEED_PES: Error = Error::Unsupported("unframed audio requires one finite PES");
 const SYNC: Error = Error::Unsupported("unframed audio contains a syncframe start");
 
-fn limits() -> ReaderLimits {
-    ReaderLimits {
+fn limits() -> ReaderConfig {
+    ReaderConfig {
         unframed_audio_policy: UnframedAudioPolicy::Report,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
@@ -89,7 +89,7 @@ fn opaque_private_audio_preserves_track_and_pes_at_logical_eof() {
             PrivateType87Eac3,
         ),
     ] {
-        let mut strict = Drive::new(raw, ReaderLimits::default(), 188, 64);
+        let mut strict = Drive::new(raw, ReaderConfig::default(), 188, 64);
         let mut unsupported = 0;
         while let Some(event) = strict.next().unwrap() {
             match event {
@@ -234,7 +234,7 @@ fn a_split_syncword_or_a_second_pes_cannot_become_unframed_audio() {
         }
         let mut drive = Drive::new(
             &ts.bytes,
-            ReaderLimits {
+            ReaderConfig {
                 maximum_audio_frame_bytes: cap,
                 ..limits()
             },
@@ -269,7 +269,7 @@ fn opted_in_reader_keeps_coded_frames_in_the_declared_namespace() {
         ts.pes(PID, 0xbd, &frame, Some(90_000), None);
         let mut drive = Drive::new(
             &ts.bytes,
-            ReaderLimits {
+            ReaderConfig {
                 descriptor_namespace: DescriptorNamespace::Atsc,
                 ..limits()
             },

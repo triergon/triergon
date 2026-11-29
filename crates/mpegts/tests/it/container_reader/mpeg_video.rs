@@ -1,4 +1,4 @@
-use super::{AccessUnit, Drive, Error, Event, PacketFormat, PacketInfo, ReaderLimits};
+use super::{AccessUnit, Drive, Error, Event, PacketFormat, PacketInfo, ReaderConfig};
 use triergon_mpegts::reader::MpegPictureCoding;
 use triergon_mpegts::reader::SourceEventView;
 
@@ -24,9 +24,9 @@ fn mpeg_video_original_pictures_headers_clocks_and_pes_scopes() {
         for (chunk, work) in [(1, 1), (7, 7), (4096, 4096)] {
             let mut drive = Drive::new(
                 raw,
-                ReaderLimits {
+                ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 },
                 chunk,
                 work,
@@ -70,7 +70,7 @@ fn mpeg_video_original_pictures_headers_clocks_and_pes_scopes() {
 }
 
 fn refuse(raw: &[u8]) {
-    let mut drive = Drive::new(raw, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(raw, ReaderConfig::default(), 7, 1);
     loop {
         match drive.next() {
             Ok(Some(Event::Packet(_))) => panic!("unsupported picture published"),
@@ -138,7 +138,7 @@ fn mpeg_video_requires_sequence_end_and_single_span_and_preserves_absent_clocks(
     large.extend_from_slice(&[0, 0, 1, 0xb7]);
     refuse(&envelope(&large, None));
     let raw = envelope(body, None);
-    let mut drive = Drive::new(&raw, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&raw, ReaderConfig::default(), 1, 1);
     let mut retained = Vec::new();
     while let Some(event) = drive.next().unwrap() {
         if let Event::Packet(packet) = event {
@@ -174,7 +174,7 @@ fn mpeg2_predictive_types_keep_decode_order_clocks_and_sync_flags() {
         (include_bytes!("../../../../../harness/features/mpegts-mpeg-video/inputs/mpeg2-ipb-m2ts192-30000-1001.m2ts").as_slice(), PacketFormat::M2ts192, 3003),
     ] {
         for (chunk, work) in [(1, 1), (7, 7), (4096, 4096)] {
-            let mut drive = Drive::new(raw, ReaderLimits { format, ..ReaderLimits::default() }, chunk, work);
+            let mut drive = Drive::new(raw, ReaderConfig { format, ..ReaderConfig::default() }, chunk, work);
             let mut index = 0;
             let mut end = 0;
             while let Some(event) = drive.next().unwrap() {
@@ -315,9 +315,9 @@ fn mpeg_video_every_carrier_split_preserves_picture_and_physical_ranges() {
                 for (chunk, work) in [(1, 1), (7, 7), (4096, 4096)] {
                     let mut drive = Drive::new(
                         &raw,
-                        ReaderLimits {
+                        ReaderConfig {
                             format,
-                            ..ReaderLimits::default()
+                            ..ReaderConfig::default()
                         },
                         chunk,
                         work,
@@ -391,9 +391,9 @@ fn mpeg_video_authored_split_controls_keep_exact_clocks_through_eof() {
         for (chunk, work) in [(1, 1), (7, 7), (4096, 4096)] {
             let mut drive = Drive::new(
                 raw,
-                ReaderLimits {
+                ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 },
                 chunk,
                 work,
@@ -450,7 +450,7 @@ fn mpeg_video_split_freeze_retries_without_duplicate_bytes_or_sources() {
     let start = TS2.windows(4).position(|b| b == [0, 0, 1, 0xb3]).unwrap();
     let body = &TS2[start..564];
     let raw = split_envelope(body, true, 23, false);
-    let mut drive = Drive::new(&raw, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&raw, ReaderConfig::default(), 1, 1);
     advance_to_split_pes(&mut drive);
     let pressure = drive
         .pool
@@ -495,7 +495,7 @@ fn mpeg_video_split_freeze_retries_without_duplicate_bytes_or_sources() {
 fn mpeg_video_split_cancellation_releases_pending_storage() {
     let start = TS2.windows(4).position(|b| b == [0, 0, 1, 0xb3]).unwrap();
     let raw = split_envelope(&TS2[start..564], true, 23, false);
-    let mut drive = Drive::new(&raw, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&raw, ReaderConfig::default(), 1, 1);
     advance_to_split_pes(&mut drive);
     assert!(matches!(
         drive

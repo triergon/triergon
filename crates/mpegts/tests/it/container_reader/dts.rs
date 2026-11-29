@@ -1,6 +1,6 @@
 use super::{
     AccessUnit, AudioEofPolicy, CodecId, Drive, Error, Event, MediaKind, PID, PROGRAM, PacketInfo,
-    ReaderEvent, ReaderLimits, Time, TrackInfo, Transport, audio_eof_limits,
+    ReaderConfig, ReaderEvent, Time, TrackInfo, Transport, audio_eof_limits,
 };
 use triergon_mpegts::compat::dts::UnlabelledCore;
 use triergon_mpegts::compat::pes::PcrPolicy;
@@ -36,7 +36,7 @@ fn caller_can_select_unlabelled_dts_core_without_changing_pmt_evidence() {
     ] {
         let mut drive = Drive::new(
             &ts.bytes,
-            ReaderLimits {
+            ReaderConfig {
                 unlabelled_dts_core: selection,
                 ..audio_eof_limits()
             },
@@ -83,7 +83,7 @@ fn unlabelled_dts_core_requires_private_stream_one() {
     ts.pes(PID, 0xc0, &BYTES[..FRAME], Some(90_000), None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             unlabelled_dts_core: Some(UnlabelledCore {
                 program: PROGRAM,
                 pid: PID,
@@ -121,7 +121,7 @@ fn compatibility_retains_reserved_pcr_bits_and_rejects_an_invalid_extension() {
     ] {
         let mut reader = Drive::new(
             bytes,
-            ReaderLimits {
+            ReaderConfig {
                 pcr_policy: policy,
                 ..audio_eof_limits()
             },
@@ -207,7 +207,7 @@ fn frames_core_across_pes_and_preserves_source_clocks() {
 #[test]
 fn requires_dvb_signalling_and_a_complete_core_frame() {
     for (descriptors, limits) in [
-        (DESCRIPTOR, ReaderLimits::default()),
+        (DESCRIPTOR, ReaderConfig::default()),
         (&[0x7b, 4, 0, 0, 0, 0], audio_eof_limits()),
     ] {
         let mut ts = Transport::new();
@@ -410,7 +410,7 @@ fn short_dts_hd_extension_keeps_truncation_and_original_bytes() {
     ts.pes(PID, 0xbd, &payload, Some(90_000), Some(89_900));
     ts.bytes[pes_at + 6] |= 4;
     for report in [false, true] {
-        let settings = ReaderLimits {
+        let settings = ReaderConfig {
             audio_eof_policy: if report {
                 AudioEofPolicy::Report
             } else {
@@ -441,10 +441,10 @@ fn short_dts_hd_extension_keeps_truncation_and_original_bytes() {
     }
 }
 
-fn probe_limits() -> ReaderLimits {
-    ReaderLimits {
+fn probe_limits() -> ReaderConfig {
+    ReaderConfig {
         probe_unlabelled_dts_core: true,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
@@ -571,7 +571,7 @@ fn automatic_core_probe_fate_matches_explicit_selection() {
     for automatic in [false, true] {
         let mut drive = Drive::new(
             &bytes,
-            ReaderLimits {
+            ReaderConfig {
                 program: Some(1),
                 probe_unlabelled_dts_core: automatic,
                 unlabelled_dts_core: (!automatic).then_some(UnlabelledCore {
@@ -579,7 +579,7 @@ fn automatic_core_probe_fate_matches_explicit_selection() {
                     pid: PID,
                 }),
                 pcr_policy: PcrPolicy::IgnoreReservedBits,
-                ..ReaderLimits::default()
+                ..ReaderConfig::default()
             },
             4096,
             8192,
@@ -609,7 +609,7 @@ fn automatic_probe_keeps_explicit_selection_valid_for_split_initial_frames() {
     ts.pes(PID, 0xbd, &BYTES[7..2 * FRAME], None, None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             unlabelled_dts_core: Some(UnlabelledCore {
                 program: PROGRAM,
                 pid: PID,

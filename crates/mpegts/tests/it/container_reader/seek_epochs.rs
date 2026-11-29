@@ -293,9 +293,9 @@ fn clock_and_configuration_selection_preserves_the_exact_decode_suffix() {
                     length: Some(raw.len() as u64),
                     random_access: true,
                 },
-                ReaderLimits {
+                ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 },
                 4096,
                 &[TrackId(PID.into())],
@@ -585,7 +585,7 @@ fn epoch_selection_cannot_replace_a_missing_clock_anchor() {
             length: Some(ts.bytes.len() as u64),
             random_access: true,
         },
-        ReaderLimits {
+        ReaderConfig {
             time_policy: SourceTimePolicy::Bounded(SourceClockAnchor {
                 key: ClockKey {
                     tsid: 9,
@@ -596,7 +596,7 @@ fn epoch_selection_cannot_replace_a_missing_clock_anchor() {
                 sample: SourceClockSample::Pts90(90_000),
                 maximum_distance27: 90_000 * 300,
             }),
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         4096,
     )
@@ -707,7 +707,7 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: None,
                 random_access: true,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             PID,
             Error::Unsupported("MPEG-TS seek needs one length-known seekable entity"),
         ),
@@ -716,7 +716,7 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: Some(ts.bytes.len() as u64),
                 random_access: false,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             PID,
             Error::Unsupported("MPEG-TS seek needs one length-known seekable entity"),
         ),
@@ -725,9 +725,9 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: Some(ts.bytes.len() as u64),
                 random_access: true,
             },
-            ReaderLimits {
+            ReaderConfig {
                 maximum_seek_scan_bytes: 1,
-                ..ReaderLimits::default()
+                ..ReaderConfig::default()
             },
             PID,
             Error::Policy("MPEG-TS seek scan bytes"),
@@ -737,9 +737,9 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: Some(ts.bytes.len() as u64),
                 random_access: true,
             },
-            ReaderLimits {
+            ReaderConfig {
                 time_policy: triergon_mpegts::clock::SourceTimePolicy::Unanchored,
-                ..ReaderLimits::default()
+                ..ReaderConfig::default()
             },
             PID,
             Error::Unsupported("MPEG-TS seek needs a resolved clock"),
@@ -749,7 +749,7 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: Some(ts.bytes.len() as u64),
                 random_access: true,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             0,
             Error::Invalid("MPEG-TS seek track is not selected"),
         ),

@@ -56,7 +56,7 @@ pub enum UnframedAudioPolicy {
 /// Bounds and source interpretation for the AU reader, independent of its live storage budget.
 /// Multiprogram transports require explicit selection.
 #[derive(Clone, Copy, Debug)]
-pub struct ReaderLimits {
+pub struct ReaderConfig {
     /// The packet format of the source: 188-byte TS or 192-byte M2TS.
     pub format: PacketFormat,
     /// The program number to read; `None` selects the sole media program of the PAT. Must not be 0.
@@ -109,7 +109,7 @@ pub struct ReaderLimits {
     pub time_policy: SourceTimePolicy,
 }
 
-impl Default for ReaderLimits {
+impl Default for ReaderConfig {
     fn default() -> Self {
         Self {
             format: PacketFormat::Ts188,
@@ -138,7 +138,7 @@ impl Default for ReaderLimits {
     }
 }
 
-impl ReaderLimits {
+impl ReaderConfig {
     pub(super) fn framer_output_limit(self) -> usize {
         self.maximum_access_units.unwrap_or(NonZeroUsize::MAX).get()
     }

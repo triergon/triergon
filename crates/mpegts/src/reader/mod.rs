@@ -10,7 +10,7 @@ use crate::stream::{CarrierObservation, TransportStream};
 use advance::{InFlight, LaneWork};
 use lane::{Lane, StorageScan};
 pub use limits::{
-    AudioEofPolicy, DvbSubtitleTailPolicy, ReaderLimits, UnframedAudioPolicy, UnframedVideoPolicy,
+    AudioEofPolicy, DvbSubtitleTailPolicy, ReaderConfig, UnframedAudioPolicy, UnframedVideoPolicy,
 };
 pub use model::{
     Ac3AccessUnit, AccessUnit, DtsAudioFrame, DtsExtensionFrame, DvbSubtitleUnit, FramedSource,
@@ -106,7 +106,7 @@ pub struct Reader {
 struct ReaderSession {
     pool: Budget,
     window: usize,
-    limits: ReaderLimits,
+    limits: ReaderConfig,
     packet_tracks: PacketTracks,
 }
 
@@ -232,7 +232,7 @@ impl Reader {
         pool: &Budget,
         source: SourceId,
         caps: SourceCapabilities,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
         input_window: usize,
     ) -> Result<Self> {
         let session = ReaderSession {
@@ -258,7 +258,7 @@ impl Reader {
         pool: &Budget,
         source: SourceId,
         caps: SourceCapabilities,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
         input_window: usize,
         tracks: &[TrackId],
     ) -> Result<Self> {

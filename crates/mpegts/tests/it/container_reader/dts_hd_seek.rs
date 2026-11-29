@@ -156,10 +156,10 @@ fn new_reader(pool: &Budget, bytes: &[u8], format: PacketFormat, selected: bool)
         length: Some(bytes.len() as u64),
         random_access: true,
     };
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format,
         descriptor_namespace: audio_eof_namespace(),
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     if selected {
         Reader::new_with_packet_tracks(pool, ID, caps, limits, 4096, &[TrackId(PID.into())])

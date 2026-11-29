@@ -34,7 +34,7 @@ use triergon_mpegts::reader::{
 };
 use triergon_mpegts::reader::{LatmPes, UnframedAudioPolicy};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
-use triergon_mpegts::{AccessUnit, PacketFormat, ReaderEvent, ReaderLimits, SourceEpochs};
+use triergon_mpegts::{AccessUnit, PacketFormat, ReaderConfig, ReaderEvent, SourceEpochs};
 
 mod malformed;
 
@@ -530,7 +530,7 @@ fn operation<Policy: Observation>(
         basis,
         policy: PhantomData,
     };
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format: request.format,
         program: Some(request.program),
         descriptor_namespace: request.namespace,
@@ -543,7 +543,7 @@ fn operation<Policy: Observation>(
         adts_pes_policy: PesPolicy::ReportUnbounded,
         latm_packet_policy: latm::PacketPolicy::PreservePes,
         dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let mut reader = ContinuityReader::new(
         pool,

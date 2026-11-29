@@ -11,7 +11,7 @@ use triergon_mpegts::reader::EntityTransition;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::{CarrierObservation, FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
-use triergon_mpegts::{ReaderEvent, ReaderLimits};
+use triergon_mpegts::{ReaderConfig, ReaderEvent};
 
 const ID: SourceId = SourceId(9);
 const THIRD: &[u8] = include_bytes!("../data/cc-third-copy.ts");
@@ -30,7 +30,7 @@ fn reader_with_length(pool: &Budget, length: Option<u64>) -> ContinuityReader {
             length,
             random_access: false,
         },
-        ReaderLimits::default(),
+        ReaderConfig::default(),
         37,
     )
     .unwrap()
@@ -50,9 +50,9 @@ fn provide(reader: &mut ContinuityReader, pool: &Budget, raw: &[u8], request: In
 fn borrowed_carriers_keep_the_owned_events_in_source_order() {
     fn trace(raw: &[u8], grant: u64, borrowed: bool) -> Vec<String> {
         let pool = Budget::new(8 << 20).unwrap();
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             descriptor_namespace: DescriptorNamespace::Dvb,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let caps = SourceCapabilities {
             length: None,

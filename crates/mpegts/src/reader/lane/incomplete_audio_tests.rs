@@ -34,9 +34,9 @@ fn reader(pool: &Budget, selected: bool) -> Reader {
         length: None,
         random_access: false,
     };
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         audio_eof_policy: AudioEofPolicy::Report,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     if selected {
         Reader::new_with_packet_tracks(pool, source, caps, limits, 4096, &[ADTS_PID])

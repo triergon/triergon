@@ -84,7 +84,7 @@ struct ObservedSeek {
 }
 
 impl<'a> Source<'a> {
-    fn new(bytes: &'a [u8], chunk: usize, grant: u64, limits: ReaderLimits) -> Self {
+    fn new(bytes: &'a [u8], chunk: usize, grant: u64, limits: ReaderConfig) -> Self {
         let pool = Budget::new(2 << 20).unwrap();
         let reader = Reader::new(
             &pool,
@@ -239,10 +239,10 @@ fn facts(packet: &Packet) -> String {
 fn indexed_physical_seek_reads_no_prefix_and_matches_every_packet_fact() {
     let (ts, offsets) = input(true);
     for (chunk, grant) in [(1, 1), (7, 43), (4096, 8192)] {
-        let mut sequential = Source::new(&ts.bytes, chunk, grant, ReaderLimits::default());
+        let mut sequential = Source::new(&ts.bytes, chunk, grant, ReaderConfig::default());
         let (_, expected) = sequential.suffix().unwrap();
         assert_eq!(expected.len(), FRAMES);
-        let mut source = Source::new(&ts.bytes, chunk, grant, ReaderLimits::default());
+        let mut source = Source::new(&ts.bytes, chunk, grant, ReaderConfig::default());
         source
             .reader
             .request_seek_with_options(
@@ -296,7 +296,7 @@ fn indexed_physical_seek_reads_no_prefix_and_matches_every_packet_fact() {
 #[test]
 fn offsets_without_a_local_table_proof_keep_prefix_replay() {
     let (ts, _) = input(false);
-    let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
+    let mut source = Source::new(&ts.bytes, 127, 43, ReaderConfig::default());
     source
         .reader
         .request_seek_with_options(
@@ -319,7 +319,7 @@ fn changed_checkpoint_bytes_are_refused_before_landing() {
     let (ts, offsets) = input(true);
     for byte in [3, 188 + 3, 376 + 3, 376 + 187] {
         let mut changed = ts.bytes.clone();
-        let mut source = Source::new(&ts.bytes, 7, 43, ReaderLimits::default());
+        let mut source = Source::new(&ts.bytes, 7, 43, ReaderConfig::default());
         source
             .reader
             .request_seek_with_options(
@@ -343,7 +343,7 @@ fn changed_checkpoint_bytes_are_refused_before_landing() {
 #[test]
 fn exact_anchored_clocks_survive_direct_restore() {
     let (ts, offsets) = input(true);
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         time_policy: SourceTimePolicy::Bounded(SourceClockAnchor {
             key: triergon_mpegts::clock::ClockKey {
                 tsid: 9,
@@ -354,7 +354,7 @@ fn exact_anchored_clocks_survive_direct_restore() {
             sample: SourceClockSample::Pts90((1_i128 << 33) + 90_000),
             maximum_distance27: 20_000_000,
         }),
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let mut sequential = Source::new(&ts.bytes, 4096, 8192, limits);
     let (_, expected) = sequential.suffix().unwrap();
@@ -381,9 +381,9 @@ fn independent_layers_and_fractional_sample_durations_keep_exact_facts() {
         let mut frame = vec![0; size];
         frame[..4].copy_from_slice(&header);
         let (ts, offsets) = input_frames(true, &frame);
-        let mut sequential = Source::new(&ts.bytes, 4096, 8192, ReaderLimits::default());
+        let mut sequential = Source::new(&ts.bytes, 4096, 8192, ReaderConfig::default());
         let (_, expected) = sequential.suffix().unwrap();
-        let mut source = Source::new(&ts.bytes, 7, 1, ReaderLimits::default());
+        let mut source = Source::new(&ts.bytes, 7, 1, ReaderConfig::default());
         source
             .reader
             .request_seek_with_options(
@@ -410,7 +410,7 @@ fn layer_three_and_multi_carrier_pes_keep_indexed_replay() {
         let mut frame = vec![0; size];
         frame[..4].copy_from_slice(&header);
         let (ts, offsets) = input_frames(true, &frame);
-        let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
+        let mut source = Source::new(&ts.bytes, 127, 43, ReaderConfig::default());
         source
             .reader
             .request_seek_with_options(
@@ -444,9 +444,9 @@ fn optional_checkpoint_pressure_releases_it_and_restarts_replay() {
                 *offset = *offset / 188 * 192;
             }
         }
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             format,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut source = Source::new(&ts.bytes, 4096, 8192, limits);
         source
@@ -497,7 +497,7 @@ fn optional_checkpoint_pressure_releases_it_and_restarts_replay() {
 #[test]
 fn cancellation_during_direct_bootstrap_releases_the_checkpoint() {
     let (ts, _) = input(true);
-    let mut source = Source::new(&ts.bytes, 7, 1, ReaderLimits::default());
+    let mut source = Source::new(&ts.bytes, 7, 1, ReaderConfig::default());
     source
         .reader
         .request_seek_with_options(
@@ -542,9 +542,9 @@ fn tied_landings_and_untimed_frames_preserve_one_use_clocks() {
         5 | 8 => None,
         _ => Some(90_000 + index as u64 * 2160),
     });
-    let mut sequential = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
+    let mut sequential = Source::new(&ts.bytes, 127, 43, ReaderConfig::default());
     let (_, expected) = sequential.suffix().unwrap();
-    let mut source = Source::new(&ts.bytes, 7, 1, ReaderLimits::default());
+    let mut source = Source::new(&ts.bytes, 7, 1, ReaderConfig::default());
     source
         .reader
         .request_seek_with_options(
@@ -566,7 +566,7 @@ fn checkpoint_capacity_refusal_preserves_the_last_tied_timestamp_index() {
     let mut frame = [0; FRAME_BYTES];
     frame[..4].copy_from_slice(&[0xff, 0xfd, 0x14, 0xc0]);
     let (ts, _) = input_timed_frames(true, &frame, |_| Some(90_000));
-    let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
+    let mut source = Source::new(&ts.bytes, 127, 43, ReaderConfig::default());
     source
         .reader
         .request_seek_with_options(request(0), seek_options(None, None, NonZeroUsize::new(1)))
@@ -584,7 +584,7 @@ fn checkpoint_capacity_refusal_preserves_the_last_tied_timestamp_index() {
 #[test]
 fn checkpoint_allocation_is_also_bounded_by_the_source_extent() {
     let (ts, offsets) = input(true);
-    let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
+    let mut source = Source::new(&ts.bytes, 127, 43, ReaderConfig::default());
     source
         .reader
         .request_seek_with_options(
@@ -643,7 +643,7 @@ fn black_box_ffmpeg_packet_copy_matches_the_direct_suffix() {
     let (ts, offsets) = input(true);
     let reference = copy(&ts.bytes);
     assert_eq!(reference.len(), FRAMES * FRAME_BYTES);
-    let mut source = Source::new(&ts.bytes, 7, 43, ReaderLimits::default());
+    let mut source = Source::new(&ts.bytes, 7, 43, ReaderConfig::default());
     source
         .reader
         .request_seek_with_options(
@@ -678,9 +678,9 @@ fn m2ts_multi_carrier_restart_preserves_prefixes_and_all_coordinates() {
         frame[..4].copy_from_slice(&header);
         let (ts, offsets) = input_frames(true, &frame);
         let bytes = ts.m2ts();
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             format: PacketFormat::M2ts192,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut sequential = Source::new(&bytes, 4096, 8192, limits);
         let (_, expected) = sequential.suffix().unwrap();
@@ -754,9 +754,9 @@ fn generated_m2ts_audio_comparisons_read_directly_after_indexing() {
             7,
         ),
     ] {
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             format: PacketFormat::M2ts192,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut sequential = Source::new(bytes, 4096, 8192, limits);
         let (_, expected) = sequential.suffix().unwrap();

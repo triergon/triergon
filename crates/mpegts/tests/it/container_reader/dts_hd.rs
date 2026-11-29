@@ -1,7 +1,7 @@
 //! Source provenance and the single-substream PES grouping rule of TS 102 114 F.4.3.
 use super::{
     AccessUnit, AudioEofPolicy, CodecId, Drive, Error, Event, PID, PacketFormat, PacketInfo,
-    ReaderEvent, ReaderLimits, Time, TrackInfo, Transport, audio_eof_limits,
+    ReaderConfig, ReaderEvent, Time, TrackInfo, Transport, audio_eof_limits,
 };
 use triergon_mpegts::reader::ObservationKind;
 
@@ -88,7 +88,7 @@ fn grouped_units_keep_original_headers_ranges_and_one_use_clocks() {
         for (chunk, grant) in [(1, 1), (7, 1), (4096, 8192)] {
             let mut drive = Drive::new(
                 input,
-                ReaderLimits {
+                ReaderConfig {
                     format,
                     ..audio_eof_limits()
                 },
@@ -299,7 +299,7 @@ fn incomplete_multi_extension_pes_reports_the_original_fragment() {
     aligned_pes(&mut ts, &payload, Some(90_000), Some(89_000));
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             audio_eof_policy: AudioEofPolicy::Report,
             ..audio_eof_limits()
         },
@@ -338,7 +338,7 @@ fn multi_extension_carriage_requires_alignment_and_the_finite_pes_bound() {
         }
         let mut drive = Drive::new(
             &ts.bytes,
-            ReaderLimits {
+            ReaderConfig {
                 maximum_dts_hd_pes_bytes: payload.len() - 1,
                 ..audio_eof_limits()
             },

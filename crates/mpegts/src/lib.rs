@@ -21,7 +21,7 @@ pub mod reference_trace;
 pub mod stream;
 pub mod transport;
 
-pub use reader::{AccessUnit, Packet, Reader, ReaderEvent, ReaderLimits, Track};
+pub use reader::{AccessUnit, Packet, Reader, ReaderConfig, ReaderEvent, Track};
 pub use transport::PacketFormat;
 
 use triergon_core::{BudgetVec, Error, Result, SourceId};

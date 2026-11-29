@@ -1,6 +1,6 @@
 use super::{
     AccessUnit, Budget, CodecId, Drive, Error, Event, MediaKind, OFF, PID, PROGRAM, PacketInfo,
-    ReaderEvent, ReaderLimits, Step, TrackInfo, Transport, WorkBudget, audio_eof_limits, timestamp,
+    ReaderConfig, ReaderEvent, Step, TrackInfo, Transport, WorkBudget, audio_eof_limits, timestamp,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::Bytes;
@@ -150,7 +150,7 @@ fn truncated_dvb_prefix_is_explicit_and_the_next_pes_has_its_own_clock() {
 
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
             ..audio_eof_limits()
         },
@@ -236,7 +236,7 @@ fn prefix_policy_refuses_invalid_headers_and_unproved_segment_boundaries() {
 fn assert_refused(raw: &[u8], expected: Error) {
     let mut drive = Drive::new(
         raw,
-        ReaderLimits {
+        ReaderConfig {
             dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
             ..audio_eof_limits()
         },

@@ -17,7 +17,7 @@ The crate exposes two views:
   fact: raw 33-bit PTS/DTS, raw PCR, descriptor bytes, source byte ranges.
   Unknown DTS stays unknown.
 - **FFmpeg-compatible view** (`compat::pes`, `compat::stream`, `compat::input` and
-  the opt-in policies in `ReaderLimits`). It reproduces the packets, positions,
+  the opt-in policies in `ReaderConfig`). It reproduces the packets, positions,
   flags and timestamps of FFmpeg's MPEG-TS demuxer, including its handling of
   damaged and headerless PES. It is fed from the same transport packets and never
   rewrites source facts.
@@ -78,7 +78,7 @@ file. It retains at most three transport access hints per PID.
 
 | Task | Entry points |
 | --- | --- |
-| Complete source access units | `Reader`, `ReaderLimits`, `ContainerReader` |
+| Complete source access units | `Reader`, `ReaderConfig`, `ContainerReader` |
 | Whole stream, one program | `TransportStream::{new, new_with_namespace}` |
 | One HLS segment (TS188, in-band PAT/PMT) | `TransportStream::new_single_program_segment`, `new_single_program_feed` |
 | Sequential TS188 playback input | `TransportStream::new_single_program_progressive_feed` |
@@ -122,8 +122,8 @@ successive slices and checks the final packet boundary at logical EOF.
 
 ## Access units
 
-`Reader::new(&pool, source, capabilities, ReaderLimits::default(), input_window)`
-opens a sequential TS188 source. Set `ReaderLimits::format` for M2TS192, and
+`Reader::new(&pool, source, capabilities, ReaderConfig::default(), input_window)`
+opens a sequential TS188 source. Set `ReaderConfig::format` for M2TS192, and
 `program` to select a program explicitly. Without a selection, the PAT must
 contain exactly one media program. `ContainerReader` supplies the normal
 input-window, work, cancellation, backpressure and reset protocol.
@@ -140,7 +140,7 @@ every stream.
 | LATM in LOAS | stream type `0x11`, PES IDs `0xc0`–`0xdf` | `LoasFrame` (multiplex element opaque) |
 | AC-3, E-AC-3 (DVB) | `0x06` with descriptor `0x6a` / `0x7a` | `Ac3AccessUnit` |
 | AC-3, E-AC-3 (ATSC) | `0x81` / `0x87` under `DescriptorNamespace::Atsc`, PES ID `0xbd` | `Ac3AccessUnit` |
-| DTS core | `0x06` with DVB descriptor `0x7b`, or `ReaderLimits::unlabelled_dts_core` | `DtsAudioFrame` |
+| DTS core | `0x06` with DVB descriptor `0x7b`, or `ReaderConfig::unlabelled_dts_core` | `DtsAudioFrame` |
 | DTS-HD | `0x06` with DVB DTS-HD descriptor | `DtsAudioFrame` or `DtsExtensionFrame` |
 | DVB subtitles | `0x06` with descriptor `0x59`, PES ID `0xbd` | `AccessUnit::DvbSubtitle` |
 
@@ -157,7 +157,7 @@ every stream.
 
 Other streams emit `ReaderEvent::Unsupported`; their PMTs and PES remain source events.
 
-Set `ReaderLimits::probe_unlabelled_dts_core` to admit one descriptor-free
+Set `ReaderConfig::probe_unlabelled_dts_core` to admit one descriptor-free
 private-data route in a program with empty program descriptors. The first
 `private_stream_1` PES must start with two complete canonical big-endian DTS
 core frames whose sample-rate, channel-mode and block-count fields agree.
@@ -237,7 +237,7 @@ decoding delay or smoothing buffer and a valid common-header CRC.
 An `Event::Seek` precedes the landing and carries the discard time for
 `PlaybackPreroll`; dependent frames follow as preroll with their original bytes,
 clocks and source ranges. The caller supplies decoder setup. The scan is bounded by
-`ReaderLimits::maximum_seek_scan_bytes` (64 MiB by default; zero disables seeking).
+`ReaderConfig::maximum_seek_scan_bytes` (64 MiB by default; zero disables seeking).
 Seeks across selected-track source epochs and ambiguous clock wraps are refused.
 An unindexed LOAS seek checks the envelope layout for potential landings through
 the target time. The scan still observes later clocks and preserves later
@@ -277,7 +277,7 @@ records its clocks, source positions and packet digest.
 
 ### Opt-in policies
 
-| `ReaderLimits` field | Non-default choice |
+| `ReaderConfig` field | Non-default choice |
 | --- | --- |
 | `audio_eof_policy` | `Report`: unfinished audio at logical EOF is reported as `ObservationKind::IncompleteAudio` |
 | `unframed_video_policy` | `Report`: an AVC/HEVC byte run without an Annex B start code becomes `UnframedVideo` when the source ends it, at logical EOF or at a fault, signalled discontinuity, clock epoch or table change (`UnframedVideo::ended_by`) |
@@ -382,10 +382,10 @@ The PAT collector retains at most two current versions at once. A third
 reaches the concurrent PAT version policy. Configured count bounds return
 `Error::Policy`. Byte bounds return `Error::Limit`, with the requested and maximum byte counts.
 
-`ReaderLimits` adds: audio syncframe 8192 bytes, DTS-HD PES 65,535 bytes, video NAL
+`ReaderConfig` adds: audio syncframe 8192 bytes, DTS-HD PES 65,535 bytes, video NAL
 4 MiB and access unit 8 MiB (1024 NALs), 4096 PES per access unit, a
 64 KiB elementary input window and the 64 MiB seek scan. The reader has no
-default track-wide access unit count. Set `ReaderLimits::maximum_access_units` to
+default track-wide access unit count. Set `ReaderConfig::maximum_access_units` to
 cap individual track lanes. Codec-specific framing limits remain in effect.
 
 `compat::input::InputBootstrap` inspects at most 16 KiB of a finite input's initial
@@ -405,7 +405,7 @@ and where it resumes is fixed per fault:
 |---|---|---|---|
 | A packet position without a sync byte (`0x47`) | `Transport`, `TS sync byte` | that carrier, every partial section and PES | the next position of the original 188/192-byte grid; the reader never searches for a new sync position |
 | A final partial carrier | `Transport`, `Truncated` | the partial carrier | — |
-| Reserved `adaptation_field_control`, an adaptation field longer than the packet, invalid PCR reserved bits or extension (unless `ReaderLimits::pcr_policy` ignores the reserved bits), an OPCR without a PCR | `Transport` | that carrier, every partial section and PES | the next carrier |
+| Reserved `adaptation_field_control`, an adaptation field longer than the packet, invalid PCR reserved bits or extension (unless `ReaderConfig::pcr_policy` ignores the reserved bits), an OPCR without a PCR | `Transport` | that carrier, every partial section and PES | the next carrier |
 | A set transport error indicator, a scrambled payload | `Transport` on the PID | that carrier and the PID's partial PES or section | the next payload unit start of the PID |
 | A continuity counter gap, or a repeated counter on a packet that is not a copy of the one before it (H.222.0 §2.4.3.3: byte for byte, its PCR apart; a changed OPCR is a change) | `Continuity` on the PID | the PID's partial PES or section | that packet when it starts a payload unit, else the next payload unit start |
 | A third copy of a packet | `Continuity` on the PID | the copy and the PID's partial PES or section | the next payload unit start |

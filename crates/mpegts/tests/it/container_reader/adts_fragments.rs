@@ -1,14 +1,14 @@
 use super::{
-    AccessUnit, Drive, Error, Event, PID, PacketInfo, ReaderEvent, ReaderLimits, Transport, adts,
+    AccessUnit, Drive, Error, Event, PID, PacketInfo, ReaderConfig, ReaderEvent, Transport, adts,
 };
 use triergon_framing::aac::AacAdtsCarrierBoundary;
 use triergon_mpegts::compat::adts::PacketPolicy;
 use triergon_mpegts::reader::ObservationKind;
 
-fn fragment_policy() -> ReaderLimits {
-    ReaderLimits {
+fn fragment_policy() -> ReaderConfig {
+    ReaderConfig {
         adts_packet_policy: PacketPolicy::ReportFragments,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
@@ -28,7 +28,7 @@ fn fragments_keep_source_ranges_and_each_pes_clock_is_used_once() {
     );
     ts.pes(PID, 0xc0, suffix, Some(180_000), None);
 
-    let mut strict = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+    let mut strict = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
     loop {
         match strict.next() {
             Err(error) => {
@@ -139,7 +139,7 @@ fn multiple_raw_blocks_are_refused_before_inventing_a_single_block_entry() {
             let mut ts = Transport::new();
             ts.tables(&[(0x0f, PID, &[])], 0);
             ts.pes(PID, 0xc0, &frame, Some(90_000), None);
-            let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+            let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
             loop {
                 match drive.next() {
                     Err(error) => {

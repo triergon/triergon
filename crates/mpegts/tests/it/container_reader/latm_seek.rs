@@ -335,9 +335,9 @@ fn entity_run(
         vec![TrackId(PID.into())]
     };
     let mut reader = if matches!(mode, EntityMode::Replay) {
-        Reader::new(&pool, ID, caps, ReaderLimits::default(), 4096).unwrap()
+        Reader::new(&pool, ID, caps, ReaderConfig::default(), 4096).unwrap()
     } else {
-        Reader::new_with_packet_tracks(&pool, ID, caps, ReaderLimits::default(), 4096, &tracks)
+        Reader::new_with_packet_tracks(&pool, ID, caps, ReaderConfig::default(), 4096, &tracks)
             .unwrap()
     };
     let seek = SeekRequest {

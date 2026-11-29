@@ -1,13 +1,13 @@
 use super::{
-    AccessUnit, CodecId, Drive, Error, Event, MediaKind, PID, PacketInfo, ReaderEvent,
-    ReaderLimits, TrackInfo, Transport, audio_eof_frame, eac3,
+    AccessUnit, CodecId, Drive, Error, Event, MediaKind, PID, PacketInfo, ReaderConfig,
+    ReaderEvent, TrackInfo, Transport, audio_eof_frame, eac3,
 };
 use triergon_mpegts::psi::DescriptorNamespace;
 
-fn limits() -> ReaderLimits {
-    ReaderLimits {
+fn limits() -> ReaderConfig {
+    ReaderConfig {
         descriptor_namespace: DescriptorNamespace::Atsc,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
@@ -30,7 +30,7 @@ fn direct_audio_is_scoped_to_the_declared_namespace() {
         let mut ts = Transport::new();
         ts.tables(&[(kind, PID, descriptors)], 0);
         ts.pes(PID, 0xbd, &frame.repeat(2), Some(90_000), None);
-        let mut unspecified = Drive::new(&ts.bytes, ReaderLimits::default(), 188, 4096);
+        let mut unspecified = Drive::new(&ts.bytes, ReaderConfig::default(), 188, 4096);
         let mut unsupported = false;
         while let Some(event) = unspecified.next().unwrap() {
             match event {
@@ -285,7 +285,7 @@ fn atsc_short_groups_count_access_units_instead_of_syncframes() {
     ts.pes(PID, 0xbd, &group.repeat(2), Some(90_000), None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             maximum_access_units: std::num::NonZeroUsize::new(1),
             ..limits()
         },

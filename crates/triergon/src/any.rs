@@ -264,13 +264,13 @@ impl AnyReader {
             kind @ (SourceFormat::Ts | SourceFormat::M2ts) => reader!(
                 MpegTs,
                 triergon_mpegts::Reader,
-                triergon_mpegts::ReaderLimits {
+                triergon_mpegts::ReaderConfig {
                     format: if kind == SourceFormat::Ts {
                         triergon_mpegts::PacketFormat::Ts188
                     } else {
                         triergon_mpegts::PacketFormat::M2ts192
                     },
-                    ..triergon_mpegts::ReaderLimits::default()
+                    ..triergon_mpegts::ReaderConfig::default()
                 }
             ),
             #[allow(

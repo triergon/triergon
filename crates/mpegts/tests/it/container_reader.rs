@@ -28,7 +28,7 @@ use triergon_mpegts::reader::AudioEofPolicy;
 use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
-use triergon_mpegts::{AccessUnit, Packet, PacketFormat, Reader, ReaderEvent, ReaderLimits};
+use triergon_mpegts::{AccessUnit, Packet, PacketFormat, Reader, ReaderConfig, ReaderEvent};
 
 const ID: SourceId = SourceId(77);
 const PROGRAM: u16 = 7;
@@ -194,7 +194,7 @@ struct Drive<'a> {
     catalogue_epoch_override: Option<u64>,
 }
 impl<'a> Drive<'a> {
-    fn new(raw: &'a [u8], limits: ReaderLimits, chunk: usize, work: u64) -> Self {
+    fn new(raw: &'a [u8], limits: ReaderConfig, chunk: usize, work: u64) -> Self {
         let pool = Budget::new(32 << 20).unwrap();
         let reader = Reader::new(
             &pool,
@@ -321,9 +321,9 @@ fn avc_and_hevc_are_full_source_aus_across_pes_and_carriers() {
             };
             let mut drive = Drive::new(
                 input,
-                ReaderLimits {
+                ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 },
                 chunk,
                 work,
@@ -435,7 +435,7 @@ fn tables_are_read_whatever_their_reserved_bits() {
         pmt.extend(avc);
         ts.section(4096, pmt);
         ts.pes(PID, 0xe0, raw, Some(90_000), None);
-        let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 4096, 8192);
+        let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 4096, 8192);
         let mut packets = Vec::new();
         while let Some(event) = drive.next().unwrap() {
             if let Event::Packet(packet) = event {
@@ -492,7 +492,7 @@ fn complete_carriers_share_only_bounded_input_storage() {
                 length: None,
                 random_access: false,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             ts.bytes.len(),
         )
         .unwrap();
@@ -533,7 +533,7 @@ fn audio_anchors_wait_for_the_next_frame_start_and_missing_dts_stays_absent() {
     ts.pes(PID, 0xc0, &body[..5], Some(90_000), None);
     ts.pes(PID, 0xc0, &body[5..second_cut], Some(180_000), None);
     ts.pes(PID, 0xc0, &body[second_cut..], Some(270_000), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
     let mut packets = Vec::new();
     let mut pressure = None;
     let mut refused = 0;
@@ -576,9 +576,9 @@ fn retained_carrier_keeps_only_its_source_storage_after_close() {
     let mut ts = Transport::new();
     ts.payload(PID, b"payload");
     let raw = ts.m2ts();
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format: PacketFormat::M2ts192,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let mut drive = Drive::new(&raw, limits, 7, 1);
     let Some(Event::Other(ReaderEvent::Transport(packet))) = drive.next().unwrap() else {
@@ -606,7 +606,7 @@ fn unknown_and_private_carriages_keep_every_source_fact_and_report_a_gap() {
     let mut ts = Transport::new();
     ts.tables(&[(0x99, PID, &descriptors), (0x81, PID + 1, &[])], 0);
     ts.pes(PID, 0xbd, b"opaque private body", None, None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 3);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 3);
     let mut gaps = 0;
     let mut pes = None;
     while let Some(event) = drive.next().unwrap() {
@@ -658,7 +658,7 @@ fn zero_work_cancel_reset_and_old_completions_preserve_input_identity() {
             length: None,
             random_access: false,
         },
-        ReaderLimits::default(),
+        ReaderConfig::default(),
         4096,
     )
     .unwrap();
@@ -700,7 +700,7 @@ fn a_partial_audio_frame_at_eof_is_an_error_and_is_never_a_packet() {
     let mut ts = Transport::new();
     ts.tables(&[(0x0f, PID, &[])], 0);
     ts.pes(PID, 0xc0, &frame[..frame.len() - 1], Some(0), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     loop {
         match drive.next() {
             Ok(Some(Event::Packet(_)) | None) => panic!("partial AU certified at EOF"),
@@ -724,7 +724,7 @@ fn audio_eof_frame(ac3: bool) -> Vec<u8> {
     }
 }
 
-fn audio_eof_transport(ac3: bool) -> (Transport, ReaderLimits) {
+fn audio_eof_transport(ac3: bool) -> (Transport, ReaderConfig) {
     let mut ts = Transport::new();
     ts.tables(
         &[(
@@ -734,22 +734,22 @@ fn audio_eof_transport(ac3: bool) -> (Transport, ReaderLimits) {
         )],
         0,
     );
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         audio_eof_policy: AudioEofPolicy::Report,
         descriptor_namespace: if ac3 {
             audio_eof_namespace()
         } else {
             triergon_mpegts::psi::DescriptorNamespace::Unspecified
         },
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     (ts, limits)
 }
 
-fn audio_eof_limits() -> ReaderLimits {
-    ReaderLimits {
+fn audio_eof_limits() -> ReaderConfig {
+    ReaderConfig {
         descriptor_namespace: audio_eof_namespace(),
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
@@ -955,7 +955,7 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
         );
         let mut strict = Drive::new(
             &ts.bytes,
-            ReaderLimits {
+            ReaderConfig {
                 audio_eof_policy: AudioEofPolicy::Refuse,
                 ..limits
             },
@@ -1148,9 +1148,9 @@ fn audio_eof_reports_each_track_before_finished_and_preserves_retained_fragments
     ts.pes(PID + 1, 0xc1, &frame[..7], Some(180_000), None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             audio_eof_policy: AudioEofPolicy::Report,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         1,
         1,
@@ -1198,7 +1198,7 @@ fn pmt_change_reports_interrupted_bytes_and_publishes_an_atomic_new_catalogue() 
     ts.pes(PID, 0xc0, &frame[..4], Some(90_000), None);
     ts.tables(&[(0x0f, PID + 1, &[])], 1);
     ts.pes(PID + 1, 0xc0, &frame, Some(180_000), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
     let mut interrupted = false;
     let mut maps = 0;
     let mut packet = None;
@@ -1255,7 +1255,7 @@ fn adding_audio_to_a_pmt_keeps_the_existing_avc_access_units() {
     ts.pes(PID + 1, 0xc0, &frame, Some(100_000), None);
     ts.pes(PID, 0xe0, &raw[first_end..], Some(180_000), None);
 
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     drive.catalogue_epoch_override = Some(2);
     let mut video = Vec::new();
     let mut audio = 0;
@@ -1316,10 +1316,10 @@ fn a_pat_route_change_interrupts_pending_audio_and_clears_tracks() {
             ],
         );
 
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             program: Some(PROGRAM),
             audio_eof_policy: AudioEofPolicy::Report,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut drive = Drive::new(&ts.bytes, limits, 7, 1);
         let mut interrupted = false;
@@ -1367,9 +1367,9 @@ fn retained_pes_and_au_limits_are_enforced_without_pes_fallback() {
     ts.pes(PID, 0xc0, &frame[3..], None, None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             maximum_pes_per_access_unit: 1,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         7,
         1,
@@ -1401,9 +1401,9 @@ fn corroborated_dvb_ac3_reports_the_signalled_codec_and_preserves_the_private_ta
     ts.pes(PID, 0xbd, &frame[17..], None, None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             descriptor_namespace: DescriptorNamespace::Dvb,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         1,
         1,
@@ -1426,7 +1426,7 @@ fn corroborated_dvb_ac3_reports_the_signalled_codec_and_preserves_the_private_ta
     assert_eq!(packet.track_info().kind(), MediaKind::Audio);
     assert_eq!(packet.sources().len(), 2);
 
-    let mut opaque = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 7);
+    let mut opaque = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 7);
     let mut refused = false;
     while let Some(event) = opaque.next().unwrap() {
         match event {
@@ -1448,9 +1448,9 @@ fn fractional_audio_duration_and_unanchored_source_time_remain_explicit() {
     ts.pes(PID, 0xc0, &frame, Some((1 << 33) - 1), None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             time_policy: SourceTimePolicy::Unanchored,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         7,
         1,
@@ -1490,7 +1490,7 @@ fn clock_and_continuity_boundaries_never_flush_an_interrupted_frame_as_complete(
             ts.counters[usize::from(PID)] += 2;
         }
         ts.pes(PID, 0xc0, &frame, Some(180_000), None);
-        let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+        let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
         let mut interrupted = 0;
         let mut packet = None;
         let mut timeline = false;
@@ -1558,13 +1558,13 @@ fn quarantined_clock_retains_raw_fields_but_never_uses_a_matching_bound() {
     };
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             time_policy: SourceTimePolicy::Bounded(SourceClockAnchor {
                 key,
                 sample: SourceClockSample::Pts90(180_000),
                 maximum_distance27: 0,
             }),
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         1,
         1,
@@ -1603,7 +1603,7 @@ fn header_only_video_is_retained_outside_the_neutral_packet_stream() {
     let mut ts = Transport::new();
     ts.tables(&[(0x24, PID, &[])], 0);
     ts.pes(PID, 0xe0, &headers, Some(90_000), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
     let mut retained = None;
     while let Some(event) = drive.next().unwrap() {
         match event {
@@ -1630,7 +1630,7 @@ fn in_band_sps_changes_do_not_advance_the_pmt_source_configuration_epoch() {
     ts.tables(&[(0x1b, PID, &[])], 0);
     ts.pes(PID, 0xe0, first, Some(90_000), None);
     ts.pes(PID, 0xe0, second, Some(180_000), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     let mut sps = std::collections::BTreeSet::new();
     let mut epoch = None;
     let mut bytes = Vec::new();
@@ -1674,7 +1674,7 @@ fn signalled_counter_break_before_eof_interrupts_an_incomplete_avc_au() {
     boundary[..6].copy_from_slice(&[0x47, (PID >> 8) as u8, PID as u8, 0x28, 183, 0x80]);
     ts.bytes.extend_from_slice(&boundary);
 
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     let mut interruption = None;
     let mut counter_break = false;
     let mut finished = false;
@@ -1766,13 +1766,13 @@ fn pmt_pcr_rebind_interrupts_old_pes_and_admits_a_fresh_pes() {
     };
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             time_policy: SourceTimePolicy::Bounded(SourceClockAnchor {
                 key,
                 sample: SourceClockSample::Pts90(180_000),
                 maximum_distance27: 0,
             }),
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         7,
         1,
@@ -1886,7 +1886,7 @@ fn pcr_discontinuity_with_pusi_admits_a_fresh_adts_pes_in_the_same_carrier() {
     carrier[6..12].copy_from_slice(&[0, 0, 0, 0, 0x7e, 0]);
     let header_offset = (carrier_offset + 5 + usize::from(carrier[4])) as u64;
 
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     let mut timeline = false;
     let mut pes_count = 0;
     let mut retained = None;
@@ -1955,7 +1955,7 @@ fn packet_track_selection_requires_distinct_elementary_pids() {
                 length: None,
                 random_access: false,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             4096,
             tracks,
         )
@@ -1993,7 +1993,7 @@ fn packet_track_selection_keeps_source_events_and_survives_reset() {
     source.pes(PID, 0xc0, &complete, Some(90_000), None);
     source.pes(OTHER_PID, 0xc0, &complete[..8], Some(90_000), None);
 
-    let limits = ReaderLimits::default();
+    let limits = ReaderConfig::default();
     let mut all = Drive::new(&source.bytes, limits, 1536, 2048);
     loop {
         match all.next() {

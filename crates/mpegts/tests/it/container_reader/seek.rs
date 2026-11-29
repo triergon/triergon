@@ -43,9 +43,9 @@ fn reader(pool: &Budget, raw: &[u8], format: PacketFormat) -> Reader {
             length: Some(raw.len() as u64),
             random_access: true,
         },
-        ReaderLimits {
+        ReaderConfig {
             format,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         4096,
     )
@@ -231,9 +231,9 @@ fn seek_refusals_do_not_masquerade_as_landings() {
             length: Some(ts.bytes.len() as u64),
             random_access: true,
         },
-        ReaderLimits {
+        ReaderConfig {
             maximum_seek_scan_bytes: 1024,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         4096,
     )
@@ -303,7 +303,7 @@ fn retained_seek_matches_replay_packets_tables_and_carrier_order() {
                     length: Some(ts.bytes.len() as u64),
                     random_access: true,
                 },
-                ReaderLimits::default(),
+                ReaderConfig::default(),
                 4096,
                 &[TrackId(PID.into())],
             )
@@ -654,7 +654,7 @@ fn seek_across_entities_replays_a_split_pes_and_continues_through_eof() {
                     length: Some(segments[0].len() as u64),
                     random_access: true,
                 },
-                ReaderLimits::default(),
+                ReaderConfig::default(),
                 4096,
                 &[TrackId(PID.into())],
             )

@@ -1,5 +1,5 @@
 use super::{
-    Budget, Drive, Error, Event, ID, OFF, PID, Reader, ReaderEvent, ReaderLimits,
+    Budget, Drive, Error, Event, ID, OFF, PID, Reader, ReaderConfig, ReaderEvent,
     SourceCapabilities, Step, TraceEvent, Transport, WorkBudget, adts, timestamp,
 };
 use triergon_core::{InputRequest, SourceLocation, container::TrackId};
@@ -55,9 +55,9 @@ fn before_growth(
         length: None,
         random_access: false,
     };
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         adts_pes_policy: policy,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let reader = if selected {
         Reader::new_with_packet_tracks(&pool, ID, caps, limits, CARRIER, &[TrackId(PID.into())])

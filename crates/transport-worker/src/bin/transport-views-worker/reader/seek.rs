@@ -8,7 +8,7 @@ use triergon_core::container::{
 };
 use triergon_core::{Budget, Bytes, Rounding, Step, Time, TimeBase, WorkBudget};
 use triergon_harness_protocol::digest::{fold, fold_framed, signed};
-use triergon_mpegts::{AccessUnit, PacketFormat, Reader, ReaderLimits, SourceEpochs};
+use triergon_mpegts::{AccessUnit, PacketFormat, Reader, ReaderConfig, SourceEpochs};
 
 use super::{CAPACITY, SOURCE, WINDOW, WORK, capabilities, explain, supply};
 use triergon_harness_runner::{Operation, Totals};
@@ -38,10 +38,10 @@ pub(super) fn operation<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<
         input.len(),
         size.parse().map_err(explain)?,
     )?;
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format,
         program: Some(program.parse().map_err(explain)?),
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let pool = Budget::new(CAPACITY).map_err(explain)?;
     let bytes = Bytes::copy_from_slice(&pool, input).map_err(explain)?;

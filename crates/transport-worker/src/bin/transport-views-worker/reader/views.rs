@@ -27,7 +27,7 @@ use triergon_mpegts::reader::{
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
 use triergon_mpegts::{
-    AccessUnit, Packet, PacketFormat, Reader, ReaderEvent, ReaderLimits, SourceEpochs, Track,
+    AccessUnit, Packet, PacketFormat, Reader, ReaderConfig, ReaderEvent, SourceEpochs, Track,
 };
 
 use super::{CAPACITY, SOURCE, Stop, WINDOW, WORK, capabilities, explain};
@@ -60,7 +60,7 @@ pub(super) fn operation<'a>(
         ["--atsc", rest @ ..] => (DescriptorNamespace::Atsc, rest),
         _ => (DescriptorNamespace::Unspecified, rest),
     };
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format,
         program: Some(program),
         descriptor_namespace,
@@ -71,7 +71,7 @@ pub(super) fn operation<'a>(
         latm_packet_policy: latm::PacketPolicy::PreservePes,
         dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
         unframed_video_policy: UnframedVideoPolicy::Report,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     if input.len() > CAPACITY / 2 {
         return Err("TS sequence exceeds its input budget".into());
