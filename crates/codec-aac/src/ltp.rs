@@ -61,8 +61,8 @@ pub(crate) fn apply(
         prev_shape,
         &mut l.spec,
     );
-    if cd.tns.present {
-        crate::ics::tns_filter(&cd.tns, &info, cfg, &mut l.spec, TnsKind::AllZero);
+    if let Some(tns) = &cd.tns {
+        crate::ics::tns_filter(tns, &info, cfg, &mut l.spec, TnsKind::AllZero);
     }
     for sfb in 0..info.max_sfb.min(MAX_LTP_LONG_SFB) {
         if ltp.long_used[sfb] {

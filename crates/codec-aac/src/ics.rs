@@ -186,18 +186,17 @@ enum Direction {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct TnsFilter {
-    pub length: u8,
-    pub order: u8,
+struct TnsFilter {
+    length: u8,
+    order: u8,
     direction: Direction,
-    pub lpc: [f32; 21],
+    lpc: [f32; 21],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Tns {
-    pub present: bool,
-    pub n_filt: [u8; 8],
-    pub filt: [[TnsFilter; 3]; 8],
+    n_filt: [u8; 8],
+    filt: [[TnsFilter; 3]; 8],
 }
 
 /// One decoded channel of a syntactic element for the current frame.
@@ -209,7 +208,7 @@ pub(crate) struct ChannelData {
     pub band_type: [u8; 8 * MAX_SFB],
     /// scalefactor / intensity position / noise energy per band
     pub sf: [i32; 8 * MAX_SFB],
-    pub tns: Tns,
+    pub tns: Option<Tns>,
     pub coef: [f32; 1024],
     /// quantised values, only kept for frames with pulse data
     pub qbuf: [i32; 1024],
@@ -222,7 +221,7 @@ impl ChannelData {
             global_gain: 0,
             band_type: [0; 8 * MAX_SFB],
             sf: [0; 8 * MAX_SFB],
-            tns: Tns::default(),
+            tns: None,
             coef: [0.0; 1024],
             qbuf: [0; 1024],
         }
@@ -368,7 +367,6 @@ pub(crate) fn parse_ics(
     parse_scalefactors(br, ch)?;
     let mut pulse = [(0usize, 0i32); 4];
     let mut npulse = 0;
-    ch.tns.present = false;
     if br.bit() {
         if ch.info.window_sequence == WindowSequence::EightShort {
             return Err(DecodeError::Invalid("pulse data in short window"));
@@ -388,7 +386,9 @@ pub(crate) fn parse_ics(
         }
     }
     if br.bit() {
-        parse_tns(br, cfg, ch)?;
+        parse_tns(br, cfg, &ch.info, ch.tns.get_or_insert_default())?;
+    } else {
+        ch.tns = None;
     }
     if br.bit() {
         return Err(DecodeError::Unsupported(Feature::SsrGainControl));
@@ -494,23 +494,26 @@ fn parse_scalefactors(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Res
     Ok(())
 }
 
-fn parse_tns(br: &mut CachedBitReader<'_>, cfg: &CoreCfg, ch: &mut ChannelData) -> Result<()> {
-    let info = &ch.info;
+fn parse_tns(
+    br: &mut CachedBitReader<'_>,
+    cfg: &CoreCfg,
+    info: &IcsInfo,
+    tns: &mut Tns,
+) -> Result<()> {
     let short = info.window_sequence == WindowSequence::EightShort;
     let (nf_bits, len_bits, ord_bits, max_order) = if short {
         (1, 4, 3, 7u8)
     } else {
         (2, 6, 5, if cfg.aot == ObjectType::Main { 20 } else { 12 })
     };
-    ch.tns.present = true;
     for w in 0..info.num_windows {
         let n = br.read(nf_bits) as u8;
-        ch.tns.n_filt[w] = n;
+        tns.n_filt[w] = n;
         if n == 0 {
             continue;
         }
         let coef_res = br.read(1);
-        for flt in &mut ch.tns.filt[w][..n as usize] {
+        for flt in &mut tns.filt[w][..n as usize] {
             flt.length = br.read(len_bits) as u8;
             flt.order = br.read(ord_bits) as u8;
             if flt.order > max_order {
@@ -899,10 +902,9 @@ pub(crate) enum TnsKind {
 
 /// TNS synthesis filtering (ISO/IEC 14496-3 4.6.9.3) of the channel spectrum.
 pub(crate) fn apply_tns(ch: &mut ChannelData, cfg: &CoreCfg) {
-    if !ch.tns.present {
-        return;
+    if let Some(tns) = &ch.tns {
+        tns_filter(tns, &ch.info, cfg, &mut ch.coef, TnsKind::AllPole);
     }
-    tns_filter(&ch.tns, &ch.info, cfg, &mut ch.coef, TnsKind::AllPole);
 }
 
 /// All-pole (synthesis) or all-zero (analysis, used by LTP) TNS filtering of `coef`.
