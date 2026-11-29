@@ -1490,45 +1490,63 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
                 (eo * q / ((1.0 + ec) * (1.0 + q))).sqrt()
             };
         }
-        for k in 0..ft.limiter_bands() {
-            let lo = ft.lim[k] - kx;
-            let hi = ft.lim[k + 1] - kx;
-            let (mut so, mut sc) = (0f32, 0f32);
-            for mm in lo..hi {
-                so += e_orig_m[e][mm];
-                sc += e_curr[e][mm];
-            }
-            let gmax = (LIM_GAIN[hdr.limiter_gains as usize] * ((EPS0 + so) / (EPS0 + sc)).sqrt())
-                .min(1.0e5);
-            for mm in lo..hi {
-                let qmax = qm[e][mm] * gmax / gain[e][mm];
-                if qmax < qm[e][mm] {
-                    qm[e][mm] = qmax;
-                }
-                gain[e][mm] = gain[e][mm].min(gmax);
-            }
-            let (mut so, mut sd) = (0f32, 0f32);
-            for mm in lo..hi {
-                so += e_orig_m[e][mm];
-                sd += e_curr[e][mm] * gain[e][mm] * gain[e][mm]
-                    + sm[e][mm] * sm[e][mm]
-                    + if delta && sm[e][mm] == 0.0 {
-                        qm[e][mm] * qm[e][mm]
-                    } else {
-                        0.0
-                    };
-            }
-            let boost = ((EPS0 + so) / (EPS0 + sd)).sqrt().min(BOOST_MAX);
-            for mm in lo..hi {
-                gain[e][mm] *= boost;
-                qm[e][mm] *= boost;
-                sm[e][mm] *= boost;
-            }
-        }
+        limit_gains(
+            ft,
+            LIM_GAIN[hdr.limiter_gains as usize],
+            delta,
+            [&e_orig_m[e], &e_curr[e]],
+            [&mut gain[e], &mut qm[e], &mut sm[e]],
+        );
     }
     assemble_high_bands(c, ft, &gain, &qm, &sm, !hdr.smoothing_mode, reset);
     for mm in 0..64 {
         c.s_index_prev[mm] = if mm < m { s_idx[ne - 1][mm] } else { false };
+    }
+}
+
+/// Apply the limiter and energy boost to one envelope (4.6.18.7.5).
+#[inline]
+fn limit_gains(
+    ft: &FreqTables,
+    ceiling: f32,
+    noise_allowed: bool,
+    [target, current]: [&[f32; 64]; 2],
+    [gain, noise, sine]: [&mut [f32; 64]; 3],
+) {
+    for k in 0..ft.limiter_bands() {
+        let lo = ft.lim[k] - ft.kx;
+        let hi = ft.lim[k + 1] - ft.kx;
+        let (mut target_sum, mut current_sum) = (0f32, 0f32);
+        for band in lo..hi {
+            target_sum += target[band];
+            current_sum += current[band];
+        }
+        let max_gain = (ceiling * ((EPS0 + target_sum) / (EPS0 + current_sum)).sqrt()).min(1.0e5);
+        for band in lo..hi {
+            let max_noise = noise[band] * max_gain / gain[band];
+            if max_noise < noise[band] {
+                noise[band] = max_noise;
+            }
+            gain[band] = gain[band].min(max_gain);
+        }
+        let mut adjusted_sum = 0f32;
+        for band in lo..hi {
+            adjusted_sum += current[band] * gain[band] * gain[band]
+                + sine[band] * sine[band]
+                + if noise_allowed && sine[band] == 0.0 {
+                    noise[band] * noise[band]
+                } else {
+                    0.0
+                };
+        }
+        let boost = ((EPS0 + target_sum) / (EPS0 + adjusted_sum))
+            .sqrt()
+            .min(BOOST_MAX);
+        for band in lo..hi {
+            gain[band] *= boost;
+            noise[band] *= boost;
+            sine[band] *= boost;
+        }
     }
 }
 
