@@ -13,12 +13,12 @@ use crate::cc::video::mpeg2::{
     SEQUENCE_HEADER, SequenceExtension, StartCode,
 };
 use crate::text_buffer::TextBuffer as Text;
-use triergon_core::{Budget, BudgetVec, Result};
+use triergon_core::{Budget, BudgetVec, Error, Result};
 
 /// A PTS and where the stream bytes it came with start.
 #[derive(Clone, Copy, Debug)]
 struct Stamp {
-    offset: usize,
+    offset: u64,
     pts: Option<i64>,
 }
 
@@ -68,7 +68,7 @@ struct Decoding {
 pub(super) struct Mpeg2Decode {
     es: Text,
     /// Stream offset of `es[0]`.
-    base: usize,
+    base: u64,
     /// Position in `es` of the next unit.
     cursor: usize,
     /// Position in `es` from which the end of the unit at `cursor` is still
@@ -114,9 +114,15 @@ impl Mpeg2Decode {
         pts: Option<i64>,
         out: &mut FrameQueue,
     ) -> Result<()> {
+        let offset = self
+            .base
+            .checked_add(self.es.len() as u64)
+            .ok_or(Error::Overflow)?;
+        offset
+            .checked_add(data.len() as u64)
+            .ok_or(Error::Overflow)?;
         self.step(out, |decode, out| {
             if decode.decoding.time_base.is_some() {
-                let offset = decode.base + decode.es.len();
                 decode.decoding.stamp(offset, pts)?;
             }
             decode.es.put(data)?;
@@ -168,7 +174,7 @@ impl Mpeg2Decode {
     fn settle(&mut self) {
         if self.cursor > 0 && self.cursor * 2 >= self.es.len() {
             self.es.drop_front(self.cursor);
-            self.base += self.cursor;
+            self.base += self.cursor as u64;
             self.searched -= self.cursor.min(self.searched);
             self.cursor = 0;
         }
@@ -205,7 +211,7 @@ impl Mpeg2Decode {
             };
             if code == PICTURE {
                 self.decoding
-                    .picture(&es[start..end], self.base + start, out)?;
+                    .picture(&es[start..end], self.base + start as u64, out)?;
             } else {
                 self.decoding.header(StartCode {
                     offset: start,
@@ -220,7 +226,7 @@ impl Mpeg2Decode {
 }
 
 impl Decoding {
-    fn stamp(&mut self, offset: usize, pts: Option<i64>) -> Result<()> {
+    fn stamp(&mut self, offset: u64, pts: Option<i64>) -> Result<()> {
         if self.stamps.len() == self.stamps.capacity() {
             self.stamps.try_reserve_exact(self.stamps.len().max(16))?;
         }
@@ -251,7 +257,7 @@ impl Decoding {
 
     /// One picture: from its start code to the next picture, GOP or sequence
     /// header, starting at stream offset `offset`.
-    fn picture(&mut self, picture: &[u8], offset: usize, out: &mut FrameQueue) -> Result<()> {
+    fn picture(&mut self, picture: &[u8], offset: u64, out: &mut FrameQueue) -> Result<()> {
         self.progress.after_sequence_header = false;
         // A PTS belongs to the first picture starting in its PES packet.
         let stamps = &self.stamps.as_slice()[self.progress.stamp_head..];
@@ -392,6 +398,16 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stream_offset_can_cross_four_gibibytes() {
+        let pool = Budget::new(1 << 20).expect("pool");
+        let mut decode = Mpeg2Decode::new(&pool, Some((1, 90_000)));
+        let mut out = FrameQueue::new(&pool);
+        decode.base = u64::from(u32::MAX - 2);
+        decode.push(&[0x55; 8], Some(1), &mut out).expect("push");
+        assert_eq!(decode.base, u64::from(u32::MAX) + 3);
+    }
 
     #[test]
     fn a_picture_arriving_in_pieces_is_searched_once() {

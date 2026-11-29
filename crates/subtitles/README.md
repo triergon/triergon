@@ -67,7 +67,8 @@ between reports of new characters.
 Teletext resolves page lists once into a set of decimal page numbers.
 The caption extractor takes the video stream's `TimeBase` at construction.
 When its work budget cannot cover every input byte, it returns
-`InputProgress::Yield` and leaves the input unapplied.
+`InputProgress::Yield` and leaves the input unapplied. MPEG-2 captions keep
+stream-wide byte positions in 64 bits, including on 32-bit targets.
 The SCC reader returns `None` when the work budget cannot pay for the
 document and consumes no work in that case.
 A DVB receiver rectangle carries its region depth's `palette`, as
