@@ -20,7 +20,7 @@ pub fn packet_timing(timing: BlockTiming) -> Result<PacketTiming> {
     let total_ticks = match timing.duration_ticks.filter(|d| *d != 0) {
         Some(d) => i128::from(d),
         None => match timing.default_duration_ns {
-            Some(duration) if timing.frames == 1 => i128::from(duration / timing.scale_ns.get()),
+            Some(duration) if timing.frames == 1 => i128::from(duration / timing.scale_ns),
             Some(duration) => divide_ticks(
                 i128::from(duration) * i128::from(timing.frames),
                 timing.scale_ns.get(),

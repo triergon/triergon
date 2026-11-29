@@ -71,7 +71,7 @@ pub(crate) fn cutoff_ticks(
 ) -> Result<i64> {
     let ticks = (i128::from(actual_ns) + i128::from(video_delay_ns)) / i128::from(scale.get());
     let start = super::clock::block_start_ticks(ticks, video_delay_ns, scale)?;
-    let cutoff = start - i128::from(delay_ns / scale.get());
+    let cutoff = start - i128::from(delay_ns / scale);
     i64::try_from(cutoff).map_err(|_| Error::Overflow)
 }
 
