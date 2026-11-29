@@ -93,8 +93,7 @@ impl<F: Format> Reader<F> {
     }
 
     /// A sync found after a jump.
-    // Inlining the compact seek plan adds 0.093% on six-channel FLAC.
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn seek_found(
         &mut self,
         seeking: Seeking<F::FrameClock>,
