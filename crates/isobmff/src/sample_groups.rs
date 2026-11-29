@@ -619,39 +619,23 @@ fn definition(
     Ok((table, index, origin))
 }
 
-fn default_mapping(scope: RecoveryScope<'_>) -> Result<(RecoveryMappingOrigin, Option<u32>)> {
-    if scope.fragment_ordinal.is_some() {
-        if let Some(local) = scope.local_descriptions {
-            if let Some(index) = local.default {
-                return Ok((
-                    RecoveryMappingOrigin::FragmentDefault,
-                    (index != 0 && index != 0x10000).then_some(index),
-                ));
-            }
-            if scope
-                .track_descriptions
-                .and_then(|table| table.default)
-                .is_some_and(|value| value != 0)
-            {
-                return Err(Error::Unsupported(
-                    "local version1 recovery default inheritance remains unresolved",
-                ));
-            }
-            return Ok((RecoveryMappingOrigin::Absent, None));
-        }
-        if let Some(index) = scope.track_descriptions.and_then(|table| table.default) {
-            return Ok((
-                RecoveryMappingOrigin::InheritedTrackDefault,
-                (index != 0).then_some(index),
-            ));
-        }
-    } else if let Some(index) = scope.track_descriptions.and_then(|table| table.default) {
-        return Ok((
-            RecoveryMappingOrigin::TrackDefault,
-            (index != 0).then_some(index),
-        ));
+fn default_mapping(scope: RecoveryScope<'_>) -> (RecoveryMappingOrigin, Option<u32>) {
+    let fragmented = scope.fragment_ordinal.is_some();
+    if fragmented && let Some(index) = scope.local_descriptions.and_then(|table| table.default) {
+        return (
+            RecoveryMappingOrigin::FragmentDefault,
+            (index != 0 && index != 0x10000).then_some(index),
+        );
     }
-    Ok((RecoveryMappingOrigin::Absent, None))
+    let Some(index) = scope.track_descriptions.and_then(|table| table.default) else {
+        return (RecoveryMappingOrigin::Absent, None);
+    };
+    let origin = if fragmented {
+        RecoveryMappingOrigin::InheritedTrackDefault
+    } else {
+        RecoveryMappingOrigin::TrackDefault
+    };
+    (origin, (index != 0).then_some(index))
 }
 
 #[derive(Debug)]
@@ -767,7 +751,7 @@ impl<'a> RecoveryLookup<'a> {
                     let (origin, selected) = if let Some(raw) = *index {
                         (RecoveryMappingOrigin::Explicit, (raw != 0).then_some(raw))
                     } else {
-                        default_mapping(self.scope)?
+                        default_mapping(self.scope)
                     };
                     self.phase = if let Some(raw) = selected {
                         let (table, ordinal, definition) = definition(self.scope, raw)?;

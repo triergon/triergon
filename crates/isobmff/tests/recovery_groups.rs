@@ -264,6 +264,12 @@ fn absent_maps_resolve_explicitly_tagged_track_fragment_and_inherited_defaults()
         RecoveryLimits::default(),
     )
     .unwrap();
+    let local_without_default = RecoveryDescriptions::parse(
+        wire::descriptions(&pool, Kind::Prol, 1, 2, 0, &[-8], 448),
+        Syntax::Versions0And1,
+        RecoveryLimits::default(),
+    )
+    .unwrap();
     for (scope, expected, mapping, definition) in [
         (
             scope(Kind::Prol, Some(&track), None, None, None, 1, 6),
@@ -279,6 +285,20 @@ fn absent_maps_resolve_explicitly_tagged_track_fragment_and_inherited_defaults()
         ),
         (
             scope(Kind::Prol, Some(&track), None, None, Some(2), 10, 3),
+            2,
+            Mapping::InheritedTrackDefault,
+            Definition::Track,
+        ),
+        (
+            scope(
+                Kind::Prol,
+                Some(&track),
+                Some(&local_without_default),
+                None,
+                Some(3),
+                13,
+                3,
+            ),
             2,
             Mapping::InheritedTrackDefault,
             Definition::Track,

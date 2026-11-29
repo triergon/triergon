@@ -334,6 +334,7 @@ through a blocking source.
   Both `stsz` and `stz2` reject trailing bytes as `Error::Invalid`.
 - **Recovery groups.** A zero `sbgp` index explicitly assigns no group. A default
   `sgpd` entry applies when the mapping is absent or ends before the sample.
+  A fragment inherits the track's default unless the fragment declares a default.
 - **Payload ranges.** `SampleReader::poll_recovery` reports complete or short
   source payloads as `payload::RecoverySampleRead`. `SampleReader::new` requires
   the sample inside the caller's
