@@ -209,7 +209,12 @@ impl Substream {
         let configuration = FrameConfig {
             mode,
             lfeon: header.lfeon,
-            rate_code: header.fscod,
+            rate_code: if header.fscod == 3 {
+                // Codes 3–5 distinguish the three reduced E-AC-3 rates.
+                3 + hth_idx as u8
+            } else {
+                header.fscod
+            },
             rate_shift: rate_shift as u8,
         };
         if self.configuration != Some(configuration) {
@@ -416,5 +421,31 @@ fn skip_additional_bsi(br: &mut BitReader<'_>) {
     if br.bit() {
         let addbsil = br.read(6) as usize;
         br.skip((addbsil + 1) * 8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::header::syncframe_header;
+
+    #[test]
+    fn reduced_eac3_rate_changes_clear_overlap() {
+        let mut decoder = Substream::new();
+        let mut data = [0; 16];
+        data[..6].copy_from_slice(&[0x0b, 0x77, 0, 7, 0xc2, 0x80]);
+        let (header, prefix) = syncframe_header(&data).unwrap();
+        assert_eq!(header.sample_rate, 24_000);
+        decoder.parse_bsi(&data, &header, prefix);
+        decoder.delay[0][0] = 1.0;
+
+        decoder.parse_bsi(&data, &header, prefix);
+        assert_eq!(decoder.delay[0][0], 1.0);
+
+        data[4] |= 0x10;
+        let (header, prefix) = syncframe_header(&data).unwrap();
+        assert_eq!(header.sample_rate, 22_050);
+        decoder.parse_bsi(&data, &header, prefix);
+        assert_eq!(decoder.delay[0], [0.0; 256]);
     }
 }

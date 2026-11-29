@@ -60,7 +60,8 @@ Further independent programs are skipped.
 
 - `decode` replaces `out` and reports `SampleFormat::Float` for decoded
   samples. A refusal leaves `samples_per_channel == 0`.
-  `reset` drops delay lines, concealment history and noise state.
+  A sample-rate change clears transform delay lines. `reset` also clears
+  concealment history and restarts the reference noise sequence.
 - Planes follow the triergon-codec [channel order](../codec/README.md#channel-order); 7.1
   is FL FR FC LFE BL BR SL SR.
 - Refused with `Unsupported(Feature)`: bsid > 16, reserved fscod2 and stream type 3, and
