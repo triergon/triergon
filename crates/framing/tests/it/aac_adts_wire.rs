@@ -178,7 +178,7 @@ fn every_boolean_header_field_frequency_channel_and_fullness_is_independent() {
 #[test]
 fn aac_lc_parameters_infer_only_one_to_six_channels() {
     for channels in 1..=6 {
-        let params = aac::AacAdtsParameters::from_lc_channels(3, channels).unwrap();
+        let params = AacAdtsParameters::from_lc_channels(3, channels).unwrap();
         let bytes = params.header_for_payload(10).unwrap();
         let header = aac::inspect_adts_header(&bytes).unwrap();
         assert_eq!(header.coded_frequency_hz(), Some(48_000));
@@ -193,12 +193,12 @@ fn aac_lc_parameters_infer_only_one_to_six_channels() {
     }
     for channels in [0, 7, 8, u8::MAX] {
         assert_eq!(
-            aac::AacAdtsParameters::from_lc_channels(3, channels),
+            AacAdtsParameters::from_lc_channels(3, channels),
             Err(Error::Unsupported("AAC-LC ADTS channel layout"))
         );
     }
     assert_eq!(
-        aac::AacAdtsParameters::from_lc_channels(13, 2),
+        AacAdtsParameters::from_lc_channels(13, 2),
         Err(Error::Unsupported("AAC-LC ADTS sampling frequency"))
     );
 }
