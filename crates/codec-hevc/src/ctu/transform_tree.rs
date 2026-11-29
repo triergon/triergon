@@ -2,11 +2,11 @@
 //! prediction of each transform block (8.4.4.2).
 
 use super::{Cu, Partition, SliceDecoder};
+use crate::Result;
 use crate::cabac::{Bins, ctx};
 use crate::intra::{self, MAX_REF};
 use crate::picture::Pixel;
 use crate::state::*;
-use crate::{DecodeError, Result};
 
 impl<P: Pixel> SliceDecoder<'_, P> {
     pub(super) fn transform_tree(
@@ -128,27 +128,17 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             cbf_cb || cbf_cr
         };
         if (cbf_luma || cbf_chroma) && self.pps.cu_qp_delta_enabled && !self.is_cu_qp_delta_coded {
-            // cu_qp_delta_abs (9.3.3.10)
-            let mut v = 0i32;
-            while v < 5 {
-                let inc = if v == 0 { 0 } else { 1 };
+            // cu_qp_delta_abs prefix (9.3.3.10)
+            let mut prefix = 0;
+            while prefix < 5 {
+                let inc = if prefix == 0 { 0 } else { 1 };
                 if self.cabac.decision(&mut self.c[ctx::CU_QP_DELTA_ABS + inc]) == 0 {
                     break;
                 }
-                v += 1;
+                prefix += 1;
             }
-            if v == 5 {
-                v += self.cabac.exp_golomb(0) as i32;
-            }
-            if v != 0 && self.cabac.bypass() == 1 {
-                v = -v;
-            }
-            let off = self.qp_bd_off;
-            if v < -(26 + off / 2) || v > 25 + off / 2 {
-                return Err(DecodeError::Invalid("CuQpDeltaVal"));
-            }
+            self.cu_qp_delta = self.cabac.cu_qp_delta(prefix, self.qp_bd_off)?;
             self.is_cu_qp_delta_coded = true;
-            self.cu_qp_delta = v;
             self.update_qp();
         }
         let n = 1u32 << log2;

@@ -208,6 +208,10 @@ pub(crate) trait Bins {
     fn level_remaining(&mut self, rice: u32) -> u32;
     /// k-th order Exp-Golomb bypass bins (9.3.3.3).
     fn exp_golomb(&mut self, k: u32) -> u32;
+    /// CuQpDeltaVal after a cu_qp_delta_abs prefix of `prefix` (0..=5) context bins: the
+    /// EG0 suffix that follows a prefix of 5, then cu_qp_delta_sign_flag (9.3.3.10). A value
+    /// outside -(26 + QpBdOffsetY / 2)..=25 + QpBdOffsetY / 2 (7.4.9.14) is refused.
+    fn cu_qp_delta(&mut self, prefix: u32, qp_bd_offset: i32) -> Result<i32, DecodeError>;
 }
 
 impl Bins for Cabac<'_> {
@@ -253,6 +257,25 @@ impl Bins for Cabac<'_> {
         }
         v
     }
+
+    fn cu_qp_delta(&mut self, prefix: u32, qp_bd_offset: i32) -> Result<i32, DecodeError> {
+        let abs = if prefix == 5 {
+            prefix.saturating_add(self.exp_golomb(0))
+        } else {
+            prefix
+        };
+        let negative = abs != 0 && self.bypass() == 1;
+        let value = if negative {
+            -i64::from(abs)
+        } else {
+            i64::from(abs)
+        };
+        let half = i64::from(qp_bd_offset / 2);
+        if !(-(26 + half)..=25 + half).contains(&value) {
+            return Err(DecodeError::Invalid("CuQpDeltaVal"));
+        }
+        Ok(value as i32)
+    }
 }
 
 #[cfg(test)]
@@ -293,5 +316,17 @@ mod tests {
             let mut c = Cabac::new(&data, 0).unwrap();
             assert_eq!(c.exp_golomb(k), value);
         }
+    }
+
+    #[test]
+    fn a_qp_delta_suffix_is_checked_before_it_is_added() {
+        let data = ones();
+        let mut c = Cabac::new(&data, 0).unwrap();
+        let refused = Err(DecodeError::Invalid("CuQpDeltaVal"));
+        assert_eq!(c.cu_qp_delta(5, 0), refused);
+        let zeros = [0u8; 16];
+        let mut c = Cabac::new(&zeros, 0).unwrap();
+        assert_eq!(c.cu_qp_delta(5, 12), Ok(5));
+        assert_eq!(c.cu_qp_delta(0, 12), Ok(0));
     }
 }
