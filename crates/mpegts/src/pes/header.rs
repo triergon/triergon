@@ -83,6 +83,55 @@ impl HeaderTarget {
     }
 }
 
+/// Header progress for a cutter whose carrier state stores its header bytes separately.
+/// The wire bounds fit both the byte position and next check in one word.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C, align(8)))]
+#[cfg_attr(target_pointer_width = "32", repr(C, align(4)))]
+pub(crate) struct HeaderProgress {
+    used: u16,
+    target: u16,
+}
+
+impl HeaderProgress {
+    pub(crate) const START: Self = Self {
+        used: 0,
+        target: HeaderTarget::PACKET_PREFIX.0 as u16,
+    };
+
+    pub(crate) const fn used(self) -> usize {
+        self.used as usize
+    }
+
+    pub(crate) const fn target(self) -> HeaderTarget {
+        HeaderTarget(self.target as usize)
+    }
+
+    pub(crate) fn update(&mut self, used: usize, target: HeaderTarget) {
+        debug_assert!(used <= super::HEADER_MAX);
+        self.used = used as u16;
+        self.target = target.0 as u16;
+    }
+
+    pub(crate) fn rewind(&mut self, consumed: usize, bytes: &[u8; super::HEADER_MAX]) {
+        let used = self.used() - consumed;
+        let target = if used < HeaderTarget::PACKET_PREFIX.bytes() {
+            HeaderTarget::PACKET_PREFIX
+        } else if used < HeaderTarget::OPTIONAL_PREFIX.bytes() {
+            HeaderTarget::OPTIONAL_PREFIX
+        } else {
+            HeaderTarget::with_optional_data(bytes[8])
+        };
+        self.update(used, target);
+    }
+}
+
+const _: () = {
+    assert!(super::HEADER_MAX <= u16::MAX as usize);
+    assert!(size_of::<HeaderProgress>() == size_of::<usize>());
+    assert!(align_of::<HeaderProgress>() == align_of::<usize>());
+};
+
 /// Storage and progress of a header split across source carriers.
 // Preserve the existing 64-bit byte, count and target offsets of 0, 264 and 272.
 #[derive(Debug)]

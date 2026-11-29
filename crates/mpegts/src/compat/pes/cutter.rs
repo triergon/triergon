@@ -7,8 +7,8 @@
 //! a repeated or missing transport packet changes the data as it arrives.
 use super::observer::DemuxBoundary;
 use crate::pes::{
-    BodyCut, HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, append_header, stream_id,
-    timestamp_bits,
+    BodyCut, HEADER_MAX, HeaderProgress, HeaderStage, HeaderTarget, PacketPrefix, append_header,
+    stream_id, timestamp_bits,
 };
 use crate::transport::TransportPacket;
 use crate::{ParseLimits, checked_pid, limit};
@@ -58,8 +58,8 @@ pub fn pcr_bounded_pts(pts_raw33: Option<u64>, pcr_base: Option<u64>) -> Option<
 enum State {
     /// Waiting for a unit start.
     Idle,
-    /// Collecting header bytes into `PesCutter::header` up to `target`.
-    Header(HeaderTarget),
+    /// Collecting header bytes up to the current grammar boundary.
+    Header,
     /// Collecting data: `remaining` bytes for a declared length.
     Data {
         head: Head,
@@ -89,9 +89,8 @@ pub struct PesCutter {
     budget: Budget,
     limits: ParseLimits,
     state: State,
-    // Shared staged headers exceed main by 19,602 instructions on the first H.264 subtitle source scan.
     header: [u8; HEADER_MAX],
-    used: usize,
+    progress: HeaderProgress,
     /// At most the packet a unit start ends and the one it starts.
     ready: [Option<CutPes>; 2],
     ended: bool,
@@ -110,7 +109,7 @@ impl PesCutter {
             limits: limits.validate()?,
             state: State::Idle,
             header: [0; HEADER_MAX],
-            used: 0,
+            progress: HeaderProgress::START,
             ready: [None, None],
             ended: false,
         })
@@ -153,8 +152,8 @@ impl PesCutter {
         };
         if packet.payload_unit_start {
             self.end_with::<true>(DemuxBoundary::NextPesStart)?;
-            self.used = 0;
-            self.state = State::Header(HeaderTarget::PACKET_PREFIX);
+            self.progress = HeaderProgress::START;
+            self.state = State::Header;
         }
         self.consume(payload.as_ref())
     }
@@ -177,16 +176,18 @@ impl PesCutter {
         loop {
             match &mut self.state {
                 State::Idle => return Ok(()),
-                State::Header(boundary) => {
-                    let boundary = *boundary;
+                State::Header => {
+                    let boundary = self.progress.target();
+                    let used = self.progress.used();
                     let target = boundary.bytes();
-                    let count = (target - self.used).min(bytes.len());
-                    self.used = append_header(&mut self.header, self.used, &bytes[..count]);
+                    let count = (target - used).min(bytes.len());
+                    let used = append_header(&mut self.header, used, &bytes[..count]);
                     bytes = &bytes[count..];
-                    if self.used < target {
+                    self.progress.update(used, boundary);
+                    if used < target {
                         return Ok(());
                     }
-                    self.state = self.after_header(boundary)?;
+                    self.state = self.after_header(used, boundary)?;
                 }
                 State::Data {
                     remaining, data, ..
@@ -233,20 +234,12 @@ impl PesCutter {
         if consumed == 0 {
             return;
         }
-        self.used -= consumed;
-        let next = if self.used < HeaderTarget::PACKET_PREFIX.bytes() {
-            HeaderTarget::PACKET_PREFIX
-        } else if self.used < HeaderTarget::OPTIONAL_PREFIX.bytes() {
-            HeaderTarget::OPTIONAL_PREFIX
-        } else {
-            HeaderTarget::with_optional_data(self.header[8])
-        };
-        self.state = State::Header(next);
+        self.progress.rewind(consumed, &self.header);
+        self.state = State::Header;
     }
 
-    /// The next state once `self.used` header bytes are in.
-    fn after_header(&self, boundary: HeaderTarget) -> Result<State> {
-        let header = &self.header[..self.used];
+    fn after_header(&mut self, used: usize, boundary: HeaderTarget) -> Result<State> {
+        let header = &self.header[..used];
         if matches!(boundary.stage(), HeaderStage::PacketPrefix) {
             let Some(prefix) = PacketPrefix::read(header) else {
                 return Ok(State::Idle);
@@ -254,11 +247,13 @@ impl PesCutter {
             if !has_optional_header(prefix.stream_id()) {
                 return self.data(header, None, None);
             }
-            return Ok(State::Header(HeaderTarget::OPTIONAL_PREFIX));
+            self.progress.update(used, HeaderTarget::OPTIONAL_PREFIX);
+            return Ok(State::Header);
         }
         let target = HeaderTarget::with_optional_data(header[8]);
-        if self.used < target.bytes() {
-            return Ok(State::Header(target));
+        if used < target.bytes() {
+            self.progress.update(used, target);
+            return Ok(State::Header);
         }
         let flags = header[7] >> 6;
         let pts = (flags & 2 != 0)
