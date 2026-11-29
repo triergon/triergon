@@ -47,22 +47,25 @@ fn document(out: &mut String, d: &Document) -> Result<(), Error> {
                 .map_or("null".into(), |v| v.ordinal().to_string()),
             e.subtree_end(),
             if e.is_unsigned() {
-                e.uint()?.to_string()
+                e.uint().map_or_else(|_| "null".into(), |n| n.to_string())
             } else {
                 "null".into()
             },
             if e.is_text() {
-                quoted(e.text()?)
+                e.text().map_or_else(|_| "null".into(), quoted)
             } else {
                 "null".into()
             },
             if e.id() == DATE_UTC {
-                e.sint()?.to_string()
+                e.sint().map_or_else(|_| "null".into(), |n| n.to_string())
             } else {
                 "null".into()
             },
             if e.id() == DURATION {
-                quoted(&format!("{:016x}", e.float()?.to_bits()))
+                e.float().map_or_else(
+                    |_| "null".into(),
+                    |v| quoted(&format!("{:016x}", v.to_bits())),
+                )
             } else {
                 "null".into()
             }
@@ -584,6 +587,41 @@ mod tests {
             fixture!("tag-und-overrides-eng", "eng", None, Some("und")),
         ] {
             check_language(input, legacy, bcp47, dictionary);
+        }
+    }
+
+    #[test]
+    fn catalogue_source_preserves_malformed_repeated_fields() {
+        use crate::ebml_kit::{element, mkv, track};
+        use triergon_matroska::ids::INFO;
+
+        let scale = 0x2a_d7_b1;
+        let info = [
+            element(scale, &[42]),
+            element(scale, &[0xff; 9]),
+            element(0x7b_a9, b"title"),
+            element(0x7b_a9, &[0xff]),
+        ]
+        .concat();
+        let input = mkv(&[
+            element(INFO, &info),
+            element(0x1654_ae6b, &track(1, 1, &[])),
+        ]
+        .concat());
+        let reader = Demuxer::open(Cursor::new(input).into(), Limits::default()).unwrap();
+        let mut json = String::new();
+        document(&mut json, &reader.metadata_documents()[0]).unwrap();
+        for (id, first, repeated) in [
+            (scale, "\"uint\":42", "\"uint\":null"),
+            (0x7b_a9, "\"text\":\"title\"", "\"text\":null"),
+        ] {
+            let prefix = format!("{id},");
+            let mut fields = json
+                .split("{\"id\":")
+                .filter(|node| node.starts_with(&prefix));
+            assert!(fields.next().unwrap().contains(first));
+            assert!(fields.next().unwrap().contains(repeated));
+            assert!(fields.next().is_none());
         }
     }
 
