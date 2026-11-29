@@ -27,11 +27,11 @@ type Outcome = Result<(), Error>;
 
 /// A reader whose packets share their input windows (`SharedBounded`); the library
 /// default is `OwnedExact`.
-fn open_shared<R: Read>(source: R, limits: Limits) -> triergon_matroska::Result<Demuxer<R>> {
+fn open_shared<R: Read>(source: R) -> triergon_matroska::Result<Demuxer<R>> {
     Demuxer::open(
         BlockingSource::stream(source)
             .with_payload_ownership(triergon_matroska::PayloadOwnership::SharedBounded),
-        limits,
+        Limits::default(),
     )
 }
 
@@ -39,16 +39,15 @@ fn open_shared<R: Read>(source: R, limits: Limits) -> triergon_matroska::Result<
 /// packets share.
 fn open_owned(
     data: Vec<u8>,
-    limits: Limits,
 ) -> triergon_matroska::Result<Demuxer<Cursor<triergon_core::OwnedInputBytes>>> {
+    let limits = Limits::default();
     let pool = triergon_core::Budget::new(limits.live_storage_bytes)?;
     let source =
         triergon_core::OwnedInputBytes::try_from_vec(&pool, data).map_err(|error| error.error)?;
-    Demuxer::open_in(
+    Demuxer::open(
         BlockingSource::owned(source)
             .with_payload_ownership(triergon_matroska::PayloadOwnership::SharedBounded),
         limits,
-        &pool,
     )
 }
 
@@ -351,7 +350,7 @@ fn run(
     let mut digest = 0_u64;
     let cancel = AtomicBool::new(false);
     for _ in 0..iterations {
-        let mut d = open_owned(std::mem::take(data), Limits::default())?;
+        let mut d = open_owned(std::mem::take(data))?;
         let initial_trim = if let Some(target) = seek {
             let landing = at_block_start(&mut d, 0, target, &cancel)?;
             seek_initial_trim(&d, 0, &landing)?
@@ -536,12 +535,8 @@ fn entry(args: &[String]) -> Outcome {
 #[inline(never)]
 fn traced(data: Vec<u8>, short: Option<&[String]>, view: View) -> Outcome {
     match short {
-        None => trace(open_owned(data, Limits::default())?, true, view),
-        Some(words) => trace(
-            open_shared(self::short(&data, words)?, Limits::default())?,
-            true,
-            view,
-        ),
+        None => trace(open_owned(data)?, true, view),
+        Some(words) => trace(open_shared(self::short(&data, words)?)?, true, view),
     }
 }
 
@@ -550,10 +545,10 @@ fn traced(data: Vec<u8>, short: Option<&[String]>, view: View) -> Outcome {
 #[inline(never)]
 fn source(mode: Source, data: Vec<u8>, words: &[String]) -> Outcome {
     match mode {
-        Source::Catalogue => catalogue::source(open_owned(data, Limits::default())?),
-        Source::Metadata => trace_colour_source(open_owned(data, Limits::default())?),
-        Source::ShortTrace => trace_source(open_shared(short(&data, words)?, Limits::default())?),
-        Source::Trace => trace_source(open_owned(data, Limits::default())?),
+        Source::Catalogue => catalogue::source(open_owned(data)?),
+        Source::Metadata => trace_colour_source(open_owned(data)?),
+        Source::ShortTrace => trace_source(open_shared(short(&data, words)?)?),
+        Source::Trace => trace_source(open_owned(data)?),
     }
 }
 
@@ -626,7 +621,7 @@ fn memory(mut data: Vec<u8>, words: &[String], seek: Option<bool>, view: View) -
 #[inline(never)]
 fn seek_trace(data: Vec<u8>, words: &[String], playback: bool) -> Outcome {
     let target = seek_target(words, 0)?;
-    let mut demux = open_owned(data, Limits::default())?;
+    let mut demux = open_owned(data)?;
     let cancel = AtomicBool::new(false);
     if words.get(1).is_some_and(|value| value == "after-eof") {
         while demux.next_packet(&cancel)?.is_some() {}
@@ -662,7 +657,7 @@ fn inflate(data: &[u8], words: &[String]) -> Outcome {
 #[inline(never)]
 fn seek(data: Vec<u8>, words: &[String]) -> Outcome {
     let target: i64 = words.first().ok_or("missing seek time")?.parse()?;
-    let mut d = open_owned(data, Limits::default())?;
+    let mut d = open_owned(data)?;
     let cancel = AtomicBool::new(false);
     while d.next_packet(&cancel)?.is_some() {} // Deliberately seek after EOF.
     let track = d
