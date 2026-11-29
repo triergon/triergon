@@ -106,6 +106,49 @@ fn completed_ranges_preserve_nested_opaque_and_final_empty_payloads_in_twelve_by
 }
 
 #[test]
+fn malformed_repeated_metadata_leaves_remain_in_the_tree() {
+    let elements = [
+        e(TIMESTAMP_SCALE, &[42]),
+        e(TIMESTAMP_SCALE, &[0xff; 9]),
+        e(TITLE, b"title"),
+        e(TITLE, &[0xff]),
+    ];
+    let pool = Budget::new(64 * 1024).unwrap();
+    let mut job = build::DocumentJob::new(
+        INFO,
+        SharedBytes::copy_from_slice(&pool, &elements.concat()).unwrap(),
+        CHAPTER_LIMITS,
+        None,
+        &pool,
+    )
+    .unwrap();
+    let (doc, _) = finish_document(&mut job, 1).unwrap();
+    assert_eq!(
+        doc.root().field(TIMESTAMP_SCALE).unwrap().uint().unwrap(),
+        42
+    );
+    assert_eq!(doc.root().field(TITLE).unwrap().text().unwrap(), "title");
+    assert_eq!(
+        doc.root()
+            .children()
+            .map(|child| (child.id(), child.raw()))
+            .collect::<Vec<_>>(),
+        [
+            (TIMESTAMP_SCALE, &[42][..]),
+            (TIMESTAMP_SCALE, &[0xff; 9][..]),
+            (TITLE, &b"title"[..]),
+            (TITLE, &[0xff][..]),
+        ]
+    );
+    for index in [1, 3] {
+        assert!(matches!(
+            parse(INFO, elements[index].clone()),
+            Err(Error::Invalid(_))
+        ));
+    }
+}
+
+#[test]
 fn incomplete_arena_tail_keeps_encoded_length_before_a_sibling_is_inserted() {
     let source = [e(0x7ba9, b"title"), e(0x4d80, b"muxer")].concat();
     let mut doc = parse(INFO, source).unwrap();

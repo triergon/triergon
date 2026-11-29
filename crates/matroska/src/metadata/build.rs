@@ -249,6 +249,46 @@ enum Phase {
     Done,
 }
 #[derive(Debug)]
+enum LeafCheck {
+    Text(TextCheck),
+    Repeated(DuplicateLeaf),
+}
+#[derive(Debug)]
+struct DuplicateLeaf {
+    next: usize,
+    reason: &'static str,
+}
+impl DuplicateLeaf {
+    #[cold]
+    #[inline(never)]
+    fn step(
+        &mut self,
+        nodes: &mut [Node],
+        index: u16,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let index = usize::from(index);
+        while self.next < index {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(false);
+            }
+            let sibling = nodes[self.next];
+            if sibling.id == nodes[index].id {
+                nodes[index].next = u16::try_from(nodes.len()).map_err(|_| Error::Overflow)?;
+                return Ok(true);
+            }
+            let following = usize::from(sibling.next);
+            if following <= self.next {
+                return Err(Error::Invalid("incomplete metadata sibling"));
+            }
+            self.next = following;
+        }
+        Err(Error::Invalid(self.reason))
+    }
+}
+#[derive(Debug)]
 pub(crate) struct DocumentJob {
     raw: SharedBytes,
     pool: Budget,
@@ -270,7 +310,7 @@ pub(crate) struct DocumentJob {
     stack: [Option<Frame>; 65],
     stack_len: usize,
     attachment_bytes: usize,
-    text: TextCheck,
+    leaf: LeafCheck,
     // The context the Edition or chapter that ValidateRules passed opens.
     opened: Context,
     phase: Phase,
@@ -339,7 +379,7 @@ impl DocumentJob {
             stack: std::array::from_fn(|_| None),
             stack_len: 0,
             attachment_bytes: 0,
-            text: TextCheck::default(),
+            leaf: LeafCheck::Text(TextCheck::default()),
             opened: NO_CONTEXT,
             phase: Phase::Owner,
             validate: 0,
@@ -449,8 +489,47 @@ impl DocumentJob {
         let mut phase = self.phase;
         let result = self.run(&mut phase, work, cancel);
         self.phase = phase;
-        result
+        match result {
+            Err(Error::Invalid(reason))
+                if matches!(phase, Phase::NodeKind)
+                    || matches!(phase, Phase::Text) && matches!(self.leaf, LeafCheck::Text(_)) =>
+            {
+                self.try_repeated_leaf(reason, work, cancel)
+            }
+            other => other,
+        }
     }
+
+    // Check sibling occurrences only when a leaf value cannot be decoded.
+    // A per-child occurrence mask adds up to 5.27697% media instructions.
+    #[cold]
+    #[inline(never)]
+    fn try_repeated_leaf(
+        &mut self,
+        reason: &'static str,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<SharedDocument>> {
+        let node = self.nodes.as_slice()[usize::from(self.pending_index)];
+        let parent = usize::from(node.parent);
+        if let Some(container) = self.nodes.as_slice().get(parent)
+            && singleton_mask(u64::from(container.id)) & bit(u64::from(node.id)) != 0
+        {
+            let mut proof = DuplicateLeaf {
+                next: parent + 1,
+                reason,
+            };
+            if proof.step(self.nodes.as_mut_slice(), self.pending_index, work, cancel)? {
+                self.phase = Phase::Parse;
+            } else {
+                self.leaf = LeafCheck::Repeated(proof);
+                self.phase = Phase::Text;
+            }
+            return Ok(ParseStep::Yield);
+        }
+        Err(Error::Invalid(reason))
+    }
+
     // Extracting the node-kind and rule phases into inline functions costs up to 15.064% more instructions.
     fn run(
         &mut self,
@@ -627,7 +706,11 @@ impl DocumentJob {
                             )?;
                         }
                         if utf8(id) || ascii(id) {
-                            self.text = TextCheck::new(raw, self.pending_range.clone(), ascii(id))?;
+                            self.leaf = LeafCheck::Text(TextCheck::new(
+                                raw,
+                                self.pending_range.clone(),
+                                ascii(id),
+                            )?);
                             *phase = Phase::Text;
                         } else {
                             let next =
@@ -636,14 +719,28 @@ impl DocumentJob {
                             *phase = Phase::Parse;
                         }
                     }
-                    Phase::Text => match self.text.step(raw, work, cancel)? {
-                        ParseStep::Event(_) => {
-                            let next =
-                                u16::try_from(self.nodes.len()).map_err(|_| Error::Overflow)?;
-                            self.nodes.as_mut_slice()[usize::from(self.pending_index)].next = next;
+                    Phase::Text => match &mut self.leaf {
+                        LeafCheck::Text(text) => match text.step(raw, work, cancel)? {
+                            ParseStep::Event(_) => {
+                                let next =
+                                    u16::try_from(self.nodes.len()).map_err(|_| Error::Overflow)?;
+                                self.nodes.as_mut_slice()[usize::from(self.pending_index)].next =
+                                    next;
+                                *phase = Phase::Parse;
+                            }
+                            other => return crate::step::pending(other),
+                        },
+                        LeafCheck::Repeated(proof) => {
+                            if !proof.step(
+                                self.nodes.as_mut_slice(),
+                                self.pending_index,
+                                work,
+                                cancel,
+                            )? {
+                                return Ok(ParseStep::Yield);
+                            }
                             *phase = Phase::Parse;
                         }
-                        other => return crate::step::pending(other),
                     },
                     Phase::Parse => {
                         // Matching the top of a sliced live stack adds up to 0.61701% media instructions.
