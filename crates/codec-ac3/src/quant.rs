@@ -1,17 +1,6 @@
 //! Mantissa dequantization tables (A/52:2018 7.3, Tables 7.19-7.23) and the Annex E
 //! AHT inverse transform (3.4.5).
 
-/// Ungrouped symmetric quantizer levels for bap 1..=5 (Tables 7.19-7.23):
-/// value(code) = (2 * code - (levels - 1)) / levels.
-#[cfg(test)]
-pub(crate) fn sym_level(levels: i32, code: i32) -> f32 {
-    if code < 0 || code >= levels {
-        // Codes outside the quantizer cannot be produced by an encoder; decode as zero.
-        return 0.0;
-    }
-    (2 * code - (levels - 1)) as f32 / levels as f32
-}
-
 /// Symmetric quantizer level as a Q23 fixed-point integer (1.0 = 2^23), truncated toward
 /// zero. Mantissas are kept in this form so that the exponent shift (7.3.2/7.3.3,
 /// "mantissa >> exponent") is an arithmetic shift, as the specification writes it.
@@ -109,14 +98,14 @@ mod tests {
 
     #[test]
     fn symmetric_levels_match_tables_7_19_to_7_23() {
-        assert_eq!(sym_level(3, 0), -2.0 / 3.0);
-        assert_eq!(sym_level(3, 2), 2.0 / 3.0);
-        assert_eq!(sym_level(5, 1), -2.0 / 5.0);
-        assert_eq!(sym_level(7, 6), 6.0 / 7.0);
-        assert_eq!(sym_level(11, 5), 0.0);
-        assert_eq!(sym_level(15, 0), -14.0 / 15.0);
-        let g = &GROUP_TABLES;
         let q = |v: f64| (v * 8388608.0) as i32;
+        assert_eq!(sym_level_q23(3, 0), q(-2.0 / 3.0));
+        assert_eq!(sym_level_q23(3, 2), q(2.0 / 3.0));
+        assert_eq!(sym_level_q23(5, 1), q(-2.0 / 5.0));
+        assert_eq!(sym_level_q23(7, 6), q(6.0 / 7.0));
+        assert_eq!(sym_level_q23(11, 5), 0);
+        assert_eq!(sym_level_q23(15, 0), q(-14.0 / 15.0));
+        let g = &GROUP_TABLES;
         // group_code = 9a + 3b + c
         assert_eq!(g.g1[9 * 2 + 1], [q(2.0 / 3.0), q(-2.0 / 3.0), 0]);
         assert_eq!(g.g4[11 * 10 + 3], [q(10.0 / 11.0), q(-4.0 / 11.0)]);

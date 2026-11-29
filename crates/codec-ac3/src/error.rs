@@ -11,8 +11,8 @@ pub enum Feature {
     /// bsid values that A/52:2018 says a decoder shall mute on (bsid > 16).
     BitstreamId(u8),
     /// E-AC-3 reduced sample rates (fscod = 3, Annex E Table E2.3). Decoded only with
-    /// [`Policy::Specification`](crate::compat::ffmpeg::Policy::Specification): FFmpeg 9.0.2 refuses them ("Reduced sampling rate is not
-    /// implemented") and A/52:2018 gives no hearing-threshold column for them.
+    /// [`Policy::Specification`](crate::compat::ffmpeg::Policy::Specification).
+    /// A/52:2018 gives no hearing-threshold column for these rates.
     Eac3ReducedSampleRate,
     /// fscod2 = 3 (reserved reduced sample rate).
     ReservedSampleRate,
@@ -71,9 +71,8 @@ impl From<Error> for DecodeError {
 
 impl From<DecodeError> for Error {
     /// The workspace error of the same class. A short or empty access unit is
-    /// [`Truncated`](triergon_codec::Error::Truncated) without its byte counts, an unsupported feature keeps its
-    /// name and loses the number it carries, and a refused storage charge is the
-    /// budget's own error.
+    /// [`Truncated`](triergon_codec::Error::Truncated) without its byte counts. An
+    /// unsupported feature keeps its name, and a refused charge keeps the budget error.
     fn from(error: DecodeError) -> Self {
         match error {
             DecodeError::NoSync => Self::Invalid("AC-3 syncword"),

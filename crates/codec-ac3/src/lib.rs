@@ -61,7 +61,7 @@ pub enum CrcPolicy {
     Reject,
 }
 
-/// Decoder configuration; the default reproduces the reference decoder.
+/// Decoder configuration. The default follows A/52 and reports failed CRCs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DecoderOptions {
     /// What to do with syncframes whose CRC does not check.
@@ -124,8 +124,7 @@ pub struct FrameInfo {
     pub features: FrameFeatures,
     /// Downmix metadata codes of independent substream 0 as transmitted.
     pub downmix_codes: DownmixCodes,
-    /// Downmix levels with the semantics of FFmpeg's `AV_FRAME_DATA_DOWNMIX_INFO`
-    /// (exported only for programs with more than two channels).
+    /// Linear stereo downmix gains for programs with more than two channels.
     pub downmix: Option<DownmixInfo>,
 }
 
