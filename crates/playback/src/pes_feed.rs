@@ -13,7 +13,7 @@ use triergon_core::{InputCursor, WorkBudget};
 use triergon_mpegts::{ParseLimits, clock::SourceTimePolicy, psi::DescriptorNamespace};
 
 use crate::engine::ts::feed::InPlace;
-pub use crate::engine::ts::feed::{FeedSignal, FeedStep};
+pub use crate::engine::ts::feed::{FeedEvent, FeedSignal};
 pub use triergon_mpegts::compat::pes::{FeedPacket, PesFacts, PesInput, SpentLists};
 
 /// The progressive PES feed of a single-program TS188 source.
@@ -80,7 +80,7 @@ impl<const PROGRESSIVE: bool> Feed<PROGRESSIVE> {
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-        event: &mut Option<FeedStep>,
+        event: &mut Option<FeedEvent>,
     ) -> Result<FeedSignal> {
         if event.is_some() {
             return Err(triergon_core::Error::Invalid(

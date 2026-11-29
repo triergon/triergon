@@ -20,7 +20,7 @@ use triergon_mpegts::{
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
     TrackKey,
-    pes_feed::{FeedStep, SegmentFeed, SegmentProfile},
+    pes_feed::{FeedEvent, SegmentFeed, SegmentProfile},
 };
 
 mod lanes;
@@ -699,9 +699,9 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
         }
     }
 
-    fn on_event(&mut self, event: FeedStep) -> Result<()> {
+    fn on_event(&mut self, event: FeedEvent) -> Result<()> {
         match event {
-            FeedStep::Event(event) => match event.source {
+            FeedEvent::Event(event) => match event.source {
                 TraceEvent::ProgramMap {
                     map,
                     active: true,
@@ -715,12 +715,12 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
                 }
                 _ => {}
             },
-            FeedStep::Configuration(config) => self.configure(config)?,
-            FeedStep::Packet {
+            FeedEvent::Configuration(config) => self.configure(config)?,
+            FeedEvent::Packet {
                 packet: FeedPacket::Owned(packet),
                 clock,
             } => self.on_pes(packet, clock)?,
-            FeedStep::Refusal { track, error, .. }
+            FeedEvent::Refusal { track, error, .. }
                 if self
                     .lanes
                     .as_ref()

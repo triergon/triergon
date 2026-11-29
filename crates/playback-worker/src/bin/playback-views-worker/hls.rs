@@ -23,7 +23,7 @@ use triergon_mpegts::{
     AssemblyStep, ParseLimits,
     compat::pes::{Carriage, FeedPacket, RegisteredCarriage},
 };
-use triergon_playback::pes_feed::{FeedSignal, FeedStep, ProgressiveFeed};
+use triergon_playback::pes_feed::{FeedEvent, FeedSignal, ProgressiveFeed};
 
 const SOURCE: SourceId = SourceId(1);
 const MAXIMUM_UNITS: usize = 8192;
@@ -605,7 +605,7 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
             .take()
             .ok_or(Error::Internal("missing compact TS feed event"))?
         {
-            FeedStep::Configuration(config) => match config.carriage {
+            FeedEvent::Configuration(config) => match config.carriage {
                 Carriage::Registered(RegisteredCarriage::Avc) => {
                     avc = Some((
                         config.track,
@@ -617,7 +617,7 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
                 }
                 _ => return Err(Error::Unsupported("standalone carriage").into()),
             },
-            FeedStep::Packet {
+            FeedEvent::Packet {
                 packet: FeedPacket::Compact(packet),
                 clock,
             } => {
@@ -640,9 +640,9 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
                     return Err("no standalone lane consumed the compact PES".into());
                 }
             }
-            FeedStep::Refusal { error, .. } => return Err(error.into()),
-            FeedStep::Event(_) | FeedStep::EntityEnd(_) => {}
-            _ => return Err("unexpected compact TS feed step".into()),
+            FeedEvent::Refusal { error, .. } => return Err(error.into()),
+            FeedEvent::Event(_) => {}
+            FeedEvent::Packet { .. } => return Err("unexpected compact TS feed step".into()),
         }
     }
     let (_, mut avc) = avc.ok_or(Error::Invalid("no AVC carriage"))?;

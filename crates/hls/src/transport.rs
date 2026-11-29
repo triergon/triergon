@@ -2,7 +2,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Error, InputRequest, Result, WorkBudget};
-use triergon_playback::pes_feed::{Feed, FeedSignal, FeedStep};
+use triergon_playback::pes_feed::{Feed, FeedEvent, FeedSignal};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TransportStep {
@@ -17,7 +17,7 @@ pub(super) struct Transport<S: Source, const PROGRESSIVE: bool> {
     pub(super) engine: Feed<PROGRESSIVE>,
     source: SourceOwner<S>,
     pub(super) request: Option<InputRequest>,
-    pub(super) pending: Option<FeedStep>,
+    pub(super) pending: Option<FeedEvent>,
     events: u64,
     pub(super) maximum_events: u64,
 }
@@ -34,7 +34,7 @@ impl<S: Source, const PROGRESSIVE: bool> Transport<S, PROGRESSIVE> {
         }
     }
 
-    pub(super) fn take_event(&mut self) -> Result<FeedStep> {
+    pub(super) fn take_event(&mut self) -> Result<FeedEvent> {
         self.pending
             .take()
             .ok_or(Error::Internal("TS feed signalled an empty event slot"))
@@ -113,11 +113,7 @@ impl<S: Source, const PROGRESSIVE: bool> Transport<S, PROGRESSIVE> {
             self.count_events(skipped)?;
             match signal? {
                 FeedSignal::Event => {
-                    let bytes = self
-                        .pending
-                        .as_ref()
-                        .and_then(FeedStep::payload_bytes)
-                        .unwrap_or(0);
+                    let bytes = self.pending.as_ref().map_or(0, FeedEvent::payload_bytes);
                     if bytes > maximum_payload_bytes {
                         return Err(Error::Limit {
                             requested: bytes,

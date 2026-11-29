@@ -6,7 +6,7 @@ pub(crate) mod tracks;
 
 use crate::compat::pes::{AdmittedCarriage, Carriage, MAXIMUM_SELECTIONS, PidSelection};
 use crate::engine::TrackFact;
-use crate::engine::ts::feed::{FeedStep, TsStepProjection};
+use crate::engine::ts::feed::{FeedEvent, TsStep, TsStepProjection};
 use crate::engine::ts::tracks::{PesTrack, PesTracks, TrackUpdate};
 use crate::event::TsEvent;
 use crate::{MAXIMUM_TRACKS, Result, SeekIntent, TrackKey};
@@ -629,7 +629,7 @@ impl TsEngine {
         });
         match (packet, clock?) {
             (Some(packet), Some(clock)) => T::packet(storage, packet, clock),
-            _ => T::project(storage, FeedStep::Yield),
+            _ => T::project(storage, TsStep::Yield),
         }
     }
 
@@ -637,7 +637,7 @@ impl TsEngine {
     /// is waiting.
     #[inline(never)]
     #[cold]
-    fn next_track_update(&mut self, at: usize) -> Option<FeedStep> {
+    fn next_track_update(&mut self, at: usize) -> Option<FeedEvent> {
         let (index, pid, update) = self
             .pes_tracks
             .as_mut_slice()
@@ -647,8 +647,8 @@ impl TsEngine {
             .find_map(|(i, track)| track.update.take().map(|update| (i, track.pid(), update)))?;
         self.pes_updates_from = Some(TrackSlot::at(index + 1));
         Some(match update {
-            TrackUpdate::Configuration(configuration) => FeedStep::Configuration(configuration),
-            TrackUpdate::Refusal(error) => FeedStep::Refusal {
+            TrackUpdate::Configuration(configuration) => FeedEvent::Configuration(configuration),
+            TrackUpdate::Refusal(error) => FeedEvent::Refusal {
                 track: TrackKey::Ts {
                     program: self.program.as_ref()?.id.get(),
                     pid,
@@ -674,9 +674,9 @@ impl TsEngine {
         if !matches!(self.entities, Entities::One) {
             if let Some(end) = self.stream.media_entity_end(&mut self.input, w, c)? {
                 self.entities = Entities::AtEnd(end.clone());
-                return T::project(storage, FeedStep::EntityEnd(end));
+                return T::project(storage, TsStep::EntityEnd(end));
             }
-            return T::project(storage, FeedStep::Yield);
+            return T::project(storage, TsStep::Yield);
         }
         if self.delivery.discovers_tracks()
             && self
@@ -694,7 +694,7 @@ impl TsEngine {
             }
         }
         self.pes_active = Some(TrackSlot::at(0));
-        T::project(storage, FeedStep::Yield)
+        T::project(storage, TsStep::Yield)
     }
 
     /// Refuses every selected track once an M2TS input loses its carrier grid.
@@ -727,7 +727,7 @@ impl TsEngine {
                 .is_some_and(|tracks| tracks.iter().any(|track| track.update.is_some()))
             && let Some(event) = self.next_track_update(at)
         {
-            return T::project(storage, event);
+            return T::project(storage, TsStep::Output(event));
         }
         if self.pes_pending.is_some() {
             return self.project_pending_packet(w, c, storage);
@@ -759,9 +759,9 @@ impl TsEngine {
                         if T::PROGRESSIVE || (!T::SEGMENT && self.delivery == Delivery::Program) {
                             return self.project_pending_packet(w, c, storage);
                         }
-                        return T::project(storage, FeedStep::Yield);
+                        return T::project(storage, TsStep::Yield);
                     }
-                    Ok(ts::AssemblyStep::Yield) => return T::project(storage, FeedStep::Yield),
+                    Ok(ts::AssemblyStep::Yield) => return T::project(storage, TsStep::Yield),
                     Ok(ts::AssemblyStep::NeedPayload | ts::AssemblyStep::Finished) => {}
                     Err(error @ (Error::Backpressure { .. } | Error::Cancelled)) => {
                         return Err(error);
@@ -770,7 +770,7 @@ impl TsEngine {
                         track.refuse(error);
                         self.pes_updates_from = Some(TrackSlot::at(index));
                         self.pes_active = self.life.drains().then_some(TrackSlot::at(index + 1));
-                        return T::project(storage, FeedStep::Yield);
+                        return T::project(storage, TsStep::Yield);
                     }
                 }
             }
@@ -779,10 +779,10 @@ impl TsEngine {
         let progressive = T::PROGRESSIVE;
         let feed_only = T::SEGMENT || progressive;
         if self.life.ended() {
-            return T::project(storage, FeedStep::End);
+            return T::project(storage, TsStep::End);
         }
         if matches!(self.entities, Entities::AtEnd(_)) {
-            return T::project(storage, FeedStep::AwaitEntity);
+            return T::project(storage, TsStep::AwaitEntity);
         }
         loop {
             if self.pending.is_none() {
@@ -801,14 +801,14 @@ impl TsEngine {
                 }
                 match step? {
                     Step::Ready(e) => self.pending = Some(e),
-                    Step::NeedInput(r) => return T::project(storage, FeedStep::NeedInput(r)),
-                    Step::Yield => return T::project(storage, FeedStep::Yield),
+                    Step::NeedInput(r) => return T::project(storage, TsStep::NeedInput(r)),
+                    Step::Yield => return T::project(storage, TsStep::Yield),
                     Step::End(_) => return self.end_entity(w, c, storage),
                 }
             }
             if (feed_only || !matches!(self.pending, Some(TraceEvent::Pes(_)))) && !w.try_charge(1)
             {
-                return T::project(storage, FeedStep::Yield);
+                return T::project(storage, TsStep::Yield);
             }
             if let Some(TraceEvent::Diagnostic(fault)) = &self.pending
                 && fault.breaks_packet_grid()
@@ -822,7 +822,7 @@ impl TsEngine {
                 Some(TraceEvent::ProgramMap { active: true, .. } | TraceEvent::Pat(_))
             ) && self.adopt_table()?
             {
-                return T::project(storage, FeedStep::Yield);
+                return T::project(storage, TsStep::Yield);
             }
             // A feed consumes the payload carriers and the source facts its
             // observers need. The source parser still validates every carrier.
@@ -862,7 +862,7 @@ impl TsEngine {
                     || w.remaining() == 0
                     || self.suppressed_events >= Self::FEED_EVENT_QUANTUM
                 {
-                    return T::project(storage, FeedStep::Yield);
+                    return T::project(storage, TsStep::Yield);
                 }
                 continue;
             }
@@ -1019,7 +1019,7 @@ impl TsEngine {
                 .ok_or(Error::Invalid("TS PES before program discovery"))?;
             demux_clock = projector.project(pes, w, c)?;
             if demux_clock.is_none() {
-                return T::project(storage, FeedStep::Yield);
+                return T::project(storage, TsStep::Yield);
             }
         }
         // Taking the source event follows completion of its clock projection.
@@ -1068,13 +1068,13 @@ impl TsEngine {
         }
         T::project(
             storage,
-            FeedStep::Event(TsEvent {
+            TsStep::Output(FeedEvent::Event(TsEvent {
                 source: event,
                 source_pts,
                 source_dts,
                 demux_clock,
                 clock_key: key,
-            }),
+            })),
         )
     }
 
@@ -1142,11 +1142,13 @@ mod projection_tests {
         };
         let expected = format!("{event:?}");
         let mut slot = None;
-        let InPlace(signal) = InPlace::<true>::project(&mut slot, FeedStep::Event(event)).unwrap();
+        let InPlace(signal) =
+            InPlace::<true>::project(&mut slot, TsStep::Output(FeedEvent::Event(event))).unwrap();
         assert!(matches!(signal, FeedSignal::Event));
         let step = slot.take().unwrap();
-        assert_eq!(step.payload_bytes(), Some(0));
-        let EngineStep::Event(Event::Ts(event)) = EngineStep::project(&mut (), step).unwrap()
+        assert_eq!(step.payload_bytes(), 0);
+        let EngineStep::Event(Event::Ts(event)) =
+            EngineStep::project(&mut (), TsStep::Output(step)).unwrap()
         else {
             panic!("source event was not delivered");
         };
@@ -1159,22 +1161,29 @@ mod projection_tests {
         let error = Error::Unsupported("test carriage");
         let InPlace(signal) = InPlace::<true>::project(
             &mut slot,
-            FeedStep::Refusal {
+            TsStep::Output(FeedEvent::Refusal {
                 track,
                 error,
                 source_event_ordinal: 109,
-            },
+            }),
         )
         .unwrap();
         assert!(matches!(signal, FeedSignal::Event));
         let step = slot.take().unwrap();
-        assert_eq!(step.payload_bytes(), Some(0));
+        assert_eq!(step.payload_bytes(), 0);
         assert!(
-            matches!(EngineStep::project(&mut (), step), Ok(EngineStep::Event(Event::PesRefusal {
+            matches!(EngineStep::project(&mut (), TsStep::Output(step)), Ok(EngineStep::Event(Event::PesRefusal {
             track: actual_track, error: actual_error, source_event_ordinal: 109,
         })) if actual_track == track && actual_error == error)
         );
-        assert_eq!(FeedStep::End.payload_bytes(), None);
-        assert_eq!(FeedStep::AwaitEntity.payload_bytes(), None);
+        assert!(matches!(
+            InPlace::<true>::project(&mut slot, TsStep::End),
+            Ok(InPlace(FeedSignal::End))
+        ));
+        assert!(matches!(
+            InPlace::<true>::project(&mut slot, TsStep::AwaitEntity),
+            Err(Error::Invalid("unexpected TS entity boundary"))
+        ));
+        assert!(slot.is_none());
     }
 }

@@ -20,7 +20,7 @@ use triergon_mpegts::{AssemblyStep, ParseLimits};
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
     TrackKey,
-    pes_feed::{FeedStep, ProgressiveFeed},
+    pes_feed::{FeedEvent, ProgressiveFeed},
 };
 
 /// Bounds of a [`TsProgressiveReader`].
@@ -356,22 +356,22 @@ impl<S: Source> TsProgressiveReader<S> {
         Ok(TsProgressiveStep::Yield)
     }
 
-    fn on_event(&mut self, event: FeedStep) -> Result<()> {
+    fn on_event(&mut self, event: FeedEvent) -> Result<()> {
         match event {
-            FeedStep::Event(event) => self.on_transport(event.source)?,
-            FeedStep::Configuration(config) => self.configure(config)?,
-            FeedStep::Packet { packet, clock } => match packet {
+            FeedEvent::Event(event) => self.on_transport(event.source)?,
+            FeedEvent::Configuration(config) => self.configure(config)?,
+            FeedEvent::Packet { packet, clock } => match packet {
                 FeedPacket::Owned(packet) => self.on_owned_packet(packet, &clock)?,
                 FeedPacket::Compact(packet) => self.on_packet(packet, &clock)?,
             },
-            FeedStep::Refusal { track, error, .. }
+            FeedEvent::Refusal { track, error, .. }
                 if self.lanes.as_ref().is_some_and(|lanes| {
                     lanes.tracks.is_video(track) || lanes.tracks.is_audio(track)
                 }) =>
             {
                 return Err(error);
             }
-            _ => {}
+            FeedEvent::Refusal { .. } => {}
         }
         Ok(())
     }
@@ -738,7 +738,7 @@ mod tests {
             ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
             SourceOwner::new(source),
         );
-        transport.pending = Some(FeedStep::Refusal {
+        transport.pending = Some(FeedEvent::Refusal {
             track,
             error,
             source_event_ordinal: 109,
@@ -757,7 +757,7 @@ mod tests {
             transport.poll(&mut work, &cancel, 0),
             Ok(TransportStep::Event)
         ));
-        assert!(matches!(transport.pending.take(), Some(FeedStep::Refusal {
+        assert!(matches!(transport.pending.take(), Some(FeedEvent::Refusal {
                 track: actual_track, error: actual_error, source_event_ordinal: 109,
             }) if actual_track == track && actual_error == error));
         assert_eq!(work.spent(), 1);
@@ -936,7 +936,7 @@ mod tests {
             {
                 TransportStep::Yield => {}
                 TransportStep::Event => {
-                    let Some(FeedStep::Event(event)) = current.pending.take() else {
+                    let Some(FeedEvent::Event(event)) = current.pending.take() else {
                         panic!("expected a source event");
                     };
                     assert!(matches!(event.source, TraceEvent::Diagnostic(fault)

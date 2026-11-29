@@ -168,8 +168,9 @@ to `compat::pes::open`. Each active program map must admit that carriage.
 `pes_feed::SegmentFeed` reads an independent TS188 segment over an input
 cursor. Its event slot receives owned PES payloads and source events.
 `pes_feed::ProgressiveFeed` can retain a compact payload over carrier runs.
-Both are forms of `pes_feed::Feed`. They return `FeedSignal` and publish an
-event in the caller's empty slot.
+Both are forms of `pes_feed::Feed`. They return `FeedSignal` and publish a
+`FeedEvent` in the caller's empty slot. Input requests, yields and EOF are
+signals, so they never occupy the event slot.
 
 ## Behaviour and limits
 

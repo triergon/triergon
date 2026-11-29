@@ -10,13 +10,13 @@ use triergon_mpegts::{
     compat::pes::{DemuxTimeView, FeedPacket},
 };
 
-/// One step of a PES feed.
+/// One event published by a PES feed.
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
     reason = "a source event is returned whole; boxing it would allocate per event"
 )]
-pub enum FeedStep {
+pub enum FeedEvent {
     /// A source table, clock or fault event the feed delivers whole.
     Event(TsEvent),
     /// The carriage a track was admitted with under the active PMT.
@@ -37,22 +37,12 @@ pub enum FeedStep {
         /// Its timestamps on the demux clock.
         clock: DemuxTimeView,
     },
-    /// The current entity ended.
-    EntityEnd(ts::stream::MediaEntityEnd),
-    /// The feed needs this input before it can continue.
-    NeedInput(InputRequest),
-    /// The work budget ran out or the feed returns to its caller.
-    Yield,
-    /// The source ended and every track drained.
-    End,
-    /// An entity ended; the caller continues with the next one.
-    AwaitEntity,
 }
 
-impl FeedStep {
-    /// Payload bytes the step retains; `None` for steps without an event.
-    pub fn payload_bytes(&self) -> Option<usize> {
-        Some(match self {
+impl FeedEvent {
+    /// The number of payload bytes this event retains.
+    pub fn payload_bytes(&self) -> usize {
+        match self {
             Self::Packet { packet, .. } => match packet {
                 FeedPacket::Owned(packet) => packet.payload_len,
                 FeedPacket::Compact(packet) => packet.payload_len,
@@ -61,12 +51,22 @@ impl FeedStep {
                 source: TraceEvent::Pes(packet),
                 ..
             }) => packet.payload_len,
-            Self::Event(_) | Self::Configuration(_) | Self::Refusal { .. } | Self::EntityEnd(_) => {
-                0
-            }
-            _ => return None,
-        })
+            Self::Event(_) | Self::Configuration(_) | Self::Refusal { .. } => 0,
+        }
     }
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the engine transfers its event without allocating"
+)]
+pub(crate) enum TsStep {
+    Output(FeedEvent),
+    EntityEnd(ts::stream::MediaEntityEnd),
+    NeedInput(InputRequest),
+    Yield,
+    End,
+    AwaitEntity,
 }
 
 // Each poller keeps the return layout of its consumer.
@@ -78,7 +78,7 @@ pub(crate) trait TsStepProjection: Sized {
     const SEGMENT: bool = false;
     type Storage;
 
-    fn project(storage: &mut Self::Storage, step: FeedStep) -> Result<Self>;
+    fn project(storage: &mut Self::Storage, step: TsStep) -> Result<Self>;
 
     #[inline(always)]
     fn packet(
@@ -86,7 +86,7 @@ pub(crate) trait TsStepProjection: Sized {
         packet: FeedPacket,
         clock: DemuxTimeView,
     ) -> Result<Self> {
-        Self::project(storage, FeedStep::Packet { packet, clock })
+        Self::project(storage, TsStep::Output(FeedEvent::Packet { packet, clock }))
     }
 }
 
@@ -95,32 +95,34 @@ impl TsStepProjection for EngineStep {
     type Storage = ();
 
     #[inline(always)]
-    fn project(_storage: &mut (), step: FeedStep) -> Result<Self> {
+    fn project(_storage: &mut (), step: TsStep) -> Result<Self> {
         Ok(match step {
-            FeedStep::Event(event) => Self::Event(Event::Ts(event)),
-            FeedStep::Configuration(config) => Self::Event(Event::PesCarriage(config)),
-            FeedStep::Refusal {
+            TsStep::Output(FeedEvent::Event(event)) => Self::Event(Event::Ts(event)),
+            TsStep::Output(FeedEvent::Configuration(config)) => {
+                Self::Event(Event::PesCarriage(config))
+            }
+            TsStep::Output(FeedEvent::Refusal {
                 track,
                 error,
                 source_event_ordinal,
-            } => Self::Event(Event::PesRefusal {
+            }) => Self::Event(Event::PesRefusal {
                 track,
                 error,
                 source_event_ordinal,
             }),
-            FeedStep::Packet {
+            TsStep::Output(FeedEvent::Packet {
                 packet: FeedPacket::Owned(packet),
                 clock,
-            } => Self::Event(Event::DemuxPes { packet, clock }),
-            FeedStep::Packet {
+            }) => Self::Event(Event::DemuxPes { packet, clock }),
+            TsStep::Output(FeedEvent::Packet {
                 packet: FeedPacket::Compact(_),
                 ..
-            } => return Err(Error::Invalid("compact TS payload polling required")),
-            FeedStep::EntityEnd(end) => Self::Event(Event::EntityEnd(end)),
-            FeedStep::NeedInput(request) => Self::NeedInput(request),
-            FeedStep::Yield => Self::Yield,
-            FeedStep::End => Self::End,
-            FeedStep::AwaitEntity => Self::AwaitEntity,
+            }) => return Err(Error::Invalid("compact TS payload polling required")),
+            TsStep::EntityEnd(end) => Self::Event(Event::EntityEnd(end)),
+            TsStep::NeedInput(request) => Self::NeedInput(request),
+            TsStep::Yield => Self::Yield,
+            TsStep::End => Self::End,
+            TsStep::AwaitEntity => Self::AwaitEntity,
         })
     }
 }
@@ -138,28 +140,28 @@ pub enum FeedSignal {
     End,
 }
 
-// Projecting a separate event enum raises M2TS playback by 2.92% and exceeds its cap.
+// Both feeds publish into the caller’s event slot.
 pub(crate) struct InPlace<const PROGRESSIVE: bool>(pub FeedSignal);
 
 impl<const PROGRESSIVE: bool> TsStepProjection for InPlace<PROGRESSIVE> {
     const PROGRESSIVE: bool = PROGRESSIVE;
     const SEGMENT: bool = !PROGRESSIVE;
-    type Storage = Option<FeedStep>;
+    type Storage = Option<FeedEvent>;
 
     #[inline(always)]
-    fn project(storage: &mut Self::Storage, step: FeedStep) -> Result<Self> {
+    fn project(storage: &mut Self::Storage, step: TsStep) -> Result<Self> {
         Ok(Self(match step {
-            FeedStep::NeedInput(request) => FeedSignal::NeedInput(request),
-            FeedStep::Yield => FeedSignal::Yield,
-            FeedStep::End => FeedSignal::End,
-            FeedStep::AwaitEntity | FeedStep::EntityEnd(_) => {
+            TsStep::NeedInput(request) => FeedSignal::NeedInput(request),
+            TsStep::Yield => FeedSignal::Yield,
+            TsStep::End => FeedSignal::End,
+            TsStep::AwaitEntity | TsStep::EntityEnd(_) => {
                 return Err(Error::Invalid(if PROGRESSIVE {
                     "unexpected TS entity boundary"
                 } else {
                     "unexpected HLS player state"
                 }));
             }
-            event => {
+            TsStep::Output(event) => {
                 *storage = Some(event);
                 FeedSignal::Event
             }
@@ -172,7 +174,7 @@ impl<const PROGRESSIVE: bool> TsStepProjection for InPlace<PROGRESSIVE> {
         packet: FeedPacket,
         clock: DemuxTimeView,
     ) -> Result<Self> {
-        *storage = Some(FeedStep::Packet { packet, clock });
+        *storage = Some(FeedEvent::Packet { packet, clock });
         Ok(Self(FeedSignal::Event))
     }
 }
