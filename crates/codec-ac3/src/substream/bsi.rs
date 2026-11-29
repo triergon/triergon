@@ -236,28 +236,22 @@ impl Substream {
             t.transproce_bit = Some(br.position());
         }
         let transproce = br.bit();
-        let block_switches = br.bit();
+        let mut fields = AudioFrameFields {
+            block_switches: br.bit(),
+            ..AudioFrameFields::default()
+        };
         if let Some(t) = trace.cur() {
             t.dithflage_bit = Some(br.position());
         }
-        let dither_flags = br.bit();
-        let allocation_params = br.bit();
-        let fast_gain = br.bit();
+        fields.dither_flags = br.bit();
+        fields.allocation_params = br.bit();
+        fields.fast_gain = br.bit();
         if let Some(t) = trace.cur() {
             t.dbaflde_bit = Some(br.position());
         }
-        let delta_allocation = br.bit();
-        let skip_fields = br.bit();
-        self.audio_frame = Some(AudioFrameFields {
-            block_switches,
-            dither_flags,
-            allocation_params,
-            fast_gain,
-            delta_allocation,
-            skip_fields,
-            #[cfg(target_pointer_width = "64")]
-            _padding: 0,
-        });
+        fields.delta_allocation = br.bit();
+        fields.skip_fields = br.bit();
+        self.audio_frame = Some(fields);
         let spxattene = br.bit();
         let ncplblks = self.read_coupling_strategy(br, nblk);
         self.read_frame_exponents(br, expstre, nblk, nfch, ncplblks);

@@ -188,7 +188,7 @@ impl Aht {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct AudioFrameFields {
     block_switches: bool,
@@ -306,6 +306,19 @@ impl BlockSink<'_> {
 }
 
 impl Substream {
+    fn frame_fields(&self) -> AudioFrameFields {
+        self.audio_frame.unwrap_or(AudioFrameFields {
+            block_switches: true,
+            dither_flags: true,
+            allocation_params: true,
+            fast_gain: false,
+            delta_allocation: true,
+            skip_fields: true,
+            #[cfg(target_pointer_width = "64")]
+            _padding: 0,
+        })
+    }
+
     pub(crate) fn is_eac3(&self) -> bool {
         self.audio_frame.is_some()
     }
@@ -533,16 +546,7 @@ mod noise_tests {
     #[test]
     fn spx_draws_in_channel_then_bin_order_even_for_a_zero_blend() {
         let mut sub = Substream::new();
-        sub.audio_frame = Some(AudioFrameFields {
-            block_switches: false,
-            dither_flags: false,
-            allocation_params: false,
-            fast_gain: false,
-            delta_allocation: false,
-            skip_fields: false,
-            #[cfg(target_pointer_width = "64")]
-            _padding: 0,
-        });
+        sub.audio_frame = Some(AudioFrameFields::default());
         sub.nfchans = 2;
         sub.chinspx[..2].fill(true);
         sub.spectral.range = Some(SpectralRange {

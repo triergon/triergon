@@ -42,11 +42,7 @@ impl Substream {
     ) -> Result<BaRerun, DecodeError> {
         let eac3 = self.is_eac3();
         let mut rerun_all = BaRerun::Nothing;
-        if self
-            .audio_frame
-            .as_ref()
-            .is_none_or(|frame| frame.allocation_params)
-        {
+        if self.frame_fields().allocation_params {
             if br.bit() {
                 self.allocation.params = BaParams {
                     sdcycod: br.read(2) as u8,
@@ -160,11 +156,7 @@ impl Substream {
                     rerun_all = rerun_all.max(BaRerun::Bap);
                 }
             }
-            let fgaincode = self
-                .audio_frame
-                .as_ref()
-                .is_some_and(|frame| frame.fast_gain)
-                && br.bit();
+            let fgaincode = self.frame_fields().fast_gain && br.bit();
             let mut new = [4u8; NCH];
             if fgaincode {
                 if cplinu {
@@ -211,11 +203,7 @@ impl Substream {
                 b.dba_bit = br.position();
             }
         }
-        let dbaie = self
-            .audio_frame
-            .as_ref()
-            .is_none_or(|frame| frame.delta_allocation)
-            && br.bit();
+        let dbaie = self.frame_fields().delta_allocation && br.bit();
         if !dbaie {
             return Ok(false);
         }
