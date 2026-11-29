@@ -260,6 +260,7 @@ pub struct Reader<F: Format> {
     retained: usize,
     announce: bool,
     next_pts: i64,
+    packet_time_base: TimeBase,
     audio_start: Option<u64>,
     audio_end: Option<u64>,
     seeking: Option<Seeking<F::FrameClock>>,
@@ -297,6 +298,7 @@ impl<F: Format> Reader<F> {
             retained: 0,
             announce: false,
             next_pts: 0,
+            packet_time_base: TimeBase::new(1, 1)?,
             audio_start: None,
             audio_end: None,
             seeking: None,
@@ -797,6 +799,7 @@ impl<F: Format> Reader<F> {
         if self.opened.is_none() {
             let facts = self.format.adopt(&header, self.input.cursor().budget())?;
             let time_base = TimeBase::new(1, u64::from(facts.sample_rate))?;
+            self.packet_time_base = time_base;
             self.opened = Some((Track { facts, time_base }, header));
             self.announce = true;
         }
@@ -854,6 +857,7 @@ impl<F: Format> Reader<F> {
                 .to_i64_ticks(time_base, Rounding::Floor)?
                 .max(0) as u64;
         }
+        self.packet_time_base = time_base;
         self.opened = Some((Track { facts, time_base }, header));
         self.sequence_pending = false;
         self.phase = Phase::Frame(Cut::found(header));
@@ -1227,12 +1231,10 @@ impl<F: Format> Reader<F> {
             .map_or(Ok(self.next_pts), i64::try_from)
             .map_err(|_| Error::Overflow)?;
         let mut duration = self.format.samples(&header);
-        if F::SEQUENCE_CLOCK_HZ != 0
-            && let Some(track) = self.stream()
-        {
+        if F::SEQUENCE_CLOCK_HZ != 0 {
             duration *= self
                 .format
-                .ticks_per_sample(&header, track.time_base().denominator());
+                .ticks_per_sample(&header, self.packet_time_base.denominator());
         }
         let (extra, then) = unit.after.then();
         if let Some(seeking) = self.seeking.as_mut()
@@ -1269,18 +1271,16 @@ impl<F: Format> Reader<F> {
             self.phase = Phase::Frame(cut);
             return Ok(Flow::Wait(Wait::Yield));
         };
-        // A separate time base grew the reader and cost 0.193% on six-channel FLAC.
-        let track = self.stream();
-        debug_assert!(track.is_some(), "the frame phase requires an open stream");
-        let Some(track) = track else {
-            return Ok(Flow::Wait(Wait::End));
-        };
+        debug_assert!(
+            self.opened.is_some(),
+            "the frame phase requires an open stream"
+        );
         let packet = Packet {
             data,
             offset,
             pts,
             duration,
-            time_base: track.time_base(),
+            time_base: self.packet_time_base,
             trim: self.format.trim(pts, &header),
             complete: unit.complete,
         };
