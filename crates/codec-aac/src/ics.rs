@@ -3,7 +3,9 @@
 
 use crate::error::{DecodeError, Feature, Result};
 use crate::huffman::{FAST_BITS, SpectralBook, books, fast_field};
-use crate::tables::*;
+use crate::tables::{
+    MAX_LTP_LONG_SFB, PRED_SFB_MAX, TNS_MAX_BANDS_LONG, TNS_MAX_BANDS_SHORT, swb_long, swb_short,
+};
 use core::num::NonZeroU8;
 use std::sync::LazyLock;
 use triergon_bitstream::CachedBitReader;

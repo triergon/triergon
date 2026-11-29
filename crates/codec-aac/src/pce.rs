@@ -83,7 +83,7 @@ impl<T, const N: usize> std::ops::DerefMut for List<T, N> {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct Pce {
     pub(crate) tag: u8,
-    pub(crate) object_type: u8,
+    pub(crate) profile: u8,
     pub(crate) frequency_index: u8,
     pub(crate) front: List<PceElement, 15>,
     pub(crate) side: List<PceElement, 15>,
@@ -105,7 +105,7 @@ fn read_elements(br: &mut CachedBitReader<'_>, n: usize) -> List<PceElement, 15>
 pub(crate) fn parse_pce(br: &mut CachedBitReader<'_>, align_base: usize) -> Result<Pce> {
     let mut p = Pce {
         tag: br.read(4) as u8,
-        object_type: br.read(2) as u8,
+        profile: br.read(2) as u8,
         frequency_index: br.read(4) as u8,
         ..Default::default()
     };

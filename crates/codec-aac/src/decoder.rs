@@ -488,7 +488,7 @@ impl Core {
                 frequency_index,
             )));
         }
-        if program.object_type != ObjectType::Lc as u8 - 1
+        if ObjectType::from_code(program.profile + 1) != Ok(ObjectType::Lc)
             || program.frequency_index != frequency_index
         {
             return Err(DecodeError::Invalid("raw AAC program profile or rate"));
