@@ -1,9 +1,9 @@
 //! A four-byte-start-code AVC feed, over complete length-prefixed samples.
-use crate::nal::annexb::{START_CODE, SampleScan, add_nal_bytes};
+use crate::nal::annexb::{START_CODE, SampleScan, add_nal_bytes, sample_nals};
 use crate::{
     BuildStep,
     avc::{AvcConfigArrayKind, AvcConfigNal, AvcConfiguration},
-    nal::{Codec, split_length_prefixed},
+    nal::Codec,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Result, WorkBudget};
@@ -82,13 +82,20 @@ impl AvcAnnexBAccessUnit<'_> {
     /// Iterating rereads only the length fields; it allocates and copies nothing.
     #[inline]
     pub fn segments(&self) -> impl Iterator<Item = &[u8]> {
-        AnnexBSegments {
-            configuration: self.idr.then_some(&self.config.record),
-            parameter_index: 0,
-            sample: self.sample,
-            length_width: usize::from(self.config.record.sample_length_size().bytes()),
-            pending_payload: None,
-        }
+        let parameters = self
+            .idr
+            .then_some(self.config)
+            .into_iter()
+            .flat_map(|config| {
+                config
+                    .record
+                    .nals()
+                    .filter(parameter_set)
+                    .map(|nal| nal.source_bytes())
+            });
+        parameters
+            .chain(self.source_nals())
+            .flat_map(|nal| [START_CODE.as_slice(), nal])
     }
 
     /// The configuration the job was created with.
@@ -98,55 +105,7 @@ impl AvcAnnexBAccessUnit<'_> {
 
     /// The sample's NAL units without their length fields, in sample order.
     pub fn source_nals(&self) -> impl Iterator<Item = &[u8]> {
-        let width = usize::from(self.config.record.sample_length_size().bytes());
-        let mut rest = self.sample;
-        std::iter::from_fn(move || {
-            let (nal, tail) = split_length_prefixed(rest, width)?;
-            rest = tail;
-            Some(nal)
-        })
-    }
-}
-
-struct AnnexBSegments<'a> {
-    configuration: Option<&'a AvcConfiguration>,
-    parameter_index: usize,
-    sample: &'a [u8],
-    length_width: usize,
-    pending_payload: Option<&'a [u8]>,
-}
-
-impl<'a> AnnexBSegments<'a> {
-    fn next_parameter_set(&mut self) -> Option<&'a [u8]> {
-        let record = self.configuration?;
-        while let Some(nal) = record.nal(self.parameter_index) {
-            self.parameter_index += 1;
-            if parameter_set(&nal) {
-                return Some(nal.source_bytes());
-            }
-        }
-        self.configuration = None;
-        None
-    }
-}
-
-impl<'a> Iterator for AnnexBSegments<'a> {
-    type Item = &'a [u8];
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(payload) = self.pending_payload.take() {
-            return Some(payload);
-        }
-        let payload = if let Some(nal) = self.next_parameter_set() {
-            nal
-        } else {
-            let (nal, tail) = split_length_prefixed(self.sample, self.length_width)?;
-            self.sample = tail;
-            nal
-        };
-        self.pending_payload = Some(payload);
-        Some(&START_CODE)
+        sample_nals(self.sample, self.config.record.sample_length_size())
     }
 }
 

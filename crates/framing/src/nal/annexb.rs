@@ -275,3 +275,15 @@ pub(crate) fn add_nal_bytes(bytes: usize, payload: usize) -> Result<usize> {
         .and_then(|n| n.checked_add(payload))
         .ok_or(Error::Overflow)
 }
+
+pub(crate) fn sample_nals(
+    mut rest: &[u8],
+    width: super::LengthSize,
+) -> impl Iterator<Item = &[u8]> {
+    let width = usize::from(width.bytes());
+    std::iter::from_fn(move || {
+        let (nal, tail) = super::split_length_prefixed(rest, width)?;
+        rest = tail;
+        Some(nal)
+    })
+}

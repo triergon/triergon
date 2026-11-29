@@ -1,10 +1,10 @@
 //! A four-byte-start-code HEVC feed over complete length-prefixed samples.
-use crate::nal::annexb::{START_CODE, SampleScan, add_nal_bytes};
+use crate::nal::annexb::{START_CODE, SampleScan, add_nal_bytes, sample_nals};
 use crate::{
     BuildStep,
     avc::AvcAnnexBLimits,
     hevc::{HvcConfigNal, HvcConfiguration, PPS, VPS},
-    nal::{Codec, split_length_prefixed},
+    nal::Codec,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Result, WorkBudget};
@@ -115,13 +115,7 @@ impl HevcAnnexBAccessUnit<'_> {
 
     /// The sample's NAL units without their length fields, in sample order.
     pub fn source_nals(&self) -> impl Iterator<Item = &[u8]> {
-        let width = usize::from(self.config.record.sample_length_size().bytes());
-        let mut rest = self.sample;
-        std::iter::from_fn(move || {
-            let (nal, tail) = split_length_prefixed(rest, width)?;
-            rest = tail;
-            Some(nal)
-        })
+        sample_nals(self.sample, self.config.record.sample_length_size())
     }
 }
 
