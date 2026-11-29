@@ -937,7 +937,7 @@ impl TsEngine {
         c: &AtomicBool,
         storage: &mut T::Storage,
     ) -> Result<T> {
-        // Projecting clocks inside take_if increases gated TS program counts by up to 25.175%.
+        // Taking the clocked event in place raises TS program instruction counts by up to 14.578%.
         let event = self
             .pending
             .as_ref()
