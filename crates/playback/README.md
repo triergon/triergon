@@ -317,11 +317,11 @@ physical end, or as an unsupported layout once the source passes its start.
 **MPEG-TS.** `compat::pes::open` selects PIDs of one TS188 program.
 Private stream type `0x06` is audio only after explicit AC-3/E-AC-3 or DVB
 admission, and a subtitle track when a DVB namespace names DVB subtitling or
-teletext; stream type `0x90` (PGS) is a subtitle track. M2TS prefix startup (`compat::pes::startup::Startup::new_m2ts_prefix`) needs an
-8 KiB input window. The bound input opens one registered PID with
-`BoundInput::into_player`, or a selected program with
-`BoundInput::into_program_player`. Selected PIDs share the same startup context
-and demux clock through physical EOF, with original 192-byte carrier offsets.
+teletext. Stream type `0x90` (PGS) is a subtitle track. M2TS prefix startup
+(`compat::pes::startup::Startup::new_m2ts_prefix`) needs an 8 KiB input window.
+Open the selected program and its PIDs with `BoundInput::into_player`.
+The PIDs share the startup context and demux clock through physical EOF,
+with original 192-byte carrier offsets.
 The DVB demux PES parser caps a continued segment at
 65,536 bytes. PES outputs reuse their payload storage's budget handle, which
 remains valid while a caller retains an output after closing the player.
