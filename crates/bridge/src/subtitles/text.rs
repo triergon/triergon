@@ -397,14 +397,14 @@ impl TextBridge {
         let source = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("text copy source"))?;
+            .ok_or(Error::Internal("text copy source"))?;
         let Record::Matroska(packet) = &source.record else {
-            return Err(Error::Invalid("text copy kind"));
+            return Err(Error::Internal("text copy kind"));
         };
         let stage = self
             .copy
             .as_mut()
-            .ok_or(Error::Invalid("text copy stage"))?;
+            .ok_or(Error::Internal("text copy stage"))?;
         if !stage.scanned {
             if !work.try_charge(1) {
                 return Ok(());
@@ -458,7 +458,7 @@ impl TextBridge {
                 .group
                 .as_ref()
                 .and_then(|group| group.additions().nth(index))
-                .ok_or(Error::Invalid("text addition"))?
+                .ok_or(Error::Internal("text addition"))?
                 .data();
             if data.len() > self.limits.max_addition_bytes {
                 return Err(Error::Limit {
@@ -479,13 +479,16 @@ impl TextBridge {
         let configuration = self
             .configuration
             .as_ref()
-            .ok_or(Error::Invalid("text init"))?;
+            .ok_or(Error::Internal("text init"))?;
         let timing = packet.packet.timing.source()?;
         let sequence = self.sequence.checked_add(1).ok_or(Error::Overflow)?;
         let input = Input {
             format: stage.mapping.format,
             encoding: stage.mapping.encoding,
-            payload: stage.payload.take().ok_or(Error::Invalid("text payload"))?,
+            payload: stage
+                .payload
+                .take()
+                .ok_or(Error::Internal("text payload"))?,
             codec_id: Some(configuration.codec.clone()),
             codec_private: Some(configuration.private.clone()),
             charset_label: None,
@@ -545,7 +548,7 @@ impl TextBridge {
                 source: self
                     .pending
                     .as_ref()
-                    .ok_or(Error::Invalid("text event without source"))?
+                    .ok_or(Error::Internal("text event without source"))?
                     .clone(),
                 cue,
             }),
@@ -559,26 +562,14 @@ impl TextBridge {
     #[cold]
     #[inline(never)]
     fn refuse(&mut self, error: Error) -> Result<TextStep> {
-        let invariant = matches!(
+        let fault = matches!(
             error,
-            Error::Invalid(
-                "text copy source"
-                    | "text copy kind"
-                    | "text copy stage"
-                    | "text init"
-                    | "text addition"
-                    | "text payload"
-            )
+            Error::Invalid(_)
+                | Error::Truncated
+                | Error::Overflow
+                | Error::Limit { .. }
+                | Error::Policy(_)
         );
-        let fault = !invariant
-            && matches!(
-                error,
-                Error::Invalid(_)
-                    | Error::Truncated
-                    | Error::Overflow
-                    | Error::Limit { .. }
-                    | Error::Policy(_)
-            );
         let Some(source) = self.pending.take_if(|_| fault) else {
             return Err(error);
         };

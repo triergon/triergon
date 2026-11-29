@@ -174,14 +174,13 @@ impl PesBinding {
                 maximum: self.packet_limit,
             });
         }
-        // Taking the event and rebuilding refusals out of line raises subtitle counts by up to 0.83%.
         let (pts, dts) = (*source_pts, *source_dts);
         let Some(Event::Ts(TsEvent {
             source: TraceEvent::Pes(pes),
             ..
         })) = mailbox.take().map(Output::into_event)
         else {
-            unreachable!("validated PES event")
+            return Err(Error::Internal("validated TS bridge PES disappeared"));
         };
         self.clock_epoch = Some(pes.epochs.clock);
         Ok(Some(Taken::Pes(TakenPes { pes, pts, dts })))

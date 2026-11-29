@@ -59,7 +59,11 @@ impl MatroskaDvbPacket {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<MatroskaDvbStep<'d>> {
-        let facts = self.packet.source.as_ref().ok_or(Error::SourceMismatch)?;
+        let facts = self
+            .packet
+            .source
+            .as_ref()
+            .ok_or(Error::Internal("Matroska DVB packet source"))?;
         let pts = facts
             .timing()
             .pts
