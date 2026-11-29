@@ -550,6 +550,8 @@ struct TrackBuild {
     phase: TrackBuildPhase,
 }
 
+type TrackHeaderReader = fn(&BoxView, &BoxView, &BoxView) -> Result<TrackHeader>;
+
 struct TrackIndexing<'a> {
     part: &'a mut Parts,
     tracks: &'a mut BudgetVec<MovieTrack>,
@@ -559,7 +561,7 @@ struct TrackIndexing<'a> {
     pool: &'a Budget,
     limits: Limits,
     timing_policy: TimingRunPolicy,
-    recovery: bool,
+    recovery: Option<TrackHeaderReader>,
 }
 
 impl TrackIndexing<'_> {
@@ -580,7 +582,7 @@ impl TrackIndexing<'_> {
                 self.limits,
                 self.timing_policy,
             )?;
-            if self.recovery {
+            if self.recovery.is_some() {
                 builder.allow_legacy_dependency_flags();
             }
             let dref = p
@@ -663,9 +665,8 @@ impl TrackIndexing<'_> {
         let tkhd = p.tkhd.as_ref().ok_or(Error::Invalid("missing tkhd"))?;
         let mdhd = p.mdhd.as_ref().ok_or(Error::Invalid("missing mdhd"))?;
         let hdlr = p.hdlr.as_ref().ok_or(Error::Invalid("missing hdlr"))?;
-        let header = if self.recovery {
-            crate::compat::mov::field_recovery::RecoveryTrackHeader::parse(tkhd, mdhd, hdlr)?
-                .into_source()
+        let header = if let Some(read) = self.recovery {
+            read(tkhd, mdhd, hdlr)?
         } else {
             TrackHeader::parse(tkhd, mdhd, hdlr)?
         };
@@ -860,12 +861,12 @@ enum TrafStage {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 enum OpenMode {
     Complete,
     Progressive,
-    Recovery,
+    Recovery(TrackHeaderReader),
 }
 
 #[derive(Debug)]
@@ -961,10 +962,12 @@ impl MovieOpen {
         }
     }
 
-    /// Opens with terminal media declarations preserved and legacy QuickTime
-    /// data handlers and dependency flags admitted. Limits are as in [`Self::new`].
-    pub fn new_recovery(input: &InputCursor, limits: OpenLimits) -> Result<Self> {
-        Self::new_inner(input, limits, OpenMode::Recovery)
+    pub(crate) fn with_recovery(
+        input: &InputCursor,
+        limits: OpenLimits,
+        read_header: TrackHeaderReader,
+    ) -> Result<Self> {
+        Self::new_inner(input, limits, OpenMode::Recovery(read_header))
     }
 
     fn new_inner(input: &InputCursor, limits: OpenLimits, mode: OpenMode) -> Result<Self> {
@@ -977,7 +980,11 @@ impl MovieOpen {
             return Err(Error::Invalid("MP4 adapter open limits"));
         }
         let pool = input.budget().clone();
-        let reader = box_reader(input, limits.metadata_bytes, mode == OpenMode::Recovery)?;
+        let reader = box_reader(
+            input,
+            limits.metadata_bytes,
+            matches!(mode, OpenMode::Recovery(_)),
+        )?;
         Ok(Self {
             stage: OpenStage::Roots {
                 reader,
@@ -1063,13 +1070,14 @@ impl MovieOpen {
                                         maximum: data.limits.roots,
                                     });
                                 }
-                                if data.mode == OpenMode::Progressive && data.moov.is_none() {
+                                if matches!(data.mode, OpenMode::Progressive) && data.moov.is_none()
+                                {
                                     return Err(Error::Unsupported(
                                         "progressive MP4 needs front metadata",
                                     ));
                                 }
                                 if let Some(moov) = data.moov.as_ref().filter(|_| {
-                                    data.mode == OpenMode::Progressive
+                                    matches!(data.mode, OpenMode::Progressive)
                                         || !input.capabilities().random_access
                                 }) {
                                     let terminal = if h.size.is_none() {
@@ -1120,7 +1128,7 @@ impl MovieOpen {
                                     *reader = box_reader(
                                         input,
                                         data.limits.metadata_bytes,
-                                        data.mode == OpenMode::Recovery,
+                                        matches!(data.mode, OpenMode::Recovery(_)),
                                     )?;
                                     Ok(OpenStep::Yield)
                                 }
@@ -1152,7 +1160,10 @@ impl MovieOpen {
                             pool: &data.pool,
                             limits: data.limits.format,
                             timing_policy: data.timing_policy,
-                            recovery: data.mode == OpenMode::Recovery,
+                            recovery: match data.mode {
+                                OpenMode::Recovery(read) => Some(read),
+                                _ => None,
+                            },
                         }
                         .poll(w);
                     }
@@ -1178,7 +1189,7 @@ impl MovieOpen {
                             |id| fragment_defaults(trex, id),
                             &data.pool,
                             data.limits.format,
-                            data.mode == OpenMode::Recovery,
+                            matches!(data.mode, OpenMode::Recovery(_)),
                             w,
                         )? {
                             *walk = None;
@@ -1211,7 +1222,7 @@ impl MovieOpen {
         let data = &mut self.data;
         Ok(Movie {
             read_scope: data.read_scope,
-            recovery: data.mode == OpenMode::Recovery,
+            recovery: matches!(data.mode, OpenMode::Recovery(_)),
             source: input.source(),
             generation: input.generation(),
             source_length: input.capabilities().length,
@@ -1240,7 +1251,7 @@ impl OpenData {
             &self.pool,
             self.limits,
             self.brand,
-            self.mode == OpenMode::Recovery,
+            matches!(self.mode, OpenMode::Recovery(_)),
         )
     }
 
@@ -1298,7 +1309,7 @@ impl OpenData {
                 "open MDAT startup needs front movie before media",
             ));
         }
-        let end = if self.mode == OpenMode::Recovery
+        let end = if matches!(self.mode, OpenMode::Recovery(_))
             && input.capabilities().random_access
             && self.moov.is_some()
         {

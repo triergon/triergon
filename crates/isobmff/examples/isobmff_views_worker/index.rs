@@ -194,7 +194,8 @@ impl Source<'_> {
 
     fn open(&self, input: &mut InputCursor, recovery: bool) -> triergon_core::Result<Movie> {
         let mut job = if recovery {
-            let mut job = MovieOpen::new_recovery(input, OpenLimits::default())?;
+            let mut job =
+                triergon_isobmff::compat::mov::recovery::open_movie(input, OpenLimits::default())?;
             job.set_timing_policy(TimingRunPolicy::BoundedPrefix);
             job
         } else {

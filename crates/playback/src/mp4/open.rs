@@ -82,7 +82,11 @@ impl<S: Source> Mp4Open<S> {
     /// admits media declared outside the source, truncated or in a zero timescale,
     /// which that view recovers as FFmpeg does. [`Self::new`] refuses such media.
     pub fn new_recovery(selected: SelectedInput<S>, limits: OpenLimits) -> Result<Self> {
-        Self::open_selected(selected, limits, MovieOpen::new_recovery)
+        Self::open_selected(
+            selected,
+            limits,
+            triergon_isobmff::compat::mov::recovery::open_movie,
+        )
     }
 
     #[inline]

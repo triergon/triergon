@@ -13,7 +13,7 @@ use triergon_isobmff::{
         pcm::{PcmCursor, PcmLimits, PcmPacket, PcmReader, PcmStream},
     },
     config::{ConfigurationLimits, check_dts_core_description},
-    open::{Movie, MovieOpen, OpenLimits, OpenStep},
+    open::{Movie, OpenLimits, OpenStep},
     payload::SampleReader,
     quicktime::{PcmEncoding, PcmSampleReader, SoundDescriptionV0},
 };
@@ -84,7 +84,8 @@ impl Source<'_> {
     }
 
     fn open(self, input: &mut InputCursor, cancel: &AtomicBool) -> triergon_core::Result<Movie> {
-        let mut open = MovieOpen::new_recovery(input, OpenLimits::default())?;
+        let mut open =
+            triergon_isobmff::compat::mov::recovery::open_movie(input, OpenLimits::default())?;
         loop {
             match open.advance(input, &mut WorkBudget::new(self.quantum), cancel)? {
                 OpenStep::Ready => return open.finish(input),

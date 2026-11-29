@@ -27,6 +27,18 @@ mod direct;
 pub use description::*;
 pub use direct::*;
 
+/// Opens a whole movie with terminal media declarations preserved and legacy QuickTime
+/// data handlers, dependency flags and a zero media timescale admitted. Shares the
+/// limits and polling contract of [`crate::open::MovieOpen::new`].
+pub fn open_movie(
+    input: &triergon_core::InputCursor,
+    limits: crate::open::OpenLimits,
+) -> Result<crate::open::MovieOpen> {
+    crate::open::MovieOpen::with_recovery(input, limits, |tkhd, mdhd, hdlr| {
+        RecoveryTrackHeader::parse(tkhd, mdhd, hdlr).map(RecoveryTrackHeader::into_source)
+    })
+}
+
 /// Builds a [`RunRecoveryTable`] from an `stbl` box whose runs overrun its sample count, as
 /// FFmpeg's MOV demuxer reads it: `stts` and `ctts` runs past the last sample are not read.
 /// An `stts` that stops one sample short is completed: its sums give the last sample's

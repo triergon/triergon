@@ -17,7 +17,7 @@ use triergon_isobmff::{
     },
     index::{SegmentIndex, TrackFragmentRandomAccess},
     movie::EntryLayout,
-    open::{MovieOpen, OpenLimits, OpenStep},
+    open::{OpenLimits, OpenStep},
     reference_trace::mov::{
         diagnostics::{DiagnosticKind, PrivateDiagnosticJob},
         fragment_clock::{FragmentClockProfile, check_signed_decode_runs},
@@ -544,7 +544,8 @@ fn receiver(input: &[u8], window: usize, quantum: u64, out: &mut Output<'_, '_>)
     let pool = Budget::new(32 << 20)?;
     let cancel = AtomicBool::new(false);
     let mut reader = input_cursor(&pool, input.len() as u64, window)?;
-    let mut open = MovieOpen::new_recovery(&reader, OpenLimits::default())?;
+    let mut open =
+        triergon_isobmff::compat::mov::recovery::open_movie(&reader, OpenLimits::default())?;
     let movie = loop {
         match open.advance(&mut reader, &mut WorkBudget::new(quantum), &cancel)? {
             OpenStep::Ready => break open.finish(&reader)?,
