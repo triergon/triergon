@@ -1,5 +1,6 @@
 //! Access units for explicitly selected TS AAC ADTS carriage (PMT stream type
 //! 0x0f). PES boundaries are transport boundaries, even inside an ADTS header.
+use crate::Life;
 use crate::pes::{PesRule, admit, clock_describes, pes_time};
 use std::{
     num::NonZeroU32,
@@ -175,9 +176,7 @@ pub struct HlsAac {
     header: Option<FrameHeader>,
     duration: Option<(u32, Time)>,
     frame: BudgetVec<u8>,
-    // Combining the AVC and AAC EOF flags with their errors raises gated progressive counts by 0.144%.
-    eof: bool,
-    failure: Option<Error>,
+    life: Life,
     spent: SpentLists,
 }
 
@@ -211,8 +210,7 @@ impl HlsAac {
             header: None,
             duration: None,
             frame: BudgetVec::new(pool),
-            eof: false,
-            failure: None,
+            life: Life::Open,
             spent: SpentLists::default(),
         })
     }
@@ -243,10 +241,10 @@ impl HlsAac {
         mailbox: &mut Option<P>,
         clock: &DemuxTimeView,
     ) -> Result<bool> {
-        if let Some(error) = self.failure {
+        if let Life::Failed(error) = self.life {
             return Err(error);
         }
-        if self.eof {
+        if matches!(self.life, Life::Ending) {
             return Err(Error::Invalid("HLS AAC input after EOF"));
         }
         if self.pending.is_some() {
@@ -302,7 +300,9 @@ impl HlsAac {
 
     /// Signal logical EOF, after the last PES was accepted. Poll to drain it.
     pub fn finish(&mut self) {
-        self.eof = true;
+        if matches!(self.life, Life::Open) {
+            self.life = Life::Ending;
+        }
     }
 
     /// At most one output. Backpressure/allocation errors keep the staged
@@ -313,7 +313,7 @@ impl HlsAac {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<HlsAacFrame>> {
-        if let Some(error) = self.failure {
+        if let Life::Failed(error) = self.life {
             return Err(error);
         }
         let result = self.advance(work, cancel);
@@ -327,7 +327,7 @@ impl HlsAac {
     #[cold]
     fn fail(&mut self, error: Error) {
         if !matches!(error, Error::Backpressure { .. } | Error::Allocation) {
-            self.failure = Some(error);
+            self.life = Life::Failed(error);
             self.pending = None;
             self.frame = BudgetVec::new(&self.pool);
         }
@@ -358,7 +358,7 @@ impl HlsAac {
             }
 
             let Some(input) = &mut self.pending else {
-                return match (self.eof, self.prefix_used) {
+                return match (matches!(self.life, Life::Ending), self.prefix_used) {
                     (false, _) => Ok(AssemblyStep::NeedPayload),
                     (true, 0) => Ok(AssemblyStep::Finished),
                     (true, _) => Err(Error::Truncated),

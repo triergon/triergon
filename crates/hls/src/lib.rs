@@ -27,6 +27,14 @@ mod transport;
 // Identity of the elementary bytes assembled from PES payloads.
 const ELEMENTARY_SOURCE: triergon_core::SourceId = triergon_core::SourceId(0);
 
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+enum Life {
+    Open,
+    Ending,
+    Failed(triergon_core::Error),
+}
+
 /// Progress of a source reader, with output `T` and completion payload `E`.
 #[derive(Debug)]
 pub enum ReaderStep<T, E = ()> {

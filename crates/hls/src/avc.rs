@@ -2,6 +2,7 @@
 //! H.222.0 §2.14.1 supplies the delimiter contract. Annex B and the RBSP
 //! prefixes used for active SPS/PPS resolution follow H.264 §7.3 and Annex B.
 
+use crate::Life;
 use crate::pes::{PesRule, admit, clock_describes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, WorkBudget};
@@ -255,9 +256,7 @@ pub struct AvcTsReader {
     sps: BudgetVec<ParameterSet<AvcRaster>>,
     pps: BudgetVec<ParameterSet<u8>>,
     allow_startup_sei: bool,
-    // Combining the AVC and AAC EOF flags with their errors raises gated progressive counts by 0.144%.
-    ended: bool,
-    failure: Option<Error>,
+    life: Life,
     spent: SpentLists,
 }
 
@@ -302,8 +301,7 @@ impl AvcTsReader {
             sps: BudgetVec::new(pool),
             pps: BudgetVec::new(pool),
             allow_startup_sei: false,
-            ended: false,
-            failure: None,
+            life: Life::Open,
             spent: SpentLists::default(),
         })
     }
@@ -344,10 +342,10 @@ impl AvcTsReader {
         mailbox: &mut Option<P>,
         clock: &DemuxTimeView,
     ) -> Result<bool> {
-        if let Some(error) = self.failure {
+        if let Life::Failed(error) = self.life {
             return Err(error);
         }
-        if self.ended {
+        if matches!(self.life, Life::Ending) {
             return Err(Error::Invalid("AVC TS input after EOF"));
         }
         if self.pending_pes.is_some() {
@@ -432,7 +430,9 @@ impl AvcTsReader {
 
     /// Seal only after definitive segment EOF. Already provided bytes drain.
     pub fn finish(&mut self) {
-        self.ended = true;
+        if matches!(self.life, Life::Open) {
+            self.life = Life::Ending;
+        }
     }
 
     /// Assembles the pushed bytes within `work`. Fails with `Truncated` when the input
@@ -443,7 +443,7 @@ impl AvcTsReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<AvcTsAccessUnit>> {
-        if let Some(error) = self.failure {
+        if let Life::Failed(error) = self.life {
             return Err(error);
         }
         let step = self.advance(work, cancel);
@@ -457,7 +457,7 @@ impl AvcTsReader {
     #[cold]
     fn fail(&mut self, error: Error) {
         if !matches!(error, Error::Allocation | Error::Backpressure { .. }) {
-            self.failure = Some(error);
+            self.life = Life::Failed(error);
             self.pending_pes = None;
             self.bytes = BudgetVec::new(&self.pool);
             self.sps = BudgetVec::new(&self.pool);
@@ -604,7 +604,7 @@ impl AvcTsReader {
                     continue;
                 }
             }
-            if !self.ended {
+            if !matches!(self.life, Life::Ending) {
                 return Ok(AssemblyStep::NeedPayload);
             }
             if self.prefix.is_some() || (self.unit.is_none() && !self.bytes.is_empty()) {
