@@ -248,9 +248,9 @@ impl TrackExtensionsJob {
     /// Parses within `work`: [`Step::Yield`] when the budget runs out,
     /// [`Step::Backpressure`] when the pool is full, then [`Step::Ready`] with the
     /// extensions, repeated on later calls. Fails with [`Error::Invalid`] for
-    /// duplicate or malformed children, [`Error::Policy`] beyond
-    /// `Limits::metadata_nodes` mappings and [`Error::Cancelled`]; a failed job only
-    /// fails again.
+    /// malformed children, [`Error::Policy`] when mappings and their unrecognized
+    /// fields together exceed `Limits::metadata_nodes`, and [`Error::Cancelled`].
+    /// A failed job requires replacement.
     pub fn step(
         &mut self,
         work: &mut WorkBudget,
@@ -325,9 +325,7 @@ impl TrackExtensionsJob {
                                 }
                             }
                             BLOCK_ADDITION_MAPPING => {
-                                if self.mappings.len() >= self.limit {
-                                    return Err(Error::Policy("track mapping descriptors"));
-                                }
+                                self.check_descriptor_limit(0)?;
                                 self.record = Some(Mapping {
                                     span,
                                     value: None,
@@ -386,14 +384,7 @@ impl TrackExtensionsJob {
                                 record.extra.get_or_insert(span);
                             }
                             _ => {
-                                let count = self
-                                    .mappings
-                                    .len()
-                                    .checked_add(self.unknown.len())
-                                    .ok_or(Error::Overflow)?;
-                                if count >= self.limit {
-                                    return Err(Error::Policy("track mapping descriptors"));
-                                }
+                                self.check_descriptor_limit(1)?;
                                 self.pending = Some(Unknown {
                                     mapping: self.mappings.len(),
                                     id: child.id,
@@ -481,6 +472,19 @@ impl TrackExtensionsJob {
             }
         }
     }
+
+    fn check_descriptor_limit(&self, pending_mappings: usize) -> Result<()> {
+        let count = self
+            .mappings
+            .len()
+            .checked_add(self.unknown.len())
+            .and_then(|count| count.checked_add(pending_mappings))
+            .ok_or(Error::Overflow)?;
+        if count >= self.limit {
+            return Err(Error::Policy("track mapping descriptors"));
+        }
+        Ok(())
+    }
 }
 impl crate::storage::usage::Storage for TrackExtensions {
     fn storage_slots(&self) -> Result<usize> {
@@ -499,3 +503,6 @@ impl crate::storage::usage::Storage for TrackExtensions {
 crate::storage::usage::storage!(TrackExtensionsJob, |s| [
     s.raw, s.mappings, s.unknown, s.text, s.result
 ]);
+
+#[cfg(test)]
+mod tests;
