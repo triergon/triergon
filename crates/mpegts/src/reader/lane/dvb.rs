@@ -1,5 +1,8 @@
 //! DVB subtitle PES envelopes (EN 300 743, §§6.2 and 7.2).
-use super::{Piece, SpanCursor, pes_storage::Storage};
+use super::{
+    Piece, SpanCursor,
+    pes_storage::{Storage, freeze_copy},
+};
 use crate::pes::{Pes, stream_id};
 use crate::reader::{DvbSubtitleTailPolicy, DvbSubtitleUnit};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -279,12 +282,6 @@ impl Envelope {
         if !work.try_charge(1) {
             return Ok(None);
         }
-        match std::mem::replace(buffer, BudgetVec::new(pool)).freeze() {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) => {
-                *buffer = error.value;
-                Err(error.error)
-            }
-        }
+        freeze_copy(buffer).map(Some)
     }
 }

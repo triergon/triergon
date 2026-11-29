@@ -170,14 +170,7 @@ impl<const HEADER_BYTES: usize, Header: Copy> Reader<HEADER_BYTES, Header> {
                 Step::Backpressure(never) => match never {},
             }
         }
-        let buffer = BudgetVec::new(self.buffer.budget());
-        let bytes = match std::mem::replace(&mut self.buffer, buffer).freeze() {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.buffer = error.value;
-                return Err(error.error);
-            }
-        };
+        let bytes = super::pes_storage::freeze_copy(&mut self.buffer)?;
         let offset = self.input.position() - size as u64;
         self.used = 0;
         self.frame = None;

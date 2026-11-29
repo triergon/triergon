@@ -6,6 +6,16 @@ use crate::reader::{PayloadSource, PesSource};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
+/// Freeze a completed copy, restoring its buffer if the shared owner cannot be allocated.
+#[inline(always)]
+pub(super) fn freeze_copy(buffer: &mut BudgetVec<u8>) -> Result<Bytes> {
+    let empty = BudgetVec::new(buffer.budget());
+    std::mem::replace(buffer, empty).freeze().map_err(|error| {
+        *buffer = error.value;
+        error.error
+    })
+}
+
 // Count each allocation pinned by this PES once, regardless of its slice count.
 // Other pool reservations can still cause retryable backpressure.
 pub(super) struct Storage(BackingAudit);

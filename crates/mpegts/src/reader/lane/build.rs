@@ -238,14 +238,7 @@ impl Build {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        let empty = BudgetVec::new(buffer.budget());
-        match std::mem::replace(buffer, empty).freeze() {
-            Ok(bytes) => self.bytes = Some(bytes),
-            Err(error) => {
-                *buffer = error.value;
-                return Err(error.error);
-            }
-        }
+        self.bytes = Some(pes_storage::freeze_copy(buffer)?);
         Ok(true)
     }
 }

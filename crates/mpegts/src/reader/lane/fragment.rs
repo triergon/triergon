@@ -318,13 +318,6 @@ impl Incomplete {
         if !work.try_charge(1) {
             return Ok(None);
         }
-        let empty = BudgetVec::new(self.buffer.budget());
-        match std::mem::replace(&mut self.buffer, empty).freeze() {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) => {
-                self.buffer = error.value;
-                Err(error.error)
-            }
-        }
+        pes_storage::freeze_copy(&mut self.buffer).map(Some)
     }
 }
