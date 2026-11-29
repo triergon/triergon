@@ -11,21 +11,13 @@ use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
 use super::from_26_6;
 use super::geometry::Scales;
+use super::layout::Unbroken;
 use crate::{WrapStyle, charge};
 
 const SPACE: u32 = b' ' as u32;
 const NEWLINE: u32 = b'\n' as u32;
 
-/// What wrapping reads of an event's characters, by index.
-pub(super) trait WrapText {
-    fn len(&self) -> usize;
-    fn symbol(&self, i: usize) -> u32;
-    /// The left and right of character `i`'s own glyph at its pen position
-    /// on one unbroken line, 26.6.
-    fn extent(&self, i: usize) -> (i32, i32);
-    /// Its own glyph's ascent and descent, 26.6, and its border.
-    fn metrics(&self, i: usize) -> (i32, i32, [f64; 2]);
-
+impl Unbroken<'_> {
     fn is_space(&self, i: usize) -> bool {
         matches!(self.symbol(i), SPACE | NEWLINE)
     }
@@ -117,7 +109,7 @@ impl Lines {
     /// `\q1`, then trims and measures the lines.
     pub(super) fn wrap(
         &mut self,
-        chars: &impl WrapText,
+        chars: &Unbroken<'_>,
         wrapping: &Wrapping<'_>,
         work: &mut WorkBudget,
     ) -> Result<()> {
@@ -130,7 +122,7 @@ impl Lines {
 
     /// A hard break after every `\N`, a soft one after the last space
     /// before a character that overflows.
-    fn break_naively(&mut self, chars: &impl WrapText, wrapping: &Wrapping<'_>) -> Result<()> {
+    fn break_naively(&mut self, chars: &Unbroken<'_>, wrapping: &Wrapping<'_>) -> Result<()> {
         let starts = &mut self.starts;
         starts.clear();
         starts
@@ -169,7 +161,7 @@ impl Lines {
     /// Moves soft breaks back by a word while that evens out the two lines
     /// around them; each pass over the text is charged, as breaks only move
     /// back and a pass may move each by one word.
-    fn rebalance(&mut self, chars: &impl WrapText, work: &mut WorkBudget) -> Result<()> {
+    fn rebalance(&mut self, chars: &Unbroken<'_>, work: &mut WorkBudget) -> Result<()> {
         let starts = self.starts.as_mut_slice();
         loop {
             charge(work, chars.len())?;
@@ -215,7 +207,7 @@ impl Lines {
     /// Each line's ascent and descent, the height and the border extents. A
     /// line counts what trimming left of it, or, when that is nothing, all
     /// of it, at half height if it is only a `\n`.
-    fn measure(&mut self, chars: &impl WrapText, wrapping: &Wrapping<'_>) -> Result<()> {
+    fn measure(&mut self, chars: &Unbroken<'_>, wrapping: &Wrapping<'_>) -> Result<()> {
         let scales = wrapping.scales;
         let starts = self.starts.as_slice();
         self.lines.clear();
@@ -271,7 +263,7 @@ impl Lines {
 
 /// The characters of one line left shown: its leading spaces and `\n`s, and
 /// its trailing ones after its first character, are hidden.
-fn shown(chars: &impl WrapText, line: Range<usize>) -> Range<usize> {
+fn shown(chars: &Unbroken<'_>, line: Range<usize>) -> Range<usize> {
     let is_space = |&i: &usize| chars.is_space(i);
     let lead = line.clone().take_while(is_space).count();
     if lead == line.len() {

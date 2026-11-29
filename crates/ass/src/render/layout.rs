@@ -15,7 +15,7 @@ use super::geometry::{Geometry, Scales};
 use super::outlines::{GlyphKey, KeptOutline, Outlines};
 use super::shaping::{Shaped, ShapedGlyph, Shaping};
 use super::text::{Char, Evaluated, Text};
-use super::wrap::{Lines, WrapText, Wrapping};
+use super::wrap::{Lines, Wrapping};
 use crate::{
     EventState, HAlign, Justify, Karaoke, KaraokeGlyph, KaraokeMark, Limits, Margins, Rgba,
     Syllables,
@@ -518,7 +518,7 @@ impl Layout {
 }
 
 /// An event's characters on one unbroken line, as wrapping reads them.
-struct Unbroken<'a> {
+pub(super) struct Unbroken<'a> {
     text: &'a Text,
     shaped: &'a Shaped,
     glyphs: &'a [LaidGlyph],
@@ -530,23 +530,23 @@ impl Unbroken<'_> {
     fn own(&self, i: usize) -> &LaidGlyph {
         &self.glyphs[self.shaped.clusters[i].glyphs.start]
     }
-}
 
-impl WrapText for Unbroken<'_> {
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.pens.len()
     }
 
-    fn symbol(&self, i: usize) -> u32 {
+    pub(super) fn symbol(&self, i: usize) -> u32 {
         self.text.chars()[i].symbol
     }
 
-    fn extent(&self, i: usize) -> (i32, i32) {
+    /// The left and right of the character’s glyph at its pen position, in 26.6.
+    pub(super) fn extent(&self, i: usize) -> (i32, i32) {
         let (own, pen) = (self.own(i), self.pens[i]);
         (own.x_min.wrapping_add(pen), own.x_max.wrapping_add(pen))
     }
 
-    fn metrics(&self, i: usize) -> (i32, i32, [f64; 2]) {
+    /// The ascent and descent of the character’s glyph in 26.6, and its border.
+    pub(super) fn metrics(&self, i: usize) -> (i32, i32, [f64; 2]) {
         let own = self.own(i);
         let border = self.text.style(&self.text.chars()[i]).border;
         (own.asc, own.desc, border)
