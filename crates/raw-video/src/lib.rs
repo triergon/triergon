@@ -11,7 +11,7 @@
 )]
 
 use std::sync::atomic::AtomicBool;
-use triergon_core::source::{Source, SourceOwner, SourceReply};
+use triergon_core::source::{Source, SourceOwner};
 use triergon_core::{Error, Result, SourceLocation, Step, WorkBudget};
 use triergon_framing::nal::{RawAccessUnit, RawAnnexBReader};
 
@@ -106,26 +106,9 @@ fn poll_source<S: Source>(
             Step::NeedInput(request) => request,
             step => return Ok(step),
         };
-        // Matched by value, not handed to `SourceReply::provide_to`: borrowing the reply
-        // changed the register allocation of the worker's inlined read loop (+0.15 to
-        // +0.23% of the instructions of raw Annex B input).
-        match source.poll(&request, work, cancel)? {
-            SourceReply::Pending => return Ok(Step::NeedInput(request)),
-            SourceReply::Data(window) => {
-                reader.provide(&window)?;
-                if window.bytes().is_empty() {
-                    return Ok(Step::NeedInput(request));
-                }
-            }
-            SourceReply::End { source, token } => reader.finish(source, token)?,
-            SourceReply::Failed {
-                source,
-                token,
-                failure,
-            } => {
-                reader.fail(source, token, failure)?;
-                return Err(failure.into());
-            }
+        let reply = source.poll(&request, work, cancel)?;
+        if !reply.provide_to(reader)? {
+            return Ok(Step::NeedInput(request));
         }
     }
 }
