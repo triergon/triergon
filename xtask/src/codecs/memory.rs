@@ -13,7 +13,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::harness::{gate_build, memory, policy, worker};
@@ -27,20 +27,11 @@ const WORK_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The arguments of `codecs memory`.
 pub struct Options {
-    /// The repository: observer, build identity and policy.
-    pub repository: PathBuf,
-    pub candidates: super::Candidates,
-    pub reference: PathBuf,
-    pub workloads: PathBuf,
-    pub root: PathBuf,
-    pub out: PathBuf,
+    pub(super) inputs: super::MeasurementInputs,
     pub pairs: usize,
     pub seed: u64,
-    pub only: Option<String>,
     /// Part I of N (zero-based I): every Nth workload from the Ith.
     pub part: Option<(usize, usize)>,
-    /// Let a gate session stop at an early look (`--no-early-stop` clears it).
-    pub early_stop: bool,
 }
 
 /// The work one unobserved `-memory` run reports: its last stdout line.
@@ -158,40 +149,19 @@ pub fn run_limit(manifest: &Value, target: &str) -> Result<Duration, String> {
 }
 
 pub fn run(options: &Options) -> Result<(), String> {
-    let ceilings = policy::Memory::load(&options.repository)?;
-    let manifest = json::read(&options.workloads)?;
+    let inputs = &options.inputs;
+    let ceilings = policy::Memory::load(&inputs.repository)?;
+    let manifest = json::read(&inputs.workloads)?;
     let limit = run_limit(&manifest, &crate::harness::report::gate_target()?)?;
-    let workloads = manifest
-        .get("workloads")
-        .and_then(Value::as_array)
-        .ok_or("workloads file without workloads")?
-        .to_vec();
-    let parity = super::aac_access_units::measurement_parity(
-        &options.repository,
-        &options.candidates,
-        &options.reference,
-        &options.workloads,
-        &options.root,
-        &manifest,
-    )?;
-    fs::create_dir_all(&options.out).map_err(|e| format!("{}: {e}", options.out.display()))?;
-    let candidates: Vec<&Path> = options
-        .candidates
-        .roles()
-        .into_iter()
-        .map(|(_, worker)| worker)
-        .collect();
-    let refusals =
-        gate_build::workers_refusals(&options.repository, &candidates, &options.reference);
-    for reason in &refusals {
-        println!("no gate result: {reason}");
-    }
+    let workloads = super::MeasurementInputs::workloads(&manifest)?;
+    let parity = inputs.grade_before_measuring(&manifest)?;
+    inputs.create_output()?;
+    let (candidates, refusals) = inputs.build_admission();
     if !gate_platform() {
         println!(
             "no gate result: memory gates are measured on native Linux with glibc, AArch64 or 32-bit ARM"
         );
     }
-    let only: Option<Vec<&str>> = options.only.as_deref().map(|o| o.split(',').collect());
     let mut identity = Value::object([
         (
             "candidate_sha256",
@@ -199,11 +169,11 @@ pub fn run(options: &Options) -> Result<(), String> {
         ),
         (
             "reference_sha256",
-            Value::str(crate::files::sha256(&options.reference)?),
+            Value::str(crate::files::sha256(&inputs.reference)?),
         ),
         (
             "workloads_sha256",
-            Value::str(crate::files::sha256(&options.workloads)?),
+            Value::str(crate::files::sha256(&inputs.workloads)?),
         ),
         ("build_refusals", Value::strings(refusals.clone())),
         ("cpus", gate_build::cpus()),
@@ -212,7 +182,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         ("run_limit_seconds", Value::int(i128::from(limit.as_secs()))),
         ("utc", Value::str(python::utc_now())),
     ]);
-    let by_operation = options
+    let by_operation = inputs
         .candidates
         .by_operation()
         .map(|(operation, worker)| Ok((operation, Value::str(crate::files::sha256(worker)?))))
@@ -228,18 +198,18 @@ pub fn run(options: &Options) -> Result<(), String> {
             fields.push(("parity_sha256".into(), Value::str(&parity.sha256)));
         }
     }
-    write(&options.out.join("identity.json"), &identity)?;
+    write(&inputs.out.join("identity.json"), &identity)?;
     // Every workload's unobserved work first, then the memory of all of them in one
     // collection, side by side, each slot measuring its own copies of the gate
     // build's workers.
     let mut planned = Vec::new();
     for (index, w) in workloads.iter().enumerate() {
         let id = text(w, "id")?;
-        if only.as_ref().is_some_and(|o| !o.contains(&id)) || !in_part(index, options.part) {
+        if !inputs.selected(id) || !in_part(index, options.part) {
             continue;
         }
         let operation = text(w, "operation")?;
-        let input = options.root.join(text(w, "path")?);
+        let input = inputs.root.join(text(w, "path")?);
         let mut record = vec![
             ("id".to_owned(), Value::str(id)),
             ("operation".to_owned(), Value::str(operation)),
@@ -257,8 +227,8 @@ pub fn run(options: &Options) -> Result<(), String> {
             )]))
         } else {
             match (
-                work(options.candidates.of(operation), operation, &input),
-                work(&options.reference, operation, &input),
+                work(inputs.candidates.of(operation), operation, &input),
+                work(&inputs.reference, operation, &input),
             ) {
                 (Ok(candidate), Ok(reference))
                     if crate::harness::diff::equal(&candidate, &reference) =>
@@ -286,7 +256,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         planned.push((w, id, record, input, ready));
     }
     let pairs =
-        memory::Pairs::gate(options.pairs, ceilings.ceiling()).early_stop(options.early_stop);
+        memory::Pairs::gate(options.pairs, ceilings.ceiling()).early_stop(inputs.early_stop);
     let mut jobs = Vec::new();
     let mut collected = Vec::new();
     for (index, (w, _, _, input, ready)) in planned.iter().enumerate() {
@@ -294,14 +264,14 @@ pub fn run(options: &Options) -> Result<(), String> {
             continue;
         };
         let workers = memory::WorkerPaths {
-            candidate: options.candidates.of(text(w, "operation")?),
-            reference: &options.reference,
+            candidate: inputs.candidates.of(text(w, "operation")?),
+            reference: &inputs.reference,
             registered: refusals.is_empty(),
         };
         jobs.push(memory::Job::new(&workers, [input.clone()], move |slot| {
             memory::collect_command(
                 slot,
-                &options.repository,
+                &inputs.repository,
                 workers,
                 input,
                 pairs,
@@ -369,25 +339,15 @@ pub fn run(options: &Options) -> Result<(), String> {
         record.push(("memory".into(), measured));
         record.push(("verdict".into(), verdict));
         write(
-            &options.out.join(format!("{}.json", id.replace('/', "__"))),
+            &inputs.out.join(format!("{}.json", id.replace('/', "__"))),
             &Value::Object(record),
         )?;
         let line = Value::Object(line);
         println!("CODECMEM {}", json::to_python(&line, None));
         summary.push(line);
     }
-    write(&options.out.join("summary.json"), &Value::Array(summary))?;
-    let name = list_name(&options.workloads);
-    let (lines, failed) = super::bounds(&manifest, &name, "memory", &bounds, gate_target()?)?;
-    for line in &lines {
-        println!("{line}");
-    }
-    println!("DONE");
-    measured_all("memory", &unmeasured)?;
-    if failed {
-        return Err(format!("{name} memory: a gated bound failed"));
-    }
-    Ok(())
+    write(&inputs.out.join("summary.json"), &Value::Array(summary))?;
+    inputs.finish(&manifest, "memory", &bounds, &unmeasured)
 }
 
 /// A workload list's name, from its file: `workloads` or `file-workloads`.

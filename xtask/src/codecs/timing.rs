@@ -19,7 +19,7 @@ use crate::harness::gate_build;
 use crate::harness::policy;
 use crate::harness::timing::{self, GATE_PAIRS, Operation, Pairs, Work};
 use crate::harness::worker::data;
-use crate::json::{self, Value};
+use crate::json::{self, Value, string_field as get_str};
 use crate::{python, sha256};
 
 /// The session's seed; its retries take the next two.
@@ -30,18 +30,9 @@ const KIND: &str = "codec-time-session";
 
 /// The arguments of `codecs time`.
 pub struct Options {
-    /// The repository whose recorded build the candidates are held against.
-    pub repository: PathBuf,
-    pub candidates: super::Candidates,
-    pub reference: PathBuf,
-    pub workloads: PathBuf,
-    pub root: PathBuf,
+    pub(super) inputs: super::MeasurementInputs,
     pub ledger: PathBuf,
-    pub out: PathBuf,
     pub label: String,
-    pub only: Option<String>,
-    /// Let a gate session stop at an early look (`--no-early-stop` clears it).
-    pub early_stop: bool,
 }
 
 fn set(object: &mut Value, key: &str, value: Value) {
@@ -60,10 +51,6 @@ fn write_claims(path: &Path, claims: &Value) -> Result<(), String> {
         (json::to_python(&python::sort_keys(claims), Some(1)) + "\n").as_bytes(),
     )?;
     fs::rename(&pending, path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn get_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 /// The timed operation of a workload: `OP-bench FILE ITERATIONS`, whose digest
@@ -108,20 +95,10 @@ fn iterations(workload: &Value) -> Result<u32, String> {
 }
 
 pub fn run(options: &Options) -> Result<(), String> {
-    let manifest = json::read(&options.workloads)?;
-    let workloads = manifest
-        .get("workloads")
-        .and_then(Value::as_array)
-        .ok_or("workloads file without workloads")?
-        .to_vec();
-    let parity = super::aac_access_units::measurement_parity(
-        &options.repository,
-        &options.candidates,
-        &options.reference,
-        &options.workloads,
-        &options.root,
-        &manifest,
-    )?;
+    let inputs = &options.inputs;
+    let manifest = json::read(&inputs.workloads)?;
+    let workloads = super::MeasurementInputs::workloads(&manifest)?;
+    let parity = inputs.grade_before_measuring(&manifest)?;
     let timing_lock = timing::lock()?;
     let claims_path = &options.ledger;
     let mut claims = if claims_path.exists() {
@@ -133,29 +110,18 @@ pub fn run(options: &Options) -> Result<(), String> {
     } else {
         Value::Object(Vec::new())
     };
-    fs::create_dir_all(&options.out).map_err(|e| format!("{}: {e}", options.out.display()))?;
-    let gate = policy::Runtime::load(&options.repository)?;
-    let candidates: Vec<&Path> = options
-        .candidates
-        .roles()
-        .into_iter()
-        .map(|(_, worker)| worker)
-        .collect();
-    let refusals =
-        gate_build::workers_refusals(&options.repository, &candidates, &options.reference);
-    for reason in &refusals {
-        println!("no gate result: {reason}");
-    }
-    let reference_sha = crate::files::sha256(&options.reference)?;
-    let only: Option<Vec<&str>> = options.only.as_deref().map(|o| o.split(',').collect());
+    inputs.create_output()?;
+    let gate = policy::Runtime::load(&inputs.repository)?;
+    let (_, refusals) = inputs.build_admission();
+    let reference_sha = crate::files::sha256(&inputs.reference)?;
     let mut unmeasured = Vec::new();
     let mut bounds = Vec::new();
-    for w in &workloads {
+    for w in workloads {
         let id = get_str(w, "id").ok_or("workload without id")?.to_owned();
-        if only.as_ref().is_some_and(|o| !o.contains(&id.as_str())) {
+        if !inputs.selected(&id) {
             continue;
         }
-        let path = options
+        let path = inputs
             .root
             .join(get_str(w, "path").ok_or("workload without path")?);
         let input_sha = w.get("sha256").cloned().unwrap_or(Value::Null);
@@ -163,7 +129,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             return Err(format!("input hash differs from the workload: {id}"));
         }
         let name = get_str(w, "operation").ok_or("workload without operation")?;
-        let candidate = options.candidates.of(name);
+        let candidate = inputs.candidates.of(name);
         let hashes = Value::object([
             ("candidate", Value::str(crate::files::sha256(candidate)?)),
             ("reference", Value::str(reference_sha.as_str())),
@@ -184,7 +150,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             println!("SKIP {id}");
             continue;
         }
-        let raw = options.out.join(format!("{}.json", id.replace('/', "__")));
+        let raw = inputs.out.join(format!("{}.json", id.replace('/', "__")));
         if raw
             .try_exists()
             .map_err(|e| format!("{}: {e}", raw.display()))?
@@ -201,9 +167,9 @@ pub fn run(options: &Options) -> Result<(), String> {
         let mut result_file = None;
         let graded = timing_lock.measure(
             candidate,
-            &options.reference,
+            &inputs.reference,
             &path,
-            Pairs::gate(GATE_PAIRS, gate.ceiling).early_stop(options.early_stop),
+            Pairs::gate(GATE_PAIRS, gate.ceiling).early_stop(inputs.early_stop),
             iterations,
             SEED,
             &operation(name),
@@ -330,23 +296,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             }
         );
     }
-    let name = super::memory::list_name(&options.workloads);
-    let (lines, failed) = super::bounds(
-        &manifest,
-        &name,
-        "timing",
-        &bounds,
-        super::memory::gate_target()?,
-    )?;
-    for line in &lines {
-        println!("{line}");
-    }
-    println!("DONE");
-    super::memory::measured_all("timing", &unmeasured)?;
-    if failed {
-        return Err(format!("{name} timing: a gated bound failed"));
-    }
-    Ok(())
+    inputs.finish(&manifest, "timing", &bounds, &unmeasured)
 }
 
 #[cfg(test)]
