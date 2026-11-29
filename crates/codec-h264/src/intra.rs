@@ -57,45 +57,36 @@ impl SliceDecoder<'_> {
         n == self.cur || !self.s.constrained_intra || self.pic.mbs[n].kind.is_intra()
     }
 
-    /// Plane offset of luma location (xN, yN) relative to the current MB, if available for intra.
+    /// Offset of a neighbouring luma sample available for intra prediction.
     #[inline]
     pub(crate) fn nb_luma(&self, xn: i32, yn: i32) -> Option<usize> {
-        if !self.pic.mbaff {
-            // Frames and fields: neighbours are adjacent in the (field) plane.
-            let n = self.nb_mb_simple(xn, yn, 16, 16)?;
-            if !self.intra_avail(n) {
-                return None;
-            }
-            let g = &self.geom;
-            return Some(
-                (g.off_y as isize + yn as isize * g.stride_y as isize + xn as isize) as usize,
-            );
-        }
-        let (n, xw, yw) = self.loc(xn, yn, 16, 16)?;
-        if !self.intra_avail(n) {
-            return None;
-        }
-        let g = if n == self.cur {
-            self.geom
-        } else {
-            self.geom_of(n)
-        };
-        Some(g.off_y + yw as usize * g.stride_y + xw as usize)
+        self.intra_neighbour::<16>(xn, yn)
     }
 
     #[inline]
     fn nb_chroma(&self, xn: i32, yn: i32) -> Option<usize> {
+        self.intra_neighbour::<8>(xn, yn)
+    }
+
+    #[inline(always)]
+    fn intra_neighbour<const N: i32>(&self, xn: i32, yn: i32) -> Option<usize> {
+        let offsets = |g: crate::slicedec::MbGeom| {
+            if N == 16 {
+                (g.off_y, g.stride_y)
+            } else {
+                (g.off_c, g.stride_c)
+            }
+        };
         if !self.pic.mbaff {
-            let n = self.nb_mb_simple(xn, yn, 8, 8)?;
+            // Frames and fields: neighbours are adjacent in the (field) plane.
+            let n = self.nb_mb_simple(xn, yn, N, N)?;
             if !self.intra_avail(n) {
                 return None;
             }
-            let g = &self.geom;
-            return Some(
-                (g.off_c as isize + yn as isize * g.stride_c as isize + xn as isize) as usize,
-            );
+            let (off, stride) = offsets(self.geom);
+            return Some((off as isize + yn as isize * stride as isize + xn as isize) as usize);
         }
-        let (n, xw, yw) = self.loc(xn, yn, 8, 8)?;
+        let (n, xw, yw) = self.loc(xn, yn, N, N)?;
         if !self.intra_avail(n) {
             return None;
         }
@@ -104,7 +95,8 @@ impl SliceDecoder<'_> {
         } else {
             self.geom_of(n)
         };
-        Some(g.off_c + yw as usize * g.stride_c + xw as usize)
+        let (off, stride) = offsets(g);
+        Some(off + yw as usize * stride + xw as usize)
     }
 
     /// Intra4x4PredMode / Intra8x8PredMode of the neighbouring block for mode prediction.
@@ -184,7 +176,7 @@ impl SliceDecoder<'_> {
                     let y = (r / 4) as i32 * 4;
                     let mode = self.pred_mode(x, y, false, blk / 4, self.mb.rem[blk]);
                     self.mb.modes[r] = mode;
-                    let e = self.edge4(x, y, blk);
+                    let e = self.intra_edge::<4, 8>(x, y, blk);
                     let g = self.geom;
                     let off = g.off_y + y as usize * g.stride_y + x as usize;
                     pred4x4(
@@ -208,7 +200,7 @@ impl SliceDecoder<'_> {
                     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                         self.mb.modes[r0 + dy * 4 + dx] = mode;
                     }
-                    let e = self.edge8(x, y, b8);
+                    let e = self.intra_edge::<8, 16>(x, y, b8);
                     let g = self.geom;
                     let off = g.off_y + y as usize * g.stride_y + x as usize;
                     pred8x8(
@@ -341,82 +333,43 @@ impl SliceDecoder<'_> {
         Ok(())
     }
 
-    /// Neighbour samples for Intra_4x4 block with luma4x4BlkIdx `blk` at (x, y).
-    fn edge4(&self, x: i32, y: i32, blk: usize) -> Edge<4, 8> {
+    /// Neighbour samples for an intra luma block at (x, y), in decoding order.
+    fn intra_edge<const N: usize, const TOP: usize>(
+        &self,
+        x: i32,
+        y: i32,
+        block: usize,
+    ) -> Edge<N, TOP> {
         let buf = &self.pic.buf.planes[0].data;
         let mut e = Edge {
-            top: [0; 8],
-            left: [0; 4],
+            top: [0; TOP],
+            left: [0; N],
             tl: 0,
             has_top: false,
             has_left: true,
             has_tl: false,
         };
         if let Some(o) = self.nb_luma(x, y - 1) {
-            e.top[..4].copy_from_slice(&buf[o..o + 4]);
+            e.top[..N].copy_from_slice(&buf[o..o + N]);
             e.has_top = true;
-            // Top-right (x + 4, y - 1).
-            let tr = if x + 4 < 16 && y > 0 {
-                // Inside the MB: available iff that block is already decoded.
-                let rb = RASTER_TO_BLK[(((y - 1) / 4) * 4 + (x + 4) / 4) as usize] as usize;
-                if rb < blk {
-                    self.nb_luma(x + 4, y - 1)
+            let xr = x + N as i32;
+            // Within a macroblock, the top-right block must already have been decoded.
+            let available = xr >= 16
+                || y == 0
+                || if N == 8 {
+                    block == 2
                 } else {
-                    None
-                }
+                    let raster = (((y - 1) / 4) * 4 + xr / 4) as usize;
+                    usize::from(RASTER_TO_BLK[raster]) < block
+                };
+            if let Some(o) = available.then(|| self.nb_luma(xr, y - 1)).flatten() {
+                e.top[N..].copy_from_slice(&buf[o..o + N]);
             } else {
-                self.nb_luma(x + 4, y - 1)
-            };
-            if let Some(o2) = tr {
-                e.top[4..].copy_from_slice(&buf[o2..o2 + 4]);
-            } else {
-                let v = e.top[3];
-                e.top[4..].fill(v);
+                let last = e.top[N - 1];
+                e.top[N..].fill(last);
             }
         }
-        for yy in 0..4 {
-            match self.nb_luma(x - 1, y + yy) {
-                Some(o) => e.left[yy as usize] = buf[o],
-                None => e.has_left = false,
-            }
-        }
-        if let Some(o) = self.nb_luma(x - 1, y - 1) {
-            e.tl = buf[o];
-            e.has_tl = true;
-        }
-        e
-    }
-
-    fn edge8(&self, x: i32, y: i32, b8: usize) -> Edge<8, 16> {
-        let buf = &self.pic.buf.planes[0].data;
-        let mut e = Edge {
-            top: [0; 16],
-            left: [0; 8],
-            tl: 0,
-            has_top: false,
-            has_left: true,
-            has_tl: false,
-        };
-        if let Some(o) = self.nb_luma(x, y - 1) {
-            e.top[..8].copy_from_slice(&buf[o..o + 8]);
-            e.has_top = true;
-            let tr = if x + 8 < 16 && y > 0 {
-                if b8 == 2 {
-                    self.nb_luma(x + 8, y - 1)
-                } else {
-                    None
-                }
-            } else {
-                self.nb_luma(x + 8, y - 1)
-            };
-            if let Some(o2) = tr {
-                e.top[8..].copy_from_slice(&buf[o2..o2 + 8]);
-            } else {
-                let v = e.top[7];
-                e.top[8..].fill(v);
-            }
-        }
-        for yy in 0..8 {
+        for yy in 0..N as i32 {
             match self.nb_luma(x - 1, y + yy) {
                 Some(o) => e.left[yy as usize] = buf[o],
                 None => e.has_left = false,
