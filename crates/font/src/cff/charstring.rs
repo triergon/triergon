@@ -937,8 +937,7 @@ fn flex(op: CharstringOperator, a: &[Number]) -> Result<[[Number; 6]; 2]> {
             let sum = |v: [Number; 5]| v.into_iter().fold(ZERO, Number::wrapping_add);
             let dx = sum([a, c, e, g, i]);
             let dy = sum([b, d, f, h, j]);
-            let abs = |v: Number| v.0.wrapping_abs();
-            let last = if abs(dx) > abs(dy) {
+            let last = if dx.wrapping_abs() > dy.wrapping_abs() {
                 [k, dy.wrapping_neg()]
             } else {
                 [dx.wrapping_neg(), k]

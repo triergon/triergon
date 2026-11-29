@@ -34,26 +34,38 @@ const EM_BOX_TOP: CharCoord = CharCoord(880 << 16);
 pub(super) struct HintScale(pub(super) Fixed);
 
 impl HintScale {
-    fn ratio(numerator: Fixed, denominator: Fixed) -> Self {
-        Self(div_fix(i64::from(numerator), i64::from(denominator)) as Fixed)
+    fn ratio(numerator: Fixed, denominator: Number) -> Self {
+        Self(div_fix(i64::from(numerator), i64::from(denominator.0)) as Fixed)
     }
 
-    pub(super) fn apply(self, value: Fixed) -> Fixed {
-        self.apply_wide(value) as Fixed
+    pub(super) fn position(self, value: CharCoord) -> DeviceCoord {
+        DeviceCoord(self.position_wide(value) as Fixed)
     }
 
-    fn apply_wide(self, value: Fixed) -> i64 {
+    fn character_units_per_pixel(self) -> Number {
+        Number(div_fix(i64::from(ONE), i64::from(self.0)) as Fixed)
+    }
+
+    fn position_wide(self, value: CharCoord) -> i64 {
+        self.scale(value.0)
+    }
+
+    fn displacement(self, value: Number) -> Fixed {
+        self.scale(value.0) as Fixed
+    }
+
+    fn scale(self, value: Fixed) -> i64 {
         mul_fix(i64::from(value), i64::from(self.0))
     }
 }
 
-/// A vertical position in device space, in signed 16.16 pixels.
+/// A position in device space, in signed 16.16 pixels.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct DeviceY(pub(super) Fixed);
+pub(super) struct DeviceCoord(pub(super) Fixed);
 
-impl DeviceY {
-    const ZERO: Self = Self(0);
+impl DeviceCoord {
+    pub(super) const ZERO: Self = Self(0);
 
     const fn shifted(self, pixels: Fixed) -> Self {
         Self(self.0.wrapping_add(pixels))
@@ -72,11 +84,6 @@ impl DeviceY {
     const fn fraction(self) -> Fixed {
         self.0 & 0xffff
     }
-}
-
-/// The integer `v` in 16.16, wrapping in 32 bits.
-const fn int_to_fixed(v: i64) -> Fixed {
-    ((v as u32) << 16).cast_signed()
 }
 
 /// The kinds and states of a hint edge.
@@ -111,7 +118,7 @@ struct Edge {
     /// The stem hint the edge comes from.
     index: u8,
     cs: CharCoord,
-    ds: DeviceY,
+    ds: DeviceCoord,
     scale: HintScale,
 }
 
@@ -125,7 +132,7 @@ impl Edge {
             // Stems beyond 96 never reach a hint map.
             index: index as u8,
             cs,
-            ds: DeviceY::ZERO,
+            ds: DeviceCoord::ZERO,
             scale,
         };
         if stem.used {
@@ -136,7 +143,7 @@ impl Edge {
             };
             edge.flags = edge.flags.with(EdgeFlags::LOCKED);
         } else {
-            edge.ds = DeviceY(scale.apply(edge.cs.0));
+            edge.ds = scale.position(edge.cs);
         }
         edge
     }
@@ -169,7 +176,7 @@ impl Edge {
     }
 
     /// A locked, synthetic ghost edge (the em box's and the baseline's).
-    const fn synthetic(ghost: EdgeFlags, cs: CharCoord, ds: DeviceY, scale: HintScale) -> Self {
+    const fn synthetic(ghost: EdgeFlags, cs: CharCoord, ds: DeviceCoord, scale: HintScale) -> Self {
         Self {
             flags: ghost.with(EdgeFlags::LOCKED).with(EdgeFlags::SYNTHETIC),
             index: 0,
@@ -186,8 +193,8 @@ impl Edge {
 struct Stem {
     min: CharCoord,
     max: CharCoord,
-    min_ds: DeviceY,
-    max_ds: DeviceY,
+    min_ds: DeviceCoord,
+    max_ds: DeviceCoord,
     used: bool,
 }
 
@@ -350,7 +357,7 @@ struct Zone {
     top: CharCoord,
     /// The edge hints align to, from this font or its family.
     flat: CharCoord,
-    device_flat: DeviceY,
+    device_flat: DeviceCoord,
     is_bottom: bool,
 }
 
@@ -360,7 +367,7 @@ pub(super) struct Blues {
     scale: HintScale,
     zones: FixedList<Zone, MAX_ZONES>,
     suppress_overshoot: bool,
-    shift: Fixed,
+    shift: Number,
     fuzz: Number,
     /// Synthetic ghost hints at the em box, bottom and top, which replace the
     /// zones of ideographic fonts without real ones.
@@ -374,8 +381,8 @@ impl Blues {
             scale,
             zones: FixedList::new(Zone::default()),
             suppress_overshoot: false,
-            shift: int_to_fixed(dict.blue_shift),
-            fuzz: Number(int_to_fixed(dict.blue_fuzz)),
+            shift: Number::from_integer(dict.blue_shift as i32),
+            fuzz: Number::from_integer(dict.blue_fuzz as i32),
             em_box: None,
         };
         let blue = &dict.blue_values;
@@ -394,15 +401,13 @@ impl Blues {
                 Edge::synthetic(
                     EdgeFlags::GHOST_BOTTOM,
                     bottom,
-                    DeviceY(scale.apply(bottom.0))
-                        .rounded()
-                        .shifted(-MIN_COUNTER),
+                    scale.position(bottom).rounded().shifted(-MIN_COUNTER),
                     scale,
                 ),
                 Edge::synthetic(
                     EdgeFlags::GHOST_TOP,
                     top,
-                    DeviceY(scale.apply(top.0)).rounded().shifted(MIN_COUNTER),
+                    scale.position(top).rounded().shifted(MIN_COUNTER),
                     scale,
                 ),
             ]);
@@ -410,7 +415,7 @@ impl Blues {
         }
         // The first BlueValues zone is a bottom zone, the others top zones;
         // all OtherBlues are bottom zones. Zones of negative height are dropped.
-        let mut max_height = 0;
+        let mut max_height = Number::ZERO;
         let zones = blue
             .pairs()
             .enumerate()
@@ -418,7 +423,7 @@ impl Blues {
             .chain(dict.other_blues.pairs().map(|zone| (zone, true)));
         for ((bottom, top), is_bottom) in zones {
             let height = top.distance_from(bottom);
-            if height < 0 {
+            if height < Number::ZERO {
                 continue;
             }
             max_height = max_height.max(height);
@@ -426,16 +431,16 @@ impl Blues {
                 bottom,
                 top,
                 flat: if is_bottom { top } else { bottom },
-                device_flat: DeviceY::ZERO,
+                device_flat: DeviceCoord::ZERO,
                 is_bottom,
             });
         }
         // A family edge within a pixel replaces a zone's flat edge.
-        let units_per_pixel = HintScale::ratio(ONE, scale.0).0;
+        let units_per_pixel = scale.character_units_per_pixel();
         let family = &dict.family_blues;
         for zone in blues.zones.as_mut_slice() {
             let flat = zone.flat;
-            let mut closest = Fixed::MAX;
+            let mut closest = Number(i32::MAX);
             let mut consider = |edge: CharCoord, zone: &mut Zone| {
                 let diff = flat.distance_from(edge).wrapping_abs();
                 let closer = diff < closest && diff < units_per_pixel;
@@ -443,7 +448,7 @@ impl Blues {
                     zone.flat = edge;
                     closest = diff;
                 }
-                closer && diff == 0
+                closer && diff == Number::ZERO
             };
             if zone.is_bottom {
                 for (_, edge) in dict.family_other_blues.pairs() {
@@ -464,8 +469,8 @@ impl Blues {
             }
         }
         let mut blue_scale = HintScale(div_fix(dict.blue_scale, 1000 << 16) as Fixed);
-        if max_height > 0 {
-            let most = div_fix(i64::from(ONE), i64::from(max_height));
+        if max_height > Number::ZERO {
+            let most = div_fix(i64::from(ONE), i64::from(max_height.0));
             if i64::from(blue_scale.0) > most {
                 blue_scale = HintScale(most as Fixed);
             }
@@ -481,13 +486,13 @@ impl Blues {
             boost = boost.min(0x7fff);
         }
         for zone in blues.zones.as_mut_slice() {
-            let device = scale.apply_wide(zone.flat.0);
+            let device = scale.position_wide(zone.flat);
             let boosted = if zone.is_bottom {
                 device - i64::from(boost)
             } else {
                 device + i64::from(boost)
             };
-            zone.device_flat = DeviceY(boosted as Fixed).rounded();
+            zone.device_flat = DeviceCoord(boosted as Fixed).rounded();
         }
         blues
     }
@@ -552,16 +557,17 @@ impl HintMap {
     /// The device space coordinate of `cs`: uniformly scaled by `scale`
     /// without edges, else placed from the highest edge at or below `cs` at
     /// that edge's scale, or below them all from the first at `scale`.
-    pub(super) fn map(&self, cs: CharCoord, scale: HintScale) -> DeviceY {
+    pub(super) fn map(&self, cs: CharCoord, scale: HintScale) -> DeviceCoord {
         let edges = &self.edges[..self.count];
         let Some(&lowest) = edges.first() else {
-            return DeviceY(scale.apply(cs.0));
+            return scale.position(cs);
         };
         let (edge, scale) = match edges.partition_point(|e| e.cs <= cs) {
             0 => (lowest, scale),
             n => (edges[n - 1], edges[n - 1].scale),
         };
-        edge.ds.shifted(scale.apply(cs.distance_from(edge.cs)))
+        edge.ds
+            .shifted(scale.displacement(cs.distance_from(edge.cs)))
     }
 
     /// Inserts a stem's edges, either of which may be absent, unless they
@@ -598,9 +604,9 @@ impl HintMap {
             if pair {
                 // The initial map places the stem's middle; the stem keeps its
                 // width at the nominal scale.
-                let half = second.cs.distance_from(first.cs) / 2;
-                let middle = initial.map(first.cs.shifted(Number(half)), scale);
-                let half = scale.apply(half);
+                let half = second.cs.distance_from(first.cs).halved();
+                let middle = initial.map(first.cs.shifted(half), scale);
+                let half = scale.displacement(half);
                 first.ds = middle.shifted(half.wrapping_neg());
                 second.ds = middle.shifted(half);
             } else {
@@ -719,10 +725,10 @@ impl StemEdges {
         };
         let width = stem.max.distance_from(stem.min);
         match width {
-            -0x15_0000 => Self::Ghost(edge(stem.max, EdgeFlags::GHOST_BOTTOM)),
-            -0x14_0000 => Self::Ghost(edge(stem.min, EdgeFlags::GHOST_TOP)),
+            Number(-0x15_0000) => Self::Ghost(edge(stem.max, EdgeFlags::GHOST_BOTTOM)),
+            Number(-0x14_0000) => Self::Ghost(edge(stem.min, EdgeFlags::GHOST_TOP)),
             width => {
-                let (bottom, top) = if width < 0 {
+                let (bottom, top) = if width < Number::ZERO {
                     (stem.max, stem.min)
                 } else {
                     (stem.min, stem.max)
@@ -811,7 +817,7 @@ impl Hinted<'_> {
             let zero = Edge::synthetic(
                 EdgeFlags::GHOST_BOTTOM,
                 CharCoord::ZERO,
-                DeviceY::ZERO,
+                DeviceCoord::ZERO,
                 scale,
             );
             map.insert(StemEdges::Ghost(zero), initial, scale, work)?;
@@ -1002,17 +1008,17 @@ mod tests {
         let mut map = HintMap::new();
         let double = HintScale(0x2_0000);
         let coordinate = CharCoord(0x4000_0000);
-        assert_eq!(double.apply_wide(coordinate.0), 1_i64 << 31);
-        assert_eq!(map.map(coordinate, double), DeviceY(i32::MIN));
+        assert_eq!(double.position_wide(coordinate), 1_i64 << 31);
+        assert_eq!(map.map(coordinate, double), DeviceCoord(i32::MIN));
 
         let identity = HintScale(0x1_0000);
         map.edges[0] = Edge::synthetic(
             EdgeFlags::GHOST_BOTTOM,
             CharCoord(i32::MAX),
-            DeviceY::ZERO,
+            DeviceCoord::ZERO,
             identity,
         );
         map.count = 1;
-        assert_eq!(map.map(CharCoord(i32::MIN), identity), DeviceY(1));
+        assert_eq!(map.map(CharCoord(i32::MIN), identity), DeviceCoord(1));
     }
 }

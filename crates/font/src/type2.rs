@@ -207,7 +207,7 @@ pub fn dict_integer(byte: u8, code: &[u8], at: &mut usize) -> Operand<i32> {
     operand::<_, false>(byte, code, at, |v| v, |v| v)
 }
 
-/// One signed 16.16 value on the outline interpreter's operand stack.
+/// A signed 16.16 charstring number or character-space displacement.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Number(pub(crate) i32);
@@ -217,6 +217,14 @@ impl Number {
 
     pub(crate) const fn from_integer(value: i32) -> Self {
         Self(value.wrapping_shl(16))
+    }
+
+    pub(crate) const fn wrapping_abs(self) -> Self {
+        Self(self.0.wrapping_abs())
+    }
+
+    pub(crate) const fn halved(self) -> Self {
+        Self(self.0 / 2)
     }
 }
 

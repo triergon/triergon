@@ -18,7 +18,7 @@
 //! left with one point. A path can also be run into no contours at all, for
 //! the interpreter's observers alone.
 
-use super::hint::{Blues, HintMap, HintScale, Hints};
+use super::hint::{Blues, DeviceCoord, HintMap, HintScale, Hints};
 use crate::outline::{Outline, Point, PointKind};
 use crate::read::Reader;
 use crate::type2::Number;
@@ -39,8 +39,8 @@ impl CharCoord {
         Self(self.0.wrapping_add(delta.0))
     }
 
-    pub(super) const fn distance_from(self, origin: Self) -> i32 {
-        self.0.wrapping_sub(origin.0)
+    pub(super) const fn distance_from(self, origin: Self) -> Number {
+        Number(self.0.wrapping_sub(origin.0))
     }
 }
 
@@ -66,8 +66,8 @@ impl Scaling {
 }
 
 /// The builder's coordinate of a device space value: 26.6.
-const fn units(p: (Fixed, Fixed)) -> (i32, i32) {
-    (p.0 >> 10, p.1 >> 10)
+const fn units((x, y): (DeviceCoord, DeviceCoord)) -> (i32, i32) {
+    (x.0 >> 10, y.0 >> 10)
 }
 
 /// A line or curve waiting to be mapped, by the points after its start.
@@ -88,7 +88,7 @@ pub(super) struct Path<'s> {
     /// The current subpath's start.
     start: CharPoint,
     /// The last point handed to the builder, in device space.
-    device: (Fixed, Fixed),
+    device: (DeviceCoord, DeviceCoord),
     subpath: Subpath,
     queued: Option<Element>,
 }
@@ -109,7 +109,7 @@ impl<'s> Path<'s> {
             hints: Hints::new(scaling.blues.as_ref(), origin),
             current: ORIGIN,
             start: ORIGIN,
-            device: (0, 0),
+            device: (DeviceCoord::ZERO, DeviceCoord::ZERO),
             subpath: Subpath::Pending,
             queued: None,
         }
@@ -138,12 +138,12 @@ impl<'s> Path<'s> {
 
     /// A point in device space: y through `map`, or scaled uniformly without
     /// one.
-    fn device_point(&self, map: Option<&HintMap>, (x, y): CharPoint) -> (Fixed, Fixed) {
+    fn device_point(&self, map: Option<&HintMap>, (x, y): CharPoint) -> (DeviceCoord, DeviceCoord) {
         let y = map.map_or_else(
-            || self.scaling.y.apply(y.0),
-            |map| map.map(y, self.scaling.y).0,
+            || self.scaling.y.position(y),
+            |map| map.map(y, self.scaling.y),
         );
-        (self.scaling.x.apply(x.0), y)
+        (self.scaling.x.position(x), y)
     }
 
     /// Moves to `to`, closing the open subpath; a new hint mask takes effect.
@@ -409,5 +409,9 @@ mod tests {
     fn character_coordinates_wrap_on_both_sides_of_the_signed_range() {
         assert_eq!(CharCoord(i32::MAX).shifted(Number(1)), CharCoord(i32::MIN));
         assert_eq!(CharCoord(i32::MIN).shifted(Number(-1)), CharCoord(i32::MAX));
+        assert_eq!(
+            CharCoord(i32::MIN).distance_from(CharCoord(i32::MAX)),
+            Number(1)
+        );
     }
 }
