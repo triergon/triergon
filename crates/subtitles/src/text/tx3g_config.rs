@@ -145,18 +145,11 @@ enum FontTable {
 
 #[derive(Debug)]
 enum Child {
-    /// The header of the child box at `start`, read so far: 8 bytes, or 16
-    /// when its size field is 1.
-    Header {
-        start: usize,
-        bytes: [u8; 16],
-        read: usize,
-    },
-    /// Storing the box of `kind` over `range`, whose header is `header`
-    /// bytes long; whether the store's unit is paid.
+    /// The current box's header read so far, up to 8 or 16 bytes.
+    Header { bytes: [u8; 16], read: usize },
+    /// Storing a box whose header is `header` bytes long.
     BoxCommit {
-        kind: [u8; 4],
-        range: Range<usize>,
+        modifier: Modifier,
         header: usize,
         paid: bool,
     },
@@ -187,6 +180,13 @@ enum Child {
         font: FontRecord,
         paid: bool,
     },
+}
+
+impl Child {
+    const HEADER: Self = Self::Header {
+        bytes: [0; 16],
+        read: 0,
+    };
 }
 
 /// Parses one tx3g sample description in a layout the caller names.
@@ -296,8 +296,9 @@ impl ConfigJob {
     /// font name, `Error::Invalid` when a fixed field is out of range, a box is
     /// smaller than its header, a font name does not decode, or the `ftab` is
     /// missing, repeated or has bytes after its entries, and `Error::Policy` when
-    /// a font or child-box count exceeds its limit. Every later call repeats
-    /// these errors. Cancellation and backpressure can be retried.
+    /// a font or child-box count exceeds its limit. Every later call returns
+    /// such an error. Cancellation and
+    /// backpressure are not kept.
     /// After [`Self::take_output`] the call fails with `Error::Invalid`.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ConfigStatus> {
         cancelled(cancel)?;
@@ -335,11 +336,7 @@ impl ConfigJob {
                             boxes: BudgetVec::new(&self.budget),
                             fonts: BudgetVec::new(&self.budget),
                             font_table: FontTable::Missing,
-                            step: Child::Header {
-                                start: count,
-                                bytes: [0; 16],
-                                read: 0,
-                            },
+                            step: Child::HEADER,
                         });
                     }
                 }
@@ -403,16 +400,13 @@ impl Children {
                 return Ok(ConfigStatus::Yield);
             }
             match &mut self.step {
-                Child::Header { start, bytes, read } => {
+                Child::Header { bytes, read } => {
                     if self.at == raw.len() && *read == 0 {
                         // TS 126 245 §5.16 requires a font table in the sample description.
                         if self.font_table == FontTable::Missing {
                             return Err(Error::Invalid("tx3g font table absent"));
                         }
                         return Ok(ConfigStatus::Ready);
-                    }
-                    if *read == 0 {
-                        *start = self.at;
                     }
                     // A size field of 1 is followed by a 64-bit size.
                     let header = if *read >= 8 && bytes[..4] == [0, 0, 0, 1] {
@@ -421,24 +415,22 @@ impl Children {
                         8
                     };
                     if *read < header {
-                        let offset = start.checked_add(*read).ok_or(Error::Overflow)?;
+                        let offset = self.at.checked_add(*read).ok_or(Error::Overflow)?;
                         read_byte(raw, offset, bytes, read, work)?;
                         continue;
                     }
-                    let modifier = box_header(*bytes, *start, header, raw.len())?;
+                    let modifier = box_header(*bytes, self.at, header, raw.len())?;
                     if self.boxes.len() >= limits.max_boxes {
                         return Err(Error::Policy("tx3g configuration box count"));
                     }
                     self.step = Child::BoxCommit {
-                        kind: modifier.kind,
-                        range: modifier.range,
+                        modifier,
                         header,
                         paid: false,
                     };
                 }
                 Child::BoxCommit {
-                    kind,
-                    range,
+                    modifier,
                     header,
                     paid,
                 } => {
@@ -446,13 +438,9 @@ impl Children {
                         work.take(1);
                         *paid = true;
                     }
-                    self.boxes
-                        .try_push(Modifier {
-                            kind: *kind,
-                            range: range.clone(),
-                        })
-                        .map_err(|e| e.error)?;
-                    if *kind == *b"ftab" {
+                    self.boxes.try_push(modifier.clone()).map_err(|e| e.error)?;
+                    let range = &modifier.range;
+                    if modifier.kind == *b"ftab" {
                         if self.font_table == FontTable::Present {
                             return Err(Error::Invalid("duplicate tx3g font table"));
                         }
@@ -465,11 +453,7 @@ impl Children {
                         };
                     } else {
                         self.at = range.end;
-                        self.step = Child::Header {
-                            start: range.end,
-                            bytes: [0; 16],
-                            read: 0,
-                        };
+                        self.step = Child::HEADER;
                     }
                 }
                 Child::FontCount { end, bytes, read } => {
@@ -499,11 +483,7 @@ impl Children {
                         if self.at != *end {
                             return Err(Error::Invalid("tx3g font table trailing bytes"));
                         }
-                        self.step = Child::Header {
-                            start: self.at,
-                            bytes: [0; 16],
-                            read: 0,
-                        };
+                        self.step = Child::HEADER;
                         continue;
                     }
                     if *read < 3 {
