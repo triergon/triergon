@@ -3,6 +3,15 @@ use super::*;
 
 #[test]
 fn hidden_parent_identity_packet_keeps_exact_seven_work_units_and_full_owner() {
+    hidden_identity_packet(false);
+}
+
+#[test]
+fn ready_slot_keeps_hidden_owner_and_exact_seven_units_until_synchronous_take() {
+    hidden_identity_packet(true);
+}
+
+fn hidden_identity_packet(ready_slot: bool) {
     for quantum in [1, 2, 7, 8192] {
         let pool = Budget::new(128 * 1024).unwrap();
         let baseline = pool.used();
@@ -10,49 +19,70 @@ fn hidden_parent_identity_packet_keeps_exact_seven_work_units_and_full_owner() {
         let source = hidden_packet_source(&pool);
         let pointer = source[4..].as_ptr();
         let capacity = source.retained_capacity();
-        let before = pool.used();
         let mut job = batch(source, true, 5, config, &pool);
-        assert!(matches!(
-            job.step(&mut WorkBudget::new(0), &AtomicBool::new(false))
-                .unwrap(),
-            ParseStep::Yield
-        ));
+        let mut blocker = ready_slot.then(|| pool.reserve(pool.available()).unwrap());
+        let used = pool.used();
+        let cancel = AtomicBool::new(false);
         let mut spent = 0;
-        let mut result = None;
-        for _ in 0..100 {
-            let mut work = WorkBudget::new(quantum);
-            let step = job.step(&mut work, &AtomicBool::new(false)).unwrap();
+        let mut direct_packet = None;
+        let mut ready = false;
+        for turn in 0..100 {
+            let budget = if turn == 0 { 0 } else { quantum };
+            let mut work = WorkBudget::new(budget);
+            let step = if ready_slot {
+                job.step_ready(None, &mut work, &cancel).unwrap()
+            } else {
+                match job.step(&mut work, &cancel).unwrap() {
+                    ParseStep::Event(packet) => {
+                        direct_packet = Some(packet);
+                        ParseStep::Event(())
+                    }
+                    waiting => crate::step::pending(waiting).unwrap(),
+                }
+            };
             spent += work.spent();
-            assert!(work.spent() <= quantum);
-            assert_eq!(
-                pool.used(),
-                before,
-                "identity handoff cannot allocate or release its hidden owner"
-            );
+            assert!(work.spent() <= budget);
+            assert_eq!(pool.used(), used);
+            if turn == 0 {
+                assert!(matches!(step, ParseStep::Yield));
+            }
             match step {
-                ParseStep::Yield => assert_owners_visible(&job, &pool),
-                ParseStep::Event(packet) => {
-                    result = Some(packet);
+                ParseStep::Yield if !ready_slot => assert_owners_visible(&job, &pool),
+                ParseStep::Yield => (),
+                ParseStep::Event(()) => {
+                    ready = true;
                     break;
                 }
-                other => panic!("identity packet: {other:?}"),
+                other => panic!("identity handoff: {other:?}"),
             }
         }
-        assert_eq!(
-            spent, 7,
-            "all original header/track/lace/reserve/frame/store/publish admissions remain"
-        );
-        let packet = result.unwrap();
-        assert_eq!(packet.packet.data.as_ref(), b"VP");
+        assert!(ready);
+        assert_eq!(spent, 7);
+        let packet = if ready_slot {
+            // The ownership proof excludes the external reservation.
+            drop(blocker.take());
+            assert_owners_visible(&job, &pool);
+            blocker = Some(pool.reserve(pool.available()).unwrap());
+            let mut zero = WorkBudget::new(0);
+            assert!(matches!(
+                job.step_ready(None, &mut zero, &cancel).unwrap(),
+                ParseStep::Event(())
+            ));
+            assert_eq!(zero.spent(), 0);
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            job.take_ready().unwrap()
+        } else {
+            assert!(matches!(
+                job.step(&mut WorkBudget::new(0), &cancel).unwrap(),
+                ParseStep::Finished
+            ));
+            direct_packet.unwrap()
+        };
         assert_eq!(packet.packet.data.as_ptr(), pointer);
-        assert_eq!(packet.packet.data.storage.retained_capacity(), capacity);
+        assert_eq!(packet.packet.data.retained_capacity(), capacity);
         assert_eq!(packet.packet.pts_ns, Some(3_000_000));
-        assert!(matches!(
-            job.step(&mut WorkBudget::new(0), &AtomicBool::new(false))
-                .unwrap(),
-            ParseStep::Finished
-        ));
-        drop(job);
+        assert_eq!(pool.used(), used);
+        drop((job, blocker));
         assert_eq!(packet.packet.data.as_ref(), b"VP");
         assert!(pool.used() > baseline);
         drop(packet);
