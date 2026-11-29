@@ -139,6 +139,21 @@ pub fn audio_configuration(
     }
 }
 
+#[cfg(feature = "codecs")]
+macro_rules! software_audio {
+    ($codec:expr, $config:expr, $new:ident $(, $budget:expr)?) => {
+        match $codec {
+            AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::$new($($budget)?).boxed(),
+            AudioCodec::Aac => triergon_codec_aac::Decoder::$new($($budget)?).boxed(),
+            AudioCodec::Dts => triergon_codec_dca::Decoder::$new($($budget)?).boxed(),
+            AudioCodec::Flac => triergon_codec_flac::Decoder::$new($config $(, $budget)?)?.boxed(),
+            AudioCodec::Opus => triergon_codec_opus::Decoder::$new($config $(, $budget)?)?.boxed(),
+            AudioCodec::Vorbis => triergon_codec_vorbis::Decoder::$new($config $(, $budget)?)?.boxed(),
+            AudioCodec::MpegAudio => triergon_codec_mp3::Decoder::$new($($budget)?).boxed(),
+        }
+    };
+}
+
 /// The pure-Rust decoder for `codec`, set up from `configuration`: for FLAC the `fLaC`
 /// stream header, for Opus the `OpusHead` packet, for Vorbis the three header packets
 /// with Xiph lacing (the canonical forms of `triergon-framing`). AC-3, E-AC-3, AAC
@@ -150,15 +165,7 @@ pub fn audio_decoder(
     codec: AudioCodec,
     configuration: &[u8],
 ) -> Result<Box<DynAudioDecoder>, Error> {
-    Ok(match codec {
-        AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::new().boxed(),
-        AudioCodec::Aac => triergon_codec_aac::Decoder::new().boxed(),
-        AudioCodec::Dts => triergon_codec_dca::Decoder::new().boxed(),
-        AudioCodec::Flac => triergon_codec_flac::Decoder::new(configuration)?.boxed(),
-        AudioCodec::Opus => triergon_codec_opus::Decoder::new(configuration)?.boxed(),
-        AudioCodec::Vorbis => triergon_codec_vorbis::Decoder::new(configuration)?.boxed(),
-        AudioCodec::MpegAudio => triergon_codec_mp3::Decoder::new().boxed(),
-    })
+    Ok(software_audio!(codec, configuration, new))
 }
 
 /// [`audio_decoder`] charging the decoder's storage, its output frame included, to
@@ -169,17 +176,7 @@ pub fn audio_decoder_in(
     configuration: &[u8],
     budget: &triergon_codec::Budget,
 ) -> Result<Box<DynAudioDecoder>, Error> {
-    Ok(match codec {
-        AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::new_in(budget).boxed(),
-        AudioCodec::Aac => triergon_codec_aac::Decoder::new_in(budget).boxed(),
-        AudioCodec::Dts => triergon_codec_dca::Decoder::new_in(budget).boxed(),
-        AudioCodec::Flac => triergon_codec_flac::Decoder::new_in(configuration, budget)?.boxed(),
-        AudioCodec::Opus => triergon_codec_opus::Decoder::new_in(configuration, budget)?.boxed(),
-        AudioCodec::Vorbis => {
-            triergon_codec_vorbis::Decoder::new_in(configuration, budget)?.boxed()
-        }
-        AudioCodec::MpegAudio => triergon_codec_mp3::Decoder::new_in(budget).boxed(),
-    })
+    Ok(software_audio!(codec, configuration, new_in, budget))
 }
 
 /// Why a session is not producing output right now. A starved session waits
