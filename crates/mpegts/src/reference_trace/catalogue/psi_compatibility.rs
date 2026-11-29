@@ -827,41 +827,22 @@ impl Catalogue {
         )?;
         for decoded in parsed.streams.as_slice() {
             cancelled(cancel)?;
-            let stream = (decoded.pid, decoded.stream_type);
             let mut language = BudgetVec::new(&self.budget);
             language.try_extend_from_slice(decoded.language.as_slice())?;
-            if let Some(old) = self
-                .streams
-                .as_mut_slice()
-                .iter_mut()
-                .find(|p| p.pid == stream.0)
-            {
-                old.stream_type = stream.1;
-                old.codec_tag = decoded.codec_tag;
-                old.codec = decoded.codec;
-                old.language = language;
-                old.hearing_impaired = decoded.hearing_impaired;
-                old.visual_impaired = decoded.visual_impaired;
-                old.dvb_initialization = None;
-                old.evidence = index;
-            } else {
-                if self.streams.len() >= self.limits.streams {
-                    return Err(Error::Unsupported("PSI compatibility stream limit"));
-                }
-                self.streams
-                    .try_push(Stream {
-                        pid: stream.0,
-                        stream_type: stream.1,
-                        codec_tag: decoded.codec_tag,
-                        codec: decoded.codec,
-                        language,
-                        hearing_impaired: decoded.hearing_impaired,
-                        visual_impaired: decoded.visual_impaired,
-                        dvb_initialization: None,
-                        evidence: index,
-                    })
-                    .map_err(|e| e.error)?;
-            }
+            self.publish_stream(
+                Stream {
+                    pid: decoded.pid,
+                    stream_type: decoded.stream_type,
+                    codec_tag: decoded.codec_tag,
+                    codec: decoded.codec,
+                    language,
+                    hearing_impaired: decoded.hearing_impaired,
+                    visual_impaired: decoded.visual_impaired,
+                    dvb_initialization: None,
+                    evidence: index,
+                },
+                "PSI compatibility stream limit",
+            )?;
         }
         let selected_program = self.program;
         self.programs
@@ -968,6 +949,147 @@ impl Catalogue {
         )?;
         Ok(())
     }
+    fn observe_psi_carrier(
+        &mut self,
+        s: &mut CompatibilityState,
+        packet: &TransportPacket,
+        source: SourceId,
+        context: SourceContext,
+        inner: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        validate_carrier(packet, context, source, &self.budget, self.format)?;
+        let is_psi = packet.pid == pid::PAT
+            || self
+                .programs
+                .as_slice()
+                .iter()
+                .any(|p| p.program == self.program && p.pmt_pid == packet.pid);
+        if !is_psi {
+            return Ok(());
+        }
+        if s.history.len() >= self.limits.source_spans
+            || s.history
+                .as_slice()
+                .last()
+                .is_some_and(|c| c.packet.source_offset >= packet.source_offset)
+        {
+            return Err(Error::Unsupported(
+                "PSI compatibility carrier history bound/order",
+            ));
+        }
+        s.history
+            .try_push(Carrier {
+                packet: packet.clone(),
+                context,
+            })
+            .map_err(|e| e.error)?;
+        if let Some(route) = s.route.filter(|route| {
+            route.pmt_pid == packet.pid && self.pending_pat == Some((route.tsid, route.version))
+        }) {
+            if route.entity != source {
+                return Err(Error::SourceMismatch);
+            }
+            if let Some(body) = packet.payload.as_ref() {
+                s.demux_pmt
+                    .as_mut()
+                    .ok_or(Error::Invalid("PSI compatibility assembler missing"))?
+                    .push(
+                        body.clone(),
+                        packet.payload_unit_start,
+                        source,
+                        packet.payload_source_offset,
+                    )
+                    .map_err(|e| e.error)?;
+                loop {
+                    let step = s
+                        .demux_pmt
+                        .as_mut()
+                        .ok_or(Error::Invalid("PSI compatibility assembler lost"))?
+                        .poll(inner, cancel)?;
+                    match step {
+                        AssemblyStep::Output(section) => {
+                            self.commit_demux_routed_pmt(s, &section, context, inner, cancel)?;
+                        }
+                        AssemblyStep::NeedPayload => break,
+                        AssemblyStep::Yield => {
+                            return Err(Error::Invalid("reserved PSI section work exhausted"));
+                        }
+                        AssemblyStep::Finished => {
+                            return Err(Error::Invalid(
+                                "PSI compatibility assembler finished before end",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+    fn observe_psi_section(
+        &mut self,
+        s: &mut CompatibilityState,
+        section: &Section,
+        context: SourceContext,
+        prior_pending_pat: Option<(u16, u8)>,
+        inner: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let raw = section.bytes().as_ref();
+        if raw.len() < 12 || raw[5] & 1 == 0 || section.crc_remainder() != Some(0) {
+            return Ok(());
+        }
+        let is_pat = section.pid() == 0 && raw[0] == fields::PAT_TABLE_ID;
+        // A repeated complete, byte-identical PAT may have no second
+        // Strict PatTable event. Only the explicit selected view uses
+        // the previously validated complete table as that proof. A
+        // different body/version or an already pending table never
+        // takes this path; physical source provenance is still checked.
+        if self.selected_carriage
+            && prior_pending_pat.is_none()
+            && is_pat
+            && raw[6] == 0
+            && raw[7] == 0
+            && self
+                .programs
+                .as_slice()
+                .iter()
+                .find(|p| p.program == self.program)
+                .and_then(|p| self.evidence.as_slice().get(p.evidence))
+                .is_some_and(|e| e.bytes.len() == 1 && e.bytes.as_slice()[0].as_ref() == raw)
+        {
+            let checked = SectionInput::capture(
+                section,
+                context,
+                s.history.as_slice(),
+                false,
+                &self.budget,
+                cancel,
+            )?;
+            self.retain(
+                std::slice::from_ref(checked.section.bytes()),
+                checked.section.source_ranges(),
+            )?;
+            self.pending_pat = None;
+        }
+        if is_pat && raw[7] != 0 {
+            self.commit_current_pat_section(s, section, context, inner, cancel)?;
+        } else if raw[0] == fields::PMT_TABLE_ID {
+            if s.pending_source.is_some() {
+                return Err(Error::Invalid("PSI compatibility undrained source section"));
+            }
+            s.pending_source = Some(SectionInput::capture(
+                section,
+                context,
+                s.history.as_slice(),
+                false,
+                &self.budget,
+                cancel,
+            )?);
+        }
+        Ok(())
+    }
     fn observe_psi_inner(
         &mut self,
         s: &mut CompatibilityState,
@@ -988,145 +1110,13 @@ impl Catalogue {
         }
         match event {
             TraceEvent::Transport(packet) => {
-                validate_carrier(packet, context, source, &self.budget, self.format)?;
-                let is_psi = packet.pid == 0
-                    || self
-                        .programs
-                        .as_slice()
-                        .iter()
-                        .any(|p| p.program == self.program && p.pmt_pid == packet.pid);
-                if !is_psi {
-                    self.observe_inner(event, cancel)?;
-                    s.last_event = Some((source, context));
-                    return Ok(());
-                }
-                if s.history.len() >= self.limits.source_spans
-                    || s.history
-                        .as_slice()
-                        .last()
-                        .is_some_and(|c| c.packet.source_offset >= packet.source_offset)
-                {
-                    return Err(Error::Unsupported(
-                        "PSI compatibility carrier history bound/order",
-                    ));
-                }
-                s.history
-                    .try_push(Carrier {
-                        packet: packet.clone(),
-                        context,
-                    })
-                    .map_err(|e| e.error)?;
-                if let Some(route) = s.route.filter(|route| {
-                    route.pmt_pid == packet.pid
-                        && self.pending_pat == Some((route.tsid, route.version))
-                }) {
-                    if route.entity != source {
-                        return Err(Error::SourceMismatch);
-                    }
-                    if let Some(body) = packet.payload.as_ref() {
-                        s.demux_pmt
-                            .as_mut()
-                            .ok_or(Error::Invalid("PSI compatibility assembler missing"))?
-                            .push(
-                                body.clone(),
-                                packet.payload_unit_start,
-                                source,
-                                packet.payload_source_offset,
-                            )
-                            .map_err(|e| e.error)?;
-                        loop {
-                            let step = s
-                                .demux_pmt
-                                .as_mut()
-                                .ok_or(Error::Invalid("PSI compatibility assembler lost"))?
-                                .poll(inner, cancel)?;
-                            match step {
-                                AssemblyStep::Output(section) => self
-                                    .commit_demux_routed_pmt(s, &section, context, inner, cancel)?,
-                                AssemblyStep::NeedPayload => break,
-                                AssemblyStep::Yield => {
-                                    return Err(Error::Invalid(
-                                        "reserved PSI section work exhausted",
-                                    ));
-                                }
-                                AssemblyStep::Finished => {
-                                    return Err(Error::Invalid(
-                                        "PSI compatibility assembler finished before end",
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
+                self.observe_psi_carrier(s, packet, source, context, inner, cancel)?;
                 self.observe_inner(event, cancel)?;
             }
             TraceEvent::Section(section) => {
                 let prior_pending_pat = self.pending_pat;
                 self.observe_inner(event, cancel)?;
-                let raw = section.bytes().as_ref();
-                // A repeated complete, byte-identical PAT may have no second
-                // Strict PatTable event. Only the explicit selected view uses
-                // the previously validated complete table as that proof. A
-                // different body/version or an already pending table never
-                // takes this path; physical source provenance is still checked.
-                if self.selected_carriage
-                    && prior_pending_pat.is_none()
-                    && section.pid() == 0
-                    && raw.len() >= 12
-                    && raw[0] == 0
-                    && raw[5] & 1 != 0
-                    && raw[6] == 0
-                    && raw[7] == 0
-                    && section.crc_remainder() == Some(0)
-                    && self
-                        .programs
-                        .as_slice()
-                        .iter()
-                        .find(|p| p.program == self.program)
-                        .and_then(|p| self.evidence.as_slice().get(p.evidence))
-                        .is_some_and(|e| {
-                            e.bytes.len() == 1 && e.bytes.as_slice()[0].as_ref() == raw
-                        })
-                {
-                    let checked = SectionInput::capture(
-                        section,
-                        context,
-                        s.history.as_slice(),
-                        false,
-                        &self.budget,
-                        cancel,
-                    )?;
-                    self.retain(
-                        std::slice::from_ref(checked.section.bytes()),
-                        checked.section.source_ranges(),
-                    )?;
-                    self.pending_pat = None;
-                }
-                if section.pid() == 0
-                    && raw.len() >= 12
-                    && raw[0] == 0
-                    && raw[5] & 1 != 0
-                    && raw[7] != 0
-                    && section.crc_remainder() == Some(0)
-                {
-                    self.commit_current_pat_section(s, section, context, inner, cancel)?;
-                } else if raw.len() >= 12
-                    && raw[0] == 2
-                    && raw[5] & 1 != 0
-                    && section.crc_remainder() == Some(0)
-                {
-                    if s.pending_source.is_some() {
-                        return Err(Error::Invalid("PSI compatibility undrained source section"));
-                    }
-                    s.pending_source = Some(SectionInput::capture(
-                        section,
-                        context,
-                        s.history.as_slice(),
-                        false,
-                        &self.budget,
-                        cancel,
-                    )?);
-                }
+                self.observe_psi_section(s, section, context, prior_pending_pat, inner, cancel)?;
             }
             TraceEvent::Diagnostic(fault)
                 if s.pending_source.is_some() && fault.kind == FaultKind::Psi =>

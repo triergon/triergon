@@ -10,8 +10,8 @@
 //! observations carry their source status, and only accepted tables activate routes.
 use crate::psi::{DESCRIPTOR_LENGTH, PMT_PROGRAM_IDENTITY, fields};
 use crate::psi::{
-    DescriptorNamespace, ElementaryStream, PatTable, ProgramMap, PsiCrc32, Section, descriptor_tag,
-    stream_type,
+    DescriptorNamespace, ElementaryStream, PatTable, ProgramMap, PsiCrc32, Section, SectionHeader,
+    descriptor_tag, stream_type,
 };
 use crate::stream::{MediaEntityEnd, TraceEvent};
 use crate::transport::pid;
@@ -461,9 +461,21 @@ impl Catalogue {
         }
         Ok(())
     }
+    fn section_matches(raw: &[u8], header: SectionHeader, number: u8, minimum: usize) -> bool {
+        (minimum..=1024).contains(&raw.len())
+            && raw.len() == 3 + fields::length([raw[1], raw[2]])
+            && raw[1] & 0xc0 == 0x80
+            && raw[0] == header.table_id
+            && raw[6] == number
+            && raw[7] == header.last_section_number
+            && u16::from_be_bytes([raw[3], raw[4]]) == header.extension
+            && (raw[5] >> 1) & 31 == header.version
+            && raw[5] & 1 != 0
+            && PsiCrc32::of(raw) == 0
+    }
     fn pat(&mut self, table: &PatTable, cancel: &AtomicBool) -> Result<()> {
         let h = table.header;
-        if h.table_id != 0
+        if h.table_id != fields::PAT_TABLE_ID
             || !h.current_next
             || table.source_sections.len() != usize::from(h.last_section_number) + 1
             || table.programs.len() > self.limits.programs
@@ -482,19 +494,7 @@ impl Catalogue {
                 return Err(Error::ForeignPool);
             }
             let raw = b.as_ref();
-            if raw.len() < 12
-                || raw.len() > 1024
-                || (raw.len() - 12) % 4 != 0
-                || raw.len() != 3 + usize::from(u16::from_be_bytes([raw[1] & 15, raw[2]]))
-                || raw[1] & 0xc0 != 0x80
-                || raw[0] != 0
-                || raw[6] != section as u8
-                || raw[7] != h.last_section_number
-                || u16::from_be_bytes([raw[3], raw[4]]) != h.extension
-                || (raw[5] >> 1) & 31 != h.version
-                || raw[5] & 1 == 0
-                || PsiCrc32::of(raw) != 0
-            {
+            if !Self::section_matches(raw, h, section as u8, 12) || (raw.len() - 12) % 4 != 0 {
                 return Err(Error::Invalid(
                     "demux catalogue PAT section disagrees with the source table",
                 ));
@@ -589,27 +589,17 @@ impl Catalogue {
         }
         Ok(())
     }
-    fn pmt(&mut self, map: &ProgramMap, cancel: &AtomicBool) -> Result<()> {
+    fn validate_pmt(&self, map: &ProgramMap, cancel: &AtomicBool) -> Result<()> {
         let h = map.header;
         let raw = map.source.as_ref();
         if !map.source.belongs_to(&self.budget) {
             return Err(Error::ForeignPool);
         }
-        if h.table_id != 2
+        if h.table_id != fields::PMT_TABLE_ID
             || !h.current_next
             || h.section_number != 0
             || h.last_section_number != 0
-            || raw.len() < 16
-            || raw.len() > 1024
-            || raw.len() != 3 + usize::from(u16::from_be_bytes([raw[1] & 15, raw[2]]))
-            || raw[1] & 0xc0 != 0x80
-            || raw[0] != 2
-            || PsiCrc32::of(raw) != 0
-            || u16::from_be_bytes([raw[3], raw[4]]) != h.extension
-            || (raw[5] >> 1) & 31 != h.version
-            || raw[5] & 1 == 0
-            || raw[6] != 0
-            || raw[7] != 0
+            || !Self::section_matches(raw, h, 0, 16)
         {
             return Err(Error::Invalid(
                 "demux catalogue PMT disagrees with the source section",
@@ -682,124 +672,19 @@ impl Catalogue {
                 "demux catalogue stream entries do not cover the encoded PMT",
             ));
         }
+        Ok(())
+    }
+    fn pmt(&mut self, map: &ProgramMap, cancel: &AtomicBool) -> Result<()> {
+        self.validate_pmt(map, cancel)?;
+        let h = map.header;
         let evidence = self.retain(
             std::slice::from_ref(&map.source),
             map.source_ranges.as_slice(),
         )?;
         for stream in map.streams.as_slice() {
-            let codec = self.codec(stream, map.program_descriptors.as_ref())?;
-            let mut codec_tag = u32::from(stream.stream_type);
-            let mut language = BudgetVec::new(&self.budget);
-            let mut hearing_impaired = false;
-            let mut visual_impaired = false;
-            let mut dvb_initialization =
-                (codec == CatalogueCodec::DvbSubtitle).then(|| BudgetVec::new(&self.budget));
-            for descriptor in stream.descriptors() {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
-                }
-                let descriptor = descriptor?;
-                if descriptor.tag == descriptor_tag::DVB_SUBTITLING
-                    && let Some(pages) = &mut dvb_initialization
-                {
-                    let subtitles = descriptor.dvb_subtitling()?;
-                    for service in subtitles.services() {
-                        Self::append_language(&mut language, &service.language_code)?;
-                        pages.try_extend_from_slice(&service.composition_page_id.to_be_bytes())?;
-                        pages.try_extend_from_slice(&service.ancillary_page_id.to_be_bytes())?;
-                        pages
-                            .try_push(service.subtitling_type)
-                            .map_err(|e| e.error)?;
-                        hearing_impaired |= (0x20..=0x26).contains(&service.subtitling_type);
-                    }
-                    continue;
-                }
-                if descriptor.tag == descriptor_tag::REGISTRATION {
-                    let registration = descriptor.registration()?.format_identifier;
-                    if matches!(
-                        (&registration, codec),
-                        (b"HEVC", CatalogueCodec::Hevc) | (b"EAC3", CatalogueCodec::Eac3)
-                    ) {
-                        codec_tag = u32::from_le_bytes(registration);
-                        continue;
-                    }
-                }
-                if stream.descriptor_namespace() == DescriptorNamespace::Atsc
-                    && matches!(
-                        (stream.stream_type, codec, descriptor.tag),
-                        (
-                            stream_type::ATSC_AC3,
-                            CatalogueCodec::Ac3,
-                            descriptor_tag::ATSC_AC3
-                        ) | (
-                            stream_type::ATSC_EAC3,
-                            CatalogueCodec::Eac3,
-                            descriptor_tag::ATSC_EAC3
-                        )
-                    )
-                {
-                    continue;
-                }
-                if !(matches!(
-                    descriptor.tag,
-                    descriptor_tag::ISO_639_LANGUAGE | OPAQUE_PRIVATE_TAG
-                ) || self.selected_carriage
-                    && matches!(codec, CatalogueCodec::Ac3 | CatalogueCodec::Eac3)
-                    && matches!(
-                        descriptor.tag,
-                        descriptor_tag::DVB_AC3 | descriptor_tag::DVB_EAC3
-                    ))
-                {
-                    return Err(Error::Unsupported(
-                        "descriptor is unsupported for video in the demux catalogue",
-                    ));
-                }
-                if descriptor.tag == descriptor_tag::ISO_639_LANGUAGE
-                    && language.is_empty()
-                    && dvb_initialization.is_none()
-                {
-                    for e in descriptor.languages()? {
-                        Self::append_language(&mut language, &e.language_code)?;
-                        hearing_impaired |= e.audio_type == 2;
-                        visual_impaired |= e.audio_type == 3;
-                    }
-                }
-            }
-            if dvb_initialization.as_ref().is_some_and(BudgetVec::is_empty) {
-                return Err(Error::Invalid("DVB subtitle descriptor has no services"));
-            }
-            if let Some(old) = self
-                .streams
-                .as_mut_slice()
-                .iter_mut()
-                .find(|s| s.pid == stream.pid)
-            {
-                old.stream_type = stream.stream_type;
-                old.codec_tag = codec_tag;
-                old.codec = codec;
-                old.language = language;
-                old.hearing_impaired = hearing_impaired;
-                old.visual_impaired = visual_impaired;
-                old.dvb_initialization = dvb_initialization;
-                old.evidence = evidence;
-            } else {
-                if self.streams.len() >= self.limits.streams {
-                    return Err(Error::Unsupported("demux catalogue stream limit reached"));
-                }
-                self.streams
-                    .try_push(Stream {
-                        pid: stream.pid,
-                        stream_type: stream.stream_type,
-                        codec_tag,
-                        codec,
-                        language,
-                        hearing_impaired,
-                        visual_impaired,
-                        dvb_initialization,
-                        evidence,
-                    })
-                    .map_err(|e| e.error)?;
-            }
+            let stream =
+                self.read_stream(stream, map.program_descriptors.as_ref(), evidence, cancel)?;
+            self.publish_stream(stream, "demux catalogue stream limit reached")?;
         }
         let program = self
             .programs
@@ -815,6 +700,121 @@ impl Catalogue {
             self.pending_pmt = None;
         }
         Ok(())
+    }
+    fn read_stream(
+        &self,
+        stream: &ElementaryStream,
+        program_descriptors: &[u8],
+        evidence: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Stream> {
+        let codec = self.codec(stream, program_descriptors)?;
+        let mut codec_tag = u32::from(stream.stream_type);
+        let mut language = BudgetVec::new(&self.budget);
+        let mut hearing_impaired = false;
+        let mut visual_impaired = false;
+        let mut dvb_initialization =
+            (codec == CatalogueCodec::DvbSubtitle).then(|| BudgetVec::new(&self.budget));
+        for descriptor in stream.descriptors() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let descriptor = descriptor?;
+            if descriptor.tag == descriptor_tag::DVB_SUBTITLING
+                && let Some(pages) = &mut dvb_initialization
+            {
+                let subtitles = descriptor.dvb_subtitling()?;
+                for service in subtitles.services() {
+                    Self::append_language(&mut language, &service.language_code)?;
+                    pages.try_extend_from_slice(&service.composition_page_id.to_be_bytes())?;
+                    pages.try_extend_from_slice(&service.ancillary_page_id.to_be_bytes())?;
+                    pages
+                        .try_push(service.subtitling_type)
+                        .map_err(|e| e.error)?;
+                    hearing_impaired |= (0x20..=0x26).contains(&service.subtitling_type);
+                }
+                continue;
+            }
+            if descriptor.tag == descriptor_tag::REGISTRATION {
+                let registration = descriptor.registration()?.format_identifier;
+                if matches!(
+                    (&registration, codec),
+                    (b"HEVC", CatalogueCodec::Hevc) | (b"EAC3", CatalogueCodec::Eac3)
+                ) {
+                    codec_tag = u32::from_le_bytes(registration);
+                    continue;
+                }
+            }
+            if stream.descriptor_namespace() == DescriptorNamespace::Atsc
+                && matches!(
+                    (stream.stream_type, codec, descriptor.tag),
+                    (
+                        stream_type::ATSC_AC3,
+                        CatalogueCodec::Ac3,
+                        descriptor_tag::ATSC_AC3
+                    ) | (
+                        stream_type::ATSC_EAC3,
+                        CatalogueCodec::Eac3,
+                        descriptor_tag::ATSC_EAC3
+                    )
+                )
+            {
+                continue;
+            }
+            if !(matches!(
+                descriptor.tag,
+                descriptor_tag::ISO_639_LANGUAGE | OPAQUE_PRIVATE_TAG
+            ) || self.selected_carriage
+                && matches!(codec, CatalogueCodec::Ac3 | CatalogueCodec::Eac3)
+                && matches!(
+                    descriptor.tag,
+                    descriptor_tag::DVB_AC3 | descriptor_tag::DVB_EAC3
+                ))
+            {
+                return Err(Error::Unsupported(
+                    "descriptor is unsupported for video in the demux catalogue",
+                ));
+            }
+            if descriptor.tag == descriptor_tag::ISO_639_LANGUAGE
+                && language.is_empty()
+                && dvb_initialization.is_none()
+            {
+                for e in descriptor.languages()? {
+                    Self::append_language(&mut language, &e.language_code)?;
+                    hearing_impaired |= e.audio_type == 2;
+                    visual_impaired |= e.audio_type == 3;
+                }
+            }
+        }
+        if dvb_initialization.as_ref().is_some_and(BudgetVec::is_empty) {
+            return Err(Error::Invalid("DVB subtitle descriptor has no services"));
+        }
+        Ok(Stream {
+            pid: stream.pid,
+            stream_type: stream.stream_type,
+            codec_tag,
+            codec,
+            language,
+            hearing_impaired,
+            visual_impaired,
+            dvb_initialization,
+            evidence,
+        })
+    }
+    fn publish_stream(&mut self, stream: Stream, limit_text: &'static str) -> Result<()> {
+        if let Some(old) = self
+            .streams
+            .as_mut_slice()
+            .iter_mut()
+            .find(|old| old.pid == stream.pid)
+        {
+            *old = stream;
+            return Ok(());
+        }
+        if self.streams.len() >= self.limits.streams {
+            return Err(Error::Unsupported(limit_text));
+        }
+        self.streams.try_push(stream).map_err(|e| e.error)
     }
     fn append_language(language: &mut BudgetVec<u8>, code: &[u8; 3]) -> Result<()> {
         if code.contains(&0) {
