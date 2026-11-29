@@ -4,8 +4,8 @@
 use triergon_bitstream::CachedBitReader;
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegChannelMode, MpegVersion};
 
+use crate::DecodeError;
 use crate::synthesis::{LeeFactors, Synthesis};
-use crate::{DecodeError, compat::ffmpeg::Policy};
 
 /// Scalefactor `index` of Table B.1 (a 6-bit field): `2^(1 - index / 3)`.
 fn scalefactor(index: u32) -> f32 {
@@ -205,14 +205,38 @@ type Allocation = [[Option<Quantizer>; 32]; 2];
 /// (granules 0-3, 4-7 and 8-11).
 type Scales = [[[f32; 3]; 32]; 2];
 
+/// Refuse reserved Layer I allocation nibbles before reading scalefactors.
+// Keep Layer II code generation independent of the Layer I syntax check.
+#[cold]
+#[inline(never)]
+pub(crate) fn validate_layer1(header: &MpegAudioHeader, frame: &[u8]) -> Result<(), DecodeError> {
+    let upper = LAYER_I.limit;
+    let separate = if header.channel_mode == MpegChannelMode::JointStereo {
+        4 * (usize::from(header.mode_extension) + 1)
+    } else {
+        upper
+    };
+    let nibbles = upper + separate * (usize::from(header.channels()) - 1);
+    let start = if header.crc { 6 } else { 4 };
+    // Unavailable allocation bits are zero-extended.
+    let available = &frame[start.min(frame.len())..];
+    if available
+        .iter()
+        .take(nibbles / 2)
+        .any(|&byte| byte >> 4 == 15 || byte & 15 == 15)
+    {
+        return Err(DecodeError::Invalid("Layer I allocation 15"));
+    }
+    Ok(())
+}
+
 /// Decodes one frame into the sized output planes.
 pub(crate) fn decode<const SLOTS: usize>(
     header: &MpegAudioHeader,
     frame: &[u8],
     synthesis: &mut [Synthesis; 2],
     planes: &mut [Vec<f32>],
-    policy: Policy,
-) -> Result<(), DecodeError> {
+) {
     const { assert!(SLOTS == 1 || SLOTS == 3) };
     let lee = LeeFactors::shared();
     let channels = usize::from(header.channels());
@@ -228,7 +252,7 @@ pub(crate) fn decode<const SLOTS: usize>(
         sblimit
     };
     let mut reader = CachedBitReader::at(frame, if header.crc { 48 } else { 32 });
-    let allocation = read_allocation::<SLOTS>(&mut reader, table, channels, bound, policy)?;
+    let allocation = read_allocation(&mut reader, table, channels, bound);
     let scales = read_scalefactors::<SLOTS>(&mut reader, &allocation, channels, sblimit);
 
     let mut subbands = [[[0f32; 32]; SLOTS]; 2];
@@ -254,32 +278,27 @@ pub(crate) fn decode<const SLOTS: usize>(
             }
         }
     }
-    Ok(())
 }
 
 /// The bit allocation: one field per channel below `bound`, one for both above.
-fn read_allocation<const SLOTS: usize>(
+fn read_allocation(
     reader: &mut CachedBitReader<'_>,
     table: &AllocationTable,
     channels: usize,
     bound: usize,
-    policy: Policy,
-) -> Result<Allocation, DecodeError> {
+) -> Allocation {
     let mut allocation: Allocation = [[None; 32]; 2];
     for (sb, (bits, quantizers)) in table.subbands().enumerate() {
         let coded = if sb < bound { channels } else { 1 };
         for ch in 0..coded {
             let code = reader.read(bits) as usize;
-            if SLOTS == 1 && code == 15 && policy == Policy::Specification {
-                return Err(DecodeError::Invalid("Layer I allocation 15"));
-            }
             allocation[ch][sb] = code.checked_sub(1).and_then(|i| quantizers.get(i).copied());
         }
         if coded < channels {
             allocation[1][sb] = allocation[0][sb];
         }
     }
-    Ok(allocation)
+    allocation
 }
 
 /// The scalefactor selection information, then the scalefactors it selects: three,

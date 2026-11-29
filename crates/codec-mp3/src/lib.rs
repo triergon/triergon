@@ -169,11 +169,12 @@ impl Decoder {
         }
         match header.layer {
             MpegLayer::I => {
-                layer12::decode::<1>(&header, frame, &mut state.synthesis, planes, self.policy)?
+                if self.policy == Policy::Specification {
+                    layer12::validate_layer1(&header, frame)?;
+                }
+                layer12::decode::<1>(&header, frame, &mut state.synthesis, planes);
             }
-            MpegLayer::II => {
-                layer12::decode::<3>(&header, frame, &mut state.synthesis, planes, self.policy)?
-            }
+            MpegLayer::II => layer12::decode::<3>(&header, frame, &mut state.synthesis, planes),
             MpegLayer::III => {
                 concealment.insert(state.layer3.decode(
                     &header,
