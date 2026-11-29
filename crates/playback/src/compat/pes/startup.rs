@@ -28,11 +28,17 @@ pub enum StartupStep {
 }
 #[derive(Debug)]
 #[repr(u8)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "PES startup retains the bootstrap across EOF validation and polling in place"
+)]
 enum Phase {
     Window,
     Prefix(PrefixRead),
-    Eof(InputRequest),
-    Bootstrap,
+    Bind {
+        bootstrap: InputBootstrap,
+        eof: Option<InputRequest>,
+    },
     Ready(InputContext),
     Failed,
 }
@@ -44,8 +50,6 @@ pub struct Startup<S: Source> {
     input: InputCursor,
     source: SourceOwner<S>,
     format: PacketFormat,
-    // Putting the bootstrap in the phase copies 1.6 KB per startup: +14% in M2TS views, +0.001% gated.
-    bootstrap: Option<InputBootstrap>,
     phase: Phase,
 }
 /// A TS input with its startup context, ready for a player.
@@ -71,7 +75,6 @@ impl<S: Source> Startup<S> {
             input: selected.input,
             source: selected.source,
             format,
-            bootstrap: None,
             phase: Phase::Window,
         })
     }
@@ -124,8 +127,10 @@ impl<S: Source> Startup<S> {
             Phase::Ready(_) => Ok(StartupStep::Ready),
             Phase::Prefix(prefix) => {
                 if let Some(bootstrap) = prefix.poll(input, source, w, c)? {
-                    self.bootstrap = Some(bootstrap);
-                    self.phase = Phase::Bootstrap;
+                    self.phase = Phase::Bind {
+                        bootstrap,
+                        eof: None,
+                    };
                 }
                 Ok(StartupStep::Yield)
             }
@@ -163,61 +168,56 @@ impl<S: Source> Startup<S> {
                         let mut eof = request;
                         eof.offset = window.bytes().len() as u64;
                         eof.maximum = 1;
-                        self.bootstrap = Some(bootstrap);
-                        self.phase = Phase::Eof(eof);
+                        self.phase = Phase::Bind {
+                            bootstrap,
+                            eof: Some(eof),
+                        };
                         Ok(StartupStep::NeedEof)
                     }
                 }
             }
-            Phase::Eof(request) => {
-                match source.poll(request, w, c)? {
-                    SourceReply::Pending => return Ok(StartupStep::NeedEof),
-                    SourceReply::Failed {
-                        source,
-                        token,
-                        failure,
-                    } => {
-                        input.fail(source, token, failure)?;
-                        return Err(failure.into());
+            Phase::Bind { bootstrap, eof } => {
+                if let Some(request) = eof {
+                    match source.poll(request, w, c)? {
+                        SourceReply::Pending => return Ok(StartupStep::NeedEof),
+                        SourceReply::Failed {
+                            source,
+                            token,
+                            failure,
+                        } => {
+                            input.fail(source, token, failure)?;
+                            return Err(failure.into());
+                        }
+                        SourceReply::Data(window) => {
+                            if window.source != input.source() {
+                                return Err(Error::SourceMismatch);
+                            }
+                            if window.token != input.token() {
+                                return Err(Error::Invalid("stale EOF-probe reply"));
+                            }
+                            if !window.bytes().belongs_to(input.budget()) {
+                                return Err(Error::ForeignPool);
+                            }
+                            if window.offset != request.offset
+                                || window.bytes().len() > request.maximum
+                            {
+                                return Err(Error::Invalid("EOF-probe range"));
+                            }
+                            if window.bytes().is_empty() {
+                                return Ok(StartupStep::NeedEof);
+                            }
+                            return Err(Error::Unsupported(
+                                "positive-size read found more entity data; finite startup unproven",
+                            ));
+                        }
+                        SourceReply::End { source, token } => {
+                            bootstrap.observe_entity_eof(input, source, &token, request.offset)?;
+                            *eof = None;
+                        }
                     }
-                    SourceReply::Data(window) => {
-                        if window.source != input.source() {
-                            return Err(Error::SourceMismatch);
-                        }
-                        if window.token != input.token() {
-                            return Err(Error::Invalid("stale EOF-probe reply"));
-                        }
-                        if !window.bytes().belongs_to(input.budget()) {
-                            return Err(Error::ForeignPool);
-                        }
-                        if window.offset != request.offset || window.bytes().len() > request.maximum
-                        {
-                            return Err(Error::Invalid("EOF-probe range"));
-                        }
-                        if window.bytes().is_empty() {
-                            return Ok(StartupStep::NeedEof);
-                        }
-                        return Err(Error::Unsupported(
-                            "positive-size read found more entity data; finite startup unproven",
-                        ));
-                    }
-                    SourceReply::End { source, token } => {
-                        self.bootstrap
-                            .as_mut()
-                            .ok_or(Error::Closed)?
-                            .observe_entity_eof(input, source, &token, request.offset)?;
-                        self.phase = Phase::Bootstrap;
-                    }
+                    return Ok(StartupStep::Yield);
                 }
-                Ok(StartupStep::Yield)
-            }
-            Phase::Bootstrap => {
-                match self
-                    .bootstrap
-                    .as_mut()
-                    .ok_or(Error::Closed)?
-                    .poll(input, w, c)?
-                {
+                match bootstrap.poll(input, w, c)? {
                     InputStep::NeedEntityEof => Ok(StartupStep::NeedEof),
                     InputStep::Yield => Ok(StartupStep::Yield),
                     InputStep::Ready(context) => {
