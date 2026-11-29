@@ -36,7 +36,7 @@ struct Build {
     number: u16,
     entry: usize,
     range: usize,
-    copied: bool,
+    copied: Option<u8>,
     programs: BudgetVec<ProgramAssociation>,
     sources: BudgetVec<Bytes>,
     ranges: BudgetVec<PatSourceRange>,
@@ -161,20 +161,23 @@ impl PatCollector {
                 if !work.try_charge(1) {
                     return Ok(TableStep::Yield);
                 }
-                let section = version
-                    .sections
-                    .as_slice()
-                    .iter()
-                    .find(|section| u16::from(section.header.section_number) == build.number)
-                    .ok_or(Error::Invalid("complete PAT missing section"))?;
-                if !build.copied {
+                let sections = version.sections.as_slice();
+                let Some(index) = build.copied else {
+                    let (index, section) = sections
+                        .iter()
+                        .enumerate()
+                        .find(|(_, section)| {
+                            u16::from(section.header.section_number) == build.number
+                        })
+                        .ok_or(Error::Invalid("complete PAT missing section"))?;
                     build
                         .sources
                         .try_push(section.source.clone())
                         .map_err(|error| error.error)?;
-                    build.copied = true;
+                    build.copied = Some(u8::try_from(index).map_err(|_| Error::Overflow)?);
                     continue;
-                }
+                };
+                let section = &sections[usize::from(index)];
                 if let Some(range) = section.source_ranges.as_slice().get(build.range) {
                     build
                         .ranges
@@ -205,7 +208,7 @@ impl PatCollector {
                 build.number += 1;
                 build.entry = 0;
                 build.range = 0;
-                build.copied = false;
+                build.copied = None;
                 continue;
             }
             let Some(section) = self.input.as_ref() else {
@@ -287,7 +290,7 @@ impl PatCollector {
                     number: 0,
                     entry: 0,
                     range: 0,
-                    copied: false,
+                    copied: None,
                     programs: BudgetVec::new(&self.budget),
                     sources: BudgetVec::new(&self.budget),
                     ranges: BudgetVec::new(&self.budget),
