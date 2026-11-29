@@ -174,7 +174,7 @@ impl Sizes {
             return Err(Error::Truncated);
         }
         if end != available {
-            return Err(Error::Unsupported("stz2 trailing bytes"));
+            return Err(Error::Invalid("stz2 trailing bytes"));
         }
         // Entries are packed from the most significant bit. The unused low nibble of an
         // odd count of 4-bit entries has no stated value and is not checked.

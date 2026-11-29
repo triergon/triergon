@@ -30,7 +30,7 @@ stbl truncated-u16-array.bin truncated 3 null
 
 stbl declared-u32max-short-array.bin truncated 3 null
 
-stbl extra-full-byte-opaque-unsupported.bin unsupported 3 null
+stbl extra-full-byte-opaque-unsupported.bin invalid 3 null
 
 stbl both-size-tables.bin invalid 3 null
 

@@ -322,6 +322,7 @@ media header time and the creation tag the metadata view reports.
   caller that checks a file's consistency. By default an out-of-range `stss` entry
   is refused; `SyncSamplePolicy::BoundedPrefix` counts such entries in
   `SampleTable::unused_sync_entries` and never seeks to them.
+  Both `stsz` and `stz2` reject trailing bytes as `Error::Invalid`.
 - **Payload ranges.** `SampleReader::poll_recovery` reports complete or short
   source payloads as `payload::RecoverySampleRead`. `SampleReader::new` requires
   the sample inside the caller's
