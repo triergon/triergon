@@ -162,8 +162,7 @@ impl RunRecoveryTable {
         }
         let base = header.demux_projection_base()?;
         Ok(DirectPacketCursor {
-            legacy: None,
-            direct: Some(DirectCursor {
+            engine: PacketEngine::Direct(DirectCursor {
                 table: self,
                 source: self.storage.cursor(),
                 state: DirectState::default(),
@@ -391,21 +390,27 @@ impl DirectCursor<'_> {
         Ok(Some(row))
     }
 }
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep either packet cursor inline without allocating for recovery"
+)]
+enum PacketEngine<'a> {
+    Runs(RecoveryPacketCursor<'a>),
+    Direct(DirectCursor<'a>),
+}
+
 /// FFmpeg's packets for a [`RunRecoveryTable`] under direct recovery, from
 /// [`RunRecoveryTable::direct_packet_cursor`].
 #[derive(Debug)]
 pub struct DirectPacketCursor<'a> {
-    // Exactly one engine is initialized by these sealed constructors. Keep
-    // state inline rather than introduce a profile-switch heap allocation.
-    legacy: Option<RecoveryPacketCursor<'a>>,
-    direct: Option<DirectCursor<'a>>,
+    engine: PacketEngine<'a>,
     latch: Latched<DirectOccurrence>,
 }
 impl<'a> From<RecoveryPacketCursor<'a>> for DirectPacketCursor<'a> {
     fn from(inner: RecoveryPacketCursor<'a>) -> Self {
         Self {
-            legacy: Some(inner),
-            direct: None,
+            engine: PacketEngine::Runs(inner),
             latch: Latched::default(),
         }
     }
@@ -421,28 +426,27 @@ impl DirectPacketCursor<'_> {
         self.latch.settle(result)
     }
     fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        if let Some(c) = &mut self.legacy {
-            return match c.poll(work, cancel)? {
-                CursorStatus::Ready => {
-                    let r = c.take_occurrence()?;
-                    self.latch.ready = Some(DirectOccurrence {
-                        raw_chunk_description: r.demux.source_description,
-                        declaration: r.source,
-                        demux: r.demux,
-                        source_timescale: r.source_timescale,
-                        association: DirectAssociation::DeclarationCoordinate,
-                        range_error: None,
-                        read: DirectRead::Available,
-                    });
-                    Ok(CursorStatus::Ready)
-                }
-                other => Ok(other),
-            };
-        }
-        let c = self
-            .direct
-            .as_mut()
-            .ok_or(Error::Invalid("missing direct recovery cursor engine"))?;
+        let c = match &mut self.engine {
+            PacketEngine::Direct(cursor) => cursor,
+            PacketEngine::Runs(cursor) => {
+                return match cursor.poll(work, cancel)? {
+                    CursorStatus::Ready => {
+                        let r = cursor.take_occurrence()?;
+                        self.latch.ready = Some(DirectOccurrence {
+                            raw_chunk_description: r.demux.source_description,
+                            declaration: r.source,
+                            demux: r.demux,
+                            source_timescale: r.source_timescale,
+                            association: DirectAssociation::DeclarationCoordinate,
+                            range_error: None,
+                            read: DirectRead::Available,
+                        });
+                        Ok(CursorStatus::Ready)
+                    }
+                    other => Ok(other),
+                };
+            }
+        };
 
         if c.state.ordinal == c.table.storage.sample_count()
             || (c.state.left == 0 && c.state.chunk == c.table.storage.offsets.table.count)
@@ -480,13 +484,9 @@ pub struct DirectIndexEntry {
     pub range_error: Option<Error>,
 }
 // One engine is chosen per index; keep it inline rather than allocate it.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep either cursor inline without allocating for direct recovery"
-)]
 #[derive(Debug)]
 enum IndexEngine<'a> {
-    Legacy(RecoveryIndexCursor<'a>),
+    Runs(RecoveryIndexCursor<'a>),
     Direct(DirectPacketCursor<'a>),
 }
 /// FFmpeg's index of a [`RunRecoveryTable`] under direct recovery, from
@@ -502,7 +502,7 @@ pub struct DirectIndexCursor<'a> {
 impl<'a> From<RecoveryIndexCursor<'a>> for DirectIndexCursor<'a> {
     fn from(c: RecoveryIndexCursor<'a>) -> Self {
         Self {
-            engine: IndexEngine::Legacy(c),
+            engine: IndexEngine::Runs(c),
             next: 0,
             distance: 0,
             limit: u64::MAX,
@@ -522,7 +522,7 @@ impl DirectIndexCursor<'_> {
     }
     fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
         match &mut self.engine {
-            IndexEngine::Legacy(c) => match c.poll(work, cancel)? {
+            IndexEngine::Runs(c) => match c.poll(work, cancel)? {
                 CursorStatus::Ready => {
                     let e = c.take_entry()?;
                     self.latch.ready = Some(DirectIndexEntry {

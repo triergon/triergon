@@ -350,7 +350,7 @@ impl DescriptionRecoveryTable {
         let direct = self.invalid != 0
             || (table.sample_count() != 0 && table.offsets.get(0)? >= context.physical_length);
         if !direct {
-            let legacy = self.base.direct_packet_cursor(
+            let cursor = self.base.direct_packet_cursor(
                 pool,
                 header,
                 media,
@@ -361,11 +361,12 @@ impl DescriptionRecoveryTable {
                 },
             )?;
             return Ok(DescriptionPacketCursor {
-                legacy: Some(legacy),
-                direct: None,
+                engine: DescriptionEngine::Runs {
+                    cursor,
+                    visited: 0,
+                    distance: 0,
+                },
                 latch: Latched::default(),
-                legacy_visited: 0,
-                legacy_distance: 0,
             });
         }
         if media.len() != 1
@@ -407,8 +408,7 @@ impl DescriptionRecoveryTable {
             return Err(Error::Unsupported(composition_error));
         }
         Ok(DescriptionPacketCursor {
-            legacy: None,
-            direct: Some(Direct {
+            engine: DescriptionEngine::Direct(Direct {
                 table: self,
                 source: table.cursor(),
                 state: State::default(),
@@ -427,8 +427,6 @@ impl DescriptionRecoveryTable {
                 physical_reads,
             }),
             latch: Latched::default(),
-            legacy_visited: 0,
-            legacy_distance: 0,
         })
     }
     /// Whether the first sample's declared range starts before `length` and ends after it,
@@ -510,7 +508,7 @@ impl DescriptionRecoveryTable {
         let context = model.context();
         model.require_binding(self.raw(), pool, context, media)?;
         let mut cursor = self.physical_packet_cursor(pool, header, media, limits, context)?;
-        if let Some(direct) = &mut cursor.direct {
+        if let DescriptionEngine::Direct(direct) = &mut cursor.engine {
             direct.root_walk_transport_model = Some(model);
         }
         Ok(cursor)
@@ -548,7 +546,7 @@ impl DescriptionRecoveryTable {
         let context = model.context();
         model.require_binding(self.raw(), pool, context, media)?;
         let mut cursor = self.description_packet_cursor(pool, header, media, limits, context)?;
-        if let Some(direct) = &mut cursor.direct {
+        if let DescriptionEngine::Direct(direct) = &mut cursor.engine {
             direct.transport = Some(model);
         }
         Ok(cursor)
@@ -756,14 +754,25 @@ impl Direct<'_> {
     }
 }
 
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep either description cursor inline without allocating for recovery"
+)]
+enum DescriptionEngine<'a> {
+    Runs {
+        cursor: DirectPacketCursor<'a>,
+        visited: u64,
+        distance: u64,
+    },
+    Direct(Direct<'a>),
+}
+
 /// The events of a [`DescriptionRecoveryTable`], one per declared sample in decode order.
 #[derive(Debug)]
 pub struct DescriptionPacketCursor<'a> {
-    legacy: Option<DirectPacketCursor<'a>>,
-    direct: Option<Direct<'a>>,
+    engine: DescriptionEngine<'a>,
     latch: Latched<DescriptionEvent>,
-    legacy_visited: u64,
-    legacy_distance: u64,
 }
 impl DescriptionPacketCursor<'_> {
     /// Advances to the next event; take it with [`take_event`](Self::take_event). A
@@ -781,54 +790,60 @@ impl DescriptionPacketCursor<'_> {
         self.latch.take("description recovery no ready event")
     }
     fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        if let Some(legacy) = &mut self.legacy {
-            return match legacy.poll(work, cancel)? {
-                CursorStatus::Ready => {
-                    let old = legacy.take_occurrence()?;
-                    let distance = if old.demux.flags & 1 != 0 || self.legacy_visited == 0 {
-                        0
-                    } else {
-                        self.legacy_distance.checked_add(1).ok_or(Error::Overflow)?
-                    };
-                    self.latch.ready = Some(DescriptionEvent {
-                        declaration: old.declaration,
-                        raw_chunk_description: old.raw_chunk_description,
-                        packet: Some(old.demux),
-                        emission: DescriptionEmission::Packet,
-                        association: match old.association {
-                            DirectAssociation::DeclarationCoordinate => {
-                                DescriptionAssociation::DeclarationCoordinate
-                            }
-                            DirectAssociation::RawSizeAndClockOrdinalOnly => {
-                                DescriptionAssociation::RawSizeAndClockOrdinalOnly
-                            }
-                        },
-                        physical_chunk: None,
-                        observed_count_row: None,
-                        source_timescale: old.source_timescale,
-                        source_error: None,
-                        range_error: old.range_error,
-                        read: match old.read {
-                            DirectRead::Available => DescriptionRead::Available,
-                            DirectRead::ObservedForwardEof => DescriptionRead::UnreviewedContext,
-                            DirectRead::ObservedSeekFailure => DescriptionRead::UnreviewedContext,
-                        },
-                        demux_index_distance: distance,
-                        #[cfg(feature = "reference-trace")]
-                        modeled_transport_read: None,
-                    });
-                    self.legacy_visited =
-                        self.legacy_visited.checked_add(1).ok_or(Error::Overflow)?;
-                    self.legacy_distance = distance;
-                    Ok(CursorStatus::Ready)
-                }
-                other => Ok(other),
-            };
-        }
-        let direct = self
-            .direct
-            .as_mut()
-            .ok_or(Error::Invalid("description recovery missing engine"))?;
+        let direct = match &mut self.engine {
+            DescriptionEngine::Direct(cursor) => cursor,
+            DescriptionEngine::Runs {
+                cursor,
+                visited,
+                distance,
+            } => {
+                return match cursor.poll(work, cancel)? {
+                    CursorStatus::Ready => {
+                        let old = cursor.take_occurrence()?;
+                        let index_distance = if old.demux.flags & 1 != 0 || *visited == 0 {
+                            0
+                        } else {
+                            distance.checked_add(1).ok_or(Error::Overflow)?
+                        };
+                        self.latch.ready = Some(DescriptionEvent {
+                            declaration: old.declaration,
+                            raw_chunk_description: old.raw_chunk_description,
+                            packet: Some(old.demux),
+                            emission: DescriptionEmission::Packet,
+                            association: match old.association {
+                                DirectAssociation::DeclarationCoordinate => {
+                                    DescriptionAssociation::DeclarationCoordinate
+                                }
+                                DirectAssociation::RawSizeAndClockOrdinalOnly => {
+                                    DescriptionAssociation::RawSizeAndClockOrdinalOnly
+                                }
+                            },
+                            physical_chunk: None,
+                            observed_count_row: None,
+                            source_timescale: old.source_timescale,
+                            source_error: None,
+                            range_error: old.range_error,
+                            read: match old.read {
+                                DirectRead::Available => DescriptionRead::Available,
+                                DirectRead::ObservedForwardEof => {
+                                    DescriptionRead::UnreviewedContext
+                                }
+                                DirectRead::ObservedSeekFailure => {
+                                    DescriptionRead::UnreviewedContext
+                                }
+                            },
+                            demux_index_distance: index_distance,
+                            #[cfg(feature = "reference-trace")]
+                            modeled_transport_read: None,
+                        });
+                        *visited = visited.checked_add(1).ok_or(Error::Overflow)?;
+                        *distance = index_distance;
+                        Ok(CursorStatus::Ready)
+                    }
+                    other => Ok(other),
+                };
+            }
+        };
         if direct.ended() {
             return Ok(CursorStatus::End);
         }
