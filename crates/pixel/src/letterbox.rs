@@ -259,29 +259,13 @@ impl Filter {
     }
 }
 
-trait Sample: Copy {
-    fn get(self) -> i32;
-}
-impl Sample for u8 {
-    #[inline(always)]
-    fn get(self) -> i32 {
-        i32::from(self)
-    }
-}
-impl Sample for u16 {
-    #[inline(always)]
-    fn get(self) -> i32 {
-        i32::from(self)
-    }
-}
-
 /// Horizontal pass of one source row into 15-bit intermediates.
-fn hscale<T: Sample>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
+fn hscale<T: Copy + Into<i32>>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
     match f.len {
         1 => {
             let up = 14 - shift as i32;
             for (o, &s) in out.iter_mut().zip(src) {
-                *o = ((s.get() << up.max(0)) >> (-up).max(0)).min(32767) as i16;
+                *o = ((Into::<i32>::into(s) << up.max(0)) >> (-up).max(0)).min(32767) as i16;
             }
         }
         4 => hscale_fixed::<T, 4>(src, f, shift, out),
@@ -292,7 +276,7 @@ fn hscale<T: Sample>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
                 let acc: i32 = c
                     .iter()
                     .zip(taps)
-                    .map(|(&c, &t)| i32::from(c) * t.get())
+                    .map(|(&c, &t)| i32::from(c) * Into::<i32>::into(t))
                     .sum();
                 *o = (acc >> shift).min(32767) as i16;
             }
@@ -301,7 +285,12 @@ fn hscale<T: Sample>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
 }
 
 #[inline(always)]
-fn hscale_fixed<T: Sample, const L: usize>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
+fn hscale_fixed<T: Copy + Into<i32>, const L: usize>(
+    src: &[T],
+    f: &Filter,
+    shift: u32,
+    out: &mut [i16],
+) {
     for ((o, &s), c) in out.iter_mut().zip(&f.start).zip(f.coef.chunks_exact(L)) {
         #[expect(
             clippy::expect_used,
@@ -312,7 +301,7 @@ fn hscale_fixed<T: Sample, const L: usize>(src: &[T], f: &Filter, shift: u32, ou
             .expect("filter inside source");
         let mut acc = 0_i32;
         for j in 0..L {
-            acc += i32::from(c[j]) * taps[j].get();
+            acc += i32::from(c[j]) * Into::<i32>::into(taps[j]);
         }
         *o = (acc >> shift).min(32767) as i16;
     }
