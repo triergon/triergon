@@ -118,6 +118,10 @@ enum Phase<H> {
     Trailing,
     End,
     Failed(Error),
+    DrainTag {
+        offset: u64,
+        kind: TagKind,
+    },
 }
 
 /// What follows a delimited unit.
@@ -358,6 +362,7 @@ impl<F: Format> Reader<F> {
                 Phase::Found(header) => self.found(header, work, cancel)?,
                 Phase::Frame(cut) => self.frame(cut, work, cancel)?,
                 Phase::Trailing => self.trailing(work, cancel)?,
+                Phase::DrainTag { offset, kind } => self.drain_tag(offset, kind, work, cancel)?,
                 Phase::Failed(error) => return Err(error),
                 Phase::End => {
                     if F::SEQUENCE_CLOCK_HZ != 0
@@ -1337,16 +1342,51 @@ impl<F: Format> Reader<F> {
             (TagKind::Id3v1, _) => 128,
             (_, Some(left)) => left,
             (_, None) => {
-                let room = self.limits.retained_metadata_bytes - self.retained;
+                let room = (self.limits.retained_metadata_bytes - self.retained)
+                    .min(self.limits.frame_bytes);
                 match self.need(room.saturating_add(1), work, cancel)? {
                     Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                    Flow::Ready(true) => u64::MAX,
+                    Flow::Ready(true) => {
+                        self.phase = Phase::DrainTag {
+                            offset: self.input.position(),
+                            kind,
+                        };
+                        return Ok(Flow::Ready(None));
+                    }
                     Flow::Ready(false) => self.input.view().len() as u64,
                 }
             }
         };
         self.phase = self.keep(len, Owner::Tag(kind), Then::End)?;
         Ok(Flow::Ready(None))
+    }
+
+    // Keep trailing-tag storage out of the packet dispatch.
+    #[cold]
+    #[inline(never)]
+    fn drain_tag(
+        &mut self,
+        offset: u64,
+        kind: TagKind,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Next> {
+        loop {
+            let available = self.input.view().len().max(1) as u64;
+            match self.input.skip(available, work, cancel)? {
+                Flow::Ready(_) => {}
+                Flow::Wait(Wait::End) => {
+                    self.record(Tag {
+                        kind,
+                        offset,
+                        len: self.input.position() - offset,
+                        bytes: None,
+                    })?;
+                    return Ok(Flow::Wait(Wait::End));
+                }
+                Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
+            }
+        }
     }
 }
 

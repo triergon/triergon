@@ -40,8 +40,10 @@ opening, a sync confirmed by the frames after it, then access units until a trai
 ID3v1 or APEv2 tag or the end. Packet times normally count coded samples. The native
 view leaves DTS absent. Every frame is a random-access point. Tags are kept as bounded
 opaque bytes (`Reader::tags`).
-Tags above the retention limit are kept by offset and length. Every tag entry
-uses the reader's pool, and a full pool pauses the reader until it can retain the entry.
+Tags above the retention limit are kept by offset and length. When the source
+length is unknown, a trailing tag above the limit is recorded at end of input,
+once its length is known. Tag entries use the reader's pool, and a full pool
+pauses the reader until it can retain the entry.
 
 | Format | Frame end | Bytes between frames | Configuration | Codec tag |
 |---|---|---|---|---|

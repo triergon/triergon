@@ -785,6 +785,7 @@ fn a_blocking_seek_keeps_the_opened_event_for_the_next_event_call() {
 #[test]
 fn an_unretained_trailing_tag_with_unknown_length_is_skipped_to_the_end() {
     let mut file = mp3_stream(4);
+    let offset = file.len() as u64;
     file.extend_from_slice(b"APETAGEX");
     file.extend([0; 256]);
     let pool = Budget::new(4096).unwrap();
@@ -808,6 +809,9 @@ fn an_unretained_trailing_tag_with_unknown_length_is_skipped_to_the_end() {
         4
     );
     assert_eq!(reader.tags()[0].kind, TagKind::Ape);
+    assert_eq!(reader.tags()[0].offset, offset);
+    assert_eq!(reader.tags()[0].len, file.len() as u64 - offset);
+    assert!(reader.tags()[0].bytes.is_none());
 }
 
 #[test]
