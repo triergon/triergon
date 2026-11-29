@@ -204,7 +204,7 @@ impl DemuxObserver {
         }
         let pending = self
             .pending
-            .as_ref()
+            .as_mut()
             .ok_or(Error::Internal("PES observer input missing"))?;
         let payload = pending
             .payload
@@ -226,10 +226,7 @@ impl DemuxObserver {
         write.commit()?;
         self.raw_header.append(bytes);
         work.take(count as u64 - 1);
-        self.pending
-            .as_mut()
-            .ok_or(Error::Internal("PES observer input missing"))?
-            .position += count;
+        pending.position += count;
         Ok(true)
     }
 }
