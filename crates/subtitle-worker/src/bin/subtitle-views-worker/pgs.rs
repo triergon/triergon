@@ -126,8 +126,7 @@ fn segments(records: &mut Records<'_, '_>, input: &[u8], envelope: Envelope) -> 
             head.extend([u64::from(clock.pts), u64::from(clock.dts)]);
         }
         records.row(3, &head, segment.raw)?;
-        let result = typed(records, segment)?;
-        if result.is_err() {
+        if !typed(records, segment)? {
             records.row(8, &[segment.offset as u64, segment.kind.into()], &[])?;
         }
     }
@@ -137,12 +136,11 @@ fn segments(records: &mut Records<'_, '_>, input: &[u8], envelope: Envelope) -> 
 fn typed(
     records: &mut Records<'_, '_>,
     segment: triergon_subtitles::pgs::Segment<'_>,
-) -> Result<triergon::Result<()>, String> {
+) -> Result<bool, String> {
     match segment.kind {
         0x14 => {
-            let value = match Palette::parse(segment) {
-                Ok(value) => value,
-                Err(error) => return Ok(Err(error)),
+            let Ok(value) = Palette::parse(segment) else {
+                return Ok(false);
             };
             records.row(
                 3,
@@ -170,9 +168,8 @@ fn typed(
             }
         }
         0x15 => {
-            let value = match ObjectFragment::parse(segment) {
-                Ok(value) => value,
-                Err(error) => return Ok(Err(error)),
+            let Ok(value) = ObjectFragment::parse(segment) else {
+                return Ok(false);
             };
             let mut words = vec![
                 3,
@@ -193,9 +190,8 @@ fn typed(
             records.row(3, &words, value.data)?;
         }
         0x16 => {
-            let value = match Composition::parse(segment) {
-                Ok(value) => value,
-                Err(error) => return Ok(Err(error)),
+            let Ok(value) = Composition::parse(segment) else {
+                return Ok(false);
             };
             records.row(
                 3,
@@ -213,9 +209,8 @@ fn typed(
                 &[],
             )?;
             for object in value.objects() {
-                let object = match object {
-                    Ok(object) => object,
-                    Err(error) => return Ok(Err(error)),
+                let Ok(object) = object else {
+                    return Ok(false);
                 };
                 let mut words = vec![
                     5,
@@ -239,9 +234,8 @@ fn typed(
             }
         }
         0x17 => {
-            let value = match Windows::parse(segment) {
-                Ok(value) => value,
-                Err(error) => return Ok(Err(error)),
+            let Ok(value) = Windows::parse(segment) else {
+                return Ok(false);
             };
             records.row(3, &[6, value.iter().len() as u64], &[])?;
             for window in value.iter() {
@@ -261,5 +255,5 @@ fn typed(
         }
         _ => {}
     }
-    Ok(Ok(()))
+    Ok(true)
 }
