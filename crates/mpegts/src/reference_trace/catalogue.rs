@@ -884,7 +884,8 @@ impl Catalogue {
         Ok(())
     }
     /// Seal completion using the parser’s physical end and the bound input cursor.
-    /// A missing table, incomplete current PAT or mismatched EOF witness is refused.
+    /// A current PAT or PMT that was started but never accepted, or an end from
+    /// a different input operation, is refused.
     pub fn finish(&mut self, end: &MediaEntityEnd, input: &InputCursor) -> Result<()> {
         self.validate_terminal_witness(end, input)?;
         if self.pending_pat.is_some() {
