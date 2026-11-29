@@ -674,6 +674,7 @@ fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayou
     let too_many = DecodeError::Invalid("more than 16 channels");
     let mut speakers = [Speaker::FrontCenter; MAX_CHANNELS];
     let mut nsp = 0usize;
+    let mut mask = 0u64;
     let mut coded = [[None; NCH]; MAX_PROGRAM_FRAMES];
     for (i, f) in frames.iter_mut().enumerate() {
         if i > 0 && f.offset + f.header.frame_bytes > au.len() {
@@ -689,7 +690,8 @@ fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayou
         }
         coded[i] = coded_speakers(f)?;
         for sp in coded[i].iter().flatten() {
-            if !speakers[..nsp].contains(sp) {
+            if mask & sp.mask() == 0 {
+                mask |= sp.mask();
                 *speakers.get_mut(nsp).ok_or(too_many)? = *sp;
                 nsp += 1;
             }
@@ -699,20 +701,19 @@ fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayou
     speakers[..nsp].sort_unstable();
     let layout = ChannelLayout::new(speakers[..nsp].iter().copied()).ok_or(too_many)?;
     let mut maps: [PlaneMap; MAX_PROGRAM_FRAMES] = [[None; NCH]; MAX_PROGRAM_FRAMES];
-    for (map, coded) in maps.iter_mut().zip(&coded).take(frames.len()) {
-        for (plane, sp) in map.iter_mut().zip(coded) {
-            *plane = sp.and_then(|sp| layout.position(sp));
-        }
-    }
-    let n = frames.len();
-    for i in 0..n {
-        for c in 0..NCH {
-            if let Some(p) = maps[i][c]
-                && (i + 1..n).any(|j| maps[j].contains(&Some(p)))
-            {
-                maps[i][c] = None;
+    let mut later = 0;
+    for (map, coded) in maps.iter_mut().zip(&coded).take(frames.len()).rev() {
+        let mut current = 0;
+        for (plane, &speaker) in map.iter_mut().zip(coded) {
+            if let Some(speaker) = speaker {
+                let bit = speaker.mask();
+                if later & bit == 0 {
+                    *plane = Some((mask & (bit - 1)).count_ones() as usize);
+                }
+                current |= bit;
             }
         }
+        later |= current;
     }
     Ok(ProgramLayout { layout, maps })
 }
