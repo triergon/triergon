@@ -129,7 +129,8 @@ to nearest or half a step below, and clamped to 0–255. This is how FFmpeg's DV
 and PGS subtitle decoders convert palette entries, and how its MP4 demuxer converts
 a DVD colour table (half a step below).
 
-**Letterbox.** `Scaler::letterbox` writes the complete canvas: opaque black padding and
+**Letterbox.** `Canvas::fit` can place a source with dimensions up to
+`usize::MAX`. `Scaler::letterbox` writes the complete canvas: opaque black padding and
 the fitted picture. For a canvas of W×H it reproduces FFmpeg's
 `scale=W:H:force_original_aspect_ratio=decrease,pad=W:H:(ow-iw)/2:(oh-ih)/2,format=rgba`
 bit for bit:

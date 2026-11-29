@@ -17,7 +17,7 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    /// The most pixels a side of a canvas has: 65535, so fitting a picture cannot overflow.
+    /// The most pixels a side of a canvas has: 65535.
     pub const MAX_SIDE: usize = u16::MAX as usize;
 
     /// A `width` x `height` canvas; `None` when either is zero or above
@@ -53,9 +53,17 @@ impl Canvas {
     pub fn fit(self, width: usize, height: usize) -> Fit {
         let (ow, oh) = (self.width as u64, self.height as u64);
         let (iw, ih) = (width.max(1) as u64, height.max(1) as u64);
-        let rescale = |a: u64, b: u64, c: u64| (a * b + c / 2) / c;
-        let w = rescale(oh, iw, ih).clamp(1, ow) as usize;
-        let h = rescale(ow, ih, iw).clamp(1, oh) as usize;
+        let width_at_full_height = u128::from(oh) * u128::from(iw);
+        let height_at_full_width = u128::from(ow) * u128::from(ih);
+        let rounded = |product: u128, divisor: u64| {
+            let divisor = u128::from(divisor);
+            ((product + divisor / 2) / divisor).max(1) as usize
+        };
+        let (w, h) = if width_at_full_height <= height_at_full_width {
+            (rounded(width_at_full_height, ih), self.height)
+        } else {
+            (self.width, rounded(height_at_full_width, iw))
+        };
         Fit {
             width: w,
             height: h,
