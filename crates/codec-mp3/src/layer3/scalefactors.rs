@@ -62,18 +62,14 @@ impl Scalefactors {
         match g.window {
             Window::Short { mixed, .. } => {
                 let first_short = if mixed {
-                    for band in 0..8 {
-                        self.long[band] = read(reader, slen1);
-                    }
+                    self.long[..8].fill_with(|| read(reader, slen1));
                     3
                 } else {
                     0
                 };
-                for band in first_short..12 {
+                for (band, windows) in self.short[..12].iter_mut().enumerate().skip(first_short) {
                     let slen = if band < 6 { slen1 } else { slen2 };
-                    for window in &mut self.short[band] {
-                        *window = read(reader, slen);
-                    }
+                    windows.fill_with(|| read(reader, slen));
                 }
             }
             _ => {
@@ -82,9 +78,7 @@ impl Scalefactors {
                         continue;
                     }
                     let slen = if group < 2 { slen1 } else { slen2 };
-                    for band in bands {
-                        self.long[band] = read(reader, slen);
-                    }
+                    self.long[bands].fill_with(|| read(reader, slen));
                 }
             }
         }
@@ -149,31 +143,26 @@ impl Scalefactors {
 /// The four `slen` widths and the `nr_of_sfb` table of a `scalefac_compress` value
 /// (ISO/IEC 13818-3 2.4.3.2), for an intensity-coded right channel or not.
 fn lsf_slen(compress: u32, intensity_right: bool) -> ([u32; 4], usize) {
-    if intensity_right {
+    let (last, table) = if intensity_right {
         match compress >> 1 {
-            c @ 0..180 => ([c / 36, (c % 36) / 6, c % 6, 0], 3),
+            c @ 0..180 => return ([c / 36, (c % 36) / 6, c % 6, 0], 3),
             c @ 180..244 => {
                 let c = c - 180;
-                ([(c % 64) >> 4, (c % 16) >> 2, c % 4, 0], 4)
+                return ([c >> 4, (c & 15) >> 2, c & 3, 0], 4);
             }
-            c => {
-                let c = c - 244;
-                ([c / 3, c % 3, 0, 0], 5)
-            }
+            c => (c - 244, 5),
         }
     } else {
         match compress {
-            c @ 0..400 => ([(c >> 4) / 5, (c >> 4) % 5, (c & 15) >> 2, c & 3], 0),
+            c @ 0..400 => return ([(c >> 4) / 5, (c >> 4) % 5, (c & 15) >> 2, c & 3], 0),
             c @ 400..500 => {
                 let c = c - 400;
-                ([(c >> 2) / 5, (c >> 2) % 5, c & 3, 0], 1)
+                return ([(c >> 2) / 5, (c >> 2) % 5, c & 3, 0], 1);
             }
-            c => {
-                let c = c - 500;
-                ([c / 3, c % 3, 0, 0], 2)
-            }
+            c => (c - 500, 2),
         }
-    }
+    };
+    ([last / 3, last % 3, 0, 0], table)
 }
 
 fn read(reader: &mut CachedBitReader<'_>, bits: u32) -> u8 {
