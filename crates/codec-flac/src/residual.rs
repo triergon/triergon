@@ -103,7 +103,10 @@ fn read_rice<S: Sample>(
     match k {
         0..=8 => read_rice_groups::<S, 4>(bits, k, end, partition),
         9..=13 => read_rice_groups::<S, 3>(bits, k, end, partition),
-        _ => read_rice_groups::<S, 2>(bits, k, end, partition),
+        14..=26 => read_rice_groups::<S, 2>(bits, k, end, partition),
+        // Only k > 26 lets a cached code's value pass 32 bits; a loop of its own keeps the
+        // reader's test for it out of the loops above (+0.79% on 24-bit FLAC otherwise).
+        _ => read_rice_groups::<S, 1>(bits, k, end, partition),
     }
 }
 
