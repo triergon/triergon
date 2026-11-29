@@ -76,7 +76,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             let mut mvp_flag = [0u32; 2];
             if prediction != InterPrediction::L1 {
                 ref_idx[0] = self.parse_ref_idx(self.sh.num_ref_idx[0]) as i32;
-                mvd[0] = self.mvd_coding();
+                mvd[0] = self.mvd_coding()?;
                 mvp_flag[0] = self.cabac.decision(&mut self.c[ctx::MVP_FLAG]);
             }
             if prediction != InterPrediction::L0 {
@@ -84,7 +84,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 if self.sh.mvd_l1_zero && prediction == InterPrediction::Bi {
                     mvd[1] = [0, 0];
                 } else {
-                    mvd[1] = self.mvd_coding();
+                    mvd[1] = self.mvd_coding()?;
                 }
                 mvp_flag[1] = self.cabac.decision(&mut self.c[ctx::MVP_FLAG]);
             }
@@ -141,7 +141,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         v
     }
 
-    fn mvd_coding(&mut self) -> [i32; 2] {
+    fn mvd_coding(&mut self) -> Result<[i32; 2]> {
         let g0x = self.cabac.decision(&mut self.c[ctx::ABS_MVD_GT0]) != 0;
         let g0y = self.cabac.decision(&mut self.c[ctx::ABS_MVD_GT0]) != 0;
         let g1x = if g0x {
@@ -157,17 +157,10 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         let mut out = [0i32; 2];
         for (i, (g0, g1)) in [(g0x, g1x), (g0y, g1y)].into_iter().enumerate() {
             if g0 {
-                let mut a = 1i32;
-                if g1 {
-                    a = 2 + self.cabac.exp_golomb(1) as i32;
-                }
-                if self.cabac.bypass() == 1 {
-                    a = -a;
-                }
-                out[i] = a;
+                out[i] = self.cabac.mvd_component(g1)?;
             }
         }
-        out
+        Ok(out)
     }
 
     // ------------------------------------------------------------------ motion derivation

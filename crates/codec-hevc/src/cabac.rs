@@ -212,6 +212,10 @@ pub(crate) trait Bins {
     /// EG0 suffix that follows a prefix of 5, then cu_qp_delta_sign_flag (9.3.3.10). A value
     /// outside -(26 + QpBdOffsetY / 2)..=25 + QpBdOffsetY / 2 (7.4.9.14) is refused.
     fn cu_qp_delta(&mut self, prefix: u32, qp_bd_offset: i32) -> Result<i32, DecodeError>;
+    /// One MvdLX component whose abs_mvd_greater0_flag is set (7.3.8.9): abs_mvd_minus2
+    /// (EG1) when `greater1`, then mvd_sign_flag. A value outside -2^15..=2^15 - 1
+    /// (7.4.9.10) is refused.
+    fn mvd_component(&mut self, greater1: bool) -> Result<i32, DecodeError>;
 }
 
 impl Bins for Cabac<'_> {
@@ -276,6 +280,22 @@ impl Bins for Cabac<'_> {
         }
         Ok(value as i32)
     }
+
+    fn mvd_component(&mut self, greater1: bool) -> Result<i32, DecodeError> {
+        let abs = if greater1 {
+            self.exp_golomb(1).saturating_add(2)
+        } else {
+            1
+        };
+        let value = if self.bypass() == 1 {
+            -i64::from(abs)
+        } else {
+            i64::from(abs)
+        };
+        i16::try_from(value)
+            .map(i32::from)
+            .map_err(|_| DecodeError::Invalid("MvdLX"))
+    }
 }
 
 #[cfg(test)]
@@ -328,5 +348,16 @@ mod tests {
         let mut c = Cabac::new(&zeros, 0).unwrap();
         assert_eq!(c.cu_qp_delta(5, 12), Ok(5));
         assert_eq!(c.cu_qp_delta(0, 12), Ok(0));
+    }
+
+    #[test]
+    fn a_motion_vector_difference_must_fit_16_bits() {
+        let data = ones();
+        let mut c = Cabac::new(&data, 0).unwrap();
+        assert_eq!(c.mvd_component(true), Err(DecodeError::Invalid("MvdLX")));
+        let zeros = [0u8; 16];
+        let mut c = Cabac::new(&zeros, 0).unwrap();
+        assert_eq!(c.mvd_component(true), Ok(2));
+        assert_eq!(c.mvd_component(false), Ok(1));
     }
 }
