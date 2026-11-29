@@ -809,30 +809,52 @@ mod tests {
     use crate::transport::SYNC_BYTE;
     use triergon_core::{InputWindow, SourceCapabilities};
 
+    const NULL: [u8; 188] = {
+        let mut bytes = [0xff; 188];
+        bytes[0] = 0x47;
+        bytes[1] = 0x1f;
+        bytes[3] = 0x10;
+        bytes
+    };
+
+    fn input(
+        budget: &Budget,
+        source: SourceId,
+        length: Option<u64>,
+        window: usize,
+        random_access: bool,
+    ) -> InputCursor {
+        InputCursor::new(
+            budget,
+            source,
+            SourceCapabilities {
+                length,
+                random_access,
+            },
+            window,
+        )
+        .unwrap()
+    }
+
+    fn provide(input: &mut InputCursor, bytes: Bytes) {
+        let request = input.request();
+        input
+            .provide_owned(
+                InputWindow::new(request.source, request.token, request.offset, bytes).unwrap(),
+            )
+            .unwrap();
+    }
+
     #[test]
     fn pcr_carriers_keep_the_packet_route_after_budget_and_cancel_retries() {
         for (high, flags) in [(1, 0x10), (0x41, 0x50)] {
             for initial_work in [188, 197, 198] {
                 let budget = Budget::new(8192).unwrap();
-                let mut input = InputCursor::new(
-                    &budget,
-                    SourceId(7),
-                    SourceCapabilities {
-                        length: Some(188),
-                        random_access: false,
-                    },
-                    188,
-                )
-                .unwrap();
+                let mut input = input(&budget, SourceId(7), Some(188), 188, false);
                 let mut wire = [0x42; 188];
                 wire[..12].copy_from_slice(&[0x47, high, 7, 0x37, 7, flags, 0, 0, 0, 0, 0x7e, 0]);
                 let backing = Bytes::copy_from_slice(&budget, &wire).unwrap();
-                let request = input.request();
-                input
-                    .provide_owned(
-                        InputWindow::new(request.source, request.token, 0, backing).unwrap(),
-                    )
-                    .unwrap();
+                provide(&mut input, backing);
                 let mut framer = TransportFramer::new(budget, PacketFormat::Ts188);
                 framer.compact_progressive_input();
                 let cancel = AtomicBool::new(true);
@@ -893,25 +915,11 @@ mod tests {
     #[test]
     fn shared_segment_carriers_keep_their_owner_and_rejection_offsets() {
         let budget = Budget::new(8192).unwrap();
-        let mut input = InputCursor::new(
-            &budget,
-            SourceId(1),
-            SourceCapabilities {
-                length: Some(376),
-                random_access: false,
-            },
-            376,
-        )
-        .unwrap();
+        let mut input = input(&budget, SourceId(1), Some(376), 376, false);
         let mut wire = [0xff; 376];
-        wire[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        wire[..188].copy_from_slice(&NULL);
         let window = Bytes::copy_from_slice(&budget, &wire).unwrap();
-        let request = input.request();
-        input
-            .provide_owned(
-                InputWindow::new(request.source, request.token, 0, window.clone()).unwrap(),
-            )
-            .unwrap();
+        provide(&mut input, window.clone());
         let mut framer = TransportFramer::new(budget, PacketFormat::Ts188);
         framer.share_input();
         let cancel = AtomicBool::new(false);
@@ -942,32 +950,16 @@ mod tests {
     #[test]
     fn segment_carriers_copy_sparse_and_independent_windows() {
         let budget = Budget::new(256 * 1024).unwrap();
-        let mut input = InputCursor::new(
-            &budget,
-            SourceId(1),
-            SourceCapabilities {
-                length: Some(3 * 188),
-                random_access: false,
-            },
-            188,
-        )
-        .unwrap();
+        let mut input = input(&budget, SourceId(1), Some(3 * 188), 188, false);
         let mut framer = TransportFramer::new(budget.clone(), PacketFormat::Ts188);
         framer.share_input();
-        let mut wire = [0xff; 188];
-        wire[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        let wire = NULL;
         let mut owners = Vec::new();
         for (capacity, share) in [(64 * 1024, false), (188, true), (188, false)] {
             let mut data = Vec::with_capacity(capacity);
             data.extend_from_slice(&wire);
             let owner = Bytes::try_from_vec(&budget, data).unwrap();
-            let request = input.request();
-            input
-                .provide_owned(
-                    InputWindow::new(request.source, request.token, request.offset, owner.clone())
-                        .unwrap(),
-                )
-                .unwrap();
+            provide(&mut input, owner.clone());
             let Step::Ready(packet) = framer
                 .poll(
                     &mut input,
@@ -989,39 +981,16 @@ mod tests {
         const WIDTH: usize = 188;
         const WINDOW: usize = 2 * WIDTH;
         let budget = Budget::new(8192).unwrap();
-        let mut input = InputCursor::new(
-            &budget,
-            SourceId(1),
-            SourceCapabilities {
-                length: None,
-                random_access: false,
-            },
-            WINDOW,
-        )
-        .unwrap();
+        let mut input = input(&budget, SourceId(1), None, WINDOW, false);
         let mut framer = TransportFramer::new(budget.clone(), PacketFormat::Ts188);
         framer.compact_progressive_input();
-        let mut wire = [0xff; WINDOW];
-        for carrier in wire.chunks_exact_mut(WIDTH) {
-            carrier[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
-        }
+        let wire = [NULL; 2];
         let cancel = AtomicBool::new(false);
         let mut retained = Vec::new();
         for index in 0..MAX_PROGRESSIVE_SHARED_WINDOWS + 2 {
             let share = index != MAX_PROGRESSIVE_SHARED_WINDOWS;
-            let window = Bytes::copy_from_slice(&budget, &wire).unwrap();
-            let request = input.request();
-            input
-                .provide_owned(
-                    InputWindow::new(
-                        request.source,
-                        request.token,
-                        request.offset,
-                        window.clone(),
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
+            let window = Bytes::copy_from_slice(&budget, wire.as_flattened()).unwrap();
+            provide(&mut input, window.clone());
             for carrier in 0..2 {
                 let Step::Ready(packet) = framer
                     .poll(&mut input, &mut WorkBudget::new(4096), &cancel)
@@ -1059,16 +1028,7 @@ mod tests {
 
         let pool = Budget::new(8192).unwrap();
         let entity = SourceId(1);
-        let mut input = InputCursor::new(
-            &pool,
-            entity,
-            SourceCapabilities {
-                length: Some(376),
-                random_access: false,
-            },
-            376,
-        )
-        .unwrap();
+        let mut input = input(&pool, entity, Some(376), 376, false);
         // One finite PES with 170 bytes in its start and 180 in its
         // continuation. The second carrier has a plain adaptation field.
         let mut wire = [0xff; 376];
@@ -1079,10 +1039,7 @@ mod tests {
         wire[188..194].copy_from_slice(&[0x47, 1, 0, 0x31, 3, 0x40]);
         wire[196..].fill(0x22);
         let backing = Bytes::copy_from_slice(&pool, &wire).unwrap();
-        let request = input.request();
-        input
-            .provide_owned(InputWindow::new(entity, request.token, 0, backing.clone()).unwrap())
-            .unwrap();
+        provide(&mut input, backing.clone());
         let mut framer = TransportFramer::new(pool.clone(), PacketFormat::Ts188);
         framer.compact_progressive_input();
         let cancel = AtomicBool::new(false);
@@ -1193,30 +1150,8 @@ mod tests {
     fn an_unretained_shared_carrier_returns_its_window_budget() {
         let limit = 188 + Bytes::owner_overhead_bytes() + Budget::control_storage_bytes();
         let budget = Budget::new(limit).unwrap();
-        let mut input = InputCursor::new(
-            &budget,
-            SourceId(1),
-            SourceCapabilities {
-                length: Some(188),
-                random_access: false,
-            },
-            188,
-        )
-        .unwrap();
-        let request = input.request();
-        let mut wire = [0xff; 188];
-        wire[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
-        input
-            .provide_owned(
-                InputWindow::new(
-                    request.source,
-                    request.token,
-                    0,
-                    Bytes::copy_from_slice(&budget, &wire).unwrap(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
+        let mut input = input(&budget, SourceId(1), Some(188), 188, false);
+        provide(&mut input, Bytes::copy_from_slice(&budget, &NULL).unwrap());
         let mut framer = TransportFramer::new(budget.clone(), PacketFormat::Ts188);
         framer.share_input();
         assert!(matches!(
@@ -1235,16 +1170,7 @@ mod tests {
     #[test]
     fn an_unshared_window_keeps_complete_carrier_inspection() {
         let budget = Budget::new(4096).unwrap();
-        let mut input = InputCursor::new(
-            &budget,
-            SourceId(1),
-            SourceCapabilities {
-                length: Some(376),
-                random_access: false,
-            },
-            188,
-        )
-        .unwrap();
+        let mut input = input(&budget, SourceId(1), Some(376), 188, false);
         let mut framer = TransportFramer::new(budget.clone(), PacketFormat::Ts188);
         framer.share_input();
         let cancel = AtomicBool::new(false);
@@ -1253,15 +1179,9 @@ mod tests {
         let mut carriers = Vec::new();
         for counter in 0..2 {
             wire[3] = 0x10 | counter;
-            let request = input.request();
             let source = Bytes::copy_from_slice(&budget, &wire).unwrap();
             let address = source.storage_address();
-            input
-                .provide_owned(
-                    InputWindow::new(request.source, request.token, request.offset, source)
-                        .unwrap(),
-                )
-                .unwrap();
+            provide(&mut input, source);
             framer.bind_input(&input).unwrap();
             let Step::Ready(FramedCarrier::Plain(carrier)) = framer
                 .poll_bound_carrier::<false, true>(&mut input, &mut WorkBudget::new(4096), &cancel)
@@ -1280,30 +1200,12 @@ mod tests {
     #[test]
     fn null_runs_require_an_aligned_source_grid() {
         let budget = Budget::new(8192).unwrap();
-        let mut input = InputCursor::new(
-            &budget,
-            SourceId(1),
-            SourceCapabilities {
-                length: None,
-                random_access: true,
-            },
-            4096,
-        )
-        .unwrap();
-        let request = input.reset(1).unwrap();
-        let mut carrier = [0xff; 188];
-        carrier[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
-        input
-            .provide_owned(
-                InputWindow::new(
-                    request.source,
-                    request.token,
-                    request.offset,
-                    Bytes::copy_from_slice(&budget, &[carrier, carrier].concat()).unwrap(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
+        let mut input = input(&budget, SourceId(1), None, 4096, true);
+        input.reset(1).unwrap();
+        provide(
+            &mut input,
+            Bytes::copy_from_slice(&budget, [NULL; 2].as_flattened()).unwrap(),
+        );
         let mut framer = TransportFramer::new(budget, PacketFormat::Ts188);
         let mut work = WorkBudget::new(4096);
         let cancel = AtomicBool::new(false);
