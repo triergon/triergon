@@ -3,8 +3,8 @@
 //! reorder limit and the timing of the VPS and of the SPS's VUI (H.265 07/2024
 //! §§7.3.2, 7.3.3, 7.3.6.1, Table 6-1, Annex E.2.1).
 //!
-//! Every reader takes the payload after the two-byte NAL header and refuses
-//! `00 00 00` to `00 00 02` inside it.
+//! Each reader takes the payload after the two-byte NAL header and checks
+//! emulation prevention in the bytes it reads.
 
 use crate::nal::{Codec, skip_hevc_profile_tier_level, skip_vui_to_timing};
 use triergon_bitstream::{BitError, BitSource};
