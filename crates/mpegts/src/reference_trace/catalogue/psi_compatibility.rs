@@ -697,31 +697,7 @@ impl Catalogue {
             if entry.is_network_pid() {
                 continue;
             }
-            if let Some(old) = self
-                .programs
-                .as_mut_slice()
-                .iter_mut()
-                .find(|p| p.program == entry.program_number)
-            {
-                if old.pmt_pid != entry.pid {
-                    return Err(Error::Unsupported(
-                        "PSI compatibility PAT route replacement unobserved",
-                    ));
-                }
-                old.evidence = index;
-            } else {
-                if self.programs.len() >= self.limits.programs {
-                    return Err(Error::Unsupported("PSI compatibility program limit"));
-                }
-                self.programs
-                    .try_push(Program {
-                        program: entry.program_number,
-                        pmt_pid: entry.pid,
-                        pcr_pid: 0,
-                        evidence: index,
-                    })
-                    .map_err(|e| e.error)?;
-            }
+            self.admit_pat_program(*entry, index, false)?;
             if entry.program_number == self.program {
                 let entity = section.source_ranges()[0].entity;
                 s.route = Some(PartialPatRoute {
@@ -907,13 +883,7 @@ impl Catalogue {
             ));
         }
         let header = map.header;
-        self.pmt(&map, cancel)?;
-        // The PMT's actual storage is the most recent retained evidence record.
-        let metadata_index = self
-            .evidence
-            .len()
-            .checked_sub(1)
-            .ok_or(Error::Invalid("PSI compatibility PMT evidence missing"))?;
+        let metadata_index = self.pmt(&map, cancel)?;
         self.store_compat_evidence(
             s,
             input,

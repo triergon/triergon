@@ -10,8 +10,8 @@
 //! observations carry their source status, and only accepted tables activate routes.
 use crate::psi::{DESCRIPTOR_LENGTH, PMT_PROGRAM_IDENTITY, fields};
 use crate::psi::{
-    DescriptorNamespace, ElementaryStream, PatTable, ProgramMap, PsiCrc32, Section, SectionHeader,
-    descriptor_tag, stream_type,
+    DescriptorNamespace, ElementaryStream, PatTable, ProgramAssociation, ProgramMap, PsiCrc32,
+    Section, SectionHeader, descriptor_tag, stream_type,
 };
 use crate::stream::{MediaEntityEnd, TraceEvent};
 use crate::transport::pid;
@@ -429,10 +429,10 @@ impl Catalogue {
                 let b = s.bytes().as_ref();
                 if s.crc_remainder() == Some(0) && b.len() >= 12 && b[5] & 1 != 0 {
                     let identity = (u16::from_be_bytes([b[3], b[4]]), (b[5] >> 1) & 31);
-                    if s.pid() == 0 && b[0] == 0 {
+                    if s.pid() == pid::PAT && b[0] == fields::PAT_TABLE_ID {
                         self.pending_pat = Some(identity);
                     }
-                    if b[0] == 2 {
+                    if b[0] == fields::PMT_TABLE_ID {
                         self.pending_pmt = Some(identity);
                     }
                 }
@@ -440,7 +440,9 @@ impl Catalogue {
             TraceEvent::Pat(t) => self.pat(t, cancel)?,
             TraceEvent::ProgramMap {
                 map, active: true, ..
-            } => self.pmt(map, cancel)?,
+            } => {
+                self.pmt(map, cancel)?;
+            }
             TraceEvent::Diagnostic(f)
                 if f.kind == crate::stream::FaultKind::Psi
                     && matches!(
@@ -562,33 +564,51 @@ impl Catalogue {
             if e.is_network_pid() {
                 continue;
             }
-            if let Some(p) = self
-                .programs
-                .as_mut_slice()
-                .iter_mut()
-                .find(|p| p.program == e.program_number)
-            {
-                p.pmt_pid = e.pid;
-                p.evidence = evidence;
-            } else {
-                if self.programs.len() >= self.limits.programs {
-                    return Err(Error::Unsupported("demux catalogue program limit reached"));
-                }
-                self.programs
-                    .try_push(Program {
-                        program: e.program_number,
-                        pmt_pid: e.pid,
-                        pcr_pid: 0,
-                        evidence,
-                    })
-                    .map_err(|e| e.error)?;
-            }
+            self.admit_pat_program(*e, evidence, true)?;
         }
         if self.pending_pat == Some((h.extension, h.version)) {
             self.pending_pat = None;
         }
         Ok(())
     }
+    fn admit_pat_program(
+        &mut self,
+        entry: ProgramAssociation,
+        evidence: usize,
+        complete: bool,
+    ) -> Result<()> {
+        if let Some(program) = self
+            .programs
+            .as_mut_slice()
+            .iter_mut()
+            .find(|program| program.program == entry.program_number)
+        {
+            if !complete && program.pmt_pid != entry.pid {
+                return Err(Error::Unsupported(
+                    "PSI compatibility PAT route replacement unobserved",
+                ));
+            }
+            program.pmt_pid = entry.pid;
+            program.evidence = evidence;
+            return Ok(());
+        }
+        if self.programs.len() >= self.limits.programs {
+            return Err(Error::Unsupported(if complete {
+                "demux catalogue program limit reached"
+            } else {
+                "PSI compatibility program limit"
+            }));
+        }
+        self.programs
+            .try_push(Program {
+                program: entry.program_number,
+                pmt_pid: entry.pid,
+                pcr_pid: 0,
+                evidence,
+            })
+            .map_err(|error| error.error)
+    }
+
     fn validate_pmt(&self, map: &ProgramMap, cancel: &AtomicBool) -> Result<()> {
         let h = map.header;
         let raw = map.source.as_ref();
@@ -674,7 +694,7 @@ impl Catalogue {
         }
         Ok(())
     }
-    fn pmt(&mut self, map: &ProgramMap, cancel: &AtomicBool) -> Result<()> {
+    fn pmt(&mut self, map: &ProgramMap, cancel: &AtomicBool) -> Result<usize> {
         self.validate_pmt(map, cancel)?;
         let h = map.header;
         let evidence = self.retain(
@@ -699,7 +719,7 @@ impl Catalogue {
         if self.pending_pmt == Some((h.extension, h.version)) {
             self.pending_pmt = None;
         }
-        Ok(())
+        Ok(evidence)
     }
     fn read_stream(
         &self,
