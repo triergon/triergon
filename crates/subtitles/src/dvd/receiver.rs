@@ -341,14 +341,20 @@ enum Source<'p> {
     Held,
 }
 
+/// Which buffer holds a unit after it yields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Kept {
+    Held,
+    Pending,
+}
+
 /// A unit that yielded: how far its run got and how to finish it.
 #[derive(Clone, Copy, Debug)]
 struct Suspended {
     cursor: Cursor,
     header: Header,
-    /// The unit is in the reassembly buffer rather than in `held`.
-    // A one-byte enum instead of this flag adds up to 0.203% instructions on reassembled units.
-    buffered: bool,
+    kept: Kept,
     undo: Undo,
 }
 
@@ -465,7 +471,7 @@ impl Decoder {
         let unit = Suspended {
             cursor: Cursor::new(self.colours),
             header,
-            buffered: continues,
+            kept: if continues { Kept::Pending } else { Kept::Held },
             undo,
         };
         let source = if continues {
@@ -482,7 +488,7 @@ impl Decoder {
             .suspended
             .take()
             .ok_or(Error::Invalid("DVD receiver: no yielded unit"))?;
-        let source = if unit.buffered {
+        let source = if unit.kept == Kept::Pending {
             Source::Pending
         } else {
             Source::Held
@@ -493,7 +499,7 @@ impl Decoder {
     /// Drop the unit that yielded, as if its packet had never been sent.
     pub fn abandon(&mut self) {
         if let Some(unit) = self.suspended.take() {
-            if unit.buffered {
+            if unit.kept == Kept::Pending {
                 self.pending.truncate(unit.undo.pending);
             } else {
                 self.release_held();
@@ -540,11 +546,11 @@ impl Decoder {
         match outcome {
             Ok(_) | Err(Halt::Malformed) => {
                 self.colours = unit.cursor.colours;
-                if !unit.buffered {
+                if unit.kept == Kept::Held {
                     self.pending.clear();
                 }
                 self.last = Some(Undo {
-                    completed: unit.buffered,
+                    completed: unit.kept == Kept::Pending,
                     ..unit.undo
                 });
             }
@@ -556,7 +562,7 @@ impl Decoder {
                 self.suspended = Some(unit);
             }
             Err(Halt::Failed(_)) => {
-                if unit.buffered {
+                if unit.kept == Kept::Pending {
                     self.pending.truncate(unit.undo.pending);
                 }
             }
