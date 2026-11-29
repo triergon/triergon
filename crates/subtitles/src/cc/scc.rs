@@ -50,7 +50,7 @@ impl SccPackets {
     /// # Errors
     ///
     /// When the budget cannot hold the packets or `work` cannot cover `text`.
-    // Returning an optional document changes protected short AVC counts by up to five instructions.
+    // Returning an optional document adds up to three instructions on MPEG-2 caption workloads.
     pub fn read(pool: &Budget, text: &[u8], work: &mut WorkBudget) -> Result<Self> {
         charge(work, text.len())?;
         let mut packets = Self {
