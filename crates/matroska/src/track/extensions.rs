@@ -56,7 +56,7 @@ impl TrackExtensions {
     }
     /// How MaxBlockAdditionID appeared in the TrackEntry.
     pub fn maximum_presence(&self) -> Presence {
-        presence(self.0.maximum.map(|(span, _)| span))
+        Presence::of(self.0.maximum.map(|(span, _)| span))
     }
     /// The BlockAdditionMapping elements in source order.
     pub fn mappings(&self) -> impl ExactSizeIterator<Item = MappingView<'_>> {
@@ -96,13 +96,6 @@ impl TrackExtensions {
             .ok_or(Error::Overflow)
     }
 }
-fn presence(span: Option<Span>) -> Presence {
-    match span {
-        None => Presence::Absent,
-        Some(span) if span.data == span.end => Presence::Empty,
-        Some(_) => Presence::Value,
-    }
-}
 /// One BlockAdditionMapping, borrowed from its [`TrackExtensions`].
 #[derive(Clone, Copy, Debug)]
 pub struct MappingView<'a> {
@@ -118,7 +111,7 @@ impl<'a> MappingView<'a> {
     }
     /// How BlockAddIDValue appeared in the mapping.
     pub fn value_presence(self) -> Presence {
-        presence(self.record.value.map(|(span, _)| span))
+        Presence::of(self.record.value.map(|(span, _)| span))
     }
     /// BlockAddIDType: the registered type of the mapped additions; 0 (the
     /// default) when absent.
@@ -127,7 +120,7 @@ impl<'a> MappingView<'a> {
     }
     /// How BlockAddIDType appeared in the mapping.
     pub fn kind_presence(self) -> Presence {
-        presence(self.record.kind.map(|(span, _)| span))
+        Presence::of(self.record.kind.map(|(span, _)| span))
     }
     /// Whether the mapping has BlockAddIDType zero and a BlockAddIDValue.
     pub fn type_zero_value_conflict(self) -> bool {
@@ -313,11 +306,7 @@ impl TrackExtensionsJob {
                     ChildStep::Yield => return Ok(ParseStep::Yield),
                     ChildStep::End => self.phase = Phase::Seal,
                     ChildStep::Child(child) => {
-                        let span = Span {
-                            header: child.header,
-                            data: child.payload.start,
-                            end: child.payload.end,
-                        };
+                        let span = Span::from_child(&child);
                         match child.id {
                             // A repeated child is passed over (RFC 8794 §12).
                             MAX_BLOCK_ADDITION_ID => {
@@ -362,11 +351,7 @@ impl TrackExtensionsJob {
                             self.phase = Phase::Store;
                         }
                         ChildStep::Child(child) => {
-                            let span = Span {
-                                header: child.header,
-                                data: child.payload.start,
-                                end: child.payload.end,
-                            };
+                            let span = Span::from_child(&child);
                             match child.id {
                                 BLOCK_ADD_ID_VALUE if record.value.is_none() => {
                                     record.value =

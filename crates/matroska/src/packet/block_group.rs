@@ -71,7 +71,7 @@ pub(crate) struct Span {
     pub end: usize,
 }
 impl Span {
-    fn from_child(child: &Child) -> Self {
+    pub(crate) fn from_child(child: &Child) -> Self {
         Self {
             header: child.header,
             data: child.payload.start,
@@ -92,6 +92,16 @@ pub enum Presence {
     /// The element is present with a payload.
     Value,
 }
+impl Presence {
+    pub(crate) fn of(span: Option<Span>) -> Self {
+        match span {
+            None => Self::Absent,
+            Some(span) if span.data == span.end => Self::Empty,
+            Some(_) => Self::Value,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Addition {
     id: u64,
@@ -256,11 +266,7 @@ impl<'a> AdditionView<'a> {
     }
     /// How BlockAddID appeared in the BlockMore.
     pub fn id_presence(self) -> Presence {
-        match self.record.id_field {
-            None => Presence::Absent,
-            Some(span) if span.data == span.end => Presence::Empty,
-            Some(_) => Presence::Value,
-        }
+        Presence::of(self.record.id_field)
     }
     /// The BlockAdditional payload.
     pub fn data(self) -> &'a [u8] {
