@@ -370,16 +370,22 @@ impl Reciprocal {
     }
 }
 
-/// The high 64 bits of `a · b`, from 32-bit limbs: four multiplications that
-/// 32-bit targets execute as instructions.
+/// The high 64 bits of `a · b`.
 fn high_product(a: u64, b: u64) -> u64 {
+    product_limbs(a, b).0
+}
+
+/// The product's high and low words, from four native 32-bit limb products.
+#[inline]
+fn product_limbs(a: u64, b: u64) -> (u64, u64) {
     let (a_low, a_high) = (a & 0xffff_ffff, a >> 32);
     let (b_low, b_high) = (b & 0xffff_ffff, b >> 32);
     let low = a_low * b_low;
     let middle_a = a_high * b_low;
     let middle_b = a_low * b_high;
-    let carry = ((low >> 32) + (middle_a & 0xffff_ffff) + (middle_b & 0xffff_ffff)) >> 32;
-    a_high * b_high + (middle_a >> 32) + (middle_b >> 32) + carry
+    let middle = (low >> 32) + (middle_a & 0xffff_ffff) + (middle_b & 0xffff_ffff);
+    let high = a_high * b_high + (middle_a >> 32) + (middle_b >> 32) + (middle >> 32);
+    (high, (middle << 32) | (low & 0xffff_ffff))
 }
 
 /// An exact time in seconds, possibly negative: an `i128` over a positive
@@ -701,13 +707,9 @@ fn signed(magnitude: u128, negative: bool) -> Result<i128> {
     }
 }
 
-/// `a · b` from four 32-bit limb products, which 32-bit targets multiply in
-/// instructions.
 fn widening_product(a: u64, b: u64) -> u128 {
-    let (a_low, a_high) = (a & 0xffff_ffff, a >> 32);
-    let (b_low, b_high) = (b & 0xffff_ffff, b >> 32);
-    let middle = u128::from(a_high * b_low) + u128::from(a_low * b_high);
-    (u128::from(a_high * b_high) << 64) + (middle << 32) + u128::from(a_low * b_low)
+    let (high, low) = product_limbs(a, b);
+    (u128::from(high) << 64) | u128::from(low)
 }
 
 fn positive_cmp(a: u128, b: u128, c: u128, d: u128) -> Ordering {
