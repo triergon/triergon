@@ -187,7 +187,7 @@ impl Reader {
                 return Ok(Step::Yield);
             }
             if let Some(group) = &mut self.group
-                && group.phase == GroupPhase::Sealed
+                && !group.is_collecting()
             {
                 let lookahead = self.pending.as_ref().map(Ac3Frame::bytes);
                 if self.direct_carriage {
@@ -337,10 +337,10 @@ enum Member {
     Dependent(u8),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum GroupPhase {
     Collecting,
     Sealed,
+    Copying(GroupCopy),
 }
 
 struct GroupCopy {
@@ -362,7 +362,6 @@ struct Group {
     // An E-AC-3 group holds at most 54 independently allocated 4096-byte frames.
     length: u32,
     source_storage: u32,
-    joined: Option<GroupCopy>,
 }
 
 impl Group {
@@ -379,12 +378,11 @@ impl Group {
                 .map_err(|_| Error::Overflow)?,
             primary: Some(frame.into_bytes()),
             dependents: None,
-            joined: None,
         })
     }
 
     fn is_collecting(&self) -> bool {
-        self.phase == GroupPhase::Collecting
+        matches!(self.phase, GroupPhase::Collecting)
     }
 
     fn end(&self) -> Result<u64> {
@@ -399,11 +397,10 @@ impl Group {
             .dependents
             .as_ref()
             .map_or(Ok(0), crate::table_storage)?
-            .checked_add(
-                self.joined
-                    .as_ref()
-                    .map_or(0, |copy| copy.buffer.capacity()),
-            )
+            .checked_add(match &self.phase {
+                GroupPhase::Copying(copy) => copy.buffer.capacity(),
+                GroupPhase::Collecting | GroupPhase::Sealed => 0,
+            })
             .ok_or(Error::Overflow)?;
         capacity
             .checked_add(self.source_storage as usize)
@@ -548,9 +545,7 @@ impl Group {
             });
         }
         let lookahead = lookahead.map_or(0, Bytes::retained_storage_bytes);
-        let joined = if let Some(joined) = &mut self.joined {
-            joined
-        } else {
+        if matches!(self.phase, GroupPhase::Sealed) {
             if !work.try_charge(1) {
                 return Ok(None);
             }
@@ -563,11 +558,14 @@ impl Group {
             )?;
             let mut buffer = BudgetVec::new(pool);
             buffer.try_reserve_exact(self.length as usize)?;
-            self.joined.insert(GroupCopy {
+            self.phase = GroupPhase::Copying(GroupCopy {
                 buffer,
                 frame: 0,
                 copied: 0,
-            })
+            });
+        }
+        let GroupPhase::Copying(joined) = &mut self.phase else {
+            return Err(Error::Internal("E-AC-3 group still collecting"));
         };
         let dependents = self
             .dependents
@@ -619,7 +617,8 @@ impl Group {
             overhead,
         )?;
         let charge = pool.reserve(metadata)?;
-        let Some(joined) = self.joined.take() else {
+        let GroupPhase::Copying(joined) = std::mem::replace(&mut self.phase, GroupPhase::Sealed)
+        else {
             return Err(Error::Internal("E-AC-3 group output buffer"));
         };
         match joined.buffer.freeze() {
@@ -634,7 +633,7 @@ impl Group {
                 }))
             }
             Err(error) => {
-                self.joined = Some(GroupCopy {
+                self.phase = GroupPhase::Copying(GroupCopy {
                     buffer: error.value,
                     ..joined
                 });
@@ -716,7 +715,6 @@ mod tests {
             dependents: Some(dependents),
             length: GROUP_BYTES as u32,
             source_storage: u32::try_from(source_storage).unwrap(),
-            joined: None,
         }
     }
 
@@ -811,7 +809,7 @@ mod tests {
                 maximum: minimum - 1
             }
         );
-        assert!(short.joined.is_none());
+        assert!(matches!(short.phase, GroupPhase::Sealed));
 
         let pool = Budget::new(minimum).unwrap();
         let staged = Bytes::copy_from_slice(&pool, &[0; FRAME_BYTES]).unwrap();
@@ -827,7 +825,7 @@ mod tests {
                     available: GROUP_BYTES - 1
                 })
             );
-            assert!(group.joined.is_none());
+            assert!(matches!(group.phase, GroupPhase::Sealed));
         }
         drop(pressure);
         assert!(
