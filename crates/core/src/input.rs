@@ -709,7 +709,7 @@ impl InputCursor {
     #[inline(always)]
     fn shared_span(&mut self, count: usize, complete: bool) -> Result<Bytes> {
         let range = self.consumed..self.consumed + count;
-        // Taking and restoring the window added 183,101 instructions on an ISO BMFF seek.
+        // Taking and restoring the window added 274,400 instructions on an ISO BMFF seek.
         if complete {
             self.window
                 .take()
