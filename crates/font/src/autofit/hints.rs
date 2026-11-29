@@ -506,6 +506,7 @@ pub(super) struct PixelPosition(i32);
 
 impl PixelPosition {
     pub(super) const ZERO: Self = Self(0);
+    pub(super) const EMPTY_EXTENT: (Self, Self) = (Self(i32::MAX), Self(i32::MIN));
 
     pub(super) const fn from_bits(bits: i64) -> Self {
         Self(bits as i32)
@@ -687,8 +688,7 @@ pub(super) struct GlyphHints {
     pub(super) contours: BudgetVec<usize>,
     /// Each contour's vertical extrema, as the accent adjustments last
     /// measured them.
-    pub(super) y_minima: BudgetVec<i64>,
-    pub(super) y_maxima: BudgetVec<i64>,
+    pub(super) y_extents: BudgetVec<(PixelPosition, PixelPosition)>,
     pub(super) axis: [AxisHints; 2],
 }
 
@@ -800,8 +800,7 @@ impl GlyphHints {
             scales: HintScales::default(),
             points: BudgetVec::new(budget),
             contours: BudgetVec::new(budget),
-            y_minima: BudgetVec::new(budget),
-            y_maxima: BudgetVec::new(budget),
+            y_extents: BudgetVec::new(budget),
             axis: [AxisHints::new(budget), AxisHints::new(budget)],
         }
     }

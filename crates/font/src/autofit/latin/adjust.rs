@@ -185,29 +185,28 @@ fn base_glyph_blues(metrics: &Metrics, capital: bool) -> (Option<Blue>, Option<B
 fn compute_vertical_extrema(hints: &mut GlyphHints, work: &mut WorkBudget) -> Result<()> {
     let count = hints.contours.len();
     charge(work, hints.points.len() + count)?;
-    hints.y_minima.clear();
-    hints.y_maxima.clear();
-    hints.y_minima.try_resize(count, wrap32::MAX)?;
-    hints.y_maxima.try_resize(count, wrap32::MIN)?;
+    hints.y_extents.clear();
+    hints
+        .y_extents
+        .try_resize(count, PixelPosition::EMPTY_EXTENT)?;
     let points = hints.points.as_slice();
     for (c, &first) in hints.contours.as_slice().iter().enumerate() {
         if points[points[first].next].next == first {
             continue;
         }
-        let (mut min, mut max) = (wrap32::MAX, wrap32::MIN);
+        let (min, max) = &mut hints.y_extents[c];
         for point in &points[contour_range(points, first)] {
-            min = min.min(point.y.bits());
-            max = max.max(point.y.bits());
+            *min = (*min).min(point.y);
+            *max = (*max).max(point.y);
         }
-        hints.y_minima[c] = min;
-        hints.y_maxima[c] = max;
     }
     Ok(())
 }
 
 /// The extrema of contour `c`, as last computed.
 fn extrema(hints: &GlyphHints, c: usize) -> (i64, i64) {
-    (hints.y_minima[c], hints.y_maxima[c])
+    let (min, max) = hints.y_extents[c];
+    (min.bits(), max.bits())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -299,7 +298,7 @@ fn move_contours(hints: &mut GlyphHints, side: Side, limit: i64, delta: i64) {
 /// that hinting leaves them: kept out of segments, and the points on the
 /// curve touched vertically.
 fn touch_contours(hints: &mut GlyphHints, tilde: usize, top: bool) {
-    let limit = hints.y_minima[tilde];
+    let limit = extrema(hints, tilde).0;
     for c in 0..hints.contours.len() {
         let (min, max) = extrema(hints, c);
         if min < max && (if top { min >= limit } else { max <= limit }) {
@@ -583,8 +582,8 @@ mod tests {
         let min = i64::from(i32::MIN);
         // A contour of two points, then a flat one on `i32::MIN`.
         let hints = hints(&budget, &[&[0, 10], &[min, min, min]]);
-        assert_eq!(hints.y_minima.as_slice(), [i64::from(i32::MAX), min]);
-        assert_eq!(hints.y_maxima.as_slice(), [min, min]);
+        assert_eq!(super::extrema(&hints, 0), (i64::from(i32::MAX), min));
+        assert_eq!(super::extrema(&hints, 1), (min, min));
         // The flat contour ties with the initial `i32::MIN` maximum and is
         // not taken; the first contour stays the highest.
         assert_eq!(Side::Top.outermost(&hints, false), 0);
