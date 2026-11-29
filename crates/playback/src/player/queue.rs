@@ -164,7 +164,7 @@ impl<S: Source> QueuedPlayer<S> {
 
     /// Removes the oldest output unless the player is paused.
     pub fn pop(&mut self) -> Option<Output> {
-        if self.state == State::Paused {
+        if self.state() == State::Paused {
             return None;
         }
         self.output.pop()

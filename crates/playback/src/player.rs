@@ -339,6 +339,66 @@ const _: () = assert!(size_of::<PendingEvent>() <= 768);
 #[cfg(all(target_arch = "arm", target_os = "linux"))]
 const _: () = assert!(size_of::<PendingEvent>() <= 648);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Running {
+    Reading,
+    Paused,
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Terminal {
+    Stopped,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug)]
+struct Active<S: Source> {
+    engine: Engine,
+    source: SourceOwner<S>,
+    mode: Running,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "active playback is stepped in place"
+)]
+enum Lifecycle<S: Source> {
+    Active(Active<S>),
+    Terminal(Terminal),
+}
+
+impl<S: Source> Lifecycle<S> {
+    fn active(&self) -> Option<&Active<S>> {
+        match self {
+            Self::Active(active) => Some(active),
+            Self::Terminal(_) => None,
+        }
+    }
+
+    fn active_mut(&mut self) -> Result<&mut Active<S>> {
+        match self {
+            Self::Active(active) => Ok(active),
+            Self::Terminal(_) => Err(Error::Closed),
+        }
+    }
+
+    fn state(&self) -> State {
+        match self {
+            Self::Active(active) => match active.mode {
+                Running::Reading => State::Running,
+                Running::Paused => State::Paused,
+                Running::Ended => State::Ended,
+            },
+            Self::Terminal(Terminal::Stopped) => State::Stopped,
+            Self::Terminal(Terminal::Cancelled) => State::Cancelled,
+            Self::Terminal(Terminal::Failed) => State::Failed,
+        }
+    }
+}
+
 /// Drives an engine over its source, delivering into the caller's output slot.
 pub type Player<S> = Playback<S, ()>;
 
@@ -346,13 +406,11 @@ pub type Player<S> = Playback<S, ()>;
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Playback<S: Source, B: OutputBuffer = ()> {
-    engine: Option<Engine>,
-    source: Option<SourceOwner<S>>,
+    lifecycle: Lifecycle<S>,
     pool: Budget,
     session: u64,
     generation: u64,
     epoch: u64,
-    state: State,
     policy: PlayerPolicy,
     selection: Selection,
     clock: ClockChoice,
@@ -389,13 +447,15 @@ impl<S: Source> Playback<S, ()> {
             selection.validate(&engine)?;
         }
         Ok(Self {
-            engine: Some(engine),
-            source: Some(source),
+            lifecycle: Lifecycle::Active(Active {
+                engine,
+                source,
+                mode: Running::Reading,
+            }),
             pool,
             session,
             generation: session,
             epoch: 0,
-            state: State::Running,
             policy,
             selection,
             clock: ClockChoice::Source,
@@ -413,13 +473,14 @@ impl<S: Source> Playback<S, ()> {
     #[must_use]
     pub fn into_queued(mut self) -> queue::QueuedPlayer<S> {
         Playback {
-            engine: self.engine.take(),
-            source: self.source.take(),
+            lifecycle: std::mem::replace(
+                &mut self.lifecycle,
+                Lifecycle::Terminal(Terminal::Stopped),
+            ),
             pool: self.pool.clone(),
             session: self.session,
             generation: self.generation,
             epoch: self.epoch,
-            state: std::mem::replace(&mut self.state, State::Stopped),
             policy: self.policy,
             selection: self.selection,
             clock: self.clock,
@@ -449,7 +510,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
     }
     /// The caller's source, while the player still owns it.
     pub fn source_mut(&mut self) -> Option<&mut S> {
-        self.source.as_mut().and_then(SourceOwner::source_mut)
+        self.lifecycle.active_mut().ok()?.source.source_mut()
     }
     /// The seek in progress, if any.
     pub fn seek_intent(&self) -> Option<SeekIntent> {
@@ -457,11 +518,11 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
     }
     /// The player's state.
     pub fn state(&self) -> State {
-        self.state
+        self.lifecycle.state()
     }
     /// The engine; `None` after the player stopped.
     pub fn engine(&self) -> Option<&Engine> {
-        self.engine.as_ref()
+        self.lifecycle.active().map(|active| &active.engine)
     }
     /// The input request the player waits on, if any.
     pub fn pending_request(&self) -> Option<&InputRequest> {
@@ -469,27 +530,26 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
     }
     /// Whether `output` matches the active scope while running or paused.
     pub fn current(&self, output: &Output) -> bool {
-        !matches!(
-            self.state,
-            State::Stopped | State::Cancelled | State::Failed
-        ) && self.pool.same_pool(output.pool())
+        matches!(self.lifecycle, Lifecycle::Active(_))
+            && self.pool.same_pool(output.pool())
             && self.session == output.scope.session
             && self.generation == output.scope.generation
             && self.epoch == output.scope.epoch
     }
     /// Whether `output` is current and the player is not paused.
     pub fn may_deliver(&self, output: &Output) -> bool {
-        self.current(output) && self.state != State::Paused
+        self.current(output) && self.state() != State::Paused
     }
     /// Pauses or resumes delivery. Fails with `Closed` unless running or paused.
     pub fn pause(&mut self, paused: bool) -> Result<()> {
-        if !matches!(self.state, State::Running | State::Paused) {
+        let active = self.lifecycle.active_mut()?;
+        if active.mode == Running::Ended {
             return Err(Error::Closed);
         }
-        self.state = if paused {
-            State::Paused
+        active.mode = if paused {
+            Running::Paused
         } else {
-            State::Running
+            Running::Reading
         };
         Ok(())
     }
@@ -500,31 +560,28 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         self.pending = None;
         self.request = None;
     }
-    fn shutdown(&mut self, state: State) {
-        if matches!(
-            self.state,
-            State::Stopped | State::Cancelled | State::Failed
-        ) {
+    fn shutdown(&mut self, terminal: Terminal) {
+        let Ok(active) = self.lifecycle.active_mut() else {
             return;
-        }
+        };
         self.cancel.store(true, Ordering::Relaxed);
-        if let Some(s) = self.source.as_mut() {
-            s.abort();
-        }
+        active.source.abort();
         self.drain();
-        self.engine = None;
-        if let Some(mut s) = self.source.take() {
-            s.close();
+        if let Lifecycle::Active(Active {
+            engine, mut source, ..
+        }) = std::mem::replace(&mut self.lifecycle, Lifecycle::Terminal(terminal))
+        {
+            drop(engine);
+            source.close();
         }
-        self.state = state;
     }
     /// Aborts and closes the source, clears the queue and stops the player.
     pub fn stop(&mut self) {
-        self.shutdown(State::Stopped);
+        self.shutdown(Terminal::Stopped);
     }
     /// As [`Self::stop`], with the state `Cancelled`.
     pub fn cancel(&mut self) {
-        self.shutdown(State::Cancelled);
+        self.shutdown(Terminal::Cancelled);
     }
     /// Seeks to `target` on the video track `track` and switches to `selection`;
     /// `false` when `work` had no work left. Outputs from before the seek are no longer
@@ -554,13 +611,11 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             self.cancel();
             return Err(Error::Cancelled);
         }
-        if !matches!(self.state, State::Running | State::Paused | State::Ended) {
-            return Err(Error::Closed);
-        }
+        let active = self.lifecycle.active_mut()?;
         if w.remaining() == 0 {
             return Ok(None);
         }
-        let engine = self.engine.as_mut().ok_or(Error::Closed)?;
+        let engine = &mut active.engine;
         selection.validate(engine)?;
         engine.check_track_count()?;
         if !engine.permits_track(track, MediaKind::Video) {
@@ -581,20 +636,20 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         let after = engine.generation();
         if let Err(e) = result {
             if before != after {
-                self.shutdown(State::Failed);
+                self.shutdown(Terminal::Failed);
             }
             return Err(e);
         }
         let source = engine.source();
-        self.source.as_mut().ok_or(Error::Closed)?.invalidate();
+        active.source.invalidate();
+        if active.mode == Running::Ended {
+            active.mode = Running::Reading;
+        }
         self.drain();
         self.epoch = epoch;
         self.generation = after;
         self.selection = selection;
         self.stage_seek(source, intent);
-        if self.state == State::Ended {
-            self.state = State::Running;
-        }
         Ok(Some(intent))
     }
     pub(crate) fn stage_seek(&mut self, source: triergon_core::SourceId, intent: SeekIntent) {
@@ -639,7 +694,8 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             self.cancel();
             return Err(Error::Cancelled);
         }
-        if !matches!(self.state, State::Running | State::Paused) {
+        let active = self.lifecycle.active_mut()?;
+        if active.mode == Running::Ended {
             return Err(Error::Closed);
         }
         if work.remaining() == 0 {
@@ -649,19 +705,15 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             .take()
             .ok_or(Error::Invalid("next source owner missing"))?;
         work.try_charge(1);
-        let result = self
+        let result = active
             .engine
-            .as_mut()
-            .ok_or(Error::Closed)
-            .and_then(|engine| engine.continue_entity(id, capabilities, discontinuity));
+            .continue_entity(id, capabilities, discontinuity);
         if let Err(error) = result {
             *next = Some(source);
             return Err(error);
         }
-        if let Some(mut old) = self.source.take() {
-            old.close();
-        }
-        self.source = Some(SourceOwner::new(source));
+        active.source.close();
+        active.source = SourceOwner::new(source);
         self.request = None;
         Ok(true)
     }
@@ -688,7 +740,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
 
     fn progressive_seek_candidate<'a>(&self, next: &'a Mp4Catalogue<S>) -> Result<&'a Engine> {
         let (Some(Engine::Mp4(old)), engine @ Engine::Mp4(candidate)) =
-            (self.engine.as_ref(), &next.engine)
+            (self.engine(), &next.engine)
         else {
             return Err(Error::Invalid(
                 "progressive range seek requires MP4 catalogues",
@@ -763,16 +815,14 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if !matches!(self.state, State::Running | State::Paused | State::Ended) {
-            return Err(Error::Closed);
-        }
+        let active = self.lifecycle.active().ok_or(Error::Closed)?;
         if work.remaining() == 0 {
             return Ok(None);
         }
         let (engine, selection, seek) = match change {
             CatalogueChange::Replace(selection) => {
-                let old = self.engine.as_ref().ok_or(Error::Closed)?;
-                if !matches!(old, Engine::Mp4(_)) || self.source.is_none() {
+                let old = &active.engine;
+                if !matches!(old, Engine::Mp4(_)) {
                     return Err(Error::Invalid("catalogue replacement needs active MP4"));
                 }
                 let engine = &next
@@ -853,35 +903,32 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         selection: Selection,
         epoch: u64,
         mut queue: BudgetVec<Option<Output>>,
-    ) -> RetiredCatalogue {
+    ) -> Result<RetiredCatalogue> {
+        let active = self.lifecycle.active_mut()?;
         if let Some(output) = self.output.queue_mut() {
             output.retire_into(&mut queue);
         }
         let retired = RetiredCatalogue {
-            engine: self.engine.replace(next.engine),
+            engine: Some(std::mem::replace(&mut active.engine, next.engine)),
             queue,
             head: 0,
             pending: self.pending.take(),
             request: self.request.take(),
             seek: self.seek.take().map(|seek| seek.intent),
         };
-        if let Some(mut old) = self.source.replace(next.source) {
-            old.close();
-        }
+        active.source.close();
+        active.source = next.source;
         self.seek_read = 0;
         self.selection = selection;
         self.epoch = epoch;
-        self.generation = self
-            .engine
-            .as_ref()
-            .map_or(self.generation, Engine::generation);
+        self.generation = active.engine.generation();
         // Clock view and the cumulative event cap remain the caller's original
         // choices. Ordinal/revision restart belongs to the new source, not a repair
         // of the old source clocks/configuration/cursor.
-        if self.state == State::Ended {
-            self.state = State::Running;
+        if active.mode == Running::Ended {
+            active.mode = Running::Reading;
         }
-        retired
+        Ok(retired)
     }
     /// Ends a TS sequence after its last entity. Returns `false` when out of work.
     pub fn finish_logical_source(
@@ -899,9 +946,9 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        self.engine
-            .as_mut()
-            .ok_or(Error::Closed)?
+        self.lifecycle
+            .active_mut()?
+            .engine
             .finish_logical_source()?;
         Ok(true)
     }
@@ -921,7 +968,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
                 maximum: r.maximum,
             });
         }
-        let accepted = self.engine.as_mut().ok_or(Error::Closed)?.provide(reply)?;
+        let accepted = self.lifecycle.active_mut()?.engine.provide(reply)?;
         if accepted {
             if self.seek.is_some_and(|seek| !seek.reached_target)
                 && let SourceReply::Data(window) = reply
@@ -972,7 +1019,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         if slot.is_some() {
             return Ok(Progress::OutputFull);
         }
-        if self.state != State::Paused
+        if self.state() != State::Paused
             && let Some(output) = self.output.queue_mut().and_then(queue::OutputQueue::pop)
         {
             *slot = Some(output);
@@ -1048,7 +1095,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             });
         }
         if result.is_err() {
-            self.shutdown(State::Failed);
+            self.shutdown(Terminal::Failed);
         }
         result
     }
@@ -1059,13 +1106,21 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         cursor: Option<&mut PacketCursor<'_>>,
         events: &mut u64,
     ) -> Result<Progress> {
-        match self.state {
-            State::Paused => return Ok(Progress::Paused),
-            State::Ended => return Ok(Progress::Ended),
-            State::Stopped | State::Cancelled => return Ok(Progress::Stopped),
-            State::Failed => return Err(Error::Closed),
-            State::Running => {}
-        }
+        let active = match &mut self.lifecycle {
+            Lifecycle::Active(Active {
+                mode: Running::Paused,
+                ..
+            }) => return Ok(Progress::Paused),
+            Lifecycle::Active(Active {
+                mode: Running::Ended,
+                ..
+            }) => return Ok(Progress::Ended),
+            Lifecycle::Active(active) => active,
+            Lifecycle::Terminal(Terminal::Stopped | Terminal::Cancelled) => {
+                return Ok(Progress::Stopped);
+            }
+            Lifecycle::Terminal(Terminal::Failed) => return Err(Error::Closed),
+        };
         if w.remaining() == 0 {
             return Ok(Progress::Yield);
         }
@@ -1094,15 +1149,11 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             };
         }
         if let Some(r) = self.request.clone() {
-            let reply = self
-                .source
-                .as_mut()
-                .ok_or(Error::Closed)?
-                .poll(&r, w, &self.cancel)?;
+            let reply = active.source.poll(&r, w, &self.cancel)?;
             self.provide(&reply)?;
             return Ok(Progress::Yield);
         }
-        let engine = self.engine.as_mut().ok_or(Error::Closed)?;
+        let engine = &mut active.engine;
         // A step is as large as the largest event, an MP4 packet, and most steps are
         // yields: each engine writes its result in place and the match below moves
         // only an event out of it, where `?` or a temporary would move every step.
@@ -1137,7 +1188,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             Ok(EngineStep::Yield) => Ok(Progress::Yield),
             Ok(EngineStep::AwaitEntity) => Ok(Progress::AwaitEntity),
             Ok(EngineStep::End) => {
-                self.state = State::Ended;
+                active.mode = Running::Ended;
                 Ok(Progress::Ended)
             }
             Ok(EngineStep::Backpressure {
@@ -1215,7 +1266,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
                 })
         ) {
             self.selection
-                .validate(self.engine.as_ref().ok_or(Error::Closed)?)?;
+                .validate(self.engine().ok_or(Error::Closed)?)?;
         }
         let facts_only = (self.clock == ClockChoice::Source && matches!(e, Event::DemuxPes { .. }))
             || (self.clock == ClockChoice::Demux
@@ -1224,7 +1275,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
                     Event::Ts(crate::TsEvent {
                         source: TraceEvent::Pes(pes),
                         ..
-                    }) if self.engine.as_ref().is_some_and(|engine| {
+                    }) if self.engine().is_some_and(|engine| {
                         engine.assembles_pid(pes.pid)
                     })
                 ));
@@ -1237,7 +1288,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
                 Some(_) => match (self.clock, self.seek.as_ref(), e) {
                     (_, Some(seek), Event::Matroska(triergon_matroska::Event::Packet(packet)))
                         if !seek.reached_target
-                            && let Some(Engine::Matroska(matroska)) = self.engine.as_ref()
+                            && let Some(Engine::Matroska(matroska)) = self.engine()
                             && matroska.skips_packet(&packet.packet) =>
                     {
                         let events = events.checked_add(1).ok_or(Error::Overflow)?;
@@ -1348,7 +1399,10 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         if let Some(seek) = self.seek.as_mut().filter(|seek| !seek.reached_target) {
             use triergon_matroska::Event as MkvEvent;
             if let Event::Matroska(output @ (MkvEvent::Seek(_) | MkvEvent::Packet(_))) = &event
-                && let Some(Engine::Matroska(matroska)) = self.engine.as_mut()
+                && let Ok(Active {
+                    engine: Engine::Matroska(matroska),
+                    ..
+                }) = self.lifecycle.active_mut()
             {
                 matroska.observe_output(output);
             }
@@ -1393,6 +1447,6 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
 }
 impl<S: Source, B: OutputBuffer> Drop for Playback<S, B> {
     fn drop(&mut self) {
-        self.shutdown(State::Stopped);
+        self.shutdown(Terminal::Stopped);
     }
 }

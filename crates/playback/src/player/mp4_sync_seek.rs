@@ -111,7 +111,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         request: Mp4SyncSeekRequest,
         selection: Selection,
     ) -> Result<Mp4SyncSeekJob<'_>> {
-        let Some(engine @ Engine::Mp4(_)) = self.engine.as_ref() else {
+        let Some(engine @ Engine::Mp4(_)) = self.engine() else {
             return Err(Error::Invalid("indexed seek requires MP4"));
         };
         self.check_sync_seek_clock()?;

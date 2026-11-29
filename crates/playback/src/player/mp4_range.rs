@@ -185,7 +185,7 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
         request: Mp4DemuxSeekRequest,
         opus_audio: Option<u32>,
     ) -> Result<Mp4RangeSeekJob<'a>> {
-        let Some(Engine::Mp4(engine)) = self.player.engine.as_ref() else {
+        let Some(Engine::Mp4(engine)) = self.player.engine() else {
             return Err(Error::Closed);
         };
         let base = demux_seek_base(&engine.plan, self.player.selection, request.video)?;

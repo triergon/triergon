@@ -132,7 +132,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         request: Mp4DemuxSeekRequest,
         selection: Selection,
     ) -> Result<Mp4DemuxSeekJob<'a>> {
-        let Some(engine @ Engine::Mp4(_)) = self.engine.as_ref() else {
+        let Some(engine @ Engine::Mp4(_)) = self.engine() else {
             return Err(Error::Invalid("demux seek requires MP4"));
         };
         self.check_demux_seek_clock()?;

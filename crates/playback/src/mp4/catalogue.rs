@@ -226,7 +226,7 @@ impl<S: Source, B: OutputBuffer> CatalogueCommit<'_, S, B> {
             .ok_or(Error::Invalid("validated replacement"))?;
         let retired =
             self.player
-                .commit_mp4_catalogue(next, self.selection, self.epoch, self.queue);
+                .commit_mp4_catalogue(next, self.selection, self.epoch, self.queue)?;
         if let Some(intent) = seek {
             self.player.stage_seek(boundary.source, intent);
         }
