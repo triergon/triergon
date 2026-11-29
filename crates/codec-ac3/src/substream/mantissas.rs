@@ -127,11 +127,20 @@ impl Substream {
         rng: &mut Rng,
         noise: NoiseMode,
     ) {
+        let dither_after_transform = !self.reference_compat && ch != CPL;
         if self.aht[ch] == Aht::Pending {
-            self.read_aht_channel(br, ch, rng, noise);
+            let input_noise = if dither_after_transform {
+                NoiseMode::Off
+            } else {
+                noise
+            };
+            self.read_aht_channel(br, ch, rng, input_noise);
             self.aht[ch] = Aht::Ready;
         }
         self.apply_aht(ch, blk);
+        if dither_after_transform && ch < CPL && self.dithflag[ch] && noise == NoiseMode::Normal {
+            self.dither_aht_bins(ch, rng);
+        }
     }
 
     fn read_aht_channel(
@@ -196,9 +205,7 @@ impl Substream {
             let h = hebap[bin] as usize;
             let mut x = [0f32; 6];
             if h == 0 {
-                // No bits. FFmpeg 9.0.2 fills these DCT coefficients with uniform noise in
-                // [-0.5, 0.5) independent of dithflag (black-box).
-                // Splitting AHT dither from noise mode adds 0.125562% instructions.
+                // Compatibility fills the six AHT coefficients before the inverse DCT.
                 if noise == NoiseMode::Normal {
                     for xj in &mut x {
                         *xj = rng.aht_coefficient();
@@ -250,6 +257,15 @@ impl Substream {
         let src = &self.aht_coef[ch][blk];
         for bin in start..end {
             self.icoef[ch][bin] = round_to_i32(src[bin]) >> self.exps[ch][bin];
+        }
+    }
+
+    /// Section 7.3.4 controls zero-bit dither per output block and channel.
+    fn dither_aht_bins(&mut self, ch: usize, rng: &mut Rng) {
+        for bin in self.strtmant[ch]..self.endmant[ch] {
+            if self.bap[ch][bin] == 0 {
+                self.icoef[ch][bin] = rng.dither_q23() >> self.exps[ch][bin];
+            }
         }
     }
 }
@@ -383,6 +399,32 @@ fn gaq_mantissa(br: &mut BitReader<'_>, hebap: usize, m: u32, gain_log: u8) -> f
 
 #[cfg(test)]
 mod tests {
+    use super::{Aht, BitReader, NoiseMode, Rng, Substream};
+
+    #[test]
+    fn aht_zero_bit_bins_obey_the_block_dither_flag() {
+        let mut substream = Substream::new();
+        substream.reference_compat = false;
+        substream.endmant[0] = 2;
+        substream.bap[0][1] = 1;
+        substream.aht[0] = Aht::Ready;
+        substream.aht_coef[0][0][1] = 2.0;
+
+        let mut noise = Rng::new(false);
+        let mut bits = BitReader::new(&[0; crate::PAD]);
+        substream.decode_aht(&mut bits, 0, 0, &mut noise, NoiseMode::Normal);
+        assert_eq!(substream.icoef[0][..2], [0, 2]);
+        substream.dithflag[0] = true;
+        substream.decode_aht(&mut bits, 0, 0, &mut noise, NoiseMode::Normal);
+        assert_ne!(substream.icoef[0][0], 0);
+        assert_eq!(substream.icoef[0][1], 2);
+
+        substream.reference_compat = true;
+        substream.aht_coef[0][0][0] = 1.0;
+        substream.decode_aht(&mut bits, 0, 0, &mut noise, NoiseMode::Normal);
+        assert_eq!(substream.icoef[0][..2], [1, 2]);
+    }
+
     use super::round_to_i32;
 
     #[test]
