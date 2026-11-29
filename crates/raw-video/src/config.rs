@@ -19,27 +19,47 @@ pub struct RawVideoConfiguration {
     pub width: u32,
     /// Height in luma samples.
     pub height: u32,
-    /// Timing fields carried by the active AVC SPS, when present.
-    pub avc_timing: Option<AvcVuiTiming>,
+    avc_timing: Option<AvcVuiTiming>,
     vps: Option<Bytes>,
-    /// The SPS NAL, including its header and excluding the Annex B start code.
-    pub sps: Bytes,
+    sps: Bytes,
     pps: Bytes,
 }
 
+/// Timing carried by the active sequence parameter set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawVideoTiming {
+    /// AVC VUI timing.
+    Avc(AvcVuiTiming),
+    /// HEVC VUI timing.
+    Hevc(HevcVuiTiming),
+}
+
 impl RawVideoConfiguration {
+    /// The active VPS NAL for HEVC.
+    pub fn vps(&self) -> Option<&Bytes> {
+        self.vps.as_ref()
+    }
+
+    /// The active SPS NAL.
+    pub fn sps(&self) -> &Bytes {
+        &self.sps
+    }
+
+    /// The active PPS NAL.
+    pub fn pps(&self) -> &Bytes {
+        &self.pps
+    }
+
     /// Borrows the active VPS for HEVC, then the active SPS and PPS for either codec.
     pub fn parameter_sets(&self) -> impl Iterator<Item = &Bytes> {
         self.vps.iter().chain([&self.sps, &self.pps])
     }
 
-    /// Project physically present Annex E timing from the active base-layer
-    /// HEVC SPS. This is independent of raster-only configuration tracking.
-    /// Returns `None` for AVC or absent SPS timing. VPS inference and HRD
-    /// are outside the projection.
-    pub fn hevc_timing(&self) -> Result<Option<HevcVuiTiming>> {
-        if self.codec != Codec::Hevc {
-            return Ok(None);
+    /// Returns SPS timing when present. HEVC timing is read on demand, so a
+    /// truncated or malformed timing prefix can fail after raster detection.
+    pub fn timing(&self) -> Result<Option<RawVideoTiming>> {
+        if self.codec == Codec::Avc {
+            return Ok(self.avc_timing.map(RawVideoTiming::Avc));
         }
         if !matches!(
             NalHeader::parse(self.codec, &self.sps)?,
@@ -51,7 +71,10 @@ impl RawVideoConfiguration {
         ) {
             return Err(Error::Invalid("expected base-layer HEVC SPS"));
         }
-        hevc::read_sps_timing(&self.sps[self.codec.minimum_header_bytes()..])
+        Ok(
+            hevc::read_sps_timing(&self.sps[self.codec.minimum_header_bytes()..])?
+                .map(RawVideoTiming::Hevc),
+        )
     }
 }
 
@@ -479,7 +502,7 @@ mod tests {
         let mut tracker = RawVideoConfigTracker::new(&pool, Codec::Hevc, 512).unwrap();
         let first = tracker.observe(&units[0]).unwrap().unwrap();
         assert_eq!((first.width, first.height), (74, 50));
-        assert_eq!(first.hevc_timing(), Err(Error::Truncated));
+        assert_eq!(first.timing(), Err(Error::Truncated));
         assert!(
             first
                 .parameter_sets()
@@ -593,13 +616,13 @@ mod tests {
         assert_eq!((config.width, config.height), (74, 50));
         assert_eq!(config.sps.as_ref(), sps);
         assert_eq!(
-            config.hevc_timing().unwrap(),
-            Some(HevcVuiTiming {
+            config.timing().unwrap(),
+            Some(RawVideoTiming::Hevc(HevcVuiTiming {
                 num_units_in_tick: 1001,
                 time_scale: 60_000,
                 poc_proportional_to_timing_flag: true,
                 num_ticks_poc_diff_one_minus1: Some(2),
-            })
+            }))
         );
     }
 
@@ -665,13 +688,13 @@ mod tests {
         for unit in units {
             if let Some(config) = tracker.observe(&unit).unwrap() {
                 assert_eq!(
-                    config.hevc_timing().unwrap(),
-                    Some(HevcVuiTiming {
+                    config.timing().unwrap(),
+                    Some(RawVideoTiming::Hevc(HevcVuiTiming {
                         num_units_in_tick: 1,
                         time_scale: 12,
                         poc_proportional_to_timing_flag: false,
                         num_ticks_poc_diff_one_minus1: None,
-                    })
+                    }))
                 );
                 pictures += 1;
             }
@@ -814,12 +837,12 @@ mod tests {
         for config in configurations {
             assert_eq!((config.width, config.height), (80, 48));
             assert_eq!(
-                config.avc_timing,
-                Some(AvcVuiTiming {
+                config.timing().unwrap(),
+                Some(RawVideoTiming::Avc(AvcVuiTiming {
                     num_units_in_tick: 1,
                     time_scale: 16,
                     fixed_frame_rate_flag: false,
-                })
+                }))
             );
         }
     }

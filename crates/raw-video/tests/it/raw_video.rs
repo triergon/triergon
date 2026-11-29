@@ -5,7 +5,7 @@ use triergon_core::{
     Step, WorkBudget,
 };
 use triergon_framing::nal::{Codec, RawAnnexBLimits, RawAnnexBReader};
-use triergon_raw_video::RawVideoSource;
+use triergon_raw_video::{RawVideoSource, RawVideoTiming};
 
 const SOURCE: SourceId = SourceId(72);
 static OFF: AtomicBool = AtomicBool::new(false);
@@ -437,7 +437,12 @@ fn auto_detected_raw_streams_resolve_exact_active_decoder_parameter_sets() {
                         time_scale: 16,
                         fixed_frame_rate_flag: false,
                     });
-                    assert_eq!(config.avc_timing, timing);
+                    let actual = config.timing().unwrap();
+                    let avc = match actual {
+                        Some(RawVideoTiming::Avc(value)) => Some(value),
+                        _ => None,
+                    };
+                    assert_eq!(avc, timing);
                     assert_eq!(config.parameter_sets().count(), kinds.len());
                     if count == 0 {
                         for (set, &kind) in config.parameter_sets().zip(kinds) {
@@ -501,11 +506,11 @@ fn raw_configuration_switches_on_reused_ids_and_old_owners_remain_valid() {
                     assert_eq!((active.width, active.height), (80, 48));
                     let first: &triergon_raw_video::RawVideoConfiguration = first.as_ref().unwrap();
                     assert_eq!((first.width, first.height), (64, 64));
-                    assert_ne!(first.sps.as_ref(), active.sps.as_ref());
+                    assert_ne!(first.sps().as_ref(), active.sps().as_ref());
                     assert!(
                         original
-                            .windows(first.sps.len())
-                            .any(|window| window == first.sps.as_ref())
+                            .windows(first.sps().len())
+                            .any(|window| window == first.sps().as_ref())
                     );
                 } else {
                     assert_eq!((active.width, active.height), (64, 64));
@@ -623,7 +628,11 @@ fn raw_feed_delivers_annex_b_and_configuration_without_an_unassigned_timestamp()
                             poc_proportional_to_timing_flag: false,
                             num_ticks_poc_diff_one_minus1: None,
                         });
-                    assert_eq!(config.hevc_timing().unwrap(), expected_hevc);
+                    let hevc = match config.timing().unwrap() {
+                        Some(RawVideoTiming::Hevc(value)) => Some(value),
+                        _ => None,
+                    };
+                    assert_eq!(hevc, expected_hevc);
                     assert_eq!(packet.submission_time, None);
                     assert_eq!(packet.submission_timestamp_ns(), None);
                     count += 1;

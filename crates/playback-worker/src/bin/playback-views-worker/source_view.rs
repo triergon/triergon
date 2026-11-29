@@ -33,6 +33,7 @@ mod worker {
 
     use triergon_raw_video::{
         RawFeedClock, RawVideoConfiguration, RawVideoProbe, RawVideoProbeLimits, RawVideoProbeStep,
+        RawVideoTiming,
         hevc_startup::{self, StartupNal},
     };
 
@@ -487,35 +488,26 @@ mod worker {
             .ok_or(Error::Invalid("configuration change has no value"))?;
         let revision = active.revision;
         let config = &active.value;
-        let (codec, timing) = match config.codec {
-            Codec::Avc => (
-                0,
-                config.avc_timing.map(|timing| {
-                    [
-                        1,
-                        u64::from(timing.num_units_in_tick),
-                        u64::from(timing.time_scale),
-                        u64::from(timing.fixed_frame_rate_flag),
-                        0,
-                    ]
-                }),
-            ),
-            Codec::Hevc => (
+        let codec = u64::from(config.codec == Codec::Hevc);
+        let [present, units, scale, flag, ticks] = match config.timing()? {
+            Some(RawVideoTiming::Avc(timing)) => [
                 1,
-                config.hevc_timing()?.map(|timing| {
-                    [
-                        1,
-                        u64::from(timing.num_units_in_tick),
-                        u64::from(timing.time_scale),
-                        u64::from(timing.poc_proportional_to_timing_flag),
-                        timing
-                            .num_ticks_poc_diff_one_minus1
-                            .map_or(0, |ticks| u64::from(ticks) + 1),
-                    ]
-                }),
-            ),
+                u64::from(timing.num_units_in_tick),
+                u64::from(timing.time_scale),
+                u64::from(timing.fixed_frame_rate_flag),
+                0,
+            ],
+            Some(RawVideoTiming::Hevc(timing)) => [
+                1,
+                u64::from(timing.num_units_in_tick),
+                u64::from(timing.time_scale),
+                u64::from(timing.poc_proportional_to_timing_flag),
+                timing
+                    .num_ticks_poc_diff_one_minus1
+                    .map_or(0, |ticks| u64::from(ticks) + 1),
+            ],
+            None => [0; 5],
         };
-        let [present, units, scale, flag, ticks] = timing.unwrap_or([0; 5]);
         views.field(&[
             4,
             codec,
@@ -586,32 +578,38 @@ mod worker {
         config: &RawVideoConfiguration,
         trace: bool,
     ) -> triergon_core::Result<Option<TimeBase>> {
-        let ratio = match config.codec {
-            Codec::Avc => {
+        let ratio = match config.timing()? {
+            Some(RawVideoTiming::Avc(timing)) => {
                 if trace {
-                    eprintln!("AVC source VUI: {:?}", config.avc_timing);
+                    eprintln!("AVC source VUI: {:?}", Some(timing));
                 }
-                config.avc_timing.map(|timing| {
-                    (
-                        u64::from(timing.time_scale),
-                        2 * u64::from(timing.num_units_in_tick),
-                    )
-                })
+                Some((
+                    u64::from(timing.time_scale),
+                    2 * u64::from(timing.num_units_in_tick),
+                ))
             }
-            Codec::Hevc => {
-                let timing = config.hevc_timing()?;
+            Some(RawVideoTiming::Hevc(timing)) => {
                 if trace {
-                    eprintln!("HEVC source VUI: {timing:?}");
+                    eprintln!("HEVC source VUI: {:?}", Some(timing));
                 }
-                timing.map(|value| {
-                    let ticks = value
-                        .num_ticks_poc_diff_one_minus1
-                        .map_or(1, |n| u64::from(n) + 1);
-                    (
-                        u64::from(value.time_scale),
-                        ticks * u64::from(value.num_units_in_tick),
-                    )
-                })
+                let ticks = timing
+                    .num_ticks_poc_diff_one_minus1
+                    .map_or(1, |n| u64::from(n) + 1);
+                Some((
+                    u64::from(timing.time_scale),
+                    ticks * u64::from(timing.num_units_in_tick),
+                ))
+            }
+            None => {
+                if trace {
+                    let codec = if config.codec == Codec::Avc {
+                        "AVC"
+                    } else {
+                        "HEVC"
+                    };
+                    eprintln!("{codec} source VUI: None");
+                }
+                None
             }
         };
         ratio.map(|(num, den)| TimeBase::new(num, den)).transpose()

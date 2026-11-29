@@ -8,7 +8,7 @@ and an optional submission clock.
 |---|---|
 | Probe | `RawVideoProbe` for Annex B. `SignatureProbe` can also recognise container signatures under a caller-supplied policy |
 | Source | `RawVideoSource`, `ProbeReplay` |
-| Configuration | `RawVideoConfigTracker`, `RawVideoConfiguration`, `AvcVuiTiming`, `HevcVuiTiming` |
+| Configuration | `RawVideoConfigTracker`, `RawVideoConfiguration`, `RawVideoTiming` |
 | Feed | `RawVideoFeed`, `RawVideoFeedPacket`, `RawFeedClock` |
 | HEVC startup | `hevc_startup`: the parameter-set chain a feed starts from |
 
@@ -61,6 +61,11 @@ Each packet carries the active configuration with its revision, once known.
 A caller-supplied cadence assigns submission times to coded pictures. A packet
 without an assigned time returns `None` from `submission_timestamp_ns`.
 Borrow the NAL slices in order with `triergon_framing::nal::RawAccessUnit::segments`.
+
+The active configuration exposes its VPS, SPS and PPS as NAL bodies.
+`RawVideoConfiguration::timing` reports the active SPS's AVC or HEVC VUI
+timing when present. It reads HEVC timing on demand and can fail if that
+part of the SPS is malformed.
 
 ## Conformance
 

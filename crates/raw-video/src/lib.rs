@@ -24,7 +24,9 @@ pub mod hevc_startup {
         StartupChain, StartupNal, parameter_set_payload, startup_chain, startup_nal,
     };
 }
-pub use config::{AvcVuiTiming, HevcVuiTiming, RawVideoConfigTracker, RawVideoConfiguration};
+pub use config::{
+    AvcVuiTiming, HevcVuiTiming, RawVideoConfigTracker, RawVideoConfiguration, RawVideoTiming,
+};
 pub use feed::{FeedConfiguration, RawFeedClock, RawVideoFeed, RawVideoFeedPacket};
 pub use probe::{
     InputSignature, ProbeReplay, RawVideoProbe, RawVideoProbeLimits, RawVideoProbeStep,

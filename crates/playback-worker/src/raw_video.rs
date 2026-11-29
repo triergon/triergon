@@ -17,6 +17,7 @@ use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId, Step, WorkBudge
 use triergon_framing::nal::{Codec, RawAnnexBLimits};
 use triergon_raw_video::{
     RawFeedClock, RawVideoConfiguration, RawVideoProbe, RawVideoProbeLimits, RawVideoProbeStep,
+    RawVideoTiming,
 };
 
 pub const PREFIX: &str = "raw-video-";
@@ -32,21 +33,16 @@ fn picture_ticks(configuration: Option<&RawVideoConfiguration>) -> Result<u64> {
     let Some(configuration) = configuration else {
         return Ok(0);
     };
-    let (units, scale) = match configuration.codec {
-        Codec::Avc => match configuration.avc_timing {
-            Some(timing) => (
-                2 * u64::from(timing.num_units_in_tick),
-                u64::from(timing.time_scale),
-            ),
-            None => return Ok(0),
-        },
-        Codec::Hevc => match configuration.hevc_timing()? {
-            Some(timing) => (
-                u64::from(timing.num_units_in_tick),
-                u64::from(timing.time_scale),
-            ),
-            None => return Ok(0),
-        },
+    let (units, scale) = match configuration.timing()? {
+        Some(RawVideoTiming::Avc(timing)) => (
+            2 * u64::from(timing.num_units_in_tick),
+            u64::from(timing.time_scale),
+        ),
+        Some(RawVideoTiming::Hevc(timing)) => (
+            u64::from(timing.num_units_in_tick),
+            u64::from(timing.time_scale),
+        ),
+        None => return Ok(0),
     };
     let ticks = units * TICKS_PER_SECOND;
     Ok(if scale != 0 && ticks.is_multiple_of(scale) {
