@@ -930,51 +930,41 @@ fn adts_unbounded_cases(codec: &Codec) -> R<[Case; 4]> {
     ])
 }
 
-fn loas_element(aac: &[u8], reuse_config: bool) -> R<Vec<u8>> {
-    // ISO/IEC 14496-3 §1.7.3: one stream, one subframe and a byte length.
-    let mut mux = Vec::new();
-    let mut used = 0;
-    let mut write = |value: u16, width: u8| {
-        for shift in (0..width).rev() {
-            if used == 0 {
-                mux.push(0);
-            }
-            *mux.last_mut().unwrap() |= ((value >> shift & 1) as u8) << (7 - used);
-            used = (used + 1) % 8;
+/// An ISO/IEC 14496-3 §1.7.3 AudioSyncStream with one AAC layer. A
+/// configuration uses a 48 kHz mono AAC-LC AudioSpecificConfig.
+fn loas_aac(payload: &[u8], configured: bool, subframes: u8) -> Option<Vec<u8>> {
+    let mut mux = crate::fixtures::BitWriter::default();
+    mux.flag(!configured);
+    if configured {
+        // Version zero, shared time framing, one program and layer.
+        mux.put(1 << 13 | u32::from(subframes.checked_sub(1)?) << 7, 15);
+        mux.put(0x1188, 16); // 1024 samples per frame
+        mux.put(0, 3); // Variable payload length.
+        mux.put(255, 8); // Variable-rate buffer fullness.
+        mux.put(0, 2); // No other data or header CRC.
+    }
+    for _ in 0..subframes {
+        for _ in 0..payload.len() / 255 {
+            mux.put(255, 8);
         }
-    };
-    write(u16::from(reuse_config), 1);
-    if !reuse_config {
-        write(0, 1); // audioMuxVersion
-        write(1, 1); // allStreamsSameTimeFraming
-        write(0, 6 + 4 + 3); // subframe, program and layer counts minus one
-        write(0x1188, 16); // AAC-LC, 48 kHz, mono, 1024 samples
-        write(0, 3); // frameLengthType
-        write(255, 8); // latmBufferFullness
-        write(0, 2); // no other data or CRC
+        mux.put((payload.len() % 255) as u32, 8);
+        for &byte in payload {
+            mux.put(u32::from(byte), 8);
+        }
     }
-    let mut chunks = aac.chunks_exact(255);
-    for _ in &mut chunks {
-        write(255, 8);
-    }
-    write(chunks.remainder().len() as u16, 8);
-    for &byte in aac {
-        write(u16::from(byte), 8);
-    }
-    let length = u16::try_from(mux.len()).map_err(|_| "LOAS element too large")?;
-    if length > 0x1fff {
-        return Err("LOAS element too large".into());
-    }
+    let length = u16::try_from(mux.data.len())
+        .ok()
+        .filter(|&n| n <= 0x1fff)?;
     let [high, low] = length.to_be_bytes();
-    let mut envelope = vec![0x56, 0xe0 | high, low];
-    envelope.extend(mux);
-    Ok(envelope)
+    let mut frame = vec![0x56, 0xe0 | high, low];
+    frame.extend(mux.data);
+    Some(frame)
 }
 
 fn latm_cases(aac: &Codec) -> R<[Case; 8]> {
     let raw = &aac.bytes[aac.header..aac.first];
-    let first = loas_element(raw, false)?;
-    let next = loas_element(raw, true)?;
+    let first = loas_aac(raw, true, 1).ok_or("LOAS element too large")?;
+    let next = loas_aac(raw, false, 1).ok_or("LOAS element too large")?;
     let codec = Codec {
         name: "latm-aac-lc",
         stream_type: 0x11,

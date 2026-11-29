@@ -720,43 +720,8 @@ fn loas_aac(payload: &[u8], configured: bool) -> R<Vec<u8>> {
 }
 
 fn loas_aac_subframes(payload: &[u8], configured: bool, subframes: u8) -> R<Vec<u8>> {
-    let mut frame = vec![0x56, 0xe0, 0];
-    let mut position = 24;
-    let mut put = |value: u32, width: usize| {
-        for shift in (0..width).rev() {
-            if position % 8 == 0 {
-                frame.push(0);
-            }
-            let index = position / 8;
-            frame[index] |= ((value >> shift) as u8 & 1) << (7 - position % 8);
-            position += 1;
-        }
-    };
-    put(u32::from(!configured), 1);
-    if configured {
-        // Version zero, shared time framing, one program and layer.
-        put(1 << 13 | (u32::from(subframes) - 1) << 7, 15);
-        put(0x1188, 16); // AAC-LC mono, 48 kHz, 1,024 samples.
-        put(0, 3); // Variable payload length, one AAC layer.
-        put(255, 8); // Variable-rate buffer fullness.
-        put(0, 2); // No other data or header CRC.
-    }
-    for _ in 0..subframes {
-        for _ in 0..payload.len() / 255 {
-            put(255, 8);
-        }
-        put((payload.len() % 255) as u32, 8);
-        for &byte in payload {
-            put(u32::from(byte), 8);
-        }
-    }
-    let size = frame.len() - 3;
-    if size > 8191 {
-        return Err("fixture LOAS payload length".into());
-    }
-    frame[1] |= (size >> 8) as u8;
-    frame[2] = size as u8;
-    Ok(frame)
+    super::loas_aac(payload, configured, subframes)
+        .ok_or_else(|| "fixture LOAS payload length".into())
 }
 
 fn latm_seek_cases(root: &Path, feature: &str, reference: &Path, cases: &mut Vec<Value>) -> R<()> {
