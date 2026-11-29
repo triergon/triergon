@@ -812,17 +812,9 @@ impl Lane {
             if self.build.is_some() {
                 return self.publish(picture_delivery, work, cancel);
             }
-            // Outlining the fragment-copy arm added 0.290% to H.262 frame reads.
-            if let Some(incomplete) = self.incomplete.as_mut() {
-                let Some(reader_storage) = incomplete.reader_storage else {
-                    return Ok(LaneStep::DeferredFragment);
-                };
-                if !incomplete.copy(reader_storage, self.pieces.as_slice(), work, cancel)? {
-                    return Ok(LaneStep::Yield);
-                }
-                let count = incomplete.origins;
-                if !self.finish_fragment(count, work, cancel)? {
-                    return Ok(LaneStep::Yield);
+            if self.incomplete.is_some() {
+                if let Some(step) = self.copy_fragment(work, cancel)? {
+                    return Ok(step);
                 }
                 continue;
             }
@@ -1082,6 +1074,29 @@ impl Lane {
             }
         }
     }
+    // Keep incomplete-tail copy and publication out of the byte-framing loop.
+    #[inline(never)]
+    fn copy_fragment(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<LaneStep>> {
+        let Some(incomplete) = self.incomplete.as_mut() else {
+            return Ok(None);
+        };
+        let Some(reader_storage) = incomplete.reader_storage else {
+            return Ok(Some(LaneStep::DeferredFragment));
+        };
+        if !incomplete.copy(reader_storage, self.pieces.as_slice(), work, cancel)? {
+            return Ok(Some(LaneStep::Yield));
+        }
+        let count = incomplete.origins;
+        if !self.finish_fragment(count, work, cancel)? {
+            return Ok(Some(LaneStep::Yield));
+        }
+        Ok(None)
+    }
+
     // Keep the fragment's allocation and packet construction out of the byte-framing loop.
     #[inline(never)]
     #[expect(
