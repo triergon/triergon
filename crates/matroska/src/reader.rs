@@ -1,4 +1,4 @@
-use crate::configuration::Configuration;
+use crate::configuration::{Additions, Configuration};
 use crate::packet::batch::{
     PacketBatchJob, RecoveryCutoff, SimplePacketJob, SimpleProgress, TypedPacket,
 };
@@ -283,7 +283,7 @@ struct Stream {
     cluster_time: Option<u64>,
     codec_state_coverage_contiguous: bool,
     codec_state_seen: bool,
-    webm_vp9_t35: bool,
+    additions: Additions,
     envelope: ElementReader,
     segment_end: Option<u64>,
     // Pairing the allowance and counter in one option adds up to 0.093% seek instructions.
@@ -402,7 +402,7 @@ impl Reader {
                 cluster_time: None,
                 codec_state_coverage_contiguous: true,
                 codec_state_seen: false,
-                webm_vp9_t35: false,
+                additions: Additions::Declared,
                 envelope: ElementReader::new(pool, source, capabilities, limits, maximum_window)?,
                 segment_end: None,
                 scan_remaining: None,
@@ -453,7 +453,7 @@ impl Reader {
             .stream
             .envelope
             .set_payload_ownership(options.payload_ownership);
-        reader.stream.webm_vp9_t35 = options.webm_vp9_t35;
+        reader.stream.additions = options.additions;
         if let Some(bytes) = options.immutable_source {
             reader.stream.seek_index = Some(seek_index::ImmutableSeekIndex::new(
                 bytes,
@@ -1062,7 +1062,7 @@ impl Stream {
                         self.generation(),
                         self.revision.checked_add(1).ok_or(Error::Overflow)?,
                     )?
-                    .with_webm_vp9_t35(self.webm_vp9_t35),
+                    .with_additions(self.additions),
                 };
             }
             INFO
@@ -1601,7 +1601,9 @@ impl Stream {
         match &mut self.state {
             State::Ebml { header, job } => match job.step(work, cancel)? {
                 ParseStep::Event(doctype) => {
-                    self.webm_vp9_t35 &= doctype == head::DocType::WebM;
+                    if doctype != head::DocType::WebM {
+                        self.additions = Additions::Declared;
+                    }
                     self.metadata_used = job.source().len();
                     let event = ElementEvent::Leaf {
                         header: *header,

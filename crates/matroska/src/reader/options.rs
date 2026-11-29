@@ -1,3 +1,4 @@
+use crate::configuration::Additions;
 use crate::{Limits, PayloadOwnership};
 use triergon_core::{Bytes, SourceCapabilities};
 
@@ -12,7 +13,7 @@ pub struct ReaderOptions {
     pub(super) maximum_window: usize,
     pub(super) payload_ownership: PayloadOwnership,
     pub(super) immutable_source: Option<Bytes>,
-    pub(super) webm_vp9_t35: bool,
+    pub(super) additions: Additions,
 }
 
 impl ReaderOptions {
@@ -28,7 +29,7 @@ impl ReaderOptions {
             maximum_window,
             payload_ownership: PayloadOwnership::OwnedExact,
             immutable_source: None,
-            webm_vp9_t35: false,
+            additions: Additions::Declared,
         }
     }
 
@@ -53,11 +54,11 @@ impl ReaderOptions {
             maximum_window,
             payload_ownership: PayloadOwnership::SharedBounded,
             immutable_source: Some(bytes),
-            webm_vp9_t35: false,
+            additions: Additions::Declared,
         }
     }
 
     pub(crate) const fn enable_implicit_webm_additions(&mut self) {
-        self.webm_vp9_t35 = true;
+        self.additions = Additions::ImplicitWebmVp9;
     }
 }

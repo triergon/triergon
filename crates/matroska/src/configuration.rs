@@ -8,12 +8,20 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 use triergon_core::{Budget, BudgetVec, Bytes, Reservation, WorkBudget};
+/// Admission for additions beyond those declared by the track.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum Additions {
+    Declared,
+    ImplicitWebmVp9,
+}
+
 #[derive(Debug)]
 struct Data {
     tracks: BudgetVec<Track>,
     pool: Budget,
     charge: Reservation,
-    webm_vp9_t35: bool,
+    additions: Additions,
 }
 /// Opaque charged snapshot. The private Arc cannot be weakened by callers.
 ///
@@ -131,11 +139,8 @@ impl Configuration {
         if maximum <= track.max_block_addition_id {
             return Ok(());
         }
-        if self.data.webm_vp9_t35
-            && maximum == 4
-            && group.additions().len() == 1
-            && !track.block_additions_declared
-            && track.codec.as_ref() == "V_VP9"
+        if self.data.additions == Additions::ImplicitWebmVp9
+            && crate::compat::block_additions::accepts_implicit_addition(track, group, maximum)
         {
             return Ok(());
         }
@@ -172,7 +177,7 @@ pub(crate) struct ConfigurationJob {
     revision: u64,
     failed: bool,
     states: Option<CodecStates>,
-    webm_vp9_t35: bool,
+    additions: Additions,
 }
 impl ConfigurationJob {
     /// Wrap tracks already validated and allocated in `pool` by the Tracks builder.
@@ -189,7 +194,7 @@ impl ConfigurationJob {
             revision,
             failed: false,
             states: None,
-            webm_vp9_t35: false,
+            additions: Additions::Declared,
         }
     }
     /// Retains CodecState for the unchanged track prefix. Appended tracks have
@@ -198,8 +203,8 @@ impl ConfigurationJob {
         self.states = previous.and_then(|configuration| configuration.states.clone());
         self
     }
-    pub(crate) fn with_webm_vp9_t35(mut self, enabled: bool) -> Self {
-        self.webm_vp9_t35 = enabled;
+    pub(crate) fn with_additions(mut self, additions: Additions) -> Self {
+        self.additions = additions;
         self
     }
     pub(crate) fn step(
@@ -247,7 +252,7 @@ impl ConfigurationJob {
             tracks,
             pool: self.pool.clone(),
             charge,
-            webm_vp9_t35: self.webm_vp9_t35,
+            additions: self.additions,
         });
         let result = Configuration {
             data,

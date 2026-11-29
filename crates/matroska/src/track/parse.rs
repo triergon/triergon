@@ -2,7 +2,7 @@
 //! duplicate checks advance under the caller's work budget before publication.
 use super::{Track, static_metadata_text};
 use crate::colour::parse::ColourJob;
-use crate::configuration::{Configuration, ConfigurationJob};
+use crate::configuration::{Additions, Configuration, ConfigurationJob};
 use crate::content_encoding::{Encodings, parse::EncodingsJob};
 use crate::ebml::{ChildCursor, ChildStep, Occurrences};
 use crate::ids::{
@@ -679,7 +679,7 @@ pub(crate) struct TracksJob {
     old: usize,
     private_bytes: usize,
     failed: bool,
-    webm_vp9_t35: bool,
+    additions: Additions,
 }
 impl TracksJob {
     pub(crate) fn metadata_bytes(&self) -> Result<usize> {
@@ -720,11 +720,11 @@ impl TracksJob {
             old: 0,
             private_bytes: 0,
             failed: false,
-            webm_vp9_t35: false,
+            additions: Additions::Declared,
         })
     }
-    pub(crate) fn with_webm_vp9_t35(mut self, enabled: bool) -> Self {
-        self.webm_vp9_t35 = enabled;
+    pub(crate) fn with_additions(mut self, additions: Additions) -> Self {
+        self.additions = additions;
         self
     }
     pub(crate) fn step(
@@ -828,7 +828,7 @@ impl TracksJob {
                                     self.revision,
                                 )
                                 .inherit_states(self.previous.as_ref())
-                                .with_webm_vp9_t35(self.webm_vp9_t35),
+                                .with_additions(self.additions),
                             );
                             continue 'tracks;
                         }

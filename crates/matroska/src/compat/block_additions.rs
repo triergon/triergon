@@ -5,7 +5,7 @@
 use crate::hdr10_plus::{Hdr10Plus, MAX_BODY, T35_HEADER};
 use crate::packet::{batch::TypedPacket, block_group::BlockGroupSource};
 use crate::step::check;
-use crate::track::extensions::TrackExtensions;
+use crate::track::{Track, extensions::TrackExtensions};
 use crate::{Error, ReaderOptions, Result};
 
 pub use crate::reader::blocking::owned_source;
@@ -17,6 +17,19 @@ use triergon_core::{Step, WorkBudget};
 pub const fn reader_options(mut options: ReaderOptions) -> ReaderOptions {
     options.enable_implicit_webm_additions();
     options
+}
+
+/// WebM VP9 uses the single undeclared BlockAddID 4 for ITU-T T.35.
+#[inline(always)]
+pub(crate) fn accepts_implicit_addition(
+    track: &Track,
+    group: &BlockGroupSource,
+    maximum: u64,
+) -> bool {
+    maximum == 4
+        && group.additions().len() == 1
+        && !track.block_additions_declared
+        && track.codec.as_ref() == "V_VP9"
 }
 
 /// The container family named by the source DocType, which decides whether a

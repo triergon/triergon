@@ -87,7 +87,7 @@ impl BlockingSource<Cursor<OwnedInputBytes>> {
     pub fn owned(source: OwnedInputBytes) -> Self {
         Self {
             access: Access::Owned(|source, limits, pool, payload| {
-                BlockingReader::open_owned(source, limits, pool, payload, false)
+                BlockingReader::open_owned(source, limits, pool, payload, Additions::Declared)
             }),
             ..Self::stream(Cursor::new(source))
         }
@@ -611,20 +611,17 @@ impl BlockingReader<Cursor<OwnedInputBytes>> {
         limits: Limits,
         pool: Option<&Budget>,
         policy: PayloadOwnership,
-        webm_vp9_t35: bool,
+        additions: Additions,
     ) -> Result<Self> {
         let input_pool = source.get_ref().as_bytes().budget();
         let pool = pool.unwrap_or(input_pool);
         if !input_pool.same_pool(pool) {
             return Err(Error::ForeignPool);
         }
-        let reader = if webm_vp9_t35 {
-            let options = ReaderOptions::new(capabilities(true), limits, WINDOW);
-            Reader::with_options(
-                pool,
-                SOURCE,
-                crate::compat::block_additions::reader_options(options),
-            )?
+        let reader = if additions != Additions::Declared {
+            let mut options = ReaderOptions::new(capabilities(true), limits, WINDOW);
+            options.additions = additions;
+            Reader::with_options(pool, SOURCE, options)?
         } else {
             Reader::new(pool, SOURCE, capabilities(true), limits, WINDOW)?
         };
@@ -638,7 +635,7 @@ impl BlockingReader<Cursor<OwnedInputBytes>> {
 pub fn owned_source(source: OwnedInputBytes) -> BlockingSource<Cursor<OwnedInputBytes>> {
     BlockingSource {
         access: Access::Owned(|source, limits, pool, payload| {
-            BlockingReader::open_owned(source, limits, pool, payload, true)
+            BlockingReader::open_owned(source, limits, pool, payload, Additions::ImplicitWebmVp9)
         }),
         ..BlockingSource::stream(Cursor::new(source))
     }
