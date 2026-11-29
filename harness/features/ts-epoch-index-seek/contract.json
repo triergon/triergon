@@ -45,80 +45,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "avc-earliest-picture",
-        "avc-between-keyframes",
-        "hevc-m2ts-preroll",
-        "avc-late-preroll",
-        "avc-repeated-preroll",
-        "hevc-m2ts-repeated-preroll",
-        "avc-clock-epoch-ts188-previous",
-        "avc-clock-epoch-ts188-preroll",
-        "avc-clock-epoch-m2ts-previous",
-        "avc-clock-epoch-m2ts-preroll",
-        "avc-configuration-epoch-ts188-previous",
-        "avc-configuration-epoch-ts188-preroll",
-        "avc-configuration-epoch-m2ts-previous",
-        "avc-configuration-epoch-m2ts-preroll",
-        "avc-equal-pts-epoch-ts188-previous",
-        "avc-equal-pts-epoch-ts188-preroll",
-        "avc-equal-pts-epoch-m2ts-previous",
-        "avc-equal-pts-epoch-m2ts-preroll",
-        "avc-physical-repeated-preroll",
-        "hevc-physical-repeated-preroll"
-      ],
       "cause": "Run paired runtime and memory collections on the two isolated gate hosts."
     },
     {
       "bound": "heap",
-      "cases": [
-        "avc-earliest-picture",
-        "avc-between-keyframes",
-        "hevc-m2ts-preroll",
-        "avc-late-preroll",
-        "avc-repeated-preroll",
-        "hevc-m2ts-repeated-preroll",
-        "avc-clock-epoch-ts188-previous",
-        "avc-clock-epoch-ts188-preroll",
-        "avc-clock-epoch-m2ts-previous",
-        "avc-clock-epoch-m2ts-preroll",
-        "avc-configuration-epoch-ts188-previous",
-        "avc-configuration-epoch-ts188-preroll",
-        "avc-configuration-epoch-m2ts-previous",
-        "avc-configuration-epoch-m2ts-preroll",
-        "avc-equal-pts-epoch-ts188-previous",
-        "avc-equal-pts-epoch-ts188-preroll",
-        "avc-equal-pts-epoch-m2ts-previous",
-        "avc-equal-pts-epoch-m2ts-preroll",
-        "avc-physical-repeated-preroll",
-        "hevc-physical-repeated-preroll"
-      ],
       "cause": "Run paired runtime and memory collections on the two isolated gate hosts."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "avc-earliest-picture",
-        "avc-between-keyframes",
-        "hevc-m2ts-preroll",
-        "avc-late-preroll",
-        "avc-repeated-preroll",
-        "hevc-m2ts-repeated-preroll",
-        "avc-clock-epoch-ts188-previous",
-        "avc-clock-epoch-ts188-preroll",
-        "avc-clock-epoch-m2ts-previous",
-        "avc-clock-epoch-m2ts-preroll",
-        "avc-configuration-epoch-ts188-previous",
-        "avc-configuration-epoch-ts188-preroll",
-        "avc-configuration-epoch-m2ts-previous",
-        "avc-configuration-epoch-m2ts-preroll",
-        "avc-equal-pts-epoch-ts188-previous",
-        "avc-equal-pts-epoch-ts188-preroll",
-        "avc-equal-pts-epoch-m2ts-previous",
-        "avc-equal-pts-epoch-m2ts-preroll",
-        "avc-physical-repeated-preroll",
-        "hevc-physical-repeated-preroll"
-      ],
       "cause": "Run paired runtime and memory collections on the two isolated gate hosts."
     }
   ]

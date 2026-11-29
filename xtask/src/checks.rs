@@ -108,6 +108,7 @@ pub fn design(root: &Path) -> Result<String, Vec<String>> {
             .map(|(_, document)| document)
     };
     errors.extend(crate::exceptions::check(
+        root,
         document(crate::exceptions::FILE),
         &data,
     ));

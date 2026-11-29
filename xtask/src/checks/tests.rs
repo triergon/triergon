@@ -215,7 +215,7 @@ fn design_reports_invalid_json_and_gate_changes() {
         missing,
         ["harness/gate-exceptions.json: no recorded counts"]
     );
-    let counts = crate::exceptions::counted(&[]);
+    let counts = crate::exceptions::counted(&[], &std::collections::BTreeMap::new());
     fs::write(
         root.join(crate::exceptions::FILE),
         json::to_python(&Value::object([("counts", counts)]), None),

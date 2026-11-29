@@ -21,83 +21,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "pcm-description-1-2-1-unused3",
-        "pcm-long-chunk-2049",
-        "pcm-multi-8k-u8-and-48k-twos",
-        "pcm-s16be-mono-end",
-        "pcm-s16be-stereo-front",
-        "pcm-u8-mono-front",
-        "pcm-u8-stereo-end",
-        "compression-and-packet-size",
-        "fractional-rate",
-        "partial-frame",
-        "raw-16bit-4ch",
-        "raw-8bit-0ch",
-        "raw-8bit-3ch",
-        "sound-v1",
-        "sound-v2",
-        "sowt-16bit-2ch",
-        "sowt-24bit-7ch",
-        "sowt-32bit-8ch",
-        "twos-24bit-5ch",
-        "twos-32bit-6ch",
-        "twos-8bit-1ch"
-      ],
       "cause": "the public demuxer has no equivalent source field view"
     },
     {
       "bound": "heap",
-      "cases": [
-        "pcm-description-1-2-1-unused3",
-        "pcm-long-chunk-2049",
-        "pcm-multi-8k-u8-and-48k-twos",
-        "pcm-s16be-mono-end",
-        "pcm-s16be-stereo-front",
-        "pcm-u8-mono-front",
-        "pcm-u8-stereo-end",
-        "compression-and-packet-size",
-        "fractional-rate",
-        "partial-frame",
-        "raw-16bit-4ch",
-        "raw-8bit-0ch",
-        "raw-8bit-3ch",
-        "sound-v1",
-        "sound-v2",
-        "sowt-16bit-2ch",
-        "sowt-24bit-7ch",
-        "sowt-32bit-8ch",
-        "twos-24bit-5ch",
-        "twos-32bit-6ch",
-        "twos-8bit-1ch"
-      ],
       "cause": "the public demuxer has no equivalent source field view"
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "pcm-description-1-2-1-unused3",
-        "pcm-long-chunk-2049",
-        "pcm-multi-8k-u8-and-48k-twos",
-        "pcm-s16be-mono-end",
-        "pcm-s16be-stereo-front",
-        "pcm-u8-mono-front",
-        "pcm-u8-stereo-end",
-        "compression-and-packet-size",
-        "fractional-rate",
-        "partial-frame",
-        "raw-16bit-4ch",
-        "raw-8bit-0ch",
-        "raw-8bit-3ch",
-        "sound-v1",
-        "sound-v2",
-        "sowt-16bit-2ch",
-        "sowt-24bit-7ch",
-        "sowt-32bit-8ch",
-        "twos-24bit-5ch",
-        "twos-32bit-6ch",
-        "twos-8bit-1ch"
-      ],
       "cause": "the public demuxer has no equivalent source field view"
     }
   ]

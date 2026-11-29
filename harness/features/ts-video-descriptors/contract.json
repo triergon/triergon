@@ -23,23 +23,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "video-descriptor-flags"
-      ],
       "cause": "No reference reports the AVC and HEVC video descriptor fields."
     },
     {
       "bound": "heap",
-      "cases": [
-        "video-descriptor-flags"
-      ],
       "cause": "No reference reports the AVC and HEVC video descriptor fields."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "video-descriptor-flags"
-      ],
       "cause": "No reference reports the AVC and HEVC video descriptor fields."
     }
   ]

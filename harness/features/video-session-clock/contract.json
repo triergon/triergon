@@ -18,8 +18,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["avc-single", "avc-reordered", "hevc-reordered"], "cause": "The clock and lifecycle oracle has no native timing workload."},
-    {"bound": "heap", "cases": ["avc-single", "avc-reordered", "hevc-reordered"], "cause": "The clock and lifecycle oracle has no native heap workload."},
-    {"bound": "total_rss", "cases": ["avc-single", "avc-reordered", "hevc-reordered"], "cause": "The clock and lifecycle oracle has no native resident-memory workload."}
+    {"bound": "runtime", "cause": "The clock and lifecycle oracle has no native timing workload."},
+    {"bound": "heap", "cause": "The clock and lifecycle oracle has no native heap workload."},
+    {"bound": "total_rss", "cause": "The clock and lifecycle oracle has no native resident-memory workload."}
   ]
 }

@@ -30,68 +30,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "replay-avc-aac-00",
-        "replay-avc-aac-01",
-        "replay-avc-aac-02",
-        "replay-avc-aac-03",
-        "replay-avc-aac-04",
-        "replay-avc-aac-05",
-        "replay-avc-aac-06",
-        "replay-avc-aac-07",
-        "replay-avc-aac-08",
-        "replay-avc-aac-09",
-        "allocating-control",
-        "continuous-44100",
-        "reordered-48000",
-        "later-entry-48000",
-        "duplicate-control-44100",
-        "legal-duplicate-44100"
-      ],
       "cause": "awaiting native gate-host measurement"
     },
     {
       "bound": "heap",
-      "cases": [
-        "replay-avc-aac-00",
-        "replay-avc-aac-01",
-        "replay-avc-aac-02",
-        "replay-avc-aac-03",
-        "replay-avc-aac-04",
-        "replay-avc-aac-05",
-        "replay-avc-aac-06",
-        "replay-avc-aac-07",
-        "replay-avc-aac-08",
-        "replay-avc-aac-09",
-        "allocating-control",
-        "continuous-44100",
-        "reordered-48000",
-        "later-entry-48000",
-        "duplicate-control-44100",
-        "legal-duplicate-44100"
-      ],
       "cause": "awaiting native gate-host measurement"
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "replay-avc-aac-00",
-        "replay-avc-aac-01",
-        "replay-avc-aac-02",
-        "replay-avc-aac-03",
-        "replay-avc-aac-04",
-        "replay-avc-aac-05",
-        "replay-avc-aac-06",
-        "replay-avc-aac-07",
-        "replay-avc-aac-08",
-        "replay-avc-aac-09",
-        "allocating-control",
-        "continuous-44100",
-        "reordered-48000",
-        "later-entry-48000",
-        "duplicate-control-44100",
-        "legal-duplicate-44100"
-      ],
       "cause": "awaiting native gate-host measurement"
     }
   ],

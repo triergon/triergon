@@ -200,6 +200,7 @@ pub fn open_bounds(
 pub struct Unmeasured<'a>(BTreeMap<&'a str, BTreeMap<Bound, &'a str>>);
 
 impl<'a> Unmeasured<'a> {
+    /// An entry without `cases` covers every case of the manifest on its targets.
     pub fn read(contract: &'a Value, manifest: &'a Value, target: &str) -> Result<Self, String> {
         let Some(entries) = contract.get("open_unmeasured") else {
             return Ok(Self::default());
@@ -224,11 +225,21 @@ impl<'a> Unmeasured<'a> {
             let cause = text("cause")
                 .filter(|s| !s.trim().is_empty() && !s.contains(['\r', '\n']))
                 .ok_or("open_unmeasured cause must be one nonempty line")?;
-            let ids = entry
-                .get("cases")
-                .and_then(Value::as_array)
-                .filter(|ids| !ids.is_empty())
-                .ok_or("open_unmeasured needs a nonempty list of cases")?;
+            let ids: Vec<&str> = match entry.get("cases") {
+                None if !cases.is_empty() => cases.iter().copied().collect(),
+                Some(ids) => ids
+                    .as_array()
+                    .filter(|ids| !ids.is_empty())
+                    .ok_or("open_unmeasured cases must be a nonempty array")?
+                    .iter()
+                    .map(|id| {
+                        id.as_str().filter(|id| cases.contains(id)).ok_or_else(|| {
+                            format!("open_unmeasured: {id:?} is not a case of the manifest")
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+                None => return Err("open_unmeasured needs cases in the manifest".into()),
+            };
             let targets = if let Some(targets) = entry.get("targets") {
                 targets
                     .as_array()
@@ -246,9 +257,6 @@ impl<'a> Unmeasured<'a> {
                 crate::gate::TARGETS.to_vec()
             };
             for id in ids {
-                let id = id.as_str().filter(|id| cases.contains(id)).ok_or_else(|| {
-                    format!("open_unmeasured: {id:?} is not a case of the manifest")
-                })?;
                 for &on in &targets {
                     if !seen.insert((id, bound, on)) {
                         return Err(format!(
@@ -574,6 +582,22 @@ mod unmeasured_tests {
     }
 
     #[test]
+    fn a_feature_bound_preserves_case_and_target_coverage() {
+        let manifest = json::parse(r#"{"cases":[{"id":"a"},{"id":"b"}]}"#).unwrap();
+        let compact =
+            r#"{"bound":"runtime","cause":"why","targets":["aarch64-unknown-linux-gnu"]}"#;
+        let explicit = compact.replacen('{', r#"{"cases":["a","b"],"#, 1);
+        let contract =
+            |entries| json::parse(&format!(r#"{{"open_unmeasured":[{entries}]}}"#)).unwrap();
+        let (compact, explicit) = (contract(compact), contract(&explicit));
+        for target in crate::gate::TARGETS {
+            let all = Unmeasured::read(&compact, &manifest, target).unwrap();
+            let listed = Unmeasured::read(&explicit, &manifest, target).unwrap();
+            assert_eq!(all.0, listed.0);
+        }
+    }
+
+    #[test]
     fn invalid_unmeasured_entries_cannot_excuse_a_measurement() {
         let manifest = json::parse(r#"{"cases":[{"id":"a"}]}"#).unwrap();
         for list in [
@@ -582,6 +606,7 @@ mod unmeasured_tests {
             r#"[{"bound":"heap","cases":["b"],"cause":"why"}]"#,
             r#"[{"bound":"heap","cases":["a"],"cause":"line\nbreak"}]"#,
             r#"[{"bound":"heap","cases":["a","a"],"cause":"why"}]"#,
+            r#"[{"bound":"heap","cause":"why"},{"bound":"heap","cases":["a"],"cause":"also"}]"#,
             r#"[{"bound":"heap","cases":["a"],"cause":"why","targets":[]}]"#,
         ] {
             let contract = json::parse(&format!("{{\"open_unmeasured\":{list}}}")).unwrap();

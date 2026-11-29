@@ -21,8 +21,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["ts188", "m2ts192", "pts-dts", "pes-boundary", "pmt-retype", "clock-interrupted-adts", "hevc-headers-only", "loss-interrupted-adts", "opaque-transport-stream-type", "pcr-rebind-crossing-pes"], "cause": "The wire oracle only compares parity."},
-    {"bound": "heap", "cases": ["ts188", "m2ts192", "pts-dts", "pes-boundary", "pmt-retype", "clock-interrupted-adts", "hevc-headers-only", "loss-interrupted-adts", "opaque-transport-stream-type", "pcr-rebind-crossing-pes"], "cause": "The wire oracle only compares parity."},
-    {"bound": "total_rss", "cases": ["ts188", "m2ts192", "pts-dts", "pes-boundary", "pmt-retype", "clock-interrupted-adts", "hevc-headers-only", "loss-interrupted-adts", "opaque-transport-stream-type", "pcr-rebind-crossing-pes"], "cause": "The wire oracle only compares parity."}
+    {"bound": "runtime", "cause": "The wire oracle only compares parity."},
+    {"bound": "heap", "cause": "The wire oracle only compares parity."},
+    {"bound": "total_rss", "cause": "The wire oracle only compares parity."}
   ]
 }

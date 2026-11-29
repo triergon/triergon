@@ -27,32 +27,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "tfra-landings",
-        "tfra-shifted-landings",
-        "sidx-v0-landings",
-        "sidx-v1-landings"
-      ],
       "cause": "the reference reads these boxes inside opening or seeking a movie"
     },
     {
       "bound": "heap",
-      "cases": [
-        "tfra-landings",
-        "tfra-shifted-landings",
-        "sidx-v0-landings",
-        "sidx-v1-landings"
-      ],
       "cause": "the reference reads these boxes inside opening or seeking a movie"
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "tfra-landings",
-        "tfra-shifted-landings",
-        "sidx-v0-landings",
-        "sidx-v1-landings"
-      ],
       "cause": "the reference reads these boxes inside opening or seeking a movie"
     }
   ]

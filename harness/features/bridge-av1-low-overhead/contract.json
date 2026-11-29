@@ -26,29 +26,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "range-dav1-0-av1",
-        "mp4-six-frames-0-av1",
-        "webm-six-frames-0-av1"
-      ],
       "cause": "The whole-file AV1 specification oracle provides a byte comparison."
     },
     {
       "bound": "heap",
-      "cases": [
-        "range-dav1-0-av1",
-        "mp4-six-frames-0-av1",
-        "webm-six-frames-0-av1"
-      ],
       "cause": "The whole-file AV1 specification oracle provides a byte comparison."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "range-dav1-0-av1",
-        "mp4-six-frames-0-av1",
-        "webm-six-frames-0-av1"
-      ],
       "cause": "The whole-file AV1 specification oracle provides a byte comparison."
     }
   ]

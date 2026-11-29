@@ -25,44 +25,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "bt601-nearest-rails",
-        "bt601-half-down-rails",
-        "bt709-nearest-rails",
-        "bt709-half-down-rails",
-        "bt601-nearest-cube",
-        "bt601-half-down-cube",
-        "bt709-nearest-cube",
-        "bt709-half-down-cube"
-      ],
       "cause": "The specification oracle computes the palette conversion directly. Subtitle decoding workloads measure the selected conversions."
     },
     {
       "bound": "heap",
-      "cases": [
-        "bt601-nearest-rails",
-        "bt601-half-down-rails",
-        "bt709-nearest-rails",
-        "bt709-half-down-rails",
-        "bt601-nearest-cube",
-        "bt601-half-down-cube",
-        "bt709-nearest-cube",
-        "bt709-half-down-cube"
-      ],
       "cause": "The specification oracle computes the palette conversion directly. Subtitle decoding workloads measure the selected conversions."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "bt601-nearest-rails",
-        "bt601-half-down-rails",
-        "bt709-nearest-rails",
-        "bt709-half-down-rails",
-        "bt601-nearest-cube",
-        "bt601-half-down-cube",
-        "bt709-nearest-cube",
-        "bt709-half-down-cube"
-      ],
       "cause": "The specification oracle computes the palette conversion directly. Subtitle decoding workloads measure the selected conversions."
     }
   ]

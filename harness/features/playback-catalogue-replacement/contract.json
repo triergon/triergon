@@ -26,29 +26,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "prepare-r-multitrack",
-        "replace-f-multitrack",
-        "replace-encoded-avc-aac-front"
-      ],
       "cause": "The reference opens a second demuxer while the player commits a prepared catalogue."
     },
     {
       "bound": "heap",
-      "cases": [
-        "prepare-r-multitrack",
-        "replace-f-multitrack",
-        "replace-encoded-avc-aac-front"
-      ],
       "cause": "The reference opens a second demuxer while the player commits a prepared catalogue."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "prepare-r-multitrack",
-        "replace-f-multitrack",
-        "replace-encoded-avc-aac-front"
-      ],
       "cause": "The reference opens a second demuxer while the player commits a prepared catalogue."
     }
   ]

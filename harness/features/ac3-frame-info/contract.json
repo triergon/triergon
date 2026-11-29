@@ -27,77 +27,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "ac3-diatonis.ac3",
-        "ac3-millers_crossing_4.0.ac3",
-        "ac3-monsters_inc_2.0_192_small.ac3",
-        "ac3-monsters_inc_5.1_448_small.ac3",
-        "ac3-mp3ac325_a0.ac3",
-        "ac3-mp3ac325_a1.ac3",
-        "eac3-csi_miami_5.1_256_spx_small.eac3",
-        "eac3-csi_miami_stereo_128_spx.eac3",
-        "eac3-csi_miami_stereo_128_spx_small.eac3",
-        "eac3-matrix2_commentary1_stereo_192_small.eac3",
-        "eac3-serenity_english_5.1_1536_small.eac3",
-        "eac3-the_great_wall_7.1.eac3",
-        "ac3-monsters_inc_5.1_448_small.ac3-fate-samples",
-        "ac3-monsters_inc_2.0_192_small.ac3-fate-samples",
-        "ac3-millers_crossing_4.0.ac3-fate-samples",
-        "eac3-the_great_wall_7.1.eac3-fate-samples",
-        "eac3-csi_miami_5.1_256_spx_small.eac3-fate-samples",
-        "eac3-csi_miami_stereo_128_spx.eac3-fate-samples",
-        "eac3-serenity_english_5.1_1536_small.eac3-fate-samples"
-      ],
       "cause": "Codec workloads measure AC-3 and E-AC-3 decode. This operation adds the published per-frame facts."
     },
     {
       "bound": "heap",
-      "cases": [
-        "ac3-diatonis.ac3",
-        "ac3-millers_crossing_4.0.ac3",
-        "ac3-monsters_inc_2.0_192_small.ac3",
-        "ac3-monsters_inc_5.1_448_small.ac3",
-        "ac3-mp3ac325_a0.ac3",
-        "ac3-mp3ac325_a1.ac3",
-        "eac3-csi_miami_5.1_256_spx_small.eac3",
-        "eac3-csi_miami_stereo_128_spx.eac3",
-        "eac3-csi_miami_stereo_128_spx_small.eac3",
-        "eac3-matrix2_commentary1_stereo_192_small.eac3",
-        "eac3-serenity_english_5.1_1536_small.eac3",
-        "eac3-the_great_wall_7.1.eac3",
-        "ac3-monsters_inc_5.1_448_small.ac3-fate-samples",
-        "ac3-monsters_inc_2.0_192_small.ac3-fate-samples",
-        "ac3-millers_crossing_4.0.ac3-fate-samples",
-        "eac3-the_great_wall_7.1.eac3-fate-samples",
-        "eac3-csi_miami_5.1_256_spx_small.eac3-fate-samples",
-        "eac3-csi_miami_stereo_128_spx.eac3-fate-samples",
-        "eac3-serenity_english_5.1_1536_small.eac3-fate-samples"
-      ],
       "cause": "Codec workloads measure AC-3 and E-AC-3 decode. This operation adds the published per-frame facts."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "ac3-diatonis.ac3",
-        "ac3-millers_crossing_4.0.ac3",
-        "ac3-monsters_inc_2.0_192_small.ac3",
-        "ac3-monsters_inc_5.1_448_small.ac3",
-        "ac3-mp3ac325_a0.ac3",
-        "ac3-mp3ac325_a1.ac3",
-        "eac3-csi_miami_5.1_256_spx_small.eac3",
-        "eac3-csi_miami_stereo_128_spx.eac3",
-        "eac3-csi_miami_stereo_128_spx_small.eac3",
-        "eac3-matrix2_commentary1_stereo_192_small.eac3",
-        "eac3-serenity_english_5.1_1536_small.eac3",
-        "eac3-the_great_wall_7.1.eac3",
-        "ac3-monsters_inc_5.1_448_small.ac3-fate-samples",
-        "ac3-monsters_inc_2.0_192_small.ac3-fate-samples",
-        "ac3-millers_crossing_4.0.ac3-fate-samples",
-        "eac3-the_great_wall_7.1.eac3-fate-samples",
-        "eac3-csi_miami_5.1_256_spx_small.eac3-fate-samples",
-        "eac3-csi_miami_stereo_128_spx.eac3-fate-samples",
-        "eac3-serenity_english_5.1_1536_small.eac3-fate-samples"
-      ],
       "cause": "Codec workloads measure AC-3 and E-AC-3 decode. This operation adds the published per-frame facts."
     }
   ],

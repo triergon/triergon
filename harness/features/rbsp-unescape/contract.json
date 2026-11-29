@@ -23,8 +23,8 @@
   "worker_operation": "rbsp-",
   "oracle": "rbsp",
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["emulation-prevention", "seeded-payloads", "avc-aud0", "avc-aud1", "hevc-aud0", "hevc-aud1", "hevc-eos", "mixed-prefixes"], "cause": "No public reference exposes its emulation prevention removal."},
-    {"bound": "heap", "cases": ["emulation-prevention", "seeded-payloads", "avc-aud0", "avc-aud1", "hevc-aud0", "hevc-aud1", "hevc-eos", "mixed-prefixes"], "cause": "No public reference exposes its emulation prevention removal."},
-    {"bound": "total_rss", "cases": ["emulation-prevention", "seeded-payloads", "avc-aud0", "avc-aud1", "hevc-aud0", "hevc-aud1", "hevc-eos", "mixed-prefixes"], "cause": "No public reference exposes its emulation prevention removal."}
+    {"bound": "runtime", "cause": "No public reference exposes its emulation prevention removal."},
+    {"bound": "heap", "cause": "No public reference exposes its emulation prevention removal."},
+    {"bound": "total_rss", "cause": "No public reference exposes its emulation prevention removal."}
   ]
 }

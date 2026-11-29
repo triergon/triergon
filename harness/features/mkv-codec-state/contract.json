@@ -25,35 +25,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "state-first",
-        "state-late",
-        "state-two",
-        "state-empty",
-        "state-limit"
-      ],
       "cause": "The independent source oracle supplies correctness parity for values outside the pinned FFmpeg public interface."
     },
     {
       "bound": "heap",
-      "cases": [
-        "state-first",
-        "state-late",
-        "state-two",
-        "state-empty",
-        "state-limit"
-      ],
       "cause": "The independent source oracle supplies correctness parity for values outside the pinned FFmpeg public interface."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "state-first",
-        "state-late",
-        "state-two",
-        "state-empty",
-        "state-limit"
-      ],
       "cause": "The independent source oracle supplies correctness parity for values outside the pinned FFmpeg public interface."
     }
   ],

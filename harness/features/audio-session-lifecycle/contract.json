@@ -19,8 +19,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["lifecycle", "refusals"], "cause": "The caller-decoder session oracle only compares parity."},
-    {"bound": "heap", "cases": ["lifecycle", "refusals"], "cause": "The caller-decoder session oracle only compares parity."},
-    {"bound": "total_rss", "cases": ["lifecycle", "refusals"], "cause": "The caller-decoder session oracle only compares parity."}
+    {"bound": "runtime", "cause": "The caller-decoder session oracle only compares parity."},
+    {"bound": "heap", "cause": "The caller-decoder session oracle only compares parity."},
+    {"bound": "total_rss", "cause": "The caller-decoder session oracle only compares parity."}
   ]
 }

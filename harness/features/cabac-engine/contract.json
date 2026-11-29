@@ -24,68 +24,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "mixed-plain",
-        "mixed-headroom",
-        "bypass-widths-plain",
-        "bypass-widths-headroom",
-        "unary-stop-plain",
-        "unary-stop-headroom",
-        "unary-boundary-plain",
-        "unary-boundary-headroom",
-        "unary-cap-plain",
-        "unary-cap-headroom",
-        "unary-early-zero-past-cap-plain",
-        "unary-early-zero-past-cap-headroom",
-        "refusals-plain",
-        "refusals-headroom",
-        "empty-input-plain",
-        "empty-input-headroom"
-      ],
       "cause": "The CABAC specification oracle is serial. The H.264 and HEVC workloads measure CABAC as part of picture decoding."
     },
     {
       "bound": "heap",
-      "cases": [
-        "mixed-plain",
-        "mixed-headroom",
-        "bypass-widths-plain",
-        "bypass-widths-headroom",
-        "unary-stop-plain",
-        "unary-stop-headroom",
-        "unary-boundary-plain",
-        "unary-boundary-headroom",
-        "unary-cap-plain",
-        "unary-cap-headroom",
-        "unary-early-zero-past-cap-plain",
-        "unary-early-zero-past-cap-headroom",
-        "refusals-plain",
-        "refusals-headroom",
-        "empty-input-plain",
-        "empty-input-headroom"
-      ],
       "cause": "The CABAC specification oracle is serial. The H.264 and HEVC workloads measure CABAC as part of picture decoding."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "mixed-plain",
-        "mixed-headroom",
-        "bypass-widths-plain",
-        "bypass-widths-headroom",
-        "unary-stop-plain",
-        "unary-stop-headroom",
-        "unary-boundary-plain",
-        "unary-boundary-headroom",
-        "unary-cap-plain",
-        "unary-cap-headroom",
-        "unary-early-zero-past-cap-plain",
-        "unary-early-zero-past-cap-headroom",
-        "refusals-plain",
-        "refusals-headroom",
-        "empty-input-plain",
-        "empty-input-headroom"
-      ],
       "cause": "The CABAC specification oracle is serial. The H.264 and HEVC workloads measure CABAC as part of picture decoding."
     }
   ]

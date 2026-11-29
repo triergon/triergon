@@ -23,8 +23,8 @@
   "worker_operation": "budget-",
   "oracle": "core-budgets",
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["no-control-space", "empty-pool", "until-release", "room-to-spare", "shared-storage", "freeze-retains-storage", "vector-replacement", "zero-work", "work-exhaustion", "full-width-work"], "cause": "No public reference implements this accounting. The memory gates measure its effect."},
-    {"bound": "heap", "cases": ["no-control-space", "empty-pool", "until-release", "room-to-spare", "shared-storage", "freeze-retains-storage", "vector-replacement", "zero-work", "work-exhaustion", "full-width-work"], "cause": "No public reference implements this accounting. The memory gates measure its effect."},
-    {"bound": "total_rss", "cases": ["no-control-space", "empty-pool", "until-release", "room-to-spare", "shared-storage", "freeze-retains-storage", "vector-replacement", "zero-work", "work-exhaustion", "full-width-work"], "cause": "No public reference implements this accounting. The memory gates measure its effect."}
+    {"bound": "runtime", "cause": "No public reference implements this accounting. The memory gates measure its effect."},
+    {"bound": "heap", "cause": "No public reference implements this accounting. The memory gates measure its effect."},
+    {"bound": "total_rss", "cause": "No public reference implements this accounting. The memory gates measure its effect."}
   ]
 }

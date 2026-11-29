@@ -17,8 +17,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["cursor", "feed", "blocking"], "cause": "The input protocol oracle only compares parity."},
-    {"bound": "heap", "cases": ["cursor", "feed", "blocking"], "cause": "The input protocol oracle only compares parity."},
-    {"bound": "total_rss", "cases": ["cursor", "feed", "blocking"], "cause": "The input protocol oracle only compares parity."}
+    {"bound": "runtime", "cause": "The input protocol oracle only compares parity."},
+    {"bound": "heap", "cause": "The input protocol oracle only compares parity."},
+    {"bound": "total_rss", "cause": "The input protocol oracle only compares parity."}
   ]
 }

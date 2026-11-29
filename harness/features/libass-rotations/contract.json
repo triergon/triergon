@@ -28,68 +28,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "lower-capital-54",
-        "upper-capital-54",
-        "advance-capital-54",
-        "extents-capital-54",
-        "lower-small-54",
-        "upper-small-54",
-        "advance-small-54",
-        "extents-small-54",
-        "lower-capital-81",
-        "upper-capital-81",
-        "advance-capital-81",
-        "extents-capital-81",
-        "lower-small-81",
-        "upper-small-81",
-        "advance-small-81",
-        "extents-small-81"
-      ],
       "cause": "The direct lookup comparison uses rendered images to select the reference advance. The ASS renderer workloads measure the rendering path."
     },
     {
       "bound": "heap",
-      "cases": [
-        "lower-capital-54",
-        "upper-capital-54",
-        "advance-capital-54",
-        "extents-capital-54",
-        "lower-small-54",
-        "upper-small-54",
-        "advance-small-54",
-        "extents-small-54",
-        "lower-capital-81",
-        "upper-capital-81",
-        "advance-capital-81",
-        "extents-capital-81",
-        "lower-small-81",
-        "upper-small-81",
-        "advance-small-81",
-        "extents-small-81"
-      ],
       "cause": "The direct lookup comparison uses rendered images to select the reference advance. The ASS renderer workloads measure the rendering path."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "lower-capital-54",
-        "upper-capital-54",
-        "advance-capital-54",
-        "extents-capital-54",
-        "lower-small-54",
-        "upper-small-54",
-        "advance-small-54",
-        "extents-small-54",
-        "lower-capital-81",
-        "upper-capital-81",
-        "advance-capital-81",
-        "extents-capital-81",
-        "lower-small-81",
-        "upper-small-81",
-        "advance-small-81",
-        "extents-small-81"
-      ],
       "cause": "The direct lookup comparison uses rendered images to select the reference advance. The ASS renderer workloads measure the rendering path."
     }
   ]

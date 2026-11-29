@@ -18,8 +18,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["sequential"], "cause": "The lifecycle oracle only compares parity."},
-    {"bound": "heap", "cases": ["sequential"], "cause": "The lifecycle oracle only compares parity."},
-    {"bound": "total_rss", "cases": ["sequential"], "cause": "The lifecycle oracle only compares parity."}
+    {"bound": "runtime", "cause": "The lifecycle oracle only compares parity."},
+    {"bound": "heap", "cause": "The lifecycle oracle only compares parity."},
+    {"bound": "total_rss", "cause": "The lifecycle oracle only compares parity."}
   ]
 }
