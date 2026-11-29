@@ -456,6 +456,10 @@ enum EditPlanning<'a> {
     Resolved(&'a [Option<EncodedEditPlan>]),
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "index cursors stay inline in the job without an allocation outside the pool"
+)]
 enum Cursors<'a> {
     Source(PhysicalSampleCursor<'a>),
     Demux {
