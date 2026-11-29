@@ -88,6 +88,7 @@ pub struct PesCutter {
     budget: Budget,
     limits: ParseLimits,
     state: State,
+    // Sharing the staged header storage added 120,395 instructions to SCTE-20.
     header: [u8; HEADER_MAX],
     used: usize,
     /// At most the packet a unit start ends and the one it starts.
