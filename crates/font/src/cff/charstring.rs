@@ -8,8 +8,8 @@
 //! run as charstring. Drawing operators consume complete operand groups and
 //! drop a malformed remainder, and CFF2 charstrings may leave operands on the
 //! stack, as FreeType accepts both.
-//! Arithmetic wraps at 32 bits and rounds as FreeType's does; operands are not
-//! typed, so an integer operator accepts any number and rounds it.
+//! Arithmetic wraps at 32 bits and rounds as FreeType's does. An integer
+//! operator accepts any 16.16 operand and rounds it.
 //!
 //! # What a glyph observes
 //!
@@ -44,14 +44,14 @@
 //! Bytes decode into [`Token`]s first; each operator family has its own handler.
 
 use super::dict::{CFF_OPERANDS, CFF2_OPERANDS, Stack};
-use super::path::{Builder, CharCoord, CharPoint, Contours, Fixed, ORIGIN, Path, Scaling};
+use super::path::{Builder, CharCoord, CharPoint, Contours, ORIGIN, Path, Scaling};
 use super::{Cff, Private, Version};
 use crate::Limits;
 use crate::fixed::{div_fix, mul_fix, sqrt_fixed};
 use crate::outline::Outline;
 use crate::postscript::STANDARD_ENCODING;
 use crate::read::Reader;
-use crate::type2::{Operator as CharstringOperator, Token, decode};
+use crate::type2::{Number, Operator as CharstringOperator, Token, decode};
 use crate::work::charge;
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -60,26 +60,42 @@ use triergon_core::{Error, Result, WorkBudget};
 const MAX_SUBR_DEPTH: u32 = 16;
 /// TN 5177 Appendix B: transient slots.
 const TRANSIENT_SLOTS: usize = 32;
-const ONE: Fixed = 0x1_0000;
+const ZERO: Number = Number::ZERO;
 
-/// An integer as a charstring number.
-#[cfg(test)]
-const fn int(v: i32) -> Fixed {
-    v.wrapping_shl(16)
-}
+impl Number {
+    /// A charstring number as an integer, rounded and narrowed to 16 bits.
+    const fn rounded_integer(self) -> i32 {
+        ((self.0.cast_unsigned().wrapping_add(0x8000) >> 16) as u16).cast_signed() as i32
+    }
 
-/// A charstring number as an integer, rounded and narrowed to 16 bits.
-const fn to_int(v: Fixed) -> i32 {
-    (((v.cast_unsigned()).wrapping_add(0x8000) >> 16) as u16).cast_signed() as i32
+    const fn wrapping_add(self, other: Self) -> Self {
+        Self(self.0.wrapping_add(other.0))
+    }
+
+    const fn wrapping_sub(self, other: Self) -> Self {
+        Self(self.0.wrapping_sub(other.0))
+    }
+
+    const fn wrapping_neg(self) -> Self {
+        Self(self.0.wrapping_neg())
+    }
+
+    fn scaled(self, factor: i32) -> Self {
+        Self(mul_fix(i64::from(self.0), i64::from(factor)) as i32)
+    }
+
+    fn divide(self, divisor: Self) -> Self {
+        Self(div_fix(i64::from(self.0), i64::from(divisor.0)) as i32)
+    }
 }
 
 /// A charstring number as an index or count.
-fn index(v: Fixed) -> Result<usize> {
-    usize::try_from(to_int(v)).map_err(|_| Error::Invalid("charstring index"))
+fn index(v: Number) -> Result<usize> {
+    usize::try_from(v.rounded_integer()).map_err(|_| Error::Invalid("charstring index"))
 }
 
-const fn truth(b: bool) -> Fixed {
-    if b { ONE } else { 0 }
+const fn truth(b: bool) -> Number {
+    Number::from_integer(b as i32)
 }
 
 #[cfg(feature = "reference-trace")]
@@ -284,10 +300,10 @@ enum Flow {
 /// A `seac` composite: accent offset and the two standard codes.
 #[derive(Clone, Copy, Debug)]
 struct Seac {
-    dx: Fixed,
-    dy: Fixed,
-    base: Fixed,
-    accent: Fixed,
+    dx: Number,
+    dy: Number,
+    base: Number,
+    accent: Number,
 }
 
 /// The current point and the path under construction.
@@ -299,8 +315,8 @@ struct Pen<'s> {
 
 struct State<'p, const N: usize> {
     private: &'p Private,
-    stack: Stack<Fixed, N>,
-    transient: [Fixed; TRANSIENT_SLOTS],
+    stack: Stack<Number, N>,
+    transient: [Number; TRANSIENT_SLOTS],
     pen: Pen<'p>,
     width_seen: bool,
     seac: Option<Seac>,
@@ -355,7 +371,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         let mut s = State::<N> {
             private,
             stack: Stack::new(),
-            transient: [0; TRANSIENT_SLOTS],
+            transient: [ZERO; TRANSIENT_SLOTS],
             pen: Pen {
                 x: origin.0,
                 y: origin.1,
@@ -375,10 +391,10 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
             }
             // FreeType draws the accent, at its offset, before the base.
             for (code, at) in [
-                (seac.accent, (CharCoord(seac.dx), CharCoord(seac.dy))),
+                (seac.accent, (CharCoord(seac.dx.0), CharCoord(seac.dy.0))),
                 (seac.base, ORIGIN),
             ] {
-                let code = usize::try_from(to_int(code))
+                let code = usize::try_from(code.rounded_integer())
                     .ok()
                     .filter(|&c| c < 256)
                     .ok_or(Error::Invalid("seac code"))?;
@@ -495,7 +511,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 if s.blended {
                     return Err(Error::Invalid("CFF2 vsindex after blend"));
                 }
-                if let Ok(vsindex) = usize::try_from(to_int(s.stack.pop()?)) {
+                if let Ok(vsindex) = usize::try_from(s.stack.pop()?.rounded_integer()) {
                     s.vsindex = vsindex;
                 }
                 s.stack.clear();
@@ -574,15 +590,15 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
             Self::width(s, s.stack.len() > 1);
             let d = top1(&s.stack)?;
             if op == CharstringOperator::HMoveTo {
-                (d, 0)
+                (d, ZERO)
             } else {
-                (0, d)
+                (ZERO, d)
             }
         };
         s.stack.clear();
         let pen = &mut s.pen;
-        pen.x = pen.x.shifted(dx);
-        pen.y = pen.y.shifted(dy);
+        pen.x = pen.x.shifted(dx.0);
+        pen.y = pen.y.shifted(dy.0);
         self.observer.move_to();
         pen.path
             .move_to(&mut self.builder, (pen.x, pen.y), self.work)
@@ -603,7 +619,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         } else {
             let mut horizontal = op == CharstringOperator::HLineTo;
             for &d in args.0 {
-                let (dx, dy) = if horizontal { (d, 0) } else { (0, d) };
+                let (dx, dy) = if horizontal { (d, ZERO) } else { (ZERO, d) };
                 self.line_by(pen, dx, dy)?;
                 horizontal = !horizontal;
             }
@@ -651,13 +667,13 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                         i += 1;
                         args.get(i - 1)?
                     } else {
-                        0
+                        ZERO
                     };
                     let a = args.four(i)?;
                     let d = if op == Op::VVCurveTo {
-                        [extra, a[0], a[1], a[2], 0, a[3]]
+                        [extra, a[0], a[1], a[2], ZERO, a[3]]
                     } else {
-                        [a[0], extra, a[1], a[2], a[3], 0]
+                        [a[0], extra, a[1], a[2], a[3], ZERO]
                     };
                     self.curve_by(pen, d)?;
                     i += 4;
@@ -675,12 +691,12 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                         i += 1;
                         args.get(i + 3)?
                     } else {
-                        0
+                        ZERO
                     };
                     let d = if horizontal {
-                        [a[0], 0, a[1], a[2], last, a[3]]
+                        [a[0], ZERO, a[1], a[2], last, a[3]]
                     } else {
-                        [0, a[0], a[1], a[2], a[3], last]
+                        [ZERO, a[0], a[1], a[2], a[3], last]
                     };
                     self.curve_by(pen, d)?;
                     horizontal = !horizontal;
@@ -703,7 +719,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         } else {
             &self.cff.global
         };
-        let biased = i64::from(to_int(s.stack.pop()?)) + bias(subrs.len());
+        let biased = i64::from(s.stack.pop()?.rounded_integer()) + bias(subrs.len());
         let number =
             u32::try_from(biased).map_err(|_| Error::Invalid("charstring subroutine number"))?;
         let subr = subrs.get(self.table, number)?;
@@ -729,26 +745,26 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 .iter()
                 .zip(scalars)
                 .fold(value, |sum, (&d, &weight)| {
-                    sum.wrapping_add(mul_fix(i64::from(d), i64::from(weight)) as Fixed)
+                    sum.wrapping_add(d.scaled(weight))
                 })
         })?;
         s.blended = true;
         Ok(())
     }
 
-    fn line_by(&mut self, pen: &mut Pen<'_>, dx: Fixed, dy: Fixed) -> Result<()> {
+    fn line_by(&mut self, pen: &mut Pen<'_>, dx: Number, dy: Number) -> Result<()> {
         let from = (pen.x, pen.y);
-        pen.x = pen.x.shifted(dx);
-        pen.y = pen.y.shifted(dy);
+        pen.x = pen.x.shifted(dx.0);
+        pen.y = pen.y.shifted(dy.0);
         self.observer.draw(from, &[(pen.x, pen.y)]);
         pen.path
             .line_to(&mut self.builder, (pen.x, pen.y), self.work)
     }
 
-    fn curve_by(&mut self, pen: &mut Pen<'_>, d: [Fixed; 6]) -> Result<()> {
-        let c1 = (pen.x.shifted(d[0]), pen.y.shifted(d[1]));
-        let c2 = (c1.0.shifted(d[2]), c1.1.shifted(d[3]));
-        let end = (c2.0.shifted(d[4]), c2.1.shifted(d[5]));
+    fn curve_by(&mut self, pen: &mut Pen<'_>, d: [Number; 6]) -> Result<()> {
+        let c1 = (pen.x.shifted(d[0].0), pen.y.shifted(d[1].0));
+        let c2 = (c1.0.shifted(d[2].0), c1.1.shifted(d[3].0));
+        let end = (c2.0.shifted(d[4].0), c2.1.shifted(d[5].0));
         self.observer.draw((pen.x, pen.y), &[c1, c2, end]);
         (pen.x, pen.y) = end;
         pen.path.curve_to(&mut self.builder, c1, c2, end, self.work)
@@ -795,37 +811,36 @@ enum ArithmeticOp {
 fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<()> {
     use ArithmeticOp as Op;
     let stack = &mut s.stack;
-    let saturate = |v: Fixed| if v == Fixed::MIN { Fixed::MAX } else { v };
     match op {
         Op::DotSection => {} // Deprecated, a no-op.
         Op::And | Op::Or | Op::Add | Op::Sub | Op::Div | Op::Eq | Op::Mul => {
             let b = stack.pop()?;
             let a = stack.pop()?;
             stack.push(match op {
-                Op::And => truth(a != 0 && b != 0),
-                Op::Or => truth(a != 0 || b != 0),
+                Op::And => truth(a != ZERO && b != ZERO),
+                Op::Or => truth(a != ZERO || b != ZERO),
                 Op::Add => a.wrapping_add(b),
                 Op::Sub => a.wrapping_sub(b),
-                Op::Div => div_fix(i64::from(a), i64::from(b)) as Fixed,
+                Op::Div => a.divide(b),
                 Op::Eq => truth(a == b),
-                _ => mul_fix(i64::from(a), i64::from(b)) as Fixed,
+                _ => a.scaled(b.0),
             })?;
         }
         Op::Not | Op::Abs | Op::Neg | Op::Sqrt => {
             let a = stack.pop()?;
             stack.push(match op {
-                Op::Not => truth(a == 0),
-                Op::Abs => saturate(a).abs(),
-                Op::Neg => saturate(a.wrapping_neg()),
-                _ if a > 0 => sqrt_fixed(a.cast_unsigned()).cast_signed(),
-                _ => 0,
+                Op::Not => truth(a == ZERO),
+                Op::Abs => Number(a.0.saturating_abs()),
+                Op::Neg => Number(a.0.saturating_neg()),
+                _ if a > ZERO => Number(sqrt_fixed(a.0.cast_unsigned()).cast_signed()),
+                _ => ZERO,
             })?;
         }
         Op::Drop => {
             stack.pop()?;
         }
         Op::Put => {
-            let slot = to_int(stack.pop()?);
+            let slot = stack.pop()?.rounded_integer();
             let value = stack.pop()?;
             if let Some(cell) = usize::try_from(slot)
                 .ok()
@@ -835,7 +850,7 @@ fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<
             }
         }
         Op::Get => {
-            let slot = to_int(stack.pop()?);
+            let slot = stack.pop()?.rounded_integer();
             if let Some(&value) = usize::try_from(slot).ok().and_then(|i| s.transient.get(i)) {
                 stack.push(value)?;
             }
@@ -850,7 +865,7 @@ fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<
         Op::Random => {
             // The range is (0, 1]; FreeType seeds its generator per font.
             s.random = s.random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            stack.push(((s.random >> 16) & 0xffff).cast_signed() + 1)?;
+            stack.push(Number(((s.random >> 16) & 0xffff).cast_signed() + 1))?;
         }
         Op::Dup => {
             let a = stack.pop()?;
@@ -864,7 +879,7 @@ fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<
             stack.push(a)?;
         }
         Op::Index => {
-            let i = to_int(stack.pop()?);
+            let i = stack.pop()?.rounded_integer();
             if let Some(last) = stack.len().checked_sub(1) {
                 // Negative indexes copy the top, ones beyond the stack the bottom.
                 let from = usize::try_from(i).map_or(last, |i| last.saturating_sub(i));
@@ -873,8 +888,8 @@ fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<
             }
         }
         Op::Roll => {
-            let shift = to_int(stack.pop()?);
-            let count = to_int(stack.pop()?);
+            let shift = stack.pop()?.rounded_integer();
+            let count = stack.pop()?.rounded_integer();
             roll(stack, count, shift)?;
         }
     }
@@ -882,7 +897,7 @@ fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<
 }
 
 /// `roll`: rotates the top `count` operands upward by `shift`.
-fn roll<const N: usize>(stack: &mut Stack<Fixed, N>, count: i32, shift: i32) -> Result<()> {
+fn roll<const N: usize>(stack: &mut Stack<Number, N>, count: i32, shift: i32) -> Result<()> {
     let Ok(count) = usize::try_from(count) else {
         return Ok(());
     };
@@ -893,7 +908,7 @@ fn roll<const N: usize>(stack: &mut Stack<Fixed, N>, count: i32, shift: i32) -> 
     if count > len {
         return Err(Error::Invalid("charstring roll"));
     }
-    let mut values = [0; CFF2_OPERANDS];
+    let mut values = [ZERO; CFF2_OPERANDS];
     values[..count].copy_from_slice(&stack.as_slice()[len - count..]);
     let rotation = (i64::from(shift).rem_euclid(count as i64)) as usize;
     values[..count].rotate_right(rotation);
@@ -908,21 +923,21 @@ fn roll<const N: usize>(stack: &mut Stack<Fixed, N>, count: i32, shift: i32) -> 
 
 /// A path operator's operands, bottom first.
 #[derive(Clone, Copy)]
-struct Operands<'s>(&'s [Fixed]);
+struct Operands<'s>(&'s [Number]);
 
 impl Operands<'_> {
     const fn len(self) -> usize {
         self.0.len()
     }
 
-    fn get(self, i: usize) -> Result<Fixed> {
+    fn get(self, i: usize) -> Result<Number> {
         self.0
             .get(i)
             .copied()
             .ok_or(Error::Invalid("CFF path operator without enough operands"))
     }
 
-    fn four(self, i: usize) -> Result<[Fixed; 4]> {
+    fn four(self, i: usize) -> Result<[Number; 4]> {
         Ok([
             self.get(i)?,
             self.get(i + 1)?,
@@ -931,20 +946,20 @@ impl Operands<'_> {
         ])
     }
 
-    fn six(self, i: usize) -> Result<[Fixed; 6]> {
+    fn six(self, i: usize) -> Result<[Number; 6]> {
         let [a, b, c, d] = self.four(i)?;
         Ok([a, b, c, d, self.get(i + 4)?, self.get(i + 5)?])
     }
 }
 
-fn top1<const N: usize>(stack: &Stack<Fixed, N>) -> Result<Fixed> {
+fn top1<const N: usize>(stack: &Stack<Number, N>) -> Result<Number> {
     match stack.as_slice() {
         [.., d] => Ok(*d),
         [] => Err(Error::Invalid("moveto without operands")),
     }
 }
 
-fn top2<const N: usize>(stack: &Stack<Fixed, N>) -> Result<(Fixed, Fixed)> {
+fn top2<const N: usize>(stack: &Stack<Number, N>) -> Result<(Number, Number)> {
     match stack.as_slice() {
         [.., dx, dy] => Ok((*dx, *dy)),
         _ => Err(Error::Invalid("rmoveto without operands")),
@@ -963,24 +978,25 @@ fn bias(count: u32) -> i64 {
 }
 
 /// The two curves of a flex operator (TN 5177 4.1), as relative operands.
-fn flex(op: CharstringOperator, a: &[Fixed]) -> Result<[[Fixed; 6]; 2]> {
+fn flex(op: CharstringOperator, a: &[Number]) -> Result<[[Number; 6]; 2]> {
     use CharstringOperator as Op;
     Ok(match (op, a) {
-        (Op::HFlex, &[a, b, c, d, e, f, g]) => {
-            [[a, 0, b, c, d, 0], [e, 0, f, c.wrapping_neg(), g, 0]]
-        }
+        (Op::HFlex, &[a, b, c, d, e, f, g]) => [
+            [a, ZERO, b, c, d, ZERO],
+            [e, ZERO, f, c.wrapping_neg(), g, ZERO],
+        ],
         (Op::Flex, &[a, b, c, d, e, f, g, h, i, j, k, l, _]) => {
             [[a, b, c, d, e, f], [g, h, i, j, k, l]]
         }
         (Op::HFlex1, &[a, b, c, d, e, f, g, h, i]) => {
             let back = b.wrapping_add(d).wrapping_add(h).wrapping_neg();
-            [[a, b, c, d, e, 0], [f, 0, g, h, i, back]]
+            [[a, b, c, d, e, ZERO], [f, ZERO, g, h, i, back]]
         }
         (Op::Flex1, &[a, b, c, d, e, f, g, h, i, j, k]) => {
-            let sum = |v: [Fixed; 5]| v.into_iter().fold(0, Fixed::wrapping_add);
+            let sum = |v: [Number; 5]| v.into_iter().fold(ZERO, Number::wrapping_add);
             let dx = sum([a, c, e, g, i]);
             let dy = sum([b, d, f, h, j]);
-            let abs = |v: Fixed| if v < 0 { v.wrapping_neg() } else { v };
+            let abs = |v: Number| v.0.wrapping_abs();
             let last = if abs(dx) > abs(dy) {
                 [k, dy.wrapping_neg()]
             } else {
@@ -994,8 +1010,20 @@ fn flex(op: CharstringOperator, a: &[Fixed]) -> Result<[[Fixed; 6]; 2]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CharstringOperator as Op, bias, flex, int, to_int};
+    use super::{CharstringOperator as Op, Number, bias, flex};
+    const fn int(value: i32) -> Number {
+        Number::from_integer(value)
+    }
     use crate::postscript::STANDARD_ENCODING;
+
+    #[test]
+    fn charstring_numbers_narrow_only_after_rounding() {
+        assert_eq!(int(32768), Number(i32::MIN));
+        assert_eq!(Number(i32::MAX).rounded_integer(), -32768);
+        assert_eq!(Number(0x4000_0000).scaled(0x2_0000), Number(i32::MIN));
+        assert_eq!(int(1).divide(Number(1)), Number::ZERO);
+        assert_eq!(Number(-3).scaled(0x8000), Number(-2));
+    }
 
     #[test]
     fn bias_flex_numbers_and_standard_codes() {
@@ -1012,7 +1040,7 @@ mod tests {
         assert_eq!(flex1[1][4..], [int(9), int(-5)]);
         assert!(flex(Op::Flex, &[int(1); 12]).is_err());
         assert_eq!(
-            [to_int(int(-3)), to_int(0x8000), to_int(-0x8001)],
+            [int(-3), Number(0x8000), Number(-0x8001)].map(Number::rounded_integer),
             [-3, 1, -1]
         );
         // space, A, asciitilde, exclamdown, germandbls.

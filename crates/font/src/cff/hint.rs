@@ -11,6 +11,7 @@ use super::path::{CharCoord, Fixed};
 use crate::fixed::{div_fix, mul_div, mul_fix};
 use crate::fixed_list::FixedList;
 use crate::read::Reader;
+use crate::type2::Number;
 use crate::work::charge;
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -916,11 +917,11 @@ impl<'b> Hints<'b> {
 
     /// Declares the stems of an operator's operands, past an odd first one,
     /// as running sums.
-    pub(super) fn add_stems(&mut self, horizontal: bool, operands: &[Fixed]) {
+    pub(super) fn add_stems(&mut self, horizontal: bool, operands: &[Number]) {
         let mut position = CharCoord::ZERO;
         for pair in operands[operands.len() % 2..].chunks_exact(2) {
-            let min = position.shifted(pair[0]);
-            position = min.shifted(pair[1]);
+            let min = position.shifted(pair[0].0);
+            position = min.shifted(pair[1].0);
             if !horizontal {
                 self.vertical += 1;
                 continue;

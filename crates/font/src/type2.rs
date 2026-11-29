@@ -207,10 +207,23 @@ pub fn dict_integer(byte: u8, code: &[u8], at: &mut usize) -> Operand<i32> {
     operand::<_, false>(byte, code, at, |v| v, |v| v)
 }
 
+/// One signed 16.16 value on the outline interpreter's operand stack.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Number(pub(crate) i32);
+
+impl Number {
+    pub(crate) const ZERO: Self = Self(0);
+
+    pub(crate) const fn from_integer(value: i32) -> Self {
+        Self(value.wrapping_shl(16))
+    }
+}
+
 /// A number, operator or reserved escape in a strict charstring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Token {
-    Number(i32),
+    Number(Number),
     Operator(Operator),
     ReservedEscape,
 }
@@ -221,7 +234,7 @@ pub(crate) enum Token {
 pub(crate) fn decode(r: &mut Reader<'_>, cff2: bool) -> Result<Token> {
     let byte = r.u8()?;
     let (code, at) = r.cursor();
-    match operand::<_, true>(byte, code, at, |v| v.wrapping_shl(16), |v| v) {
+    match operand::<_, true>(byte, code, at, Number::from_integer, Number) {
         Operand::Number(value) => return Ok(Token::Number(value)),
         Operand::ShortInteger | Operand::ShortFixed => return Err(TRUNCATED),
         Operand::Operator => {}

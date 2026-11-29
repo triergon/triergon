@@ -21,6 +21,7 @@
 use super::hint::{Blues, HintMap, HintScale, Hints};
 use crate::outline::{Outline, Point, PointKind};
 use crate::read::Reader;
+use crate::type2::Number;
 use triergon_core::{Result, WorkBudget};
 
 /// A 16.16 charstring number; sums wrap at 32 bits.
@@ -120,7 +121,7 @@ impl<'s> Path<'s> {
     }
 
     /// Declares the stems of a stem operator's operands.
-    pub(super) fn stems(&mut self, horizontal: bool, operands: &[Fixed]) {
+    pub(super) fn stems(&mut self, horizontal: bool, operands: &[Number]) {
         self.hints.add_stems(horizontal, operands);
     }
 
