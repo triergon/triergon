@@ -212,7 +212,9 @@ packet's configuration supplies its allocation budget to the output.
 The immutable seek index reuses keyframe positions after one sequential read and
 needs no Cues.
 
-**MP4.** Indexed packets share immutable track metadata. A complete sample in a
+**MP4.** Indexed packets share immutable track metadata. The track limit must
+be between one and `MAXIMUM_TRACKS`. The index returns `Error::Policy` when the
+movie exceeds its configured track or media-extent count. A complete sample in a
 shared input window can retain that window as its payload.
 When the movie declares its duration, the range player checks source ranges and
 packet projections before merging the tracks for delivery.

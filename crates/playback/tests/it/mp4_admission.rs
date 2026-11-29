@@ -2,8 +2,8 @@ use crate::support::{byte_input, run_open};
 use std::ops::Range;
 use triergon_core::{Budget, Error, SourceCapabilities, SourceId};
 use triergon_playback::{
-    Result,
-    mp4::{MetadataReadScope, Movie, Mp4Open, OpenLimits},
+    MAXIMUM_TRACKS, Result,
+    mp4::{MetadataReadScope, Movie, Mp4IndexJob, Mp4Open, OpenLimits, PlanLimits},
 };
 
 const ISO: &[u8] = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
@@ -27,6 +27,39 @@ fn open(raw: &[u8], progressive: bool) -> Result<Movie> {
     };
     run_open(&mut opener, 17)?;
     Ok(opener.finish()?.movie)
+}
+
+#[test]
+fn index_distinguishes_an_invalid_track_limit_from_a_movie_above_its_limit() {
+    let raw = include_bytes!("../fixtures/mp4/r-multitrack.mov");
+    let movie = open(raw, false).unwrap();
+    assert!(movie.tracks().len() > 1);
+    for tracks in [0, MAXIMUM_TRACKS + 1] {
+        let limits = PlanLimits {
+            tracks,
+            ..PlanLimits::default()
+        };
+        assert!(matches!(
+            Mp4IndexJob::new(&movie, limits),
+            Err(Error::Invalid("MP4 index track policy"))
+        ));
+    }
+    let limits = PlanLimits {
+        tracks: 1,
+        ..PlanLimits::default()
+    };
+    assert!(matches!(
+        Mp4IndexJob::new(&movie, limits),
+        Err(Error::Policy("MP4 index track count"))
+    ));
+    let limits = PlanLimits {
+        media_extents: 0,
+        ..PlanLimits::default()
+    };
+    assert!(matches!(
+        Mp4IndexJob::new(&movie, limits),
+        Err(Error::Policy("MP4 index media extent count"))
+    ));
 }
 
 fn word(raw: &[u8], at: usize) -> u32 {

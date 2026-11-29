@@ -646,14 +646,11 @@ impl<'a> Mp4IndexJob<'a> {
                 "MP4 opened with recovery requires a demux packet plan",
             ));
         }
-        if limits.tracks == 0
-            || limits.tracks > crate::MAXIMUM_TRACKS
-            || movie.tracks().len() > limits.tracks
-        {
-            return Err(Error::Limit {
-                requested: movie.tracks().len(),
-                maximum: limits.tracks.min(crate::MAXIMUM_TRACKS),
-            });
+        if !(1..=crate::MAXIMUM_TRACKS).contains(&limits.tracks) {
+            return Err(Error::Invalid("MP4 index track policy"));
+        }
+        if movie.tracks().len() > limits.tracks {
+            return Err(Error::Policy("MP4 index track count"));
         }
         if movie.terminal_mdat().is_some() && view != PlanView::Source && !demux_front {
             return Err(Error::Unsupported(
@@ -666,10 +663,7 @@ impl<'a> Mp4IndexJob<'a> {
             .checked_add(usize::from(movie.terminal_mdat().is_some()))
             .ok_or(Error::Overflow)?;
         if media_count > limits.media_extents {
-            return Err(Error::Limit {
-                requested: media_count,
-                maximum: limits.media_extents,
-            });
+            return Err(Error::Policy("MP4 index media extent count"));
         }
         let b = movie.pool();
         let mut sources = BudgetVec::new(b);
