@@ -23,6 +23,7 @@ enum Author {
     Python,
     Nal,
     Configuration,
+    Checksum,
     Streams,
     Matroska,
     BmffIndex,
@@ -46,6 +47,7 @@ impl Author {
             Self::BmffIndex
         } else {
             match id {
+                "crc-values" => Self::Checksum,
                 "mov-run-recovery" => Self::BmffPackets,
                 "mov-track-seek" | "isobmff-source-seek" => Self::BmffSeek,
                 _ => Self::Python,
@@ -79,6 +81,7 @@ impl Author {
                     .join(framing_views::config::DIRECTORY)
                     .join(draft)
             }
+            Self::Checksum => return crate::codec_views::checksum_manifest(root),
             Self::Streams => return framing_views::stream_manifest(&paths, id),
             Self::Matroska => {
                 matroska_views::draft(root, &paths.out)?;
@@ -120,6 +123,15 @@ impl Author {
                 "harness/codecs/aac/ps/vectors",
                 "crates/framing/fixtures",
                 "crates/framing/tests/aac-fixtures",
+            ],
+            Self::Checksum => &[
+                "xtask/src/codec_views/blocks.rs",
+                "xtask/src/pyrandom.rs",
+                "harness/fate/samples.json",
+                "harness/view-corpora/crc-sizes.json",
+                "harness/evidence/sets/codec-derived-streams.json",
+                "harness/evidence/sets/ogg-reader-inputs.json",
+                "harness/features/crc-values/authored",
             ],
             Self::Matroska => &[
                 "xtask/src/matroska_views",

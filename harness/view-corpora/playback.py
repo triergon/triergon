@@ -111,7 +111,10 @@ def delivery(load):
     for form in ("fifo", "ready", "pump"):
         for row in files:
             id = f"{form}-{row['id']}"
-            yield {**row, "id": id, "profile": id, "arguments": [form, *row["arguments"]]}
+            fields = ("file", "sha256", "rights")
+            source = {key: row[key] for key in ("source", "source_sha256") if key in row}
+            yield {"id": id, "profile": id, **{key: row[key] for key in fields}, **source,
+                   "arguments": [form, *row["arguments"]]}
 
 
 ENCODED_INDEX = (

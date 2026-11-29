@@ -75,7 +75,8 @@ impl<'a> Cases<'a> {
         if write {
             return self.rows.draft(&path, ".");
         }
-        if !self.rows.verify(&json::read(&path)?)? {
+        let (manifest, _) = crate::harness::manifest::read(self.root, &path)?;
+        if !self.rows.verify(&manifest)? {
             return Err(format!(
                 "{}: fixture cases differ from their recipe",
                 self.id
@@ -125,6 +126,14 @@ fn registers(
 }
 
 pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
+    cases(root, write)?.finish(write)
+}
+
+pub(crate) fn manifest(root: &Path) -> Result<Value, String> {
+    Ok(cases(root, false)?.rows.manifest("."))
+}
+
+fn cases(root: &Path, write: bool) -> Result<Cases<'_>, String> {
     let mut cases = Cases::new(root, "crc-values");
     let mut random = PyRandom::new(19);
     let bytes: Vec<_> = (0..64).map(|_| random.below(256) as u8).collect();
@@ -157,6 +166,7 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
         "authored-synthetic",
         12,
     );
+    let sizes = json::read(&root.join("harness/view-corpora/crc-sizes.json"))?;
     let samples = json::read(&root.join("harness/fate/samples.json"))?;
     let sample_rows = samples
         .get("samples")
@@ -191,11 +201,22 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
                         "fetched-not-redistributed"
                     }
                 });
+            let size = sizes
+                .get(path)
+                .and_then(|value| match value {
+                    Value::Number(number) => number.as_i128(),
+                    _ => None,
+                })
+                .and_then(|size| u32::try_from(size).ok())
+                .filter(|&size| size < u32::MAX)
+                .ok_or_else(|| format!("{path}: missing checksum input size"))?;
             let input = root.join(path);
-            let size = fs::metadata(&input)
-                .map_err(|error| format!("{path}: {error}"))?
-                .len();
-            let size = u32::try_from(size).map_err(|error| error.to_string())?;
+            match fs::metadata(&input) {
+                Ok(meta) if meta.len() == u64::from(size) => {}
+                Ok(_) => return Err(format!("{path}: checksum input size changed")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{path}: {error}")),
+            }
             let name = input
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -211,5 +232,5 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
             );
         }
     }
-    cases.finish(write)
+    Ok(cases)
 }

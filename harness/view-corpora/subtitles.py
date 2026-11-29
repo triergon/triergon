@@ -199,13 +199,15 @@ def vobsub(root, load):
         companions = [{**item, "file": f'{prefix}/{item["file"]}'}
                       for item in case["companions"]]
         sub_picture = next(item["file"] for item in companions if item["file"].endswith(".sub"))
-        yield {**case, "profile": "existing", "file": file, "companions": companions,
-               "arguments": [file, sub_picture]}
+        yield {"id": case["id"], "profile": "existing", "file": file,
+               "sha256": case["sha256"], "rights": case["rights"],
+               "arguments": [file, sub_picture], "source": case["source"],
+               "companions": companions}
     basic = source[0]["companions"][0]
     sub = {**basic, "file": f'{prefix}/{basic["file"]}'}
     for name in ("multi", "default-first", "default-out-of-range", "delay-across-track",
                  "missing-index", "malformed-id", "large-index", "crlf", "long-timestamp"):
         path = root / "harness/features/vobsub-index/authored" / f"{name}.idx"
         media = authored(root, path)
-        yield {"id": name, "profile": "authored", **media, "companions": [sub],
-               "arguments": [media["file"], sub["file"]]}
+        yield {"id": name, "profile": "authored", **media,
+               "arguments": [media["file"], sub["file"]], "companions": [sub]}

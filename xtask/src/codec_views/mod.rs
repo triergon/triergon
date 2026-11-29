@@ -12,6 +12,7 @@ mod video;
 use std::path::Path;
 
 pub(crate) use bits::fetch_opus;
+pub(crate) use blocks::manifest as checksum_manifest;
 
 pub(crate) fn prepare_audio(root: &Path) -> Result<(), String> {
     audio_inputs::prepare(root)

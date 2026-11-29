@@ -23,7 +23,7 @@ def cases(directory, feature):
     for fixture in inputs:
         label = fixture["id"]
         flags = fixture.get("flags", [])
-        media = {k: fixture[k] for k in ("file", "sha256", "rights", "companions", "requests")
+        media = {k: fixture[k] for k in ("file", "sha256", "rights", "companions")
                  if k in fixture}
         for entry in FEATURES[feature]:
             parameters = list(flags)
@@ -33,8 +33,10 @@ def cases(directory, feature):
                     parameters.insert(0, "--scope-refusal")
                 if entry == "compact" and (label in COMPACT_SCOPE or "--dvb" in flags):
                     parameters.insert(0, "--scope-refusal")
+            requests = {"requests": fixture["requests"]} if "requests" in fixture else {}
             yield {"id": f"{label}-{entry}", "profile": label, **media,
-                   "arguments": [fixture["width"], fixture["program"], entry, *parameters]}
+                   "arguments": [fixture["width"], fixture["program"], entry, *parameters],
+                   **requests}
 
 WIRE_AUDIO = {
     "au-dvb-ac3-discontinuity-two-frames-1", "au-dvb-ac3-final-au-at-eof",
