@@ -7,7 +7,7 @@ use crate::compat::ffmpeg::Policy;
 use crate::packet::{Bandwidth, Mode, Packet, PacketLayout, Toc};
 use crate::range::{Position, RangeDecoder};
 use crate::silk::{MAX_PACKET_PULSES, Scratch, SilkConfig, SilkDecoder, SilkLayer};
-use triergon_codec::{Budget, BudgetVec, Concealment, Error};
+use triergon_codec::{Budget, BudgetVec, Error};
 
 /// Samples per channel of the longest packet (120 ms) plus what the SILK resampler may
 /// release with it.
@@ -51,64 +51,27 @@ impl Workspace {
 /// [`StreamDecoder::decode`] to continue from: the SILK symbols, the redundant frame
 /// and where the CELT layer starts.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct StagedFrame {
+struct StagedFrame {
     silk: SilkLayer,
     redundancy: Option<Redundancy>,
     celt: Position,
 }
 
-/// The frames [`StreamDecoder::check`] reads of one packet in every stream of a
-/// decoder, until [`StreamDecoder::decode`] synthesizes them. Every stream has room for
-/// a packet of 120 ms.
-#[derive(Debug)]
-pub(crate) struct Staging {
-    pub(crate) layouts: BudgetVec<PacketLayout>,
-    frames: BudgetVec<StagedFrame>,
-    pulses: BudgetVec<i32>,
+/// Decoding data for one elementary packet, checked before any signal state advances.
+#[derive(Clone, Debug)]
+pub(crate) struct StagedPacket {
+    pub(crate) layout: PacketLayout,
+    frames: [StagedFrame; MAX_SILK_FRAMES],
+    pulses: [i32; MAX_PACKET_PULSES],
 }
 
-impl Staging {
-    pub(crate) fn concealment(&self) -> Concealment {
-        if self.layouts.iter().any(PacketLayout::has_empty_frame) {
-            Concealment::DATA_MISSING
-        } else {
-            Concealment::default()
+impl Default for StagedPacket {
+    fn default() -> Self {
+        Self {
+            layout: PacketLayout::default(),
+            frames: [StagedFrame::default(); MAX_SILK_FRAMES],
+            pulses: [0; MAX_PACKET_PULSES],
         }
-    }
-
-    pub(crate) fn new(streams: usize, budget: &Budget) -> Result<Staging, Error> {
-        let room = |per_stream: usize| streams.checked_mul(per_stream).ok_or(Error::Overflow);
-        Ok(Staging {
-            layouts: BudgetVec::try_filled(budget, PacketLayout::default(), streams)?,
-            frames: BudgetVec::try_filled(budget, StagedFrame::default(), room(MAX_SILK_FRAMES)?)?,
-            pulses: BudgetVec::try_filled(budget, 0, room(MAX_PACKET_PULSES)?)?,
-        })
-    }
-
-    /// The validated packets of an access unit, in stream order.
-    pub(crate) fn packets<'a>(&'a self, au: &'a [u8]) -> impl Iterator<Item = Packet<'a>> {
-        let mut rest = au;
-        self.layouts.iter().map(move |layout| {
-            let packet = layout.packet(rest);
-            rest = &rest[layout.len..];
-            packet
-        })
-    }
-
-    /// The room of stream `stream`.
-    pub(crate) fn stream(&self, stream: usize) -> (&[StagedFrame], &[i32]) {
-        (
-            &self.frames[stream * MAX_SILK_FRAMES..][..MAX_SILK_FRAMES],
-            &self.pulses[stream * MAX_PACKET_PULSES..][..MAX_PACKET_PULSES],
-        )
-    }
-
-    /// As [`Staging::stream`], to fill.
-    pub(crate) fn stream_mut(&mut self, stream: usize) -> (&mut [StagedFrame], &mut [i32]) {
-        (
-            &mut self.frames[stream * MAX_SILK_FRAMES..][..MAX_SILK_FRAMES],
-            &mut self.pulses[stream * MAX_PACKET_PULSES..][..MAX_PACKET_PULSES],
-        )
     }
 }
 
@@ -198,13 +161,15 @@ impl StreamDecoder {
     pub(crate) fn check(
         &self,
         packet: &Packet<'_>,
-        (staged, pulses): (&mut [StagedFrame], &mut [i32]),
+        stage: &mut StagedPacket,
     ) -> Result<usize, DecodeError> {
         let toc = packet.toc;
         if let Some(silk) = SilkConfig::of(toc) {
-            debug_assert!(packet.frames().len() * silk.pulses_len() <= pulses.len());
-            let frames = packet.frames().zip(staged);
-            for ((data, staged), pulses) in frames.zip(pulses.chunks_exact_mut(silk.pulses_len())) {
+            debug_assert!(packet.frames().len() * silk.pulses_len() <= stage.pulses.len());
+            let frames = packet.frames().zip(&mut stage.frames);
+            for ((data, staged), pulses) in
+                frames.zip(stage.pulses.chunks_exact_mut(silk.pulses_len()))
+            {
                 let mut rc = RangeDecoder::new(data);
                 let layer = SilkLayer::parse(&mut rc, silk, pulses);
                 *staged = StagedFrame {
@@ -254,7 +219,7 @@ impl StreamDecoder {
     pub(crate) fn decode(
         &mut self,
         packet: &Packet<'_>,
-        (staged, pulses): (&[StagedFrame], &[i32]),
+        stage: &StagedPacket,
         work: &mut Workspace,
         emphasis: Emphasis,
     ) -> usize {
@@ -263,8 +228,10 @@ impl StreamDecoder {
         let mut at = 0;
         match SilkConfig::of(toc) {
             Some(silk) => {
-                let frames = packet.frames().zip(staged);
-                for ((data, staged), pulses) in frames.zip(pulses.chunks_exact(silk.pulses_len())) {
+                let frames = packet.frames().zip(&stage.frames);
+                for ((data, staged), pulses) in
+                    frames.zip(stage.pulses.chunks_exact(silk.pulses_len()))
+                {
                     let silk = Some((silk, staged, pulses));
                     at += self.decode_frame(toc, data, silk, at, work, Emphasis::Apply);
                 }

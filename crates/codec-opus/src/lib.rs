@@ -22,7 +22,7 @@ use celt::Emphasis;
 use compat::ffmpeg::Policy;
 use multistream::Mapping;
 use packet::PacketLayout;
-use stream::{MAX_HELD, Staging, StreamDecoder, Workspace};
+use stream::{MAX_HELD, StagedPacket, StreamDecoder, Workspace};
 use triergon_codec::{AudioDecoder, BudgetVec, Charged, Concealment, Decoded, Reservation};
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 use triergon_framing::opus::{self, OpusHead};
@@ -68,7 +68,7 @@ pub struct Decoder {
     concealment: Concealment,
     streams: BudgetVec<StreamDecoder>,
     /// What checking a packet reads of every stream, for decoding it.
-    staging: Staging,
+    staging: BudgetVec<StagedPacket>,
     work: Charged<Box<Workspace>>,
     output_charge: Reservation,
 }
@@ -126,7 +126,7 @@ impl Decoder {
             alignment,
             pre_skip: head.pre_skip,
             concealment: Concealment::default(),
-            staging: Staging::new(streams.len(), budget)?,
+            staging: BudgetVec::try_filled(budget, StagedPacket::default(), streams.len())?,
             streams,
             work: Charged::boxed(budget, Workspace::new(budget)?)?,
             output_charge: Reservation::empty(budget),
@@ -218,11 +218,15 @@ impl Decoder {
         let (samples, emphasis, next_held) = self.check(au).inspect_err(|_| out.clear())?;
         out.try_resize(self.mapping.channels(), samples, &mut self.output_charge)
             .inspect_err(|_| out.clear())?;
-        let packets = self.staging.packets(au);
-        self.concealment = self.staging.concealment();
-        for (index, (stream, packet)) in self.streams.iter_mut().zip(packets).enumerate() {
-            let staged = self.staging.stream(index);
-            let produced = stream.decode(&packet, staged, &mut self.work, emphasis);
+        let mut rest = au;
+        for (index, (stream, stage)) in self.streams.iter_mut().zip(self.staging.iter()).enumerate()
+        {
+            let packet = stage.layout.packet(rest);
+            if stage.layout.has_empty_frame() {
+                self.concealment.insert(Concealment::DATA_MISSING);
+            }
+            rest = &rest[stage.layout.len..];
+            let produced = stream.decode(&packet, stage, &mut self.work, emphasis);
             if let (Some(alignment), Some(_)) = (&mut self.alignment, next_held) {
                 alignment.tails[index].align(&mut self.work.pcm, produced, samples);
             } else {
@@ -298,12 +302,14 @@ impl Decoder {
         let mut samples = None;
         let mut emphasis = Emphasis::Defer;
         let mut rest = au;
-        for (index, stream) in self.streams.iter().enumerate() {
+        let streams = self.streams.len();
+        for (index, (stream, stage)) in self.streams.iter().zip(self.staging.iter_mut()).enumerate()
+        {
             // All but the last elementary packet carry their own length.
-            let layout = PacketLayout::parse(rest, index + 1 < self.streams.len())
+            let layout = PacketLayout::parse(rest, index + 1 < streams)
                 .map_err(|error| DecodeError::Invalid(error.message()))?;
             let packet = layout.packet(rest);
-            let len = stream.check(&packet, self.staging.stream_mut(index))?;
+            let len = stream.check(&packet, stage)?;
             let duration = packet.frames().len() * packet.toc.duration.samples();
             let extent = if aligned.is_some() {
                 next_held = next_held.max(duration + stream.pending() - len);
@@ -318,7 +324,7 @@ impl Decoder {
                 emphasis = Emphasis::Apply;
             }
             rest = &rest[layout.len..];
-            self.staging.layouts[index] = layout;
+            stage.layout = layout;
         }
         let samples = samples.unwrap_or(0);
         if let Some(alignment) = aligned {
