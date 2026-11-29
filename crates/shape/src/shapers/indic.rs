@@ -767,18 +767,12 @@ fn set_masks(
     // A ZWNJ prevents half forms back to the consonant before it.
     let half = indic.masks.half;
     for i in start + 1..end {
-        if !is_joiner(&infos[i]) {
-            continue;
-        }
-        let non_joiner = category(&infos[i]) == Cat::Zwnj;
-        let mut j = i;
-        loop {
-            j -= 1;
-            if non_joiner {
-                infos[j].mask &= !half;
-            }
-            if j <= start || is_consonant(&infos[j]) {
-                break;
+        if is_one_of(&infos[i], &[Cat::Zwnj]) {
+            for info in infos[start..i].iter_mut().rev() {
+                info.mask &= !half;
+                if is_consonant(info) {
+                    break;
+                }
             }
         }
     }
