@@ -1,7 +1,7 @@
 //! One frame (RFC 9639 section 9): header, subframes, padding and CRC-16.
 use crate::compat::ffmpeg::CrcPolicy;
 use crate::output::Output;
-use crate::predict::Restore;
+use crate::sample::Sample;
 use crate::scratch::Scratch;
 use crate::stereo::Stereo;
 use crate::stream::Stream;
@@ -91,7 +91,7 @@ impl FrameDecoder {
 }
 
 /// Decodes a decorrelated pair in coded order, then writes left and right.
-fn decode_stereo<S: Restore>(
+fn decode_stereo<S: Sample>(
     reader: &mut CachedBitReader<'_>,
     stereo: Stereo,
     bits: u32,
