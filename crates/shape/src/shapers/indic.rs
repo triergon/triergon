@@ -1019,24 +1019,12 @@ fn reph_target(
         (target < end).then_some(target)
     };
     let reph = indic.config.reph_position;
-    let found = if reph == Pos::AfterPost {
-        None
-    } else {
-        after_explicit_halant()
-            .or_else(|| {
-                (reph == Pos::AfterMain)
-                    .then(|| position_after(&|p| p > Pos::AfterMain))
-                    .flatten()
-            })
-            .or_else(|| {
-                (reph == Pos::AfterSub)
-                    .then(|| {
-                        position_after(&|p| matches!(p, Pos::PostC | Pos::AfterPost | Pos::Smvd))
-                    })
-                    .flatten()
-            })
-    };
-    found.or_else(after_explicit_halant).unwrap_or_else(|| {
+    let found = after_explicit_halant().or_else(|| match reph {
+        Pos::AfterMain => position_after(&|p| p > Pos::AfterMain),
+        Pos::AfterSub => position_after(&|p| matches!(p, Pos::PostC | Pos::AfterPost | Pos::Smvd)),
+        _ => None,
+    });
+    found.unwrap_or_else(|| {
         // The end of the syllable, before syllable modifiers; before a final
         // halant that follows a matra, so that it can interact with it.
         let mut target = end - 1;
