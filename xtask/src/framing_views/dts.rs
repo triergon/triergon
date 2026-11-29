@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::fixtures::{Row, Rows};
-use crate::harness::{manifest, report, validation, worker};
+use crate::harness::{manifest, report, worker};
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -540,17 +540,12 @@ pub(super) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
             .and_then(|pins| pins.get(&target))
             .and_then(Value::as_str);
         if record {
-            let mut pins: Vec<(String, Value)> = match case.get("decode_md5") {
-                Some(Value::Object(pins)) => pins
-                    .iter()
-                    .filter(|(key, _)| *key != target)
-                    .cloned()
-                    .collect(),
-                _ => Vec::new(),
-            };
-            pins.push((target.clone(), Value::str(packed)));
-            pins.sort_by(|a, b| a.0.cmp(&b.0));
-            validation::put(case, "decode_md5", Value::Object(pins))?;
+            crate::harness::record::set_pin(
+                case,
+                "decode_md5",
+                Some(&target),
+                Some(Value::str(packed)),
+            )?;
         } else if let Some(pin) = pin {
             if pin != packed {
                 return Err(format!("{id}: decoded PCM {packed} differs from pin"));

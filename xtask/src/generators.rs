@@ -11,7 +11,6 @@
 //! feature's contract names when it runs ([`Gate`]).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -886,18 +885,19 @@ fn fold(worker: &Path, mode: &str, directory: &Path, row: &Value) -> R<Value> {
         .unwrap_or_default()
         .iter()
         .filter_map(Value::as_str);
-    let output = Command::new(worker)
-        .arg(mode)
-        .arg(directory.join(file))
-        .args(arguments)
-        .output()
-        .map_err(|e| format!("{}: {e}", worker.display()))?;
+    let mut command = vec![
+        worker.as_os_str().to_owned(),
+        mode.into(),
+        directory.join(file).into(),
+    ];
+    command.extend(arguments.map(std::ffi::OsString::from));
     let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
-    if !output.status.success() {
-        return Err(format!("{id}: the reference failed: {}", output.status));
-    }
-    let data =
-        json::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|e| format!("{id}: {e}"))?;
+    let data = crate::harness::record::observation(
+        &command,
+        None,
+        crate::harness::worker::DEFAULT_TIMEOUT,
+    )
+    .map_err(|error| format!("{id}: {error}"))?;
     let mut pin: Vec<(&str, Value)> = ["packets", "bytes", "digest"]
         .map(|key| (key, data.get(key).cloned().unwrap_or(Value::Null)))
         .into();

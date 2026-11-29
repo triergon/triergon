@@ -57,7 +57,7 @@ fn case_input(root: &Path, contract: &Value, corpus: &Path, case: &Value) -> R<P
     Ok(input)
 }
 
-pub(super) fn corpus_directory(root: &Path, contract: &Value, listing: &Value) -> Option<PathBuf> {
+pub(crate) fn corpus_directory(root: &Path, contract: &Value, listing: &Value) -> Option<PathBuf> {
     contract
         .get("corpus_directory")
         .and_then(Value::as_str)
@@ -90,17 +90,12 @@ pub fn record(root: &Path, contract: &Value, listing: &mut Value) -> R<()> {
     for case in cases {
         let trace = oracle_trace(root, contract, &corpus, case)?;
         let pin = Value::object([(PIN, Value::str(sha256::hex(trace.as_bytes())))]);
-        if let Some(target) = &target {
-            let key = crate::generators::EXPECTED_BY_TARGET;
-            let mut by_target = case
-                .get(key)
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Vec::new()));
-            validation::put(&mut by_target, target, pin)?;
-            validation::put(case, key, by_target)?;
+        let key = if target.is_some() {
+            crate::generators::EXPECTED_BY_TARGET
         } else {
-            validation::put(case, "expected", pin)?;
-        }
+            "expected"
+        };
+        super::record::set_pin(case, key, target.as_deref(), Some(pin))?;
     }
     Ok(())
 }
