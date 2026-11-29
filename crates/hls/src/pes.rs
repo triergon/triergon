@@ -75,11 +75,6 @@ pub(crate) fn admit(
 }
 
 #[inline]
-pub(crate) fn available_pes<P>(mailbox: &Option<P>, busy: bool) -> Option<&P> {
-    if busy { None } else { mailbox.as_ref() }
-}
-
-#[inline]
 pub(crate) fn take_payload<P: PesInput>(
     mailbox: &mut Option<P>,
     spent: &mut SpentLists,

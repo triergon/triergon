@@ -1,7 +1,7 @@
 //! Aligned Dolby syncframes for one selected independent HLS TS segment.
 use crate::{
     ELEMENTARY_SOURCE,
-    pes::{PesRule, admit, available_pes, clock_describes, pes_time},
+    pes::{PesRule, admit, clock_describes, pes_time},
     segment::HlsMediaAudioUnit,
 };
 use std::sync::atomic::AtomicBool;
@@ -114,7 +114,7 @@ impl HlsDolby {
         if reader.ending {
             return Err(Error::Invalid("HLS Dolby input after EOF"));
         }
-        let Some(packet) = available_pes(mailbox, self.pending.is_some()) else {
+        let Some(packet) = mailbox.as_ref().filter(|_| self.pending.is_none()) else {
             return Ok(false);
         };
         let facts = packet.facts();

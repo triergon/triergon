@@ -1,7 +1,7 @@
 //! Access units for explicitly selected TS AAC ADTS carriage (PMT stream type
 //! 0x0f). PES boundaries are transport boundaries, even inside an ADTS header.
 use crate::Life;
-use crate::pes::{PesRule, admit, available_pes, clock_describes, pes_time, take_payload};
+use crate::pes::{PesRule, admit, clock_describes, pes_time, take_payload};
 use std::{
     num::NonZeroU32,
     sync::atomic::{AtomicBool, Ordering},
@@ -247,7 +247,7 @@ impl HlsAac {
         clock: &DemuxTimeView,
     ) -> Result<bool> {
         self.life.require_open("HLS AAC input after EOF")?;
-        let Some(packet) = available_pes(mailbox, self.pending.is_some()) else {
+        let Some(packet) = mailbox.as_ref().filter(|_| self.pending.is_none()) else {
             return Ok(false);
         };
         let packet = packet.facts();

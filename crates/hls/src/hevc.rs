@@ -5,7 +5,7 @@
 use crate::{
     ELEMENTARY_SOURCE,
     avc::{AvcRaster, AvcTsClock, AvcTsLimits},
-    pes::{PesRule, admit, available_pes, clock_describes},
+    pes::{PesRule, admit, clock_describes},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
@@ -246,7 +246,7 @@ impl Active {
         if self.eof {
             return Err(Error::Invalid("HLS HEVC input after EOF"));
         }
-        let Some(packet) = available_pes(mailbox, self.input.is_some()) else {
+        let Some(packet) = mailbox.as_ref().filter(|_| self.input.is_none()) else {
             return Ok(false);
         };
         let facts = packet.facts();

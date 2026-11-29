@@ -4,7 +4,7 @@
 
 use crate::Life;
 use crate::compat::StartupSei;
-use crate::pes::{PesRule, admit, available_pes, clock_describes, take_payload};
+use crate::pes::{PesRule, admit, clock_describes, take_payload};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
@@ -326,7 +326,7 @@ impl AvcTsReader {
         clock: &DemuxTimeView,
     ) -> Result<bool> {
         self.life.require_open("AVC TS input after EOF")?;
-        let Some(packet) = available_pes(mailbox, self.pending_pes.is_some()) else {
+        let Some(packet) = mailbox.as_ref().filter(|_| self.pending_pes.is_none()) else {
             return Ok(false);
         };
         let packet = packet.facts();
