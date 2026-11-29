@@ -654,14 +654,14 @@ fn sort_syllable(
     end: usize,
 ) -> Result<usize> {
     let infos = buffer.infos_mut();
-    // Permutation cycles are read only for syllables of at most 127 glyphs.
     const VISITED: u8 = u8::MAX;
-    // The syllable field remembers each glyph's place while sorting.
+    // The syllable walk caps this range at 64 glyphs. Reuse its bytes as
+    // original positions for stable ordering and for following sort cycles.
     let syllable = infos[start].syllable;
     for (place, info) in infos[start..end].iter_mut().enumerate() {
         info.syllable = place as u8;
     }
-    infos[start..end].sort_by_key(position);
+    infos[start..end].sort_unstable_by_key(|info| (position(info), info.syllable));
 
     let mut base = end;
     let mut left_matras: Option<(usize, usize)> = None;
@@ -690,7 +690,7 @@ fn sort_syllable(
         }
     }
 
-    if indic.old_spec || end - start > 127 {
+    if indic.old_spec {
         buffer.merge_clusters(base, end)?;
     } else {
         // Merge each cycle of the sort permutation that ends after the base.
