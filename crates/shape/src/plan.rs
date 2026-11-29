@@ -10,8 +10,8 @@ use crate::ot::layout::{FeatureSubstitutions, LayoutTable};
 use crate::shapers::{Pause, Shaper, ZeroMarks};
 use crate::tag::{Direction, Script, Tag};
 use crate::work;
+use triergon_core::checked::bsearch;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
-use triergon_font::read::bsearch;
 
 /// A feature the caller sets for the whole item, such as `kern=0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

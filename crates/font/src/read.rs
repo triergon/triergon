@@ -1,6 +1,6 @@
 //! Big-endian reads over font tables: the primitives this crate's table
 //! readers are built from. The reads at an offset ([`u16_at`], [`u32_at`])
-//! and the binary search ([`bsearch`]) are public, for readers of the tables
+//! are public for readers of the tables
 //! this crate leaves to others ([`Font::table`](crate::Font::table) gives
 //! their bytes).
 //!
@@ -10,8 +10,7 @@
 //! kept for a transport that ends early. The reads at an offset give `None`
 //! past the end, for lookups that treat missing data as an absent entry.
 
-pub(crate) use triergon_core::checked::array_at;
-pub use triergon_core::checked::bsearch;
+pub(crate) use triergon_core::checked::{array_at, bsearch};
 use triergon_core::{Error, Result};
 
 pub(crate) const TRUNCATED: Error = Error::Invalid("truncated font table");
