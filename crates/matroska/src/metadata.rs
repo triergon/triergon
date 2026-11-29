@@ -2,6 +2,17 @@
 //!
 //! A document owns its input once. Compact nodes index that shared storage;
 //! neither binary attachment data nor strings are copied into each view.
+use crate::ids::{
+    ATTACHED_FILE, CHAP_COUNTRY, CHAP_LANGUAGE, CHAP_LANGUAGE_BCP_47, CHAP_PROCESS,
+    CHAP_PROCESS_CODEC_ID, CHAP_PROCESS_COMMAND, CHAP_PROCESS_TIME, CHAP_STRING, CHAPTER_ATOM,
+    CHAPTER_DISPLAY, CHAPTER_FLAG_ENABLED, CHAPTER_FLAG_HIDDEN, CHAPTER_PHYSICAL_EQUIV,
+    CHAPTER_SEGMENT_EDITION_UID, CHAPTER_STRING_UID, CHAPTER_TIME_END, CHAPTER_TIME_START,
+    CHAPTER_TRACK, CHAPTER_TRACK_UID, CHAPTER_UID, EDITION_ENTRY, EDITION_FLAG_DEFAULT,
+    EDITION_FLAG_HIDDEN, EDITION_FLAG_ORDERED, EDITION_UID, FILE_DATA, FILE_DESCRIPTION,
+    FILE_MEDIA_TYPE, FILE_NAME, FILE_UID, MUXING_APP, SIMPLE_TAG, TAG, TAG_DEFAULT, TAG_LANGUAGE,
+    TAG_LANGUAGE_BCP_47, TAG_NAME, TAG_STRING, TARGET_TYPE, TARGET_TYPE_VALUE, TARGETS,
+    TIMESTAMP_SCALE, TITLE, WRITING_APP,
+};
 use crate::{
     Error, Result, ebml,
     storage::{SharedBytes, StorageVec},
@@ -179,8 +190,8 @@ impl<'a> Element<'a> {
         let raw = self.raw();
         if raw.is_empty() {
             match self.id() {
-                0x437c => return Ok("eng"),
-                0x447a => return Ok("und"),
+                CHAP_LANGUAGE => return Ok("eng"),
+                TAG_LANGUAGE => return Ok("und"),
                 _ => (),
             }
         }
@@ -229,31 +240,31 @@ impl Attachment {
     /// FileUID. Fails with [`Error::Invalid`] when absent.
     pub fn uid(&self) -> Result<u64> {
         self.element()
-            .number(0x46ae)?
+            .number(FILE_UID)?
             .ok_or(Error::Invalid("attachment UID"))
     }
     /// FileName. Fails with [`Error::Invalid`] when absent.
     pub fn filename(&self) -> Result<&str> {
         self.element()
-            .string(0x466e)?
+            .string(FILE_NAME)?
             .ok_or(Error::Invalid("attachment filename"))
     }
     /// FileMediaType, the attachment's media type. Fails with [`Error::Invalid`]
     /// when absent.
     pub fn media_type(&self) -> Result<&str> {
         self.element()
-            .string(0x4660)?
+            .string(FILE_MEDIA_TYPE)?
             .ok_or(Error::Invalid("attachment media type"))
     }
     /// FileDescription; `None` when absent.
     pub fn description(&self) -> Result<Option<&str>> {
-        self.element().string(0x467e)
+        self.element().string(FILE_DESCRIPTION)
     }
     /// The FileData payload, borrowed from the document. Fails with
     /// [`Error::Invalid`] when absent.
     pub fn data(&self) -> Result<&[u8]> {
         self.element()
-            .field(0x465c)
+            .field(FILE_DATA)
             .map(Element::raw)
             .ok_or(Error::Invalid("attachment data"))
     }
@@ -299,7 +310,7 @@ impl Document {
     fn attachments(self: &Arc<Self>) -> impl Iterator<Item = Attachment> + '_ {
         self.root()
             .children()
-            .filter(|e| self.kind() == ATTACHMENTS && e.id() == 0x61a7)
+            .filter(|e| self.kind() == ATTACHMENTS && e.id() == ATTACHED_FILE)
             .map(|e| Attachment {
                 document: Arc::clone(self),
                 index: e.index,
@@ -355,66 +366,88 @@ fn master(id: u64) -> bool {
         INFO | ATTACHMENTS
             | CHAPTERS
             | TAGS
-            | 0x61a7
-            | 0x45b9
-            | 0xb6
-            | 0x80
-            | 0x8f
-            | 0x6944
-            | 0x6911
-            | 0x7373
-            | 0x63c0
-            | 0x67c8
+            | ATTACHED_FILE
+            | EDITION_ENTRY
+            | CHAPTER_ATOM
+            | CHAPTER_DISPLAY
+            | CHAPTER_TRACK
+            | CHAP_PROCESS
+            | CHAP_PROCESS_COMMAND
+            | TAG
+            | TARGETS
+            | SIMPLE_TAG
     )
 }
 fn unsigned(id: u64) -> bool {
     matches!(
         id,
-        0x2ad7b1
-            | 0x46ae
-            | 0x73c4
-            | 0x45bc
-            | 0x45bd
-            | 0x45db
-            | 0x45dd
-            | 0x91
-            | 0x92
-            | 0x98
-            | 0x4598
-            | 0x6ebc
-            | 0x63c3
-            | 0x89
-            | 0x6955
-            | 0x6922
-            | 0x68ca
+        TIMESTAMP_SCALE
+            | FILE_UID
+            | CHAPTER_UID
+            | EDITION_UID
+            | EDITION_FLAG_HIDDEN
+            | EDITION_FLAG_DEFAULT
+            | EDITION_FLAG_ORDERED
+            | CHAPTER_TIME_START
+            | CHAPTER_TIME_END
+            | CHAPTER_FLAG_HIDDEN
+            | CHAPTER_FLAG_ENABLED
+            | CHAPTER_SEGMENT_EDITION_UID
+            | CHAPTER_PHYSICAL_EQUIV
+            | CHAPTER_TRACK_UID
+            | CHAP_PROCESS_CODEC_ID
+            | CHAP_PROCESS_TIME
+            | TARGET_TYPE_VALUE
             | TAG_TRACK_UID
             | TAG_EDITION_UID
             | TAG_CHAPTER_UID
             | TAG_ATTACHMENT_UID
-            | 0x4484
+            | TAG_DEFAULT
     )
 }
 fn boolean(id: u64) -> bool {
-    matches!(id, 0x45bd | 0x45db | 0x45dd | 0x98 | 0x4598 | 0x4484)
+    matches!(
+        id,
+        EDITION_FLAG_HIDDEN
+            | EDITION_FLAG_DEFAULT
+            | EDITION_FLAG_ORDERED
+            | CHAPTER_FLAG_HIDDEN
+            | CHAPTER_FLAG_ENABLED
+            | TAG_DEFAULT
+    )
 }
 fn default_uint(id: u64) -> u64 {
     match id {
-        0x2ad7b1 => 1_000_000,
-        0x4598 | 0x4484 => 1,
-        0x68ca => 50,
+        TIMESTAMP_SCALE => 1_000_000,
+        CHAPTER_FLAG_ENABLED | TAG_DEFAULT => 1,
+        TARGET_TYPE_VALUE => 50,
         _ => 0,
     }
 }
 fn utf8(id: u64) -> bool {
     matches!(
         id,
-        0x7ba9 | 0x4d80 | 0x5741 | 0x467e | 0x466e | 0x5654 | 0x85 | 0x45a3 | 0x4487
+        TITLE
+            | MUXING_APP
+            | WRITING_APP
+            | FILE_DESCRIPTION
+            | FILE_NAME
+            | CHAPTER_STRING_UID
+            | CHAP_STRING
+            | TAG_NAME
+            | TAG_STRING
     )
 }
 fn ascii(id: u64) -> bool {
     matches!(
         id,
-        0x4660 | 0x437c | 0x437d | 0x437e | 0x63ca | 0x447a | 0x447b
+        FILE_MEDIA_TYPE
+            | CHAP_LANGUAGE
+            | CHAP_LANGUAGE_BCP_47
+            | CHAP_COUNTRY
+            | TARGET_TYPE
+            | TAG_LANGUAGE
+            | TAG_LANGUAGE_BCP_47
     )
 }
 fn text(data: &[u8], ascii_only: bool) -> Result<&str> {

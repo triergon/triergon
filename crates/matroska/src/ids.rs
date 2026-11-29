@@ -97,3 +97,74 @@ pub(crate) const PIXEL_HEIGHT: u64 = 0xba;
 pub(crate) const CHANNELS: u64 = 0x9f;
 pub(crate) const SAMPLING_FREQUENCY: u64 = 0xb5;
 pub(crate) const TRACK_ENTRY: u64 = 0xae;
+
+// Segment information.
+pub(crate) const TIMESTAMP_SCALE: u64 = 0x2ad7b1;
+/// EBML element ID of Duration, the Segment length in Segment ticks.
+pub const DURATION: u64 = 0x4489;
+/// EBML element ID of DateUTC, the Segment date in signed nanoseconds from the Matroska epoch.
+pub const DATE_UTC: u64 = 0x4461;
+pub(crate) const TITLE: u64 = 0x7ba9;
+pub(crate) const MUXING_APP: u64 = 0x4d80;
+pub(crate) const WRITING_APP: u64 = 0x5741;
+pub(crate) const SEGMENT_UUID: u64 = 0x73a4;
+pub(crate) const PREV_UUID: u64 = 0x3cb923;
+pub(crate) const NEXT_UUID: u64 = 0x3eb923;
+
+// Attachments.
+/// EBML element ID of AttachedFile, the description and payload of one attachment.
+pub const ATTACHED_FILE: u64 = 0x61a7;
+/// EBML element ID of FileUID, the attachment identifier within the Segment.
+pub const FILE_UID: u64 = 0x46ae;
+/// EBML element ID of FileName, the attachment filename.
+pub const FILE_NAME: u64 = 0x466e;
+/// EBML element ID of FileMediaType, the attachment media type.
+pub const FILE_MEDIA_TYPE: u64 = 0x4660;
+/// EBML element ID of FileDescription, the attachment description.
+pub const FILE_DESCRIPTION: u64 = 0x467e;
+/// EBML element ID of FileData, the attachment payload.
+pub const FILE_DATA: u64 = 0x465c;
+
+// Chapters.
+pub(crate) const EDITION_ENTRY: u64 = 0x45b9;
+pub(crate) const EDITION_UID: u64 = 0x45bc;
+pub(crate) const EDITION_FLAG_HIDDEN: u64 = 0x45bd;
+pub(crate) const EDITION_FLAG_DEFAULT: u64 = 0x45db;
+pub(crate) const EDITION_FLAG_ORDERED: u64 = 0x45dd;
+pub(crate) const CHAPTER_ATOM: u64 = 0xb6;
+pub(crate) const CHAPTER_UID: u64 = 0x73c4;
+pub(crate) const CHAPTER_STRING_UID: u64 = 0x5654;
+pub(crate) const CHAPTER_TIME_START: u64 = 0x91;
+pub(crate) const CHAPTER_TIME_END: u64 = 0x92;
+pub(crate) const CHAPTER_FLAG_HIDDEN: u64 = 0x98;
+pub(crate) const CHAPTER_FLAG_ENABLED: u64 = 0x4598;
+pub(crate) const CHAPTER_SEGMENT_UUID: u64 = 0x6e67;
+pub(crate) const CHAPTER_SEGMENT_EDITION_UID: u64 = 0x6ebc;
+pub(crate) const CHAPTER_PHYSICAL_EQUIV: u64 = 0x63c3;
+pub(crate) const CHAPTER_TRACK: u64 = 0x8f;
+pub(crate) const CHAPTER_TRACK_UID: u64 = 0x89;
+pub(crate) const CHAPTER_DISPLAY: u64 = 0x80;
+pub(crate) const CHAP_STRING: u64 = 0x85;
+pub(crate) const CHAP_LANGUAGE: u64 = 0x437c;
+pub(crate) const CHAP_LANGUAGE_BCP_47: u64 = 0x437d;
+pub(crate) const CHAP_COUNTRY: u64 = 0x437e;
+pub(crate) const CHAP_PROCESS: u64 = 0x6944;
+pub(crate) const CHAP_PROCESS_COMMAND: u64 = 0x6911;
+pub(crate) const CHAP_PROCESS_CODEC_ID: u64 = 0x6955;
+pub(crate) const CHAP_PROCESS_PRIVATE: u64 = 0x450d;
+pub(crate) const CHAP_PROCESS_TIME: u64 = 0x6922;
+pub(crate) const CHAP_PROCESS_DATA: u64 = 0x6933;
+
+// Tags.
+pub(crate) const TAG: u64 = 0x7373;
+pub(crate) const TARGETS: u64 = 0x63c0;
+pub(crate) const TARGET_TYPE_VALUE: u64 = 0x68ca;
+pub(crate) const TARGET_TYPE: u64 = 0x63ca;
+pub(crate) const SIMPLE_TAG: u64 = 0x67c8;
+pub(crate) const TAG_NAME: u64 = 0x45a3;
+/// EBML element ID of TagLanguage, the ISO 639-2 language of a SimpleTag.
+pub const TAG_LANGUAGE: u64 = 0x447a;
+pub(crate) const TAG_LANGUAGE_BCP_47: u64 = 0x447b;
+pub(crate) const TAG_DEFAULT: u64 = 0x4484;
+pub(crate) const TAG_STRING: u64 = 0x4487;
+pub(crate) const TAG_BINARY: u64 = 0x4485;

@@ -8,21 +8,11 @@ use triergon_harness_protocol::{
     hex, quoted,
 };
 use triergon_matroska::BlockingReader as Demuxer;
+use triergon_matroska::ids::{
+    ATTACHED_FILE, DATE_UTC, DURATION, FILE_DATA, FILE_DESCRIPTION, FILE_MEDIA_TYPE, FILE_NAME,
+    FILE_UID, TAG_ATTACHMENT_UID, TAG_CHAPTER_UID, TAG_LANGUAGE, TAG_TRACK_UID,
+};
 use triergon_matroska::metadata::{self, Chapter, Document, Element, SimpleTag};
-
-// Element IDs (RFC 9559) the catalogue reads.
-const DATE_UTC: u64 = 0x4461;
-const DURATION: u64 = 0x4489;
-const TAG_LANGUAGE: u64 = 0x447a;
-const ATTACHED_FILE: u64 = 0x61a7;
-const FILE_DATA: u64 = 0x465c;
-const FILE_NAME: u64 = 0x466e;
-const FILE_MEDIA_TYPE: u64 = 0x4660;
-const FILE_DESCRIPTION: u64 = 0x467e;
-const FILE_UID: u64 = 0x46ae;
-const TAG_TRACK_UID: u64 = 0x63c5;
-const TAG_CHAPTER_UID: u64 = 0x63c4;
-const TAG_ATTACHMENT_UID: u64 = 0x63c6;
 
 // The reference's stream disposition bits.
 const DEFAULT: u32 = 1;

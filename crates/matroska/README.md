@@ -282,8 +282,9 @@ work-charged steps.
 Each Chapter, Edition or AttachedFile uses its first UID child. Repeated UID
 children remain visible in the raw document, and distinct parents must have
 distinct UIDs within each namespace.
-The `ids` module names document kinds and the four tag target IDs accepted by
-`metadata::Targets::uids`.
+The `ids` module names document kinds, Info's date and duration, attachment
+fields, and the legacy tag language for raw element access. It also names
+the four tag target IDs accepted by `metadata::Targets::uids`.
 An EBML string ends at its first NUL (RFC 8794 §13). Bytes after that NUL remain
 part of the source span and work allowance. String validation applies to its value.
 

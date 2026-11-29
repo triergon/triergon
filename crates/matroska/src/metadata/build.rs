@@ -4,6 +4,17 @@ use super::{
     default_uint, master, unsigned, utf8,
 };
 use crate::ebml::{ChildCursor, ChildStep};
+use crate::ids::{
+    ATTACHED_FILE, CHAP_PROCESS, CHAP_PROCESS_CODEC_ID, CHAP_PROCESS_COMMAND, CHAP_PROCESS_DATA,
+    CHAP_PROCESS_PRIVATE, CHAP_PROCESS_TIME, CHAP_STRING, CHAPTER_ATOM, CHAPTER_DISPLAY,
+    CHAPTER_FLAG_ENABLED, CHAPTER_FLAG_HIDDEN, CHAPTER_PHYSICAL_EQUIV, CHAPTER_SEGMENT_EDITION_UID,
+    CHAPTER_SEGMENT_UUID, CHAPTER_STRING_UID, CHAPTER_TIME_END, CHAPTER_TIME_START, CHAPTER_TRACK,
+    CHAPTER_UID, DATE_UTC, DURATION, EDITION_ENTRY, EDITION_FLAG_DEFAULT, EDITION_FLAG_HIDDEN,
+    EDITION_FLAG_ORDERED, EDITION_UID, FILE_DATA, FILE_DESCRIPTION, FILE_MEDIA_TYPE, FILE_NAME,
+    FILE_UID, MUXING_APP, NEXT_UUID, PREV_UUID, SEGMENT_UUID, SIMPLE_TAG, TAG, TAG_BINARY,
+    TAG_DEFAULT, TAG_LANGUAGE, TAG_LANGUAGE_BCP_47, TAG_NAME, TAG_STRING, TARGET_TYPE,
+    TARGET_TYPE_VALUE, TARGETS, TIMESTAMP_SCALE, TITLE, WRITING_APP,
+};
 use crate::step::check;
 use crate::{
     Error, Result, ebml,
@@ -58,53 +69,53 @@ struct Fields {
 #[inline]
 const fn bit(id: u64) -> u64 {
     let index = match id {
-        0x61a7 => 0,
-        0x45b9 => 1,
-        0x7373 => 2,
-        0x46ae => 3,
-        0x466e => 4,
-        0x4660 => 5,
-        0x465c => 6,
-        0xb6 => 7,
-        0x73c4 => 8,
-        0x91 => 9,
-        0x92 => 10,
-        0x6ebc => 11,
-        0x6e67 => 12,
-        0x85 => 13,
-        0x67c8 => 14,
-        0x45a3 => 15,
-        0x4487 => 16,
-        0x4485 => 17,
-        0x6922 => 18,
-        0x6933 => 19,
-        0x2ad7b1 => 20,
-        0x4489 => 21,
-        0x4461 => 22,
-        0x7ba9 => 23,
-        0x4d80 => 24,
-        0x5741 => 25,
-        0x73a4 => 26,
-        0x3cb923 => 27,
-        0x3eb923 => 28,
-        0x467e => 29,
-        0x45bc => 30,
-        0x45bd => 31,
-        0x45db => 32,
-        0x45dd => 33,
-        0x5654 => 34,
-        0x98 => 35,
-        0x4598 => 36,
-        0x63c3 => 37,
-        0x8f => 38,
-        0x63c0 => 39,
-        0x68ca => 40,
-        0x63ca => 41,
-        0x447a => 42,
-        0x447b => 43,
-        0x4484 => 44,
-        0x6955 => 45,
-        0x450d => 46,
+        ATTACHED_FILE => 0,
+        EDITION_ENTRY => 1,
+        TAG => 2,
+        FILE_UID => 3,
+        FILE_NAME => 4,
+        FILE_MEDIA_TYPE => 5,
+        FILE_DATA => 6,
+        CHAPTER_ATOM => 7,
+        CHAPTER_UID => 8,
+        CHAPTER_TIME_START => 9,
+        CHAPTER_TIME_END => 10,
+        CHAPTER_SEGMENT_EDITION_UID => 11,
+        CHAPTER_SEGMENT_UUID => 12,
+        CHAP_STRING => 13,
+        SIMPLE_TAG => 14,
+        TAG_NAME => 15,
+        TAG_STRING => 16,
+        TAG_BINARY => 17,
+        CHAP_PROCESS_TIME => 18,
+        CHAP_PROCESS_DATA => 19,
+        TIMESTAMP_SCALE => 20,
+        DURATION => 21,
+        DATE_UTC => 22,
+        TITLE => 23,
+        MUXING_APP => 24,
+        WRITING_APP => 25,
+        SEGMENT_UUID => 26,
+        PREV_UUID => 27,
+        NEXT_UUID => 28,
+        FILE_DESCRIPTION => 29,
+        EDITION_UID => 30,
+        EDITION_FLAG_HIDDEN => 31,
+        EDITION_FLAG_DEFAULT => 32,
+        EDITION_FLAG_ORDERED => 33,
+        CHAPTER_STRING_UID => 34,
+        CHAPTER_FLAG_HIDDEN => 35,
+        CHAPTER_FLAG_ENABLED => 36,
+        CHAPTER_PHYSICAL_EQUIV => 37,
+        CHAPTER_TRACK => 38,
+        TARGETS => 39,
+        TARGET_TYPE_VALUE => 40,
+        TARGET_TYPE => 41,
+        TAG_LANGUAGE => 42,
+        TAG_LANGUAGE_BCP_47 => 43,
+        TAG_DEFAULT => 44,
+        CHAP_PROCESS_CODEC_ID => 45,
+        CHAP_PROCESS_PRIVATE => 46,
         _ => return 0,
     };
     1 << index
@@ -126,25 +137,72 @@ fn singleton_mask(id: u64) -> u64 {
         INFO => {
             const {
                 field_mask(&[
-                    0x2ad7b1, 0x4489, 0x4461, 0x7ba9, 0x4d80, 0x5741, 0x73a4, 0x3cb923, 0x3eb923,
+                    TIMESTAMP_SCALE,
+                    DURATION,
+                    DATE_UTC,
+                    TITLE,
+                    MUXING_APP,
+                    WRITING_APP,
+                    SEGMENT_UUID,
+                    PREV_UUID,
+                    NEXT_UUID,
                 ])
             }
         }
-        0x61a7 => const { field_mask(&[0x46ae, 0x466e, 0x4660, 0x467e, 0x465c]) },
-        0x45b9 => const { field_mask(&[0x45bc, 0x45bd, 0x45db, 0x45dd]) },
-        0xb6 => {
+        ATTACHED_FILE => {
             const {
                 field_mask(&[
-                    0x73c4, 0x5654, 0x91, 0x92, 0x98, 0x4598, 0x6e67, 0x6ebc, 0x63c3, 0x8f,
+                    FILE_UID,
+                    FILE_NAME,
+                    FILE_MEDIA_TYPE,
+                    FILE_DESCRIPTION,
+                    FILE_DATA,
                 ])
             }
         }
-        0x80 => const { field_mask(&[0x85]) },
-        0x7373 => const { field_mask(&[0x63c0]) },
-        0x63c0 => const { field_mask(&[0x68ca, 0x63ca]) },
-        0x67c8 => const { field_mask(&[0x45a3, 0x447a, 0x447b, 0x4484, 0x4487, 0x4485]) },
-        0x6944 => const { field_mask(&[0x6955, 0x450d]) },
-        0x6911 => const { field_mask(&[0x6922, 0x6933]) },
+        EDITION_ENTRY => {
+            const {
+                field_mask(&[
+                    EDITION_UID,
+                    EDITION_FLAG_HIDDEN,
+                    EDITION_FLAG_DEFAULT,
+                    EDITION_FLAG_ORDERED,
+                ])
+            }
+        }
+        CHAPTER_ATOM => {
+            const {
+                field_mask(&[
+                    CHAPTER_UID,
+                    CHAPTER_STRING_UID,
+                    CHAPTER_TIME_START,
+                    CHAPTER_TIME_END,
+                    CHAPTER_FLAG_HIDDEN,
+                    CHAPTER_FLAG_ENABLED,
+                    CHAPTER_SEGMENT_UUID,
+                    CHAPTER_SEGMENT_EDITION_UID,
+                    CHAPTER_PHYSICAL_EQUIV,
+                    CHAPTER_TRACK,
+                ])
+            }
+        }
+        CHAPTER_DISPLAY => const { field_mask(&[CHAP_STRING]) },
+        TAG => const { field_mask(&[TARGETS]) },
+        TARGETS => const { field_mask(&[TARGET_TYPE_VALUE, TARGET_TYPE]) },
+        SIMPLE_TAG => {
+            const {
+                field_mask(&[
+                    TAG_NAME,
+                    TAG_LANGUAGE,
+                    TAG_LANGUAGE_BCP_47,
+                    TAG_DEFAULT,
+                    TAG_STRING,
+                    TAG_BINARY,
+                ])
+            }
+        }
+        CHAP_PROCESS => const { field_mask(&[CHAP_PROCESS_CODEC_ID, CHAP_PROCESS_PRIVATE]) },
+        CHAP_PROCESS_COMMAND => const { field_mask(&[CHAP_PROCESS_TIME, CHAP_PROCESS_DATA]) },
         _ => 0,
     }
 }
@@ -351,9 +409,9 @@ impl DocumentJob {
         }
         fields.presence |= field;
         match id {
-            0x91 => fields.start = Some(self.uint(raw, child)?),
-            0x92 => fields.end = Some(self.uint(raw, child)?),
-            0x45dd => fields.ordered = Some(self.uint(raw, child)?),
+            CHAPTER_TIME_START => fields.start = Some(self.uint(raw, child)?),
+            CHAPTER_TIME_END => fields.end = Some(self.uint(raw, child)?),
+            EDITION_FLAG_ORDERED => fields.ordered = Some(self.uint(raw, child)?),
             _ => (),
         }
         Ok(())
@@ -507,9 +565,9 @@ impl DocumentJob {
                                 node: self.pending_index,
                                 cursor: ChildCursor::new(self.pending_range.clone()),
                                 uid: match id {
-                                    0x61a7 => 0x46ae,
-                                    0xb6 => 0x73c4,
-                                    0x45b9 => 0x45bc,
+                                    ATTACHED_FILE => FILE_UID,
+                                    CHAPTER_ATOM => CHAPTER_UID,
+                                    EDITION_ENTRY => EDITION_UID,
                                     _ => 0,
                                 },
                                 seen_uid: false,
@@ -525,7 +583,7 @@ impl DocumentJob {
                             } else {
                                 ebml::uint(payload)?
                             };
-                            if id == 0x2ad7b1
+                            if id == TIMESTAMP_SCALE
                                 && self.timestamp_scale.is_none()
                                 && self.nodes.as_slice()[index].parent == 0
                                 && u64::from(self.nodes.as_slice()[0].id) == INFO
@@ -535,20 +593,26 @@ impl DocumentJob {
                             if boolean(id) && value > 1 {
                                 return Err(Error::Invalid("metadata boolean"));
                             }
-                            if matches!(id, 0x46ae | 0x73c4 | 0x45bc | 0x6ebc | 0x68ca)
-                                && value == 0
+                            if matches!(
+                                id,
+                                FILE_UID
+                                    | CHAPTER_UID
+                                    | EDITION_UID
+                                    | CHAPTER_SEGMENT_EDITION_UID
+                                    | TARGET_TYPE_VALUE
+                            ) && value == 0
                             {
                                 return Err(Error::Invalid("zero metadata UID/type"));
                             }
-                            if id == 0x6922 && value > 2 {
+                            if id == CHAP_PROCESS_TIME && value > 2 {
                                 return Err(Error::Invalid("chapter process time"));
                             }
                         }
                         // Count the UID namespaces that need duplicate validation.
                         let uid_kind = match id {
-                            0x46ae => 1,
-                            0x73c4 => 2,
-                            0x45bc => 4,
+                            FILE_UID => 1,
+                            CHAPTER_UID => 2,
+                            EDITION_UID => 4,
                             _ => 0,
                         };
                         if uid_kind != 0 {
@@ -556,19 +620,19 @@ impl DocumentJob {
                                 self.uid_count.checked_add(1).ok_or(Error::Overflow)?;
                             self.uid_kinds |= uid_kind;
                         }
-                        if id == 0x4489 {
+                        if id == DURATION {
                             let value = ebml::float(payload, 0., "metadata float width")?;
                             if !value.is_finite() || value <= 0. {
                                 return Err(Error::Invalid("Segment duration range"));
                             }
                         }
-                        if id == 0x4461 && !matches!(payload.len(), 0 | 8) {
+                        if id == DATE_UTC && !matches!(payload.len(), 0 | 8) {
                             return Err(Error::Invalid("DateUTC width"));
                         }
-                        if id == 0x6e67 && payload.len() != 16 {
+                        if id == CHAPTER_SEGMENT_UUID && payload.len() != 16 {
                             return Err(Error::Invalid("chapter SegmentUUID length"));
                         }
-                        if id == 0x465c {
+                        if id == FILE_DATA {
                             self.attachment_bytes = self
                                 .attachment_bytes
                                 .checked_add(payload.len())
@@ -717,34 +781,39 @@ impl DocumentJob {
                         let id = u64::from(self.nodes.as_slice()[self.validate].id);
                         let fields = self.fields;
                         match id {
-                            ATTACHMENTS => require(fields, &[0x61a7])?,
-                            CHAPTERS => require(fields, &[0x45b9])?,
-                            TAGS => require(fields, &[0x7373])?,
-                            0x61a7 => require(fields, &[0x46ae, 0x466e, 0x4660, 0x465c])?,
-                            0x45b9 => {
-                                require(fields, &[0xb6])?;
+                            ATTACHMENTS => require(fields, &[ATTACHED_FILE])?,
+                            CHAPTERS => require(fields, &[EDITION_ENTRY])?,
+                            TAGS => require(fields, &[TAG])?,
+                            ATTACHED_FILE => {
+                                require(
+                                    fields,
+                                    &[FILE_UID, FILE_NAME, FILE_MEDIA_TYPE, FILE_DATA],
+                                )?;
+                            }
+                            EDITION_ENTRY => {
+                                require(fields, &[CHAPTER_ATOM])?;
                                 self.opened = Context {
                                     ordered: fields.ordered == Some(1),
                                     ..NO_CONTEXT
                                 };
                             }
-                            0xb6 => {
-                                require(fields, &[0x73c4])?;
+                            CHAPTER_ATOM => {
+                                require(fields, &[CHAPTER_UID])?;
                                 let Some(start) = fields.start else {
                                     return Err(Error::Invalid("missing metadata field"));
                                 };
                                 if fields.end.is_some_and(|end| end < start) {
                                     return Err(Error::Invalid("chapter time range"));
                                 }
-                                if fields.presence & bit(0x6ebc) != 0 {
-                                    require(fields, &[0x6e67])?;
+                                if fields.presence & bit(CHAPTER_SEGMENT_EDITION_UID) != 0 {
+                                    require(fields, &[CHAPTER_SEGMENT_UUID])?;
                                 }
                                 let context = self.validation_context()?;
                                 if start < context.lower || start > context.upper {
                                     return Err(Error::Invalid("nested chapter time range"));
                                 }
-                                if context.ordered && fields.presence & bit(0xb6) == 0 {
-                                    require(fields, &[0x92])?;
+                                if context.ordered && fields.presence & bit(CHAPTER_ATOM) == 0 {
+                                    require(fields, &[CHAPTER_TIME_END])?;
                                 }
                                 self.opened = Context {
                                     lower: context.lower.max(start),
@@ -752,20 +821,22 @@ impl DocumentJob {
                                     ordered: context.ordered,
                                 };
                             }
-                            0x80 => require(fields, &[0x85])?,
-                            0x7373 => require(fields, &[0x67c8])?,
-                            0x67c8 => {
-                                require(fields, &[0x45a3])?;
-                                if fields.presence & bit(0x4487) != 0
-                                    && fields.presence & bit(0x4485) != 0
+                            CHAPTER_DISPLAY => require(fields, &[CHAP_STRING])?,
+                            TAG => require(fields, &[SIMPLE_TAG])?,
+                            SIMPLE_TAG => {
+                                require(fields, &[TAG_NAME])?;
+                                if fields.presence & bit(TAG_STRING) != 0
+                                    && fields.presence & bit(TAG_BINARY) != 0
                                 {
                                     return Err(Error::Invalid("text and binary tag"));
                                 }
                             }
-                            0x6911 => require(fields, &[0x6922, 0x6933])?,
+                            CHAP_PROCESS_COMMAND => {
+                                require(fields, &[CHAP_PROCESS_TIME, CHAP_PROCESS_DATA])?;
+                            }
                             _ => (),
                         }
-                        if matches!(id, 0x45b9 | 0xb6)
+                        if matches!(id, EDITION_ENTRY | CHAPTER_ATOM)
                             && usize::from(self.nodes.as_slice()[self.validate].next)
                                 > self.validate + 1
                         {
@@ -816,7 +887,7 @@ impl DocumentJob {
                     Phase::UidFill => {
                         // One charged visit and one cancellation check per node, as
                         // one outer iteration per node would do, without re-dispatch.
-                        let kind = [0x46ae, 0x73c4, 0x45bc][self.uid_kind];
+                        let kind = [FILE_UID, CHAPTER_UID, EDITION_UID][self.uid_kind];
                         let mut first = true;
                         while self.uid_at < self.nodes.len() {
                             if !first {
