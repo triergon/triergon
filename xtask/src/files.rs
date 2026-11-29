@@ -31,23 +31,42 @@ impl Drop for ExclusiveFile {
     }
 }
 
-/// Writes an authored fixture atomically when its bytes differ and returns their SHA-256.
-pub fn write_if_changed(path: &Path, data: &[u8]) -> Result<String, String> {
-    if fs::read(path).as_deref().ok() != Some(data) {
+/// A temporary sibling removed unless published at the destination.
+pub(crate) struct PendingFile(PathBuf);
+
+impl PendingFile {
+    pub(crate) fn create(path: &Path) -> Result<(Self, fs::File), String> {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let mut pending = path.as_os_str().to_owned();
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        pending.push(format!(".{}.{serial}.partial", std::process::id()));
-        let pending = PathBuf::from(pending);
-        let result = write(&pending, data).and_then(|()| {
-            fs::rename(&pending, path).map_err(|e| format!("{}: {e}", path.display()))
-        });
-        if result.is_err() {
-            let _ = fs::remove_file(pending);
-        }
-        result?;
+        let pending = path.with_file_name(format!(".{}.{}.partial", std::process::id(), serial));
+        let file =
+            fs::File::create_new(&pending).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((Self(pending), file))
+    }
+
+    pub(crate) fn publish(self, path: &Path) -> Result<(), String> {
+        fs::rename(&self.0, path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Writes an authored fixture atomically when its bytes differ and returns their SHA-256.
+pub fn write_if_changed(path: &Path, data: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+
+    if fs::read(path).as_deref().ok() != Some(data) {
+        let (pending, mut file) = PendingFile::create(path)?;
+        file.write_all(data)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        drop(file);
+        pending.publish(path)?;
     }
     Ok(crate::sha256::hex(data))
 }

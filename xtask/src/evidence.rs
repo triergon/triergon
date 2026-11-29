@@ -983,7 +983,14 @@ struct Unpack<'a> {
     /// The files the archive has held so far, written or not: the index's position.
     seen: usize,
     unpacked: usize,
-    current: Option<(BufWriter<File>, sha256::Sha256, PathBuf)>,
+    current: Option<Extracting>,
+}
+
+struct Extracting {
+    writer: BufWriter<File>,
+    hash: sha256::Sha256,
+    destination: PathBuf,
+    pending: crate::files::PendingFile,
 }
 
 impl Unpack<'_> {
@@ -1025,33 +1032,50 @@ impl TarFiles for Unpack<'_> {
         let out = self.target.join(relative);
         fs::create_dir_all(out.parent().expect("file has a parent"))
             .map_err(|e| format!("{}: {e}", out.display()))?;
-        let file = File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-        self.current = Some((BufWriter::new(file), sha256::Sha256::default(), out));
+        let (pending, file) = crate::files::PendingFile::create(&out)?;
+        self.current = Some(Extracting {
+            writer: BufWriter::new(file),
+            hash: sha256::Sha256::default(),
+            destination: out,
+            pending,
+        });
         Ok(())
     }
 
     fn data(&mut self, chunk: &[u8]) -> Result<(), String> {
-        let Some((file, hash, out)) = self.current.as_mut() else {
+        let Some(file) = self.current.as_mut() else {
             return Ok(());
         };
-        hash.update(chunk);
-        file.write_all(chunk)
-            .map_err(|e| format!("{}: {e}", out.display()))
+        file.hash.update(chunk);
+        file.writer
+            .write_all(chunk)
+            .map_err(|e| format!("{}: {e}", file.destination.display()))
     }
 
     fn end(&mut self) -> Result<(), String> {
-        if let Some((mut file, hash, out)) = self.current.take() {
-            file.flush()
-                .map_err(|e| format!("{}: {e}", out.display()))?;
+        if let Some(Extracting {
+            writer,
+            hash,
+            destination,
+            pending,
+        }) = self.current.take()
+        {
+            writer
+                .into_inner()
+                .map_err(|e| format!("{}: {e}", destination.display()))?;
             if let Some(indexed) = self.indexed()?
                 && Some(hash.finish_hex().as_str()) != s(indexed, "sha256")
             {
                 return Err(format!(
                     "{}: {} differs from the index",
                     self.name,
-                    out.strip_prefix(self.target).unwrap_or(&out).display()
+                    destination
+                        .strip_prefix(self.target)
+                        .unwrap_or(&destination)
+                        .display()
                 ));
             }
+            pending.publish(&destination)?;
             self.unpacked += 1;
         }
         self.seen += 1;
