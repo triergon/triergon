@@ -858,9 +858,14 @@ fn ref_pic_lists(
     if sh.slice_type == SliceType::I {
         return Ok(lists);
     }
+    // Every slice segment header of a picture carries the picture's reference picture set
+    // (7.4.7.1). The header checked its list entries against its own count, which must be
+    // the count of the picture's lists; that count is not zero for a P or B slice.
     let total = cur.st_before.len() + cur.st_after.len() + cur.lt_curr.len();
-    if total == 0 {
-        return Err(DecodeError::Invalid("no reference pictures"));
+    if sh.num_pic_total_curr() as usize != total {
+        return Err(DecodeError::Invalid(
+            "NumPicTotalCurr changed within a picture",
+        ));
     }
     let mut temp: Vec<(usize, bool)> = Vec::with_capacity(32);
     for l in 0..(if sh.slice_type == SliceType::B { 2 } else { 1 }) {

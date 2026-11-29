@@ -65,6 +65,45 @@ fn a_conformance_window_is_checked_before_it_is_scaled() {
     );
 }
 
+/// The first slice of picture 1 references one picture; a later slice names four and
+/// selects the fourth with ref_pic_lists_modification(), past the picture's list.
+#[test]
+fn a_slice_reference_count_must_match_its_picture() {
+    let mut first = Vec::new();
+    support::nal(&mut first, 33, &sps(64, 64, 8, 5));
+    support::nal(&mut first, 34, &support::pps_with(true));
+    support::nal(&mut first, 19, &idr_slice());
+    let mut b = support::Bits::default();
+    b.flag(false); // first_slice_segment_in_pic_flag
+    b.ue(0); // slice_pic_parameter_set_id
+    b.put(4, 4); // slice_segment_address
+    b.ue(1); // slice_type: P
+    b.put(1, 8); // slice_pic_order_cnt_lsb
+    b.flag(false); // short_term_ref_pic_set_sps_flag
+    b.ue(4); // num_negative_pics
+    b.ue(0); // num_positive_pics
+    for _ in 0..4 {
+        b.ue(0); // delta_poc_s0_minus1
+        b.flag(true); // used_by_curr_pic_s0_flag
+    }
+    b.flag(false); // num_ref_idx_active_override_flag
+    b.flag(true); // ref_pic_list_modification_flag_l0
+    b.put(3, 2); // list_entry_l0[0]
+    b.ue(0); // five_minus_max_num_merge_cand
+    b.ue(0); // slice_qp_delta
+    let later = support::with_filler(b);
+
+    let mut decoder = Decoder::new();
+    let _ = decoder.send(&first, None);
+    let _ = decoder.send_nal(&bare_nal(1, &slice_segment(1, 0, 1)), None);
+    assert_eq!(
+        decoder.send_nal(&bare_nal(1, &later), None),
+        Err(DecodeError::Invalid(
+            "NumPicTotalCurr changed within a picture"
+        ))
+    );
+}
+
 #[test]
 fn a_nal_timestamp_applies_only_to_the_picture_it_starts() {
     for pts in [None, Some(22)] {
