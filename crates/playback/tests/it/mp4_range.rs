@@ -115,7 +115,7 @@ fn demux_range_player(bytes: &[u8]) -> (Player<Observed>, mp4::Movie, Calls, Bud
     )
     .unwrap();
     player.set_clock_view(ClockChoice::Demux).unwrap();
-    (player, opened.movie, calls, pool)
+    (player, opened.movie.into_source(), calls, pool)
 }
 
 fn demux_seek_cases() -> [(&'static [u8], i64, i64, &'static str); 5] {
@@ -972,7 +972,7 @@ fn encoded_range_player(raw: &[u8]) -> (Player<ByteSource>, mp4::Movie) {
     )
     .unwrap();
     player.set_clock_view(ClockChoice::Demux).unwrap();
-    (player, opened.movie)
+    (player, opened.movie.into_source())
 }
 
 fn edited_visual_description_fixture(

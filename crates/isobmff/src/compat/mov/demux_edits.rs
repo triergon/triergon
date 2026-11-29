@@ -1,4 +1,4 @@
-//! FFmpeg's encoded edits for every track of a movie, read once and kept by the movie:
+//! FFmpeg's encoded edits for every track of a movie, retained by the MOV view:
 //! the demux view of [`compat::mov`](crate::compat::mov) applies an edit list to an
 //! encoded track with the codec's frame clock, trim and dependency flags.
 use crate::{
@@ -12,7 +12,10 @@ use crate::{
     media_kind,
     open::{Movie, MovieTrack},
 };
-use std::sync::{OnceLock, atomic::AtomicBool};
+use std::{
+    ops::Deref,
+    sync::{OnceLock, atomic::AtomicBool},
+};
 use triergon_core::{
     BudgetVec, Error, InputCursor, Result, SourceCapabilities, WorkBudget, container::MediaKind,
 };
@@ -20,9 +23,40 @@ use triergon_core::{
 /// What a movie keeps of its encoded edits: the admitted stream of each planned track,
 /// then the plans themselves, in track order.
 #[derive(Debug, Default)]
-pub(crate) struct DemuxEdits {
+struct DemuxEdits {
     streams: OnceLock<BudgetVec<Option<EncodedStream>>>,
     plans: OnceLock<BudgetVec<Option<EncodedEditPlan>>>,
+}
+
+/// A movie and the cached encoded edit plans of its MOV demux view.
+#[derive(Debug)]
+pub struct DemuxMovie {
+    movie: Movie,
+    edits: OnceLock<Box<DemuxEdits>>,
+}
+
+impl DemuxMovie {
+    /// Prepare a movie to serve MOV demux edit planning. The first job fills
+    /// the cache, and later jobs over this view reuse it.
+    pub fn new(movie: Movie) -> Self {
+        Self {
+            movie,
+            edits: OnceLock::new(),
+        }
+    }
+
+    /// Return the source metadata and release the MOV edit plans.
+    pub fn into_source(self) -> Movie {
+        self.movie
+    }
+}
+
+impl Deref for DemuxMovie {
+    type Target = Movie;
+
+    fn deref(&self) -> &Movie {
+        &self.movie
+    }
 }
 
 enum Stage<'a> {
@@ -50,7 +84,7 @@ enum Stage<'a> {
 /// over it finishes at once.
 #[derive(Debug)]
 pub struct DemuxEditsJob<'a> {
-    movie: &'a Movie,
+    movie: &'a DemuxMovie,
     /// Stands for the movie's source in the jobs' checks. It is never offered a window:
     /// the jobs read only metadata the movie holds, so each step checks cancellation.
     input: InputCursor,
@@ -90,14 +124,14 @@ fn declined(error: Error) -> Result<()> {
 impl<'a> DemuxEditsJob<'a> {
     /// A job over `movie`, which must be a complete source opened without recovery.
     /// `Error::Unsupported` otherwise.
-    pub fn new(movie: &'a Movie) -> Result<Self> {
+    pub fn new(movie: &'a DemuxMovie) -> Result<Self> {
         if movie.recovery() || movie.read_scope() != crate::open::MetadataReadScope::CompleteEntity
         {
             return Err(Error::Unsupported(
                 "encoded edits require a complete source opened without recovery",
             ));
         }
-        let cache = movie.demux_edits.get_or_init(Box::default);
+        let cache = movie.edits.get_or_init(Box::default);
         let stage = if let Some(plans) = cache.plans.get() {
             Stage::Ready(plans.as_slice())
         } else if let Some(streams) = cache.streams.get() {
@@ -146,7 +180,7 @@ impl<'a> DemuxEditsJob<'a> {
                     let Some(t) = tracks.get(*track) else {
                         let streams = std::mem::replace(streams, BudgetVec::new(movie.pool()));
                         let streams = movie
-                            .demux_edits
+                            .edits
                             .get_or_init(Box::default)
                             .streams
                             .get_or_init(|| streams);
@@ -208,7 +242,7 @@ impl<'a> DemuxEditsJob<'a> {
                     let Some(t) = tracks.get(*track) else {
                         let plans = std::mem::replace(plans, BudgetVec::new(movie.pool()));
                         let plans = movie
-                            .demux_edits
+                            .edits
                             .get_or_init(Box::default)
                             .plans
                             .get_or_init(|| plans);

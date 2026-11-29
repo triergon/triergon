@@ -76,7 +76,7 @@ impl<S: Source> Mp4Catalogue<S> {
                 engine,
                 source: opened.source,
             },
-            opened.movie,
+            opened.movie.into_source(),
         ))
     }
     /// The candidate's engine.

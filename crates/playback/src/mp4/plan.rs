@@ -554,7 +554,10 @@ impl<'a> Mp4IndexJob<'a> {
     /// Index `movie` in the MOV demux packet view. A complete source opened without
     /// recovery first reads the encoded edits of its edited tracks, which then govern
     /// their packets and seeks as on [`Self::encoded_range`].
-    pub(crate) fn demux(movie: &'a Movie, limits: PlanLimits) -> Result<Self> {
+    pub(crate) fn demux(
+        movie: &'a iso::compat::mov::edits::DemuxMovie,
+        limits: PlanLimits,
+    ) -> Result<Self> {
         let mut job = Self::assemble(movie, limits, IndexMode::Demux(None))?;
         if !movie.recovery()
             && movie.read_scope() == crate::mp4::open::MetadataReadScope::CompleteEntity

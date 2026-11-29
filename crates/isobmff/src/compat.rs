@@ -53,7 +53,7 @@ pub mod mov {
         //! [`PacketCursor::new_encoded_regular`](super::packets::PacketCursor::new_encoded_regular)
         //! or [`PacketCursor::new_front_with_encoded_edits`](super::packets::PacketCursor::new_front_with_encoded_edits).
         pub use super::cursor::EditIdentity;
-        pub use super::demux_edits::DemuxEditsJob;
+        pub use super::demux_edits::{DemuxEditsJob, DemuxMovie};
         pub use super::edit_list::{DurationBasis, EditCursor, EditLimits, EditOccurrence};
         pub use super::encoded_edits::{
             EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan,

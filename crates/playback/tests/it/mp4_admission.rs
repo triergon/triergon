@@ -26,7 +26,7 @@ fn open(raw: &[u8], progressive: bool) -> Result<Movie> {
         Mp4Open::new(selected, OpenLimits::default())?
     };
     run_open(&mut opener, 17)?;
-    Ok(opener.finish()?.movie)
+    Ok(opener.finish()?.movie.into_source())
 }
 
 #[test]

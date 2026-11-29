@@ -443,7 +443,7 @@ mod worker {
                 Engine::mp4_progressive(opened.input, plan, MAX_PACKET, limits)?
             }
         };
-        Ok((engine, opened.source, opened.movie))
+        Ok((engine, opened.source, opened.movie.into_source()))
     }
 
     fn next_output(

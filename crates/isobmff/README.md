@@ -294,6 +294,10 @@ the length of each recovery description individually. The dependency view can re
 `sdtp` flags for tracks with their own roll groups. `EncodedCreationSource` gives the
 media header time and the creation tag the metadata view reports.
 
+The MOV edit planner builds plans over a `compat::mov::edits::DemuxMovie`.
+That wrapper owns the cached streams and edit plans and borrows as source
+metadata. `DemuxMovie::into_source` releases those plans and returns the movie.
+
 ## Behaviour and limits
 
 - **Input.** `BoxReader` retains only boxes the caller asks for with

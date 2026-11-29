@@ -9,6 +9,7 @@ pub(crate) use triergon_isobmff::open::{
 };
 pub use triergon_isobmff::open::{MetadataReadScope, Movie, MovieTrack, OpenLimits};
 use triergon_isobmff::{
+    compat::mov::edits::DemuxMovie,
     open::{MovieOpen, OpenStep},
     table::TimingRunPolicy,
 };
@@ -17,7 +18,7 @@ use triergon_isobmff::{
 #[derive(Debug)]
 pub struct OpenedMp4<S: Source> {
     /// The movie's metadata.
-    pub movie: Movie,
+    pub movie: DemuxMovie,
     /// The input cursor, after the metadata.
     pub input: InputCursor,
     /// The source, which the player of this movie takes over.
@@ -156,7 +157,7 @@ impl<S: Source> Mp4Open<S> {
             return Err(Error::Closed);
         }
         Ok(OpenedMp4 {
-            movie: self.opener.finish(&self.input)?,
+            movie: DemuxMovie::new(self.opener.finish(&self.input)?),
             input: self.input,
             source: self.source,
         })
