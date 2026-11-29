@@ -588,8 +588,7 @@ impl Mp4Engine {
         let sequential = !self.input.capabilities().random_access;
         let position = self.input.position();
         if sequential && position < row.sample.range.start {
-            let count = usize::try_from((row.sample.range.start - position).min(usize::MAX as u64))
-                .map_err(|_| Error::Overflow)?;
+            let count = usize::try_from(row.sample.range.start - position).unwrap_or(usize::MAX);
             // Discard charges the byte work itself. With a one-unit quantum
             // that unit must reach the input cursor for the gap to advance.
             return match self.input.read_discard(count, w, c)? {

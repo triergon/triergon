@@ -281,8 +281,7 @@ impl ProgressiveState {
             return Err(Error::Invalid("sample crossed following root"));
         }
         if engine.input.position() < next_root {
-            let n = usize::try_from((next_root - engine.input.position()).min(usize::MAX as u64))
-                .map_err(|_| Error::Overflow)?;
+            let n = usize::try_from(next_root - engine.input.position()).unwrap_or(usize::MAX);
             return Ok(match engine.input.read_discard(n, w, c)? {
                 Step::NeedInput(r) => EngineStep::NeedInput(r),
                 Step::Ready(_) | Step::Yield => EngineStep::Yield,
