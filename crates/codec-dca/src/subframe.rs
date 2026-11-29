@@ -448,13 +448,13 @@ fn read_audio_arrays(
     for ch in 0..channels {
         let nvq = (hdr.first_vq_band[ch] as usize).min(32);
         for n in nvq..hdr.coded_bands[ch] as usize {
-            let idx = br.read(10) as usize;
-            let s = side.scale[ch][n][0] * (1.0 / 16.0);
             let row = buf.row_mut(slot0 + ch, n);
-            let v = &HF_VQ[idx];
-            for m in 0..nsamp.min(32) {
-                row[HIST + t0 + m] = sat24(s * f32::from(v[m]));
-            }
+            let start = HIST + t0;
+            read_hf_vq(
+                br,
+                side.scale[ch][n][0],
+                &mut row[start..start + nsamp.min(32)],
+            );
         }
     }
     if let Some(lfe) = lfe {
@@ -506,9 +506,7 @@ fn read_audio_arrays(
                 let scale = steps[abits as usize] as f32 * (1.0 / 4_194_304.0) * sf * adjustment;
                 let row = buf.row_mut(slot0 + ch, n);
                 let base = HIST + t0 + ssf * 8;
-                for m in 0..8 {
-                    row[base + m] = sat24(q[m] as f32 * scale);
-                }
+                write_samples(&mut row[base..base + 8], q, scale);
                 if side.prediction[ch][n] {
                     // History lives immediately before `base` (previous subsubframe,
                     // subframe or, through the HIST area, the previous frame).
@@ -522,6 +520,25 @@ fn read_audio_arrays(
         return Err(DecodeError::Invalid("audio data past frame end"));
     }
     Ok(())
+}
+
+/// Reconstructs one high-frequency vector using its scale factor.
+#[inline(always)]
+pub(crate) fn read_hf_vq(br: &mut BitReader<'_>, scale: f32, out: &mut [f32]) {
+    let vector = &HF_VQ[br.read(10) as usize];
+    write_samples(
+        out,
+        vector.iter().copied().map(i32::from),
+        scale * (1.0 / 16.0),
+    );
+}
+
+/// Scales and saturates each decoded subband sample.
+#[inline(always)]
+pub(crate) fn write_samples(out: &mut [f32], samples: impl IntoIterator<Item = i32>, scale: f32) {
+    for (out, sample) in out.iter_mut().zip(samples) {
+        *out = sat24(sample as f32 * scale);
+    }
 }
 
 /// Reconstructs higher bands by scaling the source subbands (C.3.4).

@@ -6,11 +6,11 @@ use crate::bits::BitReader;
 use crate::books;
 use crate::header::read_quantizer_selectors;
 use crate::subframe::{
-    HIST, SubBuf, SubframeParams, adpcm, apply_joint, check_subsubframe_sync, read_indices,
-    read_joint_information, read_prediction, read_scale_index, sat24, scale_value,
+    HIST, SubBuf, SubframeParams, adpcm, apply_joint, check_subsubframe_sync, read_hf_vq,
+    read_indices, read_joint_information, read_prediction, read_scale_index, sat24, scale_value,
+    write_samples,
 };
 use crate::tables::{STEP_LOSSLESS, STEP_LOSSY};
-use crate::vq::HF_VQ;
 
 /// SYNC96 (Table 6-1).
 pub(crate) const X96_SYNC: u32 = 0x1D95_F262;
@@ -290,16 +290,10 @@ fn read_audio_arrays(
     for ch in 0..channels {
         for n in h.first_band..h.end_bands[ch] {
             if side.allocation[ch][n] == 1 {
-                let s = side.scale[ch][n] * (1.0 / 16.0);
                 let row = buf.row_mut(ch, n);
-                let mut m = 0;
-                while m < nsamp {
-                    let idx = br.read(10) as usize;
-                    let cnt = (nsamp - m).min(16);
-                    for k in 0..cnt {
-                        row[HIST + t0 + m + k] = sat24(s * f32::from(HF_VQ[idx][k]));
-                    }
-                    m += 16;
+                let start = HIST + t0;
+                for samples in row[start..start + nsamp].chunks_mut(16) {
+                    read_hf_vq(br, side.scale[ch][n], samples);
                 }
             }
         }
@@ -327,9 +321,7 @@ fn read_audio_arrays(
                 let scale = steps[a as usize] as f32 * (1.0 / 4_194_304.0) * side.scale[ch][n];
                 let row = buf.row_mut(ch, n);
                 let base = HIST + t0 + ssf * 8;
-                for m in 0..8 {
-                    row[base + m] = sat24(q[m] as f32 * scale);
-                }
+                write_samples(&mut row[base..base + 8], q, scale);
             }
         }
         check_subsubframe_sync::<true>(br, p, ssf)?;
