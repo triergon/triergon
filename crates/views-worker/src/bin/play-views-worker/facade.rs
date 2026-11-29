@@ -125,14 +125,12 @@ fn access_units<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, Str
 fn refusal(
     error: &triergon::Error,
     work: &mut Totals,
-    trace: Option<&mut dyn Write>,
+    mut trace: Option<&mut dyn Write>,
 ) -> Result<(), String> {
     let text = error.to_string();
-    work.record(8, &[], text.as_bytes());
-    if let Some(trace) = trace {
-        writeln!(trace, "8 {text}").map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    work.record_custom(&mut trace, 8, &[], text.as_bytes(), |trace| {
+        writeln!(trace, "8 {text}")
+    })
 }
 
 fn ts_admission(
@@ -466,11 +464,13 @@ fn container_suffix(
         ticks(seek.landing)?,
         ticks(seek.discard_until)?,
     );
-    work.record(3, &[requested as u64, landing as u64, discard as u64], &[]);
-    if let Some(trace) = &mut trace {
-        writeln!(trace, "{{\"receipt\":[{requested},{landing},{discard}]}}")
-            .map_err(|error| error.to_string())?;
-    }
+    work.record_custom(
+        &mut trace,
+        3,
+        &[requested as u64, landing as u64, discard as u64],
+        &[],
+        |trace| writeln!(trace, "{{\"receipt\":[{requested},{landing},{discard}]}}"),
+    )?;
     for _ in 0..limit {
         let Some(packet) = driver.next_packet().map_err(|error| error.to_string())? else {
             break;
@@ -483,20 +483,21 @@ fn container_suffix(
         let [pts, dts, duration] = native_clocks(&packet);
         let payload = packet.payload();
         let sync = packet.random_access() == RandomAccess::Sync;
-        work.record(
+        work.record_custom(
+            &mut trace,
             1,
             &[stream as u64, track.0, pts, dts, duration, u64::from(sync)],
             payload,
-        );
-        if let Some(trace) = &mut trace {
-            let tick = |value: Option<i64>| value.map_or("null".into(), |tick| tick.to_string());
-            writeln!(
-                trace,
-                "{{\"stream\":{stream},\"track\":{},\"pts\":{},\"dts\":{},\"duration\":{},\"key\":{sync},\"payload\":\"{}\"}}",
-                track.0, tick(packet.pts()), tick(packet.dts()), tick(packet.duration()),
-                triergon_harness_protocol::hex(payload),
-            ).map_err(|error| error.to_string())?;
-        }
+            |trace| {
+                let tick = |value: Option<i64>| value.map_or("null".into(), |tick| tick.to_string());
+                writeln!(
+                    trace,
+                    "{{\"stream\":{stream},\"track\":{},\"pts\":{},\"dts\":{},\"duration\":{},\"key\":{sync},\"payload\":\"{}\"}}",
+                    track.0, tick(packet.pts()), tick(packet.dts()), tick(packet.duration()),
+                    triergon_harness_protocol::hex(payload),
+                )
+            },
+        )?;
     }
     Ok(())
 }

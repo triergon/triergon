@@ -428,7 +428,7 @@ pub(super) fn command(command: &str, arguments: &[OsString]) -> Result<(), Strin
     let [spec, out] = arguments else {
         return Err(format!("usage: {command} SPEC OUT"));
     };
-    let spec = views_worker::read_input(spec).map_err(|error| error.to_string())?;
+    let spec = triergon_harness_runner::read_input(spec).map_err(|error| error.to_string())?;
     let (header, data) = spec.split_at_checked(12).ok_or("short DSP case header")?;
     let n = u32::from_le_bytes(header[..4].try_into().map_err(|_| "invalid length")?) as usize;
     let scale = f64::from_le_bytes(header[4..].try_into().map_err(|_| "invalid scale")?);

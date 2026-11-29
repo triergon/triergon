@@ -3,9 +3,8 @@ use std::ffi::OsString;
 use triergon::{Rounding, TimeBase};
 use triergon_bitstream::crc::{Crc8, Crc16A52, Crc32Ieee, Crc32Mpeg};
 use triergon_core::TickScale;
-use triergon_harness_protocol::digest::signed;
 
-use triergon_harness_runner::Operation;
+use triergon_harness_runner::{Operation, records::Field};
 
 pub(super) fn operation<'a>(
     prefix: &str,
@@ -156,21 +155,17 @@ fn rescale_operation<'a>(data: &'a [u8], args: &[OsString]) -> Result<Operation<
                     } else {
                         from.rescale(tick, to, rounding)
                     };
-                    let fields = [signed(tick), mode as u64];
+                    let tick = Field::Signed(tick);
+                    let mode = Field::Unsigned(mode as u64);
                     match result {
-                        Ok(value) => {
-                            work.record(3, &[fields[0], fields[1], signed(value)], &[]);
-                            if let Some(trace) = &mut trace {
-                                writeln!(trace, "3 {tick} {mode} {value}")
-                                    .map_err(|error| error.to_string())?;
-                            }
-                        }
+                        Ok(value) => work.record_fields(
+                            &mut trace,
+                            3,
+                            [tick, mode, Field::Signed(value)],
+                            &[],
+                        )?,
                         Err(triergon::Error::Overflow) => {
-                            work.record(8, &fields, &[]);
-                            if let Some(trace) = &mut trace {
-                                writeln!(trace, "8 {tick} {mode}")
-                                    .map_err(|error| error.to_string())?;
-                            }
+                            work.record_fields(&mut trace, 8, [tick, mode], &[])?;
                         }
                         Err(error) => return Err(error.to_string()),
                     }

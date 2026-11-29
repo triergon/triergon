@@ -216,11 +216,9 @@ fn read_movie(
                     signed(packet.pts().unwrap_or(i64::MIN)),
                     signed(packet.dts().unwrap_or(i64::MIN)),
                 ];
-                work.record(4, &words, packet.payload());
-                if let Some(out) = trace {
-                    triergon_harness_runner::records::write_row(out, 4, &words, &[])
-                        .map_err(|error| error.to_string())?;
-                }
+                work.record_custom(trace, 4, &words, packet.payload(), |mut out| {
+                    triergon_harness_runner::records::write_row(&mut out, 4, &words, &[])
+                })?;
             }
             Ok(Some(Event::Other(AnyOther::Isobmff(ReaderEvent::Movie)))) => {
                 let AnyReader::Isobmff(reader) = movie.reader() else {

@@ -49,7 +49,7 @@ pub(super) fn run(command: &str, args: &[OsString]) -> Result<(), String> {
         .rsplit_once('-')
         .ok_or("missing decoder worker mode")?;
     let (input, extra) = args.split_first().ok_or("missing elementary input")?;
-    let input = views_worker::read_input(input).map_err(|error| error.to_string())?;
+    let input = triergon_harness_runner::read_input(input).map_err(|error| error.to_string())?;
     let run = match operation {
         "audio-aac" => |input: &[u8], out: &mut Output| {
             decode::<Adts>(input, triergon_codec_aac::Decoder::new(), out)

@@ -239,7 +239,7 @@ pub(super) fn command(arguments: &[OsString]) -> std::result::Result<(), String>
             None => (arguments, None),
         };
         let opts = options(arguments)?;
-        let input = views_worker::read_input(file)?;
+        let input = triergon_harness_runner::read_input(file)?;
         let mut stdout = io::stdout().lock();
         let mut work = Totals::default();
         let mut output = Output {

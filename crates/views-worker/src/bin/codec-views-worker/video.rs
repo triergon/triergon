@@ -44,13 +44,11 @@ fn access_units<'a>(input: &'a [u8], arguments: &[OsString]) -> Result<Operation
         name: "hevc-access-units",
         run: Box::new(move |work, mut trace| {
             for unit in AccessUnitSplitter::new(nal::Codec::Hevc, input) {
-                work.record(1, &[unit.len() as u64], unit);
-                if let Some(trace) = &mut trace {
+                work.record_custom(&mut trace, 1, &[unit.len() as u64], unit, |trace| {
                     let mut digest = 0;
                     fold_bytes(&mut digest, unit);
                     writeln!(trace, "1 {} {digest}", unit.len())
-                        .map_err(|error| error.to_string())?;
-                }
+                })?;
             }
             Ok(())
         }),
@@ -85,8 +83,8 @@ pub(super) fn command(command: &str, arguments: &[OsString]) -> Result<(), Strin
         _ => return Err("unexpected video workload arguments".into()),
     };
     let out = Output::start(raw).map_err(|error| error.to_string())?;
-    let input =
-        views_worker::read_input(OsStr::new(invocation.path)).map_err(|error| error.to_string())?;
+    let input = triergon_harness_runner::read_input(OsStr::new(invocation.path))
+        .map_err(|error| error.to_string())?;
     out.run(invocation.mode, invocation.iterations, |out| {
         let mut scaler = Scaler::default();
         let mut rgba = vec![0; Canvas::default().bytes()];

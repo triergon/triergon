@@ -2,9 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 use triergon_harness_runner::{Prepare, dispatch, failed};
@@ -28,21 +26,6 @@ pub fn run(
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => failed(None, 2, error),
     }
-}
-
-/// Read a direct command's input subject to the table commands' 256 MiB limit.
-///
-/// # Errors
-///
-/// Returns the file read error or an error when the source exceeds the limit.
-pub fn read_input(file: &OsStr) -> triergon_harness_runner::Result<Vec<u8>> {
-    const LIMIT: u64 = 256 << 20;
-    let mut bytes = Vec::new();
-    File::open(file)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err("input exceeds the worker limit".into());
-    }
-    Ok(bytes)
 }
 
 /// Emit a refusal with the exact diagnostic of the operation that produced it.

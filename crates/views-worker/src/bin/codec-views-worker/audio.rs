@@ -59,8 +59,7 @@ fn adts_sync(input: &[u8]) -> Operation<'_> {
                     u64::from(header.channel_config),
                     packet.len() as u64,
                 ];
-                work.record(1, &fields, packet);
-                if let Some(trace) = &mut trace {
+                work.record_custom(&mut trace, 1, &fields, packet, |trace| {
                     let mut digest = 0;
                     fold_bytes(&mut digest, packet);
                     let [offset, length, profile, rate, channels, size] = fields;
@@ -68,8 +67,7 @@ fn adts_sync(input: &[u8]) -> Operation<'_> {
                         trace,
                         "1 {offset} {length} {profile} {rate} {channels} {size} {digest}"
                     )
-                    .map_err(|error| error.to_string())?;
-                }
+                })?;
             }
             Ok(())
         }),

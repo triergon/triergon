@@ -13,7 +13,7 @@
 pub mod records;
 mod table;
 
-pub use table::{Action, Operation, Prepare, dispatch, serve, smoke};
+pub use table::{Action, Operation, Prepare, dispatch, read_input, serve, smoke};
 
 use std::cell::Cell;
 use std::fmt::{self, Display};
@@ -359,6 +359,61 @@ impl Totals {
             records::write_row(out, kind, words, payload).map_err(|error| error.to_string())?;
         }
         Ok(())
+    }
+
+    /// Fold the record and write its operation-specific trace when a writer is present.
+    ///
+    /// The renderer writes the complete row, including its newline, using the
+    /// same values the operation folds.
+    ///
+    /// # Errors
+    ///
+    /// Returns the trace renderer's I/O diagnostic.
+    pub fn record_custom(
+        &mut self,
+        trace: &mut Option<&mut dyn Write>,
+        kind: u64,
+        words: &[u64],
+        payload: &[u8],
+        render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> std::result::Result<(), String> {
+        self.record(kind, words, payload);
+        if let Some(out) = trace {
+            render(*out).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Fold signed and unsigned fields and write them in decimal, followed by
+    /// the optional lowercase hexadecimal payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns the trace writer's I/O diagnostic.
+    pub fn record_fields<const N: usize>(
+        &mut self,
+        trace: &mut Option<&mut dyn Write>,
+        kind: u64,
+        fields: [records::Field; N],
+        payload: &[u8],
+    ) -> std::result::Result<(), String> {
+        self.record_custom(
+            trace,
+            kind,
+            &fields.map(records::Field::word),
+            payload,
+            |mut out| {
+                write!(out, "{kind}")?;
+                for field in fields {
+                    write!(out, " {field}")?;
+                }
+                if !payload.is_empty() {
+                    out.write_all(b" ")?;
+                    triergon_harness_protocol::write_hex(&mut out, payload)?;
+                }
+                writeln!(out)
+            },
+        )
     }
 }
 

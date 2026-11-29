@@ -176,7 +176,8 @@ pub(super) fn command(command: &str, arguments: &[OsString]) -> Result<(), Strin
         .map(|arg| arg.to_str().ok_or("arguments must be UTF-8"))
         .collect::<Result<Vec<_>, _>>()?;
     let read = |path: &str| {
-        views_worker::read_input(OsStr::new(path)).map_err(|error| format!("{path}: {error}"))
+        triergon_harness_runner::read_input(OsStr::new(path))
+            .map_err(|error| format!("{path}: {error}"))
     };
     match (command, text.as_slice()) {
         ("packets-stream", ["ogg", path]) => {
