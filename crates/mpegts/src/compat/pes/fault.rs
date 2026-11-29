@@ -301,7 +301,7 @@ impl TransportFaultRecovery {
         limits: crate::ParseLimits,
     ) -> Result<Self> {
         use super::{
-            DvbSubtitlesDescriptors, PrivateAudioCarriage, PrivateAudioDescriptors,
+            Carriage, PrivateAudioCarriage, PrivateAudioDescriptors, ProgramAudio,
             RegisteredCarriage,
         };
         use crate::psi::{DescriptorNamespace, Descriptors, descriptor_tag, stream_type};
@@ -339,36 +339,28 @@ impl TransportFaultRecovery {
         ) || (stream.stream_type == stream_type::PES_PRIVATE_DATA
             && !dvb_subtitles
             && has_tag(&[descriptor_tag::DVB_AC3, descriptor_tag::DVB_EAC3]));
-        let scope = DemuxScope {
-            program,
-            pid: stream.pid,
-            stream_type: stream.stream_type,
-            stream_id: registered
-                .map_or(stream_id::PRIVATE_STREAM_1, RegisteredCarriage::stream_id),
-            entity: input.source(),
-            epochs,
-        };
-        let budget = input.budget().clone();
-        let observer = if let Some(carriage) = registered {
-            DemuxObserver::new_registered(scope, carriage, budget, limits)
+        let carriage = if let Some(carriage) = registered {
+            Carriage::Registered(carriage)
         } else if dvb_subtitles {
-            DemuxObserver::new_dvb_subtitles(
-                scope,
-                map.descriptor_namespace,
-                DvbSubtitlesDescriptors {
-                    program: descriptors.program,
-                    elementary: descriptors.elementary,
-                },
-                budget,
-                limits,
-            )
+            Carriage::DvbSubtitles
         } else if private_audio {
-            let carriage =
-                PrivateAudioCarriage::from_observed_pmt(stream.stream_type, descriptors, limits)?;
-            DemuxObserver::new_private_audio(scope, carriage, descriptors, budget, limits)
+            Carriage::PrivateAudio(PrivateAudioCarriage::from_observed_pmt(
+                stream.stream_type,
+                descriptors,
+                limits,
+            )?)
         } else {
-            Err(unrouted)
-        }?;
+            return Err(unrouted);
+        };
+        let (observer, _) = DemuxObserver::for_program_entry(
+            input,
+            map,
+            stream,
+            carriage,
+            epochs,
+            limits,
+            ProgramAudio::Signalled,
+        )?;
         let mut recovery = Self::with_policy(
             observer,
             PesFaultPolicy {

@@ -7,10 +7,8 @@ use crate::engine::ts::{Delivery, TsEngine};
 use triergon_core::{BudgetVec, Error};
 use triergon_mpegts::{self as ts};
 use ts::compat::pes::{
-    DemuxObserver, DemuxScope, DvbSubtitlesDescriptors, FeedObserver, PrivateAudioCarriage,
-    PrivateAudioDescriptors, RegisteredCarriage,
+    DemuxObserver, FeedObserver, PrivateAudioCarriage, ProgramAudio, RegisteredCarriage,
 };
-use ts::pes::stream_id;
 use ts::psi::{DescriptorNamespace, ProgramMap, stream_type};
 #[derive(Debug)]
 pub(crate) enum TrackUpdate {
@@ -121,91 +119,26 @@ impl TsEngine {
         map: &ProgramMap,
         configuration_epoch: u64,
     ) -> Result<(FeedObserver, Carriage)> {
-        let mismatch = Error::Unsupported("selected PES carriage disagrees with the active PMT");
-        let stream = map
-            .streams
-            .as_slice()
-            .iter()
-            .find(|entry| entry.pid == spec.pid)
-            .ok_or(mismatch)?;
-        let mut scope = DemuxScope {
-            program: self.program_id()?,
-            pid: spec.pid,
-            stream_type: stream.stream_type,
-            stream_id: stream_id::PRIVATE_STREAM_1,
-            entity: self.input.source(),
-            epochs: ts::SourceEpochs {
-                clock: self.stream.source_epochs().clock,
-                configuration: configuration_epoch,
-            },
+        let program = self.program_id()?;
+        debug_assert_eq!(program, map.header.extension);
+        let epochs = ts::SourceEpochs {
+            clock: self.stream.source_epochs().clock,
+            configuration: configuration_epoch,
         };
-        let private_audio = PrivateAudioDescriptors {
-            program: map.program_descriptors.as_ref(),
-            elementary: stream.descriptor_bytes.as_ref(),
+        let audio = if self.delivery == Delivery::MediaFeed {
+            ProgramAudio::Segment
+        } else {
+            ProgramAudio::Signalled
         };
-        let hls_audio = self.delivery == Delivery::MediaFeed;
-        let carriage = match spec.carriage {
-            Carriage::AudioFromPmt => match stream.stream_type {
-                stream_type::AAC_ADTS => Carriage::Registered(RegisteredCarriage::AacAdts),
-                stream_type::AAC_LATM => Carriage::Registered(RegisteredCarriage::AacLatm),
-                stream_type::PES_PRIVATE_DATA
-                    if !hls_audio
-                        && !matches!(map.descriptor_namespace, DescriptorNamespace::Dvb) =>
-                {
-                    return Err(Error::Unsupported(
-                        "private PMT audio needs an explicit DVB namespace",
-                    ));
-                }
-                stream_type::PES_PRIVATE_DATA | stream_type::ATSC_AC3 | stream_type::ATSC_EAC3 => {
-                    Carriage::PrivateAudio(if hls_audio {
-                        PrivateAudioCarriage::from_hls_pmt(
-                            stream.stream_type,
-                            private_audio,
-                            self.limits,
-                        )?
-                    } else {
-                        PrivateAudioCarriage::from_observed_pmt(
-                            stream.stream_type,
-                            private_audio,
-                            self.limits,
-                        )?
-                    })
-                }
-                _ => return Err(mismatch),
-            },
-            fixed => fixed,
-        };
-        let pool = self.input.budget().clone();
-        let observer = match carriage {
-            Carriage::Registered(carriage) => {
-                if stream.stream_type != carriage.stream_type() {
-                    return Err(mismatch);
-                }
-                scope.stream_id = carriage.stream_id();
-                DemuxObserver::new_registered(scope, carriage, pool, self.limits)
-            }
-            Carriage::PrivateAudio(carriage) if hls_audio => DemuxObserver::new_hls_private_audio(
-                scope,
-                carriage,
-                private_audio,
-                pool,
-                self.limits,
-            ),
-            Carriage::PrivateAudio(carriage) => {
-                DemuxObserver::new_private_audio(scope, carriage, private_audio, pool, self.limits)
-            }
-            Carriage::DvbSubtitles => DemuxObserver::new_dvb_subtitles(
-                scope,
-                map.descriptor_namespace,
-                DvbSubtitlesDescriptors {
-                    program: map.program_descriptors.as_ref(),
-                    elementary: stream.descriptor_bytes.as_ref(),
-                },
-                pool,
-                self.limits,
-            ),
-            Carriage::AudioFromPmt => Err(mismatch),
-        }?;
+        let (observer, carriage) = DemuxObserver::for_program_map(
+            &self.input,
+            map,
+            spec.pid,
+            spec.carriage,
+            epochs,
+            self.limits,
+            audio,
+        )?;
         let feed = if self.delivery == Delivery::Progressive
             && matches!(carriage, Carriage::Registered(_))
         {

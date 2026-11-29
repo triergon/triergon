@@ -99,6 +99,9 @@ file. It retains at most three transport access hints per PID.
 When the stream discovers its program, the value is `None` until a complete
 PAT establishes the selection.
 
+`DemuxObserver::for_program_map` binds a requested carriage against an active PMT.
+`ProgramAudio` chooses the descriptor rules for private audio.
+
 A PMT track reports the codec named by its stream type. For private PES data in a
 transport identified as `DescriptorNamespace::Dvb`, the first descriptor that names
 a codec identifies the track. Unidentified tracks retain their tag in `CodecId::Other`.
