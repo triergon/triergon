@@ -545,10 +545,7 @@ impl ParserOperation {
             LaneReader::Source(reader) => reader.fail(source, token, failure)?,
             LaneReader::Parser(reader) => reader.fail(source, token, failure)?,
         }
-        self.abort(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
+        self.abort(failure.into());
         Ok(())
     }
     fn next_turn(&mut self) {

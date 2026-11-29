@@ -23,6 +23,7 @@ retain the shared frame allocation beyond the lifetime of the output.
 For copy-pressure accounting, `RawAccessUnit::nal_table_bytes` reports the
 charged NAL table capacity, and `RawAnnexBReader::live_storage` exposes the reader's
 mutable capacity and borrowed backing views, including lookahead and buffered input.
+`SourceReply::provide_to` feeds the reader through core's source interface.
 
 ## Usage
 

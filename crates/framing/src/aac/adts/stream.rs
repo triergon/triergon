@@ -246,10 +246,7 @@ impl AacAdtsStreamReader {
         failure: SourceFailure,
     ) -> Result<()> {
         self.cursor_mut()?.fail(source, token, failure)?;
-        self.stop(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
+        self.stop(failure.into());
         Ok(())
     }
     /// Starts reading the same source again at `offset`, under another token

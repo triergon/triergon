@@ -229,10 +229,7 @@ impl AnnexBNalReader {
             return Err(error);
         }
         self.cursor.fail(source, token, failure)?;
-        self.stop(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
+        self.stop(failure.into());
         Ok(())
     }
 

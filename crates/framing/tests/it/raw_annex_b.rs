@@ -1,4 +1,5 @@
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::SourceReply;
 use triergon_core::{
     Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceFailure, SourceId, Step,
     WorkBudget,
@@ -428,13 +429,19 @@ fn starvation_transport_and_limits_never_publish_a_partial_access_unit() {
         Bytes::copy_from_slice(&pool, &[]).unwrap(),
     )
     .unwrap();
-    reader.provide(&empty).unwrap();
+    assert!(!SourceReply::Data(empty).provide_to(&mut reader).unwrap());
     let Step::NeedInput(request) = reader.step(&mut WorkBudget::new(9), &OFF).unwrap() else {
         panic!("empty transport window did not preserve starvation");
     };
-    reader
-        .fail(ID, request.token, SourceFailure::Transport)
-        .unwrap();
+    assert_eq!(
+        SourceReply::Failed {
+            source: ID,
+            token: request.token,
+            failure: SourceFailure::Transport,
+        }
+        .provide_to(&mut reader),
+        Err(Error::Transport),
+    );
     assert_eq!(
         reader.step(&mut WorkBudget::new(9), &OFF).unwrap_err(),
         Error::Transport
@@ -450,7 +457,12 @@ fn starvation_transport_and_limits_never_publish_a_partial_access_unit() {
     )
     .reader;
     assert_eq!(
-        reader.finish(ID, reader.request().token).unwrap_err(),
+        SourceReply::End {
+            source: ID,
+            token: reader.request().token,
+        }
+        .provide_to(&mut reader)
+        .unwrap_err(),
         Error::Truncated
     );
     assert_eq!(

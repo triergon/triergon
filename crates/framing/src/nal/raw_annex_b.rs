@@ -355,10 +355,7 @@ impl RawAnnexBReader {
     ) -> Result<()> {
         self.healthy()?;
         self.nal.fail(source, token, failure)?;
-        self.stop(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
+        self.stop(failure.into());
         Ok(())
     }
 
@@ -563,5 +560,19 @@ impl RawAnnexBReader {
     /// Source extent already handed to the consumer.
     pub const fn published_bytes(&self) -> u64 {
         self.unit_start
+    }
+}
+
+impl triergon_core::source::Provide for RawAnnexBReader {
+    fn provide(&mut self, window: &InputWindow) -> Result<()> {
+        RawAnnexBReader::provide(self, window)
+    }
+
+    fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
+        RawAnnexBReader::finish(self, source, token)
+    }
+
+    fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
+        RawAnnexBReader::fail(self, source, token, failure)
     }
 }
