@@ -2,7 +2,7 @@ use super::*;
 use crate::SourceEpochs;
 use crate::compat::pes::PacketCompletion;
 use crate::stream::TransportStream;
-use triergon_core::{InputWindow, SourceCapabilities, SourceFailure};
+use triergon_core::{InputRequest, InputWindow, SourceCapabilities, SourceFailure};
 const BAD_CRC: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/data/psi-crc-invalid.ts"
@@ -806,80 +806,79 @@ fn source_finished_without_actual_physical_end_is_refused() {
         .unwrap();
     assert!(feed(&mut v, item, &mut run.input).is_err());
 }
-#[test]
-fn advertised_length_and_drained_bytes_are_not_eof() {
-    for known in [false, true] {
-        let b = Budget::new(8 * 1024 * 1024).unwrap();
-        let mut input = InputCursor::new(
-            &b,
-            SourceId(1),
-            SourceCapabilities {
-                length: known.then_some(188),
-                random_access: false,
-            },
-            4096,
-        )
-        .unwrap();
-        let mut stream =
-            TransportStream::new(b.clone(), PacketFormat::Ts188, ParseLimits::default(), 1)
-                .unwrap();
-        let mut v = view(&b);
-        let mut ordinal = 0;
-        let mut supplied = false;
-        let mut waiting = false;
-        for _ in 0..500_000 {
-            match stream
-                .poll(
-                    &mut input,
-                    &mut WorkBudget::new(17),
-                    &AtomicBool::new(false),
-                )
-                .unwrap()
-            {
-                Step::Ready(event) => {
-                    let c = SourceContext {
-                        source_event_ordinal: ordinal,
-                        epochs: stream.source_epochs(),
-                        byte_run_epoch: None,
-                    };
-                    ordinal += 1;
-                    let cost = v.required_work(&event).unwrap();
-                    v.observe(
+fn waiting_for_source_tail(
+    budget: &Budget,
+    length: Option<u64>,
+) -> (PacketCompletion, TransportStream, InputCursor, InputRequest) {
+    let mut input = InputCursor::new(
+        budget,
+        SourceId(1),
+        SourceCapabilities {
+            length,
+            random_access: false,
+        },
+        4096,
+    )
+    .unwrap();
+    let mut stream = TransportStream::new(
+        budget.clone(),
+        PacketFormat::Ts188,
+        ParseLimits::default(),
+        1,
+    )
+    .unwrap();
+    let mut completion = view(budget);
+    let cancel = AtomicBool::new(false);
+    let mut ordinal = 0;
+    let mut supplied = false;
+    for _ in 0..500_000 {
+        match stream
+            .poll(&mut input, &mut WorkBudget::new(17), &cancel)
+            .unwrap()
+        {
+            Step::Ready(event) => {
+                let context = SourceContext {
+                    source_event_ordinal: ordinal,
+                    epochs: stream.source_epochs(),
+                    byte_run_epoch: None,
+                };
+                ordinal += 1;
+                let cost = completion.required_work(&event).unwrap();
+                completion
+                    .observe(
                         &event,
                         SourceId(1),
-                        c,
+                        context,
                         &mut WorkBudget::new(cost),
-                        &AtomicBool::new(false),
+                        &cancel,
                     )
                     .unwrap();
-                }
-                Step::Yield => {}
-                Step::NeedInput(r) => {
-                    if supplied {
-                        waiting = true;
-                        break;
-                    }
-                    input
-                        .provide(
-                            &InputWindow::new(
-                                r.source,
-                                r.token,
-                                r.offset,
-                                Bytes::copy_from_slice(&b, BAD_CRC).unwrap(),
-                            )
-                            .unwrap(),
-                        )
-                        .unwrap();
-                    supplied = true;
-                }
-                Step::End(_) => {
-                    panic!("advertised length cannot establish actual terminal state")
-                }
             }
+            Step::Yield => {}
+            Step::NeedInput(request) if supplied => return (completion, stream, input, request),
+            Step::NeedInput(request) => {
+                let bytes = Bytes::copy_from_slice(budget, BAD_CRC).unwrap();
+                input
+                    .provide(
+                        &InputWindow::new(request.source, request.token, request.offset, bytes)
+                            .unwrap(),
+                    )
+                    .unwrap();
+                supplied = true;
+            }
+            Step::End(_) => panic!("source has not established physical end"),
         }
-        assert!(waiting);
-        assert!(finish(&mut v, &mut input).is_err());
-        assert!(v.confirmation().is_none());
+    }
+    panic!("source did not reach the next input request");
+}
+
+#[test]
+fn advertised_length_and_drained_bytes_are_not_eof() {
+    for length in [None, Some(188)] {
+        let budget = Budget::new(8 * 1024 * 1024).unwrap();
+        let (mut completion, _stream, mut input, _) = waiting_for_source_tail(&budget, length);
+        assert!(finish(&mut completion, &mut input).is_err());
+        assert!(completion.confirmation().is_none());
     }
 }
 #[test]
@@ -1003,75 +1002,11 @@ fn foreign_epoch_context_cannot_relabel_real_end() {
 }
 #[test]
 fn real_transport_failure_before_core_end_is_not_eof() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut input = InputCursor::new(
-        &b,
-        SourceId(1),
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        4096,
-    )
-    .unwrap();
-    let mut stream =
-        TransportStream::new(b.clone(), PacketFormat::Ts188, ParseLimits::default(), 1).unwrap();
-    let mut v = view(&b);
-    let mut ordinal = 0;
-    let mut supplied = false;
-    let mut failed = false;
-    for _ in 0..500_000 {
-        match stream
-            .poll(
-                &mut input,
-                &mut WorkBudget::new(17),
-                &AtomicBool::new(false),
-            )
-            .unwrap()
-        {
-            Step::Ready(event) => {
-                let c = SourceContext {
-                    source_event_ordinal: ordinal,
-                    epochs: stream.source_epochs(),
-                    byte_run_epoch: None,
-                };
-                ordinal += 1;
-                let cost = v.required_work(&event).unwrap();
-                v.observe(
-                    &event,
-                    SourceId(1),
-                    c,
-                    &mut WorkBudget::new(cost),
-                    &AtomicBool::new(false),
-                )
-                .unwrap();
-            }
-            Step::Yield => {}
-            Step::NeedInput(r) => {
-                if supplied {
-                    input
-                        .fail(r.source, r.token, SourceFailure::Transport)
-                        .unwrap();
-                    failed = true;
-                    break;
-                }
-                input
-                    .provide(
-                        &InputWindow::new(
-                            r.source,
-                            r.token,
-                            r.offset,
-                            Bytes::copy_from_slice(&b, BAD_CRC).unwrap(),
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap();
-                supplied = true;
-            }
-            Step::End(_) => panic!("transport failure never supplied an End"),
-        }
-    }
-    assert!(failed);
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let (mut v, mut stream, mut input, request) = waiting_for_source_tail(&budget, None);
+    input
+        .fail(request.source, request.token, SourceFailure::Transport)
+        .unwrap();
     assert!(matches!(
         stream.poll(
             &mut input,
