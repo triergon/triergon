@@ -114,10 +114,13 @@ impl Transport {
     fn pes(&mut self, pid: u16, stream_id: u8, body: &[u8], pts: Option<u64>, dts: Option<u64>) {
         let mut optional = Vec::new();
         if let Some(pts) = pts {
-            timestamp(&mut optional, if dts.is_some() { 3 } else { 2 }, pts);
+            optional.extend_from_slice(&crate::support::timestamp(
+                if dts.is_some() { 3 } else { 2 },
+                pts,
+            ));
         }
         if let Some(dts) = dts {
-            timestamp(&mut optional, 1, dts);
+            optional.extend_from_slice(&crate::support::timestamp(1, dts));
         }
         let length = u16::try_from(body.len() + optional.len() + 3).unwrap();
         let mut pes = vec![
@@ -174,16 +177,6 @@ impl Transport {
         self.bytes.extend_from_slice(&packet);
     }
 }
-fn timestamp(out: &mut Vec<u8>, prefix: u8, value: u64) {
-    out.extend_from_slice(&[
-        (prefix << 4) | ((value >> 29) as u8 & 0x0e) | 1,
-        (value >> 22) as u8,
-        ((value >> 14) as u8 & 0xfe) | 1,
-        (value >> 7) as u8,
-        ((value << 1) as u8 & 0xfe) | 1,
-    ]);
-}
-
 struct Drive<'a> {
     reader: Reader,
     pool: Budget,

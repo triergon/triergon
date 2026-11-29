@@ -51,17 +51,17 @@ fn make(b: &Budget, limits: ParseLimits) -> DemuxObserver {
 fn packet(b: &Budget, raw: &[u8], offset: u64) -> TransportPacket {
     super::support::carrier(raw, b, PacketFormat::Ts188, offset)
 }
-fn timestamp(v: u64, prefix: u8) -> [u8; 5] {
-    super::support::timestamp(prefix, v)
-}
 fn pes(body: &[u8], pts: Option<u64>, dts: Option<u64>) -> Vec<u8> {
     assert!(dts.is_none() || pts.is_some());
     let mut header = Vec::new();
     if let Some(p) = pts {
-        header.extend_from_slice(&timestamp(p, if dts.is_some() { 3 } else { 2 }));
+        header.extend_from_slice(&super::support::timestamp(
+            if dts.is_some() { 3 } else { 2 },
+            p,
+        ));
     }
     if let Some(d) = dts {
-        header.extend_from_slice(&timestamp(d, 1));
+        header.extend_from_slice(&super::support::timestamp(1, d));
     }
     let len = u16::try_from(3 + header.len() + body.len()).unwrap();
     let mut p = vec![

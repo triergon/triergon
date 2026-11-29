@@ -1,7 +1,8 @@
 use super::{
     Budget, Drive, Error, Event, ID, OFF, PID, Reader, ReaderConfig, ReaderEvent,
-    SourceCapabilities, Step, TraceEvent, Transport, WorkBudget, adts, timestamp,
+    SourceCapabilities, Step, TraceEvent, Transport, WorkBudget, adts,
 };
+use crate::support::timestamp;
 use triergon_core::{InputRequest, SourceLocation, container::TrackId};
 use triergon_mpegts::SourceRange;
 use triergon_mpegts::compat::adts::PesPolicy;
@@ -18,8 +19,8 @@ const REPLACEMENT: usize = HEADER_BYTES * size_of::<SourceRange>();
 fn source(policy: PesPolicy) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     // 9 fixed bytes, PTS/DTS, the private-data extension and 29 stuffing bytes.
     let mut header = vec![0, 0, 1, 0xc0, 0, 0, 0x80, 0xc1, 56];
-    timestamp(&mut header, 3, 90_000);
-    timestamp(&mut header, 1, 89_000);
+    header.extend_from_slice(&timestamp(3, 90_000));
+    header.extend_from_slice(&timestamp(1, 89_000));
     header.push(0x8e);
     header.extend_from_slice(&[0x5a; 16]);
     header.resize(HEADER_BYTES, 0xff);

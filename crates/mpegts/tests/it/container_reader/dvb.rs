@@ -1,7 +1,8 @@
 use super::{
     AccessUnit, Budget, CodecId, Drive, Error, Event, MediaKind, OFF, PID, PROGRAM, PacketInfo,
-    ReaderConfig, ReaderEvent, Step, TrackInfo, Transport, WorkBudget, audio_eof_limits, timestamp,
+    ReaderConfig, ReaderEvent, Step, TrackInfo, Transport, WorkBudget, audio_eof_limits,
 };
+use crate::support::timestamp;
 use std::sync::atomic::AtomicBool;
 use triergon_core::Bytes;
 use triergon_mpegts::pes::Pes;
@@ -35,7 +36,7 @@ fn subtitle_pes(ts: &mut Transport, payload: &[u8], pts: Option<u64>, stream_id:
     if let Some(pts) = pts {
         pes[7] = 0x80;
         pes[8] = 5;
-        timestamp(&mut pes, 2, pts);
+        pes.extend_from_slice(&timestamp(2, pts));
     }
     pes.extend_from_slice(payload);
     let length = u16::try_from(pes.len() - 6).unwrap();
