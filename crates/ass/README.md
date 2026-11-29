@@ -117,8 +117,8 @@ type nor a styles section is `Error::Invalid`, as libass returns no track.
 
 **Styles.** `Format:` field names in any order and case (a missing format line
 selects the dialect's standard one); missing trailing fields keep zero values.
-The last `Default` style becomes the default style after libass's own. Colours
-are `&HAABBGGRR` integers, byte-swapped to `Rgba`; v4+ alignment is converted
+Scripts start with libass's default style. Each successfully added `Default`
+style becomes the default. Colours are `&HAABBGGRR` integers, byte-swapped to `Rgba`; v4+ alignment is converted
 from numpad numbering, and SSA's `AlphaLevel` and back colour are converted as
 libass converts them. Values keep their meaning in their types: `Bold`, `Italic`
 and `BorderStyle` keep the integer libass keeps (glyph runs split where it

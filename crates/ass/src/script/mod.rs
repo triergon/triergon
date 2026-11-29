@@ -523,10 +523,12 @@ impl Script {
             _ => b"Default",
         };
         style.set_names(&self.budget, name, font_name.unwrap_or(b"Arial"))?;
-        if style.name() == b"Default" {
-            self.default_style = self.styles.len();
+        let is_default = style.name() == b"Default";
+        self.styles.try_push(style).map_err(|e| e.error)?;
+        if is_default {
+            self.default_style = self.styles.len() - 1;
         }
-        self.styles.try_push(style).map_err(|e| e.error)
+        Ok(())
     }
 
     /// A format line other than the standard one makes
@@ -631,6 +633,30 @@ mod tests {
         assert!(same_format(b"Actor, Text,", b"Name, Text"));
         assert!(!same_format(b"actor, Text", b"Name, Text"));
         assert!(!same_format(b"Layer, Start", b"Layer, Start, End"));
+    }
+
+    #[test]
+    fn refusing_a_new_default_style_keeps_the_existing_default() {
+        use triergon_core::Bytes;
+
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut script = Script::new(&budget, &Options::default()).unwrap();
+        script
+            .process_data(b"[V4+ Styles]\nFormat: Name, Fontname")
+            .unwrap();
+        let existing = script.styles()[0].clone();
+        while script.styles.len() < script.styles.capacity() {
+            script.styles.try_push(existing.clone()).unwrap();
+        }
+        let names = 2 * Bytes::owner_overhead_bytes() + b"DefaultArial".len();
+        let blocker = budget.reserve(budget.available() - names).unwrap();
+        assert!(script.process_data(b"Style: Default, Arial").is_err());
+        assert_eq!(script.default_style(), 0);
+        assert!(script.default_style() < script.styles().len());
+
+        drop(blocker);
+        script.process_data(b"Style: Default, Arial").unwrap();
+        assert_eq!(script.default_style(), script.styles().len() - 1);
     }
 
     #[test]
