@@ -1,12 +1,13 @@
 //! Authored case grids joined to the reference and candidate observations keyed by case ID.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::json::{self, Value};
 use crate::{files, process, sha256};
 
-use super::{report::save_checkpoint, validation};
+use super::validation;
 
 const AUTHORS: &str = "harness/view-corpora";
 const SCHEMA: &str = "triergon.views.pins.v1";
@@ -318,15 +319,24 @@ pub(super) fn save(path: &Path, manifest: &Value) -> R<()> {
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let document = Value::object([
-        ("schema", Value::str(SCHEMA)),
-        (
-            "manifest_sha256",
-            Value::str(sha256::hex(canonical(id, manifest).as_bytes())),
-        ),
-        ("pins", Value::object(pins)),
-    ]);
-    save_checkpoint(path, &document)
+    let digest = sha256::hex(canonical(id, manifest).as_bytes());
+    let mut text = format!(
+        "{{\n  \"schema\": \"{SCHEMA}\",\n  \"manifest_sha256\": \"{digest}\",\n  \"pins\": {{\n"
+    );
+    for (index, (name, row)) in pins.into_iter().enumerate() {
+        if index != 0 {
+            text.push_str(",\n");
+        }
+        write!(
+            text,
+            "    {}: {}",
+            json::to_python(&Value::str(name), None),
+            json::to_python(&row, None)
+        )
+        .expect("writing a string cannot fail");
+    }
+    text.push_str("\n  }\n}\n");
+    files::write_if_changed(path, text.as_bytes()).map(|_| ())
 }
 
 #[cfg(test)]
