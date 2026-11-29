@@ -9,7 +9,6 @@
     clippy::unwrap_used,
     clippy::expect_used
 )]
-mod bits;
 mod books;
 pub mod compat;
 mod dct;

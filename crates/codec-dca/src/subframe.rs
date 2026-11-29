@@ -3,11 +3,11 @@
 //! C.3.4; block codes C.3.2).
 
 use crate::DecodeError;
-use crate::bits::BitReader;
 use crate::books;
 use crate::header::{LfeInterpolation, MAX_SET_CH, SetHeader};
 use crate::tables::{JOINT_SCALE, SCALE_6BIT, SCALE_7BIT, STEP_LOSSLESS, STEP_LOSSY};
 use crate::vq::{ADPCM_VQ, HF_VQ};
+use triergon_bitstream::CachedBitReader as BitReader;
 use triergon_codec::{Budget, BudgetVec, Error};
 
 /// ADPCM history length (NumADPCMCoeff).
@@ -184,7 +184,7 @@ pub(crate) fn read_scale_index<const X96: bool>(
     sum: &mut i32,
 ) -> i32 {
     match book {
-        0..=4 => *sum += br.huff(books::SCALE_BOOKS[usize::from(book)]),
+        0..=4 => *sum += books::SCALE_BOOKS[usize::from(book)].decode(br),
         5 => *sum = br.read(6) as i32,
         _ => *sum = br.read(if X96 { 6 } else { 7 }) as i32,
     }
@@ -299,7 +299,7 @@ fn read_side_information(
         side.allocation[ch] = [0; 32];
         for n in 0..nvq {
             let a = match sel {
-                0..=4 => br.huff(books::ABITS_BOOKS[sel as usize]) as u32,
+                0..=4 => books::ABITS_BOOKS[sel as usize].decode(br) as u32,
                 5 => br.read(4),
                 _ => br.read(5),
             };
@@ -318,7 +318,7 @@ fn read_side_information(
             let nvq = (hdr.first_vq_band[ch] as usize).min(32);
             for n in 0..nvq {
                 if side.allocation[ch][n] > 0 {
-                    side.transitions[ch][n] = br.huff(book) as u8;
+                    side.transitions[ch][n] = book.decode(br) as u8;
                 }
             }
         }
@@ -586,7 +586,7 @@ pub(crate) fn read_indices<const X96: bool>(
 ) -> Result<IndexCoding, DecodeError> {
     if let Some(book) = books::sample_book(abits, sel) {
         for v in q {
-            *v = br.huff(book);
+            *v = book.decode(br);
         }
         return Ok(IndexCoding::Huffman);
     }

@@ -2,7 +2,6 @@
 //! Tables 6-1, 6-4, 6-8, 6-9, 6-10).
 
 use crate::DecodeError;
-use crate::bits::BitReader;
 use crate::books;
 use crate::header::read_quantizer_selectors;
 use crate::subframe::{
@@ -11,6 +10,7 @@ use crate::subframe::{
     write_samples,
 };
 use crate::tables::{STEP_LOSSLESS, STEP_LOSSY};
+use triergon_bitstream::CachedBitReader as BitReader;
 
 /// SYNC96 (Table 6-1).
 pub(crate) const X96_SYNC: u32 = 0x1D95_F262;
@@ -227,7 +227,7 @@ fn read_side_information(
                 } else {
                     books::ABITS96_BOOKS_LO[sel]
                 };
-                sum += br.huff(book);
+                sum += book.decode(br);
                 sum
             } else if h.highres {
                 br.read(4) as i32

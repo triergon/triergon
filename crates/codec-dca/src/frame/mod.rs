@@ -6,13 +6,13 @@ mod synthesis;
 
 use std::sync::LazyLock;
 
-use crate::bits::BitReader;
 use crate::compat::ffmpeg::Policy;
 use crate::header::{ArrangementMode, ExtensionAudio, FrameHeader, LfeInterpolation, SetHeader};
 use crate::lfe::{Lfe2x, LfeFir, LfeState};
 use crate::qmf::{Qmf, QmfState};
 use crate::subframe::{self, SideInfo, SubBuf, SubframeParams};
 use crate::{AudioFrame, DecodeError, Speaker, tables, x96};
+use triergon_bitstream::CachedBitReader as BitReader;
 use triergon_codec::{Budget, BudgetVec, Charged, Error, Reservation};
 
 /// Maximum coded primary channels (core 5 + extension channels).
@@ -363,12 +363,7 @@ impl FrameDecoder {
             return Err(DecodeError::Invalid("frame shorter than FSIZE"));
         }
         let frame = &data[..h.frame_bytes];
-        let mut br = {
-            let pos = br.position();
-            let mut b = BitReader::new(frame);
-            b.seek(pos);
-            b
-        };
+        let mut br = BitReader::at(frame, br.position());
         let speakers = audio_mode_speakers(h.audio_mode).ok_or(DecodeError::Unsupported(
             "AMODE above 9 (more than 5 core channels)",
         ))?;
@@ -482,8 +477,7 @@ impl FrameDecoder {
         band_counts: &mut [u8; 8],
     ) -> Result<(), DecodeError> {
         let (h, set) = (&f.h, &f.set);
-        let mut xb = BitReader::new(f.data);
-        xb.seek(pos + 32 + 10 + 4);
+        let mut xb = BitReader::at(f.data, pos + 32 + 10 + 4);
         let xset = SetHeader::parse(&mut xb, h.crc_present)?;
         if xset.channels != 1 {
             return Err(DecodeError::Unsupported("XCh with more than one channel"));
@@ -529,8 +523,7 @@ impl X96Decoder {
         policy: Policy,
     ) -> Result<Option<X96Frame<'_>>, DecodeError> {
         let (h, set) = (&f.h, &f.set);
-        let mut xb = BitReader::new(f.data);
-        xb.seek(pos + 32);
+        let mut xb = BitReader::at(f.data, pos + 32);
         let Some(xh) = x96::X96Header::parse(&mut xb, set.channels, h.crc_present)? else {
             return Ok(None);
         };
@@ -633,8 +626,7 @@ fn aligned_syncs(
 /// streams, XChFSIZE) bytes.
 fn find_xch(frame: &[u8], from_bit: usize) -> Option<usize> {
     aligned_syncs(frame, from_bit, XCH_SYNC, 8).find(|&p| {
-        let mut b = BitReader::new(frame);
-        b.seek(p + 32);
+        let mut b = BitReader::at(frame, p + 32);
         let fs = b.read(10) as usize;
         let dist = frame.len() - p / 8;
         dist == fs + 1 || dist == fs
@@ -644,8 +636,7 @@ fn find_xch(frame: &[u8], from_bit: usize) -> Option<usize> {
 /// The X96 sync (SYNC96) whose distance to the frame end is FSIZE96 bytes.
 fn find_x96(frame: &[u8], from_bit: usize) -> Option<usize> {
     aligned_syncs(frame, from_bit, x96::X96_SYNC, 8).find(|&p| {
-        let mut b = BitReader::new(frame);
-        b.seek(p + 32);
+        let mut b = BitReader::at(frame, p + 32);
         let fsize96 = b.read(12) as usize + 1;
         frame.len() - p / 8 == fsize96
     })

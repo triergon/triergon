@@ -2,7 +2,7 @@
 //! coding header shared by the core and the XCh channel set (Tables 5-21 and 6-18).
 
 use crate::DecodeError;
-use crate::bits::BitReader;
+use triergon_bitstream::CachedBitReader as BitReader;
 
 /// Core sampling frequencies, Table 5-5 (0 = invalid).
 const SFREQ_HZ: [u32; 16] = [

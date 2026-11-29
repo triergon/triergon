@@ -1,5 +1,7 @@
 //! Codebook selection (ETSI TS 102 114 Tables 5-23..5-26, 6-6..6-8).
 
+use triergon_bitstream::CachedBitReader;
+
 use crate::tables::{
     HUFF_A3, HUFF_A4, HUFF_A5, HUFF_A7, HUFF_A9, HUFF_A12, HUFF_A13, HUFF_A17, HUFF_A25, HUFF_A33,
     HUFF_A65, HUFF_A129, HUFF_B4, HUFF_B5, HUFF_B7, HUFF_B9, HUFF_B12, HUFF_B13, HUFF_B17,
@@ -9,6 +11,25 @@ use crate::tables::{
     HUFF_E129, HUFF_F17, HUFF_F25, HUFF_F33, HUFF_F65, HUFF_F129, HUFF_G17, HUFF_G25, HUFF_G33,
     HUFF_G65, HUFF_G129, HUFF_SA129, HUFF_SB129, HUFF_SC129, HUFF_SD129, HUFF_SE129, HuffBook,
 };
+
+impl HuffBook {
+    /// Decode one symbol from a two-level Huffman lookup table.
+    #[inline]
+    pub(crate) fn decode(&self, reader: &mut CachedBitReader<'_>) -> i32 {
+        let w = reader.peek32();
+        let pb = self.primary_bits;
+        let (sym, len) = self.lut[(w >> (32 - pb)) as usize];
+        if len > 0 {
+            reader.skip(len as usize);
+            return i32::from(sym);
+        }
+        let sb = (-len) as u32;
+        let idx = ((w << pb) >> (32 - sb)) as usize + sym as usize;
+        let (sym2, len2) = self.lut[idx];
+        reader.skip(len2 as usize);
+        i32::from(sym2)
+    }
+}
 
 /// THUFF -> TMODE codebook (Table 5-23).
 pub(crate) static TMODE_BOOKS: [&HuffBook; 4] = [&HUFF_A4, &HUFF_B4, &HUFF_C4, &HUFF_D4];
