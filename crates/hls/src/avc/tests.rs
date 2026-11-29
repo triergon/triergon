@@ -2,10 +2,7 @@ use super::*;
 use crate::pes_fixture::{self, PesFixture};
 use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
-use triergon_mpegts::{
-    AssemblyStep, ParseLimits, SourceEpochs,
-    compat::pes::{DemuxObserver, DemuxScope},
-};
+use triergon_mpegts::{AssemblyStep, SourceEpochs, compat::pes::DemuxScope};
 
 const DELIMITER: &[u8] = &[0, 0, 0, 1, 9, 0xf0];
 // RBSP prefixes from the authored bframes-multislice fixture.
@@ -57,15 +54,9 @@ fn push_span(reader: &mut AvcTsReader, bytes: &[u8]) {
         entity: SOURCE,
         epochs: EPOCHS,
     };
-    let observer = DemuxObserver::new_registered(
-        scope,
-        RegisteredCarriage::Avc,
-        reader.pool.clone(),
-        ParseLimits::default(),
-    )
-    .unwrap();
     let (mut packet, clock) =
-        PesFixture::new(reader.pool.clone(), scope, observer).packet(bytes, None, None);
+        PesFixture::registered(reader.pool.clone(), scope, RegisteredCarriage::Avc)
+            .packet(bytes, None, None);
     assert!(reader.push(&mut packet, &clock).unwrap());
 }
 

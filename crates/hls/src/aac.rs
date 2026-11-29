@@ -521,11 +521,7 @@ mod tests {
     use triergon_mpegts::compat::pes::DemuxPayloadKind;
     use triergon_mpegts::compat::pes::{CompactDemuxPacket, DemuxPacket};
     use triergon_mpegts::pes::stream_id;
-    use triergon_mpegts::{
-        ParseLimits, SourceEpochs,
-        compat::pes::{DemuxObserver, DemuxScope},
-        psi::stream_type,
-    };
+    use triergon_mpegts::{SourceEpochs, compat::pes::DemuxScope, psi::stream_type};
 
     const TRACK: TrackKey = TrackKey::Ts {
         program: 1,
@@ -552,14 +548,7 @@ mod tests {
             entity: SOURCE,
             epochs: EPOCHS,
         };
-        let observer = DemuxObserver::new_registered(
-            scope,
-            RegisteredCarriage::AacAdts,
-            pool.clone(),
-            ParseLimits::default(),
-        )
-        .unwrap();
-        PesFixture::new(pool, scope, observer)
+        PesFixture::registered(pool, scope, RegisteredCarriage::AacAdts)
     }
 
     impl PesFixture {

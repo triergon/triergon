@@ -1,10 +1,11 @@
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Result, WorkBudget};
 use triergon_mpegts::compat::pes::{
-    DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxTimeView, SourceContext,
+    DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxTimeView, RegisteredCarriage,
+    SourceContext,
 };
 use triergon_mpegts::transport::parse_transport;
-use triergon_mpegts::{AssemblyStep, PacketFormat};
+use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits};
 
 const PAYLOAD_BYTES: usize = 184;
 const CARRIER_BYTES: usize = 188;
@@ -18,6 +19,17 @@ pub(crate) struct PesFixture {
 }
 
 impl PesFixture {
+    pub(crate) fn registered(
+        pool: Budget,
+        scope: DemuxScope,
+        carriage: RegisteredCarriage,
+    ) -> Self {
+        let observer =
+            DemuxObserver::new_registered(scope, carriage, pool.clone(), ParseLimits::default())
+                .unwrap();
+        Self::new(pool, scope, observer)
+    }
+
     pub(crate) fn new(pool: Budget, scope: DemuxScope, observer: DemuxObserver) -> Self {
         Self {
             pool,

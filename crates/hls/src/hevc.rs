@@ -489,11 +489,7 @@ mod tests {
     use super::*;
     use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_mpegts::pes::stream_id;
-    use triergon_mpegts::{
-        ParseLimits, SourceEpochs,
-        compat::pes::{DemuxObserver, DemuxScope},
-        psi::stream_type,
-    };
+    use triergon_mpegts::{SourceEpochs, compat::pes::DemuxScope, psi::stream_type};
 
     static NO: AtomicBool = AtomicBool::new(false);
     const SOURCE: SourceId = SourceId(5);
@@ -524,14 +520,7 @@ mod tests {
             entity: SOURCE,
             epochs: EPOCHS,
         };
-        let observer = DemuxObserver::new_registered(
-            scope,
-            RegisteredCarriage::Hevc,
-            pool.clone(),
-            ParseLimits::default(),
-        )
-        .unwrap();
-        PesFixture::new(pool, scope, observer)
+        PesFixture::registered(pool, scope, RegisteredCarriage::Hevc)
     }
 
     impl PesFixture {
