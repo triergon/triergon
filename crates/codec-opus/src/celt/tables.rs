@@ -184,8 +184,10 @@ pub(super) const WINDOW: [f32; 120] = {
     let mut window = [0.0; 120];
     let mut index = 0;
     while index < window.len() {
-        let inner = window_sine(FRAC_PI_2 * (index as f64 + 0.5) / window.len() as f64);
-        let value = window_sine(FRAC_PI_2 * inner * inner);
+        let inner = crate::const_math::sine_first_quadrant(
+            FRAC_PI_2 * (index as f64 + 0.5) / window.len() as f64,
+        );
+        let value = crate::const_math::sine_first_quadrant(FRAC_PI_2 * inner * inner);
         // Round to eight significant decimal digits before conversion to f32.
         let mut scale = 1e7;
         while value * scale < 1e7 {
@@ -196,19 +198,6 @@ pub(super) const WINDOW: [f32; 120] = {
     }
     window
 };
-
-/// Sine on [0, pi/2] to the precision needed for the window's decimal rounding.
-const fn window_sine(x: f64) -> f64 {
-    let mut term = x;
-    let mut sum = term;
-    let mut k = 1;
-    while k < 10 {
-        term *= -x * x / ((2 * k) * (2 * k + 1)) as f64;
-        sum += term;
-        k += 1;
-    }
-    sum
-}
 
 /// `8 * log2(n)` rounded, for intensity-stereo signalling over `n` bands.
 pub(super) const LOG2_FRAC: [u8; 24] = [

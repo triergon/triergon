@@ -146,113 +146,59 @@ fn filter(bandwidth: Bandwidth) -> (&'static [[f32; TAPS]], usize) {
     }
 }
 
-// A phase and its complement have the same taps in reverse order.
-const fn mirror<const N: usize>(taps: [f32; N]) -> [f32; N] {
-    let mut result = [0.0; N];
-    let mut i = 0;
-    while i < N {
-        result[i] = taps[N - 1 - i];
-        i += 1;
+/// Phase `p`, tap `i` weights input `n - 7 + i` for output `n + p / PHASES`.
+const fn interpolator<const PHASES: usize>() -> [[f32; TAPS]; PHASES] {
+    use core::f64::consts::PI;
+    const KAISER_BETA_SQUARED_OVER_FOUR: f64 = 20.25;
+    const KAISER_SCALE: f64 = bessel_i0(KAISER_BETA_SQUARED_OVER_FOUR);
+    let mut coefficients = [[0.0; TAPS]; PHASES];
+    coefficients[0][BEFORE] = 1.0;
+    let mut phase = 1;
+    while phase < PHASES {
+        let angle_phase = if phase <= PHASES / 2 {
+            phase
+        } else {
+            PHASES - phase
+        };
+        let numerator =
+            crate::const_math::sine_first_quadrant(PI * angle_phase as f64 / PHASES as f64);
+        let mut tap = 0;
+        while tap < TAPS {
+            let offset = tap as i32 - BEFORE as i32;
+            let t = offset as f64 - phase as f64 / PHASES as f64;
+            // sin(pi * (offset - phase / PHASES)), using a first-quadrant argument.
+            let sine = if offset & 1 == 0 {
+                -numerator
+            } else {
+                numerator
+            };
+            let radius = t / (TAPS / 2) as f64;
+            let window =
+                bessel_i0(KAISER_BETA_SQUARED_OVER_FOUR * (1.0 - radius * radius)) / KAISER_SCALE;
+            coefficients[phase][tap] = (sine / (PI * t) * window) as f32;
+            tap += 1;
+        }
+        phase += 1;
     }
-    result
+    coefficients
 }
 
-const PHASE_ZERO: [f32; TAPS] = {
-    let mut taps = [0.0; TAPS];
-    taps[BEFORE] = 1.0;
-    taps
-};
-
-const PHASE_SIXTH: [f32; TAPS] = [
-    -0.00022941311,
-    0.0012447803,
-    -0.0042160847,
-    0.011106638,
-    -0.0251817,
-    0.053516205,
-    -0.124593325,
-    0.95317286,
-    0.18237269,
-    -0.06927932,
-    0.03244909,
-    -0.014777331,
-    0.0059519038,
-    -0.0019397057,
-    0.00043643618,
-    -3.7646263e-05,
-];
-const PHASE_QUARTER: [f32; TAPS] = [
-    -0.00027125436,
-    0.0015643511,
-    -0.0054477905,
-    0.014588848,
-    -0.03338973,
-    0.07105826,
-    -0.16225058,
-    0.89659345,
-    0.2891,
-    -0.10474362,
-    0.04885559,
-    -0.02239435,
-    0.00914069,
-    -0.0030452232,
-    0.00071419304,
-    -7.1491486e-05,
-];
-const PHASE_THIRD: [f32; TAPS] = [
-    -0.00027521176,
-    0.0016971113,
-    -0.006085474,
-    0.016577573,
-    -0.038321458,
-    0.08173757,
-    -0.18362376,
-    0.8209227,
-    0.40147382,
-    -0.13732189,
-    0.06369109,
-    -0.02936703,
-    0.01214038,
-    -0.004130719,
-    0.0010071687,
-    -0.00011422389,
-];
-const PHASE_HALF: [f32; TAPS] = {
-    let leading = [
-        -0.00021090313,
-        0.0015215348,
-        -0.0058127423,
-        0.016421385,
-        -0.03878866,
-        0.08330598,
-        -0.18257746,
-        0.6261479,
-    ];
-    let trailing = mirror(leading);
-    let mut taps = [0.0; TAPS];
-    let mut i = 0;
-    while i < TAPS / 2 {
-        taps[i] = leading[i];
-        taps[TAPS / 2 + i] = trailing[i];
-        i += 1;
+/// Modified Bessel function I0(x) with the series parameter x squared over four.
+const fn bessel_i0(x2_over_4: f64) -> f64 {
+    let mut term = 1.0;
+    let mut sum = term;
+    let mut k = 1;
+    while k < 28 {
+        term *= x2_over_4 / (k * k) as f64;
+        sum += term;
+        k += 1;
     }
-    taps
-};
+    sum
+}
 
-/// Phase `p`, tap `i` weights input `n - 7 + i` for output `n + p / 6`.
-const INTERPOLATION_NB: [[f32; TAPS]; 6] = [
-    PHASE_ZERO,
-    PHASE_SIXTH,
-    PHASE_THIRD,
-    PHASE_HALF,
-    mirror(PHASE_THIRD),
-    mirror(PHASE_SIXTH),
-];
-
-const INTERPOLATION_MB: [[f32; TAPS]; 4] =
-    [PHASE_ZERO, PHASE_QUARTER, PHASE_HALF, mirror(PHASE_QUARTER)];
-
-const INTERPOLATION_WB: [[f32; TAPS]; 3] = [PHASE_ZERO, PHASE_THIRD, mirror(PHASE_THIRD)];
+const INTERPOLATION_NB: [[f32; TAPS]; 6] = interpolator();
+const INTERPOLATION_MB: [[f32; TAPS]; 4] = interpolator();
+const INTERPOLATION_WB: [[f32; TAPS]; 3] = interpolator();
 
 #[cfg(test)]
 mod tests {

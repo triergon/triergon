@@ -12,6 +12,7 @@
 
 mod celt;
 pub mod compat;
+mod const_math;
 mod multistream;
 mod packet;
 mod range;
