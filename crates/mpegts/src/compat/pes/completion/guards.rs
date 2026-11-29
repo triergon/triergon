@@ -229,23 +229,6 @@ fn opaque_pmt_descriptors_remain_original_control_bytes() {
 }
 
 #[test]
-fn rejected_transport_and_malformed_pes_cannot_confirm_no_media() {
-    for data in [
-        fixture!("transport-afc-reserved.ts").as_slice(),
-        fixture!("transport-adaptation-overrun.ts").as_slice(),
-        fixture!("pes-optional-header-overrun.ts").as_slice(),
-        fixture!("pes-start-prefix-invalid.ts").as_slice(),
-    ] {
-        let b = Budget::new(8 * 1024 * 1024).unwrap();
-        let mut run = source(data, &b);
-        let mut completion = view(&b);
-        let admitted = all(&mut completion, &mut run);
-        assert!(admitted.is_err() || finish(&mut completion, &mut run.input).is_err());
-        assert!(completion.confirmation().is_none());
-    }
-}
-
-#[test]
 fn storage_pressure_cannot_become_a_no_media_confirmation() {
     let (b, run, mut completion) = bad_crc_view();
     let (event, context, _) = first_event(&run);
@@ -406,64 +389,69 @@ fn actual_nonempty_source_pes_requires_real_scoped_observer() {
     assert!(finish(&mut v, &mut run.input).is_err());
 }
 
-fn assert_unconfirmed_after_end(data: &[u8]) {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let (mut v, mut run) = admitted(data, &b);
-    assert!(finish(&mut v, &mut run.input).is_err());
+#[test]
+fn admitted_carriers_without_a_control_only_proof_fail_completion() {
+    for (case, data) in [
+        (
+            "unknown PES PID",
+            fixture!("packet-completion-v1/unknown-pid-pes-after-pat-control.ts").as_slice(),
+        ),
+        (
+            "unknown continuation",
+            fixture!("packet-completion-v1/unknown-pid-continuation-after-control.ts").as_slice(),
+        ),
+        (
+            "media after inactive PAT",
+            fixture!("packet-completion-v1/inactive-pat-then-unrouted-pes.ts").as_slice(),
+        ),
+        (
+            "unfinished PMT",
+            fixture!("packet-completion-v1/pmt-control-truncated-section.ts").as_slice(),
+        ),
+        (
+            "physical truncated tail",
+            fixture!("packet-completion-v1/physical-truncated-tail.ts").as_slice(),
+        ),
+    ] {
+        let budget = Budget::new(8 * 1024 * 1024).unwrap();
+        let (mut completion, mut run) = admitted(data, &budget);
+        assert!(finish(&mut completion, &mut run.input).is_err(), "{case}");
+        assert!(completion.confirmation().is_none(), "{case}");
+    }
 }
 
 #[test]
-fn unknown_pes_pid_does_not_select_empty_fallback() {
-    let data = fixture!("packet-completion-v1/unknown-pid-pes-after-pat-control.ts");
-    assert_unconfirmed_after_end(data);
+fn pmt_pid_requires_an_actual_control_section_start() {
+    for data in [
+        fixture!("packet-completion-v1/pes-on-declared-pmt-pid.ts").as_slice(),
+        fixture!("packet-completion-v1/unanchored-pmt-control.ts").as_slice(),
+    ] {
+        let budget = Budget::new(8 * 1024 * 1024).unwrap();
+        let mut run = source(data, &budget);
+        let mut completion = view(&budget);
+        assert!(all(&mut completion, &mut run).is_err());
+        assert!(completion.confirmation().is_none());
+    }
 }
+
 #[test]
-fn unknown_continuation_without_pusi_is_still_uncertainty() {
-    let data = fixture!("packet-completion-v1/unknown-pid-continuation-after-control.ts");
-    assert_unconfirmed_after_end(data);
+fn rejected_transport_and_malformed_pes_cannot_confirm_no_media() {
+    for data in [
+        fixture!("transport-afc-reserved.ts").as_slice(),
+        fixture!("transport-adaptation-overrun.ts").as_slice(),
+        fixture!("pes-optional-header-overrun.ts").as_slice(),
+        fixture!("pes-start-prefix-invalid.ts").as_slice(),
+        fixture!("packet-completion-v1/tei-rejected-control.ts").as_slice(),
+    ] {
+        let budget = Budget::new(8 * 1024 * 1024).unwrap();
+        let mut run = source(data, &budget);
+        let mut completion = view(&budget);
+        let admission = all(&mut completion, &mut run);
+        assert!(admission.is_err() || finish(&mut completion, &mut run.input).is_err());
+        assert!(completion.confirmation().is_none());
+    }
 }
-#[test]
-fn later_media_after_inactive_pat_is_not_dropped_as_control() {
-    let data = fixture!("packet-completion-v1/inactive-pat-then-unrouted-pes.ts");
-    assert_unconfirmed_after_end(data);
-}
-#[test]
-fn pes_signature_on_control_pid_is_an_explicit_refusal() {
-    let data = fixture!("packet-completion-v1/pes-on-declared-pmt-pid.ts");
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    assert!(all(&mut v, &mut run).is_err());
-    assert!(v.confirmation().is_none());
-}
-#[test]
-fn pmt_continuation_requires_its_actual_start() {
-    let data = fixture!("packet-completion-v1/unanchored-pmt-control.ts");
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    assert!(all(&mut v, &mut run).is_err());
-}
-#[test]
-fn incomplete_pmt_control_section_is_not_complete_empty() {
-    let data = fixture!("packet-completion-v1/pmt-control-truncated-section.ts");
-    assert_unconfirmed_after_end(data);
-}
-#[test]
-fn physical_truncated_tail_is_not_eof_coverage() {
-    let data = fixture!("packet-completion-v1/physical-truncated-tail.ts");
-    assert_unconfirmed_after_end(data);
-}
-#[test]
-fn rejected_unreadable_transport_is_not_control_only() {
-    let data = fixture!("packet-completion-v1/tei-rejected-control.ts");
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    let admission = all(&mut v, &mut run);
-    assert!(admission.is_err() || finish(&mut v, &mut run.input).is_err());
-    assert!(v.confirmation().is_none());
-}
+
 #[test]
 fn later_transport_failure_with_same_eof_token_remains_failure() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
