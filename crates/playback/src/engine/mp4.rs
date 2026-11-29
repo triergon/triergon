@@ -310,15 +310,12 @@ impl Mp4Engine {
         state.poll(&mut continuation, w, c)
     }
 
-    fn poll_unavailable_first(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<EngineStep> {
-        let start = self
-            .plan
-            .unavailable_first
-            .as_ref()
-            .ok_or(Error::Invalid("missing first sample declaration"))?
-            .sample
-            .range
-            .start;
+    fn poll_unavailable_first(
+        &mut self,
+        start: u64,
+        w: &mut WorkBudget,
+        c: &AtomicBool,
+    ) -> Result<EngineStep> {
         let within_source = if self.plan.demux_recovery {
             Error::Invalid("first demux sample starts before the physical end of the source")
         } else {
@@ -496,8 +493,8 @@ impl Mp4Engine {
             self.input.read_into(&mut [], w, c)?;
             return Ok(EngineStep::End);
         }
-        if self.plan.unavailable_first.is_some() {
-            return self.poll_unavailable_first(w, c);
+        if let Some(row) = &self.plan.unavailable_first {
+            return self.poll_unavailable_first(row.sample.range.start, w, c);
         }
         if let Some((packet, remaining)) = self.empty_run
             && self.front_boundary == Some(packet.boundary)
