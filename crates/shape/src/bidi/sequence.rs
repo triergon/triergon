@@ -285,14 +285,12 @@ fn strong_ahead(
     work: &mut WorkBudget,
 ) -> Result<bool> {
     let (depth, level) = (paragraph.depths[at], levels[at]);
-    let mut found = false;
-    let mut steps = 0;
     for next in at..types.len() {
+        charge(work, 1)?;
         let class = types[next];
         if class == BidiClass::Bn && next < paragraph.explicit_end {
             continue;
         }
-        steps += 1;
         if paragraph.depths[next] != depth || levels[next] != level {
             break;
         }
@@ -300,12 +298,10 @@ fn strong_ahead(
             class,
             BidiClass::L | BidiClass::R | BidiClass::Al | BidiClass::En | BidiClass::An
         ) {
-            found = true;
-            break;
+            return Ok(true);
         }
     }
-    charge(work, steps)?;
-    Ok(found)
+    Ok(false)
 }
 
 /// `vector` at `len` elements, filled with `value` only where it grows.
@@ -438,4 +434,34 @@ fn sequences(
         sequence.len += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use triergon_core::Error;
+
+    #[test]
+    fn removed_formatting_characters_still_cost_lookahead_work() {
+        let types = [BidiClass::Bn, BidiClass::Bn, BidiClass::L];
+        let levels = [Level(0); 3];
+        let paragraph = Paragraph {
+            classes: &types,
+            brackets: None,
+            partner: &[],
+            level: 0,
+            depths: &[0; 3],
+            explicit_end: 3,
+        };
+        let mut work = WorkBudget::new(2);
+        assert!(matches!(
+            strong_ahead(&paragraph, &types, &levels, 0, &mut work),
+            Err(Error::Policy(_)),
+        ));
+        let mut work = WorkBudget::new(3);
+        assert_eq!(
+            strong_ahead(&paragraph, &types, &levels, 0, &mut work),
+            Ok(true)
+        );
+    }
 }

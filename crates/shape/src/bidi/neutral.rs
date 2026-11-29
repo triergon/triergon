@@ -307,21 +307,15 @@ fn pair_direction(
     }
     // N0c: the brackets take the opposite direction where the context before
     // them has it, else the embedding direction.
-    let mut before = None;
-    let mut looked = 0;
     for at in (0..open).rev() {
-        looked += 1;
-        if depths[at] != depth || types[at] == BidiClass::Bn {
-            continue;
-        }
-        if let Some(rtl) = types[at].strong_rtl() {
-            before = Some(rtl);
-            break;
+        charge(work, 1)?;
+        if depths[at] == depth
+            && let Some(rtl) = types[at].strong_rtl()
+        {
+            return Ok(Some(rtl));
         }
     }
-    charge(work, looked)?;
-    let opposite = before == Some(!embedding);
-    Ok(Some(if opposite { !embedding } else { embedding }))
+    Ok(Some(embedding))
 }
 
 /// The class a neutral stretch compares on one side of it in N1: L, or R for

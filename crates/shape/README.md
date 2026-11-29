@@ -201,7 +201,8 @@ HarfBuzz's 64 levels, is `Error::Policy`.
 Bidi resolution and line reordering run under `bidi::Limits`: each paragraph a
 `Resolver` resolves and each line `reorder_line` reorders may spend
 `work_per_char` units per character (default 4096), and at least `minimum_work`
-(default 65536); running out is `Error::Policy`. Paragraphs are limited to 2³²
+(default 65536). A lookahead charges each character it examines, including
+formatting characters removed by the bidi rules. Running out is `Error::Policy`. Paragraphs are limited to 2³²
 characters.
 
 ## Conformance
