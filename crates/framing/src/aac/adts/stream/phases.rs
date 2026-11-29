@@ -74,17 +74,11 @@ impl AacAdtsStreamReader {
             if !work.try_charge(1) {
                 return Ok(YIELD);
             }
-            match self.probe_bound(cancel)? {
-                Step::End(_) => {
-                    self.fragment_prefix()?;
-                    return Ok(NEXT);
-                }
-                Step::NeedInput(r) => return Ok(Flow::Break(Step::NeedInput(r))),
-                Step::Yield => return Err(self.packet_limit()),
-                Step::Ready(_) => {
-                    return Err(Error::Invalid("zero-work bound probe consumed input"));
-                }
+            if let Some(request) = self.probe_bound(cancel)? {
+                return Ok(Flow::Break(Step::NeedInput(request)));
             }
+            self.fragment_prefix()?;
+            return Ok(NEXT);
         }
         let cursor = self.input.cursor()?;
         let end = if self.mode.carrier() {
@@ -92,12 +86,9 @@ impl AacAdtsStreamReader {
         } else {
             7
         };
-        match cursor.read_into(&mut self.prefix[self.used..end], work, cancel)? {
+        match cursor.read_nonempty(&mut self.prefix[self.used..end], work, cancel)? {
             Step::Ready(n) => {
-                if n == 0 {
-                    return Err(Error::Invalid("zero ADTS prefix read"));
-                }
-                self.used = self.used.checked_add(n).ok_or(Error::Overflow)?;
+                self.used += n.get();
             }
             Step::NeedInput(r) => return Ok(Flow::Break(Step::NeedInput(r))),
             Step::Yield => return Ok(YIELD),
@@ -228,18 +219,10 @@ impl AacAdtsStreamReader {
                 if !work.try_charge(1) {
                     return Ok(YIELD);
                 }
-                match self.probe_bound(cancel)? {
-                    Step::End(_) => {
-                        self.eof_fragment = true;
-                        self.phase = Phase::Freeze;
-                        return Ok(NEXT);
-                    }
-                    Step::NeedInput(r) => return Ok(Flow::Break(Step::NeedInput(r))),
-                    Step::Yield => return Err(self.packet_limit()),
-                    Step::Ready(_) => {
-                        return Err(Error::Invalid("zero-work bound probe consumed input"));
-                    }
+                if let Some(request) = self.probe_bound(cancel)? {
+                    return Ok(Flow::Break(Step::NeedInput(request)));
                 }
+                self.eof_fragment = true;
             }
             self.phase = Phase::Freeze;
             return Ok(NEXT);
@@ -262,9 +245,7 @@ impl AacAdtsStreamReader {
         };
         match cursor.read_append(buffer, maximum, work, cancel)? {
             Step::Ready(n) => {
-                if n == 0 {
-                    return Err(Error::Invalid("zero ADTS body read"));
-                }
+                debug_assert!(n > 0);
                 if scanning {
                     self.phase = Phase::ScanCheck;
                 }

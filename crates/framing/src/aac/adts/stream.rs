@@ -5,7 +5,7 @@ mod phases;
 use super::carrier::AacAdtsCarrier;
 use super::{AacAdtsFrame, AacAdtsHeader};
 use crate::{ReaderInput, retryable};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
     SourceCapabilities, SourceFailure, SourceId, Step, WorkBudget,
@@ -375,20 +375,25 @@ impl AacAdtsStreamReader {
         self.phase = Phase::ReserveHeader;
         Ok(())
     }
-    // A zero-work read distinguishes an actual shared-cursor End from starvation
-    // and buffered bytes without consuming a byte beyond the configured bound.
-    fn probe_bound(&mut self, cancel: &AtomicBool) -> Result<Step<usize>> {
-        self.cursor_mut()?
-            .read_into(&mut [0; 1], &mut WorkBudget::new(0), cancel)
-    }
-    fn packet_limit(&self) -> Error {
-        self.limits
-            .maximum_frame_bytes
+    // At the byte limit, accept an explicit end or request evidence of it.
+    fn probe_bound(&mut self, cancel: &AtomicBool) -> Result<Option<InputRequest>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let maximum = self.limits.maximum_frame_bytes;
+        let cursor = self.cursor_mut()?;
+        if cursor.end_location().is_some() {
+            return Ok(None);
+        }
+        if let Some(request) = cursor.pending_request(cancel)? {
+            return Ok(Some(request));
+        }
+        Err(maximum
             .checked_add(1)
             .map_or(Error::Overflow, |requested| Error::Limit {
                 requested,
-                maximum: self.limits.maximum_frame_bytes,
-            })
+                maximum,
+            }))
     }
     fn minimum(&self, additional: usize) -> Result<usize> {
         let source = match &self.input {
