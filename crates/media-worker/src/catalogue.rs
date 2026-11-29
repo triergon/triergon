@@ -289,7 +289,6 @@ fn target_id(target: Option<Element<'_>>, kind: u64) -> Result<Option<u64>, Erro
         .filter(|v| *v != 0))
 }
 impl<'a> CatalogueView<'a> {
-    /// The catalogue of a reader that has read its segment metadata.
     pub fn new<R: Read>(d: &'a Demuxer<R>) -> Result<Self, Error> {
         let mut this = Self {
             global: Dictionary::default(),
@@ -314,9 +313,7 @@ impl<'a> CatalogueView<'a> {
                 disposition |= DUB;
             }
             let mut tags = Dictionary::default();
-            // The reference's track dictionary omits the language `und` in exactly
-            // that case. The source track keeps it, and later explicit tags can
-            // override it.
+            // Keep explicit language tags even when they override `und`.
             if t.language.as_ref() != "und" {
                 tags.set("language", t.language.as_ref())?;
             }

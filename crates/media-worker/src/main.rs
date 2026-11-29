@@ -79,7 +79,6 @@ fn codec(s: &str) -> &str {
     }
 }
 
-/// The channels and sample rate of an audio track.
 #[inline(always)]
 fn audio_parameters(track: &Track) -> (u64, f64) {
     if track.kind == Track::AUDIO {
@@ -475,7 +474,6 @@ impl View {
         matches!(self, Self::Colour | Self::Catalogue)
     }
 
-    /// The view named by the prefix and the operation that follows.
     fn of(mode: &str) -> (Self, &str) {
         for (prefix, view) in [
             ("codec-", Self::Codec),
@@ -538,8 +536,6 @@ fn entry(args: &[String]) -> Outcome {
 // Every mode below runs out of line, so that the dispatch's frame holds none of
 // their state and the measured `memory` mode's stack only its own operation's.
 
-/// `[VIEW-]trace FILE`, or with `short` (`[VIEW-]trace-short FILE CHUNK`) read
-/// through CHUNK-byte reads.
 #[inline(never)]
 fn traced(data: Vec<u8>, short_words: Option<&[String]>, view: View) -> Outcome {
     let line = match short_words {
@@ -550,8 +546,6 @@ fn traced(data: Vec<u8>, short_words: Option<&[String]>, view: View) -> Outcome 
     Ok(())
 }
 
-/// The source-frame views: `trace-source FILE`, `trace-source-short FILE CHUNK`,
-/// `catalogue-source FILE` and `metadata-source FILE`.
 #[inline(never)]
 fn source(mode: Source, data: Vec<u8>, words: &[String]) -> Outcome {
     match mode {
@@ -574,12 +568,10 @@ fn short<'a>(data: &'a Vec<u8>, words: &[String]) -> Result<Short<Cursor<&'a Vec
     })
 }
 
-/// The seek target in nanoseconds at word `at`.
 fn seek_target(words: &[String], at: usize) -> Result<i64, Error> {
     Ok(words.get(at).ok_or("missing seek target")?.parse()?)
 }
 
-/// `[VIEW-]bench FILE ITERATIONS` and `seek-bench FILE ITERATIONS NS`.
 #[inline(never)]
 fn bench(mut data: Vec<u8>, words: &[String], seek: bool, view: View) -> Outcome {
     let n: u32 = words.first().ok_or("missing iterations")?.parse()?;
@@ -595,9 +587,6 @@ fn bench(mut data: Vec<u8>, words: &[String], seek: bool, view: View) -> Outcome
     Ok(())
 }
 
-/// One operation inside the allocation-window markers: `[VIEW-]memory FILE`,
-/// `seek-memory FILE NS` (`Some(true)`), or `memory-baseline FILE` (`None`),
-/// which runs nothing.
 #[inline(never)]
 fn memory(mut data: Vec<u8>, words: &[String], seek: Option<bool>, view: View) -> Outcome {
     use std::io::Write;
@@ -619,7 +608,6 @@ fn memory(mut data: Vec<u8>, words: &[String], seek: Option<bool>, view: View) -
     Ok(())
 }
 
-/// `seek-trace FILE NS [after-eof]` or `playback-seek-trace FILE NS [after-eof]`.
 #[inline(never)]
 fn seek_trace(data: Vec<u8>, words: &[String], playback: bool) -> Outcome {
     let target = seek_target(words, 0)?;
@@ -638,7 +626,6 @@ fn seek_trace(data: Vec<u8>, words: &[String], playback: bool) -> Outcome {
     Ok(())
 }
 
-/// `inflate FILE [OUTPUT_BYTES [EXPANSION_RATIO [WORK]]]`.
 #[inline(never)]
 fn inflate(data: &[u8], words: &[String]) -> Outcome {
     let limits = triergon_matroska::reference_trace::zlib::InflateLimits {
@@ -655,8 +642,6 @@ fn inflate(data: &[u8], words: &[String]) -> Outcome {
     Ok(())
 }
 
-/// `seek FILE NS`: after the end of file, seek the first video track to the
-/// key frame before NS and print the packet there.
 #[inline(never)]
 fn seek(data: Vec<u8>, words: &[String]) -> Outcome {
     let target: i64 = words.first().ok_or("missing seek time")?.parse()?;
