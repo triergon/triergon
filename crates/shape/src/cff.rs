@@ -573,18 +573,11 @@ impl<'a> Run<'_, 'a, '_> {
         });
     }
 
-    fn line(&mut self, pen: &mut Pen, dx: f64, dy: f64) {
+    fn draw<const N: usize>(&mut self, pen: &mut Pen, deltas: [f64; N]) {
         self.include(pen.x, pen.y);
-        pen.x += dx;
-        pen.y += dy;
-        self.include(pen.x, pen.y);
-    }
-
-    fn curve(&mut self, pen: &mut Pen, d: [f64; 6]) {
-        self.include(pen.x, pen.y);
-        for pair in d.chunks_exact(2) {
-            pen.x += pair[0];
-            pen.y += pair[1];
+        for &[dx, dy] in deltas.as_chunks::<2>().0 {
+            pen.x += dx;
+            pen.y += dy;
             self.include(pen.x, pen.y);
         }
     }
@@ -821,21 +814,21 @@ impl<'a> Run<'_, 'a, '_> {
             }
             Op::RLINETO => {
                 for i in (0..n / 2).map(|i| 2 * i) {
-                    self.line(pen, a[i], a[i + 1]);
+                    self.draw(pen, [a[i], a[i + 1]]);
                 }
             }
             Op::HLINETO | Op::VLINETO => {
                 for (i, &d) in a.iter().enumerate() {
                     if (i % 2 == 0) == (op == Op::HLINETO) {
-                        self.line(pen, d, 0.0);
+                        self.draw(pen, [d, 0.0]);
                     } else {
-                        self.line(pen, 0.0, d);
+                        self.draw(pen, [0.0, d]);
                     }
                 }
             }
             Op::RRCURVETO => {
                 for i in (0..n / 6).map(|i| 6 * i) {
-                    self.curve(
+                    self.draw(
                         pen,
                         [a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5]],
                     );
@@ -852,7 +845,7 @@ impl<'a> Run<'_, 'a, '_> {
                     } else {
                         [other, a[i], a[i + 1], a[i + 2], 0.0, a[i + 3]]
                     };
-                    self.curve(pen, d);
+                    self.draw(pen, d);
                     other = 0.0;
                 }
             }
@@ -876,7 +869,7 @@ impl<'a> Run<'_, 'a, '_> {
                     } else {
                         [0.0, a[i], a[i + 1], a[i + 2], a[i + 3], tail]
                     };
-                    self.curve(pen, d);
+                    self.draw(pen, d);
                 }
             }
             Op::RCURVELINE => {
@@ -885,13 +878,13 @@ impl<'a> Run<'_, 'a, '_> {
                 if n >= 8 {
                     let mut i = 0;
                     while n - i >= 8 {
-                        self.curve(
+                        self.draw(
                             pen,
                             [a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5]],
                         );
                         i += 6;
                     }
-                    self.line(pen, a[i], a[i + 1]);
+                    self.draw(pen, [a[i], a[i + 1]]);
                 }
             }
             Op::RLINECURVE => {
@@ -900,10 +893,10 @@ impl<'a> Run<'_, 'a, '_> {
                 if n >= 8 {
                     let mut i = 0;
                     while n - i >= 8 {
-                        self.line(pen, a[i], a[i + 1]);
+                        self.draw(pen, [a[i], a[i + 1]]);
                         i += 2;
                     }
-                    self.curve(
+                    self.draw(
                         pen,
                         [a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5]],
                     );
@@ -920,17 +913,17 @@ impl<'a> Run<'_, 'a, '_> {
     fn flex(&mut self, pen: &mut Pen, op: Op, a: &[f64]) -> Step<()> {
         match (op, a.len()) {
             (Op::FLEX, 13) => {
-                self.curve(pen, [a[0], a[1], a[2], a[3], a[4], a[5]]);
-                self.curve(pen, [a[6], a[7], a[8], a[9], a[10], a[11]]);
+                self.draw(pen, [a[0], a[1], a[2], a[3], a[4], a[5]]);
+                self.draw(pen, [a[6], a[7], a[8], a[9], a[10], a[11]]);
             }
             (Op::HFLEX, 7) => {
-                self.curve(pen, [a[0], 0.0, a[1], a[2], a[3], 0.0]);
-                self.curve(pen, [a[4], 0.0, a[5], -a[2], a[6], 0.0]);
+                self.draw(pen, [a[0], 0.0, a[1], a[2], a[3], 0.0]);
+                self.draw(pen, [a[4], 0.0, a[5], -a[2], a[6], 0.0]);
             }
             (Op::HFLEX1, 9) => {
-                self.curve(pen, [a[0], a[1], a[2], a[3], a[4], 0.0]);
+                self.draw(pen, [a[0], a[1], a[2], a[3], a[4], 0.0]);
                 let dy = -(a[1] + a[3] + a[7]);
-                self.curve(pen, [a[5], 0.0, a[6], a[7], a[8], dy]);
+                self.draw(pen, [a[5], 0.0, a[6], a[7], a[8], dy]);
             }
             (Op::FLEX1, 11) => {
                 // The last point returns to the start's y or x, whichever
@@ -942,8 +935,8 @@ impl<'a> Run<'_, 'a, '_> {
                 } else {
                     (-dx, a[10])
                 };
-                self.curve(pen, [a[0], a[1], a[2], a[3], a[4], a[5]]);
-                self.curve(pen, [a[6], a[7], a[8], a[9], dx6, dy6]);
+                self.draw(pen, [a[0], a[1], a[2], a[3], a[4], a[5]]);
+                self.draw(pen, [a[6], a[7], a[8], a[9], dx6, dy6]);
             }
             _ => return Err(Fault::Glyph),
         }
