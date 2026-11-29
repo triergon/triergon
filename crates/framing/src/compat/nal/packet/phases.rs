@@ -16,7 +16,7 @@ use crate::{
 };
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Bytes, Error, Result, SourceId, SourceLocation, WorkBudget};
+use triergon_core::{Bytes, Error, Result, WorkBudget};
 
 type Flow = ControlFlow<SlotProgress>;
 const NEXT: Flow = Flow::Continue(());
@@ -844,14 +844,7 @@ impl PacketEmission {
             bytes,
             source,
             configuration,
-            configuration_identity: configuration_identity.unwrap_or((
-                SourceLocation {
-                    source: SourceId(0),
-                    offset: 0,
-                },
-                0,
-            )),
-            has_configuration_identity: configuration_identity.is_some(),
+            configuration_identity,
             configuration_source_refusal,
             packet_source_refusal: state.packet_source_refusal,
             segments: std::mem::replace(&mut state.session.segments, empty_packet_segments()),

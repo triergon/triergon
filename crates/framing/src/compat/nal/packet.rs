@@ -930,10 +930,7 @@ pub struct NalPacketOutput<M = NalPacketFields> {
     bytes: Bytes,
     source: NalPacket<M>,
     configuration: Bytes,
-    // Unwrapped with a presence flag that packs with the one-byte fields: an
-    // `Option` adds eight bytes per output and measured up to +0.12% on HEVC packets.
-    configuration_identity: (SourceLocation, u64),
-    has_configuration_identity: bool,
+    configuration_identity: Option<(SourceLocation, u64)>,
     configuration_source_refusal: NalConfigurationRefusal,
     packet_source_refusal: Option<NalHeaderError>,
     segments: PacketSegmentStorage,
@@ -1072,8 +1069,7 @@ impl<M> NalPacketOutput<M> {
     /// Where the caller says that configuration's record came from, and its
     /// generation there; `None` for passthrough.
     pub fn configuration_source_identity(&self) -> Option<(SourceLocation, u64)> {
-        self.has_configuration_identity
-            .then_some(self.configuration_identity)
+        self.configuration_identity
     }
     /// The output's NAL units in order, each with the source range it is copied
     /// from.
