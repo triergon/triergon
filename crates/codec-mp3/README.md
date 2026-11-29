@@ -66,7 +66,7 @@ Not supported: free-format frames (bit rate index 0), refused as
   applies: FFmpeg skips `encoder_delay + 529` samples at the start and
   `encoder_padding - 529` at the end. A Xing, Info or VBRI frame at the start of a
   file is the reader's to drop, as FFmpeg's demuxer does.
-- CRCs are not checked, as FFmpeg does not by default.
+- The decoder uses `CrcPolicy::Ignore`. Signalled CRCs are reported as unchecked.
 - Bit reservoir: a granule whose data starts before the first byte the stream
   supplied (at the start, or after `reset`) decodes as silence; the rest of the frame
   decodes normally. A frame whose side information FFmpeg refuses (`big_values` above

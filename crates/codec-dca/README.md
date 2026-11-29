@@ -63,7 +63,8 @@ that are missing or skipped.
 - X96 with REVNO 0 or above 8 is ignored and the core is decoded at the core rate.
 - Not applied, as in FFmpeg: dynamic range (RANGE), dialog normalization. TIMES, AUX and
   OCRC are skipped; PSC is read and ignored. Signalled header and side-information CRCs
-  are reported as unchecked.
+  are reported as unchecked under the decoder's fixed `CrcPolicy::Ignore`.
+  ETSI TS 102 114 §5.3 specifies that the core CRCs are read without testing them.
 - Buffers are sized to the stream; there is no steady-state allocation. Subband sample
   rows, the X96 rows and 64-band filter bank, synthesis scratch, the normalization buffer
   of 14-bit and little-endian packings and the output frame are charged to the decoder's

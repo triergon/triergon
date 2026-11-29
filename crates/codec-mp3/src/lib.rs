@@ -67,6 +67,9 @@ impl Default for Decoder {
 }
 
 impl Decoder {
+    /// Signalled CRCs are reported as unchecked.
+    pub const CRC_POLICY: triergon_codec::CrcPolicy = triergon_codec::CrcPolicy::Ignore;
+
     /// A decoder with a pool of the default limit.
     pub fn new() -> Self {
         #[expect(

@@ -166,6 +166,19 @@ pub enum SurroundEncoding {
     ProLogicII,
 }
 
+/// Handling of a codec's selectable CRC checks.
+/// Each decoder states which policies it supports and which one it uses by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CrcPolicy {
+    /// Leaves selectable CRCs unchecked.
+    Ignore = 2,
+    /// Checks CRCs and reports a mismatch with the decoded output.
+    Report = 0,
+    /// Refuses an access unit whose checked CRC fails.
+    Reject = 1,
+}
+
 /// Conditions encountered while producing audio for one or more access units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Concealment(u16);
