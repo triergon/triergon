@@ -272,7 +272,8 @@ pub(super) fn apply_fade(colour: Rgba, fade: i32) -> Rgba {
     }
     let a = u64::from(colour.0 & 0xff);
     let fade = u64::from(fade.unsigned_abs());
-    let faded = a - (a * fade + 0x7f) / 0xff + fade;
+    // A fade above 255 takes more than `a`: add it before subtracting.
+    let faded = a + fade - (a * fade + 0x7f) / 0xff;
     Rgba((colour.0 & 0xffff_ff00) | (faded as u32 & 0xff))
 }
 

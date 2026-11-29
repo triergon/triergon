@@ -245,6 +245,28 @@ fn caches_without_room_keep_what_the_last_frame_shows() {
 /// while the renderer draws on, and one kept after the renderer is gone
 /// still shows its pixels.
 #[test]
+fn a_fade_alpha_above_255_keeps_the_low_byte_of_the_faded_alpha() {
+    // `\fade` takes any integer alpha. The back colour's alpha 128 faded by
+    // 300 is 128 + 300 - (128 * 300 + 127) / 255 = 277; alpha 0 gives 300.
+    let budget = Budget::new(64 << 20).unwrap();
+    let mut renderer = renderer(&budget);
+    let script = script(
+        &budget,
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\fade(300,300,300,0,0,0,0)}ABC\n",
+    );
+    let images = renderer.render(&script, milliseconds(1000)).unwrap().images;
+    let alphas: Vec<(ImageKind, u8)> = images.iter().map(|i| (i.kind, i.colour.a())).collect();
+    assert_eq!(
+        alphas,
+        [
+            (ImageKind::Shadow, 21),
+            (ImageKind::Border, 44),
+            (ImageKind::Fill, 44)
+        ]
+    );
+}
+
+#[test]
 fn images_outlive_the_renderer_and_move_between_threads() {
     let budget = Budget::new(64 << 20).unwrap();
     let fonts = Fonts {
