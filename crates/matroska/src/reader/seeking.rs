@@ -788,12 +788,7 @@ impl Operation {
                             .is_some_and(|configuration| !configuration.has_codec_states());
                     scan.cluster_configuration = None;
                     scan.best_configuration = None;
-                    stream
-                        .envelope
-                        .begin_internal_cluster_range(first, scan.policy.start)?;
-                    stream.state = State::Envelope;
-                    stream.cluster_time = None;
-                    stream.last_location = None;
+                    stream.restart_cluster(first, scan.policy.start)?;
                     let spent = scan
                         .prior_bytes
                         .checked_add(self.metadata_bytes)
