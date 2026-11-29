@@ -266,6 +266,9 @@ When the movie header's duration is unknown or exceeds the presentation clock,
 range playback finds the latest packet end while checking projections. It scans
 in merged order when the seek restarts could reach their count or storage limit.
 `Mp4RangePlayer::duration_us` reports the presentation duration in microseconds.
+Keep a finished range seek in a caller-owned `Option` when applying it.
+An applied seek empties the slot. A yield or refusal leaves the command ready
+for inspection or retry.
 `discard_seek_checkpoints` releases optional restart state and reports whether it
 released any. The player can still plan a seek from the sample tables.
 Fragmented files support an open-ended rate-one media edit. Forward playback

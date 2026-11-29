@@ -385,7 +385,7 @@ fn seek_to(
         player.prepare_seek(request)?
     };
     while !job.poll(&mut work(), cancel)? {}
-    let mut command = job.finish()?;
+    let command = job.finish()?;
     if recovery {
         let landing = command.receipt();
         let opus = landing.opus_recovery.ok_or("missing Opus recovery")?;
@@ -405,6 +405,7 @@ fn seek_to(
             fold(&mut result.digest, field);
         }
     }
+    let mut command = Some(command);
     while !player.apply_seek(&mut command, &mut work(), cancel)? {}
     Ok(())
 }

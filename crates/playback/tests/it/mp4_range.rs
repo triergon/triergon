@@ -368,7 +368,9 @@ fn bounded_timing_range_playback_preserves_packets_and_seeks() {
             })
             .unwrap();
         assert!((0..100_000).any(|_| seek.poll(&mut WorkBudget::new(3), &off()).unwrap()));
-        let mut seek = seek.finish().unwrap();
+        let seek = seek.finish().unwrap();
+        let start = seek.start_offset();
+        let mut seek = Some(seek);
         assert!(calls.lock().unwrap().is_empty());
         assert!(
             player
@@ -382,12 +384,7 @@ fn bounded_timing_range_playback_preserves_packets_and_seeks() {
             packets[0].occurrence.as_ref().unwrap().demux.dts,
             Some(3000)
         );
-        assert!(
-            calls
-                .lock()
-                .unwrap()
-                .contains(&Call::Poll(seek.start_offset()))
-        );
+        assert!(calls.lock().unwrap().contains(&Call::Poll(start)));
         drop(packets);
         drop((resumed, seek, events, player));
         drop(opened.movie);
@@ -478,17 +475,22 @@ fn demux_range_cursor_matches_reference_and_preserves_seek_lifecycle() {
             .unwrap();
         player.pause(true).unwrap();
         calls.lock().unwrap().clear();
-        let mut job = player
-            .prepare_seek(Mp4DemuxSeekRequest {
-                video: 1,
-                timestamp: target,
-                limits: triergon_isobmff::compat::mov::seek::SeekLimits::default(),
-            })
-            .unwrap();
-        assert!(!job.poll(&mut WorkBudget::new(0), &off()).unwrap());
-        assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(1), &off()).unwrap()));
-        let mut command = job.finish().unwrap();
+        let request = Mp4DemuxSeekRequest {
+            video: 1,
+            timestamp: target,
+            limits: triergon_isobmff::compat::mov::seek::SeekLimits::default(),
+        };
+        let plan = || {
+            let mut job = player.prepare_seek(request).unwrap();
+            assert!(!job.poll(&mut WorkBudget::new(0), &off()).unwrap());
+            assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(1), &off()).unwrap()));
+            job.finish().unwrap()
+        };
+        let command = plan();
+        let mut stale = Some(plan());
         assert_eq!(command.receipt().selected.timestamp, selected);
+        let start = command.start_offset();
+        let mut command = Some(command);
         assert!(calls.lock().unwrap().is_empty());
         assert!(
             !player
@@ -496,16 +498,23 @@ fn demux_range_cursor_matches_reference_and_preserves_seek_lifecycle() {
                 .unwrap()
         );
         assert!(player.current(&old));
+        assert!(command.is_some());
         assert!(
             player
                 .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
                 .unwrap()
         );
         assert!(!player.current(&old));
+        assert!(command.is_none());
         assert!(matches!(
             player.apply_seek(&mut command, &mut WorkBudget::new(1), &off()),
+            Err(C::Invalid("MP4 range seek command missing"))
+        ));
+        assert!(matches!(
+            player.apply_seek(&mut stale, &mut WorkBudget::new(1), &off()),
             Err(C::StaleGeneration { .. })
         ));
+        assert!(stale.is_some());
         assert!(matches!(
             player
                 .read_output(&mut None, &mut WorkBudget::new(10), &off())
@@ -519,9 +528,9 @@ fn demux_range_cursor_matches_reference_and_preserves_seek_lifecycle() {
             Call::Poll(offset) => Some(*offset),
             _ => None,
         });
-        assert_eq!(first_read, Some(command.start_offset()));
-        assert!(command.start_offset() > 0);
-        drop((command, events, old, player));
+        assert_eq!(first_read, Some(start));
+        assert!(start > 0);
+        drop((command, stale, events, old, player));
         drop(opened.movie);
         assert_eq!(pool.used(), Budget::control_storage_bytes());
     }
@@ -568,7 +577,7 @@ fn repeated_range_seek_preserves_catalogue_order_with_video_second() {
             })
             .unwrap();
         assert!((0..1000).any(|_| seek.poll(&mut WorkBudget::new(4096), &off()).unwrap()));
-        let mut command = seek.finish().unwrap();
+        let mut command = Some(seek.finish().unwrap());
         assert!(
             player
                 .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
@@ -843,9 +852,10 @@ fn range_media_projection_keeps_packets_and_both_seek_paths() {
             })
             .unwrap();
         assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(3), &off()).unwrap()));
-        let mut command = job.finish().unwrap();
+        let command = job.finish().unwrap();
         assert_eq!(command.receipt().selected.occurrence.track_id, 1);
         assert_eq!(command.receipt().selected.timestamp, 25_600);
+        let mut command = Some(command);
         assert!(
             player
                 .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
@@ -914,9 +924,10 @@ fn range_projection_does_not_admit_a_demux_clock_for_data_tracks() {
         })
         .unwrap();
     assert!((0..100_000).any(|_| seek.poll(&mut WorkBudget::new(3), &off()).unwrap()));
-    let mut command = seek.finish().unwrap();
+    let command = seek.finish().unwrap();
     assert_eq!(command.receipt().selected.occurrence.track_id, 1);
     assert_eq!(command.receipt().selected.timestamp, 25_600);
+    let mut command = Some(command);
     assert!(
         player
             .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
@@ -1318,7 +1329,7 @@ fn range_player_keeps_the_active_seek_while_planning_opus_recovery() {
                 panic!("Opus recovery did not finish");
             })();
             assert!(player.current(&first));
-            let mut command = if recovers {
+            let command = if recovers {
                 let command = recovery.unwrap();
                 let landing = command.receipt().opus_recovery.unwrap();
                 assert_eq!(landing.track_id, audio);
@@ -1333,6 +1344,7 @@ fn range_player_keeps_the_active_seek_while_planning_opus_recovery() {
                 );
                 ordinary.finish().unwrap()
             };
+            let mut command = Some(command);
             assert!(
                 player
                     .apply_seek(&mut command, &mut WorkBudget::new(4096), &cancel)

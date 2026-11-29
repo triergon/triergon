@@ -929,7 +929,7 @@ mod worker {
                 player.prepare_seek(request)?
             };
             while !job.poll(&mut g.work(), cancel)? {}
-            let mut command = job.finish()?;
+            let command = job.finish()?;
             if mode == Seek::OpusRoll {
                 let recovery = command
                     .receipt()
@@ -947,6 +947,7 @@ mod worker {
                 rows.field(5, signed(samples));
             }
             rows.planned_position = Some(u64::try_from(command.receipt().selected.position)?);
+            let mut command = Some(command);
             while !player.apply_seek(&mut command, &mut g.work(), cancel)? {}
             rows.landing = Some(video);
         }

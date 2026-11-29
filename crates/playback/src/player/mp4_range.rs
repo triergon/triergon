@@ -225,14 +225,18 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
         })
     }
 
-    /// Apply once. A zero-work yield keeps both the active source and command.
+    /// Applies and takes a planned seek. A zero-work yield or a refusal leaves
+    /// the command in the slot. An empty slot returns `Invalid`.
     pub fn apply_seek(
         &mut self,
-        command: &mut Mp4RangeSeek<'a>,
+        command: &mut Option<Mp4RangeSeek<'a>>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        let scope = &command.scope;
+        let seek = command
+            .as_ref()
+            .ok_or(Error::Invalid("MP4 range seek command missing"))?;
+        let scope = &seek.scope;
         if !self.player.pool.same_pool(&scope.pool) {
             return Err(Error::ForeignPool);
         }
@@ -245,24 +249,22 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
                 received: scope.generation,
             });
         }
-        if command.cursor.is_none() {
-            return Err(Error::Invalid("MP4 range seek command already applied"));
-        }
         let applied = self.player.apply_seek(
             TrackKey::Mp4(scope.video),
             scope.target,
             self.player.selection,
-            Some(Mp4RangeLanding::DemuxCursor(command.offset)),
+            Some(Mp4RangeLanding::DemuxCursor(seek.offset)),
             work,
             cancel,
         )?;
-        if applied.is_some() {
-            self.cursor = command
-                .cursor
-                .take()
-                .ok_or(Error::Invalid("checked range seek cursor"))?;
+        if applied.is_none() {
+            return Ok(false);
         }
-        Ok(applied.is_some())
+        let seek = command
+            .take()
+            .ok_or(Error::Internal("validated MP4 range seek command missing"))?;
+        self.cursor = seek.cursor;
+        Ok(true)
     }
 }
 
@@ -375,7 +377,7 @@ impl<'a> Mp4RangeSeekJob<'a> {
             .start;
         Ok(Mp4RangeSeek {
             scope: self.scope,
-            cursor: Some(cursor),
+            cursor,
             landing,
             offset,
         })
@@ -386,7 +388,7 @@ impl<'a> Mp4RangeSeekJob<'a> {
 #[derive(Debug)]
 pub struct Mp4RangeSeek<'a> {
     scope: SeekScope,
-    cursor: Option<PacketCursor<'a>>,
+    cursor: PacketCursor<'a>,
     landing: SeekLanding,
     offset: u64,
 }
