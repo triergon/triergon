@@ -478,37 +478,36 @@ pub(crate) fn pred16x16(
                 dst[off + y * stride..off + y * stride + 16].fill(v as u8);
             }
         }
-        _ => {
-            let t = |x: i32| {
-                if x < 0 {
-                    tl as i32
-                } else {
-                    top[x as usize] as i32
-                }
-            };
-            let l = |y: i32| {
-                if y < 0 {
-                    tl as i32
-                } else {
-                    left[y as usize] as i32
-                }
-            };
-            let mut h = 0;
-            let mut v = 0;
-            for k in 0..8i32 {
-                h += (k + 1) * (t(8 + k) - t(6 - k));
-                v += (k + 1) * (l(8 + k) - l(6 - k));
-            }
-            let a = 16 * (l(15) + t(15));
-            let b = (5 * h + 32) >> 6;
-            let c = (5 * v + 32) >> 6;
-            for y in 0..16i32 {
-                let row = off + y as usize * stride;
-                let base = a + c * (y - 7) + 16;
-                for x in 0..16i32 {
-                    dst[row + x as usize] = clip1((base + b * (x - 7)) >> 5);
-                }
-            }
+        _ => plane::<16>(top, left, tl, dst, off, stride),
+    }
+}
+
+/// Intra_16x16 (N 16, 8.3.3.4) or chroma (N 8, 8.3.4.4) plane prediction.
+fn plane<const N: usize>(
+    top: &[u8; N],
+    left: &[u8; N],
+    tl: u8,
+    dst: &mut [u8],
+    off: usize,
+    stride: usize,
+) {
+    let half = N as i32 / 2;
+    let t = |x: i32| i32::from(if x < 0 { tl } else { top[x as usize] });
+    let l = |y: i32| i32::from(if y < 0 { tl } else { left[y as usize] });
+    let (mut h, mut v) = (0, 0);
+    for k in 0..half {
+        h += (k + 1) * (t(half + k) - t(half - 2 - k));
+        v += (k + 1) * (l(half + k) - l(half - 2 - k));
+    }
+    let scale = if N == 16 { 5 } else { 34 };
+    let a = 16 * (l(N as i32 - 1) + t(N as i32 - 1));
+    let b = (scale * h + 32) >> 6;
+    let c = (scale * v + 32) >> 6;
+    for y in 0..N as i32 {
+        let row = off + y as usize * stride;
+        let base = a + c * (y - (half - 1)) + 16;
+        for x in 0..N as i32 {
+            dst[row + x as usize] = clip1((base + b * (x - (half - 1))) >> 5);
         }
     }
 }
@@ -576,37 +575,7 @@ pub(crate) fn pred_chroma8(
                 dst[off + y * stride..off + y * stride + 8].copy_from_slice(top);
             }
         }
-        _ => {
-            let t = |x: i32| {
-                if x < 0 {
-                    tl as i32
-                } else {
-                    top[x as usize] as i32
-                }
-            };
-            let l = |y: i32| {
-                if y < 0 {
-                    tl as i32
-                } else {
-                    left[y as usize] as i32
-                }
-            };
-            let mut h = 0;
-            let mut v = 0;
-            for k in 0..4i32 {
-                h += (k + 1) * (t(4 + k) - t(2 - k));
-                v += (k + 1) * (l(4 + k) - l(2 - k));
-            }
-            let a = 16 * (l(7) + t(7));
-            let b = (34 * h + 32) >> 6;
-            let c = (34 * v + 32) >> 6;
-            for y in 0..8i32 {
-                let row = off + y as usize * stride;
-                for x in 0..8i32 {
-                    dst[row + x as usize] = clip1((a + b * (x - 3) + c * (y - 3) + 16) >> 5);
-                }
-            }
-        }
+        _ => plane::<8>(top, left, tl, dst, off, stride),
     }
 }
 
