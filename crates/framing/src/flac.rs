@@ -6,7 +6,7 @@
 //! box payload and from the first packet of an Ogg FLAC stream. [`FlacFrameHeader`]
 //! reads and checks a frame header.
 use crate::canonical::replace;
-use triergon_bitstream::crc::crc8;
+use triergon_bitstream::crc::Crc8;
 use triergon_core::{BudgetVec, Error, Result};
 
 /// Metadata block type of STREAMINFO.
@@ -348,7 +348,7 @@ impl FlacFrameHeader {
             _ => Some(32),
         };
         let crc = *bytes.get(at).ok_or(Error::Truncated)?;
-        if crc8(0, &bytes[..at]) != crc {
+        if Crc8::of(&bytes[..at]) != crc {
             return Err(Error::Invalid("FLAC frame header CRC"));
         }
         Ok(FlacFrameHeader {
@@ -429,7 +429,7 @@ mod tests {
     fn frame_headers_check_their_crc() {
         // Fixed blocking, 4096 samples, 44.1 kHz, stereo, 16 bits, frame 0.
         let mut header = vec![0xff, 0xf8, 0xc9, 0x18, 0x00];
-        header.push(crc8(0, &header));
+        header.push(Crc8::of(&header));
         let parsed = FlacFrameHeader::parse(&header).unwrap();
         assert_eq!(parsed.block_size, 4096);
         assert_eq!(parsed.sample_rate, Some(44100));
@@ -440,7 +440,7 @@ mod tests {
         assert!(FlacFrameHeader::parse(&header).is_err());
         // Variable blocking, explicit 16-bit block size, two-byte coded number.
         let mut header = vec![0xff, 0xf9, 0x79, 0x08, 0xc2, 0x80, 0x01, 0x00];
-        header.push(crc8(0, &header));
+        header.push(Crc8::of(&header));
         let parsed = FlacFrameHeader::parse(&header).unwrap();
         assert_eq!((parsed.number, parsed.block_size), (128, 257));
         assert_eq!(parsed.first_sample(4096), Some(128));

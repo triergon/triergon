@@ -5,7 +5,7 @@
 //!
 //! usage: strip_dither <in> <out>
 
-use triergon_bitstream::crc::crc16_a52 as crc16;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_codec_ac3::{AudioFrame, Decoder, access_unit_len, compat::ffmpeg::Policy};
 
 fn to_bits(b: &[u8]) -> Vec<bool> {
@@ -29,14 +29,14 @@ fn solve_crc1(frame: &[u8], five8_bytes: usize) -> u16 {
     let n = five8_bytes - 4;
     let mut msg = vec![0u8; 2 + n];
     msg[2..].copy_from_slice(&frame[4..five8_bytes]);
-    let target = crc16(0, &msg);
+    let target = Crc16A52::of(&msg);
     let mut cols = [0u16; 16];
     for (i, c) in cols.iter_mut().enumerate() {
         let mut m = vec![0u8; 2 + n];
         let v = 1u16 << i;
         m[0] = (v >> 8) as u8;
         m[1] = v as u8;
-        *c = crc16(0, &m);
+        *c = Crc16A52::of(&m);
     }
     // Solve sum_i x_i * cols[i] = target over GF(2).
     let mut rows: Vec<(u16, u16)> = (0..16)
@@ -127,10 +127,10 @@ fn main() {
                 let c1 = solve_crc1(&nf, five8);
                 nf[2..4].copy_from_slice(&c1.to_be_bytes());
                 let l = nf.len();
-                let c2 = crc16(0, &nf[2..l - 2]);
+                let c2 = Crc16A52::of(&nf[2..l - 2]);
                 nf[l - 2..].copy_from_slice(&c2.to_be_bytes());
-                assert_eq!(crc16(0, &nf[2..five8]), 0);
-                assert_eq!(crc16(0, &nf[2..]), 0);
+                assert_eq!(Crc16A52::of(&nf[2..five8]), 0);
+                assert_eq!(Crc16A52::of(&nf[2..]), 0);
                 out.extend_from_slice(&nf);
                 ac3_frames += 1;
                 continue;
@@ -182,7 +182,7 @@ fn main() {
             }
             let mut nf = from_bits(&bits);
             let l = nf.len();
-            let c2 = crc16(0, &nf[2..l - 2]);
+            let c2 = Crc16A52::of(&nf[2..l - 2]);
             nf[l - 2..].copy_from_slice(&c2.to_be_bytes());
             out.extend_from_slice(&nf);
         }

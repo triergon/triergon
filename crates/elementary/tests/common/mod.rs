@@ -1,7 +1,7 @@
 //! Authored elementary streams and a driver that feeds any window size and work.
 #![allow(dead_code)]
 use std::sync::atomic::AtomicBool;
-use triergon_bitstream::crc::{crc8, crc16_a52};
+use triergon_bitstream::crc::{Crc8, Crc16A52};
 use triergon_core::container::{ContainerReader, Event, PacketInfo, SeekReceipt};
 use triergon_core::source::Provide;
 use triergon_core::{
@@ -197,7 +197,7 @@ pub fn flac_header(number: u32, size_code: u8) -> Vec<u8> {
             0x80 | (number & 63) as u8,
         ]),
     }
-    header.push(crc8(0, &header));
+    header.push(Crc8::of(&header));
     header
 }
 
@@ -211,7 +211,7 @@ pub fn flac_frame(number: u32, len: usize) -> Vec<u8> {
 pub fn flac_frame_coded(number: u32, size_code: u8, len: usize) -> Vec<u8> {
     let mut frame = flac_header(number, size_code);
     frame.extend(noise(number + 11, len));
-    let crc = crc16_a52(0, &frame);
+    let crc = Crc16A52::of(&frame);
     frame.extend(crc.to_be_bytes());
     frame
 }

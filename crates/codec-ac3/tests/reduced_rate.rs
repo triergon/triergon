@@ -4,7 +4,7 @@
 //! allocation); the expected samples were captured black-box from FFmpeg 9.0.2's decoder
 //! (`ffmpeg -i k.ac3 -f f32le`).
 
-use triergon_bitstream::crc::crc16_a52 as crc16;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_codec_ac3::compat::ffmpeg::Policy;
 use triergon_codec_ac3::{
     AudioFrame, DecodeError, Decoder, DecoderOptions, Feature, Speaker, Syntax, access_unit_len,
@@ -69,7 +69,7 @@ fn frame(prefix: &str, len: usize) -> Vec<u8> {
     for (i, b) in f.iter_mut().enumerate().take(prefix.len() / 2) {
         *b = u8::from_str_radix(&prefix[2 * i..2 * i + 2], 16).unwrap();
     }
-    let c2 = crc16(0, &f[2..len - 2]);
+    let c2 = Crc16A52::of(&f[2..len - 2]);
     f[len - 2..].copy_from_slice(&c2.to_be_bytes());
     f
 }

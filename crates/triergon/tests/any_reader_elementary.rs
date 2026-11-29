@@ -6,7 +6,7 @@ use triergon::{
     AnyReader, Budget, CodecId, ContainerReader, MediaKind, PacketInfo, Probed, SourceFormat, open,
     open_seekable, probe,
 };
-use triergon_bitstream::crc::{crc8, crc16_a52};
+use triergon_bitstream::crc::{Crc8, Crc16A52};
 
 #[test]
 fn any_reader_reads_mpeg_audio_frames() {
@@ -28,9 +28,9 @@ fn any_reader_reads_mpeg_audio_frames() {
 /// mono, 16 bits, frame `number`, with valid CRCs.
 fn flac_frame(number: u8, len: usize) -> Vec<u8> {
     let mut frame = vec![0xff, 0xf8, 0xc9, 0x08, number];
-    frame.push(crc8(0, &frame));
+    frame.push(Crc8::of(&frame));
     frame.extend((0..len).map(|i| (i % 97) as u8));
-    let check = crc16_a52(0, &frame);
+    let check = Crc16A52::of(&frame);
     frame.extend(check.to_be_bytes());
     frame
 }

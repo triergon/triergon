@@ -7,7 +7,7 @@ use crate::stereo::Stereo;
 use crate::stream::Stream;
 use crate::{DecodeError, FrameInfo, subframe};
 use triergon_bitstream::CachedBitReader;
-use triergon_bitstream::crc::crc16_a52;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_codec::{Budget, Error};
 use triergon_framing::flac::FlacFrameHeader;
 
@@ -79,7 +79,7 @@ impl FrameDecoder {
             .get(..reader.position() / 8 + 2)
             .ok_or(DecodeError::Invalid("frame without its CRC-16"))?;
         if self.crc != CrcPolicy::Ignore {
-            let crc_ok = crc16_a52(0, frame_bytes) == 0;
+            let crc_ok = Crc16A52::of(frame_bytes) == 0;
             if !crc_ok && self.crc == CrcPolicy::Reject {
                 return Err(DecodeError::CrcMismatch);
             }

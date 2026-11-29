@@ -107,17 +107,18 @@ assert_eq!(Engine::<WithHeadroom>::new(&[0xff, 0x80], 0).err(), Some(InvalidOffs
 ## Checksums
 
 [`crc`] includes CRC-16/CCITT for DTS-HD headers alongside the A/52, FLAC,
-MPEG-2 and EBML checksums. Each function continues from a register value, so
-a message can arrive in pieces.
+MPEG-2 and EBML checksums. A register accepts a whole message with `of` or
+successive slices with `update`. CRC-8, A/52 and CCITT also accept a custom
+initial value with `from_register` or `of_seeded`.
 
 ```rust
-use triergon_bitstream::crc::{Crc32Ieee, Crc32Mpeg, crc16_a52};
+use triergon_bitstream::crc::{Crc16A52, Crc32Ieee, Crc32Mpeg};
 
 // ATSC A/52 frames: a message followed by its CRC leaves a zero register.
 let mut frame = b"payload".to_vec();
-let crc = crc16_a52(0, &frame);
+let crc = Crc16A52::of(&frame);
 frame.extend_from_slice(&crc.to_be_bytes());
-assert_eq!(crc16_a52(0, &frame), 0);
+assert_eq!(Crc16A52::of(&frame), 0);
 
 // MPEG-2 PSI sections, whole or byte by byte.
 assert_eq!(Crc32Mpeg::of(b"123456789"), 0x0376_e6e7);

@@ -3,7 +3,7 @@ use super::{DtsAudioFrame, DtsExtensionFrame, aligned_audio};
 use crate::pes::{Pes, stream_id};
 use crate::psi::DvbDtsHd;
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_bitstream::crc::crc16_ccitt;
+use triergon_bitstream::crc::Crc16Ccitt;
 use triergon_bitstream::{BitCursor, BitSource};
 use triergon_core::{
     Budget, Error, InputCursor, InputRequest, InputWindow, Result, SourceCapabilities, SourceId,
@@ -32,7 +32,7 @@ impl HeaderCrc {
 
     fn step(&mut self, bytes: &[u8], work: &mut WorkBudget) -> Result<bool> {
         let end = self.at + work.take((self.end - self.at).min(256) as u64) as usize;
-        self.remainder = crc16_ccitt(self.remainder, &bytes[self.at..end]);
+        self.remainder = Crc16Ccitt::of_seeded(self.remainder, &bytes[self.at..end]);
         self.at = end;
         if end < self.end {
             Ok(false)

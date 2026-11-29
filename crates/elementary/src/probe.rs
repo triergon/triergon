@@ -1,6 +1,6 @@
 //! Recognising an elementary stream from its first bytes.
 use crate::tags::{ID3V2_HEADER, id3v2_extent};
-use triergon_bitstream::crc::crc16_a52;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_framing::{
     aac::{AacAdtsHeader, inspect_adts_header},
     ac3,
@@ -91,7 +91,7 @@ fn flac_frames(bytes: &[u8], confirm: bool) -> bool {
             FlacFrameHeader::parse(&bytes[at..]).is_ok_and(|next| {
                 next.blocking == first.blocking
                     && next.number == next_number
-                    && (!confirm || crc16_a52(0, &bytes[..at]) == 0)
+                    && (!confirm || Crc16A52::of(&bytes[..at]) == 0)
             })
         })
 }
@@ -183,9 +183,9 @@ mod tests {
     /// `len` body bytes and a valid CRC-16, or a wrong one.
     fn flac_frame(number: u8, len: usize, crc_ok: bool) -> Vec<u8> {
         let mut frame = vec![0xff, 0xf8, 0xc9, 0x08, number];
-        frame.push(triergon_bitstream::crc::crc8(0, &frame));
+        frame.push(triergon_bitstream::crc::Crc8::of(&frame));
         frame.extend((0..len).map(|i| (i * 7 + usize::from(number)) as u8 & 0x7f));
-        let crc = crc16_a52(0, &frame) ^ u16::from(!crc_ok);
+        let crc = Crc16A52::of(&frame) ^ u16::from(!crc_ok);
         frame.extend(crc.to_be_bytes());
         frame
     }

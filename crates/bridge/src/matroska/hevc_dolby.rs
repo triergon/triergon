@@ -6,7 +6,7 @@ pub use clock::MatroskaHevcClock;
 
 use super::{check_limit, probe_clock::syncframe_duration_ns};
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_bitstream::crc::crc16_a52;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_framing::{
     BuildStep,
@@ -65,7 +65,7 @@ fn dolby_final_syncframe(family: Ac3Family, mut raw: &[u8]) -> Option<Ac3FrameHe
         if remaining.is_empty() {
             // The reference header parser takes its duration from the final
             // syncframe. The CRC covers bytes after the sync word.
-            if crc16_a52(0, &frame[2..]) != 0 {
+            if Crc16A52::of(&frame[2..]) != 0 {
                 return None;
             }
             return Some(header);

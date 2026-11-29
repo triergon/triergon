@@ -1,7 +1,7 @@
 //! Self-authored synthetic syncframes: framing, CRC policy, truncation/concealment and
 //! typed errors. The frames are built bit by bit from the A/52:2018 syntax tables.
 
-use triergon_bitstream::crc::crc16_a52 as crc16;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_codec::{AudioDecoder, Budget, Concealment, Error};
 use triergon_codec_ac3::compat::ffmpeg::Policy;
 use triergon_codec_ac3::{
@@ -36,13 +36,13 @@ fn solve_crc1(frame: &[u8], five8: usize) -> u16 {
     let n = five8 - 4;
     let mut msg = vec![0u8; 2 + n];
     msg[2..].copy_from_slice(&frame[4..five8]);
-    let target = crc16(0, &msg);
+    let target = Crc16A52::of(&msg);
     let cols: Vec<u16> = (0..16)
         .map(|i| {
             let mut m = vec![0u8; 2 + n];
             m[0] = ((1u16 << i) >> 8) as u8;
             m[1] = (1u16 << i) as u8;
-            crc16(0, &m)
+            Crc16A52::of(&m)
         })
         .collect();
     // Brute force is cheap enough for 16 unknowns via elimination on (lhs, rhs) rows.
@@ -135,7 +135,7 @@ fn mono_frame_with_dither(chbwcod: u32, dither: bool) -> Vec<u8> {
     let five8 = ((64 >> 1) + (64 >> 3)) * 2;
     let c1 = solve_crc1(&f, five8);
     f[2..4].copy_from_slice(&c1.to_be_bytes());
-    let c2 = crc16(0, &f[2..126]);
+    let c2 = Crc16A52::of(&f[2..126]);
     f[126..].copy_from_slice(&c2.to_be_bytes());
     f
 }
@@ -156,8 +156,8 @@ fn synthetic_frame_header_and_crc() {
         (Syntax::Ac3, 8, 128, 48000, 1, false)
     );
     assert_eq!(h.stream_type, StreamType::Independent);
-    assert_eq!(crc16(0, &f[2..80]), 0);
-    assert_eq!(crc16(0, &f[2..]), 0);
+    assert_eq!(Crc16A52::of(&f[2..80]), 0);
+    assert_eq!(Crc16A52::of(&f[2..]), 0);
     let two: Vec<u8> = [f.clone(), f.clone()].concat();
     assert_eq!(access_unit_len(&two).unwrap(), 128);
 }
@@ -378,7 +378,7 @@ fn unsupported_enhanced_coupling_is_reported_when_audio_is_repeated() {
     w.put(0, 2); // no dynamic range or spectral extension
     w.put(1, 1); // enhanced coupling
     let mut unit = w.bytes(64);
-    let crc = crc16(0, &unit[2..62]);
+    let crc = Crc16A52::of(&unit[2..62]);
     unit[62..].copy_from_slice(&crc.to_be_bytes());
 
     let mut frame = AudioFrame::default();
@@ -441,7 +441,7 @@ fn eac3_silence(coupled_stereo: bool) -> Vec<u8> {
         w.put(0, 6); // coupling leak parameters
     }
     let mut frame = w.bytes(128);
-    let crc = crc16(0, &frame[2..126]);
+    let crc = Crc16A52::of(&frame[2..126]);
     frame[126..].copy_from_slice(&crc.to_be_bytes());
     frame
 }

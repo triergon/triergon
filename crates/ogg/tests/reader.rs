@@ -617,7 +617,7 @@ fn vorbis_durations_follow_the_block_sizes() {
 fn flac_frame(n: u8, block: u16) -> Vec<u8> {
     let mut frame = vec![0xff, 0xf8, 0x79, 0x18, n];
     frame.extend_from_slice(&(block - 1).to_be_bytes());
-    frame.push(triergon_bitstream::crc::crc8(0, &frame));
+    frame.push(triergon_bitstream::crc::Crc8::of(&frame));
     frame.extend_from_slice(&[0x11; 9]);
     frame
 }

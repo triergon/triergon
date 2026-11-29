@@ -2,7 +2,7 @@
 
 use crate::error::{DecodeError, Feature};
 use triergon_bitstream::BitReader;
-use triergon_bitstream::crc::crc16_a52 as crc16;
+use triergon_bitstream::crc::Crc16A52;
 
 /// Bit position immediately after the leading header fields of each syntax.
 pub(crate) const AC3_BSI: usize = 51;
@@ -305,12 +305,12 @@ pub(crate) fn check_crc(frame: &[u8], h: &FrameHeader) -> (bool, bool) {
     match h.syntax {
         Syntax::Ac3 => {
             let five8 = (words >> 1) + (words >> 3);
-            let c1 = crc16(0, &frame[2..five8 * 2]) == 0;
-            let c2 = crc16(0, &frame[2..]) == 0;
+            let c1 = Crc16A52::of(&frame[2..five8 * 2]) == 0;
+            let c2 = Crc16A52::of(&frame[2..]) == 0;
             (c1, c2)
         }
         Syntax::Eac3 => {
-            let c = crc16(0, &frame[2..]) == 0;
+            let c = Crc16A52::of(&frame[2..]) == 0;
             (c, c)
         }
     }

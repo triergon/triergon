@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 
 use triergon::{Rounding, TimeBase};
-use triergon_bitstream::crc::{Crc32Ieee, Crc32Mpeg, crc8, crc16_a52};
+use triergon_bitstream::crc::{Crc8, Crc16A52, Crc32Ieee, Crc32Mpeg};
 use triergon_core::TickScale;
 use triergon_harness_protocol::digest::signed;
 
@@ -82,12 +82,12 @@ fn crc_operation<'a>(data: &'a [u8], args: &[OsString]) -> Result<Operation<'a>,
                     u64::from(crc.finish())
                 }
                 Crc::Header => {
-                    let crc = crc8(0, head);
-                    u64::from(if split.is_some() {
-                        crc8(crc, tail)
-                    } else {
-                        crc
-                    })
+                    let mut crc = Crc8::default();
+                    crc.update(head);
+                    if split.is_some() {
+                        crc.update(tail);
+                    }
+                    u64::from(crc.remainder())
                 }
                 Crc::Audio | Crc::MpegAudio => {
                     let initial = if matches!(function, Crc::MpegAudio) {
@@ -95,12 +95,12 @@ fn crc_operation<'a>(data: &'a [u8], args: &[OsString]) -> Result<Operation<'a>,
                     } else {
                         0
                     };
-                    let crc = crc16_a52(initial, head);
-                    u64::from(if split.is_some() {
-                        crc16_a52(crc, tail)
-                    } else {
-                        crc
-                    })
+                    let mut crc = Crc16A52::from_register(initial);
+                    crc.update(head);
+                    if split.is_some() {
+                        crc.update(tail);
+                    }
+                    u64::from(crc.remainder())
                 }
             };
             work.record_trace(&mut trace, 3, &[data.len() as u64, result], &[])

@@ -1,6 +1,6 @@
 //! Hand-built FLAC streams for the tests.
 
-use triergon_bitstream::crc::{crc8, crc16_a52};
+use triergon_bitstream::crc::{Crc8, Crc16A52};
 
 /// MSB-first bit writer.
 #[derive(Default)]
@@ -58,11 +58,11 @@ pub fn frame(block_size: u32, assignment: u8, size_code: u8, body: Body<'_>) -> 
         .put(0, 8)
         .put(i64::from(block_size - 1), 16);
     let mut bytes = bits.into_bytes();
-    bytes.push(crc8(0, &bytes));
+    bytes.push(Crc8::of(&bytes));
     let mut body_bits = Bits::default();
     body(&mut body_bits);
     bytes.extend(body_bits.into_bytes());
-    let crc = crc16_a52(0, &bytes);
+    let crc = Crc16A52::of(&bytes);
     bytes.extend(crc.to_be_bytes());
     bytes
 }

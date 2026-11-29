@@ -3,7 +3,7 @@
 
 use crate::error::{DecodeError, Result};
 use triergon_bitstream::CachedBitReader;
-use triergon_bitstream::crc::crc8;
+use triergon_bitstream::crc::Crc8;
 
 /// Vertical layer in the program configuration element's height extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -156,11 +156,11 @@ fn apply_heights(program: &mut Pce, mut comment: CachedBitReader<'_>, bytes: usi
     }
     // The sync byte, height fields and alignment bits are protected by CRC-8.
     let mut checksum = comment;
-    let mut crc = 0xff;
+    let mut crc = Crc8::from_register(0xff);
     for _ in 0..covered {
-        crc = crc8(crc, &[checksum.read(8) as u8]);
+        crc.update(&[checksum.read(8) as u8]);
     }
-    if crc != checksum.read(8) as u8 {
+    if crc.remainder() != checksum.read(8) as u8 {
         return;
     }
     comment.skip(8);

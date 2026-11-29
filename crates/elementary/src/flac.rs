@@ -9,7 +9,7 @@ use crate::stream::Limits;
 use crate::syntax::{
     FrameClock, Gap, Length, Plan, Prelude, Probe, SeekContext, Syntax, TrackFacts,
 };
-use triergon_bitstream::crc::crc16_a52;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_core::container::{CodecId, SeekMethod};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result};
 use triergon_framing::flac::{self, FlacBlocking, FlacFrameHeader, FlacStreamInfo};
@@ -256,7 +256,7 @@ impl Syntax for Flac {
 
     /// The CRC-16 of the whole frame, its footer included, leaves zero.
     fn checks(&self, frame: &[u8]) -> bool {
-        crc16_a52(0, frame) == 0
+        Crc16A52::of(frame) == 0
     }
 
     fn samples(&self, header: &FlacFrameHeader) -> u32 {
