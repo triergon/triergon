@@ -275,16 +275,16 @@ impl Decoder {
         }
         floors_read.inspect_err(|_| out.clear())?;
         // Spectral lines past `coded` are zero in every channel until the transform.
-        let residue_start = *r;
+        let mut residue_start = *r;
         let mut coded = decode_residues::<true>(setup, mapping, r, half, floors, spectra, scratch);
         let exhausted = r.overrun();
         if exhausted && self.policy == Policy::Specification {
             // Replay only an exhausted residue to remove vectors decoded from implied bits.
             // Checking every partition for exhaustion adds 1.542687% instructions on stereo.
-            coded = decode_exhausted_residues(
+            coded = decode_residues::<false>(
                 setup,
                 mapping,
-                residue_start,
+                &mut residue_start,
                 half,
                 floors,
                 spectra,
@@ -425,6 +425,7 @@ fn decode_floors(
 /// Residue decode by submap (sections 4.3.3, 4.3.4): a channel's residue is coded if
 /// its floor is used or it is coupled with a channel whose floor is. Returns how many
 /// leading spectral lines of any channel may be nonzero.
+#[inline(never)]
 fn decode_residues<const ZERO_EXTEND: bool>(
     setup: &Setup,
     mapping: &Mapping,
@@ -472,20 +473,6 @@ fn decode_residues<const ZERO_EXTEND: bool>(
         coded_lines = coded_lines.max(lines);
     }
     coded_lines
-}
-
-#[cold]
-#[inline(never)]
-fn decode_exhausted_residues(
-    setup: &Setup,
-    mapping: &Mapping,
-    mut r: LsbReader<'_>,
-    half: usize,
-    floors: &[ChannelFloor],
-    spectra: &mut Spectra,
-    scratch: &mut residue::Scratch,
-) -> usize {
-    decode_residues::<false>(setup, mapping, &mut r, half, floors, spectra, scratch)
 }
 
 /// The dot product of each channel's floor curve and residue (section 4.3.6) over the
