@@ -642,7 +642,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
                 let video = lanes.video.as_mut().ok_or(MISSING_LANE)?;
                 match video.poll(work, cancel)? {
                     AssemblyStep::Output(unit) => {
-                        self.pending = Some(Unit::Video(V::from_media(unit)?))
+                        self.pending = Some(Unit::Video(V::from_media(unit)?));
                     }
                     AssemblyStep::Yield => {}
                     AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
@@ -667,7 +667,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
                 {
                     match audio.poll(work, cancel)? {
                         AssemblyStep::Output(unit) => {
-                            self.pending = Some(Unit::Audio(A::from_frame(unit)?))
+                            self.pending = Some(Unit::Audio(A::from_frame(unit)?));
                         }
                         AssemblyStep::Yield => {}
                         AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {

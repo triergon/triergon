@@ -708,6 +708,17 @@ mod tests {
         frame
     }
 
+    fn three_fragmented_frames(maximum: usize) -> (PesFixture, HlsAac, Vec<u8>, Vec<u8>) {
+        let mut fixture = aac_fixture();
+        let frame = long_frame();
+        let wire = frame.repeat(3);
+        let parts: Vec<_> = wire.chunks(120).collect();
+        let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
+        let mut reader = HlsAac::new(&fixture.pool, CONFIG, maximum).unwrap();
+        assert!(reader.push(&mut packet, &clock).unwrap());
+        (fixture, reader, frame, wire)
+    }
+
     fn collect(reader: &mut HlsAac, quantum: u64) -> (Vec<HlsAacFrame>, u64) {
         let mut frames = Vec::new();
         let mut spent = 0;
@@ -729,13 +740,7 @@ mod tests {
 
     #[test]
     fn fragmented_frames_share_one_bounded_pes_copy_with_exact_work_and_clocks() {
-        let mut fixture = aac_fixture();
-        let frame = long_frame();
-        let wire = frame.repeat(3);
-        let parts: Vec<_> = wire.chunks(120).collect();
-        let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
-        let mut reader = reader(&fixture);
-        assert!(reader.push(&mut packet, &clock).unwrap());
+        let (fixture, mut reader, frame, wire) = three_fragmented_frames(MAXIMUM_ADTS_BYTES);
         let (frames, spent) = collect(&mut reader, 4096);
         assert_eq!(frames.len(), 3);
         // Copy the whole PES, inspect and retire its five remaining spans,
@@ -766,13 +771,7 @@ mod tests {
 
     #[test]
     fn coalescing_waits_for_complete_work_and_retains_publication_under_pressure() {
-        let mut fixture = aac_fixture();
-        let frame = long_frame();
-        let wire = frame.repeat(3);
-        let parts: Vec<_> = wire.chunks(120).collect();
-        let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
-        let mut reader = reader(&fixture);
-        assert!(reader.push(&mut packet, &clock).unwrap());
+        let (fixture, mut reader, frame, wire) = three_fragmented_frames(MAXIMUM_ADTS_BYTES);
         let cancel = AtomicBool::new(false);
         let required = wire.len() as u64 + 2 * 5 + 2;
         let mut work = WorkBudget::new(PREFIX_BYTES as u64 + 1 + required);
@@ -802,13 +801,7 @@ mod tests {
     #[test]
     fn optional_allocation_and_freeze_failures_keep_every_original_span() {
         for available in [0, 720] {
-            let mut fixture = aac_fixture();
-            let frame = long_frame();
-            let wire = frame.repeat(3);
-            let parts: Vec<_> = wire.chunks(120).collect();
-            let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
-            let mut reader = reader(&fixture);
-            assert!(reader.push(&mut packet, &clock).unwrap());
+            let (fixture, mut reader, frame, wire) = three_fragmented_frames(MAXIMUM_ADTS_BYTES);
             let cancel = AtomicBool::new(false);
             assert!(matches!(
                 reader.poll(&mut WorkBudget::new(8), &cancel).unwrap(),
@@ -946,13 +939,7 @@ mod tests {
     #[test]
     fn tiny_work_keeps_copy_accounting_and_joined_tails_respect_the_frame_bound() {
         for (maximum, quantum) in [(MAXIMUM_ADTS_BYTES, 1), (240, 4096)] {
-            let mut fixture = aac_fixture();
-            let frame = long_frame();
-            let wire = frame.repeat(3);
-            let parts: Vec<_> = wire.chunks(120).collect();
-            let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
-            let mut reader = HlsAac::new(&fixture.pool, CONFIG, maximum).unwrap();
-            assert!(reader.push(&mut packet, &clock).unwrap());
+            let (_fixture, mut reader, frame, _wire) = three_fragmented_frames(maximum);
             let (frames, spent) = collect(&mut reader, quantum);
             // With a 240-byte bound only the last frame's tail can join: its
             // copy and four setup/metadata units replace one span boundary.
