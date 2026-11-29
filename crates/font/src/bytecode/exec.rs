@@ -309,6 +309,7 @@ impl Machine<'_> {
                     self.push_value(0)?;
                 }
             }
+            let mut call = None;
             match op {
                 0x40 | 0x41 | 0xB0..=0xBF => next = self.push(code, ip)?,
                 0x1B => next = self.skip(code, next, end, Skip::Eif)?,
@@ -353,43 +354,31 @@ impl Machine<'_> {
                     let f = self.pop();
                     let count = if op == 0x2A { self.pop() } else { 1 };
                     let body = self.functions.get(f).ok_or(Stop::Program)?;
-                    if count > 0 {
-                        if depth == MAX_CALL_DEPTH {
-                            return Err(Stop::Program);
-                        }
-                        calls[depth] = Some(Frame {
-                            program,
-                            ip: next,
-                            end,
-                            body,
-                            remaining: count,
-                        });
-                        depth += 1;
-                        program = body.program;
-                        next = body.start as usize;
-                        end = body.end as usize;
-                    }
+                    call = Some((body, count));
                 }
                 _ => {
                     if let Some(body) = self.defined_instruction(op) {
-                        if depth == MAX_CALL_DEPTH {
-                            return Err(Stop::Program);
-                        }
-                        calls[depth] = Some(Frame {
-                            program,
-                            ip: next,
-                            end,
-                            body,
-                            remaining: 1,
-                        });
-                        depth += 1;
-                        program = body.program;
-                        next = body.start as usize;
-                        end = body.end as usize;
+                        call = Some((body, 1));
                     } else {
                         self.instruction(op)?;
                     }
                 }
+            }
+            if let Some((body, count)) = call.filter(|&(_, count)| count > 0) {
+                if depth == MAX_CALL_DEPTH {
+                    return Err(Stop::Program);
+                }
+                calls[depth] = Some(Frame {
+                    program,
+                    ip: next,
+                    end,
+                    body,
+                    remaining: count,
+                });
+                depth += 1;
+                program = body.program;
+                next = body.start as usize;
+                end = body.end as usize;
             }
             ip = next;
         }
