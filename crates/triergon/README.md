@@ -252,5 +252,14 @@ The [play corpus](../../harness/codecs/play-manifest.json) compares decoded
 pictures and PCM through the playback engine for Matroska and MP4 and through
 the facade's source access-unit reader for MPEG-TS. It also compares rendered
 subtitle images for an authored ASS script.
-The facade's play example has a separate [integration test](tests/play.rs).
+The play example's [integration test](tests/play.rs) compares its eight 640×360
+RGBA pictures and presentation timestamps against the media reference. It
+compares stereo s16 PCM at 48 kHz within one LSB, starting at time zero on
+the Matroska source clock. It compares subtitle image order, kind, position,
+extent, colour and every alpha row at 500 and 1,000 ms using only the script's
+embedded font.
+
+With the two reference workers built, set `TRIERGON_PLAY_MEDIA_REFERENCE` and
+`TRIERGON_PLAY_SUBTITLE_REFERENCE` to their executable paths and run
+`cargo test -p triergon --test play -- --include-ignored`.
 The gates are in [docs/quality.md](../../docs/quality.md).

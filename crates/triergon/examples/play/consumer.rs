@@ -3,11 +3,11 @@ use triergon::{
     AnyReader, Budget, BudgetVec, ContainerReader, Error, PacketInfo, Result, TrackInfo,
     access::{AccessUnitLimits, AccessUnits},
     open_seekable,
-    render::ass::{Fonts, Options, Renderer, Script, Settings, Size, Timestamp},
+    render::ass::{Fonts, Frame, Options, Renderer, Script, Settings, Size, Timestamp},
     run_build,
     session::{
-        AudioSession, Canvas, PcmBlock, QueueLimits, SessionState, VideoSession, audio_codec,
-        audio_configuration, audio_decoder_in, video_codec, video_decoder_in,
+        AudioSession, Canvas, PcmBlock, Published, QueueLimits, SessionState, VideoSession,
+        audio_codec, audio_configuration, audio_decoder_in, video_codec, video_decoder_in,
     },
 };
 
@@ -19,38 +19,33 @@ fn framer(pool: &Budget, track: &dyn TrackInfo, cancel: &AtomicBool) -> Result<A
     run_build(|work| setup.step(work, cancel))?.ok_or(Error::Invalid("missing track framer"))
 }
 
-#[derive(Default)]
-pub(super) struct Playback {
-    pub(super) pictures: usize,
-    pub(super) rgba: usize,
-    pub(super) samples: usize,
-    pub(super) rate: u32,
+pub(super) enum Presented<'a> {
+    Picture(&'a Published),
+    Pcm(&'a PcmBlock),
+    Subtitles(Frame<'a>),
 }
 
-impl Playback {
-    fn video(&mut self, video: &mut VideoSession) {
-        while video.step(None) {
-            if let Some(picture) = video.latest() {
-                self.pictures += 1;
-                self.rgba = picture.rgba.len();
-            }
+fn present_video(video: &mut VideoSession, present: &mut impl FnMut(Presented<'_>)) {
+    while video.step(None) {
+        if let Some(picture) = video.latest() {
+            present(Presented::Picture(picture));
         }
     }
+}
 
-    fn audio(&mut self, audio: &mut AudioSession) {
-        let mut block = PcmBlock::default();
-        audio.pull(None, 0, &mut block);
-        if !block.samples.is_empty() {
-            self.samples += block.samples.len() / 2;
-            self.rate = block.sample_rate;
-        }
+fn present_audio(audio: &mut AudioSession, present: &mut impl FnMut(Presented<'_>)) {
+    let mut block = PcmBlock::default();
+    audio.pull(None, 0, &mut block);
+    if !block.samples.is_empty() {
+        present(Presented::Pcm(&block));
     }
 }
 
 fn decode(
     pool: &Budget,
     media: &Path,
-) -> std::result::Result<Playback, Box<dyn std::error::Error>> {
+    present: &mut impl FnMut(Presented<'_>),
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut source = open_seekable(File::open(media)?, pool)?;
     if !matches!(source.reader(), AnyReader::Matroska(_)) {
         return Err(Error::Unsupported("unexpected playback container").into());
@@ -60,7 +55,6 @@ fn decode(
         Canvas::new(WIDTH as usize, HEIGHT as usize).ok_or(Error::Invalid("example canvas"))?;
     let mut video = VideoSession::with_canvas(QueueLimits::VIDEO, canvas);
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
-    let mut played = Playback::default();
     let cancel = AtomicBool::new(false);
     let mut packet = source
         .next_packet()?
@@ -101,10 +95,10 @@ fn decode(
                 .ok_or(Error::Invalid("missing access unit"))?;
             if is_video {
                 video.feed_packet(&unit)?;
-                played.video(&mut video);
+                present_video(&mut video, present);
             } else {
                 audio.feed_packet(&unit)?;
-                played.audio(&mut audio);
+                present_audio(&mut audio, present);
             }
         }
         let Some(next) = source.next_packet()? else {
@@ -114,26 +108,27 @@ fn decode(
     }
 
     video.end_of_stream();
-    played.video(&mut video);
+    present_video(&mut video, present);
     audio.end_of_stream();
     while audio.state() == SessionState::Running {
-        played.audio(&mut audio);
+        present_audio(&mut audio, present);
     }
     for state in [video.state(), audio.state()] {
         if let SessionState::Failed(error) = state {
             return Err(error.into());
         }
     }
-    Ok(played)
+    Ok(())
 }
 
 pub(super) fn play(
     media: &Path,
     subtitles: &Path,
-    time: i64,
-) -> std::result::Result<(Playback, usize), Box<dyn std::error::Error>> {
+    times: &[i64],
+    mut present: impl FnMut(Presented<'_>),
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let pool = Budget::new(128 << 20)?;
-    let played = decode(&pool, media)?;
+    decode(&pool, media, &mut present)?;
     let options = Options {
         extract_fonts: true,
         ..Options::default()
@@ -146,11 +141,9 @@ pub(super) fn play(
     drop(bytes);
     let settings = Settings::new(Size::new(WIDTH, HEIGHT));
     let mut renderer = Renderer::new(&pool, &settings, &Fonts::default())?;
-    let frame = renderer.render(&script, Timestamp::from_milliseconds(time))?;
-    let images = frame
-        .images
-        .iter()
-        .filter(|image| image.rows().flatten().any(|&alpha| alpha != 0))
-        .count();
-    Ok((played, images))
+    for &time in times {
+        let frame = renderer.render(&script, Timestamp::from_milliseconds(time))?;
+        present(Presented::Subtitles(frame));
+    }
+    Ok(())
 }
