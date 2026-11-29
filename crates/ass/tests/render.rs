@@ -267,6 +267,20 @@ fn a_fade_alpha_above_255_keeps_the_low_byte_of_the_faded_alpha() {
 }
 
 #[test]
+fn an_italic_drawing_scaled_past_32_bits_ends_its_italic_run() {
+    // `\fscx` has no upper bound: the drawing's box saturates at both ends of
+    // 32 bits, and the upright B after it measures that box's width.
+    let budget = Budget::new(64 << 20).unwrap();
+    let mut renderer = renderer(&budget);
+    let script = script(
+        &budget,
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,\
+         {\\i1}A{\\fscx1e300\\p1}m -10 0 l 10 0 10 10{\\p0\\i0\\fscx100}B\n",
+    );
+    assert!(renderer.render(&script, milliseconds(1000)).is_ok());
+}
+
+#[test]
 fn images_outlive_the_renderer_and_move_between_threads() {
     let budget = Budget::new(64 << 20).unwrap();
     let fonts = Fonts {

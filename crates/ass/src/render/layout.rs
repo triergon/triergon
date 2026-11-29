@@ -267,7 +267,7 @@ impl Layout {
         for i in 0..chars.len() {
             if i > 0 && italic(i - 1) && !italic(i) {
                 let mut back = i - 1;
-                while back > 0 && own(back).x_max - own(back).x_min == 0 && italic(back) {
+                while back > 0 && own(back).x_max == own(back).x_min && italic(back) {
                     back -= 1;
                 }
                 let x_max = own(back).x_max;
