@@ -241,7 +241,7 @@ pub enum SlotProgress {
     Complete,
 }
 
-// A typed output added 0.36% on AVC packet framing; direct BuildStep added 8,095 instructions on empty unknown HEVC configuration.
+// A typed output added 0.36% on AVC packet framing. Direct BuildStep added 8,095 instructions on empty unknown HEVC configuration.
 impl SlotProgress {
     /// The [`BuildStep`] of a job that published into `ready`: the value the slot
     /// received, or the progress without one.

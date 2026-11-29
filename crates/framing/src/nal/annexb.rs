@@ -282,7 +282,7 @@ pub(crate) fn sample_nals(
 ) -> impl Iterator<Item = &[u8]> {
     let width = usize::from(width.bytes());
     std::iter::from_fn(move || {
-        let (nal, tail) = super::split_length_prefixed(rest, width)?;
+        let (nal, tail) = split_length_prefixed(rest, width)?;
         rest = tail;
         Some(nal)
     })

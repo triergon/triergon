@@ -91,7 +91,7 @@ impl LengthNalReader {
 
     pub(super) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
         self.input.finish(source, token, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget())
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
         })
     }
 
@@ -102,13 +102,13 @@ impl LengthNalReader {
         failure: SourceFailure,
     ) -> Result<()> {
         self.input.fail(source, token, failure, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget())
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
         })
     }
 
     fn stop(&mut self, error: Error) {
         self.input.stop(error, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget())
+            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
         });
     }
 
