@@ -88,7 +88,7 @@ pub struct PesCutter {
     budget: Budget,
     limits: ParseLimits,
     state: State,
-    // Shared staged headers add 19,602 instructions above main on the first untimed H.264 subtitle carrier scan.
+    // Shared staged headers exceed main by 19,602 instructions on the first H.264 subtitle source scan.
     header: [u8; HEADER_MAX],
     used: usize,
     /// At most the packet a unit start ends and the one it starts.

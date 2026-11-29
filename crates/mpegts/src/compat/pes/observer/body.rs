@@ -176,11 +176,7 @@ impl DemuxObserver {
         source.end()?;
         transport.end()?;
         let complete = end == payload.len();
-        let next_position = if cut.surplus {
-            payload.len()
-        } else {
-            end
-        };
+        let next_position = if cut.surplus { payload.len() } else { end };
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
