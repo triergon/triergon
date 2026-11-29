@@ -694,7 +694,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         } else {
             &self.cff.global
         };
-        let biased = i64::from(s.stack.pop_operand()?.rounded_integer()) + bias(subrs.len());
+        let biased = i64::from(s.stack.pop_operand()?.rounded_integer()) + subrs.subroutine_bias();
         let number =
             u32::try_from(biased).map_err(|_| Error::Invalid("charstring subroutine number"))?;
         let subr = subrs.get(self.table, number)?;
@@ -918,17 +918,6 @@ fn top2<const N: usize>(stack: &Stack<Number, N>) -> Result<(Number, Number)> {
     }
 }
 
-/// The subroutine number bias for an INDEX of `count` (TN 5177 4.7).
-fn bias(count: u32) -> i64 {
-    if count < 1240 {
-        107
-    } else if count < 33900 {
-        1131
-    } else {
-        32768
-    }
-}
-
 /// The two curves of a flex operator (TN 5177 4.1), as relative operands.
 fn flex(op: CharstringOperator, a: &[Number]) -> Result<[[Number; 6]; 2]> {
     use CharstringOperator as Op;
@@ -962,7 +951,7 @@ fn flex(op: CharstringOperator, a: &[Number]) -> Result<[[Number; 6]; 2]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CharstringOperator as Op, Number, bias, flex};
+    use super::{CharstringOperator as Op, Number, flex};
     const fn int(value: i32) -> Number {
         Number::from_integer(value)
     }
@@ -978,11 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn bias_flex_numbers_and_standard_codes() {
-        assert_eq!(
-            [bias(1239), bias(1240), bias(33899), bias(33900)],
-            [107, 1131, 1131, 32768]
-        );
+    fn flex_numbers_and_standard_codes() {
         let hflex = flex(Op::HFlex, &[1, 2, 3, 4, 5, 6, 7].map(int)).unwrap();
         assert_eq!(
             hflex,

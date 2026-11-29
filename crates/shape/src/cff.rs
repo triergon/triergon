@@ -478,16 +478,6 @@ fn charge(work: &mut WorkBudget) -> Step<()> {
     }
 }
 
-/// The bias of a subroutine INDEX of `count` subroutines (TN 5176 §16).
-/// probe: cff-subr-bias, cff-subr-bias-small, cff-subr-bias-large
-fn bias(count: u32) -> i64 {
-    match count {
-        0..1240 => 107,
-        1240..33900 => 1131,
-        _ => 32768,
-    }
-}
-
 // ------------------------------------------------------------ charstrings
 
 /// One glyph's run: the box every component of it draws.
@@ -711,7 +701,8 @@ impl<'a> Run<'_, 'a, '_> {
             return Err(Fault::Limit(Error::Policy("charstring subroutine depth")));
         }
         s.len -= 1;
-        let index = (s.stack[s.len].trunc() as i64).saturating_add(bias(subroutines.index.len()));
+        let index =
+            (s.stack[s.len].trunc() as i64).saturating_add(subroutines.index.subroutine_bias());
         u32::try_from(index)
             .ok()
             .and_then(|i| subroutines.get(i))

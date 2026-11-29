@@ -114,7 +114,9 @@ identifies the missing integer or fixed-point tail.
 
 `CffIndex::read_at` reads the offsets and end of a CFF or CFF2 INDEX.
 `get` reads an object from the same table. Pass the table prefix up to
-the end offset to require the object to stay inside the INDEX.
+the end offset to require the object to stay inside the INDEX. The
+`subroutine_bias` method gives the Type 2 operand bias for an INDEX of
+subroutines.
 
 `Font::control_box` reads a glyph's box without building its outline: the `glyf`
 header box as stored, or the box of every point a charstring draws, control

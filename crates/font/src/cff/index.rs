@@ -74,6 +74,15 @@ impl Index {
         self.count
     }
 
+    /// The Type 2 bias added to an operand when this INDEX holds subroutines.
+    pub const fn subroutine_bias(&self) -> i64 {
+        match self.count {
+            0..1240 => 107,
+            1240..33900 => 1131,
+            _ => 32768,
+        }
+    }
+
     /// Whether the INDEX contains no objects.
     pub const fn is_empty(&self) -> bool {
         self.count == 0
@@ -129,6 +138,21 @@ mod tests {
         assert_eq!(index.get(&cff2, 0), Ok(&b"x"[..]));
         let empty = Index::parse(&mut Reader::new(&[0, 0]), Version::Cff1).unwrap();
         assert_eq!(empty.len(), 0);
+    }
+
+    #[test]
+    fn subroutine_bias_changes_at_the_type_2_thresholds() {
+        let bias = |count| {
+            Index {
+                count,
+                ..Index::default()
+            }
+            .subroutine_bias()
+        };
+        assert_eq!(
+            [1239, 1240, 33899, 33900].map(bias),
+            [107, 1131, 1131, 32768]
+        );
     }
 
     #[test]
