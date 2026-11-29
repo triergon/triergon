@@ -120,10 +120,9 @@ another charset is FFmpeg's `sub_charenc` case: each cue's text converts on its 
 text and the others keep theirs. If the pool refuses a WebVTT cue entry, release
 storage and poll again. The reader keeps the block until it can store the cue.
 
-SubRip documents without cues need no cue storage.
-
-If the pool refuses the final SubRip text freeze, release other storage
-and poll again to publish the retained cues.
+SubRip documents without cues need no cue storage. If the pool refuses a
+SubRip line or the final text freeze, release other storage and poll again.
+The reader keeps the scanned line and accumulated cue text.
 
 **Comparison-only projections.** The non-default `reference-trace` feature adds
 `reference_trace`: the text `carriage` session that reproduces FFmpeg's demuxer

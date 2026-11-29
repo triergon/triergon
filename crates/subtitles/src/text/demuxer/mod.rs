@@ -288,7 +288,12 @@ impl Reader {
                         let Some(line) = lines.next(source, work) else {
                             return Ok(Status::Yield);
                         };
-                        parser.line(source, line, &mut self.entries, self.timestamp_width)?;
+                        if let Err(error) =
+                            parser.line(source, line, &mut self.entries, self.timestamp_width)
+                        {
+                            lines.retain(line);
+                            return Err(error);
+                        }
                         if line == Line::End {
                             break;
                         }

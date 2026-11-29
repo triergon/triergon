@@ -96,6 +96,51 @@ fn subrip_durations_are_32_bit_and_nul_ends_the_document() {
 }
 
 #[test]
+fn subrip_keeps_the_refused_line_without_scanning_it_again() {
+    let first = b"00:00:01,000 --> 00:00:02,000\r\nA\r\n2\r\n";
+    let second = b"00:00:02,000 --> 00:00:03,000\r\n";
+    let tail = b"B\r\n";
+    let document = [first.as_slice(), second.as_slice(), tail.as_slice()].concat();
+    let pool = Budget::new(1 << 20).unwrap();
+    let raw = Bytes::copy_from_slice(&pool, &document).unwrap();
+    let mut reader = document::Reader::new(
+        &pool,
+        raw,
+        document::Syntax::SubRip,
+        document::Limits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(matches!(
+        reader.poll(&mut WorkBudget::new((first.len() - 3) as u64), &cancel),
+        Ok(document::Status::Yield)
+    ));
+    let hold = pool.reserve(pool.available()).unwrap();
+    let mut work = WorkBudget::new((second.len() - 1) as u64);
+    assert!(matches!(
+        reader.poll(&mut work, &cancel),
+        Err(Error::Backpressure { .. })
+    ));
+    assert_eq!(work.remaining(), 0);
+    drop(hold);
+
+    // B, CR, four sort/scan units for two cues, and one publication unit each.
+    let mut work = WorkBudget::new(8);
+    for (start, text) in [(1000, b"A"), (2000, b"B")] {
+        let document::Status::Ready(cue) = reader.poll(&mut work, &cancel).unwrap() else {
+            panic!("missing cue after retry");
+        };
+        assert_eq!((cue.start_ms, cue.duration_ms), (start, 1000));
+        assert_eq!(cue.text.as_ref(), text);
+    }
+    assert_eq!(work.remaining(), 0);
+    assert!(matches!(
+        reader.poll(&mut work, &cancel),
+        Ok(document::Status::End)
+    ));
+}
+
+#[test]
 fn document_timestamp_width_selects_the_decimal_bounds() {
     let cases: [(&[u8], document::Syntax, i64); 2] = [
         (
