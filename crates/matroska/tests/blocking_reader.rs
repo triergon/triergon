@@ -716,7 +716,6 @@ fn indexed_fixture_with_sparse_tail(sparse: bool) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "CodecState reconstruction reaches a 256 KiB Void under the 32 KiB scan allowance"]
 fn cues_seek_skips_distant_data_with_a_small_scan_budget() {
     let bytes = indexed_fixture();
     let mut reader = BlockingReader::open(
@@ -735,6 +734,28 @@ fn cues_seek_skips_distant_data_with_a_small_scan_budget() {
         reader.next_packet(&cancel).unwrap().unwrap().pts_ns,
         Some(6_000_000_000)
     );
+}
+
+#[test]
+fn seek_scan_does_not_bypass_the_budget_for_an_unknown_leaf() {
+    let mut bytes = indexed_fixture();
+    let void = bytes
+        .windows(4)
+        .position(|range| range == [0xec, 0x24, 0, 0])
+        .unwrap();
+    bytes[void] = 0xed;
+    let mut reader = BlockingReader::open(
+        Cursor::new(bytes).into(),
+        Limits {
+            scan_bytes: 32768,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let error = reader
+        .seek_previous(0, 7_500_000_000, &AtomicBool::new(false))
+        .unwrap_err();
+    assert!(matches!(error, Error::Limit { requested: 262144, maximum } if maximum < 32768));
 }
 
 #[test]

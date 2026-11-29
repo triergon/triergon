@@ -76,6 +76,7 @@ pub struct Limits {
     /// Element headers read between resets and seeks.
     pub elements: u64,
     /// Maximum bytes consumed in one bounded input/seek scan phase.
+    /// State reconstruction can skip finite Void padding by range.
     pub scan_bytes: u64,
     /// CueTrackPositions entries kept from Cues. An index built from immutable
     /// input also uses this limit, capped at 4096 entries.

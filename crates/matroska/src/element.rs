@@ -422,7 +422,11 @@ impl ElementReader {
         }
         Ok(())
     }
-    fn begin<D: EnvelopeDelivery>(&mut self, header: ElementHeader) -> Result<Option<D::Event>> {
+    fn begin<D: EnvelopeDelivery>(
+        &mut self,
+        header: ElementHeader,
+        epoch_range: bool,
+    ) -> Result<Option<D::Event>> {
         if self.expected_cluster {
             if header.id != CLUSTER {
                 return Err(Error::Invalid("range no longer starts at Cluster"));
@@ -498,6 +502,12 @@ impl ElementReader {
             return Err(crate::step::byte_limit_error(size, maximum));
         }
         if size > self.scan_left {
+            if epoch_range && header.id == VOID {
+                // Void's payload is opaque to state reconstruction.
+                let end = header.data.checked_add(size).ok_or(Error::Overflow)?;
+                self.input.request_range(end)?;
+                return Ok(Some(D::skipped(header)));
+            }
             return Err(crate::step::scan_limit_error(size, self.scan_left));
         }
         self.phase = Phase::Body(BodyState {
@@ -574,13 +584,14 @@ impl ElementReader {
     fn accept_header<D: EnvelopeDelivery>(
         &mut self,
         header: ElementHeader,
+        epoch_range: bool,
     ) -> Result<Option<D::Event>> {
         self.elements_left = self
             .elements_left
             .checked_sub(1)
             .ok_or(Error::Policy("element count"))?;
         self.phase = Phase::Between;
-        self.begin::<D>(header)
+        self.begin::<D>(header, epoch_range)
     }
 
     #[inline]
@@ -627,6 +638,7 @@ impl ElementReader {
         admit: Admit,
     ) -> Result<ParseStep<D::Event>> {
         let pause_for_admission = !matches!(admit, Admit::Never);
+        let epoch_range = matches!(admit, Admit::Epoch(_));
         'advance: loop {
             // Cancellation also runs between every bounded inner operation.
             self.check_inner_cancel(work, cancel)?;
@@ -650,7 +662,7 @@ impl ElementReader {
                 }
                 Phase::Between => {
                     if let Some(header) = self.pending_header.take() {
-                        if let Some(event) = self.begin::<D>(header)? {
+                        if let Some(event) = self.begin::<D>(header, epoch_range)? {
                             return Ok(ParseStep::Event(event));
                         }
                         continue;
@@ -676,7 +688,7 @@ impl ElementReader {
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
                     if let Some(header) = self.take_buffered_header(work, cancel)? {
-                        if let Some(event) = self.accept_header::<D>(header)? {
+                        if let Some(event) = self.accept_header::<D>(header, epoch_range)? {
                             return Ok(ParseStep::Event(event));
                         }
                     } else {
@@ -779,7 +791,7 @@ impl ElementReader {
                             generation: self.input.generation(),
                         };
                     };
-                    if let Some(event) = self.accept_header::<D>(header)? {
+                    if let Some(event) = self.accept_header::<D>(header, epoch_range)? {
                         return Ok(ParseStep::Event(event));
                     }
                 }

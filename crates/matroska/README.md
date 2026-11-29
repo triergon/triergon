@@ -234,6 +234,8 @@ or cancellation the caller must seek or `reset` before reading more packets.
 A preroll search can retry at zero if the preroll target precedes the first
 keyframe. The receipt counts bytes from both scan passes, including bytes read
 again, and both passes draw on the same seek scan allowance.
+State reconstruction can skip finite Void padding by range when reading its
+payload would exceed the allowance. The Void header still counts.
 
 **Colour.** The neutral `TrackInfo::colour` view reports which values came from
 the source and which are schema defaults. `Track::colour` keeps every source

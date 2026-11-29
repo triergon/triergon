@@ -329,6 +329,13 @@ impl ElementReader {
         self.scan_left = *remaining;
         let before = self.input.position();
         let result = self.step_typed_envelope_admitting(admission, work, cancel);
+        if let Ok(EnvelopeProgress::Step(ParseStep::Event(ElementEvent::Skipped(header)))) = &result
+            && header.id == VOID
+        {
+            // Ordinary padding debits its bytes; a range move changes only the offset.
+            *remaining = self.scan_left;
+            return result;
+        }
         let consumed = self
             .input
             .position()
