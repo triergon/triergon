@@ -535,6 +535,11 @@ impl Buffer {
         let chars = text
             .get(item.clone())
             .ok_or(Error::Invalid("item outside the text"))?;
+        let max_glyphs = self.limits.max_glyphs(chars.len());
+        if chars.len() > max_glyphs {
+            return Err(Error::Policy("glyphs in the buffer"));
+        }
+        self.max_glyphs = max_glyphs;
         self.info.clear();
         self.out.clear();
         self.pos.clear();
@@ -545,7 +550,6 @@ impl Buffer {
         self.serial = 0;
         self.random_state = 1;
         self.work = self.limits.budget(chars.len());
-        self.max_glyphs = self.limits.max_glyphs(chars.len());
         self.context = [Context::default(); 2];
         for &c in text[..item.start].iter().rev().take(Context::LENGTH) {
             self.context[0].push(u32::from(c));
@@ -690,8 +694,13 @@ impl Buffer {
     /// content.
     pub(crate) fn sync(&mut self) -> Result<()> {
         debug_assert_ne!(self.output, Output::None);
-        self.next_glyphs(self.len() - self.idx)?;
-        if self.output == Output::Separate {
+        let remaining = self.len() - self.idx;
+        let separate = self.output == Output::Separate;
+        if separate {
+            self.check_glyphs(self.out_len + remaining)?;
+        }
+        self.next_glyphs(remaining)?;
+        if separate {
             std::mem::swap(&mut self.info, &mut self.out);
             self.out.clear();
         } else {
@@ -1097,6 +1106,41 @@ fn reserve<T>(vec: &mut BudgetVec<T>, len: usize) -> Result<()> {
 mod tests {
     use super::{Buffer, Limits};
     use triergon_core::{Budget, Error};
+
+    #[test]
+    fn input_characters_count_against_the_glyph_limit() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let limits = Limits {
+            glyphs_per_char: 0,
+            minimum_glyphs: 1,
+            ..Limits::default()
+        };
+        let mut buffer = Buffer::with_limits(&budget, limits);
+        assert_eq!(
+            buffer.load(&['a', 'b'], 0..2),
+            Err(Error::Policy("glyphs in the buffer")),
+        );
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.load(&['a'], 0..1), Ok(()));
+    }
+
+    #[test]
+    fn synchronization_checks_the_output_with_its_unread_suffix() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let limits = Limits {
+            glyphs_per_char: 1,
+            minimum_glyphs: 0,
+            ..Limits::default()
+        };
+        let mut buffer = Buffer::with_limits(&budget, limits);
+        buffer.load(&['a', 'b'], 0..2).unwrap();
+        buffer.clear_output();
+        buffer.output_glyph(9).unwrap();
+        assert_eq!(buffer.sync(), Err(Error::Policy("glyphs in the buffer")),);
+        buffer.skip_glyph();
+        buffer.sync().unwrap();
+        assert_eq!(buffer.len(), 2);
+    }
 
     #[test]
     fn the_buffer_holds_at_most_its_limit_of_glyphs() {

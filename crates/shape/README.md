@@ -193,7 +193,7 @@ multiply the work makes it fail with `Error::Policy`.
 A buffer's `Limits` (set with `Buffer::with_limits`) bound one shaping call: its
 work, charged for every glyph a lookup visits, every subtable and rule tried and
 every glyph edit, by default HarfBuzz's 4096 operations per character and at
-least 65536 (`work_per_char`, `minimum_work`); and its length, by default
+least 65536 (`work_per_char`, `minimum_work`); and its length from the initial input onward, by default
 HarfBuzz's 64 glyphs per character and at least 16384 (`glyphs_per_char`,
 `minimum_glyphs`). Running out of either, or nesting lookups deeper than
 HarfBuzz's 64 levels, is `Error::Policy`.
