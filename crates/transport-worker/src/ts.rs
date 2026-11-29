@@ -236,7 +236,7 @@ impl Session {
         if !matches!(event, TraceEvent::Continuity { .. } | TraceEvent::Pes(_)) {
             return self.drain(cancel);
         }
-        if self.recovery.observer().is_some() && cancel.load(Ordering::Relaxed) {
+        if self.recovery.is_bound() && cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled.into());
         }
         Ok(())
@@ -244,7 +244,7 @@ impl Session {
 
     /// Fold every packet the observer has ready.
     fn drain(&mut self, cancel: &AtomicBool) -> Result<()> {
-        if self.recovery.observer().is_none() {
+        if !self.recovery.is_bound() {
             return Ok(());
         }
         // Observer positions are relative to its first entity. The reference
@@ -435,8 +435,8 @@ fn packet_operation(
                     ..observed.context()
                 };
                 let grant = observed.required_work()?;
-                let disposition = observed.observe(
-                    session.recovery.observer_mut(),
+                let disposition = session.recovery.classify_source_event(
+                    &mut observed,
                     &mut WorkBudget::new(grant),
                     cancel,
                 );

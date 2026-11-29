@@ -356,7 +356,8 @@ and never reconstructing source clocks or validated PES:
   report unframed video runs through continuity changes or a replayed fault.
 
 `SelectedProgramRecovery` routes ordered source events into the bound recovery
-and owns the independent PES clock across source discontinuities.
+and owns the independent PES clock across source discontinuities. It also
+classifies issued malformed-input events through its own bound observer.
 
 ## Writing TS
 

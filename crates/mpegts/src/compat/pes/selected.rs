@@ -1,8 +1,9 @@
 //! Source event routing for recovery scoped to one elementary stream.
 use super::{
     DemuxClock, DemuxScope, DemuxTimeView, DiagnosticTimeView, MalformedInputCompletion,
-    NoPacketsConfirmation, PROGRAM_LEVEL_READER_REQUIRED, PesFaultKind, PesFaultPacket,
-    RecoveredPes, SourceContext, TransportFaultRecovery,
+    MalformedSourceDisposition, MalformedSourceEvent, NoPacketsConfirmation,
+    PROGRAM_LEVEL_READER_REQUIRED, PesFaultKind, PesFaultPacket, RecoveredPes, SourceContext,
+    TransportFaultRecovery,
 };
 use crate::pes::PesHeader;
 use crate::stream::{FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent};
@@ -172,16 +173,22 @@ impl SelectedProgramRecovery {
         self.discontinuity = Some(epochs);
     }
 
-    /// The bound observer, after an active PMT establishes a route.
+    /// Whether an active program map has bound the observer.
     #[inline]
-    pub fn observer(&self) -> Option<&TransportFaultRecovery> {
-        self.observer.as_ref()
+    pub fn is_bound(&self) -> bool {
+        self.observer.is_some()
     }
 
-    /// The bound observer, for physical entity admission and terminal proofs.
-    #[inline]
-    pub fn observer_mut(&mut self) -> Option<&mut TransportFaultRecovery> {
-        self.observer.as_mut()
+    /// Classify an issued malformed-input event using this recovery's observer.
+    /// `Ok(None)` leaves the event available under a larger work grant.
+    #[inline(always)]
+    pub fn classify_source_event(
+        &mut self,
+        event: &mut MalformedSourceEvent<'_>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<MalformedSourceDisposition>> {
+        event.observe(self.observer.as_mut(), work, cancel)
     }
 
     /// Whether a discontinuity can drop the current bound observer.
