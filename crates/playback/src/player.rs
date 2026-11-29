@@ -370,9 +370,9 @@ fn event_count_limit() -> Error {
 // The event stays at offset zero in the 768-byte pending slot on AArch64.
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
-struct PendingEvent {
-    event: Event,
-    source: triergon_core::SourceId,
+pub(crate) struct PendingEvent {
+    pub(crate) event: Event,
+    pub(crate) source: triergon_core::SourceId,
 }
 
 struct Admitted {
@@ -912,14 +912,11 @@ impl<S: Source> Player<S> {
         for (i, slot) in queue.as_mut_slice().iter_mut().enumerate() {
             *slot = self.queue.as_mut_slice()[(self.head + i) % self.policy.slots].take();
         }
-        let pending = self.pending.take();
-        let pending_source = pending.as_ref().map(|pending| pending.source);
         let retired = RetiredCatalogue {
             engine: self.engine.replace(next.engine),
             queue,
             head: 0,
-            pending: pending.map(|pending| pending.event),
-            pending_source,
+            pending: self.pending.take(),
             request: self.request.take(),
             seek: self.seek.take().map(|seek| seek.intent),
         };

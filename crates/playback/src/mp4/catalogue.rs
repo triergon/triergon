@@ -2,11 +2,12 @@
 //! `moov` does not start a new catalogue: the caller opens the new entity and hands
 //! it over, and decides outside this crate which entity follows which.
 use crate::{
-    Engine, Event, Output, Player, Result, SeekIntent, Selection, Source, SourceOwner,
+    Engine, Output, Player, Result, SeekIntent, Selection, Source, SourceOwner,
     engine::Mp4RangeLanding,
     engine::mp4::progressive::ProgressiveLimits,
     mp4::open::{Movie, OpenedMp4},
     mp4::plan::PreparedMp4,
+    player::PendingEvent,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Error, InputRequest, SourceId};
@@ -97,12 +98,7 @@ pub struct RetiredCatalogue {
         not(feature = "reference-trace"),
         expect(dead_code, reason = "read only by the comparison accessor")
     )]
-    pub(crate) pending: Option<Event>,
-    #[cfg_attr(
-        not(feature = "reference-trace"),
-        expect(dead_code, reason = "read only by the comparison accessor")
-    )]
-    pub(crate) pending_source: Option<SourceId>,
+    pub(crate) pending: Option<PendingEvent>,
     pub(crate) request: Option<InputRequest>,
     pub(crate) seek: Option<SeekIntent>,
 }
@@ -132,13 +128,13 @@ impl RetiredCatalogue {
     }
     /// The event the retired engine produced but the player had not queued.
     #[cfg(feature = "reference-trace")]
-    pub fn pending_event(&self) -> Option<&Event> {
-        self.pending.as_ref()
+    pub fn pending_event(&self) -> Option<&crate::Event> {
+        self.pending.as_ref().map(|pending| &pending.event)
     }
     /// The source of the pending event.
     #[cfg(feature = "reference-trace")]
     pub fn pending_source(&self) -> Option<SourceId> {
-        self.pending_source
+        self.pending.as_ref().map(|pending| pending.source)
     }
     /// The input request the player was waiting on.
     pub fn pending_request(&self) -> Option<&InputRequest> {
