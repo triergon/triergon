@@ -1,6 +1,7 @@
 //! Application-boundary test for an independently muxed H.264/AAC segment.
 use std::fmt::Write;
 use std::sync::atomic::AtomicBool;
+use triergon_playback::compat::DemuxEvent;
 
 use triergon_core::source::{ByteSource, SourceOwner};
 use triergon_core::{
@@ -180,7 +181,7 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
             let progress = player.advance(&mut WorkBudget::new(work), &cancel).unwrap();
             while let Some(output) = player.pop() {
                 match output.into_event() {
-                    Event::PesCarriage(config) => {
+                    Event::Demux(DemuxEvent::Carriage(config)) => {
                         assert_eq!(config.track.program, service);
                         match config.carriage {
                             Carriage::Registered(RegisteredCarriage::Avc) => {
@@ -197,7 +198,7 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
                             other => panic!("unexpected carriage {other:?}"),
                         }
                     }
-                    Event::DemuxPes { packet, clock } => {
+                    Event::Demux(DemuxEvent::Pes { packet, clock }) => {
                         let is_video = packet.stream_id == 0xe0;
                         let mut mailbox = Some(packet);
                         if is_video {
@@ -211,7 +212,7 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
                         }
                         assert!(mailbox.is_none());
                     }
-                    Event::PesRefusal { error, .. } => {
+                    Event::Demux(DemuxEvent::Refusal { error, .. }) => {
                         panic!("unexpected PES refusal {error:?}")
                     }
                     _ => {}

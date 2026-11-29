@@ -4,6 +4,8 @@
 pub(crate) mod feed;
 pub(crate) mod tracks;
 
+#[cfg(test)]
+use crate::compat::DemuxEvent;
 use crate::compat::pes::{
     AdmittedCarriage, Carriage, MAXIMUM_SELECTIONS, PidSelection, ProgramTrack,
 };
@@ -1178,9 +1180,9 @@ mod projection_tests {
         let step = slot.take().unwrap();
         assert_eq!(step.payload_bytes(), 0);
         assert!(
-            matches!(EngineStep::project(&mut (), TsStep::Output(step)), Ok(EngineStep::Event(Event::PesRefusal {
+            matches!(EngineStep::project(&mut (), TsStep::Output(step)), Ok(EngineStep::Event(Event::Demux(DemuxEvent::Refusal {
             track: actual_track, error: actual_error, source_event_ordinal: 109,
-        })) if actual_track == track && actual_error == error)
+        }))) if actual_track == track && actual_error == error)
         );
         assert!(matches!(
             InPlace::<true>::project(&mut slot, TsStep::End),

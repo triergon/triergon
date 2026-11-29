@@ -1,9 +1,9 @@
 //! Events a player delivers and the engine steps that carry them.
 
-use crate::compat::pes::AdmittedCarriage;
+use crate::compat::DemuxEvent;
 use crate::{Result, SeekIntent, TrackKey, mp4::plan::Mp4Configuration};
 use triergon_core::container::{PacketInfo, RandomAccess, TrackId, Trim};
-use triergon_core::{Backpressure, Error, InputRequest, SourceLocation, Step, Time, TimeBase};
+use triergon_core::{Backpressure, InputRequest, SourceLocation, Step, Time, TimeBase};
 use triergon_isobmff::{
     Access,
     compat::mov::{front::FrontReadBoundary, packets::PacketOccurrence, recovery::ShortSample},
@@ -15,7 +15,7 @@ use triergon_mpegts::{
     self as ts,
     clock::{ClockKey, SourceTimestamp},
 };
-use ts::compat::pes::{DemuxPacket, DemuxTimeView};
+use ts::compat::pes::DemuxTimeView;
 /// One MP4 sample with its configuration and, on the demux view, its occurrence.
 #[derive(Clone, Debug)]
 pub struct Mp4Packet {
@@ -106,6 +106,7 @@ pub enum Mp4Event {
     Configuration(Mp4Configuration),
     /// A sample.
     Packet(Mp4Packet),
+    // Moving MOV recovery into Event::Demux puts the tightest TS replay 0.288% above main.
     /// The demux view's empty packet.
     EmptyPacket(Mp4EmptyPacket),
     /// The demux view's truncated packet.
@@ -136,24 +137,8 @@ pub enum Event {
     Mp4Root(triergon_isobmff::boxes::BoxView),
     /// The end of one entity of a TS entity sequence.
     EntityEnd(ts::stream::MediaEntityEnd),
-    /// A demux PES of a selected TS track.
-    DemuxPes {
-        /// The PES and its payload spans.
-        packet: DemuxPacket,
-        /// Its times on the program's demux clock.
-        clock: DemuxTimeView,
-    },
-    /// The carriage of a selected TS track, admitted from the active PMT.
-    PesCarriage(AdmittedCarriage),
-    /// A selected TS track the demux view refuses.
-    PesRefusal {
-        /// The selected track, which delivers no more demux PES.
-        track: TrackKey,
-        /// Why it is refused.
-        error: Error,
-        /// The ordinal of the source event the refusal follows.
-        source_event_ordinal: u64,
-    },
+    /// A packet, carriage or recovery event from a compatibility policy.
+    Demux(DemuxEvent),
     /// A Matroska reader event.
     Matroska(MkvEvent),
     /// An MP4 engine event.
@@ -219,7 +204,7 @@ impl Event {
     /// The track the event belongs to, if any.
     pub fn track(&self) -> Option<TrackKey> {
         match self {
-            Self::DemuxPes { packet, .. } => Some(TrackKey::Ts {
+            Self::Demux(DemuxEvent::Pes { packet, .. }) => Some(TrackKey::Ts {
                 program: packet.program,
                 pid: packet.pid,
             }),
@@ -258,7 +243,7 @@ impl Event {
     /// The presentation time on the demux clock, if the event has one.
     pub fn demux_pts(&self) -> Result<Option<Time>> {
         match self {
-            Self::DemuxPes { clock, .. } => clock
+            Self::Demux(DemuxEvent::Pes { clock, .. }) => clock
                 .pts90
                 .map(|t| Time::from_ticks(t, TimeBase::HZ_90000))
                 .transpose(),
@@ -298,7 +283,7 @@ impl Event {
     #[inline]
     pub fn payload_bytes(&self) -> usize {
         match self {
-            Self::DemuxPes { packet, .. } => packet.payload_len,
+            Self::Demux(DemuxEvent::Pes { packet, .. }) => packet.payload_len,
             Self::Matroska(MkvEvent::Packet(p)) => p.packet.data.len(),
             Self::Matroska(MkvEvent::Envelope(triergon_matroska::ElementEvent::Leaf {
                 data,

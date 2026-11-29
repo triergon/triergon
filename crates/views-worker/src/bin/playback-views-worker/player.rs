@@ -28,6 +28,7 @@ mod worker {
         psi::DescriptorNamespace,
     };
     use triergon_playback::ProgramOptions;
+    use triergon_playback::compat::DemuxEvent;
     use triergon_playback::{
         ByteSource, ClockChoice, Delivery, Engine, Event, Format, Output, PlayerPolicy, Progress,
         QueuedPlayer, Selection, SourceOwner, TrackKey,
@@ -199,7 +200,7 @@ mod worker {
                         })?;
                     }
                 }
-                Event::DemuxPes { packet, clock } => {
+                Event::Demux(DemuxEvent::Pes { packet, clock }) => {
                     self.packet(Packet {
                         track: u64::from(packet.pid),
                         pts: clock.pts90.map(i64::try_from).transpose()?,
@@ -210,7 +211,7 @@ mod worker {
                         payload: packet.payload(),
                     })?;
                 }
-                Event::PesRefusal { error, .. } => return Err((*error).into()),
+                Event::Demux(DemuxEvent::Refusal { error, .. }) => return Err((*error).into()),
                 _ => {}
             }
             Ok(())

@@ -6,6 +6,7 @@ use std::sync::{
 };
 use triergon_core::{Budget, Bytes, Error as C, InputCursor, SourceCapabilities, Time, WorkBudget};
 use triergon_playback::ProgramOptions;
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::compat::pes::startup;
 use triergon_playback::{ByteSource, Source, SourceReply};
 use triergon_playback::{SourceOwner, probe::SelectedInput, *};
@@ -153,7 +154,7 @@ fn m2ts_context_needs_a_complete_window_and_positive_eof_reply() {
     let native: Vec<_> = out
         .iter()
         .filter_map(|o| {
-            if let Event::DemuxPes { packet, clock } = o.event() {
+            if let Event::Demux(DemuxEvent::Pes { packet, clock }) = o.event() {
                 Some((packet, clock))
             } else {
                 None
@@ -417,10 +418,10 @@ fn demux_m2ts_prefix_preserves_the_same_sequential_source_through_late_pes() {
         let positions: Vec<_> = output
             .iter()
             .filter_map(|item| match item.event() {
-                Event::DemuxPes { packet, .. } => {
+                Event::Demux(DemuxEvent::Pes { packet, .. }) => {
                     Some((packet.position, packet.source_origin.offset))
                 }
-                Event::PesRefusal { error, .. } => {
+                Event::Demux(DemuxEvent::Refusal { error, .. }) => {
                     panic!("unexpected PES refusal {error:?}")
                 }
                 _ => None,
@@ -494,7 +495,7 @@ fn demux_m2ts_prefix_grid_loss_preserves_source_and_refuses_demux_tail() {
     assert_eq!(
         output
             .iter()
-            .filter(|o| matches!(o.event(), Event::DemuxPes { .. }))
+            .filter(|o| matches!(o.event(), Event::Demux(DemuxEvent::Pes { .. })))
             .count(),
         1
     );
@@ -503,10 +504,10 @@ fn demux_m2ts_prefix_grid_loss_preserves_source_and_refuses_demux_tail() {
             .iter()
             .filter(|o| matches!(
                 o.event(),
-                Event::PesRefusal {
+                Event::Demux(DemuxEvent::Refusal {
                     error: C::Unsupported("M2TS carrier grid lost during PES playback"),
                     ..
-                }
+                })
             ))
             .count(),
         1

@@ -3,6 +3,7 @@ use crate::support::*;
 use triergon_core::{SourceCapabilities, Time, WorkBudget};
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::mp4::Mp4Event;
 use triergon_playback::{mp4::PlanLimits, *};
 
@@ -223,7 +224,7 @@ fn packet_views_carry_the_source_clock_and_the_demux_clock_beside_it() {
     }
     assert!(matroska_packets > 0);
     assert!(out.iter().all(|o| match o.event() {
-        Event::Ts(_) | Event::DemuxPes { .. } => o.packet().is_none(),
+        Event::Ts(_) | Event::Demux(DemuxEvent::Pes { .. }) => o.packet().is_none(),
         _ => true,
     }));
 }

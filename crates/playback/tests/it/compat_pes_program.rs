@@ -12,6 +12,7 @@ use triergon_mpegts::{
 };
 use triergon_playback::ProgramOptions;
 use triergon_playback::compat;
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::{
     ByteSource, ClockChoice, Delivery, Engine, Event, PlayerPolicy, Progress, QueuedPlayer,
     Selection, SourceOwner, TrackKey, TsEvent,
@@ -183,7 +184,10 @@ fn independent_ts_segment_refuses_multiple_programs_or_missing_pmt() {
         for _ in 0..2000 {
             let progress = player.advance(&mut WorkBudget::new(1), &AtomicBool::new(false));
             while let Some(item) = player.pop() {
-                assert!(!matches!(item.event(), Event::DemuxPes { .. }));
+                assert!(!matches!(
+                    item.event(),
+                    Event::Demux(DemuxEvent::Pes { .. })
+                ));
             }
             match progress {
                 Ok(Progress::Ended) => panic!("invalid segment was treated as clean EOF"),
@@ -231,7 +235,7 @@ fn independent_ts_segments_discover_tracks_and_emit_configuration_before_packets
                         announced = [None; 2];
                         map_epoch = Some(*configuration_epoch);
                     }
-                    Event::PesCarriage(config) => {
+                    Event::Demux(DemuxEvent::Carriage(config)) => {
                         assert_eq!(Some(config.configuration_epoch), map_epoch);
                         let slot = if (config.track.program, config.track.pid) == (1, 256) {
                             assert_eq!(config.carriage, AVC.carriage);
@@ -247,13 +251,15 @@ fn independent_ts_segments_discover_tracks_and_emit_configuration_before_packets
                                 .is_none()
                         );
                     }
-                    Event::DemuxPes { packet, clock } => {
+                    Event::Demux(DemuxEvent::Pes { packet, clock }) => {
                         let slot = usize::from(packet.pid != 256);
                         assert_eq!(packet.pid, 256 + slot as u16);
                         assert_eq!(announced[slot], Some(packet.source_epochs.configuration));
                         actual.push((packet.pid, clock.pts90, clock.dts90, digest(packet)));
                     }
-                    Event::PesRefusal { error, .. } => panic!("unexpected refusal {error:?}"),
+                    Event::Demux(DemuxEvent::Refusal { error, .. }) => {
+                        panic!("unexpected refusal {error:?}")
+                    }
                     _ => {}
                 }
             }
@@ -266,7 +272,7 @@ fn independent_ts_segments_discover_tracks_and_emit_configuration_before_packets
                 .unwrap()
                 .iter()
                 .filter_map(|item| match item.event() {
-                    Event::DemuxPes { packet, clock } => {
+                    Event::Demux(DemuxEvent::Pes { packet, clock }) => {
                         Some((packet.pid, clock.pts90, clock.dts90, digest(packet)))
                     }
                     _ => None,
@@ -302,7 +308,7 @@ fn mixed_avc_ac3_dvb_keep_carrier_order_and_a_common_clock() {
             assert!(item.belongs_to(&budget));
             assert!(!item.belongs_to(&foreign_pool));
             match item.event() {
-                Event::DemuxPes { packet, clock } => {
+                Event::Demux(DemuxEvent::Pes { packet, clock }) => {
                     assert_eq!(item.delivery(), Delivery::Present);
                     assert_eq!(
                         clock.origin.unwrap().first_reference_raw90,
@@ -327,7 +333,9 @@ fn mixed_avc_ac3_dvb_keep_carrier_order_and_a_common_clock() {
                     assert_eq!(item.delivery(), Delivery::Source);
                     sources.push((p.pid, p.header.pts_raw33, p.header.dts_raw33));
                 }
-                Event::PesRefusal { error, .. } => panic!("unexpected refusal {error:?}"),
+                Event::Demux(DemuxEvent::Refusal { error, .. }) => {
+                    panic!("unexpected refusal {error:?}")
+                }
                 _ => {}
             }
         }
@@ -381,7 +389,7 @@ fn packet_delivery_uses_projected_timestamp_availability_without_a_seek() {
         };
         let mut packets = 0;
         for item in collect(&mut player, 1).unwrap() {
-            if let Event::DemuxPes { clock, .. } = item.event() {
+            if let Event::Demux(DemuxEvent::Pes { clock, .. }) = item.event() {
                 packets += 1;
                 assert_eq!(clock.pts90.is_some(), has_timestamps);
                 assert_eq!(item.event().demux_pts().unwrap().is_some(), has_timestamps);
@@ -399,12 +407,14 @@ fn unbounded_packets_drain_by_pid_only_after_logical_eof() {
     let packets: Vec<_> = output
         .iter()
         .filter_map(|item| match item.event() {
-            Event::DemuxPes { packet, .. } => {
+            Event::Demux(DemuxEvent::Pes { packet, .. }) => {
                 assert_eq!(packet.boundary, DemuxBoundary::LogicalEof);
                 assert_eq!((packet.payload_len, digest(packet)), (27, AV_PAYLOAD));
                 Some((packet.pid, packet.position))
             }
-            Event::PesRefusal { error, .. } => panic!("unexpected refusal {error:?}"),
+            Event::Demux(DemuxEvent::Refusal { error, .. }) => {
+                panic!("unexpected refusal {error:?}")
+            }
             _ => None,
         })
         .collect();
@@ -420,8 +430,8 @@ fn pmt_retype_only_refuses_the_changed_pid() {
     let mut maps = Vec::new();
     for (index, item) in output.iter().enumerate() {
         match item.event() {
-            Event::DemuxPes { packet, .. } => packets.push(packet.pid),
-            Event::PesRefusal { track, .. } => refusals.push((index, *track)),
+            Event::Demux(DemuxEvent::Pes { packet, .. }) => packets.push(packet.pid),
+            Event::Demux(DemuxEvent::Refusal { track, .. }) => refusals.push((index, *track)),
             Event::Ts(TsEvent {
                 source: TraceEvent::ProgramMap { active: true, .. },
                 ..
@@ -463,14 +473,14 @@ fn selected_audio_follows_pmt_and_matches_demux_carrier_order() {
                     map = Some((index, *configuration_epoch));
                     audio = None;
                 }
-                Event::PesCarriage(config) => {
+                Event::Demux(DemuxEvent::Carriage(config)) => {
                     assert_eq!(item.delivery(), Delivery::Source);
                     assert_eq!((config.track.program, config.track.pid), (1, 257));
                     assert_eq!(map, Some((index - 1, config.configuration_epoch)));
                     audio = Some(config.configuration_epoch);
                     configurations.push(config.carriage);
                 }
-                Event::DemuxPes { packet, clock } => {
+                Event::Demux(DemuxEvent::Pes { packet, clock }) => {
                     assert_eq!(item.delivery(), Delivery::Present);
                     if packet.pid == 257 {
                         assert_eq!(audio, Some(packet.source_epochs.configuration));
@@ -492,7 +502,9 @@ fn selected_audio_follows_pmt_and_matches_demux_carrier_order() {
                     assert_eq!(item.delivery(), Delivery::Source);
                     sources.push((p.header.stream_id, p.header.pts_raw33, p.header.dts_raw33));
                 }
-                Event::PesRefusal { error, .. } => panic!("unexpected refusal {error:?}"),
+                Event::Demux(DemuxEvent::Refusal { error, .. }) => {
+                    panic!("unexpected refusal {error:?}")
+                }
                 _ => {}
             }
         }
@@ -536,7 +548,7 @@ fn missing_dvb_context_preserves_private_source_and_later_latm_recovers() {
     let mut audio = Vec::new();
     for item in &output {
         match item.event() {
-            Event::PesRefusal { track, error, .. } => {
+            Event::Demux(DemuxEvent::Refusal { track, error, .. }) => {
                 assert_eq!(*track, key(257));
                 assert!(matches!(
                     error,
@@ -551,14 +563,14 @@ fn missing_dvb_context_preserves_private_source_and_later_latm_recovers() {
                 assert_eq!(item.delivery(), Delivery::Source);
                 audio.push("private source");
             }
-            Event::PesCarriage(config) => {
+            Event::Demux(DemuxEvent::Carriage(config)) => {
                 assert_eq!(
                     config.carriage,
                     Carriage::Registered(RegisteredCarriage::AacLatm)
                 );
                 audio.push("latm configuration");
             }
-            Event::DemuxPes { packet, .. } if packet.pid == 257 => {
+            Event::Demux(DemuxEvent::Pes { packet, .. }) if packet.pid == 257 => {
                 assert_eq!(packet.stream_id, 0xc0);
                 audio.push("LATM PES");
             }
@@ -585,7 +597,7 @@ fn seeking_replays_the_current_audio_configurations_in_a_new_generation() {
         .rev()
         .find(|item| {
             matches!(
-                item.event(), Event::DemuxPes { packet, .. } if packet.pid == 257
+                item.event(), Event::Demux(DemuxEvent::Pes { packet, .. }) if packet.pid == 257
             )
         })
         .unwrap();
@@ -606,7 +618,7 @@ fn seeking_replays_the_current_audio_configurations_in_a_new_generation() {
     let carriages: Vec<_> = replay
         .iter()
         .filter_map(|item| match item.event() {
-            Event::PesCarriage(config) => Some(config.carriage),
+            Event::Demux(DemuxEvent::Carriage(config)) => Some(config.carriage),
             _ => None,
         })
         .collect();

@@ -1,4 +1,5 @@
 //! Bounded source, selection, seek and delivery for one player.
+use crate::compat::DemuxEvent;
 use crate::mp4::catalogue::{
     CatalogueChange, CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue,
 };
@@ -1268,7 +1269,8 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             self.selection
                 .validate(self.engine().ok_or(Error::Closed)?)?;
         }
-        let facts_only = (self.clock == ClockChoice::Source && matches!(e, Event::DemuxPes { .. }))
+        let facts_only = (self.clock == ClockChoice::Source
+            && matches!(e, Event::Demux(DemuxEvent::Pes { .. })))
             || (self.clock == ClockChoice::Demux
                 && matches!(
                     e,
@@ -1311,7 +1313,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
                             Delivery::UnknownTime
                         }
                     }
-                    (ClockChoice::Demux, None, Event::DemuxPes { clock, .. }) => {
+                    (ClockChoice::Demux, None, Event::Demux(DemuxEvent::Pes { clock, .. })) => {
                         if clock.pts90.is_some() {
                             Delivery::Present
                         } else {
@@ -1410,7 +1412,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
                 && matches!(delivery, Delivery::Present | Delivery::Unselected)
                 && event.track() == Some(seek.intent.track)
                 && !matches!(&event, Event::Mp4(crate::mp4::Mp4Event::ShortPacket(_)))
-                && !matches!(&event, Event::DemuxPes { packet, .. } if packet.is_corrupt())
+                && !matches!(&event, Event::Demux(DemuxEvent::Pes { packet, .. }) if packet.is_corrupt())
             {
                 // Reordered packets still need the original presentation target.
                 // Only the preroll input accounting ends here.

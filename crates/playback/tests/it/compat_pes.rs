@@ -5,6 +5,7 @@ use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
 use triergon_playback::ByteSource;
 use triergon_playback::ProgramOptions;
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::{SourceOwner, *};
 
 #[test]
@@ -80,7 +81,7 @@ fn full_demux_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields() 
         let native: Vec<_> = out
             .iter()
             .filter_map(|o| {
-                if let Event::DemuxPes { packet, clock } = o.event() {
+                if let Event::Demux(DemuxEvent::Pes { packet, clock }) = o.event() {
                     assert_eq!(o.delivery(), Delivery::Present);
                     Some((packet, clock))
                 } else {
@@ -153,14 +154,14 @@ fn demux_carriage_refusal_keeps_source_and_is_not_a_demux_codec_error() {
     assert_eq!(pes(&out).len(), 1);
     assert!(out.iter().any(|o| matches!(
         o.event(),
-        Event::PesRefusal {
+        Event::Demux(DemuxEvent::Refusal {
             error: C::Unsupported(_),
             ..
-        }
+        })
     )));
     assert!(
         out.iter()
-            .all(|o| !matches!(o.event(), Event::DemuxPes { .. }))
+            .all(|o| !matches!(o.event(), Event::Demux(DemuxEvent::Pes { .. })))
     );
 }
 
@@ -260,7 +261,7 @@ fn demux_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
     );
     assert_eq!(
         out.iter()
-            .filter(|o| matches!(o.event(), Event::DemuxPes { .. }))
+            .filter(|o| matches!(o.event(), Event::Demux(DemuxEvent::Pes { .. })))
             .count(),
         1
     );
@@ -378,10 +379,10 @@ fn private_audio_playback_matches_all_four_archived_packet_controls() {
             assert_source_pes_match(&out, &strict_out);
             assert!(
                 out.iter()
-                    .all(|o| !matches!(o.event(), Event::PesRefusal { .. }))
+                    .all(|o| !matches!(o.event(), Event::Demux(DemuxEvent::Refusal { .. })))
             );
             let mut native = out.iter().filter_map(|o| {
-                if let Event::DemuxPes { packet, clock } = o.event() {
+                if let Event::Demux(DemuxEvent::Pes { packet, clock }) = o.event() {
                     assert_eq!(o.delivery(), Delivery::Present);
                     Some((packet, clock))
                 } else {
@@ -434,20 +435,20 @@ fn private_audio_mismatch_reports_refusal_and_retains_source_packet() {
     assert_source_pes_match(&out, &collect(&mut strict, 1).unwrap());
     assert!(
         out.iter()
-            .all(|o| !matches!(o.event(), Event::DemuxPes { .. }))
+            .all(|o| !matches!(o.event(), Event::Demux(DemuxEvent::Pes { .. })))
     );
     assert_eq!(
         out.iter()
             .filter(|o| matches!(
                 o.event(),
-                Event::PesRefusal {
+                Event::Demux(DemuxEvent::Refusal {
                     track: TrackKey::Ts {
                         program: 1,
                         pid: 257
                     },
                     error: C::Invalid("selected private audio carriage disagrees with the PMT"),
                     ..
-                },
+                }),
             ))
             .count(),
         1
@@ -520,7 +521,7 @@ fn private_audio_policy_and_pid_selection_replay_the_same_packets_after_seek() {
         let audio_packets = |out: &[Output]| {
             out.iter()
                 .filter_map(|row| match row.event() {
-                    Event::DemuxPes { packet, clock } => Some((
+                    Event::Demux(DemuxEvent::Pes { packet, clock }) => Some((
                         row.delivery(),
                         packet.pid,
                         clock.pts90,
@@ -566,14 +567,13 @@ fn demux_pressure_retries_instead_of_disabling_the_observer() {
             assert!(blocked, "PES observer pressure must be retryable");
             drop(pressure);
             let out = collect(&mut player, 1).unwrap();
+            assert!(out.iter().any(
+                |o| matches!(o.event(), Event::Demux(DemuxEvent::Pes { packet, .. })
+                    if packet.payload().flatten().copied().eq(raw[537..].iter().copied()))
+            ));
             assert!(
                 out.iter()
-                    .any(|o| matches!(o.event(), Event::DemuxPes { packet, .. }
-                    if packet.payload().flatten().copied().eq(raw[537..].iter().copied())))
-            );
-            assert!(
-                out.iter()
-                    .all(|o| !matches!(o.event(), Event::PesRefusal { .. }))
+                    .all(|o| !matches!(o.event(), Event::Demux(DemuxEvent::Refusal { .. })))
             );
             return;
         }

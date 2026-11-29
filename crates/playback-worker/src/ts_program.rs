@@ -20,6 +20,7 @@ use triergon_mpegts::{
     psi::DescriptorNamespace,
 };
 use triergon_playback::ProgramOptions;
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::compat::pes::{
     self, Carriage, PidSelection,
     startup::{Startup, StartupStep},
@@ -145,8 +146,8 @@ pub fn operate(pool: &Budget, raw: &Bytes, argument: &str, mut work: Work) -> Re
         let progress = player.read_output(&mut pending, &mut WorkBudget::new(WORK), &cancel)?;
         if let Some(output) = pending.take() {
             match output.event() {
-                Event::DemuxPes { packet, clock } => fold(&mut work, packet, clock)?,
-                Event::PesRefusal { track, error, .. } => {
+                Event::Demux(DemuxEvent::Pes { packet, clock }) => fold(&mut work, packet, clock)?,
+                Event::Demux(DemuxEvent::Refusal { track, error, .. }) => {
                     return Err(format!("PES refusal on {track:?}: {error:?}").into());
                 }
                 _ => {}

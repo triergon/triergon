@@ -1,5 +1,6 @@
 //! Project the steps a TS engine reports to its consumer.
 
+use crate::compat::DemuxEvent;
 use crate::compat::pes::{AdmittedCarriage, ProgramTrack};
 use crate::event::{EngineStep, Event, TsEvent};
 use crate::{Result, TrackKey};
@@ -95,38 +96,40 @@ impl TsStepProjection for EngineStep {
     type Storage = ();
 
     #[inline(always)]
-    fn project(_storage: &mut (), step: TsStep) -> Result<Self> {
+    fn project(storage: &mut (), step: TsStep) -> Result<Self> {
         Ok(match step {
             TsStep::Output(FeedEvent::Event(event)) => Self::Event(Event::Ts(event)),
             TsStep::Output(FeedEvent::Configuration(config)) => {
-                Self::Event(Event::PesCarriage(config))
+                Self::Event(Event::Demux(DemuxEvent::Carriage(config)))
             }
             TsStep::Output(FeedEvent::Refusal {
                 track,
                 error,
                 source_event_ordinal,
-            }) => Self::Event(Event::PesRefusal {
+            }) => Self::Event(Event::Demux(DemuxEvent::Refusal {
                 track: TrackKey::Ts {
                     program: track.program,
                     pid: track.pid,
                 },
                 error,
                 source_event_ordinal,
-            }),
-            TsStep::Output(FeedEvent::Packet {
-                packet: FeedPacket::Owned(packet),
-                clock,
-            }) => Self::Event(Event::DemuxPes { packet, clock }),
-            TsStep::Output(FeedEvent::Packet {
-                packet: FeedPacket::Compact(_),
-                ..
-            }) => return Err(Error::Invalid("compact TS payload polling required")),
+            })),
+            TsStep::Output(FeedEvent::Packet { packet, clock }) => {
+                return Self::packet(storage, packet, clock);
+            }
             TsStep::EntityEnd(end) => Self::Event(Event::EntityEnd(end)),
             TsStep::NeedInput(request) => Self::NeedInput(request),
             TsStep::Yield => Self::Yield,
             TsStep::End => Self::End,
             TsStep::AwaitEntity => Self::AwaitEntity,
         })
+    }
+    #[inline(always)]
+    fn packet(_: &mut (), packet: FeedPacket, clock: DemuxTimeView) -> Result<Self> {
+        let FeedPacket::Owned(packet) = packet else {
+            return Err(Error::Invalid("compact TS payload polling required"));
+        };
+        Ok(Self::Event(Event::Demux(DemuxEvent::Pes { packet, clock })))
     }
 }
 

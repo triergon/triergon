@@ -6,6 +6,7 @@ use triergon_mpegts::{
     psi::DescriptorNamespace, stream::TraceEvent,
 };
 use triergon_playback::ProgramOptions;
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::{
     ByteSource, ClockChoice, Event, Format, PlayerPolicy, Progress, QueuedPlayer, Selection,
     SourceOwner,
@@ -112,7 +113,7 @@ fn combined_program_keeps_carriers_clocks_and_order_through_physical_eof() {
                         TraceEvent::Finished => finished = true,
                         _ => {}
                     },
-                    Event::DemuxPes { packet, clock } => {
+                    Event::Demux(DemuxEvent::Pes { packet, clock }) => {
                         assert_eq!(packet.source_origin.source, id);
                         assert_eq!(packet.source_origin.offset % 192, 0);
                         assert_eq!(packet.position, packet.source_origin.offset as i64);
@@ -125,7 +126,7 @@ fn combined_program_keeps_carriers_clocks_and_order_through_physical_eof() {
                         }
                         packets.push((packet.pid, clock.pts90, clock.dts90, packet.payload_len));
                     }
-                    Event::PesRefusal { error, .. } => panic!("{error:?}"),
+                    Event::Demux(DemuxEvent::Refusal { error, .. }) => panic!("{error:?}"),
                     _ => {}
                 }
             }
@@ -195,7 +196,7 @@ fn combined_program_retries_pressure_and_cancels_with_retained_packets() {
         let progress = player.advance(&mut WorkBudget::new(8), &cancel).unwrap();
         assert!(!matches!(progress, Progress::Ended));
         while let Some(output) = player.pop() {
-            if let Event::DemuxPes { packet, .. } = output.event() {
+            if let Event::Demux(DemuxEvent::Pes { packet, .. }) = output.event() {
                 match packet.pid {
                     256 if video.is_none() => video = Some(output),
                     257 if audio.is_none() => audio = Some(output),

@@ -209,8 +209,9 @@ retains the allocation budget of the player that delivered it.
 packet clocks are explicit opt-in views (`ClockChoice::Demux`, the MOV demux
 plans of `compat::mov`, the demux clocks of the Matroska feeds and the
 `compat::pes` TS engines); they never overwrite source facts. Demux views can
-emit events the source view does not, such as `Mp4Event::ShortPacket`,
-`EmptyPacket`, `MissingSample` and `Event::PesRefusal`. Encoded MP4 edits
+emit `Event::Demux` with `compat::DemuxEvent` for PES delivery, carriage
+changes and refusals. MOV recovery reports short packets, empty packets
+and missing first samples through `Mp4Event`. Encoded MP4 edits
 expose leading and trailing decoder trim as `mp4::SampleTrim`; for
 Opus the leading count is in track media ticks.
 
