@@ -542,10 +542,8 @@ impl Reader {
         let mut reading = if let Some(reading) = self.reading.take() {
             reading
         } else {
-            for track in self.tracks.as_mut_slice() {
-                if !track.fill(work)? {
-                    return Ok(Some(Step::Yield));
-                }
+            if !fill_heads(self.tracks.as_mut_slice(), work)? {
+                return Ok(Some(Step::Yield));
             }
             let Some((track, sample)) = take_earliest(self.tracks.as_mut_slice()) else {
                 self.phase = Phase::Ended;
@@ -557,16 +555,25 @@ impl Reader {
             }
             self.begin_reading(track, sample)?
         };
-        match Self::read_payload(&mut self.input, &mut reading, work, cancel) {
-            Ok(Read::Payload(payload)) => {
-                Self::finish_packet(self.tracks.as_slice(), reading, payload).map(Some)
-            }
+        let step = Self::read_payload(&mut self.input, &mut reading, work, cancel);
+        Self::complete_read(&mut self.reading, self.tracks.as_slice(), reading, step)
+    }
+
+    #[inline(always)]
+    fn complete_read(
+        pending: &mut Option<Reading>,
+        tracks: &[Track],
+        reading: Reading,
+        step: Result<Read>,
+    ) -> Result<Option<Output>> {
+        match step {
+            Ok(Read::Payload(payload)) => Self::finish_packet(tracks, reading, payload).map(Some),
             Ok(Read::Pending(output)) => {
-                self.reading = Some(reading);
+                *pending = Some(reading);
                 Ok(output)
             }
             Err(error) => {
-                self.reading = Some(reading);
+                *pending = Some(reading);
                 Err(error)
             }
         }
@@ -683,6 +690,16 @@ fn open_step(
     cancel: &AtomicBool,
 ) -> Result<OpenStep> {
     opener.advance(input, work, cancel)
+}
+
+#[inline(always)]
+fn fill_heads(tracks: &mut [Track], work: &mut WorkBudget) -> Result<bool> {
+    for track in tracks {
+        if !track.fill(work)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Takes the head sample that starts first in the file, with its track's index; the
