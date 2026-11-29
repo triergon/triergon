@@ -1,7 +1,8 @@
 //! Work is one real record transfer or one publication, not a byte countdown.
 //! Opaque source backing is already charged, validated and owned by core Bytes.
 use super::{Attachment, Context, Header, Limits, Metadata, Recovery, Status};
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::cancelled;
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation, WorkBudget,
 };
@@ -59,41 +60,23 @@ impl Builder {
         }
     }
 
-    fn field(pool: &Budget, bytes: &Bytes, maximum: usize) -> Result<usize> {
-        if !bytes.belongs_to(pool) {
-            return Err(Error::ForeignPool);
-        }
-        limit(bytes.len(), maximum)?;
-        Ok(bytes.len())
-    }
-    fn optional(pool: &Budget, bytes: Option<&Bytes>, maximum: usize) -> Result<usize> {
-        bytes.map_or(Ok(0), |bytes| Self::field(pool, bytes, maximum))
-    }
     fn header_size(&self, header: &Header) -> Result<usize> {
         if header.identity.track_number == 0 || header.identity.track_uid == 0 {
             return Err(Error::Invalid("zero Matroska subtitle track identity"));
         }
         location(header.position, header.identity.source)?;
-        let mut total = Self::field(&self.pool, &header.codec_id, self.limits.max_label_bytes)?;
-        add(
-            &mut total,
-            Self::optional(
-                &self.pool,
-                header.codec_private.as_ref(),
-                self.limits.max_config_bytes,
-            )?,
+        let label = self.limits.max_label_bytes;
+        let total = field_bytes(
+            &self.pool,
+            &[
+                (Some(&header.codec_id), label),
+                (header.codec_private.as_ref(), self.limits.max_config_bytes),
+                (header.name.as_ref(), label),
+                (header.language.as_ref(), label),
+                (header.language_bcp47.as_ref(), label),
+                (header.charset_hint.as_ref(), label),
+            ],
         )?;
-        for field in [
-            &header.name,
-            &header.language,
-            &header.language_bcp47,
-            &header.charset_hint,
-        ] {
-            add(
-                &mut total,
-                Self::optional(&self.pool, field.as_ref(), self.limits.max_label_bytes)?,
-            )?;
-        }
         limit(total, self.limits.max_visible_bytes)?;
         Ok(total)
     }
@@ -152,30 +135,15 @@ impl Builder {
             return Err(Error::Invalid("zero Matroska attachment UID"));
         }
         location(attachment.position, context.header.identity.source)?;
-        let mut total = Self::field(&self.pool, &attachment.name, self.limits.max_label_bytes)?;
-        add(
-            &mut total,
-            Self::field(
-                &self.pool,
-                &attachment.media_type,
-                self.limits.max_label_bytes,
-            )?,
-        )?;
-        add(
-            &mut total,
-            Self::optional(
-                &self.pool,
-                attachment.description.as_ref(),
-                self.limits.max_label_bytes,
-            )?,
-        )?;
-        add(
-            &mut total,
-            Self::field(
-                &self.pool,
-                &attachment.data,
-                self.limits.max_attachment_bytes,
-            )?,
+        let label = self.limits.max_label_bytes;
+        let total = field_bytes(
+            &self.pool,
+            &[
+                (Some(&attachment.name), label),
+                (Some(&attachment.media_type), label),
+                (attachment.description.as_ref(), label),
+                (Some(&attachment.data), self.limits.max_attachment_bytes),
+            ],
         )?;
         let total = records.total_after(total, self.limits.max_visible_bytes)?;
         records.pending = offered
@@ -197,10 +165,10 @@ impl Builder {
             return Err(Error::Policy("subtitle context metadata count"));
         }
         location(metadata.position, context.header.identity.source)?;
-        let mut total = Self::field(&self.pool, &metadata.key, self.limits.max_label_bytes)?;
-        add(
-            &mut total,
-            Self::field(&self.pool, &metadata.value, self.limits.max_label_bytes)?,
+        let label = self.limits.max_label_bytes;
+        let total = field_bytes(
+            &self.pool,
+            &[(Some(&metadata.key), label), (Some(&metadata.value), label)],
         )?;
         let total = records.total_after(total, self.limits.max_visible_bytes)?;
         records.pending = offered.take().map(|value| (Record::Metadata(value), total));
@@ -209,14 +177,13 @@ impl Builder {
     /// Ends the records; the next polls publish the context. A gap in the
     /// source is not an end. `Error::Invalid` without a header.
     pub fn finish(&mut self) -> Result<()> {
-        let Phase::Collecting(records) = &mut self.phase else {
-            return Err(Error::Invalid("subtitle context has no header"));
-        };
-        if records.stage == Stage::Ready {
-            return Err(Error::Invalid("subtitle context has no header"));
+        match &mut self.phase {
+            Phase::Collecting(records) if records.stage != Stage::Ready => {
+                records.stage = Stage::Finishing;
+                Ok(())
+            }
+            _ => Err(Error::Invalid("subtitle context has no header")),
         }
-        records.stage = Stage::Finishing;
-        Ok(())
     }
 
     /// Commits the pending record, then, once finished, publishes the
@@ -224,9 +191,7 @@ impl Builder {
     /// a record the pool cannot store returns the pool's error and stays
     /// pending.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        cancelled(cancel)?;
         let records = match &mut self.phase {
             Phase::Empty => return Ok(Status::NeedInput),
             Phase::Ended => return Ok(Status::End),
@@ -241,9 +206,7 @@ impl Builder {
         if records.stage == Stage::Open {
             return Ok(Status::NeedInput);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        cancelled(cancel)?;
         if !work.try_charge(1) {
             return Ok(Status::Yield);
         }
@@ -345,10 +308,22 @@ fn limit(requested: usize, maximum: usize) -> Result<()> {
         Ok(())
     }
 }
-fn add(total: &mut usize, bytes: usize) -> Result<()> {
-    *total = total.checked_add(bytes).ok_or(Error::Overflow)?;
-    Ok(())
+fn field_bytes(pool: &Budget, fields: &[(Option<&Bytes>, usize)]) -> Result<usize> {
+    fields
+        .iter()
+        .copied()
+        .try_fold(0usize, |sum, (field, maximum)| {
+            let Some(bytes) = field else {
+                return Ok(sum);
+            };
+            if !bytes.belongs_to(pool) {
+                return Err(Error::ForeignPool);
+            }
+            limit(bytes.len(), maximum)?;
+            sum.checked_add(bytes.len()).ok_or(Error::Overflow)
+        })
 }
+
 fn location(position: Option<SourceLocation>, source: SourceId) -> Result<()> {
     if position.is_some_and(|position| position.source != source) {
         Err(Error::SourceMismatch)
