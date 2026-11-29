@@ -53,9 +53,29 @@ pub fn nal(stream: &mut Vec<u8>, nal_unit_type: u8, rbsp: &[u8]) {
     }
 }
 
+/// Optional SPS fields; the default signals none of them.
+#[derive(Default)]
+pub struct SpsOptions {
+    /// conf_win_{left,right,top,bottom}_offset.
+    pub conformance_window: Option<[u32; 4]>,
+    /// long_term_ref_pics_present_flag, with no long-term pictures in the SPS.
+    pub long_term_refs: bool,
+}
+
 /// Main (8-bit) or Main 10 sequence of `width` x `height` with 16x16 CTBs and a DPB of
 /// `dpb` pictures, no reordering.
 pub fn sps(width: u32, height: u32, bit_depth: u32, dpb: u32) -> Vec<u8> {
+    sps_with(width, height, bit_depth, dpb, &SpsOptions::default())
+}
+
+/// [`sps`] with the fields `options` sets.
+pub fn sps_with(
+    width: u32,
+    height: u32,
+    bit_depth: u32,
+    dpb: u32,
+    options: &SpsOptions,
+) -> Vec<u8> {
     let profile = if bit_depth == 8 { 1 } else { 2 };
     let mut b = Bits::default();
     b.put(0, 4); // sps_video_parameter_set_id
@@ -72,7 +92,10 @@ pub fn sps(width: u32, height: u32, bit_depth: u32, dpb: u32) -> Vec<u8> {
     b.ue(1); // chroma_format_idc: 4:2:0
     b.ue(width); // pic_width_in_luma_samples
     b.ue(height); // pic_height_in_luma_samples
-    b.flag(false); // conformance_window_flag
+    b.flag(options.conformance_window.is_some()); // conformance_window_flag
+    for offset in options.conformance_window.into_iter().flatten() {
+        b.ue(offset); // conf_win_{left,right,top,bottom}_offset
+    }
     b.ue(bit_depth - 8); // bit_depth_luma_minus8
     b.ue(bit_depth - 8); // bit_depth_chroma_minus8
     b.ue(4); // log2_max_pic_order_cnt_lsb_minus4
@@ -91,15 +114,24 @@ pub fn sps(width: u32, height: u32, bit_depth: u32, dpb: u32) -> Vec<u8> {
         b.flag(false);
     }
     b.ue(0); // num_short_term_ref_pic_sets
-    for _ in 0..5 {
-        // long_term_ref_pics_present, sps_temporal_mvp_enabled,
-        // strong_intra_smoothing_enabled, vui_parameters_present, sps_extension_present
+    b.flag(options.long_term_refs); // long_term_ref_pics_present_flag
+    if options.long_term_refs {
+        b.ue(0); // num_long_term_ref_pics_sps
+    }
+    for _ in 0..4 {
+        // sps_temporal_mvp_enabled, strong_intra_smoothing_enabled,
+        // vui_parameters_present, sps_extension_present
         b.flag(false);
     }
     b.align_one()
 }
 
 pub fn pps() -> Vec<u8> {
+    pps_with(false)
+}
+
+/// [`pps`] with lists_modification_present_flag set as given.
+pub fn pps_with(lists_modification: bool) -> Vec<u8> {
     let mut b = Bits::default();
     b.ue(0); // pps_pic_parameter_set_id
     b.ue(0); // pps_seq_parameter_set_id
@@ -116,13 +148,14 @@ pub fn pps() -> Vec<u8> {
     b.flag(false); // cu_qp_delta_enabled_flag
     b.ue(0); // pps_cb_qp_offset
     b.ue(0); // pps_cr_qp_offset
-    for _ in 0..10 {
+    for _ in 0..9 {
         // pps_slice_chroma_qp_offsets_present, weighted_pred, weighted_bipred,
         // transquant_bypass_enabled, tiles_enabled, entropy_coding_sync_enabled,
         // pps_loop_filter_across_slices_enabled, deblocking_filter_control_present,
-        // pps_scaling_list_data_present, lists_modification_present
+        // pps_scaling_list_data_present
         b.flag(false);
     }
+    b.flag(lists_modification); // lists_modification_present_flag
     b.ue(0); // log2_parallel_merge_level_minus2
     b.flag(false); // slice_segment_header_extension_present_flag
     b.flag(false); // pps_extension_present_flag

@@ -3,7 +3,7 @@
 use triergon_codec_hevc::{DecodeError, Decoder};
 
 mod support;
-use support::{access_unit, bare_nal, idr_slice, pps, slice_segment, sps};
+use support::{SpsOptions, access_unit, bare_nal, idr_slice, pps, slice_segment, sps};
 
 /// A picture whose first slice references nothing, then a P slice of it that does: the
 /// P slice is refused, and a later slice of the same picture, fed NAL unit by NAL unit,
@@ -47,6 +47,22 @@ fn a_refused_first_irap_allows_trailing_pictures_but_suppresses_rasl() {
     assert_eq!(decoder.send_nal(&cra, None), missing_pps);
     assert_eq!(decoder.send_nal(&rasl, None), Ok(()));
     assert_eq!(decoder.send_nal(&trail, None), missing_pps);
+}
+
+/// Conformance window offsets whose sum does not fit 32 bits describe no window of a
+/// 64x64 picture.
+#[test]
+fn a_conformance_window_is_checked_before_it_is_scaled() {
+    let options = SpsOptions {
+        conformance_window: Some([0x8000_0000, 0x8000_0000, 0, 0]),
+        ..SpsOptions::default()
+    };
+    let sps = support::sps_with(64, 64, 8, 2, &options);
+    let mut decoder = Decoder::new();
+    assert_eq!(
+        decoder.send_nal(&bare_nal(33, &sps), None),
+        Err(DecodeError::Invalid("conformance window"))
+    );
 }
 
 #[test]

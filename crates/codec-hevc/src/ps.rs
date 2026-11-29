@@ -687,16 +687,16 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     let ctb_size = 1 << log2_ctb;
     let pic_w_ctb = width.div_ceil(ctb_size);
     let pic_h_ctb = height.div_ceil(ctb_size);
-    let sub = 2; // SubWidthC == SubHeightC == 2 for 4:2:0
-    if (conf_win[0] + conf_win[1]) * sub >= width || (conf_win[2] + conf_win[3]) * sub >= height {
+    // SubWidthC == SubHeightC == 2 for 4:2:0. Each offset is any ue(v) value, so the
+    // window is checked in 64 bits before it is scaled (7.4.3.2.1).
+    let sub = 2;
+    let side = |a: u32, b: u32| (u64::from(a) + u64::from(b)) * sub;
+    if side(conf_win[0], conf_win[1]) >= u64::from(width)
+        || side(conf_win[2], conf_win[3]) >= u64::from(height)
+    {
         return Err(DecodeError::Invalid("conformance window"));
     }
-    let conf_win = [
-        conf_win[0] * sub,
-        conf_win[1] * sub,
-        conf_win[2] * sub,
-        conf_win[3] * sub,
-    ];
+    let conf_win = conf_win.map(|offset| offset * sub as u32);
     Ok(Sps {
         id,
         max_sub_layers_minus1,
