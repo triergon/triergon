@@ -302,10 +302,10 @@ fn hscale_fixed<T: Copy + Into<i32>, const L: usize>(
     for ((o, &s), c) in out.iter_mut().zip(&f.start).zip(f.coef.chunks_exact(L)) {
         #[expect(
             clippy::expect_used,
-            reason = "the slice above has L samples; the loop keeps its measured form"
+            reason = "filter starts leave L samples in the source row"
         )]
-        let taps: &[T; L] = src[s as usize..][..L]
-            .try_into()
+        let taps = src[s as usize..]
+            .first_chunk::<L>()
             .expect("filter inside source");
         let mut acc = 0_i32;
         for j in 0..L {
