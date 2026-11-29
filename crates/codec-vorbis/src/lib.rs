@@ -26,6 +26,7 @@ mod window;
 mod test_bits;
 
 use triergon_bitstream::LsbReader;
+use triergon_codec::SampleFormat;
 use triergon_codec::mdct::Imdct;
 use triergon_codec::{
     AudioDecoder, BudgetVec, Concealment, Decoded, Reservation, native_order, vorbis_order,
@@ -347,6 +348,7 @@ impl Decoder {
         out.layout = self.layout;
         out.sample_rate = self.sample_rate;
         out.samples_per_channel = len;
+        out.sample_format = SampleFormat::Float;
         let imdct = &mut self.imdct[block];
         let dct = &mut self.dct[..half];
         for ((spectrum, saved), (floor, &plane)) in self

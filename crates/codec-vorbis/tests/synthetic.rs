@@ -111,13 +111,17 @@ fn decoder(channels: u8, limits: Limits) -> Result<Decoder, DecodeError> {
 #[test]
 fn packets_yield_the_span_between_block_centres() {
     let mut decoder = decoder(2, Limits::default()).unwrap();
-    let mut frame = AudioFrame::default();
+    let mut frame = AudioFrame {
+        sample_format: triergon_codec::SampleFormat::S32,
+        ..AudioFrame::default()
+    };
     let mut lengths = Vec::new();
     for mode in [0, 0, 1, 1, 0] {
         decoder
             .decode(&audio(2, mode, 200, &[1; 32]), &mut frame)
             .unwrap();
         lengths.push(frame.samples_per_channel);
+        assert_eq!(frame.sample_format, triergon_codec::SampleFormat::Float);
         assert!(frame.planes.iter().all(|p| p.iter().all(|v| v.is_finite())));
     }
     // 64 and 128 sample blocks: nothing, 16 + 16, 16 + 32, 32 + 32, 32 + 16.
