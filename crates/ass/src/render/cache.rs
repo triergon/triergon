@@ -32,14 +32,14 @@ const ITEM_BYTES: usize = sizes::item(size_of::<usize>());
 /// A one-based address in the cache slab.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SlotId(NonZeroU32);
+pub(super) struct SlotId(NonZeroU32);
 
 impl SlotId {
-    fn new(index: usize) -> Option<Self> {
+    pub(super) fn new(index: usize) -> Option<Self> {
         NonZeroU32::new(u32::try_from(index).ok()?.checked_add(1)?).map(Self)
     }
 
-    fn index(self) -> usize {
+    pub(super) fn index(self) -> usize {
         self.0.get() as usize - 1
     }
 }
@@ -352,17 +352,22 @@ struct Bucket {
 /// One bucket per slot in use. Probes wrap at the end and removal closes
 /// the gap. A matching hash still needs a matching key.
 #[derive(Debug)]
-struct Index {
+pub(super) struct Index {
     buckets: BudgetVec<Bucket>,
     len: usize,
 }
 
 impl Index {
-    fn new(budget: &Budget) -> Self {
+    pub(super) fn new(budget: &Budget) -> Self {
         Self {
             buckets: BudgetVec::new(budget),
             len: 0,
         }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.buckets.as_mut_slice().fill(Bucket::default());
+        self.len = 0;
     }
 
     fn position(buckets: &[Bucket], hash: u64, matches: impl Fn(SlotId) -> bool) -> usize {
@@ -377,14 +382,14 @@ impl Index {
         index
     }
 
-    fn get(&self, hash: u64, matches: impl Fn(SlotId) -> bool) -> Option<SlotId> {
+    pub(super) fn get(&self, hash: u64, matches: impl Fn(SlotId) -> bool) -> Option<SlotId> {
         if self.buckets.is_empty() {
             return None;
         }
         self.buckets[Self::position(&self.buckets, hash, matches)].slot
     }
 
-    fn insert(&mut self, hash: u64, slot: SlotId) {
+    pub(super) fn insert(&mut self, hash: u64, slot: SlotId) {
         let index = Self::position(&self.buckets, hash, |_| false);
         self.buckets[index] = Bucket {
             hash,
@@ -409,7 +414,7 @@ impl Index {
         self.len -= 1;
     }
 
-    fn reserve(&mut self) -> Result<()> {
+    pub(super) fn reserve(&mut self) -> Result<()> {
         let buckets = self.buckets.len();
         // Leave at least one bucket empty so every probe terminates.
         if self.len + (buckets / 8).max(1) >= buckets {

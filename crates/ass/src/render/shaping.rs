@@ -6,10 +6,10 @@
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 
-use triergon_core::{Budget, BudgetVec, Error, Reservation, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use triergon_font::GlyphId;
 use triergon_font::compat::libass;
 use triergon_raster::{Vector, pixels_26_6, round_ties_even_i32};
@@ -19,6 +19,7 @@ use triergon_shape::{
     Buffer, Direction, Face, Feature, Language, Plan, Script as WritingScript, Tag,
 };
 
+use super::cache::{Index, SlotId};
 use super::fonts::Library;
 use super::text::{Char, Text};
 use super::wrap::Line;
@@ -169,8 +170,44 @@ const RUN_UNITS: usize = 16;
 
 /// Plans kept at most; more are built again when needed.
 const MAX_PLANS: usize = 256;
-/// Bytes charged per plan beyond its own storage.
-const PLAN_ENTRY_BYTES: usize = 256;
+
+#[derive(Debug)]
+struct Plans {
+    entries: BudgetVec<(PlanKey, Plan)>,
+    index: Index,
+    hasher: RandomState,
+}
+
+impl Plans {
+    fn new(budget: &Budget) -> Self {
+        Self {
+            entries: BudgetVec::new(budget),
+            index: Index::new(budget),
+            hasher: RandomState::new(),
+        }
+    }
+
+    fn get_or_build(
+        &mut self,
+        key: PlanKey,
+        build: impl FnOnce() -> Result<Plan>,
+    ) -> Result<&Plan> {
+        let hash = self.hasher.hash_one(key);
+        if let Some(id) = self.index.get(hash, |id| self.entries[id.index()].0 == key) {
+            return Ok(&self.entries[id.index()].1);
+        }
+        if self.entries.len() == MAX_PLANS {
+            self.entries.clear();
+            self.index.clear();
+        }
+        let plan = build()?;
+        self.index.reserve()?;
+        let id = SlotId::new(self.entries.len()).ok_or(Error::Overflow)?;
+        self.entries.try_push((key, plan)).map_err(|e| e.error)?;
+        self.index.insert(hash, id);
+        Ok(&self.entries[id.index()].1)
+    }
+}
 /// The shaper's state: a buffer, a bidi resolver, the plans built so far,
 /// and storage for the event being shaped.
 #[derive(Debug)]
@@ -183,9 +220,7 @@ pub(super) struct Shaper {
     vertical_fonts: VerticalFonts,
     buffer: Buffer,
     resolver: Resolver,
-    plans: HashMap<PlanKey, Plan>,
-    /// The plans' storage.
-    charge: Reservation,
+    plans: Plans,
     /// The event's text as HarfBuzz reads it.
     text: BudgetVec<char>,
     /// What finding runs gave each character.
@@ -366,8 +401,7 @@ impl Shaper {
             vertical_fonts: VerticalFonts::new(budget),
             buffer: Buffer::new(budget),
             resolver: Resolver::new(budget),
-            plans: HashMap::new(),
-            charge: Reservation::empty(budget),
+            plans: Plans::new(budget),
             text: BudgetVec::new(budget),
             items: BudgetVec::new(budget),
             counts: BudgetVec::new(budget),
@@ -607,27 +641,21 @@ impl Shaper {
             language,
             features,
         };
-        if !self.plans.contains_key(&key) {
-            if self.plans.len() >= MAX_PLANS {
-                self.plans.clear();
-            }
-            self.charge
-                .resize_to((self.plans.len() + 1).saturating_mul(PLAN_ENTRY_BYTES))?;
-            let plan = Plan::new(
+        let plan = self.plans.get_or_build(key, || {
+            Plan::new(
                 &shaper_face,
                 direction,
                 script,
                 &Language::new(language),
                 &features.plan(),
                 &self.budget,
-            )?;
-            self.plans.insert(key, plan);
-        }
+            )
+        })?;
         let base = context.start;
         triergon_shape::shape(
             &shaper_face,
             &metrics,
-            &self.plans[&key],
+            plan,
             &self.text[context],
             item.start - base..item.end - base,
             &mut self.buffer,
@@ -803,8 +831,65 @@ impl Bidi {
 }
 
 #[cfg(test)]
+#[path = "../../../font/tests/support/mod.rs"]
+#[allow(unreachable_pub, reason = "the fixture also serves integration tests")]
+mod font_fixture;
+
+#[cfg(test)]
 mod tests {
-    use super::{Budget, VerticalFonts};
+    use super::{
+        Budget, Direction, Face, Features, Language, MAX_PLANS, Plan, PlanKey, Plans,
+        VerticalFonts, WritingScript, font_fixture,
+    };
+    use triergon_core::Bytes;
+    use triergon_font::{Font, Limits};
+
+    #[test]
+    fn clearing_plans_keeps_the_entry_capacity_charged() {
+        let budget = Budget::new(16 << 20).unwrap();
+        let font_budget = Budget::new(1 << 20).unwrap();
+        let font = font_fixture::font(
+            b"\0\x01\0\0",
+            &font_fixture::truetype_tables(400, 0x40, "Plan Test", "Regular"),
+        );
+        let data = Bytes::copy_from_slice(&font_budget, &font).unwrap();
+        let font = Font::new(data, 0, &font_budget, Limits::default()).unwrap();
+        let face = Face::new(&font);
+        let mut plans = Plans::new(&budget);
+        let mut key = PlanKey {
+            face: 0,
+            direction: Direction::LeftToRight,
+            script: WritingScript::of('A'),
+            language: *b"ENG ",
+            features: Features {
+                vertical: false,
+                kerning: true,
+                ligatures: true,
+            },
+        };
+        for i in 0..=MAX_PLANS {
+            key.face = i as u32;
+            plans
+                .get_or_build(key, || {
+                    Plan::new(
+                        &face,
+                        key.direction,
+                        key.script,
+                        &Language::new(key.language),
+                        &key.features.plan(),
+                        &budget,
+                    )
+                })
+                .unwrap();
+        }
+        assert_eq!(plans.entries.len(), 1);
+        let entry_bytes = plans.entries.capacity() * size_of::<(PlanKey, Plan)>();
+        let used = budget.used() - Budget::control_storage_bytes();
+        assert!(
+            used >= entry_bytes,
+            "{used} bytes charged for {entry_bytes} bytes of entries"
+        );
+    }
 
     #[test]
     fn a_refused_font_description_leaves_no_name() {
