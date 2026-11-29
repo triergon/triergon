@@ -99,13 +99,7 @@ impl SubBuf {
         keep: bool,
     ) -> Result<(), Error> {
         self.reserve(slots.end, samples)?;
-        let (rows, stride) = (
-            slots.start * self.bands..slots.end * self.bands,
-            self.stride,
-        );
-        let data = &mut self.data[rows.start * stride..rows.end * stride];
-        let saved = &self.saved[rows.start * HIST..rows.end * HIST];
-        for (row, hist) in data.chunks_exact_mut(stride).zip(saved.chunks_exact(HIST)) {
+        for (row, hist) in self.rows_and_history(slots) {
             if keep {
                 row[..HIST].copy_from_slice(hist);
             } else {
@@ -117,15 +111,22 @@ impl SubBuf {
 
     /// Save the last `HIST` samples of a frame of `len` samples as the next history.
     pub(crate) fn save_history(&mut self, slots: core::ops::Range<usize>, len: usize) {
-        let (rows, stride) = (
-            slots.start * self.bands..slots.end * self.bands,
-            self.stride,
-        );
-        let data = &self.data[rows.start * stride..rows.end * stride];
-        let saved = &mut self.saved[rows.start * HIST..rows.end * HIST];
-        for (hist, row) in saved.chunks_exact_mut(HIST).zip(data.chunks_exact(stride)) {
+        for (row, hist) in self.rows_and_history(slots) {
             hist.copy_from_slice(&row[len..len + HIST]);
         }
+    }
+
+    #[inline]
+    fn rows_and_history(
+        &mut self,
+        slots: core::ops::Range<usize>,
+    ) -> impl Iterator<Item = (&mut [f32], &mut [f32; HIST])> {
+        let stride = self.stride;
+        let start = slots.start * self.bands;
+        let end = slots.end * self.bands;
+        let rows = self.data[start * stride..end * stride].chunks_exact_mut(stride);
+        let (history, _) = self.saved[start * HIST..end * HIST].as_chunks_mut::<HIST>();
+        rows.zip(history)
     }
 }
 
