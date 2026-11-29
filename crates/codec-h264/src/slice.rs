@@ -414,38 +414,33 @@ fn read_prediction_weights(
     slice_type: SliceType,
     num_ref_idx_active: [u32; 2],
 ) -> R<PredictionWeights> {
-    let luma_log2_wd = r.ue();
-    if luma_log2_wd > 7 {
-        return Err(inval("luma_log2_weight_denom"));
-    }
+    let denominator =
+        |r: &mut BitReader<'_>, what| Some(r.ue()).filter(|&d| d <= 7).ok_or(inval(what));
+    // A weight and its offset, each in -128..=127.
+    let weight = |r: &mut BitReader<'_>, what| {
+        let pair = (r.se(), r.se());
+        let range = -128..=127;
+        (range.contains(&pair.0) && range.contains(&pair.1))
+            .then_some(pair)
+            .ok_or(inval(what))
+    };
+    let luma_log2_wd = denominator(r, "luma_log2_weight_denom")?;
     let chroma = sps.chroma_array_type() != 0;
-    let mut chroma_log2_wd = 0;
-    if chroma {
-        chroma_log2_wd = r.ue();
-        if chroma_log2_wd > 7 {
-            return Err(inval("chroma_log2_weight_denom"));
-        }
-    }
+    let chroma_log2_wd = if chroma {
+        denominator(r, "chroma_log2_weight_denom")?
+    } else {
+        0
+    };
     let mut w = Box::new([[WeightEntry::default(); 32]; 2]);
     let nlists = if slice_type == SliceType::B { 2 } else { 1 };
     for list in 0..nlists {
         for entry in w[list].iter_mut().take(num_ref_idx_active[list] as usize) {
             if r.bit() {
-                let lw = r.se();
-                let lo = r.se();
-                if !(-128..=127).contains(&lw) || !(-128..=127).contains(&lo) {
-                    return Err(inval("luma weight"));
-                }
-                entry.luma = Some((lw, lo));
+                entry.luma = Some(weight(r, "luma weight")?);
             }
             if chroma && r.bit() {
                 for c in &mut entry.chroma {
-                    let cw = r.se();
-                    let co = r.se();
-                    if !(-128..=127).contains(&cw) || !(-128..=127).contains(&co) {
-                        return Err(inval("chroma weight"));
-                    }
-                    *c = Some((cw, co));
+                    *c = Some(weight(r, "chroma weight")?);
                 }
             }
         }
