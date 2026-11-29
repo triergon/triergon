@@ -354,9 +354,6 @@ impl Decoder {
         }
         self.decode_substreams(au, &program, &maps, out, &mut info)?;
         self.remember_last_block(out, dual_mono);
-        if self.opts.compat == Policy::Specification {
-            info.downmix = self.specification_downmix(first.syntax);
-        }
         self.last_downmix = info.downmix;
         Ok(info)
     }
@@ -387,7 +384,12 @@ impl Decoder {
         info: &mut FrameInfo,
     ) -> Result<(), DecodeError> {
         self.trace.frames.clear();
-        for (i, (f, &map)) in program.frames().iter().zip(maps).enumerate() {
+        let frames = program.frames();
+        let downmix_frame = match self.opts.compat {
+            Policy::Specification => 0,
+            Policy::Reference => frames.len() - 1,
+        };
+        for (i, (f, &map)) in frames.iter().zip(maps).enumerate() {
             let h = f.header;
             let fb = &au[f.offset..f.offset + h.frame_bytes];
             self.buf[..fb.len()].copy_from_slice(fb);
@@ -418,12 +420,14 @@ impl Decoder {
             if let Some(t) = self.trace.frames.get_mut(ntrace) {
                 t.offset = f.offset;
             }
-            info.downmix = downmix_info(
-                Policy::Reference,
-                h.syntax == Syntax::Eac3,
-                sub.audio_coding_mode,
-                &sub.downmix,
-            );
+            if i == downmix_frame {
+                info.downmix = downmix_info(
+                    self.opts.compat,
+                    h.syntax == Syntax::Eac3,
+                    sub.audio_coding_mode,
+                    &sub.downmix,
+                );
+            }
             if i == 0 {
                 info.dialnorm = sub.dialnorm;
                 info.features = sub.features;
@@ -527,17 +531,6 @@ impl Decoder {
             return Err(DecodeError::Unsupported(Feature::Eac3ReducedSampleRate));
         }
         Ok(program)
-    }
-
-    // Keeps the Annex D projection out of the per-substream loop.
-    #[inline(never)]
-    fn specification_downmix(&self, syntax: Syntax) -> Option<DownmixInfo> {
-        downmix_info(
-            Policy::Specification,
-            syntax == Syntax::Eac3,
-            self.indep.audio_coding_mode,
-            &self.indep.downmix,
-        )
     }
 
     /// AC-3 frame cut short: six repeats of the last decoded block, or silence when the
