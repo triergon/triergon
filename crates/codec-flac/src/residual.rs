@@ -47,10 +47,11 @@ pub(crate) fn read<S: Sample>(
             "predictor order above the first partition",
         ))?;
     let escape = (1 << coding.parameter_bits()) - 1;
-    let mut rest = samples.get_mut(order..).unwrap_or_default();
+    let mut rest = &mut samples[order..];
+    // Legacy encoders can emit an empty first partition. It still has a Rice parameter.
     let mut len = first;
-    while !rest.is_empty() {
-        let (partition, tail) = rest.split_at_mut(len.min(rest.len()));
+    loop {
+        let (partition, tail) = rest.split_at_mut(len);
         bits.refill();
         match bits.take(coding.parameter_bits()) {
             parameter if parameter == escape => {
@@ -62,6 +63,9 @@ pub(crate) fn read<S: Sample>(
         // Cached Rice codes and escaped fields defer the end check to here.
         if bits.past_end(end) {
             return Err(PAST_THE_END);
+        }
+        if tail.is_empty() {
+            break;
         }
         rest = tail;
         len = partition_len;

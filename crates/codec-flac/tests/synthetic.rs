@@ -103,6 +103,19 @@ fn fixed_predictors_of_every_order() {
 }
 
 #[test]
+fn an_empty_rice_partition_still_consumes_its_parameter() {
+    let au = frame(4, 0, S16, &|bits| {
+        subframe_header(bits, 12); // Fixed prediction, order 4.
+        for sample in [11, 17, -9, 4] {
+            bits.put(sample, 16);
+        }
+        bits.put(0, 2).put(0, 4).put(0, 4); // One empty Rice partition.
+    });
+    let mut decoder = decoder(1, 16).with_crc_policy(CrcPolicy::Reject);
+    assert_eq!(integers(&mut decoder, &au).unwrap(), [vec![11, 17, -9, 4]]);
+}
+
+#[test]
 fn lpc_with_shift_wasted_bits_and_escaped_partitions() {
     // Order 2, precision 5, shift 2, coefficients [5, -2] (newest first), one wasted bit,
     // partition order 1 with Rice2: a Rice partition, then an escaped one of 4 bits.
