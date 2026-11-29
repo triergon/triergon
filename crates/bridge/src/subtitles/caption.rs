@@ -122,12 +122,7 @@ impl CaptionBridge {
         configuration: &[u8],
         options: Options,
     ) -> Result<Self> {
-        let part = |value: u64| u32::try_from(value).map_err(|_| Error::Overflow);
-        let time_base = (
-            part(video.time_base.numerator())?,
-            part(video.time_base.denominator())?,
-        );
-        let mut extractor = CaptionExtractor::new(pool, video.coding, time_base);
+        let mut extractor = CaptionExtractor::new(pool, video.coding, video.time_base)?;
         let work = u64::try_from(configuration.len()).map_err(|_| Error::Overflow)?;
         extractor.configure(configuration, &mut WorkBudget::new(work))?;
         let (numerator, denominator) = extractor.time_base();

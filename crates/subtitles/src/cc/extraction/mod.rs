@@ -62,7 +62,7 @@ use super::video::nal::{Codec, Framing};
 use mpeg2::Mpeg2Decode;
 use nal::NalDecode;
 use queue::FrameQueue;
-use triergon_core::{Budget, Result, WorkBudget};
+use triergon_core::{Budget, Error, Result, TimeBase, WorkBudget};
 
 /// The time base of a raw MPEG video elementary stream, as FFmpeg's demuxer sets it.
 const RAW_MPEG2_TIME_BASE: (u32, u32) = (1, 1_200_000);
@@ -129,12 +129,23 @@ pub struct CaptionExtractor {
 }
 
 impl CaptionExtractor {
-    /// An extractor for `coding` whose packet times are in `time_base`, as
-    /// numerator and denominator in seconds; a raw MPEG-2 stream ignores it
-    /// and is timed in 1/1200000 s.
-    // A TimeBase constructor keeping the narrow ratio adds up to four instructions on protected DVB workloads.
-    #[must_use]
-    pub fn new(pool: &Budget, coding: VideoCoding, time_base: (u32, u32)) -> Self {
+    /// An extractor whose packet times are in `time_base`. Raw MPEG-2
+    /// uses 1/1200000 s. For other streams, returns `Error::Overflow`
+    /// when the reduced time base's numerator or denominator exceeds 32 bits.
+    #[inline(always)]
+    pub fn new(pool: &Budget, coding: VideoCoding, time_base: TimeBase) -> Result<Self> {
+        let ratio = if coding == VideoCoding::Mpeg2Raw {
+            RAW_MPEG2_TIME_BASE
+        } else {
+            (
+                u32::try_from(time_base.numerator()).map_err(|_| Error::Overflow)?,
+                u32::try_from(time_base.denominator()).map_err(|_| Error::Overflow)?,
+            )
+        };
+        Ok(Self::with_ratio(pool, coding, ratio))
+    }
+
+    fn with_ratio(pool: &Budget, coding: VideoCoding, time_base: (u32, u32)) -> Self {
         let (time_base, decode) = match coding {
             VideoCoding::Mpeg2Pes => (
                 time_base,

@@ -3,7 +3,7 @@
 
 mod nal_streams;
 
-use triergon_core::{Budget, WorkBudget};
+use triergon_core::{Budget, TimeBase, WorkBudget};
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{CaptionExtractor, VideoCoding, VideoPacket};
 
@@ -27,7 +27,8 @@ fn extract(
     refused: &[Refused<'_>],
 ) -> Vec<Frame> {
     let pool = Budget::new(pool).expect("pool");
-    let mut extractor = CaptionExtractor::new(&pool, coding, (1, 90_000));
+    let mut extractor =
+        CaptionExtractor::new(&pool, coding, TimeBase::HZ_90000).expect("extractor");
     let mut frames = Vec::new();
     let mut collect = |extractor: &mut CaptionExtractor| {
         while let Some(f) = extractor.pop() {

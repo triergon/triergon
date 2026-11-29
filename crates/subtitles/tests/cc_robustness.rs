@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use triergon_core::{Budget, WorkBudget};
+use triergon_core::{Budget, TimeBase, WorkBudget};
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{
     CaptionExtractor, Clock, Decoder, Options, ReportLatency, SccPackets, Subtitle, VideoCoding,
@@ -96,7 +96,8 @@ fn video_extraction_takes_any_bytes() {
             .expect("stream");
     let mut random = Random(99);
     let run = |coding: VideoCoding, packets: &[(Vec<u8>, Option<i64>)]| {
-        let mut extractor = CaptionExtractor::new(&pool, coding, (1, 90_000));
+        let mut extractor =
+            CaptionExtractor::new(&pool, coding, TimeBase::HZ_90000).expect("extractor");
         let mut work = WorkBudget::new(1 << 24);
         for (data, pts) in packets {
             let packet = VideoPacket {
@@ -153,8 +154,9 @@ fn an_h264_scaling_delta_out_of_range_rejects_the_parameter_set() {
     let mut extractor = CaptionExtractor::new(
         &pool,
         VideoCoding::Nal(Codec::Avc, Framing::StartCodes),
-        (1, 90_000),
-    );
+        TimeBase::HZ_90000,
+    )
+    .expect("extractor");
     let packet = VideoPacket {
         data: &access_unit,
         pts: Some(0),
@@ -176,8 +178,9 @@ fn nal_lengths_past_the_access_unit_or_of_no_size_frame_nothing() {
         let mut extractor = CaptionExtractor::new(
             &pool,
             VideoCoding::Nal(Codec::Avc, Framing::Lengths(size)),
-            (1, 90_000),
-        );
+            TimeBase::HZ_90000,
+        )
+        .expect("extractor");
         let packet = VideoPacket {
             data: &access_unit,
             pts: Some(0),
@@ -212,7 +215,8 @@ const MPEG2_SEQUENCE: [u8; 12] = [
 /// and pops; the work spent and the frames.
 fn extract_unpopped(stream: &[u8]) -> (u64, usize) {
     let pool = Budget::new(1 << 26).expect("pool");
-    let mut extractor = CaptionExtractor::new(&pool, VideoCoding::Mpeg2Raw, (1, 90_000));
+    let mut extractor =
+        CaptionExtractor::new(&pool, VideoCoding::Mpeg2Raw, TimeBase::HZ_90000).expect("extractor");
     let mut work = WorkBudget::new(u64::MAX);
     for piece in stream.chunks(184) {
         let packet = VideoPacket {

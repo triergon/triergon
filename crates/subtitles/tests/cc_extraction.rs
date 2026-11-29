@@ -14,7 +14,7 @@ mod nal_streams;
 use nal_streams::*;
 use std::fs;
 use std::path::PathBuf;
-use triergon_core::{Budget, WorkBudget};
+use triergon_core::{Budget, TimeBase, WorkBudget};
 use triergon_harness_protocol::unhex;
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{CaptionExtractor, CaptionFrame, VideoCoding, VideoPacket};
@@ -40,7 +40,8 @@ fn extract_configured<'a>(
 ) -> Vec<Frame> {
     let pool = Budget::new(1 << 24).expect("pool");
     let mut work = WorkBudget::new(1 << 24);
-    let mut extractor = CaptionExtractor::new(&pool, coding, (1, 90_000));
+    let mut extractor =
+        CaptionExtractor::new(&pool, coding, TimeBase::HZ_90000).expect("extractor");
     extractor.configure(record, &mut work).expect("configure");
     let mut frames = Vec::new();
     let mut collect = |extractor: &mut CaptionExtractor| {
@@ -1447,7 +1448,8 @@ fn hevc_pictures_kept_for_reference_beyond_the_buffer_are_let_go() {
     for named in [&long_term[..0], &long_term[..]] {
         let pool = Budget::new(1 << 24).expect("pool");
         let mut work = WorkBudget::new(1 << 32);
-        let mut extractor = CaptionExtractor::new(&pool, coding, (1, 90_000));
+        let mut extractor =
+            CaptionExtractor::new(&pool, coding, TimeBase::HZ_90000).expect("extractor");
         let mut frames = 0;
         let mut used = Vec::new();
         for n in 0..4000u32 {
@@ -1696,7 +1698,8 @@ fn h264_a_stated_depth_of_0_is_raised_by_a_b_picture_up_to_index_20() {
 fn extract_starved(coding: VideoCoding, packets: &[VideoPacket<'_>]) -> (Vec<Frame>, usize) {
     let pool = Budget::new(1 << 24).expect("pool");
     let mut work = WorkBudget::new(1 << 24);
-    let mut extractor = CaptionExtractor::new(&pool, coding, (1, 90_000));
+    let mut extractor =
+        CaptionExtractor::new(&pool, coding, TimeBase::HZ_90000).expect("extractor");
     let owned = |f: CaptionFrame<'_>| (f.pts, f.duration, f.data.to_vec());
     let mut frames = Vec::new();
     let mut refused = 0;

@@ -60,6 +60,7 @@ to microseconds before decoding. A teletext call needs
 with less. A caption call yields with less than `Decoder::packet_work(len)`.
 In both cases, the receiver leaves the input unapplied. For real-time captions, `ReportLatency::new` accepts
 intervals from 0 to 500 milliseconds between reports of new characters.
+The caption extractor takes the video stream's `TimeBase` at construction.
 The SCC reader returns `None` when the work budget cannot pay for the
 document and consumes no work in that case.
 A DVB receiver rectangle carries its region depth's `palette`, as

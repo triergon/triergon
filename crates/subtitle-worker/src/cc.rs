@@ -104,7 +104,7 @@ fn video_track(file: &Path, ordinal: usize) -> Result<Track> {
     let read = 1024 - rest.len();
     let head = &prefix[..read];
     if head.starts_with(&[0, 0, 1, 0xb3]) {
-        let mut extraction = Extraction::new(VideoCoding::Mpeg2Raw, (1, 1))?;
+        let mut extraction = Extraction::new(VideoCoding::Mpeg2Raw, TimeBase::HZ_90000)?;
         input.rewind()?;
         let mut chunk = vec![0; 32 * 1024];
         loop {
@@ -123,7 +123,10 @@ fn video_track(file: &Path, ordinal: usize) -> Result<Track> {
     drop(input);
     if let Some(format) = PacketFormat::detect(head) {
         let start = |stream: &ts::Stream| {
-            Extraction::new(coding(stream.codec, &stream.configuration)?, (1, 90_000))
+            Extraction::new(
+                coding(stream.codec, &stream.configuration)?,
+                TimeBase::HZ_90000,
+            )
         };
         let mut extraction = None;
         let stream =
@@ -152,12 +155,8 @@ fn video_track(file: &Path, ordinal: usize) -> Result<Track> {
             packet.pts = packet.pts.map(|pts| pts.saturating_sub(shift));
         }
     }
-    let time_base = (
-        u32::try_from(track.time_base.numerator())?,
-        u32::try_from(track.time_base.denominator())?,
-    );
     let video = coding(codec, &track.configuration)?;
-    let mut extraction = Extraction::new(video, time_base)?;
+    let mut extraction = Extraction::new(video, track.time_base)?;
     if matches!(video, VideoCoding::Nal(_, Framing::Lengths(_))) {
         extraction.configure(&track.configuration)?;
     }
@@ -197,11 +196,11 @@ struct Extraction {
 }
 
 impl Extraction {
-    fn new(coding: VideoCoding, time_base: (u32, u32)) -> Result<Self> {
+    fn new(coding: VideoCoding, time_base: TimeBase) -> Result<Self> {
         let pool = Budget::new(1 << 30)?;
         Ok(Self {
             work: WorkBudget::new(u64::MAX),
-            extractor: CaptionExtractor::new(&pool, coding, time_base),
+            extractor: CaptionExtractor::new(&pool, coding, time_base)?,
             frames: Vec::new(),
         })
     }
