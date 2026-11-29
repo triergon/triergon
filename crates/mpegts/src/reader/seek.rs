@@ -78,6 +78,7 @@ impl EntityPlan {
             }
             total = total.checked_add(entity.length).ok_or(Error::Overflow)?;
         }
+        // A usize limit cannot represent every u64 source extent on 32-bit targets.
         if total > maximum_bytes {
             return Err(Error::Policy("MPEG-TS seek scan bytes"));
         }

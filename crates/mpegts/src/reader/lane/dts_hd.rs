@@ -400,6 +400,7 @@ fn next_extension(
     })
 }
 
+// Keep the CRC loop out of the two readers that advance it.
 #[inline(never)]
 fn check_extensions(
     crc: &mut Option<HeaderCrc>,
