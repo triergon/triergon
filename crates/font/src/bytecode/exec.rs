@@ -1161,16 +1161,7 @@ impl Machine<'_> {
         if r >= self.zone(0).len() {
             return;
         }
-        let mut d = self.original_distance(1, p, 0, r);
-        // Observed: the cut-in compares the signed distance with the single
-        // width as set, and a distance within it becomes the single width,
-        // negated for a negative distance: a negative distance snaps only to
-        // a negative single width, and then turns positive
-        // (`single-width-signed`).
-        let (sw, swci) = (self.state.single_width, self.state.single_width_cut_in);
-        if (d.wrapping_sub(sw)).wrapping_abs() < swci {
-            d = if d >= 0 { sw } else { sw.wrapping_neg() };
-        }
+        let d = self.fit_single_width(self.original_distance(1, p, 0, r));
         let d = self.finish_distance(op, d, d);
         self.move_to_distance(1, p, 0, r, d);
         self.set_relative_references(op, r, p);
@@ -1185,13 +1176,7 @@ impl Machine<'_> {
         if r >= self.zone(0).len() {
             return;
         }
-        let mut cvt = self.control_value(n);
-        // Observed: as in MDRP, the signed control value, before the auto
-        // flip (`single-width-signed`).
-        let (sw, swci) = (self.state.single_width, self.state.single_width_cut_in);
-        if (cvt.wrapping_sub(sw)).wrapping_abs() < swci {
-            cvt = if cvt >= 0 { sw } else { sw.wrapping_neg() };
-        }
+        let mut cvt = self.fit_single_width(self.control_value(n));
         if self.state.zp[1] == 0 {
             // Observed: a twilight point starts at rp0's original position
             // plus the control value along the freedom vector, x included,
@@ -1222,6 +1207,20 @@ impl Machine<'_> {
         let d = self.finish_distance(op, cvt, original);
         self.move_to_distance(1, p, 0, r, d);
         self.set_relative_references(op, r, p);
+    }
+
+    /// Applies the cut-in to the signed distance before auto flip. A
+    /// negative distance within the cut-in takes the negated single width
+    /// (probe `single-width-signed`).
+    fn fit_single_width(&self, distance: i32) -> i32 {
+        let width = self.state.single_width;
+        if distance.wrapping_sub(width).wrapping_abs() >= self.state.single_width_cut_in {
+            distance
+        } else if distance < 0 {
+            width.wrapping_neg()
+        } else {
+            width
+        }
     }
 
     /// Rounds a relative move's distance when the flags ask for it and keeps
