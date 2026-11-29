@@ -309,8 +309,8 @@ impl Catalogue {
     ///
     /// Fails with `Unsupported` for a source shape outside the catalogue's profile, such as a
     /// rejected PMT or an entity discontinuity, with `Invalid` for an inconsistent table or after
-    /// logical EOF, and with `Cancelled` when `cancel` is set. Errors are returned by every later
-    /// call.
+    /// logical EOF, with `Policy` at configured count bounds, and with `Cancelled` when `cancel`
+    /// is set. Errors are returned by every later call.
     pub fn observe(
         &mut self,
         event: &TraceEvent,
@@ -378,16 +378,14 @@ impl Catalogue {
     }
     fn retain(&mut self, backings: &[Bytes], ranges: &[SourceRange]) -> Result<usize> {
         if self.evidence.len() >= self.limits.source_spans {
-            return Err(Error::Unsupported(
-                "demux catalogue source record limit reached",
-            ));
+            return Err(Error::Policy("demux catalogue source record limit reached"));
         }
         let retained = self
             .retained_ranges
             .checked_add(ranges.len())
             .ok_or(Error::Overflow)?;
         if retained > self.limits.source_spans {
-            return Err(Error::Unsupported(
+            return Err(Error::Policy(
                 "demux catalogue retained source range limit exceeded",
             ));
         }
@@ -480,11 +478,13 @@ impl Catalogue {
         if h.table_id != fields::PAT_TABLE_ID
             || !h.current_next
             || table.source_sections.len() != usize::from(h.last_section_number) + 1
-            || table.programs.len() > self.limits.programs
         {
             return Err(Error::Invalid(
                 "demux catalogue requires a complete source PAT within its limits",
             ));
+        }
+        if table.programs.len() > self.limits.programs {
+            return Err(Error::Policy("demux catalogue program limit reached"));
         }
         let mut position = 0;
         let mut previous = None;
@@ -593,7 +593,7 @@ impl Catalogue {
             return Ok(());
         }
         if self.programs.len() >= self.limits.programs {
-            return Err(Error::Unsupported(if complete {
+            return Err(Error::Policy(if complete {
                 "demux catalogue program limit reached"
             } else {
                 "PSI compatibility program limit"
@@ -625,12 +625,14 @@ impl Catalogue {
                 "demux catalogue PMT disagrees with the source section",
             ));
         }
-        if map.streams.len() > self.limits.streams
-            || self
-                .programs
-                .as_slice()
-                .iter()
-                .all(|p| p.program != h.extension)
+        if map.streams.len() > self.limits.streams {
+            return Err(Error::Policy("demux catalogue stream limit reached"));
+        }
+        if self
+            .programs
+            .as_slice()
+            .iter()
+            .all(|p| p.program != h.extension)
         {
             return Err(Error::Invalid("demux catalogue PMT has no PAT route"));
         }
@@ -832,7 +834,7 @@ impl Catalogue {
             return Ok(());
         }
         if self.streams.len() >= self.limits.streams {
-            return Err(Error::Unsupported(limit_text));
+            return Err(Error::Policy(limit_text));
         }
         self.streams.try_push(stream).map_err(|e| e.error)
     }

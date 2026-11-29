@@ -505,6 +505,9 @@ faults retain their input error classes.
 `Pcr::ticks_27mhz` gives the exact raw clock count in a `u128`.
 The full public range of base and extension fields fits in that count.
 
+The comparison catalogue reports configured counts of programs, streams,
+descriptors and retained source records as `Policy`.
+
 ## Verification
 
 The [original-input controls](../../harness/fate/README.md) check source

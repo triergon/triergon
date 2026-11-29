@@ -390,14 +390,11 @@ fn exhausted_retained_history_is_explicit_and_releases_its_backings() {
     let mut v = Catalogue::new(b.clone(), limits, 1).unwrap();
     v.enable_psi_compatibility(PsiCompatibilityPolicies::ALL)
         .unwrap();
-    let mut rejected = false;
-    for item in &run.items {
-        if feed(&mut v, item).is_err() {
-            rejected = true;
-            break;
-        }
-    }
-    assert!(rejected);
+    let refusal = run.items.iter().find_map(|item| feed(&mut v, item).err());
+    assert_eq!(
+        refusal,
+        Some(Error::Policy("PSI compatibility carrier history limit"))
+    );
     assert!(!v.is_ended());
     drop(v);
     assert_eq!(b.used(), before);

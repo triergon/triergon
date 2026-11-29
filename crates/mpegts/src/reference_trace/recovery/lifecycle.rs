@@ -376,7 +376,8 @@ impl<'a> PmtBindingJob<'a> {
     /// Checks the PMT within `work` and returns the binding once, then `Done`.
     ///
     /// Fails with `Invalid` or `Unsupported` for a route, scope or binding mismatch,
-    /// with `ForeignPool` for another byte pool, and with `Cancelled` when `cancel` is set.
+    /// with `Policy` at the configured source-range bound, `ForeignPool` for another
+    /// byte pool, and `Cancelled` when `cancel` is set.
     pub fn poll(
         &mut self,
         work: &mut WorkBudget,
@@ -410,11 +411,11 @@ impl<'a> PmtBindingJob<'a> {
                             "selected PMT must be current single-stream source Map",
                         ));
                     }
-                    if self.map.source_ranges.as_slice().is_empty()
-                        || self.map.source_ranges.as_slice().len()
-                            > self.observer.inner.limits().source_spans
-                    {
+                    if self.map.source_ranges.is_empty() {
                         return Err(Error::Invalid("selected PMT source range count"));
+                    }
+                    if self.map.source_ranges.len() > self.observer.inner.limits().source_spans {
+                        return Err(Error::Policy("selected PMT source range count"));
                     }
                     self.step = BindStep::Context;
                 }

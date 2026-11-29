@@ -463,10 +463,11 @@ fn decode_rejected_pmt(
                 "PSI compatibility ES identity/extent outside observed profile",
             ));
         }
-        if streams.as_slice().iter().any(|s: &Stream| s.pid == pid)
-            || streams.len() >= limits.streams
-        {
+        if streams.as_slice().iter().any(|s: &Stream| s.pid == pid) {
             return Err(Error::Invalid("PSI compatibility duplicate/excess ES"));
+        }
+        if streams.len() >= limits.streams {
+            return Err(Error::Policy("PSI compatibility stream limit"));
         }
         let desc = &raw[at + 5..end];
         let mut language = BudgetVec::new(budget);
@@ -477,7 +478,7 @@ fn decode_rejected_pmt(
             cancelled(cancel)?;
             descriptors = descriptors.checked_add(1).ok_or(Error::Overflow)?;
             if descriptors > limits.descriptors {
-                return Err(Error::Unsupported("PSI compatibility descriptor limit"));
+                return Err(Error::Policy("PSI compatibility descriptor limit"));
             }
             let d = match item {
                 Ok(d) => d,
@@ -618,7 +619,7 @@ impl Catalogue {
         context: SourceContext,
     ) -> Result<PsiCompatibilityRecord> {
         if s.evidence.len() >= self.limits.source_spans {
-            return Err(Error::Unsupported("PSI compatibility evidence limit"));
+            return Err(Error::Policy("PSI compatibility evidence limit"));
         }
         if let Some(previous) = s.evidence.as_slice().last() {
             let old_offset = previous.input.section.source_ranges()[0].offset;
@@ -917,11 +918,13 @@ impl Catalogue {
         if !is_psi {
             return Ok(());
         }
-        if s.history.len() >= self.limits.source_spans
-            || s.history
-                .as_slice()
-                .last()
-                .is_some_and(|c| c.packet.source_offset >= packet.source_offset)
+        if s.history.len() >= self.limits.source_spans {
+            return Err(Error::Policy("PSI compatibility carrier history limit"));
+        }
+        if s.history
+            .as_slice()
+            .last()
+            .is_some_and(|c| c.packet.source_offset >= packet.source_offset)
         {
             return Err(Error::Unsupported(
                 "PSI compatibility carrier history bound/order",
