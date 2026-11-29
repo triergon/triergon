@@ -110,10 +110,10 @@ fn mpeg_video_refuses_unadmitted_headers_and_multiple_pictures() {
     refuse(&raw);
 }
 
-fn envelope(body: &[u8], pts: Option<u64>) -> Vec<u8> {
+fn envelope(body: &[u8], stream_type: u8) -> Vec<u8> {
     let mut ts = super::Transport::new();
-    ts.tables(&[(1, super::PID, &[])], 0);
-    ts.pes(super::PID, 0xe0, body, pts, None);
+    ts.tables(&[(stream_type, super::PID, &[])], 0);
+    ts.pes(super::PID, 0xe0, body, None, None);
     let at = ts
         .bytes
         .windows(4)
@@ -124,20 +124,20 @@ fn envelope(body: &[u8], pts: Option<u64>) -> Vec<u8> {
 }
 
 #[test]
-fn mpeg_video_requires_sequence_end_and_single_span_and_preserves_absent_clocks() {
+fn mpeg_video_requires_sequence_end_and_preserves_absent_clocks() {
     let start = TS1.windows(4).position(|b| b == [0, 0, 1, 0xb3]).unwrap();
     let body = &TS1[start..564];
     assert_eq!(&body[body.len() - 4..], &[0, 0, 1, 0xb7]);
-    refuse(&envelope(&body[..body.len() - 4], None));
-    refuse(&envelope(&body[..body.len() - 1], None));
+    refuse(&envelope(&body[..body.len() - 4], 1));
+    refuse(&envelope(&body[..body.len() - 1], 1));
     let mut multiple = body.to_vec();
     multiple.extend_from_slice(body);
-    refuse(&envelope(&multiple, None));
+    refuse(&envelope(&multiple, 1));
     let mut large = body[..body.len() - 4].to_vec();
     large.extend_from_slice(&[0x55; 400]);
     large.extend_from_slice(&[0, 0, 1, 0xb7]);
-    refuse(&envelope(&large, None));
-    let raw = envelope(body, None);
+    refuse(&envelope(&large, 1));
+    let raw = envelope(body, 1);
     let mut drive = Drive::new(&raw, ReaderConfig::default(), 1, 1);
     let mut retained = Vec::new();
     while let Some(event) = drive.next().unwrap() {
@@ -239,12 +239,12 @@ fn mpeg2_predictive_headers_reject_invalid_vectors_extra_bits_and_types() {
         for reserved in [0, 4, 7] {
             let mut changed = body.to_vec();
             changed[picture + 5] = (changed[picture + 5] & !0x38) | (reserved << 3);
-            refuse(&mpeg2_envelope(&changed));
+            refuse(&envelope(&changed, 2));
         }
         for length in 0..5 {
             let mut changed = body[..picture + 4 + length].to_vec();
             changed.extend_from_slice(&body[picture + 9..]);
-            refuse(&mpeg2_envelope(&changed));
+            refuse(&envelope(&changed, 2));
         }
         for &(bit, width) in fields {
             let mut changed = body.to_vec();
@@ -256,31 +256,14 @@ fn mpeg2_predictive_headers_reject_invalid_vectors_extra_bits_and_types() {
                     changed[picture + 4 + bit / 8] &= !(1 << (7 - bit % 8));
                 }
             }
-            refuse(&mpeg2_envelope(&changed));
+            refuse(&envelope(&changed, 2));
         }
     }
 }
 
-fn mpeg2_envelope(body: &[u8]) -> Vec<u8> {
-    let mut ts = super::Transport::new();
-    ts.tables(&[(2, super::PID, &[])], 0);
-    ts.pes(super::PID, 0xe0, body, None, None);
-    let at = ts
-        .bytes
-        .windows(4)
-        .position(|b| b == [0, 0, 1, 0xe0])
-        .unwrap();
-    ts.bytes[at + 6] |= 4;
-    ts.bytes
-}
-
 // Put an unchanged finite PES into exactly two adaptation-stuffed carriers.
 fn split_envelope(body: &[u8], mpeg2: bool, cut: usize, m2ts: bool) -> Vec<u8> {
-    let raw = if mpeg2 {
-        mpeg2_envelope(body)
-    } else {
-        envelope(body, None)
-    };
+    let raw = envelope(body, if mpeg2 { 2 } else { 1 });
     let start = raw.windows(4).position(|b| b == [0, 0, 1, 0xe0]).unwrap();
     let pes = &raw[start..start + 9 + body.len()];
     let mut ts = super::Transport::new();
