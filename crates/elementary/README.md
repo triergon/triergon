@@ -137,8 +137,9 @@ where FFmpeg:
 - rejects free-format MPEG audio;
 - refuses to open a FLAC stream whose STREAMINFO declares a maximum block size below 16
   (a decoder decision; this reader still delivers the frames);
-- declares the stream STREAMINFO describes when a metadata block runs past the end of the
-  file, where this reader reports the stream as truncated.
+- declares the stream STREAMINFO describes on some inputs with an incorrect metadata
+  length. The reader stops on a forbidden block type or truncated metadata before
+  declaring the track.
 
 The reviewed differences are in
 [reader-differences.json](../../harness/codecs/reader-differences.json). The
