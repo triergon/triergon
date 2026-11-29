@@ -883,6 +883,16 @@ struct MovieMetadata {
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
+    reason = "Keep the fragment walk inline without allocating for each root box"
+)]
+enum FragmentPosition {
+    Next(usize),
+    Walking { index: usize, walk: MoofWalk },
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
     reason = "Hold each bounded opening stage inline"
 )]
 enum OpenStage {
@@ -897,8 +907,7 @@ enum OpenStage {
     },
     Fragments {
         metadata: MovieMetadata,
-        at: usize,
-        walk: Option<MoofWalk>,
+        position: FragmentPosition,
     },
     Ready(MovieMetadata),
     Taken,
@@ -1178,32 +1187,37 @@ impl MovieOpen {
                     };
                     self.stage = OpenStage::Fragments {
                         metadata,
-                        at: 0,
-                        walk: None,
+                        position: FragmentPosition::Next(0),
                     };
                 }
-                OpenStage::Fragments { metadata, at, walk } => {
-                    if let Some(moof) = data.moofs.as_slice().get(*at) {
-                        let current = match walk {
-                            Some(current) => current,
-                            None => walk.insert(MoofWalk::new(moof, data.limits.format)?),
-                        };
-                        let trex = metadata.trex.as_slice();
-                        if current.poll(
-                            data.tracks.as_mut_slice(),
-                            |id| fragment_defaults(trex, id),
-                            &data.pool,
-                            data.limits.format,
-                            match data.mode {
-                                OpenMode::Recovery { sample_sizes, .. } => sample_sizes,
-                                _ => SampleSizePolicy::AllowEmpty,
-                            },
-                            w,
-                        )? {
-                            *walk = None;
-                            *at += 1;
+                OpenStage::Fragments { metadata, position } => {
+                    match position {
+                        FragmentPosition::Next(index) => {
+                            if let Some(moof) = data.moofs.as_slice().get(*index) {
+                                *position = FragmentPosition::Walking {
+                                    index: *index,
+                                    walk: MoofWalk::new(moof, data.limits.format)?,
+                                };
+                                continue;
+                            }
                         }
-                        return Ok(OpenStep::Yield);
+                        FragmentPosition::Walking { index, walk } => {
+                            let trex = metadata.trex.as_slice();
+                            if walk.poll(
+                                data.tracks.as_mut_slice(),
+                                |id| fragment_defaults(trex, id),
+                                &data.pool,
+                                data.limits.format,
+                                match data.mode {
+                                    OpenMode::Recovery { sample_sizes, .. } => sample_sizes,
+                                    _ => SampleSizePolicy::AllowEmpty,
+                                },
+                                w,
+                            )? {
+                                *position = FragmentPosition::Next(*index + 1);
+                            }
+                            return Ok(OpenStep::Yield);
+                        }
                     }
                     let movie = MovieMetadata {
                         header: metadata.header.take(),
