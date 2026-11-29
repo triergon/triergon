@@ -8,6 +8,7 @@ use super::alloc::{
 use super::block_len;
 use super::pvq::{self, MAX_BAND, Spread};
 use super::tables::{BANDS, EBANDS, LOG_N};
+use crate::compat::ffmpeg::Policy;
 use crate::range::{RangeDecoder, ilog};
 use core::f32::consts::FRAC_1_SQRT_2;
 use core::ops::Range;
@@ -876,49 +877,62 @@ pub(super) struct AntiCollapse<'a> {
     pub(super) collapse: &'a [[u8; 2]; BANDS],
 }
 
-/// Fill the short blocks of transient bands that received no pulses with noise at the
-/// level the energy history allows (RFC 6716 section 4.3.5). The noise is drawn for all
-/// bands of the first channel, then the second, as FFmpeg does (the reference
-/// alternates the channels band by band; the difference is within the conformance
-/// tolerance).
-// Policy-selectable traversal with the de-emphasis tag adds 0.094% instructions on stereo CELT.
-pub(super) fn anti_collapse(p: &AntiCollapse<'_>, x: &mut [f32], frame: usize, mut seed: u32) {
+/// Insert history-limited noise in transient blocks that received no pulses
+/// (RFC 6716 section 4.3.5).
+pub(super) fn anti_collapse(
+    p: &AntiCollapse<'_>,
+    x: &mut [f32],
+    frame: usize,
+    mut seed: u32,
+    policy: Policy,
+) {
     let blocks = 1 << p.lm;
     let full = ((1u16 << blocks) - 1) as u8;
-    for c in 0..p.channels {
-        for i in p.bands.clone() {
-            let mask = p.collapse[i][c];
-            if mask & full == full {
-                continue;
-            }
-            let n0 = EBANDS[i + 1] - EBANDS[i];
-            let n = n0 << p.lm;
-            // Depth in 1/8 bits per bin.
-            let depth = divide(1 + p.pulses[i], n as i32);
-            let thresh = 0.5 * super::energy::exp2(-0.125 * depth as f32);
-            let (mut prev1, mut prev2) = (p.prev1[c][i], p.prev2[c][i]);
-            if p.channels == 1 {
-                prev1 = prev1.max(p.prev1[1][i]);
-                prev2 = prev2.max(p.prev2[1][i]);
-            }
-            let ediff = (p.energy[c][i] - prev1.min(prev2)).max(0.0);
-            // Short blocks carry less energy than long ones.
-            let mut r = 2.0 * super::energy::exp2(-ediff);
-            if p.lm == 3 {
-                r *= core::f32::consts::SQRT_2;
-            }
-            let r = r.min(thresh) * (1.0 / (n as f32).sqrt());
-            let start = c * frame + (EBANDS[i] << p.lm);
-            let band = &mut x[start..start + n];
-            for k in 0..blocks {
-                if mask & (1 << k) == 0 {
-                    for j in 0..n0 {
-                        seed = lcg(seed);
-                        band[(j << p.lm) + k] = if seed & 0x8000 != 0 { r } else { -r };
-                    }
+    let mut fill = |c: usize, i: usize| {
+        let mask = p.collapse[i][c];
+        if mask & full == full {
+            return;
+        }
+        let n0 = EBANDS[i + 1] - EBANDS[i];
+        let n = n0 << p.lm;
+        // Depth in 1/8 bits per bin.
+        let depth = divide(1 + p.pulses[i], n as i32);
+        let thresh = 0.5 * super::energy::exp2(-0.125 * depth as f32);
+        let (mut prev1, mut prev2) = (p.prev1[c][i], p.prev2[c][i]);
+        if p.channels == 1 {
+            prev1 = prev1.max(p.prev1[1][i]);
+            prev2 = prev2.max(p.prev2[1][i]);
+        }
+        let ediff = (p.energy[c][i] - prev1.min(prev2)).max(0.0);
+        // Short blocks carry less energy than long ones.
+        let mut r = 2.0 * super::energy::exp2(-ediff);
+        if p.lm == 3 {
+            r *= core::f32::consts::SQRT_2;
+        }
+        let r = r.min(thresh) * (1.0 / (n as f32).sqrt());
+        let start = c * frame + (EBANDS[i] << p.lm);
+        let band = &mut x[start..start + n];
+        for k in 0..blocks {
+            if mask & (1 << k) == 0 {
+                for j in 0..n0 {
+                    seed = lcg(seed);
+                    band[(j << p.lm) + k] = if seed & 0x8000 != 0 { r } else { -r };
                 }
             }
-            pvq::renormalise(band, 1.0);
+        }
+        pvq::renormalise(band, 1.0);
+    };
+    if policy == Policy::Reference {
+        for c in 0..p.channels {
+            for i in p.bands.clone() {
+                fill(c, i);
+            }
+        }
+    } else {
+        for i in p.bands.clone() {
+            for c in 0..p.channels {
+                fill(c, i);
+            }
         }
     }
 }
@@ -926,6 +940,39 @@ pub(super) fn anti_collapse(p: &AntiCollapse<'_>, x: &mut [f32], frame: usize, m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anti_collapse_draws_in_the_selected_order() {
+        let params = AntiCollapse {
+            bands: 0..2,
+            lm: 2,
+            channels: 2,
+            energy: &[[0.0; BANDS]; 2],
+            prev1: &[[0.0; BANDS]; 2],
+            prev2: &[[0.0; BANDS]; 2],
+            pulses: &[0; BANDS],
+            collapse: &[[0; 2]; BANDS],
+        };
+        let signs = |policy| {
+            let mut shape = [0.0; 16];
+            anti_collapse(&params, &mut shape, 8, 1, policy);
+            shape.map(f32::is_sign_positive)
+        };
+        let [first, second, third, fourth] = [
+            [false, true, false, false],
+            [false, true, true, false],
+            [true; 4],
+            [false, false, true, true],
+        ];
+        assert_eq!(
+            signs(Policy::Reference),
+            [first, second, third, fourth].concat().as_slice()
+        );
+        assert_eq!(
+            signs(Policy::Specification),
+            [first, third, second, fourth].concat().as_slice()
+        );
+    }
 
     #[test]
     fn bit_exact_cosine_matches_its_endpoints_and_symmetry() {

@@ -143,6 +143,7 @@ impl StreamDecoder {
     pub(crate) fn set_policy(&mut self, policy: Policy) {
         self.policy = policy;
         self.silk.set_policy(policy);
+        self.celt.set_policy(policy);
     }
 
     pub(crate) fn reset(&mut self) {

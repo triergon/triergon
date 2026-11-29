@@ -1,20 +1,22 @@
 //! Decoder policies for reproducing reference output.
 
 pub mod ffmpeg {
-    //! FFmpeg PCM compatibility for SILK prediction, delays and mode transitions.
+    //! FFmpeg PCM compatibility for SILK, mode transitions and CELT anti-collapse.
 
-    /// Selects SILK arithmetic, delay and mode-transition behavior.
+    /// Selects SILK arithmetic, delays, mode transitions and CELT noise order.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     #[repr(u8)]
     pub enum Policy {
-        /// Apply the channel delays and rate changes described in RFC 6716 sections 4.2.8 and 4.5.
+        /// Applies the RFC 6716 channel delays and rate changes and draws CELT
+        /// anti-collapse noise in band order.
         #[default]
         Specification,
-        /// Convert SILK coefficients with wrapping arithmetic and round
-        /// bandwidth-expansion products. Use the two-sample mono delay, clear
-        /// the carried side sample, keep SILK history across rate changes and
-        /// omit the CELT overlap on a hybrid-to-wideband-SILK transition. An empty
-        /// SILK frame uses the zero-input range decoder.
+        /// Converts SILK coefficients with wrapping arithmetic and rounds
+        /// bandwidth-expansion products. Uses the two-sample mono delay, clears
+        /// the carried side sample, keeps SILK history across rate changes and
+        /// omits the CELT overlap on a hybrid-to-wideband-SILK transition. An empty
+        /// SILK frame uses the zero-input range decoder. CELT draws anti-collapse noise
+        /// in channel order.
         Reference,
     }
 }
