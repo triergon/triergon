@@ -781,28 +781,7 @@ impl Machine<'_> {
                 let depth = self.stack.len() as i32;
                 self.push_value(depth)?;
             }
-            0x25 | 0x26 => {
-                // Observed: an index outside the stack has CINDEX push zero
-                // and MINDEX do nothing (`stack-underflow`).
-                let k = self.pop();
-                let len = self.stack.len();
-                let index = usize::try_from(k)
-                    .ok()
-                    .filter(|&k| k >= 1 && k <= len)
-                    .map(|k| len - k);
-                match (index, op) {
-                    (Some(index), 0x26) => {
-                        self.charge(len - index)?;
-                        self.stack.as_mut_slice()[index..].rotate_left(1);
-                    }
-                    (Some(index), _) => {
-                        let v = self.stack.as_slice()[index];
-                        self.push_value(v)?;
-                    }
-                    (None, 0x26) => {}
-                    (None, _) => self.push_value(0)?,
-                }
-            }
+            0x25 | 0x26 => self.index_stack(op == 0x26)?,
             0x8A => {
                 let a = self.pop();
                 let b = self.pop();
@@ -841,36 +820,7 @@ impl Machine<'_> {
             0x32..=0x37 => self.shift(op)?,
             0x38 => self.shift_by_pixels()?,
             0x39 => self.interpolate()?,
-            0x3A | 0x3B => {
-                let d = self.pop();
-                if let Some(p) = self.pop_point(1) {
-                    let r = self.state.rp[0];
-                    if r < self.zone(0).len() {
-                        if self.state.zp[1] == 0 {
-                            // Observed: MSIRP places a twilight point, original
-                            // and current, at rp0's original position moved by
-                            // the distance along the freedom vector, x
-                            // included, or at rp0's original position where
-                            // the vectors are perpendicular; the move below
-                            // then measures from rp0's current position
-                            // (`twilight-relative`, `twilight-moves`,
-                            // `twilight-msirp-perpendicular`).
-                            let o = self.original(0, r);
-                            let (dx, dy) = self.displacement(d).unwrap_or_default();
-                            let at = Point::new(o.x.wrapping_add(dx), o.y.wrapping_add(dy));
-                            let z = self.zone_mut(1);
-                            z.original.as_mut_slice()[p] = at;
-                            z.current.as_mut_slice()[p] = at;
-                        }
-                        self.move_to_distance(1, p, 0, r, d);
-                        self.state.rp[1] = r;
-                        self.state.rp[2] = p;
-                        if op == 0x3B {
-                            self.state.rp[0] = p;
-                        }
-                    }
-                }
-            }
+            0x3A | 0x3B => self.move_stack_indirect_relative(op == 0x3B),
             0x3C => self.align_to_reference()?,
             0x3D => self.state.round = Round::DoubleGrid,
             0x3E | 0x3F => self.move_indirect_absolute(op == 0x3F),
@@ -923,19 +873,7 @@ impl Machine<'_> {
                 };
                 self.push_value(v)?;
             }
-            0x48 => {
-                let c = self.pop();
-                if let Some(p) = self.pop_point(2) {
-                    let current = self.coordinate(2, p);
-                    self.move_point(2, p, c.wrapping_sub(current), true);
-                    // Observed: in the twilight zone SCFS moves the original
-                    // position too (`twilight-moves`).
-                    if self.state.zp[2] == 0 {
-                        let z = self.zone_mut(2);
-                        z.original.as_mut_slice()[p] = z.current.as_slice()[p];
-                    }
-                }
-            }
+            0x48 => self.set_coordinate(),
             0x49 | 0x4A => {
                 let p2 = self.pop_point(1);
                 let p1 = self.pop_point(0);
@@ -1019,6 +957,40 @@ impl Machine<'_> {
             _ => return Err(Stop::Program),
         }
         Ok(())
+    }
+
+    fn index_stack(&mut self, move_to_top: bool) -> Run {
+        // An index outside the stack has CINDEX push zero and MINDEX do
+        // nothing (stack-underflow).
+        let depth = self.pop();
+        let len = self.stack.len();
+        let index = usize::try_from(depth)
+            .ok()
+            .filter(|&depth| depth >= 1 && depth <= len)
+            .map(|depth| len - depth);
+        if move_to_top {
+            if let Some(index) = index {
+                self.charge(len - index)?;
+                self.stack.as_mut_slice()[index..].rotate_left(1);
+            }
+            return Ok(());
+        }
+        let value = index.map_or(0, |index| self.stack.as_slice()[index]);
+        self.push_value(value)
+    }
+
+    fn set_coordinate(&mut self) {
+        let target = self.pop();
+        let Some(point) = self.pop_point(2) else {
+            return;
+        };
+        let current = self.coordinate(2, point);
+        self.move_point(2, point, target.wrapping_sub(current), true);
+        // In the twilight zone SCFS moves the original position too.
+        if self.state.zp[2] == 0 {
+            let zone = self.zone_mut(2);
+            zone.original.as_mut_slice()[point] = zone.current.as_slice()[point];
+        }
     }
 
     fn delta_control_values(&mut self, op: u8) -> Run {
@@ -1132,6 +1104,34 @@ impl Machine<'_> {
             }
         }
         Ok(())
+    }
+
+    fn move_stack_indirect_relative(&mut self, set_reference: bool) {
+        let distance = self.pop();
+        let Some(point) = self.pop_point(1) else {
+            return;
+        };
+        let reference = self.state.rp[0];
+        if reference >= self.zone(0).len() {
+            return;
+        }
+        // MSIRP starts a twilight point at the original reference position
+        // plus the freedom-vector displacement, which vanishes for
+        // perpendicular vectors. The move then uses the current reference.
+        if self.state.zp[1] == 0 {
+            let origin = self.original(0, reference);
+            let (dx, dy) = self.displacement(distance).unwrap_or_default();
+            let at = Point::new(origin.x.wrapping_add(dx), origin.y.wrapping_add(dy));
+            let zone = self.zone_mut(1);
+            zone.original.as_mut_slice()[point] = at;
+            zone.current.as_mut_slice()[point] = at;
+        }
+        self.move_to_distance(1, point, 0, reference, distance);
+        self.state.rp[1] = reference;
+        self.state.rp[2] = point;
+        if set_reference {
+            self.state.rp[0] = point;
+        }
     }
 
     fn move_indirect_absolute(&mut self, round: bool) {
