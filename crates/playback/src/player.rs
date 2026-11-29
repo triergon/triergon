@@ -1134,20 +1134,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             }
         }
         if let Some(PendingEvent { event, source }) = self.pending.take() {
-            return match self.admit(&event, w, *events) {
-                Ok(Some(Admitted {
-                    bytes,
-                    delivery: Some(delivery),
-                })) => Ok(self.publish(source, event, bytes, delivery, slot, events)),
-                Ok(Some(Admitted { delivery: None, .. })) => {
-                    *events += 1;
-                    Ok(Progress::Yield)
-                }
-                result => {
-                    self.pending = Some(PendingEvent { event, source });
-                    result.map(|_| Progress::Yield)
-                }
-            };
+            return self.accept_event::<true, true>(source, event, w, slot, events);
         }
         if let Some(r) = self.request.clone() {
             let reply = active.source.poll(&r, w, &self.cancel)?;
@@ -1162,7 +1149,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
             match matroska.step(w, &self.cancel)? {
                 Step::Ready(event) => {
                     let source = engine.source();
-                    return self.accept_event::<READY>(
+                    return self.accept_event::<READY, false>(
                         source,
                         Event::Matroska(event),
                         w,
@@ -1180,7 +1167,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         match step {
             Ok(EngineStep::Event(event)) => {
                 let source = engine.source();
-                self.accept_event::<READY>(source, event, w, slot, events)
+                self.accept_event::<READY, false>(source, event, w, slot, events)
             }
             Ok(EngineStep::NeedInput(r)) => {
                 self.request = Some(r.clone());
@@ -1204,7 +1191,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
     }
 
     #[inline]
-    fn accept_event<const READY: bool>(
+    fn accept_event<const READY: bool, const STAGED: bool>(
         &mut self,
         source: triergon_core::SourceId,
         event: Event,
@@ -1220,13 +1207,14 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
                 })) => {
                     return Ok(self.publish(source, event, bytes, delivery, slot, events));
                 }
-                Ok(None) => Ok(Progress::Yield),
                 Ok(Some(Admitted { delivery: None, .. })) => {
                     *events += 1;
                     return Ok(Progress::Yield);
                 }
-                Err(error @ Error::Backpressure { .. }) => Err(error),
-                Err(error) => return Err(error),
+                Err(error) if !STAGED && !matches!(error, Error::Backpressure { .. }) => {
+                    return Err(error);
+                }
+                result => result.map(|_| Progress::Yield),
             }
         } else {
             Ok(Progress::Yield)
