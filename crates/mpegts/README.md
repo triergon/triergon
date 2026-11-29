@@ -317,7 +317,10 @@ reservation refusal leaves a split-header carrier available for retry.
 `DemuxClock` places timestamps in the demuxer's 33-bit interval beside the raw
 values. Contexts outside the observed profile return `Error::Unsupported`.
 
-A finite input binding requires a unique packet grid.
+A finite input binding requires a unique packet grid. A bound observer can
+continue into an entity whose declared byte length exceeds the target's
+pointer width. The declared length bounds byte positions without retaining
+the entity in memory.
 
 Opt-in fault handling, each requiring the actual source diagnostic before output
 and never reconstructing source clocks or validated PES:

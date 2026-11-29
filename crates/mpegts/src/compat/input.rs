@@ -132,7 +132,6 @@ impl InputBinding {
         let bytes = input.capabilities().length.ok_or(Error::Unsupported(
             "input-bound PES continuation requires a known entity length",
         ))?;
-        usize::try_from(bytes).map_err(|_| Error::Overflow)?;
         Ok(Self {
             source: input.source(),
             token: input.token(),

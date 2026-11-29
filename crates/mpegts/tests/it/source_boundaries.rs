@@ -271,6 +271,56 @@ fn recovery_continuation_preserves_active_pes_and_checks_the_original_cursor() {
     assert_eq!(pool.used(), idle);
 }
 
+#[test]
+fn bound_observer_continues_into_an_entity_beyond_32_bit_byte_offsets() {
+    use triergon_mpegts::compat::input::{InputBootstrap, InputStep};
+
+    let pool = Budget::new(1 << 20).unwrap();
+    let initial = include_bytes!("../data/hls-contiguous-part-a.ts");
+    let mut source = Source::new(initial, &pool, 4096, 4096);
+    let request = source.input.request();
+    let window = InputWindow::new(request.source, request.token, 0, source.bytes.clone()).unwrap();
+    source.input.provide(&window).unwrap();
+    let mut bootstrap = InputBootstrap::new(&source.input, &window, PacketFormat::Ts188).unwrap();
+    bootstrap
+        .observe_entity_eof(
+            &source.input,
+            request.source,
+            &request.token,
+            initial.len() as u64,
+        )
+        .unwrap();
+    let InputStep::Ready(binding) = bootstrap
+        .poll(&source.input, &mut WorkBudget::new(4096), &RUN)
+        .unwrap()
+    else {
+        panic!("finite input grid");
+    };
+    while let Step::Ready(_) = source.next().unwrap() {}
+    let end = source.end();
+    let mut observer =
+        super::support::avc_observer(&pool, source.stream.source_epochs(), ParseLimits::default());
+    observer.bind_input(&binding, &source.input).unwrap();
+
+    let next = SourceId(2);
+    source
+        .input
+        .continue_source(
+            next,
+            SourceCapabilities {
+                length: Some(u64::from(u32::MAX) + 1),
+                random_access: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        observer.continue_media_entity(&end, &mut source.input, &mut WorkBudget::new(1), &RUN),
+        Ok(true)
+    );
+    assert_eq!(observer.scope().entity, next);
+    assert_eq!(source.input.position(), 0);
+}
+
 fn tail(
     pool: &Budget,
     data: &[u8],
