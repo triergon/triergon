@@ -116,7 +116,6 @@ struct RunningSilk {
 /// `from..FADE` with the redundant frame's samples there.
 #[derive(Clone, Copy, Debug, Default)]
 struct PendingFade {
-    from: usize,
     redundant: [[f32; MAX_HELD]; 2],
     len: usize,
 }
@@ -264,7 +263,7 @@ impl StreamDecoder {
         for (pcm, redundant) in work.pcm.iter_mut().zip(&fade.redundant).take(self.channels) {
             let pcm = &mut pcm[at..at + released.min(fade.len)];
             for (i, (p, &r)) in pcm.iter_mut().zip(redundant).enumerate() {
-                *p = celt::fade(fade.from + i, *p, r);
+                *p = celt::fade(FADE - fade.len + i, *p, r);
             }
         }
         self.silk_running = None;
@@ -460,7 +459,6 @@ impl StreamDecoder {
             }
         }
         let mut pending = PendingFade {
-            from: visible,
             len: held,
             ..PendingFade::default()
         };
@@ -578,7 +576,7 @@ mod tests {
             );
         }
         let fade = &stream.silk_running.as_ref().unwrap().fade;
-        assert_eq!((fade.from, fade.len), (visible, held));
+        assert_eq!(fade.len, held);
         assert_eq!(fade.redundant[0][..held], [-0.25; 24]);
 
         work.pcm[0].fill(0.75);
