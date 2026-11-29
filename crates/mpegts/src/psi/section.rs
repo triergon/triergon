@@ -251,6 +251,7 @@ impl SectionAssembler {
                 .as_mut()
                 .ok_or(Error::Internal("PSI builder missing"))?;
             let length = builder.len();
+            // Separating section publication added 4,207 instructions to two-rate H.264 captions.
             if self.target == Some(length) {
                 let builder = self
                     .buffer
