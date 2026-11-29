@@ -881,15 +881,26 @@ impl Buffer {
         }
         if self.idx == start && info[start].cluster != cluster {
             let old = info[start].cluster;
-            let mut i = self.out_len;
-            while i > 0 && self.out_info(i - 1).cluster == old {
-                self.charge(1)?;
-                self.out_info_mut(i - 1).cluster = cluster;
-                i -= 1;
-            }
+            self.rewrite_tail(self.out_len, old, cluster)?;
         }
         for info in &mut self.info.as_mut_slice()[start..end] {
             info.cluster = cluster;
+        }
+        Ok(())
+    }
+
+    fn rewrite_tail(&mut self, end: usize, from: u32, to: u32) -> Result<()> {
+        let infos = if self.output == Output::Separate {
+            &mut self.out
+        } else {
+            &mut self.info
+        };
+        for info in infos.as_mut_slice()[..end].iter_mut().rev() {
+            if info.cluster != from {
+                break;
+            }
+            work::charge(&mut self.work, 1)?;
+            info.cluster = to;
         }
         Ok(())
     }
@@ -939,12 +950,7 @@ impl Buffer {
             if self.out_len > 0 {
                 let old = self.prev().cluster;
                 if cluster < old {
-                    let mut i = self.out_len;
-                    while i > 0 && self.out_info(i - 1).cluster == old {
-                        self.charge(1)?;
-                        self.out_info_mut(i - 1).cluster = cluster;
-                        i -= 1;
-                    }
+                    self.rewrite_tail(self.out_len, old, cluster)?;
                 }
             } else if self.idx + 1 < self.len() {
                 self.merge_clusters(self.idx, self.idx + 2)?;
@@ -957,6 +963,7 @@ impl Buffer {
     /// Removes the glyphs `remove` selects, without an output pass, handing their
     /// clusters on as [`Self::delete_glyph`] does.
     pub(crate) fn delete_glyphs_inplace(&mut self, remove: impl Fn(&Info) -> bool) -> Result<()> {
+        debug_assert_eq!(self.output, Output::None);
         let count = self.len();
         let has_pos = self.pos.len() == count;
         let mut j = 0;
@@ -968,15 +975,9 @@ impl Buffer {
                     continue;
                 }
                 if j > 0 {
-                    let infos = self.info.as_mut_slice();
-                    let old = infos[j - 1].cluster;
+                    let old = self.info.as_slice()[j - 1].cluster;
                     if cluster < old {
-                        let mut k = j;
-                        while k > 0 && infos[k - 1].cluster == old {
-                            work::charge(&mut self.work, 1)?;
-                            infos[k - 1].cluster = cluster;
-                            k -= 1;
-                        }
+                        self.rewrite_tail(j, old, cluster)?;
                     }
                     continue;
                 }
