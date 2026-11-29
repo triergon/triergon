@@ -126,7 +126,8 @@ impl Stroker<'_> {
     /// Offsets `segment` on both sides, joined to the offset before it.
     fn offset(&mut self, segment: Segment) -> Result<()> {
         let sides = Sides::both();
-        self.join(segment.start(), segment.start_normal(), sides)?;
+        let ([start, end], normal) = segment.endpoints_with_start_normal();
+        self.join(start, normal, sides)?;
         match &segment {
             Segment::Line(line) => {
                 self.resume(SegmentKind::Line, line.from, sides)?;
@@ -135,7 +136,7 @@ impl Stroker<'_> {
             Segment::Quadratic(spline) => self.offset_spline(spline, sides)?,
             Segment::Cubic(spline) => self.offset_spline(spline, sides)?,
         }
-        self.pen = segment.end();
+        self.pen = end;
         Ok(())
     }
 

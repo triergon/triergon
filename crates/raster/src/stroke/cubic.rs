@@ -286,12 +286,8 @@ impl Spline for Cubic {
 
     type Controls = [(Vector, DVector); 2];
 
-    fn start(&self) -> Vector {
-        self.points[0]
-    }
-
-    fn end(&self) -> Vector {
-        self.points[3]
+    fn endpoints(&self) -> [Vector; 2] {
+        [self.points[0], self.points[3]]
     }
 
     fn normals(&self) -> [Normal; 2] {

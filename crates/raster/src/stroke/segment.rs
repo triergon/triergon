@@ -160,28 +160,11 @@ impl Segment {
         }))
     }
 
-    pub(super) fn start(&self) -> Vector {
+    pub(super) fn endpoints_with_start_normal(&self) -> ([Vector; 2], DVector) {
         match self {
-            Self::Line(line) => line.from,
-            Self::Quadratic(spline) => spline.start(),
-            Self::Cubic(spline) => spline.start(),
+            Self::Line(line) => ([line.from, line.to], line.normal),
+            Self::Quadratic(spline) => (spline.endpoints(), spline.normals()[0].unit),
+            Self::Cubic(spline) => (spline.endpoints(), spline.normals()[0].unit),
         }
-    }
-
-    pub(super) fn end(&self) -> Vector {
-        match self {
-            Self::Line(line) => line.to,
-            Self::Quadratic(spline) => spline.end(),
-            Self::Cubic(spline) => spline.end(),
-        }
-    }
-
-    pub(super) fn start_normal(&self) -> DVector {
-        let [start, _] = match self {
-            Self::Line(line) => return line.normal,
-            Self::Quadratic(spline) => spline.normals(),
-            Self::Cubic(spline) => spline.normals(),
-        };
-        start.unit
     }
 }
