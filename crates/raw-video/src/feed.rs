@@ -1,10 +1,10 @@
 //! Source-owned raw packets with an active decoder configuration and an
 //! explicit sink clock. Annex B carries no container PTS/DTS.
 
-use super::{RawVideoConfigTracker, RawVideoConfiguration, RawVideoSource, State as SourceState};
+use super::{RawVideoConfigTracker, RawVideoConfiguration, RawVideoSource, State};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::Source;
-use triergon_core::{Error, Result, Rounding, SourceLocation, Step, Time, WorkBudget};
+use triergon_core::{Error, Result, Rounding, Step, Time, WorkBudget};
 use triergon_framing::nal::RawAccessUnit;
 
 /// Caller-supplied submission cadence in coded-picture order.
@@ -70,22 +70,11 @@ struct Active<S: Source> {
     clock: Option<SubmissionClock>,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the configuration tracker is held inline: boxing it adds an uncharged allocation"
-)]
-#[derive(Debug)]
-enum State<S: Source> {
-    Active(Active<S>),
-    End(SourceLocation),
-    Failed(Error),
-}
-
 /// Raw access units with their active decoder configuration and optional submission
 /// clock, from [`RawVideoSource::into_feed`].
 #[derive(Debug)]
 pub struct RawVideoFeed<S: Source> {
-    state: State<S>,
+    state: State<Active<S>>,
 }
 
 impl<S: Source> RawVideoSource<S> {
@@ -95,9 +84,10 @@ impl<S: Source> RawVideoSource<S> {
         maximum_parameter_set_bytes: usize,
         clock: RawFeedClock,
     ) -> Result<RawVideoFeed<S>> {
-        let SourceState::Active { reader, .. } = &self.state else {
+        let State::Active(active) = &self.state else {
             return Err(Error::Closed);
         };
+        let reader = &active.reader;
         if reader.published_bytes() != 0 {
             return Err(Error::Invalid(
                 "raw feed must attach before first access unit",
@@ -144,19 +134,7 @@ impl<S: Source> RawVideoFeed<S> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<RawVideoFeedPacket>> {
-        let result = match &mut self.state {
-            State::Active(active) => active.poll(work, cancel),
-            State::End(at) => return Ok(Step::End(*at)),
-            State::Failed(error) => return Err(*error),
-        };
-        match &result {
-            Ok(Step::End(at)) => self.state = State::End(*at),
-            Err(error) if !matches!(error, Error::Backpressure { .. } | Error::Allocation) => {
-                self.state = State::Failed(*error);
-            }
-            _ => {}
-        }
-        result
+        self.state.poll(|active| active.poll(work, cancel))
     }
 }
 

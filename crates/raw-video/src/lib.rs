@@ -33,25 +33,42 @@ pub use probe::{
     SignatureProbe, SignatureStep, detect_container_signature,
 };
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the active raw reader is held inline: boxing it adds an uncharged allocation"
-)]
 #[derive(Debug)]
-enum State<S: Source> {
-    Active {
-        reader: RawAnnexBReader,
-        source: SourceOwner<S>,
-    },
+enum State<T> {
+    Active(T),
     End(SourceLocation),
     Failed(Error),
+}
+
+impl<T> State<T> {
+    fn poll<U>(&mut self, poll: impl FnOnce(&mut T) -> Result<Step<U>>) -> Result<Step<U>> {
+        let result = match self {
+            Self::Active(active) => poll(active),
+            Self::End(at) => return Ok(Step::End(*at)),
+            Self::Failed(error) => return Err(*error),
+        };
+        match &result {
+            Ok(Step::End(at)) => *self = Self::End(*at),
+            Err(error) if !matches!(error, Error::Backpressure { .. } | Error::Allocation) => {
+                *self = Self::Failed(*error);
+            }
+            _ => {}
+        }
+        result
+    }
+}
+
+#[derive(Debug)]
+struct Reader<S: Source> {
+    reader: RawAnnexBReader,
+    source: SourceOwner<S>,
 }
 
 /// Owns one explicitly identified raw video source. Container timestamps are
 /// absent. The caller may provide a presentation clock at the sink boundary.
 #[derive(Debug)]
 pub struct RawVideoSource<S: Source> {
-    state: State<S>,
+    state: State<Reader<S>>,
 }
 
 impl<S: Source> RawVideoSource<S> {
@@ -59,10 +76,10 @@ impl<S: Source> RawVideoSource<S> {
     /// Releases the source at EOF, on a terminal failure, or when dropped.
     pub fn new(reader: RawAnnexBReader, source: S) -> Self {
         Self {
-            state: State::Active {
+            state: State::Active(Reader {
                 reader,
                 source: SourceOwner::new(source),
-            },
+            }),
         }
     }
 
@@ -73,19 +90,8 @@ impl<S: Source> RawVideoSource<S> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<RawAccessUnit>> {
-        let result = match &mut self.state {
-            State::Active { reader, source } => poll_source(reader, source, work, cancel),
-            State::End(at) => return Ok(Step::End(*at)),
-            State::Failed(error) => return Err(*error),
-        };
-        match &result {
-            Ok(Step::End(at)) => self.state = State::End(*at),
-            Err(error) if !matches!(error, Error::Backpressure { .. } | Error::Allocation) => {
-                self.state = State::Failed(*error);
-            }
-            _ => {}
-        }
-        result
+        self.state
+            .poll(|active| poll_source(&mut active.reader, &mut active.source, work, cancel))
     }
 }
 
