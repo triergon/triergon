@@ -71,14 +71,6 @@ pub struct ClockValue {
     pub origin: ClockOrigin,
 }
 
-impl ClockValue {
-    /// The exact time of `ticks` at `clock`; `Error::Overflow` when it does
-    /// not fit.
-    pub(crate) fn to_time(self, clock: TimeBase) -> Result<Time> {
-        Time::from_ticks(self.ticks, clock)
-    }
-}
-
 /// A packet's raw clock values. `None` is unknown; no value is a sentinel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PacketTiming {
@@ -139,22 +131,21 @@ impl SourceConfiguration {
         if !original.belongs_to(budget) {
             return Err(Error::ForeignPool);
         }
-        let bytes = original.as_ref();
-        if bytes.len() < 5 {
-            return Err(Error::Truncated);
-        }
-        if bytes.len() != 5 {
-            return Err(Error::Invalid("DVB source private length"));
-        }
-        let (composition_page, ancillary_page) =
-            Service::private_pages([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let [c0, c1, a0, a1, kind] = original.as_ref() else {
+            return Err(if original.len() < 5 {
+                Error::Truncated
+            } else {
+                Error::Invalid("DVB source private length")
+            });
+        };
+        let (composition_page, ancillary_page) = Service::private_pages([*c0, *c1, *a0, *a1]);
         Ok(Self {
             original: original.clone(),
             source: ConfigurationSource::MatroskaCodecPrivate,
             service: Service {
                 composition_page,
                 ancillary_page,
-                subtitling_type: bytes[4],
+                subtitling_type: *kind,
             },
             clock,
             envelope: PacketEnvelope::Segments,
@@ -196,19 +187,21 @@ impl SourceConfiguration {
         if length == 0 || length % 8 != 0 {
             return Err(Error::Invalid("DVB subtitling descriptor entries"));
         }
-        if entry >= length / 8 {
-            return Err(Error::Invalid("DVB descriptor service index"));
-        }
-        let at = 2 + entry * 8;
+        let &[_, _, _, kind, c0, c1, a0, a1] = bytes[2..]
+            .as_chunks::<8>()
+            .0
+            .get(entry)
+            .ok_or(Error::Invalid("DVB descriptor service index"))?;
+        let (composition_page, ancillary_page) = Service::private_pages([c0, c1, a0, a1]);
         Ok(Self {
             original: original.clone(),
             source: ConfigurationSource::SubtitlingDescriptor {
                 entry: u8::try_from(entry).map_err(|_| Error::Overflow)?,
             },
             service: Service {
-                composition_page: u16::from_be_bytes([bytes[at + 4], bytes[at + 5]]),
-                ancillary_page: u16::from_be_bytes([bytes[at + 6], bytes[at + 7]]),
-                subtitling_type: bytes[at + 3],
+                composition_page,
+                ancillary_page,
+                subtitling_type: kind,
             },
             clock,
             envelope,
@@ -252,15 +245,9 @@ impl SourceConfiguration {
     /// composition page, ancillary page, subtitling type. The descriptor
     /// bytes are unchanged.
     pub fn service_private_view(&self) -> [u8; 5] {
-        let composition = self.service.composition_page.to_be_bytes();
-        let ancillary = self.service.ancillary_page.to_be_bytes();
-        [
-            composition[0],
-            composition[1],
-            ancillary[0],
-            ancillary[1],
-            self.service.subtitling_type,
-        ]
+        let [c0, c1] = self.service.composition_page.to_be_bytes();
+        let [a0, a1] = self.service.ancillary_page.to_be_bytes();
+        [c0, c1, a0, a1, self.service.subtitling_type]
     }
 
     /// Binds `payload` and its timing to this configuration without
@@ -275,13 +262,12 @@ impl SourceConfiguration {
         timing: PacketTiming,
         identity: PacketIdentity,
     ) -> Result<DvbPacket> {
-        self.check_pool(budget)?;
-        if !payload.belongs_to(budget) {
+        if !self.original.belongs_to(budget) || !payload.belongs_to(budget) {
             return Err(Error::ForeignPool);
         }
         let pts = timing
             .pts
-            .map(|value| value.to_time(self.clock))
+            .map(|value| Time::from_ticks(value.ticks, self.clock))
             .transpose()?;
         Ok(DvbPacket {
             payload: payload.clone(),
@@ -295,14 +281,6 @@ impl SourceConfiguration {
                 container_position: identity.container_position,
             }),
         })
-    }
-
-    fn check_pool(&self, budget: &Budget) -> Result<()> {
-        if self.original.belongs_to(budget) {
-            Ok(())
-        } else {
-            Err(Error::ForeignPool)
-        }
     }
 }
 
