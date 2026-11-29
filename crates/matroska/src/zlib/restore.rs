@@ -108,7 +108,7 @@ impl CopyJob {
             cancelled(cancel)?;
             match self.phase {
                 CopyPhase::Done => {
-                    // Returning bytes directly adds up to 0.64624% instructions on laced zlib.
+                    // Returning bytes directly adds up to 0.85023% instructions on laced zlib.
                     return Ok(ParseStep::Event(
                         self.result
                             .as_ref()
@@ -329,7 +329,7 @@ impl StoredJob {
                     }
                 }
                 StoredPhase::Done => {
-                    // Returning bytes directly adds up to 0.64624% instructions on laced zlib.
+                    // Returning bytes directly adds up to 0.85023% instructions on laced zlib.
                     return Ok(ParseStep::Event(
                         self.result
                             .as_ref()
