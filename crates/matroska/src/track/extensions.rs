@@ -6,7 +6,7 @@ use crate::ids::{
     BLOCK_ADDITION_MAPPING, MAX_BLOCK_ADDITION_ID,
 };
 use crate::packet::block_group::{Presence, Span};
-use crate::step::{ParseStep, Required, check};
+use crate::step::{ParseStep, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec, text::TextJob};
 use crate::{Error, Limits, Result};
 use std::{
@@ -189,33 +189,40 @@ impl<'a> MappingExtension<'a> {
     }
 }
 #[derive(Debug)]
+enum MappingPhase {
+    Children,
+    Name(TextJob),
+    Unknown,
+}
+
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one bounded mapping is retained inline, avoiding a separate allocation per mapping"
+)]
 enum Phase {
     Root,
-    Mapping,
-    Name,
+    Mapping {
+        cursor: ChildCursor,
+        record: Mapping,
+        phase: MappingPhase,
+    },
     Store,
-    Unknown,
     Seal,
-    Done,
+    Done(TrackExtensions),
 }
-/// Real retained cursors and bounded name validation. This job reads only the
-/// charged TrackEntry bytes and performs no transport or time work.
+
+/// Resumable parsing of a charged TrackEntry's BlockAdditionMapping children.
 #[derive(Debug)]
 pub struct TrackExtensionsJob {
     raw: SharedBytes,
     pool: Budget,
     limit: usize,
     root: ChildCursor,
-    cursor: Option<ChildCursor>,
     maximum: Option<(Span, u64)>,
-    record: Option<Mapping>,
     mappings: CopyVec<Mapping>,
     unknown: CopyVec<Unknown>,
-    pending: Option<Unknown>,
-    queued: bool,
-    text: Option<TextJob>,
     phase: Phase,
-    result: Option<TrackExtensions>,
     pressure: Option<crate::storage::usage::Pressure>,
     failed: bool,
 }
@@ -231,16 +238,10 @@ impl TrackExtensionsJob {
             pool: pool.clone(),
             limit: limits.metadata_nodes,
             root: ChildCursor::new(0..length),
-            cursor: None,
             maximum: None,
-            record: None,
             mappings: CopyVec::new(pool),
             unknown: CopyVec::new(pool),
-            pending: None,
-            queued: false,
-            text: None,
             phase: Phase::Root,
-            result: None,
             pressure: None,
             failed: false,
         })
@@ -299,6 +300,8 @@ impl TrackExtensionsJob {
             other => other,
         }
     }
+    // Keep mapping assembly out of the track-opening frame.
+    #[inline(never)]
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -306,7 +309,7 @@ impl TrackExtensionsJob {
     ) -> Result<ParseStep<TrackExtensions>> {
         loop {
             check(cancel)?;
-            match self.phase {
+            match &mut self.phase {
                 Phase::Root => match self.root.step(&self.raw, work, cancel)? {
                     ChildStep::Yield => return Ok(ParseStep::Yield),
                     ChildStep::End => self.phase = Phase::Seal,
@@ -325,124 +328,100 @@ impl TrackExtensionsJob {
                                 }
                             }
                             BLOCK_ADDITION_MAPPING => {
-                                self.check_descriptor_limit(0)?;
-                                self.record = Some(Mapping {
-                                    span,
-                                    value: None,
-                                    kind: None,
-                                    name: None,
-                                    name_end: 0,
-                                    extra: None,
-                                });
-                                self.cursor = Some(ChildCursor::new(span.payload()));
-                                self.phase = Phase::Mapping;
+                                check_descriptor_limit(
+                                    self.mappings.len(),
+                                    self.unknown.len(),
+                                    0,
+                                    self.limit,
+                                )?;
+                                self.phase = Phase::Mapping {
+                                    cursor: ChildCursor::new(span.payload()),
+                                    record: Mapping {
+                                        span,
+                                        value: None,
+                                        kind: None,
+                                        name: None,
+                                        name_end: 0,
+                                        extra: None,
+                                    },
+                                    phase: MappingPhase::Children,
+                                };
                             }
                             _ => (), // The whole TrackEntry stays in the owner.
                         }
                     }
                 },
-                Phase::Mapping => match self
-                    .cursor
-                    .as_mut()
-                    .required("missing mapping cursor")?
-                    .step(&self.raw, work, cancel)?
-                {
-                    ChildStep::Yield => return Ok(ParseStep::Yield),
-                    ChildStep::End => {
-                        self.queued = false;
-                        self.phase = Phase::Store;
-                    }
-                    ChildStep::Child(child) => {
-                        let span = Span {
-                            header: child.header,
-                            data: child.payload.start,
-                            end: child.payload.end,
-                        };
-                        let record = self.record.as_mut().required("missing mapping record")?;
-                        match child.id {
-                            BLOCK_ADD_ID_VALUE => {
-                                if record.value.is_none() {
+                Phase::Mapping {
+                    cursor,
+                    record,
+                    phase,
+                } => match phase {
+                    MappingPhase::Children => match cursor.step(&self.raw, work, cancel)? {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::End => {
+                            self.mappings.push(*record)?;
+                            self.phase = Phase::Store;
+                        }
+                        ChildStep::Child(child) => {
+                            let span = Span {
+                                header: child.header,
+                                data: child.payload.start,
+                                end: child.payload.end,
+                            };
+                            match child.id {
+                                BLOCK_ADD_ID_VALUE if record.value.is_none() => {
                                     record.value =
                                         Some((span, ebml::uint(&self.raw[span.payload()])?));
                                 }
-                            }
-                            BLOCK_ADD_ID_TYPE => {
-                                if record.kind.is_none() {
+                                BLOCK_ADD_ID_TYPE if record.kind.is_none() => {
                                     record.kind =
                                         Some((span, ebml::uint(&self.raw[span.payload()])?));
                                 }
-                            }
-                            BLOCK_ADD_ID_NAME => {
-                                if record.name.is_none() {
+                                BLOCK_ADD_ID_NAME if record.name.is_none() => {
                                     record.name = Some(span);
-                                    self.text =
-                                        Some(TextJob::new(self.raw.clone(), span.payload(), true)?);
-                                    self.phase = Phase::Name;
+                                    *phase = MappingPhase::Name(TextJob::new(
+                                        self.raw.clone(),
+                                        span.payload(),
+                                        true,
+                                    )?);
+                                }
+                                BLOCK_ADD_ID_EXTRA_DATA => {
+                                    record.extra.get_or_insert(span);
+                                }
+                                BLOCK_ADD_ID_VALUE | BLOCK_ADD_ID_TYPE | BLOCK_ADD_ID_NAME => {}
+                                _ => {
+                                    check_descriptor_limit(
+                                        self.mappings.len(),
+                                        self.unknown.len(),
+                                        1,
+                                        self.limit,
+                                    )?;
+                                    self.unknown.push(Unknown {
+                                        mapping: self.mappings.len(),
+                                        id: child.id,
+                                        span,
+                                    })?;
+                                    *phase = MappingPhase::Unknown;
                                 }
                             }
-                            BLOCK_ADD_ID_EXTRA_DATA => {
-                                record.extra.get_or_insert(span);
-                            }
-                            _ => {
-                                self.check_descriptor_limit(1)?;
-                                self.pending = Some(Unknown {
-                                    mapping: self.mappings.len(),
-                                    id: child.id,
-                                    span,
-                                });
-                                self.queued = false;
-                                self.phase = Phase::Unknown;
-                            }
                         }
-                    }
+                    },
+                    MappingPhase::Name(text) => match text.step(work, cancel)? {
+                        ParseStep::Event(value) => {
+                            record.name_end = value.range.end;
+                            *phase = MappingPhase::Children;
+                        }
+                        other => return crate::step::pending(other),
+                    },
+                    MappingPhase::Unknown => match self.unknown.step(work, cancel)? {
+                        ParseStep::Event(()) => *phase = MappingPhase::Children,
+                        other => return crate::step::pending(other),
+                    },
                 },
-                Phase::Name => match self
-                    .text
-                    .as_mut()
-                    .required("missing mapping name job")?
-                    .step(work, cancel)?
-                {
-                    ParseStep::Event(value) => {
-                        self.record
-                            .as_mut()
-                            .required("missing mapping record")?
-                            .name_end = value.range.end;
-                        self.text = None;
-                        self.phase = Phase::Mapping;
-                    }
+                Phase::Store => match self.mappings.step(work, cancel)? {
+                    ParseStep::Event(()) => self.phase = Phase::Root,
                     other => return crate::step::pending(other),
                 },
-                Phase::Store => {
-                    if !self.queued {
-                        self.mappings
-                            .push(self.record.required("missing mapping record")?)?;
-                        self.queued = true;
-                    }
-                    match self.mappings.step(work, cancel)? {
-                        ParseStep::Event(()) => {
-                            self.record = None;
-                            self.cursor = None;
-                            self.queued = false;
-                            self.phase = Phase::Root;
-                        }
-                        other => return crate::step::pending(other),
-                    }
-                }
-                Phase::Unknown => {
-                    if !self.queued {
-                        self.unknown
-                            .push(self.pending.required("missing mapping extension")?)?;
-                        self.queued = true;
-                    }
-                    match self.unknown.step(work, cancel)? {
-                        ParseStep::Event(()) => {
-                            self.pending = None;
-                            self.queued = false;
-                            self.phase = Phase::Mapping;
-                        }
-                        other => return crate::step::pending(other),
-                    }
-                }
                 Phase::Seal => {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
@@ -452,39 +431,34 @@ impl TrackExtensionsJob {
                         .reserve(size_of::<Data>() + 2 * size_of::<usize>())?;
                     let mappings = self.mappings.take()?;
                     let unknown = self.unknown.take()?;
-                    self.result = Some(TrackExtensions(Arc::new(Data {
+                    self.phase = Phase::Done(TrackExtensions(Arc::new(Data {
                         raw: self.raw.clone(),
                         maximum: self.maximum,
                         mappings,
                         unknown,
                         charge,
                     })));
-                    self.phase = Phase::Done;
                 }
-                Phase::Done => {
-                    return Ok(ParseStep::Event(
-                        self.result
-                            .as_ref()
-                            .required("missing track extensions")?
-                            .clone(),
-                    ));
-                }
+                Phase::Done(extensions) => return Ok(ParseStep::Event(extensions.clone())),
             }
         }
     }
+}
 
-    fn check_descriptor_limit(&self, pending_mappings: usize) -> Result<()> {
-        let count = self
-            .mappings
-            .len()
-            .checked_add(self.unknown.len())
-            .and_then(|count| count.checked_add(pending_mappings))
-            .ok_or(Error::Overflow)?;
-        if count >= self.limit {
-            return Err(Error::Policy("track mapping descriptors"));
-        }
-        Ok(())
+fn check_descriptor_limit(
+    mappings: usize,
+    unknown: usize,
+    pending_mappings: usize,
+    limit: usize,
+) -> Result<()> {
+    let count = mappings
+        .checked_add(unknown)
+        .and_then(|count| count.checked_add(pending_mappings))
+        .ok_or(Error::Overflow)?;
+    if count >= limit {
+        return Err(Error::Policy("track mapping descriptors"));
     }
+    Ok(())
 }
 impl crate::storage::usage::Storage for TrackExtensions {
     fn storage_slots(&self) -> Result<usize> {
@@ -501,7 +475,20 @@ impl crate::storage::usage::Storage for TrackExtensions {
     }
 }
 crate::storage::usage::storage!(TrackExtensionsJob, |s| [
-    s.raw, s.mappings, s.unknown, s.text, s.result
+    s.raw,
+    s.mappings,
+    s.unknown,
+    match &s.phase {
+        Phase::Mapping {
+            phase: MappingPhase::Name(text),
+            ..
+        } => Some(text),
+        _ => None,
+    },
+    match &s.phase {
+        Phase::Done(extensions) => Some(extensions),
+        _ => None,
+    }
 ]);
 
 #[cfg(test)]
