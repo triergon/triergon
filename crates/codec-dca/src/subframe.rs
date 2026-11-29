@@ -310,7 +310,6 @@ fn read_side_information(
     for ch in 0..channels {
         let sel = hdr.allocation_books[ch];
         let nvq = (hdr.first_vq_band[ch] as usize).min(32);
-        side.allocation[ch] = [0; 32];
         for n in 0..nvq {
             let a = match sel {
                 0..=4 => books::ABITS_BOOKS[sel as usize].decode(br) as u32,
@@ -323,16 +322,14 @@ fn read_side_information(
             side.allocation[ch][n] = a as u8;
         }
     }
-    for ch in 0..channels {
-        side.transitions[ch] = [0; 32];
-    }
-    if nssc > 1 {
-        for ch in 0..channels {
+    for (ch, modes) in side.transitions[..channels].iter_mut().enumerate() {
+        modes.fill(0);
+        if nssc > 1 {
             let book = books::TMODE_BOOKS[hdr.transition_books[ch] as usize];
             let nvq = (hdr.first_vq_band[ch] as usize).min(32);
-            for n in 0..nvq {
-                if side.allocation[ch][n] > 0 {
-                    side.transitions[ch][n] = book.decode(br) as u8;
+            for (mode, &allocation) in modes[..nvq].iter_mut().zip(&side.allocation[ch]) {
+                if allocation > 0 {
+                    *mode = book.decode(br) as u8;
                 }
             }
         }

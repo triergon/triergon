@@ -217,7 +217,6 @@ fn read_side_information(
         |ch| h.end_bands[ch],
     );
     for ch in 0..channels {
-        side.allocation[ch] = [0; 64];
         let sel = h.allocation_books[ch] as usize;
         let mut sum = 0i32;
         for n in h.first_band..h.end_bands[ch] {
@@ -241,7 +240,6 @@ fn read_side_information(
         }
     }
     for ch in 0..channels {
-        side.scale[ch] = [0.0; 64];
         let scale_book = h.scale_books[ch];
         let mut sum = 0i32;
         for n in h.first_band..h.end_bands[ch] {
