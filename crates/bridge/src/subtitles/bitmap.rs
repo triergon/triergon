@@ -707,7 +707,7 @@ mod arc_layout_regression {
     #[repr(align(4096))]
     struct AlignedMetadata(u8);
 
-    // The allocation an `Arc` makes: two counters, then the data.
+    // Two counters followed by the aligned data used in the charge estimate.
     #[repr(C)]
     struct ArcStorageWitness<T> {
         _strong: AtomicUsize,
@@ -748,14 +748,6 @@ mod arc_layout_regression {
         };
         let required = size_of::<ArcStorageWitness<Data<AlignedMetadata>>>();
         let actual = pool.used() - before;
-        println!(
-            "ARC_LAYOUT word={} data_size={} data_alignment={} charged={} required={}",
-            size_of::<usize>(),
-            size_of::<Data<AlignedMetadata>>(),
-            align_of::<Data<AlignedMetadata>>(),
-            actual,
-            required
-        );
         assert_eq!(align_of::<Data<AlignedMetadata>>(), 4096);
         assert_eq!(
             actual, required,
@@ -782,14 +774,7 @@ mod arc_layout_regression {
         let held = pool.reserve(pool.available() - (required - 1)).unwrap();
         let before = pool.used();
         match owner(&pool, scope, input) {
-            Ok(value) => {
-                println!(
-                    "ARC_LIMIT available_before={} required={} incorrectly_charged={}",
-                    required - 1,
-                    required,
-                    pool.used() - before
-                );
-                drop(value);
+            Ok(_) => {
                 panic!(
                     "aligned Arc allocation must refuse when required storage exceeds available policy by one byte"
                 );
