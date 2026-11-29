@@ -231,40 +231,22 @@ impl<'a> SliceDecoder<'a> {
     pub(crate) fn compute_nb(&mut self) {
         let cols = self.pic.w;
         let w = cols.get();
-        let cur = self.cur;
+        // MBAFF addresses macroblock pairs by their top macroblock.
+        let k = 1 + usize::from(self.pic.mbaff);
+        let unit = self.cur / k;
+        let x = cols.split(unit).0;
+        let at = |unit: usize| (self.avail(k * unit)).then_some(k * unit);
         let mut nb = NbAddr::default();
-        if !self.pic.mbaff {
-            let x = cols.split(cur).0;
-            if x > 0 && self.avail(cur - 1) {
-                nb.a = Some(cur - 1);
+        if x > 0 {
+            nb.a = at(unit - 1);
+        }
+        if unit >= w {
+            nb.b = at(unit - w);
+            if x + 1 < w {
+                nb.c = at(unit - w + 1);
             }
-            if cur >= w {
-                if self.avail(cur - w) {
-                    nb.b = Some(cur - w);
-                }
-                if x + 1 < w && self.avail(cur - w + 1) {
-                    nb.c = Some(cur - w + 1);
-                }
-                if x > 0 && self.avail(cur - w - 1) {
-                    nb.d = Some(cur - w - 1);
-                }
-            }
-        } else {
-            let pair = cur / 2;
-            let x = cols.split(pair).0;
-            if x > 0 && self.avail(2 * (pair - 1)) {
-                nb.a = Some(2 * (pair - 1));
-            }
-            if pair >= w {
-                if self.avail(2 * (pair - w)) {
-                    nb.b = Some(2 * (pair - w));
-                }
-                if x + 1 < w && self.avail(2 * (pair - w + 1)) {
-                    nb.c = Some(2 * (pair - w + 1));
-                }
-                if x > 0 && self.avail(2 * (pair - w - 1)) {
-                    nb.d = Some(2 * (pair - w - 1));
-                }
+            if x > 0 {
+                nb.d = at(unit - w - 1);
             }
         }
         self.nb = nb;
@@ -516,20 +498,6 @@ impl<'a> SliceDecoder<'a> {
         self.loc(0, -1, 16, 16).map(|v| v.0)
     }
 
-    /// MBAFF inference of mb_field_decoding_flag when absent for the pair (7.4.4).
-    fn infer_field(&self) -> bool {
-        let pair = self.cur / 2;
-        let w = self.pic.w.get();
-        let x = self.pic.w.split(pair).0;
-        if x > 0 && self.avail(2 * (pair - 1)) {
-            return self.pic.mbs[2 * (pair - 1)].field;
-        }
-        if pair >= w && self.avail(2 * (pair - w)) {
-            return self.pic.mbs[2 * (pair - w)].field;
-        }
-        false
-    }
-
     fn begin_mb(&mut self, addr: usize) -> Result<(), SliceError> {
         if addr >= self.pic_size() {
             return Err(SliceError::Invalid("slice runs past picture end"));
@@ -538,21 +506,23 @@ impl<'a> SliceDecoder<'a> {
             return Err(SliceError::Invalid("macroblock decoded twice"));
         }
         self.cur = addr;
-        let mut info = MbInfo {
+        self.compute_nb();
+        let field = if !self.pic.mbaff {
+            self.pic.structure.is_field()
+        } else if addr & 1 == 0 {
+            // Inferred from pair A, else pair B, when the pair does not code it (7.4.4).
+            self.nb
+                .a
+                .or(self.nb.b)
+                .is_some_and(|n| self.pic.mbs[n].field)
+        } else {
+            self.pic.mbs[addr - 1].field
+        };
+        self.pic.mbs[addr] = MbInfo {
             slice: Some(self.s.slice_tag),
+            field,
             ..MbInfo::default()
         };
-        if self.pic.mbaff {
-            info.field = if addr & 1 == 0 {
-                self.infer_field()
-            } else {
-                self.pic.mbs[addr - 1].field
-            };
-        } else {
-            info.field = self.pic.structure.is_field();
-        }
-        self.pic.mbs[addr] = info;
-        self.compute_nb();
         Ok(())
     }
 
