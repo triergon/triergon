@@ -660,7 +660,6 @@ struct ExtentValidation<'a> {
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PacketCursor<'a> {
     checking: Option<Range<u64>>,
-    // Caching the schedule key beside the best slot adds up to 0.115% seek instructions.
     best: Option<usize>,
     /// The slot whose head is the ready occurrence.
     ready: Option<usize>,
@@ -2059,30 +2058,36 @@ impl<'a> PacketCursor<'a> {
                         self.phase = Phase::Fill;
                         continue;
                     }
-                    if !work.try_charge(1) {
-                        return Ok(CursorStatus::Yield);
-                    }
                     let slots = self.slots.as_slice();
-                    if let Some(contender) = slots[self.at].head.as_ref() {
-                        let prefer = if let Some(best) = self.best {
-                            let incumbent = slots[best]
+                    let mut incumbent = self
+                        .best
+                        .map(|best| {
+                            slots[best]
                                 .head
                                 .as_ref()
-                                .ok_or(Error::Invalid("selector head missing"))?;
-                            if self.front_source {
-                                contender.demux.source_range.start
-                                    < incumbent.demux.source_range.start
-                            } else {
-                                seekable_head_precedes(contender, incumbent)
-                            }
-                        } else {
-                            true
-                        };
-                        if prefer {
-                            self.best = Some(self.at);
+                                .ok_or(Error::Invalid("selector head missing"))
+                        })
+                        .transpose()?;
+                    while let Some(slot) = slots.get(self.at) {
+                        if !work.try_charge(1) {
+                            return Ok(CursorStatus::Yield);
                         }
+                        if let Some(contender) = slot.head.as_ref() {
+                            let prefer = incumbent.is_none_or(|best| {
+                                if self.front_source {
+                                    contender.demux.source_range.start
+                                        < best.demux.source_range.start
+                                } else {
+                                    seekable_head_precedes(contender, best)
+                                }
+                            });
+                            if prefer {
+                                self.best = Some(self.at);
+                                incumbent = Some(contender);
+                            }
+                        }
+                        self.at += 1;
                     }
-                    self.at += 1;
                 }
                 Phase::End => return Ok(CursorStatus::End),
             }
