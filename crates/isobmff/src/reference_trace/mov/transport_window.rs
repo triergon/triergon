@@ -6,7 +6,7 @@ use crate::{
     boxes::{BoxChildren, BoxHeader, BoxView},
     compat::mov::recovery::DescriptionContext,
     fields,
-    reference_trace::mov::raw_video_transport::EntryRevisit,
+    reference_trace::mov::raw_video_transport::{EntryRevisit, ModeledInitialRead},
 };
 use std::{
     ops::Range,
@@ -78,6 +78,41 @@ pub(super) fn visual_entry(raw: &BoxView, refusal: &'static str) -> Result<()> {
         return Err(Error::Unsupported(refusal));
     }
     Ok(())
+}
+
+/// The terminal read exists only when every admitted window can skip to the
+/// packet by reading, without an absolute seek.
+pub(super) fn initial_read_plan(
+    context: DescriptionContext,
+    range: Range<u64>,
+    windows: impl ExactSizeIterator<Item = Option<Window>>,
+) -> Option<ModeledInitialRead> {
+    let size = range.end.checked_sub(range.start)?;
+    if size == 0 || size > 16 * 1024 * 1024 || range.start < context.physical_length {
+        return None;
+    }
+    let quantum = u64::try_from(context.custom_read_maximum)
+        .ok()?
+        .min(CAPACITY);
+    let possible_windows = u32::try_from(windows.len()).ok()?;
+    let (mut least, mut most) = (u64::MAX, 0);
+    for window in windows {
+        let end = window?.end;
+        if range.start.checked_sub(end)? > DISCARD_BOUND {
+            return None;
+        }
+        let remaining = context.physical_length.checked_sub(end)?;
+        let calls = remaining.checked_add(quantum - 1)? / quantum;
+        least = least.min(calls);
+        most = most.max(calls);
+    }
+    Some(ModeledInitialRead {
+        possible_windows,
+        positive_callback_calls_min: least,
+        positive_callback_calls_max: most,
+        terminal_callback_position: context.physical_length,
+        terminal_callback_requested: CAPACITY as u32,
+    })
 }
 
 #[derive(Clone, Copy, Default, Debug)]

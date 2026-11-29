@@ -5,7 +5,8 @@
 //! after `moov` to the end of the file, counting the absolute seeks FFmpeg makes to skip
 //! boxes, and keeps each possible buffer state. Source boxes and bytes are kept as they are.
 use super::transport_window::{
-    CAPACITY, DISCARD_BOUND, Revisit, SourceWalk, WalkKind, WalkSource, Window, visual_entry,
+    CAPACITY, DISCARD_BOUND, Revisit, SourceWalk, WalkKind, WalkSource, Window, initial_read_plan,
+    visual_entry,
 };
 use crate::{
     BuildStatus,
@@ -133,32 +134,13 @@ impl RootWalkTransportModel {
     /// starts at or past the physical end, at most 32768 bytes past the buffer end in every
     /// possible state, so that FFmpeg skips to it by reading and discarding.
     pub fn initial_read_plan(&self, range: Range<u64>) -> Option<ModeledInitialRead> {
-        let size = range.end.checked_sub(range.start)?;
-        if size == 0 || size > 16 * 1024 * 1024 || range.start < self.physical_length {
-            return None;
-        }
-        let quantum = u64::try_from(self.custom_read_maximum).ok()?.min(CAPACITY);
-        let (mut least, mut most) = (u64::MAX, 0);
-        for window in self
+        let windows = self
             .windows
             .iter()
             .take(self.open.possible_windows as usize)
-        {
-            if range.start < window.end || range.start.checked_sub(window.end)? > DISCARD_BOUND {
-                return None;
-            }
-            let remaining = self.physical_length.checked_sub(window.end)?;
-            let calls = remaining.checked_add(quantum - 1)? / quantum;
-            least = least.min(calls);
-            most = most.max(calls);
-        }
-        Some(ModeledInitialRead {
-            possible_windows: self.open.possible_windows,
-            positive_callback_calls_min: least,
-            positive_callback_calls_max: most,
-            terminal_callback_position: self.physical_length,
-            terminal_callback_requested: CAPACITY as u32,
-        })
+            .copied()
+            .map(Some);
+        initial_read_plan(self.context(), range, windows)
     }
     pub(crate) fn require_binding(
         &self,

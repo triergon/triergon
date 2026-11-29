@@ -7,8 +7,7 @@
 //! bytes per call. The model reads no media and never repairs a source range, clock or end
 //! of file.
 use super::transport_window::{
-    CAPACITY, CHILD_LIMIT, DISCARD_BOUND, Revisit, SourceWalk, WalkKind, WalkSource, Window,
-    visual_entry,
+    CAPACITY, CHILD_LIMIT, Revisit, SourceWalk, WalkKind, WalkSource, Window, visual_entry,
 };
 use crate::{
     BuildStatus,
@@ -151,50 +150,15 @@ impl RawVideoTransportModel {
     /// starts at or past the physical end, at most 32768 bytes past the buffer end in every
     /// possible state, so that FFmpeg skips to it by reading and discarding.
     pub(crate) fn initial_read_plan(&self, range: Range<u64>) -> Option<ModeledInitialRead> {
-        let size = range.end.checked_sub(range.start)?;
-        if size == 0 || size > 16 * 1024 * 1024 || range.start < self.physical_length {
-            return None;
-        }
-        let quantum = u64::try_from(self.custom_read_maximum).ok()?.min(CAPACITY);
-        let mut least = u64::MAX;
-        let mut most = 0;
-        for anchor in self.revisit.first_anchor..=self.revisit.last_anchor {
+        let windows = (0..self.open.possible_windows).map(|index| {
+            let anchor = self.revisit.first_anchor.checked_add(u64::from(index))?;
             let mut window = self.revisit.window_at(self.revisit_seed, anchor);
             window
                 .consume(self.media.start, self.context(), CONSUMPTION_BOUNDS)
                 .ok()?;
-            let buffered_target = window.contains(range.start);
-            // This bound selects only the guarded read/discard operation path.
-            // Crossing it stays an unreviewed seek, never a modeled EOF/error.
-            if !buffered_target
-                && (range.start < window.end
-                    || range.start.checked_sub(window.end)? > DISCARD_BOUND)
-            {
-                return None;
-            }
-            // Symbolically execute the immutable callback's positive read run.
-            // EOF is produced by the NEXT positive-size callback at source end,
-            // not by a quantum/offset test. No packet bytes are emitted here.
-            let remaining = self.physical_length.checked_sub(window.end)?;
-            let positive = if remaining == 0 {
-                0
-            } else {
-                remaining.checked_add(quantum - 1)? / quantum
-            };
-            let at_terminal = window.end.checked_add(remaining)?;
-            if at_terminal != self.physical_length {
-                return None;
-            }
-            least = least.min(positive);
-            most = most.max(positive);
-        }
-        Some(ModeledInitialRead {
-            possible_windows: self.open.possible_windows,
-            positive_callback_calls_min: least,
-            positive_callback_calls_max: most,
-            terminal_callback_position: self.physical_length,
-            terminal_callback_requested: CAPACITY as u32,
-        })
+            Some(window)
+        });
+        super::transport_window::initial_read_plan(self.context(), range, windows)
     }
     pub(crate) fn require_binding(
         &self,
