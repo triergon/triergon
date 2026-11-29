@@ -343,6 +343,12 @@ enum GroupPhase {
     Sealed,
 }
 
+struct GroupCopy {
+    buffer: BudgetVec<u8>,
+    frame: usize,
+    copied: usize,
+}
+
 struct Group {
     phase: GroupPhase,
     first: Ac3FrameFacts,
@@ -354,9 +360,7 @@ struct Group {
     // Allocate only when another syncframe is admitted; retain wire order.
     dependents: Option<BudgetVec<DependentSyncframe>>,
     length: usize,
-    joined: Option<BudgetVec<u8>>,
-    frame_index: usize,
-    copied: usize,
+    joined: Option<GroupCopy>,
 }
 
 impl Group {
@@ -372,8 +376,6 @@ impl Group {
             primary: Some(frame.into_bytes()),
             dependents: None,
             joined: None,
-            frame_index: 0,
-            copied: 0,
         }
     }
 
@@ -393,7 +395,11 @@ impl Group {
             .dependents
             .as_ref()
             .map_or(Ok(0), crate::table_storage)?
-            .checked_add(self.joined.as_ref().map_or(0, BudgetVec::capacity))
+            .checked_add(
+                self.joined
+                    .as_ref()
+                    .map_or(0, |copy| copy.buffer.capacity()),
+            )
             .ok_or(Error::Overflow)?;
         self.primary
             .iter()
@@ -556,37 +562,43 @@ impl Group {
                     .ok_or(Error::Overflow)?,
                 self.length,
             )?;
-            let mut joined = BudgetVec::new(pool);
-            joined.try_reserve_exact(self.length)?;
-            self.joined.insert(joined)
+            let mut buffer = BudgetVec::new(pool);
+            buffer.try_reserve_exact(self.length)?;
+            self.joined.insert(GroupCopy {
+                buffer,
+                frame: 0,
+                copied: 0,
+            })
         };
         let dependents = self
             .dependents
             .as_mut()
             .ok_or(Error::Internal("E-AC-3 group source table"))?;
-        while self.frame_index <= dependents.len() {
+        while joined.frame <= dependents.len() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let source = if self.frame_index == 0 {
+            let source = if joined.frame == 0 {
                 &mut self.primary
             } else {
-                &mut dependents.as_mut_slice()[self.frame_index - 1].pending_bytes
+                &mut dependents.as_mut_slice()[joined.frame - 1].pending_bytes
             };
             let Some(bytes) = source.as_ref() else {
                 return Err(Error::Internal("E-AC-3 group source frame"));
             };
-            let count = work.take((bytes.len() - self.copied).min(4096) as u64) as usize;
+            let count = work.take((bytes.len() - joined.copied).min(4096) as u64) as usize;
             if count == 0 {
                 return Ok(None);
             }
-            let end = self.copied + count;
-            joined.try_extend_from_slice(&bytes[self.copied..end])?;
-            self.copied = end;
+            let end = joined.copied + count;
+            joined
+                .buffer
+                .try_extend_from_slice(&bytes[joined.copied..end])?;
+            joined.copied = end;
             if end == bytes.len() {
                 *source = None;
-                self.frame_index += 1;
-                self.copied = 0;
+                joined.frame += 1;
+                joined.copied = 0;
             }
         }
         if cancel.load(Ordering::Relaxed) {
@@ -610,7 +622,7 @@ impl Group {
         let Some(joined) = self.joined.take() else {
             return Err(Error::Internal("E-AC-3 group output buffer"));
         };
-        match joined.freeze() {
+        match joined.buffer.freeze() {
             Ok(bytes) => {
                 let Some(frames) = self.dependents.take() else {
                     return Err(Error::Internal("E-AC-3 group source table"));
@@ -622,7 +634,10 @@ impl Group {
                 }))
             }
             Err(error) => {
-                self.joined = Some(error.value);
+                self.joined = Some(GroupCopy {
+                    buffer: error.value,
+                    ..joined
+                });
                 Err(error.error)
             }
         }
@@ -695,8 +710,6 @@ mod tests {
             dependents: Some(dependents),
             length: GROUP_BYTES,
             joined: None,
-            frame_index: 0,
-            copied: 0,
         }
     }
 
