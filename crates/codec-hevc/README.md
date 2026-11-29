@@ -66,9 +66,10 @@ identical output.
 
 ## Behaviour and limits
 
-- `Picture` carries cropped `width`/`height`, `bit_depth`, three 4:2:0 `Plane`s
-  sharing the decoder's frame buffers, `pts`, `poc`, `sar` and `colour`. Each picture
-  keeps the timestamp of the access unit that carried it through reordering.
+- `Picture` carries its cropped dimensions, bit depth, optional `sar` and `colour`.
+  Its three 4:2:0 planes share the charged frame storage. The caller's `pts` stays
+  with the picture through reordering. The optional `reference-trace` feature
+  exposes `poc()`.
 - Errors use `triergon_codec::DecodeError`. `Unsupported(&str)` names the feature,
   `Invalid(&str)` the failed check or missing parameter set, `Policy(&str)` the exceeded
   cap, and `Budget(triergon_core::Error)` a refused storage charge. Conversion to
@@ -80,7 +81,8 @@ identical output.
   stream decodes. PPS extension bits are ignored for Main profiles. SEI is ignored
   (decoded picture hashes are not checked).
 - RASL pictures associated with an IRAP whose NoRaslOutputFlag is 1 are skipped
-  (8.1.3). IDR and BLA set the flag, as do CRA pictures at bitstream start or immediately after EOS.
+  (8.1.3). IDR and BLA set the flag, as do CRA pictures at bitstream start or
+  immediately after EOS.
 - Limits: picture size capped at level 6.2 (35,651,584 luma samples, 16,888 per side)
   before allocation; DPB size from `sps_max_dec_pic_buffering` (at most 16).
 - Storage: pictures (also while a caller holds one), the decoded picture buffer, the
