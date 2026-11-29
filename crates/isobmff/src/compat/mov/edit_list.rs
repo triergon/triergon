@@ -93,6 +93,7 @@ pub struct EditCursor<'a> {
     movie_base: TimeBase,
     view: PacketProjector,
     limits: EditLimits,
+    // Separate finding and emitting payloads add 1.173% to an edited native index.
     phase: Phase,
     scan: SampleCursor<'a>,
     duration_scan: DecodeDeltas<'a>,
