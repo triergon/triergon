@@ -35,11 +35,10 @@ impl VideoResidueScan {
                 self.cursor.next_span();
                 continue;
             }
-            let count = work.take((bytes.len() - self.cursor.offset).min(4096) as u64) as usize;
-            if count == 0 {
+            let Some(part) = self.cursor.take(bytes, 4096, work) else {
                 return Ok(false);
-            }
-            for byte in &bytes[self.cursor.offset..self.cursor.offset + count] {
+            };
+            for byte in part {
                 if *byte == 0 {
                     self.zeroes = (self.zeroes + 1).min(2);
                 } else {
@@ -49,7 +48,7 @@ impl VideoResidueScan {
                     self.zeroes = 0;
                 }
             }
-            self.cursor.offset += count;
+            self.cursor.offset += part.len();
         }
         Ok(true)
     }

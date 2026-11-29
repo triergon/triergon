@@ -100,8 +100,8 @@ impl Probe {
                     None
                 };
             };
-            let payload = &span.as_ref()[self.cursor.offset..];
-            if payload.is_empty() {
+            let payload = span.as_ref();
+            if self.cursor.offset == payload.len() {
                 if !work.try_charge(1) {
                     return None;
                 }
@@ -110,14 +110,10 @@ impl Probe {
             }
             match &mut self.phase {
                 Phase::Header { bytes, used, first } => {
-                    let count =
-                        work.take((HEADER_BYTES - *used).min(payload.len()) as u64) as usize;
-                    if count == 0 {
-                        return None;
-                    }
-                    bytes[*used..*used + count].copy_from_slice(&payload[..count]);
-                    self.cursor.offset += count;
-                    *used += count;
+                    let part = self.cursor.take(payload, HEADER_BYTES - *used, work)?;
+                    bytes[*used..*used + part.len()].copy_from_slice(part);
+                    self.cursor.offset += part.len();
+                    *used += part.len();
                     if *used != HEADER_BYTES {
                         continue;
                     }
@@ -144,12 +140,9 @@ impl Probe {
                 }
                 Phase::Body { remaining, next } => {
                     // Charge the validated span without reading the opaque frame body.
-                    let count = work.take((*remaining).min(payload.len()) as u64) as usize;
-                    if count == 0 {
-                        return None;
-                    }
-                    self.cursor.offset += count;
-                    *remaining -= count;
+                    let part = self.cursor.take(payload, *remaining, work)?;
+                    self.cursor.offset += part.len();
+                    *remaining -= part.len();
                     if *remaining != 0 {
                         continue;
                     }

@@ -401,6 +401,14 @@ struct SpanCursor {
 }
 
 impl SpanCursor {
+    /// Charge the prefix of this span still under the cursor. The caller
+    /// advances only once its use of those bytes succeeds.
+    #[inline(always)]
+    fn take<'a>(&self, span: &'a [u8], maximum: usize, work: &mut WorkBudget) -> Option<&'a [u8]> {
+        let count = work.take((span.len() - self.offset).min(maximum) as u64) as usize;
+        (count != 0).then(|| &span[self.offset..self.offset + count])
+    }
+
     #[inline(always)]
     fn advance(&mut self, count: usize, span_len: usize) {
         self.offset += count;

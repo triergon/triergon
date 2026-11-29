@@ -71,18 +71,16 @@ impl Scan {
                 return Err(Error::Cancelled);
             }
             let bytes = span.as_ref();
-            let start = self.cursor.offset;
-            let count = work.take((bytes.len() - start).min(4096) as u64) as usize;
-            if count == 0 {
+            let Some(part) = self.cursor.take(bytes, 4096, work) else {
                 return Ok(false);
-            }
-            for &byte in &bytes[start..start + count] {
+            };
+            for &byte in part {
                 if self.sync_prefix && byte == 0x77 {
                     return Err(SYNC);
                 }
                 self.sync_prefix = byte == 0x0b;
             }
-            self.cursor.advance(count, bytes.len());
+            self.cursor.advance(part.len(), bytes.len());
         }
         if self.sync_prefix {
             return Err(SYNC);

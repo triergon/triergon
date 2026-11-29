@@ -92,11 +92,12 @@ impl Cursor {
         if available == 0 {
             return Err(Error::Internal("empty DVB subtitle PES span"));
         }
-        let count = work.take(count.min(available).min(4096) as u64) as usize;
-        let start = self.bytes.offset;
-        self.bytes.advance(count, span.len());
-        self.position += count;
-        Ok(Some(&span[start..start + count]))
+        let Some(part) = self.bytes.take(span, count.min(4096), work) else {
+            return Ok(None);
+        };
+        self.bytes.advance(part.len(), span.len());
+        self.position += part.len();
+        Ok(Some(part))
     }
 }
 
