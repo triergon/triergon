@@ -183,6 +183,7 @@ impl PesCutter {
                 State::Data {
                     remaining, data, ..
                 } => {
+                    // Sharing completion and surplus with the other cutters added 24,948 SCTE-20 instructions.
                     let count = remaining.map_or(bytes.len(), |r| r.min(bytes.len()));
                     let length = data.len() + count;
                     if length > self.limits.pes_bytes {

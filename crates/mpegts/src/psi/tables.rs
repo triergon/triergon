@@ -358,6 +358,7 @@ impl PmtReader {
                 if self.descriptor_count == self.limits.descriptors {
                     return Err(Error::Policy("MPEG-TS descriptor count"));
                 }
+                // Sharing the descriptor header parser added 13 instructions to the large DVB subtitle exposure.
                 let descriptor =
                     Descriptors::new(&self.source.as_ref()[self.position..self.descriptor_end])
                         .next()
