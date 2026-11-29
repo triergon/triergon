@@ -76,11 +76,7 @@ impl TransportSync {
     /// spacing's sync offsets and holds a sync byte at every one it reaches.
     fn fits_whole(self, source: &[u8]) -> bool {
         let [_, second, _] = self.offsets();
-        second < source.len()
-            && self
-                .offsets()
-                .iter()
-                .all(|&at| source.get(at).is_none_or(|&byte| byte == 0x47))
+        second < source.len() && self.observed(source) != Some(false)
     }
 }
 
@@ -199,12 +195,11 @@ pub fn select(prefix: &[u8], policy: &Policy) -> Selection {
         TransportTie::Refuse if prefix.len() < m2ts192.prefix_len() => {
             Selection::Need(m2ts192.prefix_len())
         }
-        TransportTie::Refuse => match (ts188.observed(prefix), m2ts192.observed(prefix)) {
-            (Some(true), Some(false)) => Selection::Container(Container::Transport(ts188)),
-            (Some(false), Some(true)) => Selection::Container(Container::Transport(m2ts192)),
-            (Some(true), Some(true)) => Selection::Ambiguous,
-            _ => Selection::Unrecognised,
-        },
+        TransportTie::Refuse => transport_result(
+            ts188.observed(prefix) == Some(true),
+            m2ts192.observed(prefix) == Some(true),
+            policy.transport_tie,
+        ),
     }
 }
 
@@ -216,18 +211,11 @@ pub fn select(prefix: &[u8], policy: &Policy) -> Selection {
 /// A source both spacings fit is resolved by the policy's [`TransportTie`].
 pub fn select_whole(source: &[u8], policy: &Policy) -> Selection {
     match select(source, policy) {
-        Selection::Need(_) => {
-            let [ts188, m2ts192] =
-                [TransportSync::Ts188, TransportSync::M2ts192].map(|sync| sync.fits_whole(source));
-            match (ts188, m2ts192) {
-                (true, true) if policy.transport_tie == TransportTie::Refuse => {
-                    Selection::Ambiguous
-                }
-                (true, _) => Selection::Container(Container::Transport(TransportSync::Ts188)),
-                (false, true) => Selection::Container(Container::Transport(TransportSync::M2ts192)),
-                (false, false) => Selection::Unrecognised,
-            }
-        }
+        Selection::Need(_) => transport_result(
+            TransportSync::Ts188.fits_whole(source),
+            TransportSync::M2ts192.fits_whole(source),
+            policy.transport_tie,
+        ),
         decided => decided,
     }
 }
@@ -269,9 +257,14 @@ pub fn select_displaced_transport(source: &[u8], tie: TransportTie) -> Selection
     };
     let ts188 = fits(TransportSync::Ts188);
     let m2ts192 = (!ts188 || tie == TransportTie::Refuse) && fits(TransportSync::M2ts192);
+    transport_result(ts188, m2ts192, tie)
+}
+
+#[inline]
+fn transport_result(ts188: bool, m2ts192: bool, tie: TransportTie) -> Selection {
     match (ts188, m2ts192) {
-        (true, true) => Selection::Ambiguous,
-        (true, false) => Selection::Container(Container::Transport(TransportSync::Ts188)),
+        (true, true) if tie == TransportTie::Refuse => Selection::Ambiguous,
+        (true, _) => Selection::Container(Container::Transport(TransportSync::Ts188)),
         (false, true) => Selection::Container(Container::Transport(TransportSync::M2ts192)),
         (false, false) => Selection::Unrecognised,
     }
