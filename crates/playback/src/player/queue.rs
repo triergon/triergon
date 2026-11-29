@@ -69,7 +69,7 @@ impl OutputQueue {
 
     pub(super) fn prepare(&mut self, slots: usize) -> Result<()> {
         if self.slots.is_empty() {
-            allocate_slots(&mut self.slots, slots)?;
+            self.slots.try_extend_with(slots, |_| None)?;
         }
         Ok(())
     }
@@ -128,14 +128,6 @@ impl OutputQueue {
         self.count = 0;
         self.bytes = 0;
     }
-}
-
-pub(super) fn allocate_slots(queue: &mut BudgetVec<Option<Output>>, slots: usize) -> Result<()> {
-    queue.try_reserve_exact(slots)?;
-    for _ in 0..slots {
-        queue.try_push(None).map_err(|failure| failure.error)?;
-    }
-    Ok(())
 }
 
 impl<S: Source> From<Player<S>> for QueuedPlayer<S> {

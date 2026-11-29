@@ -171,10 +171,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             })
             .map_err(|_| Error::Overflow)?;
         let mut credits = BudgetVec::new(pool);
-        credits.try_reserve_exact(maximum_in_flight)?;
-        for _ in 0..maximum_in_flight {
-            credits.try_push(None).map_err(|e| e.error)?;
-        }
+        credits.try_extend_with(maximum_in_flight, |_| None)?;
         Ok(Self {
             player,
             sink: Some(sink),

@@ -734,7 +734,7 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
     fn prepare_retired_queue(&self) -> Result<BudgetVec<Option<Output>>> {
         let mut queue = BudgetVec::new(&self.pool);
         if let Some(output) = self.output.queue() {
-            queue::allocate_slots(&mut queue, output.len())?;
+            queue.try_extend_with(output.len(), |_| None)?;
         }
         Ok(queue)
     }
