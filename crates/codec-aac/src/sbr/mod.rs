@@ -1079,15 +1079,20 @@ fn parse_envelope(
     hdr_amp: bool,
     balance: bool,
 ) -> Result<()> {
-    let bk = books();
+    let bk = &books().sbr;
     let amp = hdr_amp && c.amp_res;
     c.amp_res = amp;
     // tables: (t, f, lav, start bits)
     let (t, f, lav, bits) = match (amp, balance) {
-        (false, false) => (&bk.sbr[0], &bk.sbr[1], 60, 7),
-        (false, true) => (&bk.sbr[2], &bk.sbr[3], 24, 6),
-        (true, false) => (&bk.sbr[4], &bk.sbr[5], 31, 6),
-        (true, true) => (&bk.sbr[6], &bk.sbr[7], 12, 5),
+        (false, false) => (&bk.envelope_fine_time, &bk.envelope_fine_frequency, 60, 7),
+        (false, true) => (&bk.balance_fine_time, &bk.balance_fine_frequency, 24, 6),
+        (true, false) => (
+            &bk.envelope_coarse_time,
+            &bk.envelope_coarse_frequency,
+            31,
+            6,
+        ),
+        (true, true) => (&bk.balance_coarse_time, &bk.balance_coarse_frequency, 12, 5),
     };
     let delta = if balance { 2 } else { 1 };
     let n_res = |r: bool| if r { ft.high_bands() } else { ft.low_bands() };
@@ -1137,11 +1142,11 @@ fn parse_noise(
     ft: &FreqTables,
     balance: bool,
 ) -> Result<()> {
-    let bk = books();
+    let bk = &books().sbr;
     let (t, f, lav) = if balance {
-        (&bk.sbr[9], &bk.sbr[7], 12)
+        (&bk.noise_balance_time, &bk.balance_coarse_frequency, 12)
     } else {
-        (&bk.sbr[8], &bk.sbr[5], 31)
+        (&bk.noise_time, &bk.envelope_coarse_frequency, 31)
     };
     let delta = if balance { 2 } else { 1 };
     for n in 0..c.num_noise {

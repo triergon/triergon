@@ -152,11 +152,50 @@ pub(crate) struct SpectralBook {
 pub(crate) struct Books {
     pub(crate) scalefactor: Vlc,
     pub(crate) spectral: [SpectralBook; 11],
-    pub(crate) sbr: [Vlc; 10],
-    /// PS books in the order IID df, IID dt, fine IID df, fine IID dt, ICC df, ICC dt,
-    /// IPD df, IPD dt, OPD df, OPD dt.
-    pub(crate) ps: [Vlc; 10],
+    pub(crate) sbr: SbrBooks,
+    pub(crate) ps: PsBooks,
 }
+
+// Keep each book's name beside its codewords and primary lookup width.
+macro_rules! extension_books {
+    ($name:ident { $($field:ident: $codes:path, $bits:expr;)+ }) => {
+        pub(crate) struct $name {
+            $(pub(crate) $field: Vlc,)+
+        }
+
+        impl $name {
+            fn new() -> Self {
+                Self { $($field: vlc!($codes, $bits),)+ }
+            }
+        }
+    };
+}
+
+extension_books!(SbrBooks {
+    envelope_fine_time: t::SBR_T_ENV15, 10;
+    envelope_fine_frequency: t::SBR_F_ENV15, 10;
+    balance_fine_time: t::SBR_T_ENVBAL15, 10;
+    balance_fine_frequency: t::SBR_F_ENVBAL15, 10;
+    envelope_coarse_time: t::SBR_T_ENV30, 10;
+    envelope_coarse_frequency: t::SBR_F_ENV30, 10;
+    balance_coarse_time: t::SBR_T_ENVBAL30, 10;
+    balance_coarse_frequency: probed::SBR_F_ENVBAL30, 10;
+    noise_time: t::SBR_T_NOISE30, 10;
+    noise_balance_time: t::SBR_T_NOISEBAL30, 10;
+});
+
+extension_books!(PsBooks {
+    iid_coarse_frequency: probed::IID_DF, 9;
+    iid_coarse_time: probed::IID_DT, 9;
+    iid_fine_frequency: probed::IID_DF_FINE, 9;
+    iid_fine_time: probed::IID_DT_FINE, 9;
+    icc_frequency: probed::ICC_DF, 9;
+    icc_time: probed::ICC_DT, 9;
+    ipd_frequency: probed::IPD_DF, 5;
+    ipd_time: probed::IPD_DT, 5;
+    opd_frequency: probed::OPD_DF, 5;
+    opd_time: probed::OPD_DT, 5;
+});
 
 /// The lookup table sizes of spectral books 1 to 11, computed when the crate compiles.
 const SPECTRAL_ENTRIES: [usize; 11] = [
@@ -263,43 +302,9 @@ fn fast_table(codes: &[(u32, u8)], values: &[[i8; 4]], unsigned: bool, n: usize)
 pub(crate) fn books() -> &'static Books {
     static BOOKS: LazyLock<Books> = LazyLock::new(|| Books {
         scalefactor: vlc!(t::SCALEFACTOR, 9),
-        spectral: [
-            spectral_book(1),
-            spectral_book(2),
-            spectral_book(3),
-            spectral_book(4),
-            spectral_book(5),
-            spectral_book(6),
-            spectral_book(7),
-            spectral_book(8),
-            spectral_book(9),
-            spectral_book(10),
-            spectral_book(11),
-        ],
-        sbr: [
-            vlc!(t::SBR_T_ENV15, 10),
-            vlc!(t::SBR_F_ENV15, 10),
-            vlc!(t::SBR_T_ENVBAL15, 10),
-            vlc!(t::SBR_F_ENVBAL15, 10),
-            vlc!(t::SBR_T_ENV30, 10),
-            vlc!(t::SBR_F_ENV30, 10),
-            vlc!(t::SBR_T_ENVBAL30, 10),
-            vlc!(probed::SBR_F_ENVBAL30, 10),
-            vlc!(t::SBR_T_NOISE30, 10),
-            vlc!(t::SBR_T_NOISEBAL30, 10),
-        ],
-        ps: [
-            vlc!(probed::IID_DF, 9),
-            vlc!(probed::IID_DT, 9),
-            vlc!(probed::IID_DF_FINE, 9),
-            vlc!(probed::IID_DT_FINE, 9),
-            vlc!(probed::ICC_DF, 9),
-            vlc!(probed::ICC_DT, 9),
-            vlc!(probed::IPD_DF, 5),
-            vlc!(probed::IPD_DT, 5),
-            vlc!(probed::OPD_DF, 5),
-            vlc!(probed::OPD_DT, 5),
-        ],
+        spectral: core::array::from_fn(|i| spectral_book(i + 1)),
+        sbr: SbrBooks::new(),
+        ps: PsBooks::new(),
     });
     &BOOKS
 }
@@ -343,12 +348,24 @@ mod tests {
         // harness/codecs/aac/ps (recover_huff.py, recover_ipdopd.py,
         // recover_sbr_envbal.py); the symbol is the value plus the book's offset
         let cases: [(&Vlc, u32, usize, i32, i32); 6] = [
-            (&books().sbr[7], 0b1111111110111, 13, -12, 12),
-            (&books().sbr[7], 0b11111111111111, 14, 12, 12),
-            (&books().sbr[7], 0b0, 1, 0, 12),
-            (&books().ps[6], 0b0111, 4, 7, 0),
-            (&books().ps[7], 0b00011, 5, 3, 0),
-            (&books().ps[8], 0b01111, 5, 4, 0),
+            (
+                &books().sbr.balance_coarse_frequency,
+                0b1111111110111,
+                13,
+                -12,
+                12,
+            ),
+            (
+                &books().sbr.balance_coarse_frequency,
+                0b11111111111111,
+                14,
+                12,
+                12,
+            ),
+            (&books().sbr.balance_coarse_frequency, 0b0, 1, 0, 12),
+            (&books().ps.ipd_frequency, 0b0111, 4, 7, 0),
+            (&books().ps.ipd_time, 0b00011, 5, 3, 0),
+            (&books().ps.opd_frequency, 0b01111, 5, 4, 0),
         ];
         for (vlc, wire, len, value, offset) in cases {
             let trailing = u16::MAX >> len;

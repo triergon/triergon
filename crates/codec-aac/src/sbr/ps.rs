@@ -605,27 +605,20 @@ impl Ps {
             }
         }
         let b = &books().ps;
-        // books: IID df/dt, fine IID df/dt, ICC df/dt; symbols are values + 14, 30 or 7
         if let Some(mode) = h.iid {
             let (book, off) = if mode.second_family() {
-                (2, 30)
+                ([&b.iid_fine_frequency, &b.iid_fine_time], 30)
             } else {
-                (0, 14)
+                ([&b.iid_coarse_frequency, &b.iid_coarse_time], 14)
             };
-            Self::read_values(
-                br,
-                &mut raw.iid[..coded_env],
-                mode.band_count(),
-                [&b[book], &b[book + 1]],
-                off,
-            );
+            Self::read_values(br, &mut raw.iid[..coded_env], mode.band_count(), book, off);
         }
         if let Some(mode) = h.icc {
             Self::read_values(
                 br,
                 &mut raw.icc[..coded_env],
                 mode.band_count(),
-                [&b[4], &b[5]],
+                [&b.icc_frequency, &b.icc_time],
                 7,
             );
         }
@@ -645,16 +638,17 @@ impl Ps {
                     let mut env = [[Coded::frequency([0u8; 17]); 2]; 4];
                     if on {
                         for e in env.iter_mut().take(coded_env) {
-                            for (
-                                k,
-                                Coded {
+                            let phase_books = [
+                                [&b.ipd_frequency, &b.ipd_time],
+                                [&b.opd_frequency, &b.opd_time],
+                            ];
+                            for (coded, book) in e.iter_mut().zip(phase_books) {
+                                let Coded {
                                     time_differential,
                                     values,
-                                },
-                            ) in e.iter_mut().enumerate()
-                            {
+                                } = coded;
                                 *time_differential = br.bit();
-                                let vlc = &b[6 + 2 * k + usize::from(*time_differential)];
+                                let vlc = book[usize::from(*time_differential)];
                                 for v in &mut values[..nb] {
                                     *v = vlc.decode(br).unwrap_or(0) as u8;
                                 }
