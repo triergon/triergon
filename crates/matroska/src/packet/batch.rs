@@ -297,13 +297,6 @@ impl Staged {
     ) -> std::result::Result<(), triergon_core::Refused<SharedBytes>> {
         match self {
             Self::Single(slot) => {
-                // Assigning the staged slots without the check adds up to 0.33674% demux instructions.
-                if slot.is_some() {
-                    return Err(triergon_core::Refused {
-                        value: packet.data.storage,
-                        error: Error::Invalid("single packet already staged"),
-                    });
-                }
                 *slot = Some(packet);
                 Ok(())
             }
