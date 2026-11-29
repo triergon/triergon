@@ -211,7 +211,7 @@ impl FreeFormat {
         maximum: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Step<()>> {
+    ) -> Result<Step<usize>> {
         // ISO/IEC 11172-3 and 13818-3 audio headers supply one padding slot
         // per frame. Two matching gaps establish the unpadded length.
         while self.scan <= maximum {
@@ -225,12 +225,13 @@ impl FreeFormat {
                         if self.header(third_header).is_some_and(|header| {
                             free_size(header, base).is_ok_and(|size| size <= maximum)
                         }) {
-                            self.base = Some(base);
-                            return Ok(Step::Ready(()));
+                            return Ok(Step::Ready(base));
                         }
                     }
                     Step::End(_) => (),
-                    wait => return Ok(wait),
+                    Step::Yield => return Ok(Step::Yield),
+                    Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                    Step::Backpressure(never) => match never {},
                 }
                 self.candidate = None;
                 self.scan = self.scan.checked_add(1).ok_or(Error::Overflow)?;
@@ -240,7 +241,9 @@ impl FreeFormat {
             match self.fill(end, input, work, cancel)? {
                 Step::Ready(()) => (),
                 Step::End(_) => return Err(Error::Truncated),
-                wait => return Ok(wait),
+                Step::Yield => return Ok(Step::Yield),
+                Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                Step::Backpressure(never) => match never {},
             }
             // Search spans for sync bytes before testing complete headers.
             // Take lookahead only from a window already held by the cursor;
@@ -301,15 +304,20 @@ impl FreeFormat {
             self.buffer.try_extend_from_slice(prefix.as_ref())?;
             self.prefix = None;
         }
-        if self.base.is_none() {
+        let base = if let Some(base) = self.base {
+            base
+        } else {
             match self.discover(input, maximum, work, cancel)? {
-                Step::Ready(()) => (),
+                Step::Ready(base) => {
+                    self.base = Some(base);
+                    base
+                }
                 Step::Yield => return Ok(Step::Yield),
                 Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                 Step::Backpressure(never) => match never {},
                 Step::End(_) => return Err(Error::Truncated),
             }
-        }
+        };
         match self.fill(HEADER, input, work, cancel)? {
             Step::Ready(()) => (),
             Step::Yield => return Ok(Step::Yield),
@@ -321,10 +329,6 @@ impl FreeFormat {
         let header = self
             .header(0)
             .ok_or(Error::Invalid("free-format MPEG audio header changed"))?;
-        // Returning the spacing from discovery added 0.148% to unlabelled DTS instructions.
-        let Some(base) = self.base else {
-            return Err(Error::Invalid("free-format MPEG audio spacing"));
-        };
         let size = free_size(header, base)?;
         if size > maximum {
             return Err(crate::limit(size, maximum));
