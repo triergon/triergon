@@ -6,7 +6,7 @@
 //! analysis filtered when TNS is active, and added to the bands flagged in ltp_long_used.
 
 use crate::filterbank::Filterbank;
-use crate::ics::{ChannelData, CoreCfg, TnsKind, WindowShape};
+use crate::ics::{ChannelData, CoreCfg, WindowShape};
 use crate::tables::{LTP_COEF, MAX_LTP_LONG_SFB};
 use triergon_codec::{Budget, BudgetVec, Error};
 
@@ -67,7 +67,7 @@ pub(crate) fn apply(
         &mut l.spec,
     );
     if let Some(tns) = &cd.tns {
-        crate::ics::tns_filter(tns, &info, cfg, &mut l.spec, TnsKind::AllZero);
+        crate::ics::tns_filter::<false>(tns, &info, cfg, &mut l.spec);
     }
     for sfb in 0..info.max_sfb.min(MAX_LTP_LONG_SFB) {
         if ltp.long_used[sfb] {

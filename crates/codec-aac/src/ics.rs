@@ -899,37 +899,22 @@ pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, mask: &[bool
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum TnsKind {
-    AllZero = 0,
-    AllPole = 1,
-}
-
 /// TNS synthesis filtering (ISO/IEC 14496-3 4.6.9.3) of the channel spectrum.
 pub(crate) fn apply_tns(ch: &mut ChannelData, cfg: &CoreCfg) {
     if let Some(tns) = &ch.tns {
-        tns_filter(tns, &ch.info, cfg, &mut ch.coef, TnsKind::AllPole);
+        tns_filter::<true>(tns, &ch.info, cfg, &mut ch.coef);
     }
 }
 
 /// All-pole (synthesis) or all-zero (analysis, used by LTP) TNS filtering of `coef`.
 /// Products are fused (`mul_add`) like the FMA-contracted reference build.
-pub(crate) fn tns_filter(
+#[inline(never)] // Keep the order-dependent recurrence outside the channel parser.
+pub(crate) fn tns_filter<const ALL_POLE: bool>(
     tns: &Tns,
     info: &IcsInfo,
     cfg: &CoreCfg,
     coef: &mut [f32],
-    kind: TnsKind,
 ) {
-    match kind {
-        TnsKind::AllPole => walk_tns::<true>(tns, info, cfg, coef),
-        TnsKind::AllZero => walk_tns::<false>(tns, info, cfg, coef),
-    }
-}
-
-#[inline(never)] // Keep the order-dependent recurrence outside the channel parser.
-fn walk_tns<const ALL_POLE: bool>(tns: &Tns, info: &IcsInfo, cfg: &CoreCfg, coef: &mut [f32]) {
     let short = info.window_sequence == WindowSequence::EightShort;
     let max_bands = if short {
         TNS_MAX_BANDS_SHORT[cfg.sf_index]
