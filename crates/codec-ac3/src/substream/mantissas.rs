@@ -298,31 +298,10 @@ fn read_mantissas(
                     0
                 }
             }
-            1 => {
-                if g.used1 >= 3 {
-                    g.g1 = t.g1[r.read(5) as usize];
-                    g.used1 = 0;
-                }
-                g.used1 += 1;
-                g.g1[g.used1 - 1]
-            }
-            2 => {
-                if g.used2 >= 3 {
-                    g.g2 = t.g2[r.read(7) as usize];
-                    g.used2 = 0;
-                }
-                g.used2 += 1;
-                g.g2[g.used2 - 1]
-            }
+            1 => grouped(&mut r, &mut g.g1, &mut g.used1, 5, &t.g1),
+            2 => grouped(&mut r, &mut g.g2, &mut g.used2, 7, &t.g2),
             3 => t.b3[r.read(3) as usize],
-            4 => {
-                if g.used4 >= 2 {
-                    g.g4 = t.g4[r.read(7) as usize];
-                    g.used4 = 0;
-                }
-                g.used4 += 1;
-                g.g4[g.used4 - 1]
-            }
+            4 => grouped(&mut r, &mut g.g4, &mut g.used4, 7, &t.g4),
             5 => t.b5[r.read(4) as usize],
             _ => {
                 // At most 16 bits: the top 32 of the window hold them.
@@ -336,6 +315,23 @@ fn read_mantissas(
     }
     *br = r;
     *groups = g;
+}
+
+/// Expands a group code whenever the previous group has no coefficients left.
+#[inline(always)]
+fn grouped<const DIGITS: usize>(
+    reader: &mut BitReader<'_>,
+    values: &mut [i32; DIGITS],
+    used: &mut usize,
+    width: u32,
+    table: &[[i32; DIGITS]],
+) -> i32 {
+    if *used >= DIGITS {
+        *values = table[reader.read(width) as usize];
+        *used = 0;
+    }
+    *used += 1;
+    values[*used - 1]
 }
 
 /// One gain-adaptive-quantized AHT mantissa (Annex E 3.4.4.2, Tables E3.5/E3.6).
