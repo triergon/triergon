@@ -30,15 +30,6 @@ impl ShortTermRps {
     pub(crate) fn num_delta_pocs(&self) -> usize {
         self.num_negative as usize + self.num_positive as usize
     }
-    #[inline]
-    pub(crate) fn s0(&self, i: usize) -> (i32, bool) {
-        (self.delta_poc[i], self.used[i])
-    }
-    #[inline]
-    pub(crate) fn s1(&self, i: usize) -> (i32, bool) {
-        let j = self.num_negative as usize + i;
-        (self.delta_poc[j], self.used[j])
-    }
 }
 
 /// st_ref_pic_set( stRpsIdx ). `sets` holds candidate RPSs 0..stRpsIdx-1.

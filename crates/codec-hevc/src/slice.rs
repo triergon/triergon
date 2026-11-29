@@ -377,7 +377,8 @@ fn parse_long_term_refs(r: &mut BitCursor<'_>, sps: &Sps, sh: &mut SliceHeader) 
             }
             e.msb_present = r.flag()?;
             if e.msb_present {
-                e.delta_poc_msb_cycle = r.ue()?;
+                let max = 1 << (32 - sps.log2_max_poc_lsb);
+                e.delta_poc_msb_cycle = r.ue_max(max, "delta_poc_msb_cycle_lt")?;
             }
             sh.long_term[sh.num_long_term] = e;
             sh.num_long_term += 1;
@@ -386,8 +387,10 @@ fn parse_long_term_refs(r: &mut BitCursor<'_>, sps: &Sps, sh: &mut SliceHeader) 
         for i in 0..sh.num_long_term {
             if i != 0 && i as u32 != num_lt_sps {
                 let p = sh.long_term[i - 1].delta_poc_msb_cycle;
-                sh.long_term[i].delta_poc_msb_cycle =
-                    sh.long_term[i].delta_poc_msb_cycle.wrapping_add(p);
+                let cycle = &mut sh.long_term[i].delta_poc_msb_cycle;
+                *cycle = cycle
+                    .checked_add(p)
+                    .ok_or(DecodeError::Invalid("DeltaPocMsbCycleLt"))?;
             }
         }
     }

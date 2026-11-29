@@ -104,6 +104,53 @@ fn a_slice_reference_count_must_match_its_picture() {
     );
 }
 
+/// Picture 1 names a long-term picture by its MSB cycle. With 256 LSB values a cycle of
+/// 2^23 gives order count -2^31, the least PicOrderCntVal; a cycle of 2^24 (still within
+/// the field's range) gives -2^32, which names no picture.
+#[test]
+fn a_long_term_order_count_is_formed_without_wrapping() {
+    let options = SpsOptions {
+        long_term_refs: true,
+        ..SpsOptions::default()
+    };
+    let mut idr = Vec::new();
+    support::nal(&mut idr, 33, &support::sps_with(64, 64, 8, 3, &options));
+    support::nal(&mut idr, 34, &pps());
+    support::nal(&mut idr, 19, &idr_slice());
+    let picture = |cycle: u32| {
+        let mut b = support::Bits::default();
+        b.flag(true); // first_slice_segment_in_pic_flag
+        b.ue(0); // slice_pic_parameter_set_id
+        b.ue(1); // slice_type: P
+        b.put(1, 8); // slice_pic_order_cnt_lsb
+        b.flag(false); // short_term_ref_pic_set_sps_flag
+        b.ue(1); // num_negative_pics
+        b.ue(0); // num_positive_pics
+        b.ue(0); // delta_poc_s0_minus1
+        b.flag(true); // used_by_curr_pic_s0_flag
+        b.ue(1); // num_long_term_pics
+        b.put(0, 8); // poc_lsb_lt
+        b.flag(false); // used_by_curr_pic_lt_flag
+        b.flag(true); // delta_poc_msb_present_flag
+        b.ue(cycle); // delta_poc_msb_cycle_lt
+        b.flag(false); // num_ref_idx_active_override_flag
+        b.ue(0); // five_minus_max_num_merge_cand
+        b.ue(0); // slice_qp_delta
+        bare_nal(1, &support::with_filler(b))
+    };
+    let refused = Err(DecodeError::Invalid("reference order count"));
+
+    let mut decoder = Decoder::new();
+    let _ = decoder.send(&idr, None);
+    assert_ne!(decoder.send_nal(&picture(1 << 23), None), refused);
+    decoder.flush();
+    assert_eq!(core::iter::from_fn(|| decoder.receive()).count(), 2);
+
+    let mut decoder = Decoder::new();
+    let _ = decoder.send(&idr, None);
+    assert_eq!(decoder.send_nal(&picture(1 << 24), None), refused);
+}
+
 #[test]
 fn a_nal_timestamp_applies_only_to_the_picture_it_starts() {
     for pts in [None, Some(22)] {

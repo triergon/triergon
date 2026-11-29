@@ -473,15 +473,15 @@ impl Context {
         };
         let poc = self.picture_order_count(&sps, sh, irap)?;
         let max_lsb = 1i32 << sps.log2_max_poc_lsb;
+        let rps = if hevc::is_idr(t) {
+            Rps::default()
+        } else {
+            Rps::new(sh, poc, max_lsb)?
+        };
         let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
         if irap_no_rasl_output {
             self.dpb.mark_unused();
         }
-        let rps = if hevc::is_idr(t) {
-            Rps::default()
-        } else {
-            Rps::new(sh, poc, max_lsb)
-        };
         let found = self.mark_references(&rps, max_lsb);
         let info = Arc::new(OutInfo::new(&sps));
         // C.5.2.2 output and removal of pictures before decoding the current picture.
@@ -803,40 +803,38 @@ struct Rps {
 }
 
 impl Rps {
-    /// The set of a non-IDR picture of order count `poc` starting with `sh`.
-    fn new(sh: &SliceHeader, poc: i32, max_lsb: i32) -> Self {
+    /// The set of a non-IDR picture of order count `poc` starting with `sh` (8-5). Each
+    /// order count is formed in 64 bits; one outside PicOrderCntVal's range (8.3.1) can
+    /// name no picture and is refused.
+    fn new(sh: &SliceHeader, poc: i32, max_lsb: i32) -> Result<Self> {
+        let order_count = |value: i64| {
+            i32::try_from(value).map_err(|_| DecodeError::Invalid("reference order count"))
+        };
         let mut rps = Rps::default();
         let st = &sh.st_rps;
-        for i in 0..st.num_negative as usize {
-            let (d, used) = st.s0(i);
-            if used {
-                rps.st_before.push(poc + d);
-            } else {
-                rps.st_foll.push(poc + d);
-            }
-        }
-        for i in 0..st.num_positive as usize {
-            let (d, used) = st.s1(i);
-            if used {
-                rps.st_after.push(poc + d);
-            } else {
-                rps.st_foll.push(poc + d);
+        for i in 0..st.num_delta_pocs() {
+            let p = order_count(i64::from(poc) + i64::from(st.delta_poc[i]))?;
+            match (st.used[i], i < usize::from(st.num_negative)) {
+                (false, _) => rps.st_foll.push(p),
+                (true, true) => rps.st_before.push(p),
+                (true, false) => rps.st_after.push(p),
             }
         }
         for lt in sh.long_term() {
-            let mut p = lt.poc_lsb as i32;
+            let mut p = i64::from(lt.poc_lsb);
             if lt.msb_present {
-                p += poc
-                    - (lt.delta_poc_msb_cycle as i32).wrapping_mul(max_lsb)
-                    - (poc & (max_lsb - 1));
+                p += i64::from(poc)
+                    - i64::from(lt.delta_poc_msb_cycle) * i64::from(max_lsb)
+                    - i64::from(poc & (max_lsb - 1));
             }
+            let entry = (order_count(p)?, lt.msb_present);
             if lt.used_by_curr {
-                rps.lt_curr.push((p, lt.msb_present));
+                rps.lt_curr.push(entry);
             } else {
-                rps.lt_foll.push((p, lt.msb_present));
+                rps.lt_foll.push(entry);
             }
         }
-        rps
+        Ok(rps)
     }
 }
 
