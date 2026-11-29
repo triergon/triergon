@@ -4,9 +4,9 @@
 //! and as the reference runs it in backward compatibility mode (observed
 //! rules, each naming its probe under harness/fonts/probes).
 
-use super::Push;
 use super::math::{self, Round, Vector};
 use super::zone::{ON_CURVE, TOUCHED_X, TOUCHED_Y, Zone};
+use super::{Push, WORK_LIMIT};
 use crate::fixed;
 use crate::outline::Point;
 use triergon_core::{BudgetVec, Error, Result, WorkBudget};
@@ -395,11 +395,9 @@ impl Machine<'_> {
     /// and one for each value, point, flag or byte of code an instruction
     /// goes through.
     fn charge(&mut self, units: usize) -> Run {
-        if self.work.try_charge(units as u64) {
-            Ok(())
-        } else {
-            Err(Stop::Limit(Error::Policy("TrueType instructions")))
-        }
+        self.work
+            .charge(units as u64, WORK_LIMIT)
+            .map_err(Stop::Limit)
     }
 
     /// The position after the end of the skipped run at `ip` that `target`

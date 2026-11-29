@@ -23,6 +23,8 @@ use exec::{Functions, GraphicsState, Instructions, Machine, Program, Size};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use zone::{ON_CURVE, Zone};
 
+const WORK_LIMIT: &str = "TrueType instructions";
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Push {
     pub(crate) count: usize,
@@ -185,9 +187,7 @@ impl Definitions {
         // A unit of work for each value the run fills.
         let filled =
             usize::from(profile.storage) + usize::from(profile.twilight_points) + profile.functions;
-        if !work.try_charge(filled as u64) {
-            return Err(Error::Policy("TrueType instructions"));
-        }
+        work.charge(filled as u64, WORK_LIMIT)?;
         let mut definitions = Self {
             functions: Functions::new(budget, profile.functions)?,
             instructions: Instructions::new(budget, profile.instruction_defs)?,
@@ -286,9 +286,7 @@ impl Buffers {
         // A unit of work for each value filled.
         let filled =
             cvt.len() / 2 + usize::from(profile.storage) + usize::from(profile.twilight_points);
-        if !work.try_charge(filled as u64) {
-            return Err(Error::Policy("TrueType instructions"));
-        }
+        work.charge(filled as u64, WORK_LIMIT)?;
         self.cvt.clear();
         self.cvt.try_reserve_exact(cvt.len() / 2)?;
         for unit in cvt.chunks_exact(2) {
@@ -439,9 +437,7 @@ impl Hinter {
         let points = &outline.points()[base..];
         let buffers = &mut self.buffers;
         let copied = points.len() + buffers.cvt.len() + buffers.storage.len();
-        if !work.try_charge(copied as u64) {
-            return Err(Error::Policy("TrueType instructions"));
-        }
+        work.charge(copied as u64, WORK_LIMIT)?;
         let zone = &mut buffers.glyph;
         zone.clear();
         // A composite's points start where its components left them.
@@ -692,10 +688,10 @@ impl Bytecode {
             }
         };
         match setup {
-            Setup::Ready(_) if !work.try_charge(spent) => {
-                Err(Error::Policy("TrueType instructions"))
+            Setup::Ready(state) => {
+                work.charge(spent, WORK_LIMIT)?;
+                load(state, work)
             }
-            Setup::Ready(state) => load(state, work),
             Setup::Unusable(error) | Setup::Failed { error, .. } => Err(*error),
         }
     }
