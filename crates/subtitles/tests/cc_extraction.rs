@@ -22,12 +22,8 @@ use triergon_subtitles::compat::cc::{CaptionExtractor, CaptionFrame, VideoCoding
 #[test]
 fn caption_extraction_yields_without_consuming_input() {
     let pool = Budget::new(1024).expect("pool");
-    let mut extractor = CaptionExtractor::new(
-        &pool,
-        VideoCoding::Mpeg2Pes,
-        TimeBase::MICROSECONDS,
-    )
-    .expect("extractor");
+    let mut extractor = CaptionExtractor::new(&pool, VideoCoding::Mpeg2Pes, TimeBase::MICROSECONDS)
+        .expect("extractor");
     let packet = VideoPacket {
         data: &[0],
         pts: None,
