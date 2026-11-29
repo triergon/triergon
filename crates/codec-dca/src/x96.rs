@@ -279,21 +279,25 @@ fn read_audio_arrays(
     let channels = h.channels;
     let nssc = p.nssc;
     let nsamp = nssc * 8;
-    // Clear the subframe span of every band.
+    // Uncoded bands start at zero. VQ and scalar codes overwrite their full span.
+    let span = HIST + t0..HIST + t0 + nsamp;
     for ch in 0..channels {
-        for b in 0..64 {
-            let row = buf.row_mut(ch, b);
-            row[HIST + t0..HIST + t0 + nsamp].fill(0.0);
-        }
-    }
-    // High-frequency VQ (ABITS96 = 1): one 10-bit index per 16 samples; elements 0..16.
-    for ch in 0..channels {
-        for n in h.first_band..h.end_bands[ch] {
-            if side.allocation[ch][n] == 1 {
-                let row = buf.row_mut(ch, n);
-                let start = HIST + t0;
-                for samples in row[start..start + nsamp].chunks_mut(16) {
-                    read_hf_vq(br, side.scale[ch][n], samples);
+        let coded = h.first_band..h.end_bands[ch];
+        for band in 0..64 {
+            let allocation = if coded.contains(&band) {
+                side.allocation[ch][band]
+            } else {
+                0
+            };
+            if allocation < 2 {
+                let samples = &mut buf.row_mut(ch, band)[span.clone()];
+                if allocation == 0 {
+                    samples.fill(0.0);
+                } else {
+                    // One 10-bit high-frequency VQ index per 16 samples.
+                    for chunk in samples.chunks_mut(16) {
+                        read_hf_vq(br, side.scale[ch][band], chunk);
+                    }
                 }
             }
         }
