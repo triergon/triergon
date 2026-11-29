@@ -63,6 +63,9 @@ layout holds) at any sample rate.
   section 4.3.2). An exhausted residue retains the values already decoded
   (section 8.6.2). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` continues
   floor and residue decoding with implied zero bits. Floor 0 curves use single precision.
+- Floor 1 Y values far outside the floor's range (a codebook codes up to 2^24) are
+  unwrapped as Vorbis I section 7.2.4 computes them, without wrapping; the curve then
+  clamps each level to the range.
 - Inverse coupling takes the positive branch only for a positive magnitude (Vorbis I
   section 4.3.5). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` takes that
   branch for either sign of zero as well.

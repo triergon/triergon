@@ -233,11 +233,28 @@ impl Floor1 {
     }
 }
 
-/// render_point (section 9.2.6).
+/// render_point (section 9.2.6). A coded Y value far outside the floor's range (up to a
+/// codebook's 2^24 entries) takes `|dy| (x - x0)` past `i32`, so the product is formed
+/// wider; the offset itself is at most `|dy|`.
 fn render_point(x0: i32, y0: i32, x1: i32, y1: i32, x: i32) -> i32 {
     let dy = y1 - y0;
-    let offset = divide(dy.abs() * (x - x0), x1 - x0);
+    let offset = mul_div(dy.abs(), x - x0, x1 - x0);
     if dy < 0 { y0 - offset } else { y0 + offset }
+}
+
+/// `a b / c` rounded towards zero, for `c > 0` and `|a b|` below 2^41, whose quotient
+/// fits `i32`. ARMv7 divides 64-bit integers in a library call; there the product and
+/// the quotient are exact in `f64`, as in [`divide`].
+#[inline(always)]
+fn mul_div(a: i32, b: i32, c: i32) -> i32 {
+    #[cfg(all(target_arch = "arm", target_abi = "eabihf"))]
+    {
+        (f64::from(a) * f64::from(b) / f64::from(c)) as i32
+    }
+    #[cfg(not(all(target_arch = "arm", target_abi = "eabihf")))]
+    {
+        (i64::from(a) * i64::from(b) / i64::from(c)) as i32
+    }
 }
 
 /// render_line (section 9.2.7) from `(x0, y0)` up to but excluding `x1`, applied as a
@@ -442,5 +459,37 @@ mod tests {
         assert_eq!(render_point(0, 0, 10, 5, 3), 1);
         assert_eq!(render_point(0, 5, 10, 0, 3), 4);
         assert_eq!(render_point(16, 20, 32, 120, 24), 70);
+    }
+
+    #[test]
+    fn a_y_value_far_outside_the_range_predicts_without_overflow() {
+        // Points at X 0, 32768, 16384 and 24576: point 2 codes the largest entry of a
+        // 2^24-entry codebook, point 3 is predicted between it and point 1.
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut x = [0; MAX_POINTS];
+        x[..4].copy_from_slice(&[0, 32768, 16384, 24576]);
+        let mut order = [0; MAX_POINTS];
+        order[..4].copy_from_slice(&[0, 2, 3, 1]);
+        let mut neighbors = [(0, 0); MAX_POINTS];
+        neighbors[2] = (0, 1);
+        neighbors[3] = (2, 1);
+        let floor = Floor1 {
+            partitions: BudgetVec::new(&budget),
+            classes: [Class::default(); 16],
+            multiplier: 1,
+            y_bits: 8,
+            y_range: 256,
+            count: 4,
+            x,
+            order,
+            neighbors,
+        };
+        let mut y = [0; MAX_POINTS];
+        y[2] = (1 << 24) - 1;
+        let mut spectrum = [1.0f32; 64];
+        floor.apply(&y, &mut spectrum);
+        let silent = INVERSE_DB[0].to_bits();
+        assert!(spectrum.iter().all(|v| v.to_bits() == silent));
+        assert_eq!(render_point(16384, (1 << 24) - 1, 32768, 0, 24576), 1 << 23);
     }
 }
