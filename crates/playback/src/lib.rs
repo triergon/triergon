@@ -29,7 +29,7 @@ pub use triergon_core::source::{ByteSource, Source, SourceOwner, SourceReply};
 pub use triergon_core::{Error, Result};
 
 /// The most tracks an engine works with. An MP4 plan holds at most this many
-/// ([`mp4::PlanLimits::tracks`]); a program map with more streams fails with `Limit`,
+/// ([`mp4::PlanLimits::tracks`]); a program map with more streams fails with `Error::Policy`,
 /// and so does a Matroska segment with more tracks where a selection or a seek needs them.
 pub const MAXIMUM_TRACKS: usize = 64;
 

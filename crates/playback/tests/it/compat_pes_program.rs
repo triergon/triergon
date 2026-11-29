@@ -648,7 +648,7 @@ fn selections_reject_duplicate_and_out_of_scope_pids_and_strides() {
     assert!(matches!(engine(&b, &[], NAMESPACE), Err(Error::Invalid(_))));
     assert!(matches!(
         engine(&b, &[AVC; 65], NAMESPACE),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("PES program selection count"))
     ));
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }

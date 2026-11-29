@@ -364,14 +364,10 @@ impl Engine {
         }
     }
     pub(crate) fn check_track_count(&self) -> Result<()> {
-        if let Self::Matroska(engine) = self {
-            let tracks = engine.reader.tracks().len();
-            if tracks > MAXIMUM_TRACKS {
-                return Err(Error::Limit {
-                    requested: tracks,
-                    maximum: MAXIMUM_TRACKS,
-                });
-            }
+        if let Self::Matroska(engine) = self
+            && engine.reader.tracks().len() > MAXIMUM_TRACKS
+        {
+            return Err(Error::Policy("playback selection track count"));
         }
         Ok(())
     }

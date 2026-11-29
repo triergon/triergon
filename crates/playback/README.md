@@ -164,6 +164,8 @@ Matroska feeds, packet bridges and subtitle receivers over these outputs are in
 
 To select a private-audio PID, pass `PidSelection::private_audio(pid, carriage)`
 to `compat::pes::open`. Each active program map must admit that carriage.
+The PES selection, program track and playback selection track counts return
+`Error::Policy` when their bounds are exceeded.
 
 `pes_feed::SegmentFeed` reads an independent TS188 segment over an input
 cursor. Its event slot receives owned PES payloads and source events.

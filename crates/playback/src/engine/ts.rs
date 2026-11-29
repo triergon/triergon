@@ -325,10 +325,7 @@ impl TsEngine {
             return Err(Error::Invalid("PES program selection has no PIDs"));
         }
         if selections.len() > MAXIMUM_SELECTIONS {
-            return Err(Error::Limit {
-                requested: selections.len(),
-                maximum: MAXIMUM_SELECTIONS,
-            });
+            return Err(Error::Policy("PES program selection count"));
         }
         if selections
             .iter()
@@ -891,10 +888,7 @@ impl TsEngine {
         {
             let program = self.program_id()?;
             if map.streams.len() > MAXIMUM_TRACKS {
-                return Err(Error::Limit {
-                    requested: map.streams.len(),
-                    maximum: MAXIMUM_TRACKS,
-                });
+                return Err(Error::Policy("TS program track count"));
             }
             if self.delivery.discovers_tracks() && self.pes_adopting == 0 {
                 self.pes_tracks = self.discover_tracks(map)?;
