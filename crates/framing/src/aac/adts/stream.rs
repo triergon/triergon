@@ -110,7 +110,7 @@ impl std::fmt::Debug for AacAdtsStreamReader {
             .finish_non_exhaustive()
     }
 }
-// Shared frozen output measured +2.15% on ADTS preroll; separate selected and carrier loops measured +1.05% on transport.
+// Shared frozen output cost +2.15% on ADTS preroll, and separate reader loops added 343,505 instructions on repeated transport preroll.
 enum StreamOutput {
     Selected(AacAdtsFrame),
     Carrier(AacAdtsCarrier),
