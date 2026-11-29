@@ -50,45 +50,40 @@ pub(crate) struct Member {
     pub(crate) coded: bool,
 }
 
-/// The vectors one residue decode fills.
-trait Bundle {
-    fn count(&self) -> usize;
-    fn coded(&self, vector: usize) -> bool;
-    fn get(&mut self, vector: usize) -> &mut [f32];
+/// Residue types 0 and 1 code separate vectors. Type 2 interleaves one bundle.
+enum Bundle<'a> {
+    Interleaved(&'a mut [f32]),
+    Planar {
+        spectra: &'a mut Spectra,
+        members: &'a [Member],
+        len: usize,
+    },
 }
 
-/// Type 2's single interleaved vector, always coded.
-struct Single<'a>(&'a mut [f32]);
-
-impl Bundle for Single<'_> {
+impl Bundle<'_> {
     fn count(&self) -> usize {
-        1
+        match self {
+            Bundle::Interleaved(_) => 1,
+            Bundle::Planar { members, .. } => members.len(),
+        }
     }
-    fn coded(&self, _: usize) -> bool {
-        true
-    }
-    fn get(&mut self, _: usize) -> &mut [f32] {
-        self.0
-    }
-}
 
-/// One vector per member channel.
-struct Members<'a> {
-    spectra: &'a mut Spectra,
-    members: &'a [Member],
-    len: usize,
-}
-
-impl Bundle for Members<'_> {
-    fn count(&self) -> usize {
-        self.members.len()
-    }
     fn coded(&self, vector: usize) -> bool {
-        self.members[vector].coded
+        match self {
+            Bundle::Interleaved(_) => true,
+            Bundle::Planar { members, .. } => members[vector].coded,
+        }
     }
+
     fn get(&mut self, vector: usize) -> &mut [f32] {
-        let channel = usize::from(self.members[vector].channel);
-        &mut self.spectra.channel_mut(channel)[..self.len]
+        match self {
+            Bundle::Interleaved(samples) => samples,
+            Bundle::Planar {
+                spectra,
+                members,
+                len,
+            } => &mut spectra.channel_mut(usize::from(members[vector].channel))[..*len],
+        }
     }
 }
 
@@ -222,14 +217,14 @@ impl Residue {
             self.decode_bundle::<ZERO_EXTEND>(
                 r,
                 codebooks,
-                &mut Single(vector),
+                &mut Bundle::Interleaved(vector),
                 &mut scratch.classes,
             );
             deinterleave(&vector[..extent * count], members, half, spectra);
             extent
         } else {
             clear(0);
-            let mut bundle = Members {
+            let mut bundle = Bundle::Planar {
                 spectra,
                 members,
                 len: half,
@@ -257,11 +252,12 @@ impl Residue {
         (begin + partitions * self.partition_size + self.overhang).min(len)
     }
 
+    #[inline(always)]
     fn decode_bundle<const ZERO_EXTEND: bool>(
         &self,
         r: &mut LsbReader<'_>,
         codebooks: &[Codebook],
-        vectors: &mut impl Bundle,
+        vectors: &mut Bundle<'_>,
         classes: &mut [u8],
     ) {
         let (begin, partitions) = self.coded(vectors.get(0).len());
