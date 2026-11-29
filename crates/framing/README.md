@@ -168,8 +168,9 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
 
 - NAL: Annex B start-code offsets, padding and widths use `AnnexBPrefix`, also
   carried by `NalFraming::AnnexB`. A start-code search beyond the slice returns
-  no match. Payload bytes are opaque to the framing, including RBSP and parameter-set
-  bodies.
+  no match. An in-memory length prefix whose value cannot fit in an input slice
+  yields no unit. Payload bytes are opaque to the framing, including RBSP and
+  parameter-set bodies.
   The leading `zero_byte` rule is not enforced. `AnnexBWriter` never edits emulation
   prevention.
 - avcC/hvcC parsers refuse `lengthSizeMinusOne = 2` (three-byte lengths) and unknown

@@ -64,15 +64,37 @@ pub fn start_code(data: &[u8], from: usize) -> Option<usize> {
 }
 
 /// The first NAL unit of `data` after its `width`-byte big-endian length, and
-/// the bytes after it; `None` when the length or the unit runs past the end.
+/// the bytes after it. Returns `None` when the prefix or unit runs past the end,
+/// or the length cannot fit in an input slice.
 /// A length of zero gives an empty unit.
 #[must_use]
 pub fn split_length_prefixed(data: &[u8], width: usize) -> Option<(&[u8], &[u8])> {
     let (prefix, rest) = data.split_at_checked(width)?;
-    let length = prefix
-        .iter()
-        .fold(0usize, |length, &byte| (length << 8) | usize::from(byte));
+    let length = match prefix {
+        [] => 0,
+        [a] => usize::from(*a),
+        [a, b] => usize::from(u16::from_be_bytes([*a, *b])),
+        [a, b, c] => u32::from_be_bytes([0, *a, *b, *c]) as usize,
+        [a, b, c, d] => u32::from_be_bytes([*a, *b, *c, *d]) as usize,
+        wider => wide_length(wider)?,
+    };
     rest.split_at_checked(length)
+}
+
+// Keep wider integer validation out of the sample framing path.
+#[cold]
+#[inline(never)]
+fn wide_length(prefix: &[u8]) -> Option<usize> {
+    let extra = prefix.len().saturating_sub(size_of::<usize>());
+    let (padding, digits) = prefix.split_at(extra);
+    if padding.iter().any(|&byte| byte != 0) {
+        return None;
+    }
+    Some(
+        digits
+            .iter()
+            .fold(0, |len, &byte| (len << 8) | usize::from(byte)),
+    )
 }
 
 #[cfg(test)]
@@ -106,5 +128,20 @@ mod tests {
         assert!(empty.is_empty());
         assert_eq!(split_length_prefixed(rest, 2), None);
         assert_eq!(split_length_prefixed(&[0], 2), None);
+        let mut overwide = [0; size_of::<usize>() + 2];
+        let width = overwide.len() - 1;
+        overwide[width - 1] = 1;
+        overwide[width] = 0xaa;
+        assert_eq!(
+            split_length_prefixed(&overwide, width),
+            Some((&[0xaa][..], &[][..]))
+        );
+        overwide[width - 1] = 0;
+        assert_eq!(
+            split_length_prefixed(&overwide, width),
+            Some((&[][..], &[0xaa][..]))
+        );
+        overwide[0] = 1;
+        assert_eq!(split_length_prefixed(&overwide, width), None);
     }
 }
