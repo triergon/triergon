@@ -57,6 +57,7 @@ impl FeedEvent {
     }
 }
 
+// Projecting signals separately adds 1,386,300 instructions to the tightest AVC/AAC replay.
 #[expect(
     clippy::large_enum_variant,
     reason = "the engine transfers its event without allocating"
