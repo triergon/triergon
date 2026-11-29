@@ -17,7 +17,7 @@ use core::ops::Range;
 use triergon_core::container::{CodecId, MediaKind, RandomAccess};
 use triergon_core::{Budget, BudgetVec, Error, Result, TimeBase};
 use triergon_framing::{
-    flac::{FlacFrameHeader, FlacStreamInfo},
+    flac::{FlacFrameHeader, FlacStreamInfo, ogg_stream_header},
     opus::{self, OpusHead},
     vorbis::{self, VorbisIdentification, VorbisModes},
 };
@@ -355,7 +355,7 @@ impl Configuration {
                 };
             }
             Mapping::Flac => {
-                let (native, _) = ogg_flac_first(packet)?;
+                let (native, _) = ogg_stream_header(packet)?;
                 let info = FlacStreamInfo::parse(&native[8..])?;
                 config.sample_rate = Some(info.sample_rate);
                 config.channels = Some(info.channels);
@@ -507,7 +507,7 @@ impl Headers {
         match mapping {
             Mapping::Vorbis => Headers::Vorbis(1),
             Mapping::Opus => Headers::OpusTags,
-            Mapping::Flac => match ogg_flac_first(first) {
+            Mapping::Flac => match ogg_stream_header(first) {
                 // The STREAMINFO block header's flag says whether it is the last block.
                 Ok((native, 0)) if native[4] & 0x80 != 0 => Headers::Done,
                 Ok((_, count)) => Headers::Flac((count != 0).then_some(count)),
@@ -684,26 +684,6 @@ impl SpeexHeader {
             extra_headers: word(68),
         })
     }
-}
-
-/// The native FLAC stream header inside an Ogg FLAC first packet, and the number of
-/// header packets that follow it (0: not stated).
-fn ogg_flac_first(packet: &[u8]) -> Result<(&[u8], u16)> {
-    let rest = packet
-        .strip_prefix(b"\x7fFLAC")
-        .ok_or(Error::Invalid("Ogg FLAC mapping header"))?;
-    let (header, native) = rest.split_first_chunk::<4>().ok_or(Error::Truncated)?;
-    if header[0] != 1 {
-        return Err(Error::Unsupported("Ogg FLAC mapping version"));
-    }
-    if native.len() != 8 + FlacStreamInfo::BYTES
-        || !native.starts_with(b"fLaC")
-        || native[4] & 0x7f != triergon_framing::flac::STREAMINFO
-        || native[5..8] != [0, 0, FlacStreamInfo::BYTES as u8]
-    {
-        return Err(Error::Invalid("Ogg FLAC STREAMINFO"));
-    }
-    Ok((native, u16::from_be_bytes([header[2], header[3]])))
 }
 
 #[cfg(test)]

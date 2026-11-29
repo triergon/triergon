@@ -152,19 +152,27 @@ fn dfla_blocks(payload: &[u8]) -> Result<&[u8]> {
     Ok(blocks)
 }
 
-/// The native stream header inside the first packet of an Ogg FLAC stream (the Ogg
-/// mapping: `0x7f "FLAC"`, version 1.0, a header packet count, `fLaC` and STREAMINFO).
-fn ogg_native(packet: &[u8]) -> Result<&[u8]> {
+/// The native STREAMINFO header and following header-packet count in the first
+/// packet of an Ogg FLAC stream (RFC 9639 §10.1). The native bytes include the
+/// `fLaC` marker and the metadata block header. A count of zero is unspecified.
+/// The packet must have the version-one mapping prefix and exactly one 34-byte
+/// STREAMINFO body. The body may then be parsed by [`stream_info`].
+pub fn ogg_stream_header(packet: &[u8]) -> Result<(&[u8], u16)> {
     let rest = packet
         .strip_prefix(b"\x7fFLAC")
         .ok_or(Error::Invalid("Ogg FLAC mapping header"))?;
-    let header = rest.get(..4).ok_or(Error::Truncated)?;
+    let (header, native) = rest.split_first_chunk::<4>().ok_or(Error::Truncated)?;
     if header[0] != 1 {
         return Err(Error::Unsupported("Ogg FLAC mapping version"));
     }
-    let native = &rest[4..];
-    stream_info(native)?;
-    Ok(native)
+    if native.len() != 8 + FlacStreamInfo::BYTES
+        || !native.starts_with(MARKER)
+        || native[4] & 0x7f != STREAMINFO
+        || native[5..8] != [0, 0, FlacStreamInfo::BYTES as u8]
+    {
+        return Err(Error::Invalid("Ogg FLAC STREAMINFO"));
+    }
+    Ok((native, u16::from_be_bytes([header[2], header[3]])))
 }
 
 /// Writes the canonical configuration of `configuration` to `out`: a native stream
@@ -186,7 +194,9 @@ pub fn canonical_configuration(configuration: &[u8], out: &mut BudgetVec<u8>) ->
         return replace(out, &[configuration]);
     }
     if configuration.starts_with(b"\x7fFLAC") {
-        return replace(out, &[ogg_native(configuration)?]);
+        let (native, _) = ogg_stream_header(configuration)?;
+        stream_info(native)?;
+        return replace(out, &[native]);
     }
     let blocks = dfla_blocks(configuration)?;
     stream_info_blocks(blocks)?;
@@ -414,6 +424,21 @@ mod tests {
         ogg.extend_from_slice(&native);
         canonical_configuration(&ogg, &mut out).unwrap();
         assert_eq!(out.as_slice(), native);
+    }
+
+    #[test]
+    fn an_ogg_flac_identification_packet_has_exactly_one_streaminfo_block() {
+        let pool = triergon_core::Budget::new(1024).unwrap();
+        let mut output = BudgetVec::new(&pool);
+        output.try_extend_from_slice(b"previous").unwrap();
+        let mut packet = b"\x7fFLAC\x01\x00\x00\x00fLaC\x80\0\0\x22".to_vec();
+        packet.extend_from_slice(&streaminfo());
+        packet.push(0);
+        assert_eq!(
+            canonical_configuration(&packet, &mut output),
+            Err(Error::Invalid("Ogg FLAC STREAMINFO"))
+        );
+        assert_eq!(&*output, b"previous");
     }
 
     #[test]
