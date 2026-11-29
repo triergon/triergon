@@ -347,14 +347,14 @@ struct Running {
 enum Payload {
     Absent,
     Skipped,
-    Accepted,
+    Independent,
+    Coupled,
 }
 
 #[derive(Debug)]
 pub(crate) struct Sbr {
     fs: u32,
     running: Option<Running>,
-    coupling: bool,
     channels: Channels,
     /// data of the current frame was parsed successfully
     payload: Payload,
@@ -373,7 +373,6 @@ impl Sbr {
         Ok(Sbr {
             fs: core_rate * 2,
             running: None,
-            coupling: false,
             channels: if pair {
                 Channels::Pair([Chan::new(budget)?, Chan::new(budget)?])
             } else {
@@ -410,7 +409,6 @@ impl Sbr {
     /// Return to the state of `new` in place, header and frequency tables included.
     pub(crate) fn renew(&mut self) {
         self.running = None;
-        self.coupling = false;
         self.payload = Payload::Absent;
         self.ps.renew();
         for channel in self.channels.analysed_mut() {
@@ -500,43 +498,37 @@ impl Sbr {
             ],
             Channels::Pair(pair) => pair.each_ref().map(Chan::save_grid),
         };
-        let coupling = self.coupling;
         let Some(running) = &self.running else {
             return Err(DecodeError::Invalid("SBR data without a header"));
         };
         let result = match &mut self.channels {
             Channels::Single { channel, .. } => {
-                self.coupling = false;
                 Self::parse_sce(br, channel, &running.tables, running.header.amp_res)
+                    .map(|()| Payload::Independent)
             }
-            Channels::Pair(pair) => Self::parse_cpe(
-                br,
-                pair,
-                &running.tables,
-                running.header.amp_res,
-                &mut self.coupling,
-            ),
-        };
-        let result = result.and_then(|()| self.parse_extended(br, end));
-        let result = result.and_then(|()| {
+            Channels::Pair(pair) => {
+                Self::parse_cpe(br, pair, &running.tables, running.header.amp_res)
+            }
+        }
+        .and_then(|payload| {
+            self.parse_extended(br, end)?;
             if br.position() > end {
                 Err(DecodeError::Invalid("SBR data overrun"))
             } else {
-                Ok(())
+                Ok(payload)
             }
         });
-        if result.is_ok() {
-            self.payload = Payload::Accepted;
+        if let Ok(payload) = result {
+            self.payload = payload;
             for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
                 channel.l_a_prev = if grid.4 == Some(grid.0 as u8) { 0 } else { -1 };
             }
         } else {
-            self.coupling = coupling;
             for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
                 channel.restore_grid(grid);
             }
         }
-        result
+        result.map(|_| ())
     }
 
     fn read_header(br: &mut CachedBitReader<'_>) -> Header {
@@ -594,13 +586,12 @@ impl Sbr {
         [c0, c1]: &mut [Chan; 2],
         ft: &FreqTables,
         amp: bool,
-        coupling: &mut bool,
-    ) -> Result<()> {
+    ) -> Result<Payload> {
         if br.bit() {
             br.skip(8);
         }
-        *coupling = br.bit();
-        if *coupling {
+        let coupled = br.bit();
+        if coupled {
             parse_grid(br, c0)?;
             c1.restore_grid(c0.save_grid());
             parse_dtdf(br, c0);
@@ -633,7 +624,11 @@ impl Sbr {
                 c.add_harmonic = [false; 49];
             }
         }
-        Ok(())
+        Ok(if coupled {
+            Payload::Coupled
+        } else {
+            Payload::Independent
+        })
     }
 
     fn parse_extended(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<()> {
@@ -666,7 +661,7 @@ impl Sbr {
     }
 
     fn accepted_payload(&self) -> bool {
-        self.payload == Payload::Accepted
+        matches!(self.payload, Payload::Independent | Payload::Coupled)
     }
 
     /// Apply SBR (and PS) to one element. `l`/`r` hold 1024 core samples on input and
@@ -697,7 +692,13 @@ impl Sbr {
         let nch = channels.len();
         if let Some(running) = &running {
             for c in 0..nch {
-                dequant(channels, c, &running.tables, self.coupling, nch);
+                dequant(
+                    channels,
+                    c,
+                    &running.tables,
+                    self.payload == Payload::Coupled,
+                    nch,
+                );
             }
         }
         for (c, ch) in channels.iter_mut().enumerate() {
@@ -1595,7 +1596,11 @@ mod tests {
                 tables: freq::compute(&header, 48_000).unwrap(),
                 tables_changed: true,
             });
-            (s.coupling, s.payload) = (true, Payload::Accepted);
+            s.payload = if pair {
+                Payload::Coupled
+            } else {
+                Payload::Independent
+            };
             for c in s.channels.analysed_mut() {
                 (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, 1, 9, 3);
                 c.g_hist[1][3] = 1.0;
