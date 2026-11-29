@@ -1,6 +1,8 @@
-use crate::BuildStep;
+use crate::avc::{AvcAnnexBLimits, IDR};
+use crate::nal::{Codec, NalHeader, split_length_prefixed};
 use crate::nal::{NalFacts, NalUnit};
 use crate::retryable;
+use crate::{BuildStep, check_count, check_limit, hevc};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -149,4 +151,127 @@ impl AnnexBWriter {
             source_facts,
         }))
     }
+}
+
+/// The checked extent and random-access status of an Annex B sample in progress.
+#[derive(Debug)]
+pub(crate) struct SampleScan<'a> {
+    rest: Option<&'a [u8]>,
+    limits: AvcAnnexBLimits,
+    nals: usize,
+    bytes: usize,
+    random_access: bool,
+    failure: Option<Error>,
+}
+
+impl<'a> SampleScan<'a> {
+    pub(crate) fn new(sample: &'a [u8], limits: AvcAnnexBLimits, codec: Codec) -> Result<Self> {
+        if limits.maximum_nals == 0
+            || limits.maximum_output_bytes == 0
+            || limits.maximum_packet_bytes == 0
+        {
+            return Err(Error::Invalid(match codec {
+                Codec::Avc => "zero AVC feed limit",
+                Codec::Hevc => "zero HEVC feed limit",
+            }));
+        }
+        if sample.is_empty() {
+            return Err(Error::Invalid(match codec {
+                Codec::Avc => "empty AVC access unit",
+                Codec::Hevc => "empty HEVC access unit",
+            }));
+        }
+        check_limit(sample.len(), limits.maximum_packet_bytes)?;
+        Ok(Self {
+            rest: Some(sample),
+            limits,
+            nals: 0,
+            bytes: 0,
+            random_access: false,
+            failure: None,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn step(
+        &mut self,
+        codec: Codec,
+        width: usize,
+        parameter_bytes: usize,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<BuildStep<(bool, usize)>> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let result = self.scan(codec, width, parameter_bytes, work, cancel);
+        if let Err(error) = result {
+            self.failure = Some(error);
+        }
+        result
+    }
+
+    #[inline]
+    fn scan(
+        &mut self,
+        codec: Codec,
+        width: usize,
+        parameter_bytes: usize,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<BuildStep<(bool, usize)>> {
+        let Some(mut rest) = self.rest else {
+            return Ok(BuildStep::Complete);
+        };
+        while !rest.is_empty() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if !work.try_charge(1) {
+                return Ok(BuildStep::Yield);
+            }
+            self.nals = self.nals.checked_add(1).ok_or(Error::Overflow)?;
+            check_count(
+                self.nals,
+                self.limits.maximum_nals,
+                match codec {
+                    Codec::Avc => "AVC sample NAL unit count",
+                    Codec::Hevc => "HEVC sample NAL unit count",
+                },
+            )?;
+            let (nal, tail) = split_length_prefixed(rest, width).ok_or(Error::Truncated)?;
+            if nal.is_empty() {
+                return Err(Error::Invalid(match codec {
+                    Codec::Avc => "empty AVC NAL",
+                    Codec::Hevc => "empty HEVC NAL",
+                }));
+            }
+            let nal_type = NalHeader::parse(codec, nal)?.nal_unit_type();
+            self.random_access |= match codec {
+                Codec::Avc => nal_type == IDR,
+                Codec::Hevc => hevc::is_irap(nal_type),
+            };
+            self.bytes = add_nal_bytes(self.bytes, nal.len())?;
+            check_limit(self.bytes, self.limits.maximum_output_bytes)?;
+            self.rest = Some(tail);
+            rest = tail;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let mut bytes = self.bytes;
+        if self.random_access {
+            bytes = bytes.checked_add(parameter_bytes).ok_or(Error::Overflow)?;
+            check_limit(bytes, self.limits.maximum_output_bytes)?;
+        }
+        self.rest = None;
+        Ok(BuildStep::Ready((self.random_access, bytes)))
+    }
+}
+
+pub(crate) fn add_nal_bytes(bytes: usize, payload: usize) -> Result<usize> {
+    bytes
+        .checked_add(START_CODE.len())
+        .and_then(|n| n.checked_add(payload))
+        .ok_or(Error::Overflow)
 }

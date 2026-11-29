@@ -1,14 +1,13 @@
 //! A four-byte-start-code HEVC feed over complete length-prefixed samples.
-use crate::check_limit;
-use crate::nal::annexb::START_CODE;
+use crate::nal::annexb::{START_CODE, SampleScan, add_nal_bytes};
 use crate::{
     BuildStep,
     avc::AvcAnnexBLimits,
-    hevc::{HvcConfigNal, HvcConfiguration, PPS, VPS, is_irap},
-    nal::{Codec, NalHeader, split_length_prefixed},
+    hevc::{HvcConfigNal, HvcConfiguration, PPS, VPS},
+    nal::{Codec, split_length_prefixed},
 };
-use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Error, Result, WorkBudget};
+use std::sync::atomic::AtomicBool;
+use triergon_core::{Result, WorkBudget};
 
 /// The bounds of one sample's conversion; `maximum_output_bytes` counts the
 /// parameter sets put before a random access point.
@@ -54,25 +53,10 @@ impl HevcAnnexBConfig {
         sample: &'a [u8],
         limits: HevcAnnexBLimits,
     ) -> Result<HevcAnnexBJob<'a>> {
-        if limits.maximum_packet_bytes == 0
-            || limits.maximum_output_bytes == 0
-            || limits.maximum_nals == 0
-        {
-            return Err(Error::Invalid("zero HEVC feed limit"));
-        }
-        if sample.is_empty() {
-            return Err(Error::Invalid("empty HEVC access unit"));
-        }
-        check_limit(sample.len(), limits.maximum_packet_bytes)?;
         Ok(HevcAnnexBJob {
             config: self,
             sample,
-            rest: Some(sample),
-            limits,
-            nals: 0,
-            bytes: 0,
-            random_access: false,
-            failure: None,
+            scan: SampleScan::new(sample, limits, Codec::Hevc)?,
         })
     }
 }
@@ -134,7 +118,7 @@ impl HevcAnnexBAccessUnit<'_> {
         let width = usize::from(self.config.record.sample_length_size().bytes());
         let mut rest = self.sample;
         std::iter::from_fn(move || {
-            let (nal, tail) = next_nal(rest, width).ok()?;
+            let (nal, tail) = split_length_prefixed(rest, width)?;
             rest = tail;
             Some(nal)
         })
@@ -148,12 +132,7 @@ impl HevcAnnexBAccessUnit<'_> {
 pub struct HevcAnnexBJob<'a> {
     config: &'a HevcAnnexBConfig,
     sample: &'a [u8],
-    rest: Option<&'a [u8]>,
-    limits: HevcAnnexBLimits,
-    nals: usize,
-    bytes: usize,
-    random_access: bool,
-    failure: Option<Error>,
+    scan: SampleScan<'a>,
 }
 
 impl<'a> HevcAnnexBJob<'a> {
@@ -169,77 +148,26 @@ impl<'a> HevcAnnexBJob<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<HevcAnnexBAccessUnit<'a>>> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let result = self.scan(work, cancel);
-        if let Err(error) = result {
-            self.failure = Some(error);
-        }
-        result
-    }
-
-    fn scan(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<BuildStep<HevcAnnexBAccessUnit<'a>>> {
-        let Some(mut rest) = self.rest else {
-            return Ok(BuildStep::Complete);
-        };
         let width = usize::from(self.config.record.sample_length_size().bytes());
-        while !rest.is_empty() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(BuildStep::Yield);
-            }
-            self.nals = self.nals.checked_add(1).ok_or(Error::Overflow)?;
-            crate::check_count(
-                self.nals,
-                self.limits.maximum_nals,
-                "HEVC sample NAL unit count",
-            )?;
-            let (nal, tail) = next_nal(rest, width)?;
-            let nal_type = NalHeader::parse(Codec::Hevc, nal)?.nal_unit_type();
-            self.random_access |= is_irap(nal_type);
-            self.bytes = add_nal_bytes(self.bytes, nal.len())?;
-            check_limit(self.bytes, self.limits.maximum_output_bytes)?;
-            self.rest = Some(tail);
-            rest = tail;
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        let mut bytes = self.bytes;
-        if self.random_access {
-            bytes = bytes
-                .checked_add(self.config.parameter_bytes)
-                .ok_or(Error::Overflow)?;
-            check_limit(bytes, self.limits.maximum_output_bytes)?;
-        }
-        self.rest = None;
-        Ok(BuildStep::Ready(HevcAnnexBAccessUnit {
-            config: self.config,
-            sample: self.sample,
-            random_access: self.random_access,
-            bytes,
-        }))
+        Ok(
+            match self.scan.step(
+                Codec::Hevc,
+                width,
+                self.config.parameter_bytes,
+                work,
+                cancel,
+            )? {
+                BuildStep::Ready((random_access, bytes)) => {
+                    BuildStep::Ready(HevcAnnexBAccessUnit {
+                        config: self.config,
+                        sample: self.sample,
+                        random_access,
+                        bytes,
+                    })
+                }
+                BuildStep::Yield => BuildStep::Yield,
+                BuildStep::Complete => BuildStep::Complete,
+            },
+        )
     }
-}
-
-fn next_nal(sample: &[u8], width: usize) -> Result<(&[u8], &[u8])> {
-    let (nal, rest) = split_length_prefixed(sample, width).ok_or(Error::Truncated)?;
-    if nal.is_empty() {
-        return Err(Error::Invalid("empty HEVC NAL"));
-    }
-    Ok((nal, rest))
-}
-
-fn add_nal_bytes(bytes: usize, nal_bytes: usize) -> Result<usize> {
-    bytes
-        .checked_add(START_CODE.len())
-        .and_then(|n| n.checked_add(nal_bytes))
-        .ok_or(Error::Overflow)
 }

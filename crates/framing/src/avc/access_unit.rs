@@ -1,13 +1,12 @@
 //! A four-byte-start-code AVC feed, over complete length-prefixed samples.
-use crate::check_limit;
-use crate::nal::annexb::START_CODE;
+use crate::nal::annexb::{START_CODE, SampleScan, add_nal_bytes};
 use crate::{
     BuildStep,
-    avc::{AvcConfigArrayKind, AvcConfigNal, AvcConfiguration, IDR},
-    nal::{Codec, NalHeader, split_length_prefixed},
+    avc::{AvcConfigArrayKind, AvcConfigNal, AvcConfiguration},
+    nal::{Codec, split_length_prefixed},
 };
-use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Error, Result, WorkBudget};
+use std::sync::atomic::AtomicBool;
+use triergon_core::{Result, WorkBudget};
 
 /// Holds one bounded record. A random-access feed uses its SPS and PPS arrays.
 #[derive(Debug)]
@@ -42,13 +41,6 @@ fn parameter_set(nal: &AvcConfigNal<'_>) -> bool {
         nal.array_kind(),
         AvcConfigArrayKind::Sequence | AvcConfigArrayKind::Picture
     )
-}
-
-fn add_nal_bytes(bytes: usize, nal_bytes: usize) -> Result<usize> {
-    bytes
-        .checked_add(START_CODE.len())
-        .and_then(|n| n.checked_add(nal_bytes))
-        .ok_or(Error::Overflow)
 }
 
 /// The bounds of one sample's conversion to an Annex B access unit. Each must be above 0.
@@ -109,7 +101,7 @@ impl AvcAnnexBAccessUnit<'_> {
         let width = usize::from(self.config.record.sample_length_size().bytes());
         let mut rest = self.sample;
         std::iter::from_fn(move || {
-            let (nal, tail) = next_nal(rest, width).ok()?;
+            let (nal, tail) = split_length_prefixed(rest, width)?;
             rest = tail;
             Some(nal)
         })
@@ -149,7 +141,7 @@ impl<'a> Iterator for AnnexBSegments<'a> {
         let payload = if let Some(nal) = self.next_parameter_set() {
             nal
         } else {
-            let (nal, tail) = next_nal(self.sample, self.length_width).ok()?;
+            let (nal, tail) = split_length_prefixed(self.sample, self.length_width)?;
             self.sample = tail;
             nal
         };
@@ -164,12 +156,7 @@ impl<'a> Iterator for AnnexBSegments<'a> {
 pub struct AvcAnnexBJob<'a> {
     config: &'a AvcAnnexBConfig,
     sample: &'a [u8],
-    rest: Option<&'a [u8]>,
-    limits: AvcAnnexBLimits,
-    nals: usize,
-    bytes: usize,
-    idr: bool,
-    failure: Option<Error>,
+    scan: SampleScan<'a>,
 }
 
 impl<'a> AvcAnnexBJob<'a> {
@@ -181,25 +168,10 @@ impl<'a> AvcAnnexBJob<'a> {
         sample: &'a [u8],
         limits: AvcAnnexBLimits,
     ) -> Result<Self> {
-        if limits.maximum_nals == 0
-            || limits.maximum_output_bytes == 0
-            || limits.maximum_packet_bytes == 0
-        {
-            return Err(Error::Invalid("zero AVC feed limit"));
-        }
-        if sample.is_empty() {
-            return Err(Error::Invalid("empty AVC access unit"));
-        }
-        check_limit(sample.len(), limits.maximum_packet_bytes)?;
         Ok(Self {
             config,
             sample,
-            rest: Some(sample),
-            limits,
-            nals: 0,
-            bytes: 0,
-            idr: false,
-            failure: None,
+            scan: SampleScan::new(sample, limits, Codec::Avc)?,
         })
     }
 
@@ -214,69 +186,21 @@ impl<'a> AvcAnnexBJob<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<AvcAnnexBAccessUnit<'a>>> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let result = self.scan(work, cancel);
-        if let Err(error) = result {
-            self.failure = Some(error);
-        }
-        result
-    }
-
-    fn scan(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<BuildStep<AvcAnnexBAccessUnit<'a>>> {
-        let Some(mut rest) = self.rest else {
-            return Ok(BuildStep::Complete);
-        };
         let width = usize::from(self.config.record.sample_length_size().bytes());
-        while !rest.is_empty() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(BuildStep::Yield);
-            }
-            self.nals = self.nals.checked_add(1).ok_or(Error::Overflow)?;
-            crate::check_count(
-                self.nals,
-                self.limits.maximum_nals,
-                "AVC sample NAL unit count",
-            )?;
-            let (nal, tail) = next_nal(rest, width)?;
-            self.idr |= NalHeader::parse(Codec::Avc, nal)?.nal_unit_type() == IDR;
-            self.bytes = add_nal_bytes(self.bytes, nal.len())?;
-            check_limit(self.bytes, self.limits.maximum_output_bytes)?;
-            self.rest = Some(tail);
-            rest = tail;
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        let mut bytes = self.bytes;
-        if self.idr {
-            bytes = bytes
-                .checked_add(self.config.parameter_bytes)
-                .ok_or(Error::Overflow)?;
-            check_limit(bytes, self.limits.maximum_output_bytes)?;
-        }
-        self.rest = None;
-        Ok(BuildStep::Ready(AvcAnnexBAccessUnit {
-            config: self.config,
-            sample: self.sample,
-            idr: self.idr,
-            bytes,
-        }))
+        Ok(
+            match self
+                .scan
+                .step(Codec::Avc, width, self.config.parameter_bytes, work, cancel)?
+            {
+                BuildStep::Ready((idr, bytes)) => BuildStep::Ready(AvcAnnexBAccessUnit {
+                    config: self.config,
+                    sample: self.sample,
+                    idr,
+                    bytes,
+                }),
+                BuildStep::Yield => BuildStep::Yield,
+                BuildStep::Complete => BuildStep::Complete,
+            },
+        )
     }
-}
-
-fn next_nal(sample: &[u8], width: usize) -> Result<(&[u8], &[u8])> {
-    let (nal, rest) = split_length_prefixed(sample, width).ok_or(Error::Truncated)?;
-    if nal.is_empty() {
-        return Err(Error::Invalid("empty AVC NAL"));
-    }
-    Ok((nal, rest))
 }
