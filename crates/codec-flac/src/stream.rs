@@ -75,12 +75,13 @@ impl Stream {
                 "sample size change within a stream",
             ));
         }
-        if let Some(info) = info
-            && header.block_size > u32::from(info.max_block_size)
-        {
-            return Err(DecodeError::Invalid(
-                "block size above the STREAMINFO maximum",
-            ));
+        let maximum = info.map_or(u16::MAX, |info| info.max_block_size);
+        if header.block_size > u32::from(maximum) {
+            return Err(DecodeError::Invalid(if info.is_some() {
+                "block size above the STREAMINFO maximum"
+            } else {
+                "block size above the FLAC maximum"
+            }));
         }
         let channels = header.channels.channels();
         let layout = match self {

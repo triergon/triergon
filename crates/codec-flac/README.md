@@ -61,9 +61,10 @@ channel counts that change between frames.
   decoded frames. `Reject` returns `DecodeError::CrcMismatch` when the check fails.
 - A frame whose sample size differs from STREAMINFO's (or, without one, from the
   first frame's) is refused as `Unsupported`. Negative LPC shifts (RFC 9639
-  section 9.2.6), a STREAMINFO maximum block size below 16, a block above it, a predictor order above the
-  first residual partition, wasted bits not below the sample size and a frame missing
-  any byte of its CRC-16 are `Invalid`.
+  section 9.2.6), a STREAMINFO maximum block size below 16, a block above the stream
+  or format maximum, a predictor order above the first residual partition, wasted
+  bits not below the sample size and a frame missing any byte of its CRC-16 are
+  `Invalid`.
   For files with an empty first Rice partition, the decoder still consumes
   its parameter and returns the warm-up samples and any later residuals.
 - Layout: FFmpeg's FLAC defaults (mono, stereo, 3.0, quad, 5.0(side), 5.1(side), 6.1,

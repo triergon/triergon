@@ -38,7 +38,7 @@ use triergon_codec::{AudioDecoder, Concealment, Decoded, Reservation};
 pub struct Limits {
     /// Bytes of storage that depends on the stream: the channel buffers and the output
     /// frames the decoder fills. The default, 7 MiB, holds the largest frame RFC 9639
-    /// allows (65536 samples of eight channels) in both outputs, the buffers of a 32-bit
+    /// allows (65535 samples of eight channels) in both outputs, the buffers of a 32-bit
     /// stereo frame, and a copy of the largest buffer while it grows.
     pub live_storage_bytes: usize,
 }
@@ -61,7 +61,7 @@ pub struct FrameInfo {
     /// The output planes: STREAMINFO's layout when the frame has its channel count, else
     /// the default layout of the frame's count.
     pub layout: ChannelLayout,
-    /// The block size, 1 to 65536 (at most STREAMINFO's maximum).
+    /// The block size, 1 to 65535 (at most STREAMINFO's maximum).
     pub samples_per_channel: usize,
     /// Whether the frame footer's CRC-16 matched. Absent when validation is disabled.
     pub crc_ok: Option<bool>,

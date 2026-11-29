@@ -73,6 +73,36 @@ fn a_refused_headerless_frame_cannot_set_the_stream_sample_size() {
 }
 
 #[test]
+fn headerless_flac_obeys_the_format_maximum_block_size() {
+    let constant_frame = |samples| {
+        frame(samples, 0, S16, &|b| {
+            subframe_header(b, 0);
+            b.put(1234, 16);
+        })
+    };
+    let mut decoder = Decoder::new(&[])
+        .unwrap()
+        .with_crc_policy(CrcPolicy::Reject);
+    let mut out = decoder.integer_frame();
+    decoder
+        .decode_integer(&constant_frame(65_535), &mut out)
+        .unwrap();
+    assert_eq!(out.samples_per_channel(), 65_535);
+    assert_eq!(out.plane(0)[65_534], 1234);
+    assert_eq!(
+        decoder.decode_integer(&constant_frame(65_536), &mut out),
+        Err(DecodeError::Invalid("block size above the FLAC maximum"))
+    );
+    assert_eq!(out.samples_per_channel(), 0);
+    let mut float = AudioFrame::default();
+    assert_eq!(
+        decoder.decode(&constant_frame(65_536), &mut float),
+        Err(DecodeError::Invalid("block size above the FLAC maximum"))
+    );
+    assert_eq!(float.samples_per_channel, 0);
+}
+
+#[test]
 fn fixed_predictors_of_every_order() {
     let residual = [3, -1, 4, -1, 5, -9, 2, 6, 0, 1, -2, 1];
     for order in 0..=4usize {
@@ -334,13 +364,13 @@ fn constant_frame(block_size: u32, assignment: u8, size_code: u8, widths: &[u32]
 
 #[test]
 fn the_default_limit_holds_the_largest_frames_in_both_outputs() {
-    // Without STREAMINFO a block may have 65536 samples. A 32-bit stereo frame sizes the
+    // A 32-bit stereo frame of 65535 samples sizes the
     // 33-bit side channel; eight channels then grow both outputs to 2 MiB, the second
     // time while each holds almost as much.
     let frames = [
-        constant_frame(65536, 8, 7, &[32, 33]),
+        constant_frame(65535, 8, 7, &[32, 33]),
+        constant_frame(65534, 7, 7, &[32; 8]),
         constant_frame(65535, 7, 7, &[32; 8]),
-        constant_frame(65536, 7, 7, &[32; 8]),
     ];
     let mut flac = Decoder::new(&[]).unwrap();
     let (mut float, mut integer) = (AudioFrame::default(), flac.integer_frame());
@@ -349,7 +379,7 @@ fn the_default_limit_holds_the_largest_frames_in_both_outputs() {
         flac.decode_integer(au, &mut integer).unwrap();
     }
     assert_eq!(integer.planes().count(), 8);
-    assert_eq!(float.samples_per_channel, 65536);
+    assert_eq!(float.samples_per_channel, 65535);
 }
 
 #[test]
