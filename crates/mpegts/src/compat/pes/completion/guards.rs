@@ -4,18 +4,15 @@ use crate::compat::pes::PacketCompletion;
 use crate::stream::TransportStream;
 use crate::stream::test_source::{Item, Run, new_source, record};
 use triergon_core::{InputRequest, InputWindow, SourceCapabilities, SourceFailure};
-const BAD_CRC: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/psi-crc-invalid.ts"
-));
-const BASIC: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/ts188-basic.ts"
-));
-const INACTIVE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/psi-pending-not-current.ts"
-));
+macro_rules! fixture {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../../tests/data/", $name))
+    };
+}
+
+const BAD_CRC: &[u8] = fixture!("psi-crc-invalid.ts");
+const BASIC: &[u8] = fixture!("ts188-basic.ts");
+const INACTIVE: &[u8] = fixture!("psi-pending-not-current.ts");
 fn source(data: &[u8], budget: &Budget) -> Run {
     source_in_format(data, budget, PacketFormat::Ts188)
 }
@@ -38,6 +35,20 @@ fn feed(v: &mut PacketCompletion, item: &Item, input: &mut InputCursor) -> Resul
             v.seal_physical_end(end, input, &mut WorkBudget::new(work), &cancel)
         }
     }
+}
+fn observe(
+    view: &mut PacketCompletion,
+    event: &TraceEvent,
+    source: SourceId,
+    context: SourceContext,
+) -> Result<bool> {
+    view.observe(
+        event,
+        source,
+        context,
+        &mut WorkBudget::new(1_000_000),
+        &AtomicBool::new(false),
+    )
 }
 fn all(v: &mut PacketCompletion, run: &mut Run) -> Result<()> {
     for item in &run.items {
@@ -137,56 +148,16 @@ fn original_control_only_bytes_complete_without_a_pes_scope() {
     for data in [
         BAD_CRC,
         INACTIVE,
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-pointer-overrun.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-length-over-policy.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pat-incomplete-version.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pat-network-pid-not-track.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-pointer-finishes-old-starts-new.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-two-sections-one-payload.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pmt-descriptor-overrun.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pmt-multi-section-forbidden.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-stuffing-tail-invalid.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-truncated-eof.ts"
-        ))
-        .as_slice(),
+        fixture!("psi-pointer-overrun.ts").as_slice(),
+        fixture!("psi-length-over-policy.ts").as_slice(),
+        fixture!("pat-incomplete-version.ts").as_slice(),
+        fixture!("pat-network-pid-not-track.ts").as_slice(),
+        fixture!("psi-pointer-finishes-old-starts-new.ts").as_slice(),
+        fixture!("psi-two-sections-one-payload.ts").as_slice(),
+        fixture!("pmt-descriptor-overrun.ts").as_slice(),
+        fixture!("pmt-multi-section-forbidden.ts").as_slice(),
+        fixture!("psi-stuffing-tail-invalid.ts").as_slice(),
+        fixture!("psi-truncated-eof.ts").as_slice(),
     ] {
         let b = Budget::new(8 * 1024 * 1024).unwrap();
         let (mut v, mut run) = admitted(data, &b);
@@ -205,10 +176,7 @@ fn original_control_only_bytes_complete_without_a_pes_scope() {
 
 #[test]
 fn atomic_pat_sections_prove_control_only_without_creating_a_scope() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/pat-atomic-two-sections.ts"
-    ));
+    let data = fixture!("pat-atomic-two-sections.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let (mut completion, mut run) = admitted(data, &b);
     let confirmation = finish(&mut completion, &mut run.input).unwrap().unwrap();
@@ -219,10 +187,7 @@ fn atomic_pat_sections_prove_control_only_without_creating_a_scope() {
 
 #[test]
 fn pmt_version_wrap_and_retyping_are_control_facts_without_media() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/pmt-version-wrap-retypes-pid.ts"
-    ));
+    let data = fixture!("pmt-version-wrap-retypes-pid.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let maps: Vec<_> = run
@@ -250,10 +215,7 @@ fn pmt_version_wrap_and_retyping_are_control_facts_without_media() {
 
 #[test]
 fn opaque_pmt_descriptors_remain_original_control_bytes() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/pmt-opaque-language-descriptors.ts"
-    ));
+    let data = fixture!("pmt-opaque-language-descriptors.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let (mut completion, mut run) = admitted(data, &b);
     let confirmation = finish(&mut completion, &mut run.input).unwrap().unwrap();
@@ -269,26 +231,10 @@ fn opaque_pmt_descriptors_remain_original_control_bytes() {
 #[test]
 fn rejected_transport_and_malformed_pes_cannot_confirm_no_media() {
     for data in [
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/transport-afc-reserved.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/transport-adaptation-overrun.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pes-optional-header-overrun.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pes-start-prefix-invalid.ts"
-        ))
-        .as_slice(),
+        fixture!("transport-afc-reserved.ts").as_slice(),
+        fixture!("transport-adaptation-overrun.ts").as_slice(),
+        fixture!("pes-optional-header-overrun.ts").as_slice(),
+        fixture!("pes-start-prefix-invalid.ts").as_slice(),
     ] {
         let b = Budget::new(8 * 1024 * 1024).unwrap();
         let mut run = source(data, &b);
@@ -395,16 +341,7 @@ fn foreign_pool_carrier_cannot_be_a_source_witness() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut v = view(&b);
     let (e, c, _) = first_event(&run);
-    assert_eq!(
-        v.observe(
-            e,
-            SourceId(1),
-            *c,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        ),
-        Err(Error::ForeignPool)
-    );
+    assert_eq!(observe(&mut v, e, SourceId(1), *c), Err(Error::ForeignPool));
 }
 #[test]
 fn decoded_pid_cannot_replace_actual_wire_pid() {
@@ -412,16 +349,7 @@ fn decoded_pid_cannot_replace_actual_wire_pid() {
     let (p, c) = first(&run);
     let mut p = p.clone();
     p.pid = 4096;
-    assert!(
-        v.observe(
-            &TraceEvent::Transport(p),
-            SourceId(1),
-            c,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    assert!(observe(&mut v, &TraceEvent::Transport(p), SourceId(1), c).is_err());
 }
 #[test]
 fn decoded_payload_cannot_replace_physical_bytes() {
@@ -429,16 +357,7 @@ fn decoded_payload_cannot_replace_physical_bytes() {
     let (p, c) = first(&run);
     let mut p = p.clone();
     p.payload = Some(Bytes::copy_from_slice(&budget, b"different").unwrap());
-    assert!(
-        v.observe(
-            &TraceEvent::Transport(p),
-            SourceId(1),
-            c,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    assert!(observe(&mut v, &TraceEvent::Transport(p), SourceId(1), c).is_err());
 }
 #[test]
 fn repeated_source_ordinal_is_sticky() {
@@ -451,16 +370,7 @@ fn repeated_source_ordinal_is_sticky() {
 fn foreign_entity_is_not_the_original_source() {
     let (_budget, run, mut v) = bad_crc_view();
     let (e, c, _) = first_event(&run);
-    assert!(
-        v.observe(
-            e,
-            SourceId(2),
-            *c,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    assert!(observe(&mut v, e, SourceId(2), *c).is_err());
 }
 #[test]
 fn missing_physical_carrier_cannot_be_empty_completion() {
@@ -495,14 +405,6 @@ fn actual_nonempty_source_pes_requires_real_scoped_observer() {
     assert!(v.empty_refusal().is_some());
     assert!(finish(&mut v, &mut run.input).is_err());
 }
-macro_rules! completion_fixture {
-    ($name:literal) => {
-        include_bytes!(concat!(
-            "../../../../tests/data/packet-completion-v1/",
-            $name
-        ))
-    };
-}
 
 fn assert_unconfirmed_after_end(data: &[u8]) {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
@@ -512,22 +414,22 @@ fn assert_unconfirmed_after_end(data: &[u8]) {
 
 #[test]
 fn unknown_pes_pid_does_not_select_empty_fallback() {
-    let data = completion_fixture!("unknown-pid-pes-after-pat-control.ts");
+    let data = fixture!("packet-completion-v1/unknown-pid-pes-after-pat-control.ts");
     assert_unconfirmed_after_end(data);
 }
 #[test]
 fn unknown_continuation_without_pusi_is_still_uncertainty() {
-    let data = completion_fixture!("unknown-pid-continuation-after-control.ts");
+    let data = fixture!("packet-completion-v1/unknown-pid-continuation-after-control.ts");
     assert_unconfirmed_after_end(data);
 }
 #[test]
 fn later_media_after_inactive_pat_is_not_dropped_as_control() {
-    let data = completion_fixture!("inactive-pat-then-unrouted-pes.ts");
+    let data = fixture!("packet-completion-v1/inactive-pat-then-unrouted-pes.ts");
     assert_unconfirmed_after_end(data);
 }
 #[test]
 fn pes_signature_on_control_pid_is_an_explicit_refusal() {
-    let data = completion_fixture!("pes-on-declared-pmt-pid.ts");
+    let data = fixture!("packet-completion-v1/pes-on-declared-pmt-pid.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let mut v = view(&b);
@@ -536,7 +438,7 @@ fn pes_signature_on_control_pid_is_an_explicit_refusal() {
 }
 #[test]
 fn pmt_continuation_requires_its_actual_start() {
-    let data = completion_fixture!("unanchored-pmt-control.ts");
+    let data = fixture!("packet-completion-v1/unanchored-pmt-control.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let mut v = view(&b);
@@ -544,17 +446,17 @@ fn pmt_continuation_requires_its_actual_start() {
 }
 #[test]
 fn incomplete_pmt_control_section_is_not_complete_empty() {
-    let data = completion_fixture!("pmt-control-truncated-section.ts");
+    let data = fixture!("packet-completion-v1/pmt-control-truncated-section.ts");
     assert_unconfirmed_after_end(data);
 }
 #[test]
 fn physical_truncated_tail_is_not_eof_coverage() {
-    let data = completion_fixture!("physical-truncated-tail.ts");
+    let data = fixture!("packet-completion-v1/physical-truncated-tail.ts");
     assert_unconfirmed_after_end(data);
 }
 #[test]
 fn rejected_unreadable_transport_is_not_control_only() {
-    let data = completion_fixture!("tei-rejected-control.ts");
+    let data = fixture!("packet-completion-v1/tei-rejected-control.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let mut v = view(&b);
@@ -887,13 +789,7 @@ fn changed_prefix_cannot_replace_original_physical_source() {
 #[test]
 fn rejected_carrier_from_foreign_pool_cannot_escape_backing() {
     let a = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/transport-afc-reserved.ts"
-        )),
-        &a,
-    );
+    let run = source(fixture!("transport-afc-reserved.ts"), &a);
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut v = view(&b);
     let item = run
@@ -905,21 +801,12 @@ fn rejected_carrier_from_foreign_pool_cannot_escape_backing() {
         panic!("actual rejection")
     };
     assert_eq!(
-        v.observe(
-            event,
-            SourceId(1),
-            *context,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        ),
+        observe(&mut v, event, SourceId(1), *context),
         Err(Error::ForeignPool)
     );
 }
 
-const M2TS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/m2ts192-opaque-prefix.m2ts"
-));
+const M2TS: &[u8] = fixture!("m2ts192-opaque-prefix.m2ts");
 
 /// The first M2TS carrier of `data` observed by a fresh M2TS completion.
 fn observe_first_m2ts(budget: &Budget, run: &Run) -> PacketCompletion {
