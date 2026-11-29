@@ -84,7 +84,6 @@ impl Substream {
     }
 
     /// Reconstructs the coupling bands (7.4.3) and dithers unallocated bins (7.3.4).
-    // Dispatching on dither per channel adds 0.428514% instructions on stereo AC-3.
     #[inline(always)]
     fn decouple<const REFERENCE: bool>(&mut self, rng: &mut Rng, noise: NoiseMode) {
         let begin = self.cplbegf as usize * 12 + 37;
@@ -92,31 +91,40 @@ impl Substream {
             if !self.chincpl[ch] {
                 continue;
             }
-            let dither = self.dithflag[ch] && noise == NoiseMode::Normal;
-            for sb in 0..self.coupling.subbands {
-                let band = usize::from(self.cpl_sb_band[sb]);
-                let coordinate = i64::from(self.coupling.coordinates[ch][band]);
-                let flip = ch == 1
-                    && self.audio_coding_mode == AudioCodingMode::Stereo
-                    && self.phsflginu
-                    && self.phsflg[band];
-                let first = begin + sb * 12;
-                for bin in first..first + 12 {
-                    let unallocated = self.bap[CPL][bin] == 0;
-                    let value = if !REFERENCE && unallocated {
-                        if dither {
-                            rng.dither_q23() >> self.exps[CPL][bin]
-                        } else {
-                            0
-                        }
-                    } else if !unallocated || self.dithflag[ch] {
-                        let value = saturate((i64::from(self.icoef[CPL][bin]) * coordinate) >> 26);
-                        if flip { -value } else { value }
+            let dither = self.dithflag[ch] && (REFERENCE || noise == NoiseMode::Normal);
+            if dither {
+                self.decouple_channel::<REFERENCE, true>(ch, begin, rng);
+            } else {
+                self.decouple_channel::<REFERENCE, false>(ch, begin, rng);
+            }
+        }
+    }
+
+    // Keep the per-channel coupling loop outside the block decoder's register set.
+    #[inline(never)]
+    fn decouple_channel<const REFERENCE: bool, const DITHER: bool>(
+        &mut self,
+        ch: usize,
+        begin: usize,
+        rng: &mut Rng,
+    ) {
+        let phase = ch == 1 && self.audio_coding_mode == AudioCodingMode::Stereo && self.phsflginu;
+        for sb in 0..self.coupling.subbands {
+            let band = usize::from(self.cpl_sb_band[sb]);
+            let coordinate = i64::from(self.coupling.coordinates[ch][band]);
+            let flip = phase && self.phsflg[band];
+            let first = begin + sb * 12;
+            for bin in first..first + 12 {
+                self.icoef[ch][bin] = if !(REFERENCE && DITHER) && self.bap[CPL][bin] == 0 {
+                    if DITHER {
+                        rng.dither_q23() >> self.exps[CPL][bin]
                     } else {
                         0
-                    };
-                    self.icoef[ch][bin] = value;
-                }
+                    }
+                } else {
+                    let v = saturate((i64::from(self.icoef[CPL][bin]) * coordinate) >> 26);
+                    if flip { -v } else { v }
+                };
             }
         }
     }
