@@ -22,10 +22,14 @@ const PREFIX_BYTES: usize = 7;
 pub(crate) const MAXIMUM_ADTS_BYTES: usize = 0x1fff;
 
 fn next_span<'a>(
+    joined: Option<&'a Bytes>,
     spans: &'a mut PayloadCursor,
     remaining: &mut usize,
     pool: &Budget,
 ) -> Result<Option<BytesView<'a>>> {
+    if let Some(joined) = joined {
+        return joined.view(0..joined.len()).map(Some);
+    }
     let needs_validation = !spans.has_current();
     let Some(bytes) = spans.next_bytes() else {
         return if *remaining == 0 {
@@ -369,18 +373,18 @@ impl HlsAac {
             {
                 continue;
             }
-            let span = if let Some(joined) = &input.joined {
-                joined.view(0..joined.len())?
-            } else {
-                let Some(bytes) = next_span(&mut input.spans, &mut input.remaining, &self.pool)?
-                else {
-                    self.spent.spans = self
-                        .pending
-                        .take()
-                        .map(|pending| pending.spans.into_spans());
-                    continue;
-                };
-                bytes
+            let Some(span) = next_span(
+                input.joined.as_ref(),
+                &mut input.spans,
+                &mut input.remaining,
+                &self.pool,
+            )?
+            else {
+                self.spent.spans = self
+                    .pending
+                    .take()
+                    .map(|pending| pending.spans.into_spans());
+                continue;
             };
             let bytes = &span.as_ref()[input.offset..];
             if bytes.is_empty() {
