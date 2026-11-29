@@ -80,6 +80,15 @@ fn carried(pes: &[u8], size: usize) -> Vec<Vec<u8>> {
         .collect()
 }
 
+fn decode(pool: &Budget, raw: &[u8], offset: u64) -> TransportPacket {
+    parse_transport(
+        Bytes::copy_from_slice(pool, raw).unwrap(),
+        PacketFormat::Ts188,
+        offset,
+    )
+    .unwrap()
+}
+
 /// Every packet the cutter emits for the transport packets `ts`.
 fn cut(ts: &[Vec<u8>]) -> Vec<CutPes> {
     let pool = Budget::new(1 << 24).unwrap();
@@ -87,12 +96,7 @@ fn cut(ts: &[Vec<u8>]) -> Vec<CutPes> {
     cutter.set_pcr_pid(Some(PCR_PID));
     let mut out = Vec::new();
     for (index, raw) in ts.iter().enumerate() {
-        let packet: TransportPacket = parse_transport(
-            Bytes::copy_from_slice(&pool, raw).unwrap(),
-            PacketFormat::Ts188,
-            188 * index as u64,
-        )
-        .unwrap();
+        let packet = decode(&pool, raw, 188 * index as u64);
         cutter.push(&packet).unwrap();
         out.extend(std::iter::from_fn(|| cutter.pop()));
     }
@@ -293,12 +297,7 @@ fn can_finish_pending_pes_after_a_refused_freeze() {
     let pool = Budget::new(4096).unwrap();
     let mut cutter = PesCutter::new(PID, pool.clone(), ParseLimits::default()).unwrap();
     let raw = packet(PID, true, &pes(None, None, b"open", false), None);
-    let carrier = parse_transport(
-        Bytes::copy_from_slice(&pool, &raw).unwrap(),
-        PacketFormat::Ts188,
-        0,
-    )
-    .unwrap();
+    let carrier = decode(&pool, &raw, 0);
     cutter.push(&carrier).unwrap();
     let pressure = pool.reserve(pool.available()).unwrap();
     assert!(matches!(cutter.finish(), Err(Error::Backpressure { .. })));
@@ -314,14 +313,7 @@ fn can_finish_pending_pes_after_a_refused_freeze() {
 fn decoded_carriers(pool: &Budget, raw: &[Vec<u8>]) -> Vec<TransportPacket> {
     raw.iter()
         .enumerate()
-        .map(|(at, raw)| {
-            parse_transport(
-                Bytes::copy_from_slice(pool, raw).unwrap(),
-                PacketFormat::Ts188,
-                188 * at as u64,
-            )
-            .unwrap()
-        })
+        .map(|(at, raw)| decode(pool, raw, 188 * at as u64))
         .collect()
 }
 
@@ -381,12 +373,7 @@ fn a_refused_next_start_preserves_the_preceding_unbounded_pes() {
     let mut cutter = PesCutter::new(PID, budget.clone(), ParseLimits::default()).unwrap();
     let transport = |body: &[u8], bounded, offset| {
         let wire = packet(PID, true, &pes(None, None, body, bounded), None);
-        parse_transport(
-            Bytes::copy_from_slice(&budget, &wire).unwrap(),
-            PacketFormat::Ts188,
-            offset,
-        )
-        .unwrap()
+        decode(&budget, &wire, offset)
     };
     let first = transport(b"open", false, 0);
     let next = transport(b"finite", true, 188);
