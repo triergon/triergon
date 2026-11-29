@@ -108,14 +108,6 @@ impl AudioCodingMode {
             }
         }
     }
-
-    #[inline]
-    fn lfe_bit(self) -> u32 {
-        3 + 2
-            * (u32::from(self.has_center_mix())
-                + u32::from(self.has_surround())
-                + u32::from(self == Self::Stereo))
-    }
 }
 
 /// AC-3 channel fields of the BSI prefix, interpreted once with the header.
@@ -128,17 +120,20 @@ pub(crate) struct Ac3Prefix {
 }
 
 impl Ac3Prefix {
-    fn read(word: u16, mode: AudioCodingMode) -> Self {
+    fn read(word: u16, mode: AudioCodingMode) -> (Self, bool) {
         let center = mode.has_center_mix();
-        let lfe = mode.lfe_bit();
-        Self {
+        let surround = mode.has_surround();
+        let lfe = 3 + 2
+            * (u32::from(center)
+                + u32::from(surround)
+                + u32::from(mode == AudioCodingMode::Stereo));
+        let prefix = Self {
             center_mix: center.then_some((word >> 11) as u8 & 3),
-            surround_mix: mode
-                .has_surround()
-                .then_some((word >> (11 - 2 * u32::from(center))) as u8 & 3),
+            surround_mix: surround.then_some((word >> (11 - 2 * u32::from(center))) as u8 & 3),
             dialnorm: (word >> (10 - lfe)) as u8 & 31,
             end_bit: (48 + lfe + 6) as u8,
-        }
+        };
+        (prefix, word >> (15 - lfe) & 1 != 0)
     }
 }
 
@@ -249,8 +244,7 @@ pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), 
         let words = ac3_frame_words(fscod, frmsizecod).ok_or(DecodeError::Invalid("frmsizecod"))?;
         let acmod = data[6] >> 5;
         let w = u16::from_be_bytes([data[6], data[7]]);
-        let mode = AudioCodingMode::from_bits(acmod);
-        let lfeon = (w >> (15 - mode.lfe_bit())) & 1 != 0;
+        let (prefix, lfeon) = Ac3Prefix::read(w, AudioCodingMode::from_bits(acmod));
         return Ok((
             FrameHeader {
                 syntax: Syntax::Ac3,
@@ -265,7 +259,7 @@ pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), 
                 substream_id: 0,
                 frmsizecod,
             },
-            BsiPrefix::Ac3(Ac3Prefix::read(w, mode)),
+            BsiPrefix::Ac3(prefix),
         ));
     }
     if bsid > 16 {
