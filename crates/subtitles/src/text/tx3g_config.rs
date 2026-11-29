@@ -166,7 +166,6 @@ enum Child {
         bytes: [u8; 3],
         read: usize,
     },
-    /// Checking the name of `font`.
     FontName {
         end: usize,
         left: usize,

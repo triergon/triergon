@@ -34,9 +34,7 @@ enum State {
         description: Option<ConfigJob>,
         context: ValidationContext,
     },
-    /// The sample is read; resolving its records.
     Resolving(Resolution),
-    /// The semantics were taken.
     Taken,
     /// The error that ended the job; its storage is released.
     Failed(Error),
@@ -48,8 +46,6 @@ struct Resolution {
     phase: Phase,
 }
 
-/// What is resolved so far: the semantics being built, handed over whole once
-/// ready.
 #[derive(Debug)]
 struct Found {
     semantics: Semantics,
@@ -61,11 +57,8 @@ struct Found {
 
 #[derive(Debug)]
 enum Phase {
-    /// Parsing the sample description.
     Description(ConfigJob),
-    /// Converting the description's font names.
     Fonts(Fonts),
-    /// Counting the text's characters.
     Count(Cursor),
     /// Reading the description's `disp` boxes.
     DescriptionBoxes(BoxCursor),
@@ -74,23 +67,17 @@ enum Phase {
     Boxes(Boxes),
     /// Checking static highlights and links against karaoke.
     Conflicts(Conflicts),
-    /// Cutting the text into runs.
     Runs(Runs),
-    /// The semantics, ready to take.
     Ready,
 }
 
-/// What a phase's step did.
 #[expect(
     clippy::large_enum_variant,
     reason = "The next phase is handed over once per phase, on a path no worker times."
 )]
 enum Flow {
-    /// The status to return.
     Return(SemanticStatus),
-    /// The phase goes on.
     Stay,
-    /// The phase is over; the next one.
     Next(Phase),
 }
 
@@ -107,15 +94,15 @@ struct Fonts {
     reason = "The step is advanced in place; the conversion stays inline rather than in an allocation the pool does not charge."
 )]
 enum FontStep {
-    /// The next name is not opened yet.
     Open,
-    /// Converting the name to UTF-8.
     Convert(CharsetJob),
     /// The font, to enter in the font table; whether its unit is paid.
-    Commit { font: SemanticFont, paid: bool },
+    Commit {
+        font: SemanticFont,
+        paid: bool,
+    },
 }
 
-/// One traversal of a sample or description's modifier boxes.
 #[derive(Debug, Default)]
 struct BoxCursor {
     at: usize,
@@ -152,13 +139,10 @@ struct Conflicts {
     event: usize,
 }
 
-/// What a step of the conflict scan did.
 enum Scan {
-    /// The work ran out.
     Pending,
     /// It checked a pair or moved on.
     Stepped,
-    /// Every record is checked.
     Done,
 }
 
@@ -180,17 +164,17 @@ struct Runs {
 
 #[derive(Debug)]
 enum RunStep {
-    /// The next run is not cut yet.
     Prepare,
     /// Reading the run's characters to find its byte ranges.
     Text(ResolvedRun),
     /// The run, to append; whether its unit is paid.
-    Commit { run: ResolvedRun, paid: bool },
+    Commit {
+        run: ResolvedRun,
+        paid: bool,
+    },
 }
 
-/// What preparing the next run did.
 enum Prepared {
-    /// The work ran out.
     Pending,
     /// The sweep passed a record that ends before the run.
     Swept,

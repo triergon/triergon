@@ -24,7 +24,6 @@ pub(super) enum Item {
     Wrap(RecordSource, WrapMode),
     Disparity(RecordSource, i16),
 }
-/// The modifier boxes the reader resolves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Style,
