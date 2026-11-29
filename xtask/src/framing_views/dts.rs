@@ -467,6 +467,7 @@ pub(super) fn fixtures(root: &Path) -> Result<()> {
 /// Recheck the reference PCM pin for each real packed frame. Record mode updates
 /// the pin only after both representations have decoded to the same nonempty PCM.
 pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Result<()> {
+    let contract = json::read(&root.join("harness/features/dts-unpacking/contract.json"))?;
     let identity = json::read(&root.join("target/harness/identity.json"))?;
     let candidate =
         crate::harness::build::candidate_worker(root, &identity, "framing-views-worker")?;
@@ -533,12 +534,6 @@ pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
                 "{id}: packed PCM {packed} differs from canonical PCM {unpacked}"
             ));
         }
-        // The reference decodes DTS with architecture-specific arithmetic, so its PCM is
-        // pinned per gate target and checked only on a target that has a pin.
-        let pin = case
-            .get("decode_md5")
-            .and_then(|pins| pins.get(&target))
-            .and_then(Value::as_str);
         if record {
             crate::harness::record::set_pin(
                 case,
@@ -546,11 +541,8 @@ pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
                 Some(&target),
                 Some(Value::str(packed)),
             )?;
-        } else if let Some(pin) = pin {
-            if pin != packed {
-                return Err(format!("{id}: decoded PCM {packed} differs from pin"));
-            }
-            pinned += 1;
+        } else {
+            pinned += usize::from(verify_pcm_pin(case, id, &target, &packed, &contract)?);
         }
         checked += 1;
     }
@@ -565,6 +557,26 @@ pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
         );
     }
     Ok(())
+}
+
+fn verify_pcm_pin(
+    case: &Value,
+    id: &str,
+    target: &str,
+    packed: &str,
+    contract: &Value,
+) -> Result<bool> {
+    match case.get("decode_md5").and_then(|pins| pins.get(target)) {
+        Some(pin) if pin.as_str() == Some(packed) => Ok(true),
+        Some(_) => Err(format!("{id}: decoded PCM {packed} differs from pin")),
+        None if crate::generators::unpinned(contract, id)
+            .iter()
+            .any(|&(name, reason)| name == target && !reason.trim().is_empty()) =>
+        {
+            Ok(false)
+        }
+        None => Err(format!("{id}: missing decoded PCM pin for {target}")),
+    }
 }
 
 fn pcm_md5(root: &Path, input: &Path) -> Result<String> {
@@ -599,4 +611,23 @@ pub(crate) fn verify_decode_pins(root: &Path) -> Result<()> {
         &root.join("harness/features/dts-unpacking/corpus.json"),
     )?;
     decode_pins(root, &mut listing, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_pcm_pin_requires_a_case_and_target_exception() {
+        let contract = json::parse(
+            r#"{"unpinned_targets":[{"id":"packed","targets":["arm"],"reason":"PCM not recorded"}]}"#,
+        )
+        .unwrap();
+        let case = json::parse(r#"{"decode_md5":{"aarch64":"abc"}}"#).unwrap();
+        assert!(verify_pcm_pin(&case, "packed", "aarch64", "abc", &contract).unwrap());
+        assert!(verify_pcm_pin(&case, "packed", "aarch64", "def", &contract).is_err());
+        assert!(!verify_pcm_pin(&case, "packed", "arm", "abc", &contract).unwrap());
+        assert!(verify_pcm_pin(&case, "other", "arm", "abc", &contract).is_err());
+        assert!(verify_pcm_pin(&case, "packed", "other", "abc", &contract).is_err());
+    }
 }
