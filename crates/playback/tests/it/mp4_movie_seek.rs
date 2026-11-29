@@ -4,6 +4,37 @@ use triergon_core::{Time, WorkBudget};
 use triergon_playback::*;
 
 #[test]
+fn encoded_index_resumes_after_pressure_with_a_resolved_edit_plan() {
+    use triergon_core::Error;
+    use triergon_isobmff::{BuildStatus, compat::mov::edits::DemuxEditsJob};
+    use triergon_playback::{compat::mov, mp4::PlanLimits};
+
+    let bytes = include_bytes!("../fixtures/mp4/forward-aac-priming.mp4");
+    let (opened, pool) = open(bytes, 64, 4096).unwrap();
+    let mut edits = DemuxEditsJob::new(&opened.movie).unwrap();
+    bounded("encoded edit plans", || {
+        edits
+            .poll(&mut WorkBudget::new(4096), &off())
+            .map(|status| status == BuildStatus::Ready)
+    })
+    .unwrap();
+    assert!(edits.finish().unwrap().iter().any(Option::is_some));
+
+    let mut index = mov::index(&opened.movie, PlanLimits::default()).unwrap();
+    let held = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        index.poll(&mut WorkBudget::new(4096), &off()),
+        Err(Error::Backpressure { .. })
+    ));
+    drop(held);
+    bounded("MP4 plan", || {
+        index.poll(&mut WorkBudget::new(4096), &off())
+    })
+    .unwrap();
+    index.finish().unwrap();
+}
+
+#[test]
 fn movie_time_maps_to_a_source_seek_that_lands_on_the_sync_sample() {
     let raw = include_bytes!("../fixtures/mp4/r-edits-repeat.mov");
     let (mut p, _) = mp4(raw, View::Source, 7, 1).unwrap();

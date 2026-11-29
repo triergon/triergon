@@ -273,8 +273,9 @@ and reads with `compat::mov::open_front`; otherwise it indexes with
 `compat::mov::index` and reads with `Engine::mp4`. On a complete source opened
 without recovery `compat::mov::index` first reads the encoded edits of the edited
 audio and video tracks, so their packets, skip samples and demux seeks follow those
-edits as with `compat::mov::index_encoded_range`; the movie keeps the plans. It recovers
-what FFmpeg recovers: a first sample outside the source ends the view with
+edits as with `compat::mov::index_encoded_range`. If applying the resolved edits
+needs more pool capacity, release memory and poll the same index job again. The
+recovery view ends after a first sample outside the source with
 `MissingSample`, a truncated sample becomes a corrupt
 `ShortPacket` carrying the available prefix, a zero media timescale
 reads in a 1/1 base, and a zero-size read ends demux delivery, with an

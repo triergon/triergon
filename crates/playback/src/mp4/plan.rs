@@ -418,6 +418,11 @@ enum IndexPhase {
     Edits = 8,
 }
 
+enum EditPlanning<'a> {
+    Reading(Box<iso::compat::mov::edits::DemuxEditsJob<'a>>),
+    Resolved(&'a [Option<iso::compat::mov::edits::EncodedEditPlan>]),
+}
+
 /// Indexes an opened movie into a [`PreparedMp4`], within work budgets.
 pub struct Mp4IndexJob<'a> {
     movie: &'a Movie,
@@ -435,7 +440,7 @@ pub struct Mp4IndexJob<'a> {
     pending_demux: Option<PacketOccurrence>,
     zero_scale_clock: Option<MediaClock>,
     first_sample_probe: Option<(SampleCursor<'a>, Error)>,
-    edits: Option<Box<iso::compat::mov::edits::DemuxEditsJob<'a>>>,
+    edits: Option<EditPlanning<'a>>,
 }
 impl std::fmt::Debug for Mp4IndexJob<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -496,9 +501,9 @@ impl<'a> Mp4IndexJob<'a> {
                 .iter()
                 .any(|track| track.edits().is_some() && track.fragments().is_empty())
         {
-            job.edits = Some(Box::new(iso::compat::mov::edits::DemuxEditsJob::new(
-                movie,
-            )?));
+            job.edits = Some(EditPlanning::Reading(Box::new(
+                iso::compat::mov::edits::DemuxEditsJob::new(movie)?,
+            )));
             job.phase = IndexPhase::Edits;
         }
         Ok(job)
@@ -884,18 +889,21 @@ impl<'a> Mp4IndexJob<'a> {
     #[cold]
     #[inline(never)]
     fn read_edits(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        let job = self
-            .edits
-            .as_mut()
-            .ok_or(Error::Invalid("encoded edit job missing"))?;
-        if job.poll(w, c)? == BuildStatus::Yield {
-            return Ok(false);
-        }
-        let plans = self
+        let plans = match self
             .edits
             .take()
-            .ok_or(Error::Invalid("encoded edit job missing"))?
-            .finish()?;
+            .ok_or(Error::Internal("encoded edit job missing"))?
+        {
+            EditPlanning::Reading(mut job) => match job.poll(w, c) {
+                Ok(BuildStatus::Ready) => job.finish()?,
+                result => {
+                    self.edits = Some(EditPlanning::Reading(job));
+                    return result.map(|_| false);
+                }
+            },
+            EditPlanning::Resolved(plans) => plans,
+        };
+        self.edits = Some(EditPlanning::Resolved(plans));
         if plans.iter().any(Option::is_some) {
             let movie = self.movie;
             let b = movie.pool();
@@ -931,6 +939,7 @@ impl<'a> Mp4IndexJob<'a> {
             )?);
             p.encoded_edits = Some(retained);
         }
+        self.edits = None;
         self.phase = IndexPhase::Tracks;
         Ok(false)
     }
