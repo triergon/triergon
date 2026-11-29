@@ -65,25 +65,8 @@ impl DescriptionContext {
     }
 }
 
-/// How a description-recovery packet relates to the declared sample it is paired with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DescriptionAssociation {
-    /// The packet reads the declared sample's own byte range; its configuration and clock
-    /// are not checked.
-    DeclarationCoordinate,
-    /// The packet shares only its ordinal, and so its size and clock rows, with the declared
-    /// sample; its byte range comes from FFmpeg's chunk layout and is not that sample's.
-    RawSizeAndClockOrdinalOnly,
-}
-/// Whether FFmpeg reports a packet for a declared sample.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DescriptionEmission {
-    /// FFmpeg reports a packet.
-    Packet,
-    /// The chunk's description index 2 names an entry the single-entry `stsd` lacks, so
-    /// FFmpeg reports no packet.
-    SuppressedMissingCatalogueEntry,
-}
+pub use super::DirectAssociation as DescriptionAssociation;
+
 /// An `stsc` row whose `sample_description_index` strict parsing rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DescriptionRowDiagnostic {
@@ -105,10 +88,9 @@ pub struct DescriptionEvent {
     /// The sample as the table declares it; its access is unknown when the sync table was
     /// rejected.
     pub declaration: Sample,
-    /// The packet FFmpeg reports; `None` when it reports none.
+    /// The packet FFmpeg reports. `None` when the sample's chunk names an entry
+    /// absent from the catalogue.
     pub packet: Option<PacketView>,
-    /// Whether FFmpeg reports a packet.
-    pub emission: DescriptionEmission,
     /// How `packet` relates to `declaration`.
     pub association: DescriptionAssociation,
     /// `sample_description_index` of the `stsc` row the packet's chunk belongs to.
@@ -722,11 +704,6 @@ impl Direct<'_> {
         let event = DescriptionEvent {
             declaration: recovery_access(declaration, self.table.base.sync_diagnostic.is_some()),
             packet: (!suppressed).then_some(projected),
-            emission: if suppressed {
-                DescriptionEmission::SuppressedMissingCatalogueEntry
-            } else {
-                DescriptionEmission::Packet
-            },
             association: if zero_or_sentinel {
                 DescriptionAssociation::RawSizeAndClockOrdinalOnly
             } else {
@@ -810,15 +787,7 @@ impl DescriptionPacketCursor<'_> {
                             declaration: old.declaration,
                             raw_chunk_description: old.raw_chunk_description,
                             packet: Some(old.demux),
-                            emission: DescriptionEmission::Packet,
-                            association: match old.association {
-                                DirectAssociation::DeclarationCoordinate => {
-                                    DescriptionAssociation::DeclarationCoordinate
-                                }
-                                DirectAssociation::RawSizeAndClockOrdinalOnly => {
-                                    DescriptionAssociation::RawSizeAndClockOrdinalOnly
-                                }
-                            },
+                            association: old.association,
                             physical_chunk: None,
                             observed_count_row: None,
                             source_timescale: old.source_timescale,

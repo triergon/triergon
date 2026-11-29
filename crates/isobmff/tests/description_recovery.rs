@@ -11,9 +11,9 @@ use triergon_isobmff::{
     compat::mov::{
         packets::PacketLimits,
         recovery::{
-            DescriptionAssociation, DescriptionContext, DescriptionEmission, DescriptionEvent,
-            DescriptionRead, DescriptionRecoveryBuilder, DescriptionRecoveryTable,
-            RecoveryTrackHeader, RunRecoveryBuilder,
+            DescriptionAssociation, DescriptionContext, DescriptionEvent, DescriptionRead,
+            DescriptionRecoveryBuilder, DescriptionRecoveryTable, RecoveryTrackHeader,
+            RunRecoveryBuilder,
         },
         seek::IndexLimits,
     },
@@ -183,14 +183,11 @@ fn unsigned_all_ones_is_only_a_labelled_observation_not_a_source_description_fix
     );
 }
 #[test]
-fn missing_positive_catalogue_has_typed_suppression_events_and_keeps_clock_prefix() {
+fn missing_positive_catalogue_keeps_suppressed_samples_and_clock_prefix() {
     let rows = events(POSITIVE, 1);
     assert_eq!(rows.len(), 6);
     for (n, row) in rows[..2].iter().enumerate() {
-        assert_eq!(
-            row.emission,
-            DescriptionEmission::SuppressedMissingCatalogueEntry
-        );
+        assert_eq!(row.read, DescriptionRead::NoPacketForAbsentCatalogue);
         assert!(row.packet.is_none());
         assert_eq!(row.declaration.ordinal, n as u64 + 1);
         assert_eq!(row.declaration.description_index, 2);
@@ -528,21 +525,11 @@ fn yielded_schedules_do_not_change_events_or_allocate_per_sample_storage() {
         assert_eq!(
             actual
                 .iter()
-                .map(|r| (
-                    &r.declaration,
-                    &r.packet,
-                    r.emission,
-                    r.demux_index_distance
-                ))
+                .map(|row| (&row.declaration, &row.packet, row.demux_index_distance))
                 .collect::<Vec<_>>(),
             baseline
                 .iter()
-                .map(|r| (
-                    &r.declaration,
-                    &r.packet,
-                    r.emission,
-                    r.demux_index_distance
-                ))
+                .map(|row| (&row.declaration, &row.packet, row.demux_index_distance))
                 .collect::<Vec<_>>()
         );
     }

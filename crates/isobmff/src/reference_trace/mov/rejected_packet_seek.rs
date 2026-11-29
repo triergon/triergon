@@ -10,8 +10,7 @@ use crate::{
     BuildStatus, CursorStatus,
     boxes::BoxView,
     compat::mov::recovery::{
-        DescriptionEmission, DescriptionEvent, DescriptionPacketCursor, DescriptionRead,
-        DescriptionRecoveryTable,
+        DescriptionEvent, DescriptionPacketCursor, DescriptionRead, DescriptionRecoveryTable,
     },
     compat::mov::{cursor::PacketLimits, field_recovery::RecoveryTrackHeader},
     reference_trace::mov::{
@@ -287,7 +286,6 @@ impl<'a> InitialOperationJob<'a> {
             }
             event.declaration.ordinal == 1
                 && packet.source_ordinal == 1
-                && event.emission == DescriptionEmission::Packet
                 && event.read == DescriptionRead::UnavailablePhysicalStart
                 && size != 0
                 && open.possible_windows != 0
