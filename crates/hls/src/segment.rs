@@ -375,7 +375,8 @@ impl<S: Source> HlsSegmentReader<S> {
         })
     }
 
-    /// Applies a source reply. Returns `false` for a stale reply.
+    /// Applies the outstanding source reply. Returns `false` for a pending or
+    /// empty data reply. Stale replies return an error and leave the read active.
     pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         self.inner.provide(reply)
     }
@@ -428,7 +429,8 @@ impl<S: Source> HlsMediaSegmentReader<S> {
         })
     }
 
-    /// Applies a source reply. Returns `false` for a stale reply.
+    /// Applies the outstanding source reply. Returns `false` for a pending or
+    /// empty data reply. Stale replies return an error and leave the read active.
     pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         self.inner.provide(reply)
     }

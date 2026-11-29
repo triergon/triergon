@@ -26,7 +26,7 @@ pub const MAXIMUM_SELECTIONS: usize = 64;
 /// # Errors
 ///
 /// `Invalid` for no selection, a PID outside 1 to 0x1ffe or a PID selected twice;
-/// `Limit` for more than [`MAXIMUM_SELECTIONS`]; allocation failures.
+/// `Policy` for more than [`MAXIMUM_SELECTIONS`]; allocation failures.
 pub fn open(
     input: InputCursor,
     program: u16,
