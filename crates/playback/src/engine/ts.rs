@@ -15,7 +15,6 @@ use crate::engine::ts::tracks::{PesTrack, PesTracks, TrackUpdate};
 use crate::event::TsEvent;
 use crate::{MAXIMUM_TRACKS, Result, SeekIntent, TrackKey};
 use std::{num::NonZeroU16, sync::atomic::AtomicBool};
-use triergon_core::source::SourceReply;
 use triergon_core::{Budget, BudgetVec, Error, InputCursor, Step, WorkBudget};
 use triergon_mpegts::stream::{FeedContinuation, FeedItem, TraceEvent, TransportStream};
 use triergon_mpegts::{
@@ -232,7 +231,7 @@ pub struct TsEngine {
     pub(super) facts: BudgetVec<TrackFact>,
     pes_adopting: u8,
     pub(super) event_ordinal: u64,
-    pub(super) suppressed_events: u64,
+    pub(crate) suppressed_events: u64,
     program: Option<Program>,
     pub(super) format: ts::PacketFormat,
     pub(super) life: Life,
@@ -353,15 +352,6 @@ impl TsEngine {
         })
     }
 
-    /// The source events of `program`; see [`Engine::ts`].
-    pub(crate) fn program(
-        input: InputCursor,
-        format: ts::PacketFormat,
-        options: crate::ProgramOptions,
-    ) -> Result<Self> {
-        Self::open_program(input, format, options, &[])
-    }
-
     /// The source events of `program` and the demux PES of the selected
     /// PIDs: 1 to [`MAXIMUM_SELECTIONS`] distinct PIDs from 1 below the null PID.
     pub(crate) fn with_selections(
@@ -387,7 +377,7 @@ impl TsEngine {
         Self::open_program(input, format, options, selections)
     }
 
-    fn open_program(
+    pub(super) fn open_program(
         input: InputCursor,
         format: ts::PacketFormat,
         options: crate::ProgramOptions,
@@ -484,16 +474,6 @@ impl TsEngine {
             stream,
             Admission::Discover(discovery),
         )
-    }
-
-    /// Hands a source reply to the input; true when it was accepted.
-    pub(crate) fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        reply.provide_to(&mut self.input)
-    }
-
-    /// Source events the feed consumed without delivering since the last call.
-    pub(crate) fn take_suppressed_events(&mut self) -> u64 {
-        std::mem::take(&mut self.suppressed_events)
     }
 
     /// Hands a consumed PES's lists back to the observer of `pid` for its next PES.
@@ -877,12 +857,7 @@ impl TsEngine {
                 }
                 continue;
             }
-            // A feed delivers only its rare table, clock and fault events whole.
-            return if feed_only {
-                self.deliver_feed_event(w, c, storage)
-            } else {
-                self.deliver_event(w, c, storage)
-            };
+            return self.deliver_event(w, c, storage);
         }
     }
 
@@ -987,7 +962,7 @@ impl TsEngine {
 
     /// Delivers the pending source event with its source and demux clocks,
     /// offering a transport packet to its track's observer first.
-    #[inline(always)]
+    #[inline(never)]
     fn deliver_event<T: TsStepProjection>(
         &mut self,
         w: &mut WorkBudget,
@@ -1084,18 +1059,6 @@ impl TsEngine {
                 clock_key: key,
             })),
         )
-    }
-
-    /// [`Self::deliver_event`] for a feed, which consumes its payload events and
-    /// delivers only the rare ones whole.
-    #[cold]
-    fn deliver_feed_event<T: TsStepProjection>(
-        &mut self,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
-        storage: &mut T::Storage,
-    ) -> Result<T> {
-        self.deliver_event(w, c, storage)
     }
 }
 

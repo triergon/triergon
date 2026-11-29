@@ -206,7 +206,7 @@ impl Engine {
         format: mpegts::PacketFormat,
         options: ProgramOptions,
     ) -> Result<Self> {
-        TsEngine::program(input, format, options).map(Self::Ts)
+        TsEngine::open_program(input, format, options, &[]).map(Self::Ts)
     }
 
     /// [`Self::ts`] over a sequence of entities: each entity's end is reported
@@ -217,7 +217,7 @@ impl Engine {
         format: mpegts::PacketFormat,
         options: ProgramOptions,
     ) -> Result<Self> {
-        let mut engine = TsEngine::program(input, format, options)?;
+        let mut engine = TsEngine::open_program(input, format, options, &[])?;
         engine.entities = Entities::Sequence;
         Ok(Self::Ts(engine))
     }
@@ -346,7 +346,7 @@ impl Engine {
     pub(crate) fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         match self {
             Self::Mp4(r) => reply.provide_to(&mut r.input),
-            Self::Ts(r) => r.provide(reply),
+            Self::Ts(r) => reply.provide_to(&mut r.input),
             Self::Matroska(r) => reply.provide_to(r),
         }
     }

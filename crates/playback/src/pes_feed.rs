@@ -71,7 +71,7 @@ impl<const PROGRESSIVE: bool> Feed<PROGRESSIVE> {
     /// Applies the source reply and reports whether the cursor accepted it.
     #[inline]
     pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        self.0.provide(reply)
+        reply.provide_to(&mut self.0.input)
     }
 
     /// Advances within the caller's work budget. An event is written directly
@@ -94,7 +94,7 @@ impl<const PROGRESSIVE: bool> Feed<PROGRESSIVE> {
 
     /// Source events consumed without delivery since this counter was last taken.
     pub fn take_suppressed_events(&mut self) -> u64 {
-        self.0.take_suppressed_events()
+        std::mem::take(&mut self.0.suppressed_events)
     }
 
     /// Returns the consumed PES's lists for the observer of `pid` to reuse.
