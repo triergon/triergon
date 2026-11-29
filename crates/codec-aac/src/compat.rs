@@ -19,9 +19,9 @@ pub mod ffmpeg {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub enum Policy {
             /// Apply the default delay signalled by a recognised encoder signature.
-            #[default]
             EncoderSignature,
             /// Leave leading discard to the caller's container edit.
+            #[default]
             Container,
         }
     }

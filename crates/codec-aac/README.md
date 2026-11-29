@@ -136,7 +136,8 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
   front-right-of-center channels in configuration 7. Ambiguous PCE layouts keep
   PCE element order.
 - Dynamic range control data is parsed and not applied, as FFmpeg does by default.
-- ADTS leaves leading sample discard to the caller by default. Use
+- The ADTS priming policy defaults to `Container`, leaving leading sample discard to
+  the caller. Use
   `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` for the conventional
   7.1 back layout, two SCEs mapped to FL then FR in configuration 2, stereo
   recovery for a CPE in configuration 1, recognised encoder priming signatures,

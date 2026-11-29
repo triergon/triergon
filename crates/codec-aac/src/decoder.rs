@@ -389,7 +389,7 @@ impl Core {
             output_charge: Reservation::empty(budget),
             skip_samples: 0,
             extension_policy: ExtensionPolicy::default(),
-            priming_policy: crate::compat::ffmpeg::priming::Policy::Container,
+            priming_policy: crate::compat::ffmpeg::priming::Policy::default(),
             policy: Policy::Specification,
             decode_info: DecodeInfo::default(),
             frames_out: 0,
