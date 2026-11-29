@@ -13,6 +13,35 @@ use triergon_isobmff::{
 };
 
 #[test]
+fn a_root_box_past_the_address_space_is_over_the_metadata_limit() {
+    // A 64-bit size of 2^32 + 16 bytes, which no 32-bit buffer can hold.
+    let mut bytes = b"\0\0\0\x01moov".to_vec();
+    bytes.extend_from_slice(&0x1_0000_0010_u64.to_be_bytes());
+    let pool = Budget::new(4096).unwrap();
+    let mut input = InputCursor::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: None,
+            random_access: false,
+        },
+        16,
+    )
+    .unwrap();
+    let mut reader = BoxReader::new(&input, 4096).unwrap();
+    let mut feed = Feed::new(Cursor::new(bytes.as_slice()), &pool).unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(matches!(
+        reader.next_event(&mut input, &mut feed, 64, &cancel),
+        Ok(Some(BoxEvent::Header(header))) if header.size == Some(0x1_0000_0010)
+    ));
+    assert!(matches!(
+        reader.read_metadata(&input),
+        Err(Error::Limit { maximum: 4096, .. })
+    ));
+}
+
+#[test]
 fn blocking_box_reader_refuses_a_zero_grant_before_reading() {
     struct CancelOnRead<'a>(Cursor<&'a [u8]>, &'a AtomicBool);
     impl Read for CancelOnRead<'_> {

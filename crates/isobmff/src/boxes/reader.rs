@@ -140,18 +140,17 @@ impl BoxReader {
         if header.kind == *b"mdat" {
             return Err(Error::Unsupported("mdat is not retained metadata"));
         }
-        let length = usize::try_from(
-            header
-                .size
-                .ok_or(Error::Unsupported("metadata final bound unknown"))?,
-        )
-        .map_err(|_| Error::Overflow)?;
-        if length > self.metadata_limit {
-            return Err(Error::Limit {
-                requested: length,
+        let declared = header
+            .size
+            .ok_or(Error::Unsupported("metadata final bound unknown"))?;
+        // A size past the address space is past the limit on every target.
+        let length = usize::try_from(declared)
+            .ok()
+            .filter(|&length| length <= self.metadata_limit)
+            .ok_or(Error::Limit {
+                requested: usize::try_from(declared).unwrap_or(usize::MAX),
                 maximum: self.metadata_limit,
-            });
-        }
+            })?;
         let mut buffer = BudgetVec::new(input.budget());
         buffer.try_reserve_exact(length)?;
         buffer.try_extend_from_slice(&self.prefix[..self.filled])?;
