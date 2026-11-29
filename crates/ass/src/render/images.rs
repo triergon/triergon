@@ -62,18 +62,14 @@ impl Change {
 /// The part of a composited run an image shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
-    Fill,
-    Border,
-    Shadow,
+    Fill = 0,
+    Border = 1,
+    Shadow = 2,
 }
 
 impl Part {
     fn bitmap(self, composite: &Composited) -> Option<&Bitmap> {
-        match self {
-            Self::Fill => composite.fill.as_ref(),
-            Self::Border => composite.border.as_ref(),
-            Self::Shadow => composite.shadow.as_ref(),
-        }
+        composite[self as usize].as_ref()
     }
 }
 

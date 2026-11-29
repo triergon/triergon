@@ -25,15 +25,8 @@ use crate::{Colours, Karaoke, charge};
 /// besides.
 const LOOKUP_UNITS: usize = 1;
 
-/// A run composited: its fill, border and shadow, placed against the run's
-/// origin. Images show its bitmaps and are told apart by it, as libass's
-/// are by the composite's buffers.
-#[derive(Debug)]
-pub(super) struct Composited {
-    pub(super) fill: Option<Bitmap>,
-    pub(super) border: Option<Bitmap>,
-    pub(super) shadow: Option<Bitmap>,
-}
+/// The cached fill, border and shadow, relative to the current run's origin.
+pub(super) type Composited = [Option<Bitmap>; 3];
 
 /// One run of glyphs composited together, positioned in the frame.
 #[derive(Debug)]
@@ -366,19 +359,15 @@ impl Painter {
             composite
         } else {
             let bitmaps = drawn.iter().map(|d| &d.bitmaps);
-            let composite =
-                Composite::new(&mut self.raster, &placed.effects, frame, bitmaps, work)?;
-            let parts = [&composite.fill, &composite.border, &composite.shadow];
-            let size = sizes::composite(
-                drawn.len(),
-                parts.iter().copied().flatten().map(pixels).sum(),
-            );
+            let Composite {
+                fill,
+                border,
+                shadow,
+                ..
+            } = Composite::new(&mut self.raster, &placed.effects, frame, bitmaps, work)?;
+            let composite = [fill, border, shadow];
+            let size = sizes::composite(drawn.len(), composite.iter().flatten().map(pixels).sum());
             let key = RunKey::taking(effects, &mut self.glyphs)?;
-            let composite = Composited {
-                fill: composite.fill,
-                border: composite.border,
-                shadow: composite.shadow,
-            };
             self.composites.insert(key, composite, size)?
         };
         out.try_push(Combined {
