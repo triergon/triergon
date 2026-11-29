@@ -126,12 +126,8 @@ impl Boxes {
             if end > bytes.len() {
                 return Err(Error::Truncated);
             }
-            let requested = self.modifiers.len().checked_add(1).ok_or(Error::Overflow)?;
-            if requested > limits.max_modifiers {
-                return Err(Error::Limit {
-                    requested,
-                    maximum: limits.max_modifiers,
-                });
+            if self.modifiers.len() >= limits.max_modifiers {
+                return Err(Error::Policy("tx3g sample modifier box count"));
             }
             let modifier = Modifier {
                 kind: wire.kind,

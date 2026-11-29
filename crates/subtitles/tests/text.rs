@@ -557,7 +557,12 @@ fn named(id: &str) -> &Case {
     cases::ALL.iter().find(|case| case.id == id).unwrap()
 }
 
-fn resource_failure(id: &str, limits: Limits, expected_cues: usize) {
+fn resource_failure(
+    id: &str,
+    limits: Limits,
+    expected_cues: usize,
+    expected: impl Fn(Error) -> bool,
+) {
     for units in [1, 7, 4096] {
         let pool = Budget::new(64 * 1024 * 1024).unwrap();
         let baseline = pool.used();
@@ -579,7 +584,7 @@ fn resource_failure(id: &str, limits: Limits, expected_cues: usize) {
                         same_input(&cue.input, &original);
                         cues += 1;
                     }
-                    Err(Error::Limit { .. }) => {
+                    Err(error) if expected(error) => {
                         limited = true;
                         break;
                     }
@@ -602,6 +607,7 @@ fn modifier_count_limit_precedes_atomic_packet_publication() {
             ..Limits::default()
         },
         0,
+        |error| error == Error::Policy("tx3g sample modifier box count"),
     );
 }
 
@@ -614,6 +620,7 @@ fn decoded_utf8_limit_is_independent_of_source_byte_limit() {
             ..Limits::default()
         },
         0,
+        |error| matches!(error, Error::Limit { .. }),
     );
 }
 
