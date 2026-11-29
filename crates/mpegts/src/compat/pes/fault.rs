@@ -529,7 +529,7 @@ impl TransportFaultRecovery {
                 .map(|step| step.map(RecoveredPes::Accepted));
         };
         Ok(match job.poll(&self.inner, work, cancel)? {
-            AssemblyStep::Output(publication) => {
+            FaultStep::Output(publication) => {
                 let job = self
                     .pending
                     .take()
@@ -538,11 +538,8 @@ impl TransportFaultRecovery {
                     job.finish(publication, &mut self.inner),
                 ))
             }
-            AssemblyStep::Yield => AssemblyStep::Yield,
-            AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
-            AssemblyStep::Finished => {
-                return Err(Error::Internal("transport fault ended before output"));
-            }
+            FaultStep::Yield => AssemblyStep::Yield,
+            FaultStep::NeedDiagnostic => AssemblyStep::NeedPayload,
         })
     }
 }
@@ -602,6 +599,16 @@ pub(crate) struct FaultPublication {
     diagnostic_context: SourceContext,
     header: PesFaultHeader,
     payload_len: u8,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "keep the publication's charged source owners inline"
+)]
+pub(crate) enum FaultStep {
+    Output(FaultPublication),
+    NeedDiagnostic,
+    Yield,
 }
 
 /// One damaged carrier being checked and cut into a packet, phase by phase. The
@@ -884,7 +891,7 @@ impl TransportFaultJob {
         inner: &DemuxObserver,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<FaultPublication>> {
+    ) -> Result<FaultStep> {
         self.poll_qualified::<false>(inner, work, cancel)
     }
 
@@ -893,19 +900,19 @@ impl TransportFaultJob {
         inner: &DemuxObserver,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<FaultPublication>> {
+    ) -> Result<FaultStep> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         if work.remaining() == 0 {
-            return Ok(AssemblyStep::Yield);
+            return Ok(FaultStep::Yield);
         }
         let Some((source_fault, diagnostic_context)) = self.diagnostic.take() else {
-            return Ok(AssemblyStep::NeedPayload);
+            return Ok(FaultStep::NeedDiagnostic);
         };
         let checked = self.poll_confirmed::<OPCR_VIEW>(inner, work, cancel);
         if let Ok(Some((header, payload_len))) = checked {
-            return Ok(AssemblyStep::Output(FaultPublication {
+            return Ok(FaultStep::Output(FaultPublication {
                 source_fault,
                 diagnostic_context,
                 header,
@@ -913,7 +920,7 @@ impl TransportFaultJob {
             }));
         }
         self.diagnostic = Some((source_fault, diagnostic_context));
-        checked.map(|_| AssemblyStep::Yield)
+        checked.map(|_| FaultStep::Yield)
     }
 
     fn poll_confirmed<const OPCR_VIEW: bool>(
@@ -1213,7 +1220,7 @@ impl TransportFaultJob {
         inner: &DemuxObserver,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<FaultPublication>> {
+    ) -> Result<FaultStep> {
         self.poll_qualified::<true>(inner, work, cancel)
     }
 

@@ -4,7 +4,7 @@
 //! carriers or selected AVC diagnostics ([`PesFaultPacket`]).
 //! It keeps the original carrier and follows one program through PAT and PMT
 //! changes ([`PatSelection`], [`PmtBindingJob`]).
-use crate::compat::pes::fault::{PesFaultPacket, TransportFaultJob};
+use crate::compat::pes::fault::{FaultStep, PesFaultPacket, TransportFaultJob};
 use crate::compat::pes::observer::{
     DemuxObserver, DemuxPacket, DemuxScope, PrivateAudioCarriage, PrivateAudioDescriptors,
     RegisteredCarriage, SourceContext,
@@ -400,7 +400,7 @@ impl RecoveryObserver {
             job.poll(&self.inner, work, cancel)
         };
         let step = match polled {
-            Ok(AssemblyStep::Output(publication)) => {
+            Ok(FaultStep::Output(publication)) => {
                 let packet = job.finish(publication, &mut self.inner);
                 return Ok(AssemblyStep::Output(if opcr {
                     DemuxObservation::FromRejectedCarrier(packet)
@@ -408,11 +408,8 @@ impl RecoveryObserver {
                     DemuxObservation::FromSelectedDiagnostic(packet)
                 }));
             }
-            Ok(AssemblyStep::Yield) => Ok(AssemblyStep::Yield),
-            Ok(AssemblyStep::NeedPayload) => Ok(AssemblyStep::NeedPayload),
-            Ok(AssemblyStep::Finished) => {
-                Err(Error::Internal("transport fault ended before output"))
-            }
+            Ok(FaultStep::Yield) => Ok(AssemblyStep::Yield),
+            Ok(FaultStep::NeedDiagnostic) => Ok(AssemblyStep::NeedPayload),
             Err(error) => Err(error),
         };
         self.pending = Some(if opcr {
