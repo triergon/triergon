@@ -592,7 +592,8 @@ pub(super) fn detect_features(
 ) -> Result<()> {
     let latin = &metrics.axis[dim.index()];
     compute_segments(hints, dim, metrics.units_per_em, work)?;
-    link_segments(hints, dim, metrics.units_per_em, latin.stems.widths(), work)?;
+    let widths = latin.stems.widths.as_slice();
+    link_segments(hints, dim, metrics.units_per_em, widths, work)?;
     compute_edges(hints, dim, latin, top_to_bottom, work)
 }
 

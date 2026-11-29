@@ -73,10 +73,6 @@ impl Stems {
         standard: 0,
     };
 
-    pub(super) fn widths(&self) -> &[i64] {
-        self.widths.as_slice()
-    }
-
     /// The stems of both dimensions: the widths of the stems of the first
     /// standard character of `style`'s script the face maps, quantized;
     /// then each dimension's standard width (the smallest, or 50/2048 em
@@ -127,11 +123,8 @@ impl Stems {
             }
         }
         for axis in &mut stems {
-            axis.standard = axis
-                .widths()
-                .first()
-                .copied()
-                .unwrap_or_else(|| constant(units_per_em, 50));
+            let narrowest = axis.widths.as_slice().first().copied();
+            axis.standard = narrowest.unwrap_or_else(|| constant(units_per_em, 50));
             axis.edge_distance_threshold = axis.standard / 5;
         }
         Ok(stems)
