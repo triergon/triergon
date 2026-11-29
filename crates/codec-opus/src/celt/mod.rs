@@ -257,10 +257,6 @@ impl CeltDecoder {
         let n = 120 << params.lm;
         let (x, y) = work.shapes.split_at_mut(MAX_FRAME);
         let (x, y) = (&mut x[..n], &mut y[..n]);
-        for shape in [&mut *x, &mut *y].into_iter().take(channels) {
-            shape[..EBANDS[params.bands.start] << params.lm].fill(0.0);
-            shape[EBANDS[params.bands.end] << params.lm..].fill(0.0);
-        }
         let mut collapse = [[0u8; 2]; BANDS];
         let y = (channels == 2).then_some(y);
         bands::decode(
