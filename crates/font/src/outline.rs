@@ -140,13 +140,8 @@ impl Outline {
         self.clear();
         self.points.try_reserve_exact(other.points.len())?;
         self.ends.try_reserve_exact(other.ends.len())?;
-        for &p in other.points() {
-            self.points.try_push(p).map_err(|e| e.error)?;
-        }
-        for &e in other.contour_ends() {
-            self.ends.try_push(e).map_err(|e| e.error)?;
-        }
-        Ok(())
+        self.points.try_extend_from_slice(other.points())?;
+        self.ends.try_extend_from_slice(other.contour_ends())
     }
 
     /// Bytes of storage currently charged.
