@@ -4,8 +4,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct VideoResidueScan {
     piece: usize,
-    span: usize,
-    offset: usize,
+    cursor: SpanCursor,
     zeroes: u8,
 }
 
@@ -20,28 +19,27 @@ impl VideoResidueScan {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let Some(span) = piece.source.pes().spans().get(self.span) else {
+            let Some(span) = piece.source.pes().spans().get(self.cursor.span) else {
                 if !work.try_charge(1) {
                     return Ok(false);
                 }
                 self.piece += 1;
-                self.span = 0;
+                self.cursor.span = 0;
                 continue;
             };
             let bytes = span.as_ref();
-            if self.offset == bytes.len() {
+            if self.cursor.offset == bytes.len() {
                 if !work.try_charge(1) {
                     return Ok(false);
                 }
-                self.span += 1;
-                self.offset = 0;
+                self.cursor.next_span();
                 continue;
             }
-            let count = work.take((bytes.len() - self.offset).min(4096) as u64) as usize;
+            let count = work.take((bytes.len() - self.cursor.offset).min(4096) as u64) as usize;
             if count == 0 {
                 return Ok(false);
             }
-            for byte in &bytes[self.offset..self.offset + count] {
+            for byte in &bytes[self.cursor.offset..self.cursor.offset + count] {
                 if *byte == 0 {
                     self.zeroes = (self.zeroes + 1).min(2);
                 } else {
@@ -51,7 +49,7 @@ impl VideoResidueScan {
                     self.zeroes = 0;
                 }
             }
-            self.offset += count;
+            self.cursor.offset += count;
         }
         Ok(true)
     }

@@ -1,5 +1,5 @@
 //! DVB subtitle PES envelopes (EN 300 743, §§6.2 and 7.2).
-use super::{Piece, pes_storage::Storage};
+use super::{Piece, SpanCursor, pes_storage::Storage};
 use crate::pes::{Pes, stream_id};
 use crate::reader::{DvbSubtitleTailPolicy, DvbSubtitleUnit};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,8 +69,7 @@ impl Reader {
 
 #[derive(Default)]
 struct Cursor {
-    span: usize,
-    offset: usize,
+    bytes: SpanCursor,
     position: usize,
 }
 
@@ -84,19 +83,19 @@ impl Cursor {
         if work.remaining() == 0 {
             return Ok(None);
         }
-        let span = pes.spans().get(self.span).ok_or(Error::Truncated)?.as_ref();
-        let available = span.len() - self.offset;
+        let span = pes
+            .spans()
+            .get(self.bytes.span)
+            .ok_or(Error::Truncated)?
+            .as_ref();
+        let available = span.len() - self.bytes.offset;
         if available == 0 {
             return Err(Error::Invalid("empty DVB subtitle PES span"));
         }
         let count = work.take(count.min(available).min(4096) as u64) as usize;
-        let start = self.offset;
-        self.offset += count;
+        let start = self.bytes.offset;
+        self.bytes.advance(count, span.len());
         self.position += count;
-        if self.offset == span.len() {
-            self.span += 1;
-            self.offset = 0;
-        }
         Ok(Some(&span[start..start + count]))
     }
 }

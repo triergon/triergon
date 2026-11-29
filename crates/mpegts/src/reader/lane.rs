@@ -399,9 +399,27 @@ struct Piece {
     serial: u64,
 }
 
-struct Input {
+/// A position within the immutable spans of one admitted PES.
+#[derive(Default)]
+struct SpanCursor {
     span: usize,
     offset: usize,
+}
+
+impl SpanCursor {
+    #[inline(always)]
+    fn advance(&mut self, count: usize, span_len: usize) {
+        self.offset += count;
+        if self.offset == span_len {
+            self.next_span();
+        }
+    }
+
+    #[inline(always)]
+    fn next_span(&mut self) {
+        self.span += 1;
+        self.offset = 0;
+    }
 }
 
 /// Whether a PES can join a lane.
@@ -442,7 +460,7 @@ pub(super) struct Lane {
     incomplete: Option<Incomplete>,
     pub run: PesRun,
     framer: Option<Framer>,
-    input: Option<Input>,
+    input: Option<SpanCursor>,
     residue: Option<ResidueScan>,
     pieces: BudgetVec<Piece>,
     pub track: Track,
@@ -655,7 +673,7 @@ impl Lane {
         }
         self.serial = serial;
         self.run = run;
-        self.input = self.framer.as_ref().map(|_| Input { span: 0, offset: 0 });
+        self.input = self.framer.as_ref().map(|_| SpanCursor::default());
         Ok(None)
     }
 
@@ -1044,11 +1062,7 @@ impl Lane {
                                 )?)?;
                             }
                             self.supplied = end;
-                            input.offset += count;
-                            if input.offset == length {
-                                input.span += 1;
-                                input.offset = 0;
-                            }
+                            input.advance(count, length);
                             if !appended {
                                 break;
                             }

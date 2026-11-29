@@ -3,7 +3,7 @@
 //! H.262 §§6.2.1–6.2.4 and Table 6-1 define the start codes and header
 //! fields. H.222.0 Table 2-34 identifies stream types 1 and 2; PES alignment
 //! alone never proves a picture boundary. Slice payloads remain coded bytes.
-use super::{Piece, pes_storage::Storage};
+use super::{Piece, SpanCursor, pes_storage::Storage};
 use crate::pes::{Pes, stream_id};
 use crate::psi::stream_type;
 use crate::reader::{MpegPictureCoding, MpegVideoPicture};
@@ -45,8 +45,7 @@ enum Output {
 #[derive(Default)]
 pub(super) struct Reader {
     scan: usize,
-    span: usize,
-    offset: usize,
+    bytes: SpanCursor,
     prefix: u32,
     header: [u8; 12],
     output: Output,
@@ -94,20 +93,20 @@ impl Reader {
             if !work.try_charge(1) {
                 return Ok(None);
             }
-            let span = pes.spans().get(self.span).ok_or(Error::Truncated)?;
-            let byte = *span.as_ref().get(self.offset).ok_or(Error::Truncated)?;
+            let span = pes
+                .spans()
+                .get(self.bytes.span)
+                .ok_or(Error::Truncated)?
+                .as_ref();
+            let byte = *span.get(self.bytes.offset).ok_or(Error::Truncated)?;
             let at = self.scan;
             let relative = at - self.start;
             if relative < self.header.len() {
                 self.header[relative] = byte;
             }
             self.prefix = (self.prefix << 8 | u32::from(byte)) & 0x00ff_ffff;
-            self.offset += 1;
+            self.bytes.advance(1, span.len());
             self.scan += 1;
-            if self.offset == span.as_ref().len() {
-                self.span += 1;
-                self.offset = 0;
-            }
             if self.scan == 4 && self.header[..4] != [0, 0, 1, SEQUENCE_HEADER] {
                 return Err(PROFILE);
             }
@@ -132,8 +131,7 @@ impl Reader {
             } else {
                 Output::Auditing(Storage::new(pes, pieces, Some(pes.payload_len))?)
             };
-            self.span = 0;
-            self.offset = 0;
+            self.bytes = SpanCursor::default();
         }
         let Some(bytes) = self.materialize(pes, pieces, work, cancel)? else {
             return Ok(None);
@@ -204,21 +202,18 @@ impl Reader {
         let Output::Copying(buffer) = &mut self.output else {
             return Err(Error::Truncated);
         };
-        while let Some(span) = pes.spans().get(self.span) {
+        while let Some(span) = pes.spans().get(self.bytes.span) {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             let source = span.as_ref();
-            let count = work.take((source.len() - self.offset).min(4096) as u64) as usize;
+            let start = self.bytes.offset;
+            let count = work.take((source.len() - start).min(4096) as u64) as usize;
             if count == 0 {
                 return Ok(None);
             }
-            buffer.try_extend_from_slice(&source[self.offset..self.offset + count])?;
-            self.offset += count;
-            if self.offset == source.len() {
-                self.span += 1;
-                self.offset = 0;
-            }
+            buffer.try_extend_from_slice(&source[start..start + count])?;
+            self.bytes.advance(count, source.len());
         }
         if !work.try_charge(1) {
             return Ok(None);
