@@ -173,6 +173,14 @@ fn compatibility_options(label: &str) -> Vec<String> {
     }
 }
 
+pub(crate) fn schedule_arguments(schedule: &str) -> Option<[&'static str; 4]> {
+    match schedule {
+        "ordinary" => Some(["65536", "0", "memory", "4096"]),
+        "tiny" => Some(["1", "0", "memory", "3"]),
+        _ => None,
+    }
+}
+
 impl Case {
     fn parse(value: &Value, index: usize) -> R<Self> {
         if number(value, "index")? != index as i128 {
@@ -218,11 +226,7 @@ impl Case {
                 .cloned()
                 .ok_or("missing memory work")?,
         };
-        let expected_arguments = match case.schedule.as_str() {
-            "ordinary" => ["65536", "0", "memory", "4096"],
-            "tiny" => ["1", "0", "memory", "3"],
-            _ => return Err("unknown schedule".into()),
-        };
+        let expected_arguments = schedule_arguments(&case.schedule).ok_or("unknown schedule")?;
         if !matches!(case.mode.as_str(), "open" | "native-index")
             || case.arguments != expected_arguments
             || case.candidate_options != compatibility_options(&case.label)
@@ -237,49 +241,18 @@ impl Case {
         {
             return Err(format!("invalid operation at {index}"));
         }
-        if text(value, "id")? != case.id()
-            || text(value, "profile")? != case.id()
-            || text(value, "sha256")? != case.input_sha
-            || text(value, "file")? != case.input
-            || value.get("operation") != Some(&case.operation_record())
-        {
+        if !case.registered_as(value)? {
             return Err(format!("inconsistent registered case at {index}"));
         }
         for (timed, iterations) in [(true, ITERATIONS), (false, 1)] {
             let work = case.work(false, timed);
-            if number(&work, "schema")? != 1
-                || number(&work, "elapsed_ns")? != 0
-                || number(&work, "iterations")? != i128::from(iterations)
-                || text(&work, "input_sha256")? != case.input_sha
-                || number(&work, "input_bytes")? != case.input_bytes as i128
-                || text(&work, "contract_sha256")? != WORK_CONTRACT
-            {
+            if !case.reference_work_matches(&work, iterations)? {
                 return Err(format!("invalid work metadata at {index}"));
             }
             for key in ["packets", "bytes", "digest"] {
                 u64::try_from(number(&work, key)?).map_err(|e| e.to_string())?;
             }
-            let Value::Object(fields) = &work else {
-                return Err("expected reference work object".into());
-            };
-            let candidate = Value::Object(
-                fields
-                    .iter()
-                    .filter(|(key, _)| {
-                        [
-                            "schema",
-                            "elapsed_ns",
-                            "iterations",
-                            "packets",
-                            "bytes",
-                            "digest",
-                        ]
-                        .contains(&key.as_str())
-                    })
-                    .cloned()
-                    .collect(),
-            );
-            if case.work(true, timed) != candidate {
+            if case.work(true, timed) != Self::projected_work(&work)? {
                 return Err(format!("invalid candidate work projection at {index}"));
             }
             if case.refusal
@@ -292,6 +265,49 @@ impl Case {
             }
         }
         Ok(case)
+    }
+
+    /// The manifest's public fields identify the same inputs and operation.
+    pub(crate) fn registered_as(&self, value: &Value) -> R<bool> {
+        let id = self.id();
+        Ok(text(value, "id")? == id
+            && text(value, "profile")? == id
+            && text(value, "sha256")? == self.input_sha
+            && text(value, "file")? == self.input
+            && value.get("operation") == Some(&self.operation_record()))
+    }
+
+    pub(crate) fn reference_work_matches(&self, work: &Value, iterations: u32) -> R<bool> {
+        Ok(number(work, "schema")? == 1
+            && number(work, "elapsed_ns")? == 0
+            && number(work, "iterations")? == i128::from(iterations)
+            && text(work, "input_sha256")? == self.input_sha
+            && number(work, "input_bytes")? == self.input_bytes as i128
+            && text(work, "contract_sha256")? == WORK_CONTRACT)
+    }
+
+    /// The common work fields, in the reference's recorded order.
+    pub(crate) fn projected_work(reference: &Value) -> R<Value> {
+        let Value::Object(fields) = reference else {
+            return Err("expected reference work object".into());
+        };
+        Ok(Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| {
+                    [
+                        "schema",
+                        "elapsed_ns",
+                        "iterations",
+                        "packets",
+                        "bytes",
+                        "digest",
+                    ]
+                    .contains(&key.as_str())
+                })
+                .cloned()
+                .collect(),
+        ))
     }
 
     fn operation(&self) -> Operation {
@@ -701,6 +717,7 @@ pub(crate) fn output_matches(case: &Case, candidate: &Finished, reference: &Fini
     })
 }
 
+#[cfg(test)]
 fn trace(
     root: &Path,
     candidate: &Path,
@@ -1175,6 +1192,7 @@ pub(crate) fn passed(value: &Value) -> bool {
     value.get("pass") == Some(&Value::Bool(true))
 }
 
+#[cfg(test)]
 fn summary(rows: &[Value], selection: &[usize], options: &Options, unchanged: bool) -> Value {
     suite_summary(
         rows,
@@ -1259,22 +1277,6 @@ pub(crate) fn suite_summary(
         ("all_requested_checks_pass", Value::Bool(all_requested)),
     ]);
     Value::object(fields)
-}
-
-fn checkpoint(
-    output: &Path,
-    base: &Value,
-    rows: &[Value],
-    selection: &[usize],
-    options: &Options,
-    unchanged: bool,
-) -> R<Value> {
-    write_partial(
-        output,
-        base,
-        rows,
-        summary(rows, selection, options, unchanged),
-    )
 }
 
 pub(crate) fn write_partial(
@@ -1508,67 +1510,117 @@ pub(crate) fn measure_selected_memory(
     Ok(())
 }
 
-/// Compare every case, then measure the selected set as requested.
 fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy: Value) -> R<i32> {
     let selection = match options.part {
         Some(part) => suite.part(&suite.selection(options.subset), part),
         None => suite.selection(options.subset),
     };
-    let base = report_header(
-        SuiteKind::OpenIndex,
-        (CONTRACT_SHA, CORPUS_SHA, counts()),
+    collect_suite(
+        root,
         options,
         build,
         policy,
-        &selection,
-    )?;
+        Collection {
+            kind: SuiteKind::OpenIndex,
+            pins: (CONTRACT_SHA, CORPUS_SHA, counts()),
+            totals: (PARITY_CHECKS, TIMABLE_OUTPUTS, EXPLICIT_REFUSALS),
+            contract: &suite.contract,
+            cases: &suite.cases,
+            selected: &selection,
+            compare: output_matches,
+        },
+    )
+}
+
+/// The registered case set and measurement selection of one ISO BMFF suite.
+pub(crate) struct Collection<'a> {
+    pub(crate) kind: SuiteKind,
+    pub(crate) pins: (&'static str, &'static str, Value),
+    pub(crate) totals: (usize, usize, usize),
+    pub(crate) contract: &'a Value,
+    pub(crate) cases: &'a [Case],
+    pub(crate) selected: &'a [usize],
+    pub(crate) compare: fn(&Case, &Finished, &Finished) -> bool,
+}
+
+/// Compare the entire suite before collecting any of its selected measurements.
+pub(crate) fn collect_suite(
+    root: &Path,
+    options: &Options,
+    build: &Build,
+    policy: Value,
+    suite: Collection<'_>,
+) -> R<i32> {
+    let Collection {
+        kind,
+        pins,
+        totals,
+        contract,
+        cases,
+        selected,
+        compare,
+    } = suite;
+    let open_index = kind == SuiteKind::OpenIndex;
+    let base = report_header(kind, pins, options, build, policy, selected)?;
     write_json(&options.output.join("identity.json"), &base)?;
-    let mut rows: Vec<_> = suite
-        .cases
-        .iter()
-        .map(|case| {
+    let checkpoint = |rows: &[Value], unchanged| {
+        write_partial(
+            &options.output,
+            &base,
+            rows,
+            suite_summary(rows, selected, options, unchanged, kind, totals),
+        )
+    };
+    let mut rows = Vec::with_capacity(cases.len());
+    if open_index {
+        rows.extend(cases.iter().map(|case| {
             let mut row = case.description();
             field(&mut row, "status", Value::str("not-run"));
             row
-        })
-        .collect();
-    checkpoint(&options.output, &base, &rows, &selection, options, true)?;
-    for case in &suite.cases {
+        }));
+        checkpoint(&rows, true)?;
+    }
+    let reference =
+        comparison::reference_summary(&comparison::reference_named(&build.identity, REFERENCE)?);
+    for case in cases {
         let directory = case_directory(&options.output, case.index);
         fs::create_dir(&directory).map_err(|e| e.to_string())?;
-        let mut row = trace(root, &build.candidate, &build.reference, case, &directory)?;
-        field(
-            &mut row,
-            "reference",
-            comparison::reference_summary(&comparison::reference_named(
-                &build.identity,
-                REFERENCE,
-            )?),
-        );
+        let mut row = trace_with(
+            root,
+            &build.candidate,
+            &build.reference,
+            case,
+            &directory,
+            compare,
+        )?;
+        field(&mut row, "reference", reference.clone());
         write_json(&directory.join("parity.json"), &row)?;
-        rows[case.index] = row;
+        if open_index {
+            rows[case.index] = row;
+        } else {
+            println!(
+                "{}: {} {}",
+                case.index,
+                case.id(),
+                row.get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            );
+            rows.push(row);
+        }
     }
     let all_parity = rows
         .iter()
-        .all(|r| r.get("match") == Some(&Value::Bool(true)));
+        .all(|row| row.get("match") == Some(&Value::Bool(true)));
     let mut unchanged = build.unchanged(root)?;
-    checkpoint(
-        &options.output,
-        &base,
-        &rows,
-        &selection,
-        options,
-        unchanged,
-    )?;
+    checkpoint(&rows, unchanged)?;
     if all_parity && unchanged && (options.benchmark || options.memory) {
-        // Every operation is timed before any memory runs; memory then fills the
-        // CPUs, and aliases take the samples of the operation they repeat.
+        // Timing precedes memory. An alias reuses samples only after its trace matches.
         let mut measured = Vec::new();
-        for &index in &selection {
-            let case = &suite.cases[index];
+        for &index in selected {
+            let case = &cases[index];
             if let Some(prior) = case.alias {
-                if !selection.contains(&prior)
-                    || !alias_traces_match(&options.output, index, prior)?
+                if !selected.contains(&prior) || !alias_traces_match(&options.output, index, prior)?
                 {
                     return Err(format!(
                         "alias {index} has no identical selected operation {prior}"
@@ -1579,36 +1631,23 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
             if let Err(error) = verify_input(root, case) {
                 unchanged = false;
                 field(&mut rows[index], "measurement_error", Value::str(error));
-                checkpoint(&options.output, &base, &rows, &selection, options, false)?;
+                if open_index {
+                    checkpoint(&rows, false)?;
+                }
                 break;
             }
-            let time = measure_time(root, build, case, options, &suite.contract, &rows[index])?;
+            let time = measure_time(root, build, case, options, contract, &rows[index])?;
             if time != Value::Null {
                 field(&mut rows[index], "timing", time);
-                checkpoint(
-                    &options.output,
-                    &base,
-                    &rows,
-                    &selection,
-                    options,
-                    unchanged,
-                )?;
+                checkpoint(&rows, unchanged)?;
             }
             measured.push(index);
         }
         if options.memory && unchanged {
-            measure_selected_memory(
-                root,
-                build,
-                options,
-                &suite.contract,
-                &suite.cases,
-                &measured,
-                &mut rows,
-            )?;
+            measure_selected_memory(root, build, options, contract, cases, &measured, &mut rows)?;
         }
-        for &index in &selection {
-            let case = &suite.cases[index];
+        for &index in selected {
+            let case = &cases[index];
             if let Some(prior) = case.alias {
                 if !unchanged {
                     break;
@@ -1617,7 +1656,7 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
                 field(
                     &mut rows[index],
                     "sampled_profile",
-                    suite.cases[prior]
+                    cases[prior]
                         .description()
                         .get("profile")
                         .cloned()
@@ -1629,38 +1668,28 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
                         field(&mut rows[index], key, sample);
                     }
                 }
-            } else if !measured.contains(&index) {
+            } else if open_index && !measured.contains(&index) {
                 continue;
             }
             write_json(
                 &case_directory(&options.output, index).join("result.json"),
                 &rows[index],
             )?;
-            println!("{}: {} {} {}", index, case.label, case.mode, case.schedule);
+            if open_index {
+                println!("{}: {} {} {}", index, case.label, case.mode, case.schedule);
+            }
         }
-        checkpoint(
-            &options.output,
-            &base,
-            &rows,
-            &selection,
-            options,
-            unchanged,
-        )?;
+        if open_index {
+            checkpoint(&rows, unchanged)?;
+        }
     }
     unchanged &= build.unchanged(root)?;
-    let summary = checkpoint(
-        &options.output,
-        &base,
-        &rows,
-        &selection,
-        options,
-        unchanged,
-    )?;
+    let summary = checkpoint(&rows, unchanged)?;
     finish_collection(
         root,
         options,
         build,
-        &suite.contract,
+        contract,
         &base,
         &rows,
         (summary, unchanged),

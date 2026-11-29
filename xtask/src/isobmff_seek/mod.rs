@@ -16,10 +16,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::harness::worker::Finished;
-use crate::harness::{comparison, provenance, report, reuse};
+use crate::harness::{provenance, report, reuse};
 use crate::isobmff_bench::{
-    self as bench, Build, Case, ITERATIONS, Options, REFERENCE, SuiteKind, WORK_CONTRACT, field,
-    integer, number, strings, text,
+    self as bench, Build, Case, Collection, ITERATIONS, Options, SuiteKind, field, integer, number,
+    strings, text,
 };
 use crate::json::{self, Value};
 
@@ -128,11 +128,8 @@ fn parse(value: &Value, index: usize) -> R<Case> {
     if value.get("alias_of") != Some(&Value::Null) {
         return Err(invalid("seek cases have no aliases"));
     }
-    let schedule = match case.schedule.as_str() {
-        "ordinary" => ["65536", "0", "memory", "4096"],
-        "tiny" => ["1", "0", "memory", "3"],
-        _ => return Err(invalid("unknown schedule")),
-    };
+    let schedule =
+        bench::schedule_arguments(&case.schedule).ok_or_else(|| invalid("unknown schedule"))?;
     let request = case.arguments.get(..4).unwrap_or_default();
     let integers = request
         .iter()
@@ -161,12 +158,7 @@ fn parse(value: &Value, index: usize) -> R<Case> {
     {
         return Err(invalid("invalid operation"));
     }
-    if text(value, "id")? != case.id()
-        || text(value, "profile")? != case.id()
-        || text(value, "sha256")? != case.input_sha
-        || text(value, "file")? != case.input
-        || value.get("operation") != Some(&case.operation_record())
-    {
+    if !case.registered_as(value)? {
         return Err(invalid("inconsistent registered case"));
     }
     if refusal {
@@ -186,34 +178,10 @@ fn check_work(case: &Case) -> R<()> {
     for (timed, iterations) in [(true, ITERATIONS), (false, 1)] {
         let reference = case.work(false, timed);
         let candidate = case.work(true, timed);
-        if number(&reference, "schema")? != 1
-            || number(&reference, "elapsed_ns")? != 0
-            || number(&reference, "iterations")? != i128::from(iterations)
-            || text(&reference, "input_sha256")? != case.input_sha
-            || number(&reference, "input_bytes")? != case.input_bytes as i128
-            || text(&reference, "contract_sha256")? != WORK_CONTRACT
-        {
+        if !case.reference_work_matches(&reference, iterations)? {
             return Err("invalid reference work metadata".into());
         }
-        let Value::Object(fields) = &reference else {
-            return Err("expected reference work object".into());
-        };
-        let projected: Vec<_> = fields
-            .iter()
-            .filter(|(key, _)| {
-                [
-                    "schema",
-                    "elapsed_ns",
-                    "iterations",
-                    "packets",
-                    "bytes",
-                    "digest",
-                ]
-                .contains(&key.as_str())
-            })
-            .cloned()
-            .collect();
-        let mut expected = Value::Object(projected);
+        let mut expected = Case::projected_work(&reference)?;
         if is_range_plan(case) {
             field(
                 &mut expected,
@@ -503,116 +471,22 @@ pub fn main(root: &Path, args: &[String]) -> R<i32> {
     }
 }
 
-fn checkpoint(
-    output: &Path,
-    base: &Value,
-    rows: &[Value],
-    timed: &[usize],
-    options: &Options,
-    unchanged: bool,
-) -> R<Value> {
-    bench::write_partial(
-        output,
-        base,
-        rows,
-        bench::suite_summary(
-            rows,
-            timed,
-            options,
-            unchanged,
-            SuiteKind::Seek,
-            (CASES, timed.len(), REFUSALS),
-        ),
-    )
-}
-
-/// Compare every case, then time and measure every successful one as requested.
 fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy: Value) -> R<i32> {
     let timed = suite.timed(options.part);
-    let base = bench::report_header(
-        SuiteKind::Seek,
-        (CONTRACT_SHA, CORPUS_SHA, counts()),
-        options,
-        build,
-        policy,
-        &timed,
-    )?;
-    bench::write_json(&options.output.join("identity.json"), &base)?;
-    let reference =
-        comparison::reference_summary(&comparison::reference_named(&build.identity, REFERENCE)?);
-    let mut rows = Vec::with_capacity(suite.cases.len());
-    for case in &suite.cases {
-        let directory = bench::case_directory(&options.output, case.index);
-        fs::create_dir(&directory).map_err(|e| e.to_string())?;
-        let mut row = bench::trace_with(
-            root,
-            &build.candidate,
-            &build.reference,
-            case,
-            &directory,
-            matches,
-        )?;
-        field(&mut row, "reference", reference.clone());
-        bench::write_json(&directory.join("parity.json"), &row)?;
-        println!(
-            "{}: {} {}",
-            case.index,
-            case.id(),
-            row.get("status")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-        );
-        rows.push(row);
-    }
-    let all_parity = rows
-        .iter()
-        .all(|r| r.get("match") == Some(&Value::Bool(true)));
-    let mut unchanged = build.unchanged(root)?;
-    checkpoint(&options.output, &base, &rows, &timed, options, unchanged)?;
-    if all_parity && unchanged && (options.benchmark || options.memory) {
-        // Every case is timed before any memory runs; memory then fills the CPUs.
-        for &index in &timed {
-            let case = &suite.cases[index];
-            if let Err(error) = bench::verify_input(root, case) {
-                unchanged = false;
-                field(&mut rows[index], "measurement_error", Value::str(error));
-                break;
-            }
-            let time =
-                bench::measure_time(root, build, case, options, &suite.contract, &rows[index])?;
-            if time != Value::Null {
-                field(&mut rows[index], "timing", time);
-                checkpoint(&options.output, &base, &rows, &timed, options, unchanged)?;
-            }
-        }
-        if options.memory && unchanged {
-            bench::measure_selected_memory(
-                root,
-                build,
-                options,
-                &suite.contract,
-                &suite.cases,
-                &timed,
-                &mut rows,
-            )?;
-        }
-        for &index in &timed {
-            bench::write_json(
-                &bench::case_directory(&options.output, index).join("result.json"),
-                &rows[index],
-            )?;
-        }
-    }
-    unchanged &= build.unchanged(root)?;
-    let summary = checkpoint(&options.output, &base, &rows, &timed, options, unchanged)?;
-    bench::finish_collection(
+    bench::collect_suite(
         root,
         options,
         build,
-        &suite.contract,
-        &base,
-        &rows,
-        (summary, unchanged),
+        policy,
+        Collection {
+            kind: SuiteKind::Seek,
+            pins: (CONTRACT_SHA, CORPUS_SHA, counts()),
+            totals: (CASES, timed.len(), REFUSALS),
+            contract: &suite.contract,
+            cases: &suite.cases,
+            selected: &timed,
+            compare: matches,
+        },
     )
 }
 

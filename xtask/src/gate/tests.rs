@@ -347,18 +347,20 @@ fn every_capture_case_is_an_item_of_its_own() {
 
 #[test]
 fn shards_are_balanced_deterministically_and_hold_every_item() {
-    let total: u32 = plan().iter().map(|i| i.weight).sum();
+    let first = plan();
+    let second = plan();
+    let total: u32 = first.iter().map(|item| item.weight).sum();
+    let heaviest = first.iter().map(|item| item.weight).max().unwrap();
     for count in 1..=6 {
-        let split = shards(plan(), count);
+        let split = shards(first.clone(), count);
         assert_eq!(split.len(), count);
         let weights: Vec<u32> = split
             .iter()
             .map(|s| s.iter().map(|i| i.weight).sum())
             .collect();
         assert_eq!(weights.iter().sum::<u32>(), total);
-        let heaviest = plan().iter().map(|i| i.weight).max().unwrap();
         assert!(weights.iter().max().unwrap() - weights.iter().min().unwrap() <= heaviest);
-        let again: Vec<Vec<String>> = shards(plan(), count)
+        let again: Vec<Vec<String>> = shards(second.clone(), count)
             .iter()
             .map(|s| s.iter().map(|i| i.name.clone()).collect())
             .collect();
