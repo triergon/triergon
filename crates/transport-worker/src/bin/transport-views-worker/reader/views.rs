@@ -940,12 +940,7 @@ impl Output<'_, '_> {
 fn clock_header(clock: Option<&PacketClock>) -> Result<Option<&PesHeader>, Stop> {
     match clock {
         Some(clock) if clock.quarantined => Err("clock is quarantined".into()),
-        Some(clock) => clock
-            .pes
-            .event()
-            .pes_source()
-            .map(|pes| Some(&pes.header))
-            .ok_or_else(|| "clock source is not a PES".into()),
+        Some(clock) => Ok(Some(&clock.pes.pes().header)),
         None => Ok(None),
     }
 }
