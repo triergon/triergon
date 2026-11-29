@@ -1,6 +1,7 @@
 //! Ogg pages (RFC 3533 section 6): the page header, its lacing and CRC, the capture of
 //! whole pages from incremental input, and page writing.
-use std::sync::atomic::AtomicBool;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::crc::Crc32Mpeg;
 use triergon_core::{BudgetVec, Bytes, Error, InputCursor, Result, Step, WorkBudget};
 
@@ -335,37 +336,41 @@ impl PageReader {
             }
             let offset = input.position();
             if input.buffered().is_empty() {
-                match input.read_discard(1, work, cancel)? {
-                    Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                    Step::End(location) => return Ok(Step::End(location)),
-                    _ => return Err(Error::Invalid("empty Ogg input window")),
+                if let Some(request) = input.pending_request(cancel)? {
+                    return Ok(Step::NeedInput(request));
                 }
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Error::Cancelled);
+                }
+                return input
+                    .end_location()
+                    .map(Step::End)
+                    .ok_or(Error::Internal("empty Ogg input window"));
             }
-            let step = match examine(input.buffered()) {
-                Examined::Garbage(count) => match input.read_discard(count, work, cancel)? {
-                    Step::Ready(discarded) => {
-                        self.skip(discarded)?;
-                        continue;
+            let need = match examine(input.buffered()) {
+                Examined::Garbage(count) => {
+                    match input.read_discard(count, work, cancel)? {
+                        Step::Ready(discarded) => self.skip(discarded)?,
+                        Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                        Step::Yield => return Ok(Step::Yield),
+                        Step::End(location) => return Ok(Step::End(location)),
                     }
-                    step => step,
-                },
-                Examined::Page(header) if work.remaining() >= header.page_len() as u64 => {
-                    return match input.read_span(header.page_len(), work, cancel)? {
-                        Step::Ready(bytes) => Ok(Step::Ready(self.page(header, bytes, offset))),
-                        // The page is buffered and the work suffices.
-                        _ => Err(Error::Invalid("buffered Ogg page")),
-                    };
+                    continue;
                 }
                 Examined::Page(header) => {
-                    self.buffer_offset = offset;
-                    input.read_append(&mut self.buffer, header.page_len(), work, cancel)?
+                    let length = header.page_len();
+                    if work.remaining() >= length as u64
+                        && let Some(length) = NonZeroUsize::new(length)
+                        && let Some(bytes) = input.take_buffered(length, work, cancel)?
+                    {
+                        return Ok(Step::Ready(self.page(header, bytes, offset)));
+                    }
+                    length
                 }
-                Examined::Need(needed) => {
-                    self.buffer_offset = offset;
-                    input.read_append(&mut self.buffer, needed, work, cancel)?
-                }
+                Examined::Need(needed) => needed,
             };
-            match step {
+            self.buffer_offset = offset;
+            match input.read_append(&mut self.buffer, need, work, cancel)? {
                 Step::Ready(_) => {}
                 Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                 Step::Yield => return Ok(Step::Yield),
