@@ -2,8 +2,8 @@
 
 use crate::transport::{Transport, TransportStep, check_extent, validate_reply};
 use crate::{
-    aac::{HlsAac, HlsAacFrame},
-    avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits, AvcTsReader},
+    aac::HlsAacFrame,
+    avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits},
     clock::{HlsAacClock, HlsAudioClockNs, ns_aac_clocks, ns_audio_clocks, resolve_hls_aac_clocks},
     packet::UnitPacket,
     pmt::select_pid,
@@ -24,7 +24,7 @@ use triergon_playback::{
 };
 
 mod lanes;
-use lanes::{AudioAssembler, LaneAssembler, VideoAssembler, VideoPicture};
+use lanes::{AudioAssembler, SegmentAudio, VideoAssembler, VideoPicture};
 pub use lanes::{HlsMediaAudioUnit, HlsMediaVideoUnit};
 
 /// The AAC track an [`HlsSegmentReader`] reads.
@@ -257,14 +257,11 @@ enum Unit<V, A> {
     Audio(A),
 }
 
-type AssembledSegment<C, V, A> =
-    HlsSegment<C, <V as LaneAssembler>::Unit, <A as LaneAssembler>::Unit>;
-
 /// Reads an independent segment through EOF and assembler drain.
 /// Failure releases the source and staged units. Retry with a fresh reader.
 #[derive(Debug)]
 pub struct HlsSegmentReader<S: Source> {
-    inner: SegmentReader<S, AvcTsReader, HlsAac>,
+    inner: SegmentReader<S, AvcTsAccessUnit, HlsAacFrame>,
 }
 
 /// The video codec of a media segment.
@@ -304,7 +301,7 @@ pub type HlsMediaSegment = HlsSegment<HlsAudioClockNs, HlsMediaVideoUnit, HlsMed
 /// E-AC-3 audio, as [`HlsSegmentReader`] does.
 #[derive(Debug)]
 pub struct HlsMediaSegmentReader<S: Source> {
-    inner: SegmentReader<S, VideoAssembler, AudioAssembler>,
+    inner: SegmentReader<S, HlsMediaVideoUnit, HlsMediaAudioUnit>,
 }
 
 #[derive(Clone, Copy)]
@@ -327,27 +324,27 @@ impl TrackSelection {
     }
 }
 
-struct Lanes<V, A> {
+struct Lanes {
     tracks: ProgramTracks,
-    video: Option<V>,
-    audio: Option<A>,
+    video: Option<VideoAssembler>,
+    audio: Option<AudioAssembler>,
 }
 
-struct SegmentReader<S: Source, V: LaneAssembler, A: LaneAssembler> {
+struct SegmentReader<S: Source, V, A> {
     pool: Budget,
     limits: HlsSegmentLimits,
     selection: TrackSelection,
-    lanes: Option<Lanes<V, A>>,
+    lanes: Option<Lanes>,
     phase: Phase<S>,
-    pending: Option<Unit<V::Unit, A::Unit>>,
-    video: BudgetVec<V::Unit>,
-    audio: BudgetVec<A::Unit>,
+    pending: Option<Unit<V, A>>,
+    video: BudgetVec<V>,
+    audio: BudgetVec<A>,
     order: BudgetVec<Lane>,
     video_tail90: Option<i64>,
     feed_bytes: usize,
 }
 
-impl<S: Source, V: LaneAssembler, A: LaneAssembler> std::fmt::Debug for SegmentReader<S, V, A> {
+impl<S: Source, V, A> std::fmt::Debug for SegmentReader<S, V, A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let phase = match &self.phase {
             Phase::Live { .. } => "Live",
@@ -457,10 +454,7 @@ impl<S: Source> HlsMediaSegmentReader<S> {
     }
 }
 
-impl<S: Source, V: LaneAssembler, A: LaneAssembler> SegmentReader<S, V, A>
-where
-    V::Unit: VideoPicture,
-{
+impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
     fn new(
         input: InputCursor,
         source: S,
@@ -547,7 +541,7 @@ where
         &mut self,
         cancel: &AtomicBool,
         resolve: impl FnOnce(&Self) -> Result<BudgetVec<C>>,
-    ) -> Result<Option<AssembledSegment<C, V, A>>> {
+    ) -> Result<Option<HlsSegment<C, V, A>>> {
         if cancel.load(Ordering::Relaxed) {
             self.fail();
             return Err(Error::Cancelled);
@@ -647,7 +641,9 @@ where
                 let lanes = self.lanes.as_mut().ok_or(MISSING_LANE)?;
                 let video = lanes.video.as_mut().ok_or(MISSING_LANE)?;
                 match video.poll(work, cancel)? {
-                    AssemblyStep::Output(unit) => self.pending = Some(Unit::Video(unit)),
+                    AssemblyStep::Output(unit) => {
+                        self.pending = Some(Unit::Video(V::from_media(unit)?))
+                    }
                     AssemblyStep::Yield => {}
                     AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
                         let lists = video.take_spent();
@@ -670,7 +666,9 @@ where
                     && let Some(audio) = &mut lanes.audio
                 {
                     match audio.poll(work, cancel)? {
-                        AssemblyStep::Output(unit) => self.pending = Some(Unit::Audio(unit)),
+                        AssemblyStep::Output(unit) => {
+                            self.pending = Some(Unit::Audio(A::from_frame(unit)?))
+                        }
                         AssemblyStep::Yield => {}
                         AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
                             let lists = audio.take_spent();
@@ -816,10 +814,10 @@ where
         }
         match lanes.tracks.lane_of(config.track) {
             Some(Lane::Video) => {
-                lanes.video = Some(V::bind(&self.pool, config, self.limits)?);
+                lanes.video = Some(VideoAssembler::bind(&self.pool, config, self.limits)?);
             }
             Some(Lane::Audio) => {
-                lanes.audio = Some(A::bind(&self.pool, config, self.limits)?);
+                lanes.audio = Some(AudioAssembler::bind(&self.pool, config)?);
             }
             None => {}
         }
@@ -833,7 +831,7 @@ where
     }
 
     /// Stores a completed unit in feed order. On failure the unit stays pending.
-    fn commit_unit(&mut self, unit: Unit<V::Unit, A::Unit>) -> Result<()> {
+    fn commit_unit(&mut self, unit: Unit<V, A>) -> Result<()> {
         let (lane, total, video_pts) = match self.reserve_unit(&unit) {
             Ok(reserved) => reserved,
             Err(error) => {
@@ -853,20 +851,17 @@ where
 
     /// Checks a unit against the feed limits and reserves its places: its lane, the
     /// feed bytes with it, and a video unit's presentation tick.
-    fn reserve_unit(
-        &mut self,
-        unit: &Unit<V::Unit, A::Unit>,
-    ) -> Result<(Lane, usize, Option<i64>)> {
+    fn reserve_unit(&mut self, unit: &Unit<V, A>) -> Result<(Lane, usize, Option<i64>)> {
         let (lane, bytes, video_pts) = match unit {
             Unit::Video(unit) => (
                 Lane::Video,
-                V::unit_bytes(unit),
+                unit.bytes(),
                 Some(
                     unit.pts90()
                         .ok_or(Error::Unsupported("HLS video picture without PTS"))?,
                 ),
             ),
-            Unit::Audio(frame) => (Lane::Audio, A::unit_bytes(frame), None),
+            Unit::Audio(frame) => (Lane::Audio, frame.bytes(), None),
         };
         let total = self.feed_bytes.checked_add(bytes).ok_or(Error::Overflow)?;
         if total > self.limits.maximum_feed_bytes {
