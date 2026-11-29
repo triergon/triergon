@@ -188,33 +188,43 @@ impl Source for ByteSource {
 /// when it drops.
 #[derive(Debug)]
 pub struct SourceOwner<S: Source> {
-    source: Option<S>,
-    aborted: bool,
+    source: Ownership<S>,
+}
+
+#[derive(Debug)]
+enum Ownership<S> {
+    Open(S),
+    Aborted(S),
+    Closed,
 }
 
 impl<S: Source> SourceOwner<S> {
     /// Takes ownership of `source`.
     pub fn new(source: S) -> Self {
         Self {
-            source: Some(source),
-            aborted: false,
+            source: Ownership::Open(source),
         }
     }
     /// The same ownership over `map(source)`; `Closed` after an abort.
     pub fn map<T: Source>(mut self, map: impl FnOnce(S) -> T) -> Result<SourceOwner<T>> {
-        if self.aborted {
-            return Err(Error::Closed);
+        match std::mem::replace(&mut self.source, Ownership::Closed) {
+            Ownership::Open(source) => Ok(SourceOwner::new(map(source))),
+            state => {
+                self.source = state;
+                Err(Error::Closed)
+            }
         }
-        let source = self.source.take().ok_or(Error::Closed)?;
-        Ok(SourceOwner::new(map(source)))
     }
     /// The source, until it is closed.
     pub fn source_mut(&mut self) -> Option<&mut S> {
-        self.source.as_mut()
+        match &mut self.source {
+            Ownership::Open(source) | Ownership::Aborted(source) => Some(source),
+            Ownership::Closed => None,
+        }
     }
     /// Invalidates an outstanding range operation of the source.
     pub fn invalidate(&mut self) {
-        if let Some(s) = self.source.as_mut() {
+        if let Some(s) = self.source_mut() {
             s.invalidate();
         }
     }
@@ -232,26 +242,31 @@ impl<S: Source> SourceOwner<S> {
         if work.remaining() == 0 {
             return Ok(SourceReply::Pending);
         }
-        self.source
-            .as_mut()
+        self.source_mut()
             .ok_or(Error::Closed)?
             .poll(request, work, cancel)
     }
     /// Aborts the source, once.
     pub fn abort(&mut self) {
-        if !self.aborted {
-            if let Some(s) = self.source.as_mut() {
-                s.abort();
+        self.source = match std::mem::replace(&mut self.source, Ownership::Closed) {
+            Ownership::Open(mut source) => {
+                source.abort();
+                Ownership::Aborted(source)
             }
-            self.aborted = true;
-        }
+            state => state,
+        };
     }
     /// Aborts, then closes the source, once.
     pub fn close(&mut self) {
-        self.abort();
-        if let Some(mut s) = self.source.take() {
-            s.close();
-        }
+        let mut source = match std::mem::replace(&mut self.source, Ownership::Closed) {
+            Ownership::Open(mut source) => {
+                source.abort();
+                source
+            }
+            Ownership::Aborted(source) => source,
+            Ownership::Closed => return,
+        };
+        source.close();
     }
 }
 
