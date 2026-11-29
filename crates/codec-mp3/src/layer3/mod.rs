@@ -37,13 +37,6 @@ struct Reservoir {
 }
 
 impl Reservoir {
-    fn new() -> Reservoir {
-        Reservoir {
-            bytes: [0; MAX_BACKSTEP + MAX_FRAME],
-            held: 0,
-        }
-    }
-
     /// Append the current frame's main data, which starts `backstep` bytes before it.
     /// Returns where the main data lies in [`Reservoir::bytes`] and how many of its
     /// first bits the stream has not supplied: at its start, or after a reset, a frame
@@ -94,7 +87,10 @@ impl Layer3 {
             lines: 0,
         };
         Layer3 {
-            reservoir: Reservoir::new(),
+            reservoir: Reservoir {
+                bytes: [0; MAX_BACKSTEP + MAX_FRAME],
+                held: 0,
+            },
             channels: [channel(), channel()],
             subbands: [[0.0; 18]; 32],
         }
@@ -105,7 +101,7 @@ impl Layer3 {
     pub(crate) fn reset(&mut self) {
         self.reservoir.held = 0;
         for channel in &mut self.channels {
-            channel.hybrid.reset();
+            channel.hybrid = Hybrid::default();
         }
     }
 

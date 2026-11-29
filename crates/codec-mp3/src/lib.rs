@@ -140,7 +140,13 @@ impl Decoder {
         let frame = &au[..length.min(au.len())];
         let state: &mut State = match &mut self.state {
             Some(state) => state,
-            slot => slot.insert(Charged::boxed(&self.budget, State::new())?),
+            slot => slot.insert(Charged::boxed(
+                &self.budget,
+                State {
+                    synthesis: [Synthesis::default(), Synthesis::default()],
+                    layer3: Layer3::new(),
+                },
+            )?),
         };
         let channels = usize::from(header.channels());
         let samples = header.samples_per_frame() as usize;
@@ -190,14 +196,5 @@ impl AudioDecoder for Decoder {
 
     fn reset(&mut self) {
         Decoder::reset(self);
-    }
-}
-
-impl State {
-    fn new() -> State {
-        State {
-            synthesis: [Synthesis::default(), Synthesis::default()],
-            layer3: Layer3::new(),
-        }
     }
 }

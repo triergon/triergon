@@ -72,24 +72,12 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
 });
 
 /// The overlap of one channel between granules.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Hybrid {
     overlap: [[f32; SUBBAND]; 32],
 }
 
-impl Default for Hybrid {
-    fn default() -> Self {
-        Hybrid {
-            overlap: [[0.0; SUBBAND]; 32],
-        }
-    }
-}
-
 impl Hybrid {
-    pub(crate) fn reset(&mut self) {
-        *self = Hybrid::default();
-    }
-
     /// Transform the requantized, stereo-processed spectrum `xr` of one granule, whose
     /// lines from `lines` on are +0, into the 18 time samples of each of the 32
     /// subbands. `xr` is used as scratch.
