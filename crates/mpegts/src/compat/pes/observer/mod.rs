@@ -1172,6 +1172,33 @@ mod tests {
         assert!(observer.spans.is_empty());
     }
 
+    fn assert_full_carrier_body(
+        span: &DemuxSpan,
+        payload: &Bytes,
+        context: SourceContext,
+        count: usize,
+    ) {
+        assert!(span.backing_bytes().shares_storage_with(payload));
+        assert_eq!(span.as_ref(), &payload.as_ref()[9..9 + count]);
+        assert_eq!(span.context, context);
+        assert_eq!(
+            span.source,
+            SourceRange {
+                entity: SourceId(1),
+                offset: 577,
+                bytes: count,
+            }
+        );
+        assert_eq!(
+            span.transport,
+            SourceRange {
+                entity: SourceId(1),
+                offset: 564,
+                bytes: TS188_BYTES,
+            }
+        );
+    }
+
     #[test]
     fn completed_body_moves_its_view_but_keeps_pending_until_the_same_poll_boundary() {
         let (mut observer, payload, context) = pending_body(0);
@@ -1201,26 +1228,8 @@ mod tests {
         let [span] = observer.spans.as_slice() else {
             panic!("expected one admitted span")
         };
-        assert!(span.backing_bytes().shares_storage_with(&payload));
+        assert_full_carrier_body(span, &payload, context, 175);
         assert_eq!(span.as_ref().as_ptr(), payload.as_ref()[9..].as_ptr());
-        assert_eq!(span.as_ref(), &payload.as_ref()[9..]);
-        assert_eq!(span.context, context);
-        assert_eq!(
-            span.source,
-            SourceRange {
-                entity: SourceId(1),
-                offset: 577,
-                bytes: 175
-            }
-        );
-        assert_eq!(
-            span.transport,
-            SourceRange {
-                entity: SourceId(1),
-                offset: 564,
-                bytes: TS188_BYTES
-            }
-        );
         assert!(matches!(
             observer.poll(&mut WorkBudget::new(0), &cancel).unwrap(),
             AssemblyStep::Yield
@@ -1358,25 +1367,7 @@ mod tests {
             let [span] = packet.spans.as_slice() else {
                 panic!("expected one finite body span")
             };
-            assert_eq!(span.as_ref(), &payload.as_ref()[9..9 + count]);
-            assert!(span.backing_bytes().shares_storage_with(&payload));
-            assert_eq!(
-                span.source,
-                SourceRange {
-                    entity: SourceId(1),
-                    offset: 577,
-                    bytes: count
-                }
-            );
-            assert_eq!(
-                span.transport,
-                SourceRange {
-                    entity: SourceId(1),
-                    offset: 564,
-                    bytes: TS188_BYTES
-                }
-            );
-            assert_eq!(span.context, context);
+            assert_full_carrier_body(span, &payload, context, count);
             assert!(observer.pending.is_none());
         }
     }
@@ -1384,45 +1375,11 @@ mod tests {
     #[test]
     fn finite_body_reserves_only_the_received_span() {
         let pool = Budget::new(8192).unwrap();
-        let entity = SourceId(1);
-        let epochs = SourceEpochs {
-            configuration: 0,
-            clock: 0,
-        };
-        let mut observer = DemuxObserver::new_registered(
-            DemuxScope {
-                program: 1,
-                pid: 256,
-                stream_type: stream_type::H264,
-                stream_id: stream_id::VIDEO_FIRST,
-                entity,
-                epochs,
-            },
-            RegisteredCarriage::Avc,
-            pool.clone(),
-            ParseLimits::default(),
-        )
-        .unwrap();
+        let (mut observer, mut context) = body_observer(&pool);
         let length = (3 + 5 * PLAIN_PAYLOAD_BYTES) as u16;
-        let [hi, lo] = length.to_be_bytes();
-        let mut raw = [0xff; TS188_BYTES];
-        raw[..13].copy_from_slice(&[0x47, 0x41, 0, 0x10, 0, 0, 1, 0xe0, hi, lo, 0x80, 0, 0]);
-        let mut carrier = crate::transport::parse_transport(
-            Bytes::copy_from_slice(&pool, &raw).unwrap(),
-            crate::PacketFormat::Ts188,
-            0,
-        )
-        .unwrap();
-        carrier.source_id = Some(entity);
+        context.source_event_ordinal = 0;
         observer
-            .push(
-                carrier,
-                SourceContext {
-                    source_event_ordinal: 0,
-                    epochs,
-                    byte_run_epoch: None,
-                },
-            )
+            .push(body_carrier(&pool, length, 0, 0), context)
             .unwrap();
         assert!(matches!(
             observer
