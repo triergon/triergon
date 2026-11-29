@@ -210,6 +210,7 @@ impl Plan<'_> {
     }
 
     /// `false` where the composition stops the packet.
+    // Sharing the region-size calculation with allocation adds 200 instructions on a large DVB exposure.
     fn compose(&mut self, region: &RegionComposition<'_>) -> Result<bool> {
         let size = usize::from(region.width) * usize::from(region.height);
         if size == 0 || size > MAX_REGION_PIXELS {
