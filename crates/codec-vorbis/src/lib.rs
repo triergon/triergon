@@ -61,21 +61,18 @@ impl Default for Limits {
 }
 
 /// The floor one channel decoded in the current packet.
-#[derive(Clone, Copy, Debug)]
-enum Curve {
-    /// No energy: the channel's output is zero.
-    Unused,
-    /// Floor 0 with this amplitude and the channel's `coefficients`.
-    Lsp(u64),
-    /// Floor 1 with the channel's `points`.
-    Linear,
-}
-
 #[derive(Clone, Debug)]
-struct ChannelFloor {
-    curve: Curve,
-    points: Points,
-    coefficients: Coefficients,
+#[expect(
+    clippy::large_enum_variant,
+    reason = "preallocated scratch avoids packet allocations"
+)]
+enum ChannelFloor {
+    Unused,
+    Lsp {
+        amplitude: u64,
+        coefficients: Coefficients,
+    },
+    Linear(Points),
 }
 
 /// A Vorbis I decoder.
@@ -189,11 +186,6 @@ impl Decoder {
             Imdct::new(blocksizes[0], IMDCT_SCALE, budget)?,
             Imdct::new(blocksizes[1], IMDCT_SCALE, budget)?,
         ];
-        let floor = ChannelFloor {
-            curve: Curve::Unused,
-            points: [0; floor1::MAX_POINTS],
-            coefficients: [0.0; floor0::MAX_ORDER],
-        };
         let interleaves = setup.residues.iter().any(residue::Residue::interleaves);
         let classes = setup
             .residues
@@ -210,7 +202,7 @@ impl Decoder {
             slopes: Slopes::new(blocksizes, budget)?,
             spectra: Spectra::new(channels, half, budget)?,
             overlap: Spectra::new(channels, half, budget)?,
-            floors: BudgetVec::try_filled(budget, floor, channels)?,
+            floors: BudgetVec::try_filled(budget, ChannelFloor::Unused, channels)?,
             dct: BudgetVec::try_filled(budget, 0.0, half)?,
             scratch: residue::Scratch {
                 interleaved: BudgetVec::try_filled(
@@ -275,7 +267,7 @@ impl Decoder {
         let floors_read = decode_floors(setup, mapping, r, floors);
         if r.overrun() && self.policy == Policy::Specification {
             for floor in floors.iter_mut() {
-                floor.curve = Curve::Unused;
+                *floor = ChannelFloor::Unused;
             }
             self.synthesize(block, out).inspect_err(|_| out.clear())?;
             return Ok(Concealment::INPUT_TRUNCATED);
@@ -367,7 +359,7 @@ impl Decoder {
                 (&saved[..len], self.slopes.between(previous, block))
             });
             let out = &mut out.planes[usize::from(plane)];
-            if matches!(floor.curve, Curve::Unused) {
+            if matches!(floor, ChannelFloor::Unused) {
                 if let Some((previous, slope)) = lapped {
                     fade_out(previous, slope, out);
                 }
@@ -403,16 +395,23 @@ fn decode_floors(
 ) -> Result<(), DecodeError> {
     for (floor, &submap) in floors.iter_mut().zip(mapping.mux.iter()) {
         let number = mapping.submaps[usize::from(submap)].floor;
-        floor.curve = match &setup.floors[usize::from(number)] {
-            Floor::Lsp(lsp) => match lsp.decode(r, &setup.codebooks, &mut floor.coefficients)? {
-                Some(amplitude) => Curve::Lsp(amplitude),
-                None => Curve::Unused,
-            },
+        *floor = match &setup.floors[usize::from(number)] {
+            Floor::Lsp(lsp) => {
+                let mut coefficients = [0.0; floor0::MAX_ORDER];
+                match lsp.decode(r, &setup.codebooks, &mut coefficients)? {
+                    Some(amplitude) => ChannelFloor::Lsp {
+                        amplitude,
+                        coefficients,
+                    },
+                    None => ChannelFloor::Unused,
+                }
+            }
             Floor::Linear(linear) => {
-                if linear.decode(r, &setup.codebooks, &mut floor.points) {
-                    Curve::Linear
+                let mut points = [0; floor1::MAX_POINTS];
+                if linear.decode(r, &setup.codebooks, &mut points) {
+                    ChannelFloor::Linear(points)
                 } else {
-                    Curve::Unused
+                    ChannelFloor::Unused
                 }
             }
         };
@@ -434,7 +433,7 @@ fn decode_residues<const ZERO_EXTEND: bool>(
 ) -> usize {
     let mut coded = [false; ChannelLayout::CAPACITY];
     for (coded, floor) in coded.iter_mut().zip(floors) {
-        *coded = !matches!(floor.curve, Curve::Unused);
+        *coded = !matches!(floor, ChannelFloor::Unused);
     }
     for step in mapping.coupling.iter() {
         let (m, a) = (usize::from(step.magnitude), usize::from(step.angle));
@@ -499,11 +498,17 @@ fn apply_floors(
     for ((spectrum, floor), &submap) in spectra.channels_mut().zip(floors).zip(mapping.mux.iter()) {
         let spectrum = &mut spectrum[..coded];
         let number = mapping.submaps[usize::from(submap)].floor;
-        match (floor.curve, &setup.floors[usize::from(number)]) {
-            (Curve::Lsp(amplitude), Floor::Lsp(lsp)) => {
-                lsp.apply(block, amplitude, &floor.coefficients, spectrum);
+        match (floor, &setup.floors[usize::from(number)]) {
+            (
+                ChannelFloor::Lsp {
+                    amplitude,
+                    coefficients,
+                },
+                Floor::Lsp(lsp),
+            ) => {
+                lsp.apply(block, *amplitude, coefficients, spectrum);
             }
-            (Curve::Linear, Floor::Linear(linear)) => linear.apply(&floor.points, spectrum),
+            (ChannelFloor::Linear(points), Floor::Linear(linear)) => linear.apply(points, spectrum),
             _ => spectrum.fill(0.0),
         }
     }

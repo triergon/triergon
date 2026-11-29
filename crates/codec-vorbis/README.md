@@ -74,7 +74,8 @@ layout holds) at any sample rate.
 - Memory: everything the stream sizes is charged to the decoder's budget before it is
   allocated (`Limits::live_storage_bytes`, 32 MiB by default): the setup header's
   codebook, floor, residue and mapping tables, the per-channel spectrum, overlap and
-  floor buffers, the window slopes, the transform tables and the output frame. A refused
+  floor buffers, the window slopes, the transform tables and the output frame. Each
+  channel reserves one reusable buffer large enough for either floor type. A refused
   charge is `DecodeError::Budget` and, for the output frame, leaves the decoder as it
   was. 93 channels of 8192-sample blocks need about 7 MiB of buffers. Nothing is
   allocated per packet.
