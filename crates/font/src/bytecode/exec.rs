@@ -248,6 +248,13 @@ struct Frame {
     remaining: i32,
 }
 
+/// What a DELTA instruction adjusts.
+#[derive(Clone, Copy)]
+enum DeltaTarget {
+    Point,
+    ControlValue,
+}
+
 /// The destination and input unit of a value-writing instruction.
 enum ValueWrite {
     Storage,
@@ -874,12 +881,17 @@ impl Machine<'_> {
                 let v = self.pop();
                 self.push_value(i32::from(v == 0))?;
             }
-            0x5D | 0x71 | 0x72 => self.delta_points(match op {
-                0x5D => 0,
-                0x71 => 16,
-                _ => 32,
-            })?,
-            0x73..=0x75 => self.delta_control_values(op)?,
+            0x5D | 0x71 | 0x72 => {
+                let range = match op {
+                    0x5D => 0,
+                    0x71 => 16,
+                    _ => 32,
+                };
+                self.delta_pairs(DeltaTarget::Point, range)?;
+            }
+            0x73..=0x75 => {
+                self.delta_pairs(DeltaTarget::ControlValue, i32::from(op - 0x73) * 16)?
+            }
             // Observed: the delta base keeps the low 16 bits of SDB's value,
             // and an SDS outside 0 to 6 is an error (`delta-base-extremes`,
             // `delta-base-wide`, `delta-shift`).
@@ -968,25 +980,6 @@ impl Machine<'_> {
             let zone = self.zone_mut(2);
             zone.original.as_mut_slice()[point] = zone.current.as_slice()[point];
         }
-    }
-
-    fn delta_control_values(&mut self, op: u8) -> Run {
-        let range = i32::from(op - 0x73) * 16;
-        let n = self.pop();
-        for _ in 0..n.max(0) {
-            if self.stack.len() < 2 {
-                break;
-            }
-            let c = self.pop();
-            let arg = self.pop();
-            let amount = self.delta(arg, range);
-            let slot = usize::try_from(c).ok().and_then(|c| self.cvt.get_mut(c));
-            if let (Some(amount), Some(slot)) = (amount, slot) {
-                *slot = slot.wrapping_add(amount);
-            }
-            self.charge(1)?;
-        }
-        Ok(())
     }
 
     fn flip_points(&mut self) -> Run {
@@ -1351,24 +1344,31 @@ impl Machine<'_> {
         Ok(())
     }
 
-    fn delta_points(&mut self, range: i32) -> Run {
-        let n = self.pop();
-        // Observed: a DELTA instruction stops at the first pair the stack no
-        // longer holds (`stack-underflow`).
-        for _ in 0..n.max(0) {
+    fn delta_pairs(&mut self, target: DeltaTarget, range: i32) -> Run {
+        let count = self.pop();
+        // A DELTA instruction stops at the first pair the stack no longer holds.
+        for _ in 0..count.max(0) {
             if self.stack.len() < 2 {
                 break;
             }
-            let p = self.pop_point(0);
-            let arg = self.pop();
             self.charge(1)?;
-            let (Some(p), Some(amount)) = (p, self.delta(arg, range)) else {
+            let index = self.pop();
+            let arg = self.pop();
+            let (Ok(index), Some(amount)) = (usize::try_from(index), self.delta(arg, range)) else {
                 continue;
             };
-            if self.untouched_simple(0, p) {
-                continue;
+            match target {
+                DeltaTarget::Point => {
+                    if index < self.zone(0).len() && !self.untouched_simple(0, index) {
+                        self.move_point(0, index, amount, true);
+                    }
+                }
+                DeltaTarget::ControlValue => {
+                    if let Some(value) = self.cvt.get_mut(index) {
+                        *value = value.wrapping_add(amount);
+                    }
+                }
             }
-            self.move_point(0, p, amount, true);
         }
         Ok(())
     }
