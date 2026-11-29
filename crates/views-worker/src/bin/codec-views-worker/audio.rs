@@ -1,9 +1,13 @@
-use std::{ffi::OsString, io::Write, sync::atomic::AtomicBool};
+use std::{
+    ffi::OsString,
+    io::{Read, Write},
+    sync::atomic::AtomicBool,
+};
 
 use triergon::framing::ac3 as framing;
 use triergon::{
-    Budget, Bytes, ContainerReader, Error, InputWindow, MediaKind, PacketInfo, SourceCapabilities,
-    SourceId, Step, WorkBudget, open, run_build,
+    AnyReader, Blocking, Budget, Bytes, ContainerReader, Error, InputWindow, MediaKind, PacketInfo,
+    SourceCapabilities, SourceFormat, SourceId, Step, WorkBudget, open, run_build,
 };
 use triergon_codec::{AudioFrame, DownmixLevels, SurroundEncoding, native_order, vorbis_order};
 use triergon_codec_ac3::{self as ac3, DownmixInfo, DownmixType, FrameInfo, Syntax};
@@ -34,7 +38,8 @@ pub(super) fn operation<'a>(
                 Some("aac") => Lane::Aac,
                 Some("ac3" | "eac3") => Lane::Ac3,
                 Some("dts") => Lane::Dts,
-                Some("flac" | "mp1" | "mp2" | "mp3" | "opus" | "vorbis") => Lane::File,
+                Some("mp1" | "mp2" | "mp3") => Lane::File(Some(SourceFormat::MpegAudio)),
+                Some("flac" | "opus" | "vorbis") => Lane::File(None),
                 _ => return Err("unknown audio layout lane".into()),
             };
             Ok(audio_operation(input, lane))
@@ -118,7 +123,7 @@ enum Lane {
     Ac3,
     Aac,
     Dts,
-    File,
+    File(Option<SourceFormat>),
 }
 
 fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
@@ -194,7 +199,7 @@ fn audio_operation(input: &[u8], lane: Lane) -> Operation<'_> {
                         audio_frames(input, dts_extent, decode)?;
                     }
                 }
-                Lane::File => file_layouts(input, &mut frame, work, &mut trace)?,
+                Lane::File(format) => file_layouts(input, format, &mut frame, work, &mut trace)?,
             }
             Ok(())
         }),
@@ -227,12 +232,32 @@ fn audio_frames(
 
 fn file_layouts(
     input: &[u8],
+    format: Option<SourceFormat>,
     frame: &mut AudioFrame,
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
 ) -> Result<(), String> {
     let pool = Budget::new(256 << 20).map_err(|error| error.to_string())?;
-    let mut input = match open(input, &pool) {
+    if let Some(format) = format {
+        let capabilities = SourceCapabilities {
+            length: None,
+            random_access: false,
+        };
+        let reader = AnyReader::of(format, &pool, SourceId(1), capabilities)
+            .map(|reader| Blocking::sequential(reader, input, &pool));
+        read_file_layouts(reader, frame, work, trace)
+    } else {
+        read_file_layouts(open(input, &pool), frame, work, trace)
+    }
+}
+
+fn read_file_layouts(
+    input: Result<Blocking<AnyReader, impl Read>, Error>,
+    frame: &mut AudioFrame,
+    work: &mut Totals,
+    trace: &mut Option<&mut dyn Write>,
+) -> Result<(), String> {
+    let mut input = match input {
         Ok(input) => input,
         Err(error) => return views_worker::refusal(work, trace, &[], error),
     };
