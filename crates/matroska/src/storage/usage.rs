@@ -210,13 +210,11 @@ impl Pressure {
             // Every accumulated term is an unavoidable owner at the rejected
             // allocation point. An early proof cannot become false after more
             // deduplicated nonnegative terms are visited.
-            if self
+            let required = self
                 .total
                 .checked_add(self.requested)
-                .is_none_or(|total| total > pool.limit())
-            {
-                return Err(Error::Policy("operation retained storage"));
-            }
+                .ok_or(Error::Overflow)?;
+            crate::step::check_byte_limit(required, pool.limit())?;
             if self.index == graph.storage_slots()? {
                 let available = pool.available();
                 return Ok(if available >= self.requested {

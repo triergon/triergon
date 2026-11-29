@@ -44,7 +44,9 @@ fn exact_floor(reader: &Reader, adapter: usize) {
                     done = true;
                     break;
                 }
-                Err(Error::Policy("operation retained storage")) => {
+                Err(Error::Limit { requested, maximum })
+                    if maximum == reader.budget().limit() && requested > maximum =>
+                {
                     assert!(
                         permanent,
                         "owner counted more than once (adapter capacity {adapter})"

@@ -164,7 +164,9 @@ Element admission, header restoration, decoded block capacity, track parsing,
 track extensions and HDR10+ payload checks report byte excesses as
 `Error::Limit` with the requested and maximum counts. Catalogue storage,
 counts, nesting and scan work report named `Error::Policy` bounds. The pool returns
-`Error::Limit` for a storage request it can never grant. Both errors are
+`Error::Limit` for a storage request it can never grant. The reader also
+reports `Limit` when the storage it must retain and the requested allocation
+together exceed the pool limit. Both errors are
 permanent for the input. Output that
 fits once the caller drops retained packets is `Step::Backpressure` from `Reader::step`
 (`Error::Backpressure` from `BlockingReader`) and is retryable.

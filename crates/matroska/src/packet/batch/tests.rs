@@ -41,7 +41,11 @@ fn assert_owners_visible(job: &PacketBatchJob, pool: &Budget) {
         assert!(work.spent() <= 1);
         match step {
             Ok(ParseStep::Yield) => (),
-            Err(Error::Policy("operation retained storage")) => return,
+            Err(Error::Limit { requested, maximum })
+                if maximum == pool.limit() && requested > maximum =>
+            {
+                return;
+            }
             other => panic!("an owned allocation escaped the graph: {other:?}"),
         }
     }

@@ -26,7 +26,7 @@ fn a_source_only_owner_is_an_unavoidable_limit_not_caller_backpressure() {
     }
     assert!(matches!(
         result,
-        Err(Error::Policy("operation retained storage"))
+        Err(Error::Limit { requested, maximum }) if requested == limit + 1 && maximum == limit
     ));
 }
 

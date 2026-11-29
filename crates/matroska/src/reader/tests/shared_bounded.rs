@@ -430,7 +430,9 @@ fn shared_bounded_real_typed_owner_graph_deduplicates_input_and_packet_parent() 
                     done = true;
                     break;
                 }
-                Err(Error::Policy("operation retained storage")) => {
+                Err(Error::Limit { requested, maximum })
+                    if maximum == pool.limit() && requested > maximum =>
+                {
                     assert_eq!(extra, 1, "double-counted shared parent");
                     done = true;
                     break;

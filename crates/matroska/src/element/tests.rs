@@ -483,7 +483,9 @@ fn complete_leaf_waits_for_work_accounts_its_owner_and_observes_cancel() {
                     done = true;
                     break;
                 }
-                Err(Error::Policy("operation retained storage")) => {
+                Err(Error::Limit { requested, maximum })
+                    if maximum == pool.limit() && requested > maximum =>
+                {
                     assert!(permanent);
                     done = true;
                     break;

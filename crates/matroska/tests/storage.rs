@@ -421,17 +421,16 @@ fn an_atomic_frame_larger_than_its_own_pool_minimum_is_a_permanent_limit_not_an_
                 }
             }
             Ok(Step::Backpressure(_)) => pressure += 1,
-            Err(Error::Policy(message)) => {
-                limit = Some(message);
+            Err(Error::Limit { requested, maximum }) => {
+                limit = Some((requested, maximum));
                 break;
             }
             other => panic!("valid compressed source must retain failure distinctions: {other:?}"),
         }
         assert!(work.spent() <= 64);
     }
-    assert_eq!(
-        limit,
-        Some("operation retained storage"),
+    assert!(
+        matches!(limit, Some((requested, maximum)) if maximum == pool.limit() && requested > maximum),
         "no caller retains a packet/configuration or reservation; repeated own-storage pressure ({pressure} polls) must be permanent"
     );
 }
