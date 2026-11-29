@@ -108,6 +108,30 @@ impl CuesJob {
         }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
+    #[inline]
+    fn position(&self) -> Result<Position> {
+        let track = self.fields[0]
+            .filter(|n| *n != 0)
+            .required("missing CueTrack")?;
+        let cluster = self
+            .segment
+            .checked_add(self.fields[1].required("missing CueClusterPosition")?)
+            .ok_or(Error::Overflow)?;
+        if self.segment_end.is_some_and(|end| cluster >= end) {
+            return Err(Error::Invalid("CueClusterPosition outside Segment"));
+        }
+        if self.fields[3] == Some(0) {
+            return Err(Error::Invalid("zero CueBlockNumber"));
+        }
+        Ok(Position {
+            track,
+            cluster,
+            relative: self.fields[2],
+            block: self.fields[3],
+            codec_state: self.fields[4].unwrap_or(0),
+        })
+    }
+
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -184,27 +208,9 @@ impl CuesJob {
                             }
                         }
                         ChildStep::End => {
-                            let track = self.fields[0]
-                                .filter(|n| *n != 0)
-                                .required("missing CueTrack")?;
-                            let cluster = self
-                                .segment
-                                .checked_add(self.fields[1].required("missing CueClusterPosition")?)
-                                .ok_or(Error::Overflow)?;
-                            if self.segment_end.is_some_and(|end| cluster >= end) {
-                                return Err(Error::Invalid("CueClusterPosition outside Segment"));
-                            }
-                            if self.fields[3] == Some(0) {
-                                return Err(Error::Invalid("zero CueBlockNumber"));
-                            }
-                            self.positions.push(Position {
-                                track,
-                                cluster,
-                                relative: self.fields[2],
-                                block: self.fields[3],
-                                codec_state: self.fields[4].unwrap_or(0),
-                            })?;
-                            self.phase = Phase::PositionAppend(*point);
+                            let point = *point;
+                            self.positions.push(self.position()?)?;
+                            self.phase = Phase::PositionAppend(point);
                         }
                     }
                 }
