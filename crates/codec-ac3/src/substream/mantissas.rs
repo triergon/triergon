@@ -127,18 +127,14 @@ impl Substream {
         rng: &mut Rng,
         noise: NoiseMode,
     ) {
-        let dither_after_transform = !self.reference_compat && ch != CPL;
+        let specification = !self.reference_compat;
         if self.aht[ch] == Aht::Pending {
-            let input_noise = if dither_after_transform {
-                NoiseMode::Off
-            } else {
-                noise
-            };
+            let input_noise = if specification { NoiseMode::Off } else { noise };
             self.read_aht_channel(br, ch, rng, input_noise);
             self.aht[ch] = Aht::Ready;
         }
         self.apply_aht(ch, blk);
-        if dither_after_transform && ch < CPL && self.dithflag[ch] && noise == NoiseMode::Normal {
+        if specification && ch < CPL && self.dithflag[ch] && noise == NoiseMode::Normal {
             self.dither_aht_bins(ch, rng);
         }
     }

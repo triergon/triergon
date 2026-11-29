@@ -107,9 +107,10 @@ for compatible playback and comparisons.
 - Downmix levels come from the last syncframe, using main-body levels for AC-3.
 - Unsupported enhanced coupling uses block-repeat concealment.
 
-In specification mode, independent full-bandwidth channels use each block's
-dither flag for zero-bit AHT bins. The reference policy and coupling fill such
-bins before the inverse transform independently of that flag. Coupling delta
+In specification mode, each full-bandwidth channel uses the block’s dither
+flag for zero-bit mantissas. Coupled channels dither independently after
+decoupling, and AHT channels dither after the inverse AHT. The reference
+policy fills zero-bit AHT bins before the inverse transform. Coupling delta
 bit-allocation offsets count from the first coupling band (A/52 5.4.3.51).
 
 ## Conformance

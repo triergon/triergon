@@ -26,47 +26,11 @@ impl Substream {
             };
         }
         top[LFE] = 7;
-        // Decoupling (7.4.3).
         if self.cplinu {
-            let begf = self.cplbegf as usize;
-            let shared_noise = rng.compatible();
-            for ch in 0..nfch {
-                if !self.chincpl[ch] {
-                    continue;
-                }
-                let dith =
-                    self.dithflag[ch] && noise == NoiseMode::Normal && !self.aht[CPL].enabled();
-                for sb in 0..self.coupling.subbands {
-                    let bnd = self.cpl_sb_band[sb] as usize;
-                    let co = i64::from(self.coupling.coordinates[ch][bnd]);
-                    // Phase flags negate after the coordinate product (matters for the
-                    // rounding of the Q23 result; matches FFmpeg 9.0.2).
-                    let flip = ch == 1
-                        && self.audio_coding_mode == AudioCodingMode::Stereo
-                        && self.phsflginu
-                        && self.phsflg[bnd];
-                    let lo = (begf + sb) * 12 + 37;
-                    for bin in lo..lo + 12 {
-                        let v = if self.bap[CPL][bin] != 0 {
-                            self.icoef[CPL][bin]
-                        } else if shared_noise {
-                            if self.dithflag[ch] {
-                                self.icoef[CPL][bin]
-                            } else {
-                                0
-                            }
-                        } else if self.aht[CPL].enabled() {
-                            self.icoef[CPL][bin]
-                        } else if dith {
-                            rng.dither_q23() >> self.exps[CPL][bin]
-                        } else {
-                            0
-                        };
-                        // 8 * v * cplco rounded down: Q29 * 8 is a shift by 26.
-                        let p = saturate((i64::from(v) * co) >> 26);
-                        self.icoef[ch][bin] = if flip { -p } else { p };
-                    }
-                }
+            if rng.compatible() {
+                self.decouple::<true>(rng, noise);
+            } else {
+                self.decouple::<false>(rng, noise);
             }
         }
         // Rematrixing (7.5.4), limited to the lower bandwidth of the two channels.
@@ -111,6 +75,43 @@ impl Substream {
                 if self.chinspx[ch] {
                     let end = self.apply_spx(ch, rng, noise);
                     self.coef_end[ch] = self.coef_end[ch].max(end);
+                }
+            }
+        }
+    }
+
+    /// Reconstructs the coupling bands (7.4.3) and dithers unallocated bins (7.3.4).
+    #[inline(always)]
+    fn decouple<const REFERENCE: bool>(&mut self, rng: &mut Rng, noise: NoiseMode) {
+        let begin = self.cplbegf as usize * 12 + 37;
+        for ch in 0..self.nfchans {
+            if !self.chincpl[ch] {
+                continue;
+            }
+            let dither = self.dithflag[ch] && noise == NoiseMode::Normal;
+            for sb in 0..self.coupling.subbands {
+                let band = usize::from(self.cpl_sb_band[sb]);
+                let coordinate = i64::from(self.coupling.coordinates[ch][band]);
+                let flip = ch == 1
+                    && self.audio_coding_mode == AudioCodingMode::Stereo
+                    && self.phsflginu
+                    && self.phsflg[band];
+                let first = begin + sb * 12;
+                for bin in first..first + 12 {
+                    let unallocated = self.bap[CPL][bin] == 0;
+                    let value = if !REFERENCE && unallocated {
+                        if dither {
+                            rng.dither_q23() >> self.exps[CPL][bin]
+                        } else {
+                            0
+                        }
+                    } else if !unallocated || self.dithflag[ch] {
+                        let value = saturate((i64::from(self.icoef[CPL][bin]) * coordinate) >> 26);
+                        if flip { -value } else { value }
+                    } else {
+                        0
+                    };
+                    self.icoef[ch][bin] = value;
                 }
             }
         }
@@ -247,3 +248,30 @@ fn saturate(x: i64) -> i32 {
 /// 2^-23: scale of the Q23 coefficient integers.
 const Q23_SCALE: f32 = 1.0 / 8388608.0;
 const SQRT3: f32 = 1.732_050_8;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dither_for_uncoded_coupled_bins_uses_each_channel_flag() {
+        let mut stream = Substream::new();
+        stream.nfchans = 2;
+        stream.chincpl[..2].fill(true);
+        stream.dithflag[0] = true;
+        stream.coupling.subbands = 1;
+        stream.icoef[CPL][37] = 400;
+        let mut rng = Rng::new(false);
+        let first_dither = Rng::new(false).dither_q23();
+        stream.decouple::<false>(&mut rng, NoiseMode::Normal);
+        assert_eq!(stream.icoef[0][37], first_dither);
+        assert_ne!(first_dither, 0);
+        assert_eq!(stream.icoef[1][37], 0);
+        stream.decouple::<false>(&mut rng, NoiseMode::Off);
+        assert_eq!(stream.icoef[0][37], 0);
+        stream.coupling.coordinates[0][0] = 1 << 26;
+        stream.decouple::<true>(&mut Rng::new(true), NoiseMode::Normal);
+        assert_eq!(stream.icoef[0][37], 400);
+        assert_eq!(stream.icoef[1][37], 0);
+    }
+}
