@@ -1,7 +1,7 @@
 //! MP4 AAC access units as ADTS frames: an [`AacBridge`] is bound to one track and
 //! configuration revision of a plan, with the AudioSpecificConfig the caller read for it.
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Error, Result, SourceId, WorkBudget};
+use triergon_core::{Budget, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
     BuildStep,
     aac::{
@@ -85,32 +85,11 @@ impl AacBridge {
                 "AAC source configuration association changed",
             ));
         }
-        if self.program_pending {
-            return self.program_packet(packet);
-        }
-        let writer = AacAdtsWriter::new(
-            &self.pool,
-            payload_source(&packet),
-            packet.source.payload.clone(),
-            self.parameters,
-            self.maximum,
-        )?;
-        Ok(AacPacketJob {
-            source: packet,
-            writer,
-            program_pending: None,
-        })
-    }
-    /// The job of the frame that carries the program config element, out of the
-    /// per-packet path: it runs once per bridge unless a job is dropped.
-    #[cold]
-    #[inline(never)]
-    fn program_packet(&mut self, packet: Mp4Packet) -> Result<AacPacketJob<'_>> {
-        let payload = match AacProgramElement::from_config(&self.pool, &self.configuration)? {
-            Some(program) => program.prepend(&packet.source.payload)?,
-            None => None,
-        }
-        .unwrap_or_else(|| packet.source.payload.clone());
+        let payload = if self.program_pending {
+            self.program_payload(&packet.source.payload)?
+        } else {
+            packet.source.payload.clone()
+        };
         let writer = AacAdtsWriter::new(
             &self.pool,
             payload_source(&packet),
@@ -121,8 +100,20 @@ impl AacBridge {
         Ok(AacPacketJob {
             source: packet,
             writer,
-            program_pending: Some(&mut self.program_pending),
+            program_pending: self.program_pending.then_some(&mut self.program_pending),
         })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn program_payload(&self, payload: &Bytes) -> Result<Bytes> {
+        Ok(
+            match AacProgramElement::from_config(&self.pool, &self.configuration)? {
+                Some(program) => program.prepend(payload)?,
+                None => None,
+            }
+            .unwrap_or_else(|| payload.clone()),
+        )
     }
 }
 impl AacPacketJob<'_> {
