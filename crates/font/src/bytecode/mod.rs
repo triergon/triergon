@@ -233,34 +233,26 @@ pub(crate) struct Hinter {
     /// Whether GETINFO reports symmetric rendering at the size.
     symmetric: bool,
     definitions: Box<Definitions>,
-    /// The control values and storage the control value program left; each
-    /// glyph starts from them (observed, `glyph-state`).
-    cvt: BudgetVec<i32>,
-    storage: BudgetVec<i32>,
+    buffers: Buffers,
     state: GraphicsState,
     instruct_control: u8,
-    /// The twilight zone, which keeps what each glyph program leaves in it
-    /// (observed, `twilight`).
-    twilight: Zone,
     stack_limit: usize,
     /// Whether the control value program stopped on an error, which fails
     /// every hinted load at the size (observed, `errors-control-program`,
     /// `sizes-control-program-error`).
     failed: bool,
-    /// Scratch for one glyph: its stack, control values, storage and zone.
-    stack: BudgetVec<i32>,
-    glyph_cvt: BudgetVec<i32>,
-    glyph_storage: BudgetVec<i32>,
-    glyph: Zone,
 }
 
 /// The storage a size's interpreter state lives in. A face keeps it from one
 /// size or request to the next, which fills it again instead of allocating it.
 #[derive(Debug)]
 struct Buffers {
+    /// Control values and storage left by the control program, copied for each glyph.
     cvt: BudgetVec<i32>,
     storage: BudgetVec<i32>,
+    /// The twilight zone also retains what each glyph leaves in it (probe `twilight`).
     twilight: Zone,
+    /// Scratch for one glyph.
     stack: BudgetVec<i32>,
     glyph_cvt: BudgetVec<i32>,
     glyph_storage: BudgetVec<i32>,
@@ -338,42 +330,28 @@ impl Hinter {
             return Err((e, definitions));
         }
         let symmetric = symmetric_rendering(tables.gasp, ppem);
-        let Buffers {
-            cvt,
-            storage,
-            twilight,
-            stack,
-            glyph_cvt,
-            glyph_storage,
-            glyph,
-        } = buffers;
         let mut hinter = Self {
             ppem,
             scale,
             symmetric,
             definitions,
-            cvt,
-            storage,
+            buffers,
             state: GraphicsState::default(),
             instruct_control: 0,
-            twilight,
             stack_limit: profile.stack_limit(),
             failed: false,
-            stack,
-            glyph_cvt,
-            glyph_storage,
-            glyph,
         };
+        let buffers = &mut hinter.buffers;
         let mut machine = Machine {
             code: [tables.programs.font, tables.programs.control, &[]],
-            stack: &mut hinter.stack,
+            stack: &mut buffers.stack,
             stack_limit: hinter.stack_limit,
-            cvt: hinter.cvt.as_mut_slice(),
-            storage: hinter.storage.as_mut_slice(),
+            cvt: buffers.cvt.as_mut_slice(),
+            storage: buffers.storage.as_mut_slice(),
             functions: &mut hinter.definitions.functions,
             instructions: &mut hinter.definitions.instructions,
-            twilight: &mut hinter.twilight,
-            glyph: &mut hinter.glyph,
+            twilight: &mut buffers.twilight,
+            glyph: &mut buffers.glyph,
             state: GraphicsState::default(),
             size: Size {
                 ppem,
@@ -392,7 +370,7 @@ impl Hinter {
                 hinter.failed = !ran;
                 hinter.state = state;
                 hinter.instruct_control = instruct_control;
-                hinter.stack.clear();
+                hinter.buffers.stack.clear();
                 Ok(hinter)
             }
             Err(e) => Err((e, hinter.definitions)),
@@ -402,16 +380,7 @@ impl Hinter {
     /// The face's definitions and the storage of the size, which the next size
     /// fills again.
     fn into_parts(self) -> (Box<Definitions>, Buffers) {
-        let buffers = Buffers {
-            cvt: self.cvt,
-            storage: self.storage,
-            twilight: self.twilight,
-            stack: self.stack,
-            glyph_cvt: self.glyph_cvt,
-            glyph_storage: self.glyph_storage,
-            glyph: self.glyph,
-        };
-        (self.definitions, buffers)
+        (self.definitions, self.buffers)
     }
 
     /// Whether the size's glyphs load: the face's font program or the size's
@@ -468,11 +437,12 @@ impl Hinter {
         // A unit of work for each point, control value and storage location
         // the glyph starts from.
         let points = &outline.points()[base..];
-        let copied = points.len() + self.cvt.len() + self.storage.len();
+        let buffers = &mut self.buffers;
+        let copied = points.len() + buffers.cvt.len() + buffers.storage.len();
         if !work.try_charge(copied as u64) {
             return Err(Error::Policy("TrueType instructions"));
         }
-        let zone = &mut self.glyph;
+        let zone = &mut buffers.glyph;
         zone.clear();
         // A composite's points start where its components left them.
         zone.font_units = units.is_some();
@@ -490,11 +460,14 @@ impl Hinter {
             zone.push(phantoms.current[i], original, u, true)?;
         }
         zone.ends.try_extend_from_slice(ends)?;
-        self.glyph_cvt.clear();
-        self.glyph_cvt.try_extend_from_slice(self.cvt.as_slice())?;
-        self.glyph_storage.clear();
-        self.glyph_storage
-            .try_extend_from_slice(self.storage.as_slice())?;
+        buffers.glyph_cvt.clear();
+        buffers
+            .glyph_cvt
+            .try_extend_from_slice(buffers.cvt.as_slice())?;
+        buffers.glyph_storage.clear();
+        buffers
+            .glyph_storage
+            .try_extend_from_slice(buffers.storage.as_slice())?;
         let state = if self.instruct_control & IGNORE_CONTROL_STATE != 0 {
             GraphicsState::default()
         } else {
@@ -502,14 +475,14 @@ impl Hinter {
         };
         let mut machine = Machine {
             code: [programs.font, programs.control, instructions],
-            stack: &mut self.stack,
+            stack: &mut buffers.stack,
             stack_limit: self.stack_limit,
-            cvt: self.glyph_cvt.as_mut_slice(),
-            storage: self.glyph_storage.as_mut_slice(),
+            cvt: buffers.glyph_cvt.as_mut_slice(),
+            storage: buffers.glyph_storage.as_mut_slice(),
             functions: &mut self.definitions.functions,
             instructions: &mut self.definitions.instructions,
-            twilight: &mut self.twilight,
-            glyph: &mut self.glyph,
+            twilight: &mut buffers.twilight,
+            glyph: &mut buffers.glyph,
             state,
             size: Size {
                 ppem: self.ppem,
@@ -522,10 +495,10 @@ impl Hinter {
             interpolated: [false; 2],
         };
         let result = machine.run(Program::Glyph);
-        self.stack.clear();
+        buffers.stack.clear();
         result?;
         // The phantom points move nothing: the advances stay unhinted.
-        let zone = &self.glyph;
+        let zone = &buffers.glyph;
         let flags = zone.flags.as_slice();
         for (i, p) in outline.points_mut()[base..].iter_mut().enumerate() {
             p.point = zone.current.as_slice()[i];
