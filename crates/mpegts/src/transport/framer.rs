@@ -1,4 +1,4 @@
-//! Format-specific <=192-byte carry, not an I/O cursor/token framework.
+//! Frame 188- and 192-byte transport carriers with a bounded partial packet.
 use crate::transport::carrier::{PlainCarrier, PlainContinuation, TS188_BYTES};
 use crate::transport::{
     RejectedTransport, SYNC, TransportInspection, TransportInspector, TransportPacket,
@@ -91,7 +91,7 @@ pub enum FrameState {
     NeedInput,
     /// The work budget ran out; push the same input again.
     Yield,
-    /// The packet failed; see [`TransportFramer::take_rejection`] for a rejected carrier.
+    /// The packet failed; see [`SliceTransportFramer::take_rejection`] for a rejected carrier.
     Error(Error),
 }
 /// The result of one [`SliceTransportFramer::push`]: how many input bytes it took and what it produced.
@@ -708,68 +708,53 @@ impl SliceTransportFramer {
             if cancel.load(Ordering::Relaxed) {
                 return FrameState::Error(Error::Cancelled);
             }
-            if let Some((held_offset, count)) = framer.push_ack {
+            if let Some((held_offset, _)) = framer.push_ack {
                 if offset != held_offset {
                     return FrameState::Error(Error::Invalid("pending TS input offset"));
                 }
-                return match framer.complete(work, cancel) {
-                    Ok(Some(packet)) => {
-                        consumed = count;
-                        framer.push_ack = None;
-                        FrameState::Packet(packet)
-                    }
-                    Ok(None) => FrameState::Yield,
-                    Err(error) => {
-                        if !crate::retryable(error) {
-                            consumed = count;
-                            framer.push_ack = None;
-                        }
-                        FrameState::Error(error)
-                    }
-                };
-            }
-            if framer.next.is_some_and(|expected| expected != offset) {
-                return FrameState::Error(Error::Invalid("non-contiguous transport input"));
-            }
-            let carry = &mut framer.carry;
-            let missing = framer.format.bytes() - carry.len();
-            if missing != 0 {
-                if input.is_empty() {
-                    return FrameState::NeedInput;
+            } else {
+                if framer.next.is_some_and(|expected| expected != offset) {
+                    return FrameState::Error(Error::Invalid("non-contiguous transport input"));
                 }
-                if work.remaining() == 0 {
-                    return FrameState::Yield;
-                }
-                if carry.capacity() < carry.len() + missing {
-                    if !work.try_charge(1) {
+                let carry = &mut framer.carry;
+                let missing = framer.format.bytes() - carry.len();
+                if missing != 0 {
+                    if input.is_empty() {
+                        return FrameState::NeedInput;
+                    }
+                    if work.remaining() == 0 {
                         return FrameState::Yield;
                     }
-                    if let Err(error) = carry.try_reserve_exact(missing) {
+                    if carry.capacity() < carry.len() + missing {
+                        if !work.try_charge(1) {
+                            return FrameState::Yield;
+                        }
+                        if let Err(error) = carry.try_reserve_exact(missing) {
+                            return FrameState::Error(error);
+                        }
+                    }
+                    let count = work.take(missing.min(input.len()) as u64) as usize;
+                    if count == 0 {
+                        return FrameState::Yield;
+                    }
+                    let Some(next) = offset.checked_add(count as u64) else {
+                        return FrameState::Error(Error::Overflow);
+                    };
+                    if let Err(error) = carry.try_extend_from_slice(&input[..count]) {
                         return FrameState::Error(error);
                     }
+                    if framer.start.is_none() {
+                        framer.start = Some(offset);
+                    }
+                    framer.next = Some(next);
+                    if carry.len() != framer.format.bytes() {
+                        consumed = count;
+                        return FrameState::NeedInput;
+                    }
+                    // Hold acknowledgement of this final chunk until its actual field
+                    // inspection finishes. Retried input is never copied/read again.
+                    framer.push_ack = Some((offset, count));
                 }
-                let count =
-                    usize::try_from(work.take(missing.min(input.len()) as u64)).unwrap_or(0);
-                if count == 0 {
-                    return FrameState::Yield;
-                }
-                let Some(next) = offset.checked_add(count as u64) else {
-                    return FrameState::Error(Error::Overflow);
-                };
-                if let Err(error) = carry.try_extend_from_slice(&input[..count]) {
-                    return FrameState::Error(error);
-                }
-                if framer.start.is_none() {
-                    framer.start = Some(offset);
-                }
-                framer.next = Some(next);
-                if carry.len() != framer.format.bytes() {
-                    consumed = count;
-                    return FrameState::NeedInput;
-                }
-                // Hold acknowledgement of this final chunk until its actual field
-                // inspection finishes. Retried input is never copied/read again.
-                framer.push_ack = Some((offset, count));
             }
             match framer.complete(work, cancel) {
                 Ok(Some(packet)) => {
