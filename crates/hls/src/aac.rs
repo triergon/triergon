@@ -1,6 +1,6 @@
 //! Access units for explicitly selected TS AAC ADTS carriage (PMT stream type
 //! 0x0f). PES boundaries are transport boundaries, even inside an ADTS header.
-use crate::pes::{clock_describes, lane_track, pes_time};
+use crate::pes::{PesRule, admit, clock_describes, pes_time};
 use std::{
     num::NonZeroU32,
     sync::atomic::{AtomicBool, Ordering},
@@ -12,10 +12,8 @@ use triergon_mpegts::compat::pes::{PesInput, SpentLists};
 use triergon_mpegts::{
     AssemblyStep,
     compat::pes::{
-        CompactDemuxPacket, DemuxPacket, DemuxPayloadKind, DemuxTimeView, PayloadCursor,
-        RegisteredCarriage,
+        CompactDemuxPacket, DemuxPacket, DemuxTimeView, PayloadCursor, RegisteredCarriage,
     },
-    pes::stream_id,
     transport::pid,
 };
 use triergon_playback::TrackKey;
@@ -258,24 +256,7 @@ impl HlsAac {
             return Ok(false);
         };
         let packet = packet.facts();
-        if !lane_track(self.config.track, self.config.configuration_epoch, &packet)
-            || packet.stream_id != stream_id::AUDIO_FIRST
-            || packet.source_header.stream_id != packet.stream_id
-        {
-            return Err(Error::Invalid("HLS AAC PES track or configuration"));
-        }
-        if packet.is_corrupt()
-            || packet.payload_kind == DemuxPayloadKind::DeclaredIncomplete
-            || packet.payload_len == 0
-            || packet.empty
-        {
-            return Err(Error::Invalid("HLS AAC corrupt or empty PES"));
-        }
-        if !packet.payload_budget.same_pool(&self.pool)
-            || !packet.header_budget.same_pool(&self.pool)
-        {
-            return Err(Error::ForeignPool);
-        }
+        admit(&self.config, &packet, &self.pool, PesRule::Aac, true)?;
         let clock_epoch = packet.source_epochs.clock;
         let changed_epoch = self.clock_epoch.is_some_and(|epoch| epoch != clock_epoch);
         if changed_epoch && self.prefix_used != 0 {
@@ -557,6 +538,8 @@ mod tests {
     use super::*;
     use crate::pes_fixture::{self, PesFixture};
     use triergon_core::SourceId;
+    use triergon_mpegts::compat::pes::DemuxPayloadKind;
+    use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{
         ParseLimits, SourceEpochs,
         compat::pes::{DemuxObserver, DemuxScope},

@@ -2,7 +2,7 @@
 //! H.222.0 §2.14.1 supplies the delimiter contract. Annex B and the RBSP
 //! prefixes used for active SPS/PPS resolution follow H.264 §7.3 and Annex B.
 
-use crate::pes::{clock_describes, lane_track};
+use crate::pes::{PesRule, admit, clock_describes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
@@ -12,11 +12,10 @@ use triergon_framing::{
 use triergon_mpegts::AssemblyStep;
 use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::compat::pes::{
-    CompactDemuxPacket, DemuxPacket, DemuxPayloadKind, DemuxTimeView, PayloadCursor,
-    RegisteredCarriage,
+    CompactDemuxPacket, DemuxPacket, DemuxTimeView, PayloadCursor, RegisteredCarriage,
 };
 use triergon_mpegts::compat::pes::{PesInput, SpentLists};
-use triergon_mpegts::{pes::stream_id, transport::pid};
+use triergon_mpegts::transport::pid;
 use triergon_playback::TrackKey;
 use triergon_playback::compat::pes::AdmittedCarriage;
 
@@ -358,21 +357,7 @@ impl AvcTsReader {
             return Ok(false);
         };
         let packet = packet.facts();
-        if !lane_track(self.config.track, self.config.configuration_epoch, &packet)
-            || !stream_id::VIDEO.contains(&packet.source_header.stream_id)
-        {
-            return Err(Error::Invalid("AVC TS PES track or configuration"));
-        }
-        if packet.is_corrupt()
-            || packet.payload_kind == DemuxPayloadKind::DeclaredIncomplete
-            || packet.empty
-            || packet.payload_len == 0
-        {
-            return Err(Error::Invalid("AVC TS corrupt or empty PES"));
-        }
-        if !packet.payload_budget.same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
+        admit(&self.config, &packet, &self.pool, PesRule::Avc, true)?;
         let origin = (packet.source_origin.source, packet.source_epochs.clock);
         if self
             .source_clock_epoch

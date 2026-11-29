@@ -5,7 +5,7 @@
 use crate::{
     ELEMENTARY_SOURCE,
     avc::{AvcRaster, AvcTsClock, AvcTsLimits},
-    pes::{clock_describes, lane_track},
+    pes::{PesRule, admit, clock_describes},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
@@ -21,7 +21,6 @@ use triergon_mpegts::compat::pes::PesInput;
 use triergon_mpegts::{
     AssemblyStep,
     compat::pes::{DemuxPacket, DemuxPayloadKind, DemuxSpan, DemuxTimeView, RegisteredCarriage},
-    pes::stream_id,
     transport::pid,
 };
 use triergon_playback::TrackKey;
@@ -255,25 +254,13 @@ impl Active {
             return Ok(false);
         };
         let facts = packet.facts();
-        if !lane_track(self.config.track, self.config.configuration_epoch, &facts)
-            || !stream_id::VIDEO.contains(&packet.stream_id)
-            || packet.source_header.stream_id != packet.stream_id
-        {
-            return Err(Error::Invalid("HLS HEVC PES track or configuration"));
-        }
-        if packet.is_corrupt()
-            || packet.payload_kind == DemuxPayloadKind::DeclaredIncomplete
-            || packet.payload_len == 0
-            || packet.spans.is_empty()
-        {
-            return Err(Error::Invalid("HLS HEVC corrupt or empty PES"));
-        }
-        let pool = self.reader.budget();
-        if !packet.spans.budget().same_pool(pool)
-            || !packet.header_source_ranges.budget().same_pool(pool)
-        {
-            return Err(Error::ForeignPool);
-        }
+        admit(
+            &self.config,
+            &facts,
+            self.reader.budget(),
+            PesRule::Hevc,
+            true,
+        )?;
         let source_epoch = (packet.source_origin.source, packet.source_epochs.clock);
         if self
             .source_epoch
@@ -505,6 +492,7 @@ fn picture_entry(unit: &RawAccessUnit, entry: Entry) -> Result<Entry> {
 mod tests {
     use super::*;
     use crate::pes_fixture::{self, PesFixture};
+    use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{
         ParseLimits, SourceEpochs,
         compat::pes::{DemuxObserver, DemuxScope},

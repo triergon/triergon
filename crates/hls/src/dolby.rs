@@ -1,7 +1,7 @@
 //! Aligned Dolby syncframes for one selected independent HLS TS segment.
 use crate::{
     ELEMENTARY_SOURCE,
-    pes::{clock_describes, lane_track, pes_time},
+    pes::{PesRule, admit, clock_describes, pes_time},
     segment::HlsMediaAudioUnit,
 };
 use std::sync::atomic::AtomicBool;
@@ -14,11 +14,7 @@ use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::compat::pes::PesInput;
 use triergon_mpegts::{
     AssemblyStep,
-    compat::pes::{
-        DemuxBoundary, DemuxPacket, DemuxPayloadKind, DemuxSpan, DemuxTimeView,
-        PrivateAudioCarriage,
-    },
-    pes::stream_id,
+    compat::pes::{DemuxBoundary, DemuxPacket, DemuxSpan, DemuxTimeView, PrivateAudioCarriage},
     transport::pid,
 };
 use triergon_playback::TrackKey;
@@ -119,27 +115,13 @@ impl HlsDolby {
             return Ok(false);
         };
         let facts = packet.facts();
-        if !lane_track(self.config.track, self.config.configuration_epoch, &facts)
-            || packet.stream_id != stream_id::PRIVATE_STREAM_1
-            || packet.source_header.stream_id != packet.stream_id
-        {
-            return Err(Error::Invalid("HLS Dolby PES track or configuration"));
-        }
-        if packet.is_corrupt()
-            || packet.payload_kind != DemuxPayloadKind::DeclaredComplete
-            || packet.boundary != DemuxBoundary::FiniteLength
-            || packet.payload_len == 0
-            || packet.spans.is_empty()
-        {
-            return Err(Error::Invalid(
-                "HLS Dolby needs a complete clean finite PES",
-            ));
-        }
-        if !packet.spans.budget().same_pool(&self.pool)
-            || !packet.header_source_ranges.budget().same_pool(&self.pool)
-        {
-            return Err(Error::ForeignPool);
-        }
+        admit(
+            &self.config,
+            &facts,
+            &self.pool,
+            PesRule::Dolby,
+            packet.boundary == DemuxBoundary::FiniteLength,
+        )?;
         let origin = (packet.source_origin.source, packet.source_epochs.clock);
         if self
             .source_clock_epoch
@@ -287,6 +269,8 @@ const TIMESTAMP: &str = "HLS Dolby PES timestamp representative";
 mod tests {
     use super::*;
     use crate::pes_fixture::{self, PesFixture};
+    use triergon_mpegts::compat::pes::DemuxPayloadKind;
+    use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{
         ParseLimits, SourceEpochs,
         compat::pes::{DemuxObserver, DemuxScope, PrivateAudioDescriptors},
