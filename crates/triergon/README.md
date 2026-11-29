@@ -224,8 +224,8 @@ The meaning of each type is documented in
   never becomes a neutral packet. See the MPEG-TS README for admitted carriages.
 - **Seeking.** `Blocking::seek` returns the receipt before packet delivery resumes.
   Decode from `receipt.landing` and present from `receipt.discard_until`. Flush
-  the sessions and rebuild track framers before feeding packets from the landing
-  point. Use `Blocking::begin_seek` to read the format events and `Event::Seek`
+  the sessions and call `AccessUnits::reset` on the track framers before feeding
+  packets from the landing point. Use `Blocking::begin_seek` to read the format events and `Event::Seek`
   yourself with `next_event`. For Matroska the
   `TrackId` is the TrackNumber, the target is floored to nanoseconds, and only
   video tracks can be seek targets. For ISO BMFF the `TrackId` is the `track_ID`, the
