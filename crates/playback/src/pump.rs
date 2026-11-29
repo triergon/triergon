@@ -246,15 +246,12 @@ impl<S: Source, T: Sink> Pump<S, T> {
         if self.run == Run::Stopped {
             return Err(Error::Closed);
         }
-        let player = &mut self.player;
-        if !player.seek_and_select(track, target, selection, w, c)? {
+        let Some(intent) = self
+            .player
+            .apply_seek(track, target, selection, None, w, c)?
+        else {
             return Ok(false);
-        }
-        let intent = player
-            .seek_intent()
-            .ok_or(Error::Invalid("missing accepted seek intent"))?;
-        // The intent tells the sink where the seek lands; packet times still come
-        // from the player.
+        };
         if let Err(error) = self.sink.as_mut().ok_or(Error::Closed)?.reset(&intent) {
             self.stop();
             return Err(error);

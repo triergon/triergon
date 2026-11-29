@@ -613,9 +613,10 @@ impl<S: Source> Player<S> {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         self.apply_seek(track, target, selection, None, work, cancel)
+            .map(|intent| intent.is_some())
     }
 
-    fn apply_seek(
+    pub(crate) fn apply_seek(
         &mut self,
         track: TrackKey,
         target: Time,
@@ -623,7 +624,7 @@ impl<S: Source> Player<S> {
         mp4_landing: Option<crate::engine::Mp4RangeLanding<'_>>,
         w: &mut WorkBudget,
         c: &AtomicBool,
-    ) -> Result<bool> {
+    ) -> Result<Option<SeekIntent>> {
         if c.load(Ordering::Relaxed) {
             self.cancel();
             return Err(Error::Cancelled);
@@ -632,7 +633,7 @@ impl<S: Source> Player<S> {
             return Err(Error::Closed);
         }
         if w.remaining() == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let engine = self.engine.as_mut().ok_or(Error::Closed)?;
         selection.validate(engine)?;
@@ -659,7 +660,7 @@ impl<S: Source> Player<S> {
             replay_from_start: mp4_landing.is_none() && !matches!(engine, Engine::Matroska(_)),
         };
         if !w.try_charge(1) {
-            return Ok(false);
+            return Ok(None);
         }
         let before = engine.generation();
         let result = engine.begin_seek(&intent, mp4_landing);
@@ -680,7 +681,7 @@ impl<S: Source> Player<S> {
         if self.state == State::Ended {
             self.state = State::Running;
         }
-        Ok(true)
+        Ok(Some(intent))
     }
     pub(crate) fn stage_seek(&mut self, source: triergon_core::SourceId, intent: SeekIntent) {
         // Integral packet PTS is below the exact target precisely when it
@@ -874,6 +875,7 @@ impl<S: Source> Player<S> {
             work,
             cancel,
         )
+        .map(|intent| intent.is_some())
     }
 
     pub(crate) fn prepare_progressive_commit<'a>(

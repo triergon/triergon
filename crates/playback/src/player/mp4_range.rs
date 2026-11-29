@@ -284,13 +284,13 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
             }
             result => result?,
         };
-        if applied {
+        if applied.is_some() {
             self.cursor = command
                 .cursor
                 .take()
                 .ok_or(Error::Invalid("checked range seek cursor"))?;
         }
-        Ok(applied)
+        Ok(applied.is_some())
     }
 }
 
