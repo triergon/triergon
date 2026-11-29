@@ -135,29 +135,25 @@ impl Substream {
         let mut copy = copystart;
         let mut insert = copyend;
         let mut wrap = [false; 18];
+        let mut rms = [0.0; 18];
         for bnd in 0..self.spectral.bands {
             let bandsize = self.spectral.band_lengths[bnd];
             if copy + bandsize > copyend {
                 copy = copystart;
                 wrap[bnd] = true;
             }
+            let mut energy = 0.0;
             for _ in 0..bandsize {
                 if copy == copyend {
                     copy = copystart;
                 }
-                tc[insert] = tc[copy];
+                let coefficient = tc[copy];
+                tc[insert] = coefficient;
+                energy += coefficient * coefficient;
                 insert += 1;
                 copy += 1;
             }
-        }
-        // Banded RMS energy of the translated coefficients.
-        let mut rms = [0f32; 18];
-        let mut m = copyend;
-        for bnd in 0..self.spectral.bands {
-            let bs = self.spectral.band_lengths[bnd];
-            let acc: f32 = tc[m..m + bs].iter().map(|v| v * v).sum();
-            rms[bnd] = (acc / bs as f32).sqrt();
-            m += bs;
+            rms[bnd] = (energy / bandsize as f32).sqrt();
         }
         // Band border notch filter.
         if self.chinspxatten[ch] {
