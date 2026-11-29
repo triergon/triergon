@@ -130,6 +130,9 @@ that parse configurations or assemble decoder input. Comparison projections requ
 
 ## Behaviour and limits
 
+H.264 slice headers require a frame number width and any order count width in the
+range 4 to 16 bits, including when the caller supplies an edited sequence parameter set.
+
 Each stored picture has a unique identifier within its buffer. A refused HEVC picture
 store returns the picture and leaves the waiting pictures' latency counts intact for
 a retry.

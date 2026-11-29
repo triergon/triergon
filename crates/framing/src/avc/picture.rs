@@ -81,7 +81,7 @@ pub struct AvcSps {
     chroma_array_type: u8,
     /// `separate_colour_plane_flag`; `false` when it is absent.
     pub separate_colour_plane: bool,
-    /// `log2_max_frame_num_minus4 + 4`.
+    /// `log2_max_frame_num_minus4 + 4`, 4 to 16.
     pub frame_num_bits: u8,
     /// The picture order count type and its fields.
     pub poc: AvcPocSyntax,
@@ -510,7 +510,7 @@ pub fn slice_pps_id(payload: &[u8], reading: AvcReading) -> Result<u8> {
 
 /// Reads a slice header payload (after the NAL header) of a picture with the given
 /// `nal_ref_idc != 0` and IDR flag, through `depth`. Fails when the header is cut short
-/// or a field is out of range.
+/// or a field is out of range, including coded widths outside 4 to 16 in `sps`.
 pub fn read_slice_header(
     payload: &[u8],
     reference: bool,
@@ -526,6 +526,9 @@ pub fn read_slice_header(
     let pps_id = bits.unsigned(255)? as u8;
     if sps.separate_colour_plane && bits.fixed(2)? > 2 {
         return Err(Error::Invalid("AVC colour_plane_id"));
+    }
+    if !(4..=16).contains(&sps.frame_num_bits) {
+        return Err(Error::Invalid("AVC frame_num width"));
     }
     let frame_num = bits.fixed(sps.frame_num_bits)? as u16;
     let bottom_field = if !sps.frame_mbs_only && bits.flag()? {
@@ -554,6 +557,9 @@ pub fn read_slice_header(
     let has_bottom_delta = pps.bottom_field_pic_order_in_frame_present && bottom_field.is_none();
     match sps.poc {
         AvcPocSyntax::Lsb { bits: width } => {
+            if !(4..=16).contains(&width) {
+                return Err(Error::Invalid("AVC pic_order_cnt_lsb width"));
+            }
             header.pic_order_cnt_lsb = bits.fixed(width)?;
             if has_bottom_delta {
                 header.delta_pic_order_cnt_bottom = bits.signed()?;
@@ -929,6 +935,57 @@ mod tests {
             );
         }
         tracker
+    }
+
+    #[test]
+    fn slice_headers_refuse_out_of_range_widths_in_an_edited_sps() {
+        let syntax = Syntax {
+            order: OrderMode::Lsb { bits: 4 },
+            frame_only: true,
+            separate_colour_plane: false,
+            redundant: false,
+        };
+        let tracker = configured(syntax);
+        let parsed = tracker.sps[0].unwrap();
+        let pps = tracker.pps[0].unwrap();
+        let read = |sps| {
+            read_slice_header(
+                &[0xff; 8],
+                false,
+                false,
+                &sps,
+                &pps,
+                AvcReading::Strict,
+                AvcSliceDepth::Order,
+            )
+        };
+        for bits in [4, 16] {
+            let header = read(AvcSps {
+                frame_num_bits: bits,
+                poc: AvcPocSyntax::Lsb { bits },
+                ..parsed
+            })
+            .unwrap();
+            let maximum = (1u32 << bits) - 1;
+            assert_eq!(u32::from(header.frame_num), maximum);
+            assert_eq!(header.pic_order_cnt_lsb, maximum);
+        }
+        for bits in [3, 17] {
+            assert_eq!(
+                read(AvcSps {
+                    frame_num_bits: bits,
+                    ..parsed
+                }),
+                Err(Error::Invalid("AVC frame_num width"))
+            );
+            assert_eq!(
+                read(AvcSps {
+                    poc: AvcPocSyntax::Lsb { bits },
+                    ..parsed
+                }),
+                Err(Error::Invalid("AVC pic_order_cnt_lsb width"))
+            );
+        }
     }
 
     #[test]
