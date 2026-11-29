@@ -176,7 +176,11 @@ impl VideoSession {
             if let Some(view) = decoder.receive() {
                 let mut rgba = self.spare.take().unwrap_or_default();
                 rgba.resize(self.scaler.canvas().bytes(), 0);
-                self.scaler.letterbox(&view, &mut rgba);
+                if self.scaler.letterbox(&view, &mut rgba).is_err() {
+                    self.phase = Phase::Failed(Error::Internal("session canvas length"));
+                    self.queue.clear();
+                    return;
+                }
                 self.ahead = Some(Ahead {
                     pts: view.pts,
                     rgba,

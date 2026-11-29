@@ -91,7 +91,9 @@ pub(super) fn command(command: &str, arguments: &[OsString]) -> Result<(), Strin
         let mut scaler = Scaler::default();
         let mut rgba = vec![0; Canvas::default().bytes()];
         let error = decode(&input, codec, Feed::Nal, |picture| {
-            scaler.letterbox(&picture.view(), &mut rgba);
+            scaler
+                .letterbox(&picture.view(), &mut rgba)
+                .map_err(|error| error.to_string())?;
             out.write(&rgba).map_err(|error| error.to_string())
         })?;
         if let Some(error) = error {

@@ -105,13 +105,13 @@ fn video(codec: VideoCodec, data: &[u8], out: &mut Output) {
             eprintln!("decode error: {}", error.0);
         }
         while let Some(view) = decoder.receive() {
-            scaler.letterbox(&view, &mut rgba);
+            scaler.letterbox(&view, &mut rgba).expect("canvas extent");
             out.emit(&rgba);
         }
     }
     decoder.flush();
     while let Some(view) = decoder.receive() {
-        scaler.letterbox(&view, &mut rgba);
+        scaler.letterbox(&view, &mut rgba).expect("canvas extent");
         out.emit(&rgba);
     }
 }

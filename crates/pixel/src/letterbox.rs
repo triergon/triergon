@@ -4,6 +4,7 @@
 //! fixed-point bicubic scaling, with full-width chroma for odd fitted widths.
 //! The reference crop and conversion rules are in the crate documentation.
 use crate::view::{Colour, PictureView, Plane};
+use crate::{Error, Result};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
@@ -736,18 +737,26 @@ impl Scaler {
     }
 
     /// Writes the whole canvas: opaque black padding and `picture` scaled to
-    /// its [`fit`](Canvas::fit). Panics unless `rgba` is the canvas's
-    /// [`bytes`](Canvas::bytes) long, and when a plane is shorter than the picture's
-    /// size and offsets say.
-    pub fn letterbox(&mut self, picture: &PictureView<'_>, rgba: &mut [u8]) {
+    /// its [`fit`](Canvas::fit). If `rgba` is the wrong length, returns
+    /// [`Error::OutputLength`] without writing to it.
+    ///
+    /// # Panics
+    ///
+    /// A picture's planes must cover the declared dimensions and offsets.
+    pub fn letterbox(&mut self, picture: &PictureView<'_>, rgba: &mut [u8]) -> Result<()> {
         let canvas = self.canvas;
-        assert_eq!(rgba.len(), canvas.bytes());
+        if rgba.len() != canvas.bytes() {
+            return Err(Error::OutputLength {
+                expected: canvas.bytes(),
+                actual: rgba.len(),
+            });
+        }
         let picture = &reference_crop(picture);
         let f = canvas.fit(picture.width, picture.height);
         pad(f, canvas.width, rgba);
         if picture.bit_depth <= 8 && (f.width, f.height) == (picture.width, picture.height) {
             self.direct(picture, f, rgba);
-            return;
+            return Ok(());
         }
         let key = (picture.width, picture.height, picture.bit_depth);
         if self
@@ -761,6 +770,7 @@ impl Scaler {
             .plan
             .get_or_insert_with(|| (key, Plan::new(picture.width, picture.height, f)));
         plan.run(picture, f, canvas.width, rgba);
+        Ok(())
     }
 
     fn direct(&mut self, picture: &PictureView<'_>, f: Fit, rgba: &mut [u8]) {
@@ -1244,9 +1254,9 @@ mod tests {
                 (full.width, 1080, 1, 0)
             );
             let mut reference = vec![0; Canvas::default().bytes()];
-            Scaler::default().letterbox(&view, &mut reference);
+            Scaler::default().letterbox(&view, &mut reference).unwrap();
             let mut rgba = vec![0; canvas.bytes()];
-            Scaler::new(canvas).letterbox(&view, &mut rgba);
+            Scaler::new(canvas).letterbox(&view, &mut rgba).unwrap();
             for (y, line) in rgba.chunks_exact(canvas_width * 4).enumerate() {
                 let fitted = &reference[(y * 1920 + full.x) * 4..][..full.width * 4];
                 assert_eq!(&line[4..][..own.width * 4], fitted, "row {y}");

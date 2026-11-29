@@ -2,9 +2,39 @@
 //! (the same pseudo-random pictures through FFmpeg 9.0.2's `scale,pad,format=rgba`
 //! chain).
 use triergon_pixel::letterbox::{Canvas, Scaler};
-use triergon_pixel::{Colour, PictureView, Plane, SampleAspectRatio};
+use triergon_pixel::{Colour, Error, PictureView, Plane, SampleAspectRatio};
 
 const FIXTURES: &str = include_str!("fixtures/rgba-reference-digests.txt");
+
+#[test]
+fn wrong_canvas_buffer_is_refused_before_writing() {
+    let mut scaler = Scaler::new(Canvas::new(1, 1).unwrap());
+    let picture = PictureView {
+        width: 1,
+        height: 1,
+        bit_depth: 8,
+        pts: None,
+        sar: None,
+        colour: Colour {
+            matrix: 2,
+            full_range: false,
+        },
+        planes: [Plane::U8 {
+            data: &[0],
+            stride: 1,
+            offset: 0,
+        }; 3],
+    };
+    let mut output = [42; 3];
+    assert_eq!(
+        scaler.letterbox(&picture, &mut output),
+        Err(Error::OutputLength {
+            expected: 4,
+            actual: 3
+        })
+    );
+    assert_eq!(output, [42; 3]);
+}
 
 /// The fixture generator's LCG (Knuth MMIX constants, top bits).
 fn plane(state: &mut u64, n: usize, bits: u8) -> Vec<u16> {
@@ -66,7 +96,7 @@ fn letterbox(
         colour,
     };
     let mut rgba = vec![0_u8; Canvas::default().bytes()];
-    scaler.letterbox(&view, &mut rgba);
+    scaler.letterbox(&view, &mut rgba).unwrap();
     rgba
 }
 
@@ -192,7 +222,7 @@ fn raw_letterbox() {
             colour,
         };
         let start = std::time::Instant::now();
-        scaler.letterbox(&view, &mut rgba);
+        scaler.letterbox(&view, &mut rgba).unwrap();
         timings.push(start.elapsed().as_nanos());
         if reps == 0 {
             out.extend_from_slice(&rgba);

@@ -59,9 +59,10 @@ let view = PictureView {
 let canvas = Canvas::default();                     // 1920x1080; Canvas::new(w, h) for another size
 let mut scaler = Scaler::new(canvas);               // caches per-geometry filter plans
 let mut rgba = vec![0u8; canvas.bytes()];
-scaler.letterbox(&view, &mut rgba);                 // writes the whole canvas
+scaler.letterbox(&view, &mut rgba)?;                 // writes the whole canvas
 let placed = canvas.fit(view.width, view.height);   // Fit { width, height, x, y }
 assert_eq!((placed.width, placed.height, placed.x, placed.y), (1920, 1080, 0, 0));
+# Ok::<(), triergon_pixel::Error>(())
 ```
 
 ## Supported
@@ -143,9 +144,9 @@ bit for bit:
   keeps, read from the plane `offset`.
 
 `Canvas::new` refuses a side of zero or above `Canvas::MAX_SIDE` (65535). `letterbox`
-panics unless the RGBA slice is `Canvas::bytes()` long and the plane data covers the
-declared size and offsets. Filter plans are cached per width, height and
-bit depth.
+returns `Error::OutputLength` without writing if the RGBA slice differs from
+`Canvas::bytes()`. The plane data must cover the declared size and offsets.
+Filter plans are cached per width, height and bit depth.
 
 ## Conformance
 

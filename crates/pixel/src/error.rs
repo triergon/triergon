@@ -21,6 +21,13 @@ pub enum Error {
         /// Bytes given.
         actual: usize,
     },
+    /// The RGBA destination does not match the canvas size.
+    OutputLength {
+        /// Bytes the canvas needs.
+        expected: usize,
+        /// Bytes given.
+        actual: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -31,6 +38,9 @@ impl fmt::Display for Error {
             }
             Error::InputLength { expected, actual } => {
                 write!(f, "RGBA input holds {actual} bytes, {expected} required")
+            }
+            Error::OutputLength { expected, actual } => {
+                write!(f, "RGBA output holds {actual} bytes, {expected} required")
             }
         }
     }
