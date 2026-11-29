@@ -110,15 +110,18 @@ pub(crate) fn reference_pins(
                 Value::Bool(true),
             )?;
         }
-        if listed.is_some()
+        let trace_refusal = listed
+            .and_then(|case| case.named.as_ref())
+            .is_some_and(|named| named.trace);
+        let empty_listed_fold = listed.is_some()
             && observed.get("bytes") == Some(&Value::int(0))
             && [(0, 0), (1, 8), (1, 279)]
                 .into_iter()
                 .any(|(packets, digest)| {
                     observed.get("packets") == Some(&Value::int(packets))
                         && observed.get("digest") == Some(&Value::int(digest))
-                })
-        {
+                });
+        if trace_refusal || empty_listed_fold {
             if asks_refusal {
                 command.pop();
             }
