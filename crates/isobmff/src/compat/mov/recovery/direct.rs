@@ -23,24 +23,6 @@ use std::{
 /// seeking. Observed on the pinned release with reads of one byte to the whole file; it
 /// is not an ISO rule.
 const OBSERVED_FORWARD_READ_CAPACITY: u64 = 32768;
-/// The zero description index in the first `stsc` row that direct recovery accepts, and how
-/// FFmpeg reads the first chunk instead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InitialDescriptionDiagnostic {
-    /// Absolute file offset of the row's `sample_description_index` field.
-    pub field_start: u64,
-    /// Absolute file offset just past that 4-byte field.
-    pub field_end: u64,
-    /// The stated index; always 0.
-    pub raw_description: u32,
-    /// `samples_per_chunk` of the first row, which FFmpeg does not use.
-    pub declared_first_chunk_samples: u32,
-    /// `samples_per_chunk` of the second row, which FFmpeg uses for the first chunk.
-    pub observed_first_chunk_samples: u32,
-    /// 1-based sample description FFmpeg uses for the samples; always 1.
-    pub demux_catalogue_entry: u32,
-    pub(crate) strict_error: Error,
-}
 /// What the caller knows about the source for direct recovery.
 #[derive(Clone, Copy, Debug)]
 pub struct DirectContext {
@@ -100,7 +82,8 @@ impl RunRecoveryBuilder {
     /// reports an [`InitialDescriptionDiagnostic`]. Fails as [`new`](Self::new) does.
     pub fn new_direct(raw: BoxView, budget: Budget, limits: Limits) -> Result<Self> {
         let mut b = Self::new(raw, budget, limits)?;
-        b.inner.acceptance = Acceptance::RunsAndInitialDescription;
+        b.inner
+            .set_acceptance(Acceptance::RunsAndInitialDescription);
         Ok(b)
     }
 }
@@ -130,7 +113,7 @@ impl RunRecoveryTable {
         }
         let direct = self.initial_description.is_some()
             || (self.storage.sample_count() != 0
-                && self.storage.offsets.get(0)? >= context.physical_length);
+                && self.storage.chunk_offsets().get(0)? >= context.physical_length);
         if !direct {
             return Ok(self.packet_cursor(pool, header, media, limits)?.into());
         }
@@ -155,7 +138,7 @@ impl RunRecoveryTable {
             });
         }
         bounded(self.storage.sample_count(), limits.max_source_samples)?;
-        if self.storage.ctts.as_ref().is_some_and(|t| t.count > 2) {
+        if self.storage.composition_runs().is_some_and(|t| t.count > 2) {
             return Err(Error::Unsupported(
                 "direct recovery composition shift with more than two rows",
             ));
@@ -187,7 +170,7 @@ impl RunRecoveryTable {
     ) -> Result<DirectIndexCursor<'a>> {
         let direct = self.initial_description.is_some()
             || (self.storage.sample_count() != 0
-                && self.storage.offsets.get(0)? >= context.physical_length);
+                && self.storage.chunk_offsets().get(0)? >= context.physical_length);
         if !direct {
             return Ok(self.index_cursor(pool, header, media, limits)?.into());
         }
@@ -307,7 +290,7 @@ impl DirectCursor<'_> {
     fn poll(&mut self, work: &mut WorkBudget) -> Result<Option<DirectOccurrence>> {
         let t = &self.table.storage;
         if self.state.ordinal == t.sample_count()
-            || (self.state.left == 0 && self.state.chunk == t.offsets.table.count)
+            || (self.state.left == 0 && self.state.chunk == t.chunk_offsets().table.count)
         {
             return Ok(None);
         }
@@ -320,31 +303,33 @@ impl DirectCursor<'_> {
         let mut next = self.state;
         if next.left == 0 {
             let number = next.chunk.checked_add(1).ok_or(Error::Overflow)?;
-            if next.row + 1 < t.stsc.count && t.stsc.word(next.row + 1, 0)? == number {
+            if next.row + 1 < t.chunk_runs().count
+                && t.chunk_runs().word(next.row + 1, 0)? == number
+            {
                 next.row += 1;
             }
             next.left = if next.row == 0 {
                 self.table
                     .initial_description
-                    .map_or(t.stsc.word(next.row, 4)?, |d| {
+                    .map_or(t.chunk_runs().word(next.row, 4)?, |d| {
                         d.observed_first_chunk_samples
                     })
             } else {
-                t.stsc.word(next.row, 4)?
+                t.chunk_runs().word(next.row, 4)?
             };
-            next.byte = t.offsets.get(next.chunk)?;
+            next.byte = t.chunk_offsets().get(next.chunk)?;
             next.chunk = number;
         }
         bounded(
             next.ordinal.checked_add(1).ok_or(Error::Overflow)?,
             self.limits.max_occurrences,
         )?;
-        let raw_description = t.stsc.word(next.row, 8)?;
+        let raw_description = t.chunk_runs().word(next.row, 8)?;
         let mut projected = declaration.clone();
         projected.range = next.byte
             ..next
                 .byte
-                .checked_add(u64::from(t.sizes.get(next.ordinal)?))
+                .checked_add(u64::from(t.sample_sizes().get(next.ordinal)?))
                 .ok_or(Error::Overflow)?;
         projected.description_index = raw_description;
         let demux = self.view.project_regular(&projected, 0)?;
@@ -449,7 +434,7 @@ impl DirectPacketCursor<'_> {
         };
 
         if c.state.ordinal == c.table.storage.sample_count()
-            || (c.state.left == 0 && c.state.chunk == c.table.storage.offsets.table.count)
+            || (c.state.left == 0 && c.state.chunk == c.table.storage.chunk_offsets().table.count)
         {
             return Ok(CursorStatus::End);
         }

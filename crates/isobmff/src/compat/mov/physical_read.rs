@@ -1,7 +1,7 @@
 //! Physical reads for description recovery: the bytes of a packet that lie before the
 //! physical end of the file, read as FFmpeg's MOV demuxer reads a packet the file ends
 //! inside. The source declarations stay as stated.
-use crate::table::recovery::{DescriptionEvent, DescriptionRead};
+use crate::compat::mov::recovery::{DescriptionEvent, DescriptionRead};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{
     BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget,

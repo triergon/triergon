@@ -11,11 +11,11 @@ use super::transport_window::{
 use crate::{
     BuildStatus, Limits, Next,
     boxes::{BoxChildren, BoxHeader, BoxView},
+    compat::mov::recovery::{DescriptionContext, DescriptionRecoveryTable},
     fields,
     reference_trace::mov::raw_video_transport::{
         EntryRevisit, ModeledInitialRead, ModeledOpenState,
     },
-    table::recovery::{DescriptionContext, DescriptionRecoveryTable},
 };
 use std::{
     ops::Range,

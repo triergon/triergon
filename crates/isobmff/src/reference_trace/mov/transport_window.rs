@@ -3,9 +3,9 @@
 //! refill can start when the reader returns to the sample entry.
 use crate::{
     boxes::{BoxHeader, BoxView},
+    compat::mov::recovery::DescriptionContext,
     fields,
     reference_trace::mov::raw_video_transport::EntryRevisit,
-    table::recovery::DescriptionContext,
 };
 use triergon_core::{Error, Result};
 

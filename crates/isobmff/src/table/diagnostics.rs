@@ -40,3 +40,22 @@ pub struct SyncDiagnostic {
     pub(crate) field_end: u64,
     pub(crate) strict_error: Error,
 }
+
+/// The zero description index in the first `stsc` row and the replacement used to
+/// read the first chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialDescriptionDiagnostic {
+    /// Absolute file offset of the row's `sample_description_index` field.
+    pub field_start: u64,
+    /// Absolute file offset just past that 4-byte field.
+    pub field_end: u64,
+    /// The stated index; always 0.
+    pub raw_description: u32,
+    /// `samples_per_chunk` declared by the first row.
+    pub declared_first_chunk_samples: u32,
+    /// `samples_per_chunk` of the second row, used to read the first chunk.
+    pub observed_first_chunk_samples: u32,
+    /// 1-based replacement description index for the samples; always 1.
+    pub demux_catalogue_entry: u32,
+    pub(crate) strict_error: Error,
+}

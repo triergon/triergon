@@ -160,7 +160,7 @@ impl DescriptionRecoveryBuilder {
             return Err(Error::ForeignPool);
         }
         let mut inner = RunRecoveryBuilder::new(raw, budget, limits)?;
-        inner.inner.acceptance = Acceptance::RunsAndDescriptions;
+        inner.inner.set_acceptance(Acceptance::RunsAndDescriptions);
         Ok(Self {
             inner,
             at: 0,
@@ -202,11 +202,11 @@ impl DescriptionRecoveryBuilder {
                 "description recovery needs one sample description",
             ));
         }
-        while self.at < table.stsc.count {
+        while self.at < table.chunk_runs().count {
             if !work.try_charge(1) {
                 return Ok(BuildStatus::Yield);
             }
-            let description = table.stsc.word(self.at, 8)?;
+            let description = table.chunk_runs().word(self.at, 8)?;
             match description {
                 1 => {}
                 0 => {
@@ -230,13 +230,15 @@ impl DescriptionRecoveryBuilder {
             self.at += 1;
         }
         if self.special.is_some()
-            && (self.invalid != 1 || table.stsc.count < 2 || table.stsc.word(1, 0)? != 2)
+            && (self.invalid != 1
+                || table.chunk_runs().count < 2
+                || table.chunk_runs().word(1, 0)? != 2)
         {
             return Err(Error::Unsupported(
                 "description recovery mixed/missing immediate successor for special description",
             ));
         }
-        if self.invalid != 0 && table.ctts.as_ref().is_some_and(|t| t.count > 2) {
+        if self.invalid != 0 && table.composition_runs().is_some_and(|t| t.count > 2) {
             return Err(Error::Unsupported(
                 "description recovery direct composition domain has more than two rows",
             ));
@@ -291,26 +293,26 @@ impl DescriptionRecoveryTable {
     /// Fails with `Error::Invalid` when `row` is past the last row.
     pub fn description_diagnostic(&self, row: u32) -> Result<Option<DescriptionRowDiagnostic>> {
         let table = &self.base.storage;
-        if row >= table.stsc.count {
+        if row >= table.chunk_runs().count {
             return Err(Error::Invalid("description recovery diagnostic row"));
         }
-        let raw = table.stsc.word(row, 8)?;
+        let raw = table.chunk_runs().word(row, 8)?;
         if raw == 1 {
             return Ok(None);
         }
         let field_start = table
-            .stsc
+            .chunk_runs()
             .raw
             .header()
             .start
-            .checked_add(u64::from(table.stsc.raw.header().header_size))
+            .checked_add(u64::from(table.chunk_runs().raw.header().header_size))
             .and_then(|v| v.checked_add(16 + u64::from(row) * 12))
             .ok_or(Error::Overflow)?;
         Ok(Some(DescriptionRowDiagnostic {
             row,
             raw_description: raw,
-            declared_first_chunk: table.stsc.word(row, 0)?,
-            declared_samples_per_chunk: table.stsc.word(row, 4)?,
+            declared_first_chunk: table.chunk_runs().word(row, 0)?,
+            declared_samples_per_chunk: table.chunk_runs().word(row, 4)?,
             field_start,
             field_end: field_start.checked_add(4).ok_or(Error::Overflow)?,
             strict_error: Error::Invalid("stsc order/count/description"),
@@ -323,7 +325,7 @@ impl DescriptionRecoveryTable {
     #[cfg(feature = "reference-trace")]
     pub fn stream_view_for_recovery_header(
         &self,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         brand: Option<[u8; 4]>,
     ) -> Result<crate::compat::mov::view::StreamView> {
         self.base.stream_view_for_recovery_header(header, brand)
@@ -338,7 +340,7 @@ impl DescriptionRecoveryTable {
     pub fn description_packet_cursor<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
         context: DescriptionContext,
@@ -348,7 +350,8 @@ impl DescriptionRecoveryTable {
         }
         let table = &self.base.storage;
         let direct = self.invalid != 0
-            || (table.sample_count() != 0 && table.offsets.get(0)? >= context.physical_length);
+            || (table.sample_count() != 0
+                && table.chunk_offsets().get(0)? >= context.physical_length);
         if !direct {
             let cursor = self.base.direct_packet_cursor(
                 pool,
@@ -389,7 +392,7 @@ impl DescriptionRecoveryTable {
     /// The direct engine after the caller's media-extent check.
     fn direct_cursor<'a>(
         &'a self,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
         context: DescriptionContext,
@@ -404,7 +407,7 @@ impl DescriptionRecoveryTable {
         }
         let table = &self.base.storage;
         bounded(table.sample_count(), limits.max_source_samples)?;
-        if table.ctts.as_ref().is_some_and(|t| t.count > 2) {
+        if table.composition_runs().is_some_and(|t| t.count > 2) {
             return Err(Error::Unsupported(composition_error));
         }
         Ok(DescriptionPacketCursor {
@@ -437,9 +440,9 @@ impl DescriptionRecoveryTable {
         if self.invalid != 0 || raw.sample_count() == 0 {
             return Ok(false);
         }
-        let start = raw.offsets.get(0)?;
+        let start = raw.chunk_offsets().get(0)?;
         let end = start
-            .checked_add(u64::from(raw.sizes.get(0)?))
+            .checked_add(u64::from(raw.sample_sizes().get(0)?))
             .ok_or(Error::Overflow)?;
         Ok(start < length && end > length)
     }
@@ -452,7 +455,7 @@ impl DescriptionRecoveryTable {
     pub fn physical_packet_cursor<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
         context: DescriptionContext,
@@ -482,7 +485,7 @@ impl DescriptionRecoveryTable {
     pub fn physical_index_cursor<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: IndexLimits,
         context: DescriptionContext,
@@ -499,7 +502,7 @@ impl DescriptionRecoveryTable {
     pub fn root_walk_packet_cursor<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
         model: &'a crate::reference_trace::mov::root_walk_transport::RootWalkTransportModel,
@@ -519,7 +522,7 @@ impl DescriptionRecoveryTable {
     pub fn root_walk_index_cursor<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: IndexLimits,
         model: &'a crate::reference_trace::mov::root_walk_transport::RootWalkTransportModel,
@@ -538,7 +541,7 @@ impl DescriptionRecoveryTable {
     pub fn description_packet_cursor_with_transport<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
         model: &'a crate::reference_trace::mov::raw_video_transport::RawVideoTransportModel,
@@ -557,7 +560,7 @@ impl DescriptionRecoveryTable {
     pub fn description_index_cursor_with_transport<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: IndexLimits,
         model: &'a crate::reference_trace::mov::raw_video_transport::RawVideoTransportModel,
@@ -577,7 +580,7 @@ impl DescriptionRecoveryTable {
     pub fn description_index_cursor<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: IndexLimits,
         context: DescriptionContext,
@@ -621,7 +624,7 @@ impl Direct<'_> {
         self.state.ordinal == self.table.base.storage.sample_count()
             || (self.state.left == 0
                 && self.state.lookup.is_none()
-                && self.state.chunk == self.table.base.storage.offsets.table.count)
+                && self.state.chunk == self.table.base.storage.chunk_offsets().table.count)
     }
     fn poll(&mut self, work: &mut WorkBudget) -> Result<Option<DescriptionEvent>> {
         let raw = &self.table.base.storage;
@@ -633,12 +636,12 @@ impl Direct<'_> {
                 return Ok(None);
             }
             let number = self.state.chunk.checked_add(1).ok_or(Error::Overflow)?;
-            if self.state.row + 1 < raw.stsc.count
-                && raw.stsc.word(self.state.row + 1, 0)? == number
+            if self.state.row + 1 < raw.chunk_runs().count
+                && raw.chunk_runs().word(self.state.row + 1, 0)? == number
             {
                 self.state.row += 1;
             }
-            self.state.byte = raw.offsets.get(self.state.chunk)?;
+            self.state.byte = raw.chunk_offsets().get(self.state.chunk)?;
             self.state.chunk = number;
             self.state.lookup = Some(self.state.row);
         }
@@ -646,11 +649,11 @@ impl Direct<'_> {
             if !work.try_charge(1) {
                 return Ok(None);
             }
-            let description = raw.stsc.word(row, 8)?;
-            if matches!(description, 0 | u32::MAX) && row + 1 < raw.stsc.count {
+            let description = raw.chunk_runs().word(row, 8)?;
+            if matches!(description, 0 | u32::MAX) && row + 1 < raw.chunk_runs().count {
                 self.state.lookup = Some(row + 1);
             } else {
-                self.state.left = raw.stsc.word(row, 4)?;
+                self.state.left = raw.chunk_runs().word(row, 4)?;
                 self.state.count_row = row;
                 self.state.lookup = None;
             }
@@ -665,13 +668,13 @@ impl Direct<'_> {
             self.state.ordinal.checked_add(1).ok_or(Error::Overflow)?,
             self.limits.max_occurrences,
         )?;
-        let raw_description = raw.stsc.word(self.state.row, 8)?;
+        let raw_description = raw.chunk_runs().word(self.state.row, 8)?;
         let mut read_sample = declaration.clone();
         read_sample.range = self.state.byte
             ..self
                 .state
                 .byte
-                .checked_add(u64::from(raw.sizes.get(self.state.ordinal)?))
+                .checked_add(u64::from(raw.sample_sizes().get(self.state.ordinal)?))
                 .ok_or(Error::Overflow)?;
         read_sample.description_index = raw_description;
         let projected = self.view.project_regular(&read_sample, 0)?;

@@ -9,14 +9,14 @@
 use crate::{
     BuildStatus, CursorStatus,
     boxes::BoxView,
+    compat::mov::recovery::{
+        DescriptionEmission, DescriptionEvent, DescriptionPacketCursor, DescriptionRead,
+        DescriptionRecoveryTable,
+    },
     compat::mov::{cursor::PacketLimits, field_recovery::RecoveryTrackHeader},
     reference_trace::mov::{
         raw_video_transport::ModeledOpenState,
         root_walk_transport::{RootWalkTransportModel, RootWalkTransportProfile},
-    },
-    table::recovery::{
-        DescriptionEmission, DescriptionEvent, DescriptionPacketCursor, DescriptionRead,
-        DescriptionRecoveryTable,
     },
 };
 use std::{

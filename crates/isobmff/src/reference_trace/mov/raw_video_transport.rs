@@ -13,8 +13,8 @@ use super::transport_window::{
 use crate::{
     BuildStatus, Limits, Next,
     boxes::{BoxChildren, BoxHeader, BoxView},
+    compat::mov::recovery::{DescriptionContext, DescriptionRecoveryTable},
     fields,
-    table::recovery::{DescriptionContext, DescriptionRecoveryTable},
 };
 use std::{
     ops::Range,

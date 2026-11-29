@@ -111,46 +111,7 @@ pub mod mov {
         pub use crate::quicktime::SoundV1Source;
     }
 
-    pub mod recovery {
-        //! Malformed-MOV recovery.
-        //!
-        //! Strict parsing refuses these files; the types here read what the demuxer
-        //! reads from them and keep the strict error beside the result.
-        //!
-        //! - Field recovery. [`RecoveryTrackHeader`] accepts a zero timescale and
-        //!   [`PartialSampleReader`] or
-        //!   [`SampleReader::poll_recovery`](crate::payload::SampleReader::poll_recovery)
-        //!   return the part of a sample that exists ([`ShortSample`]).
-        //! - Run recovery. [`RunRecoveryBuilder`] accepts overlong timing and sync
-        //!   tables and a decode table one sample short. [`RunRecoveryTable`] keeps the
-        //!   raw tables with their
-        //!   [`RunCoverage`] and reads the usable prefix through
-        //!   [`RecoveryPacketCursor`] and [`RecoveryIndexCursor`].
-        //! - Direct recovery. [`RunRecoveryBuilder::new_direct`] also accepts a zero
-        //!   first description, and [`DirectPacketCursor`] reports packets declared
-        //!   past the physical end of the file.
-        //! - Description recovery. [`DescriptionRecoveryBuilder`] accepts invalid
-        //!   description rows. [`DescriptionPacketCursor`] reports a
-        //!   [`DescriptionEvent`] for each declaration, including those the demuxer
-        //!   drops from its catalogue, and [`PhysicalReader`] reads an event's bytes at
-        //!   the physical end of the file.
-        pub use super::field_recovery::{
-            PartialSampleReader, PayloadBounds, RecoveredPayload, RecoveryTrackHeader,
-        };
-        pub use super::physical_read::{PhysicalPayload, PhysicalRead, PhysicalReader};
-        pub use crate::payload::{RecoverySampleExtent, RecoverySampleRead, ShortSample};
-        pub use crate::table::diagnostics::{RunCoverage, RunKind, SyncDiagnostic};
-        pub use crate::table::recovery::{
-            DescriptionAssociation, DescriptionContext, DescriptionEmission, DescriptionEvent,
-            DescriptionIndexCursor, DescriptionIndexEntry, DescriptionIndexEvent,
-            DescriptionPacketCursor, DescriptionRead, DescriptionRecoveryBuilder,
-            DescriptionRecoveryTable, DescriptionRowDiagnostic, DirectAssociation, DirectContext,
-            DirectIndexCursor, DirectIndexEntry, DirectOccurrence, DirectPacketCursor, DirectRead,
-            InitialDescriptionDiagnostic, RecoveryIndexCursor, RecoveryIndexEntry,
-            RecoveryOccurrence, RecoveryPacketCursor, RecoverySourceCursor, RunRecoveryBuilder,
-            RunRecoveryTable,
-        };
-    }
+    pub mod recovery;
 
     pub mod pcm {
         //! [`PcmCursor`] groups QuickTime PCM samples into demux packets.

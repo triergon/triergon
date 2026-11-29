@@ -5,39 +5,27 @@
 //! description recovery ([`DescriptionRecoveryBuilder`]) invalid description indexes in
 //! any row. The raw tables stay as stated, and each table reports what strict parsing
 //! rejects.
-use super::*;
+use crate::{
+    Access, BuildStatus, Limits, Next, Sample,
+    boxes::BoxView,
+    movie::SampleDescription,
+    table::{Acceptance, SampleCursor, SampleTable, SampleTableBuilder, TimingRunPolicy},
+};
+use triergon_core::{Budget, Error, Result, WorkBudget};
+
+pub use super::field_recovery::{
+    PartialSampleReader, PayloadBounds, RecoveredPayload, RecoveryTrackHeader,
+};
+pub use super::physical_read::{PhysicalPayload, PhysicalRead, PhysicalReader};
+pub use crate::payload::{RecoverySampleExtent, RecoverySampleRead, ShortSample};
+pub use crate::table::diagnostics::{
+    InitialDescriptionDiagnostic, RunCoverage, RunKind, SyncDiagnostic,
+};
 
 mod description;
 mod direct;
 pub use description::*;
 pub use direct::*;
-
-impl SampleTableBuilder {
-    /// Run recovery's answer to a row check that failed because the decode runs end one
-    /// sample short of the sample count: the table is completed and the check goes on
-    /// (`true`). The last sample starts where the stated deltas end (ISO/IEC 14496-12
-    /// §8.6.1.2.1) and gets the zero delta FFmpeg's demuxer reports. `false` for any
-    /// other failure.
-    // Appending the run in the row check raises the instruction count by 0.66%.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn complete_decode_runs(&mut self) -> Result<bool> {
-        let Stage::Validate { table, rows } = &mut self.stage else {
-            return Ok(false);
-        };
-        if !(self.acceptance.recovers_runs()
-            && rows.check == Check::Decode
-            && rows.row != 0
-            && rows.row == table.stts.count
-            && rows.total.checked_add(1) == Some(table.sample_count()))
-        {
-            return Ok(false);
-        }
-        table.stts = table.stts.with_row([1, 0], self.limits)?;
-        *rows = RowCheck::new(Check::Composition);
-        Ok(true)
-    }
-}
 
 /// Builds a [`RunRecoveryTable`] from an `stbl` box whose runs overrun its sample count, as
 /// FFmpeg's MOV demuxer reads it: `stts` and `ctts` runs past the last sample are not read.
@@ -62,7 +50,7 @@ impl RunRecoveryBuilder {
             limits,
             TimingRunPolicy::BoundedPrefix,
         )?;
-        inner.acceptance = Acceptance::Runs;
+        inner.set_acceptance(Acceptance::Runs);
         Ok(Self { inner })
     }
     /// Advances the build. A failure other than backpressure is sticky, as is
@@ -72,14 +60,7 @@ impl RunRecoveryBuilder {
         work: &mut WorkBudget,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<BuildStatus> {
-        if let Stage::Failed(error) = self.inner.stage {
-            return Err(error);
-        }
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            self.inner.stage = Stage::Failed(Error::Cancelled);
-            return Err(Error::Cancelled);
-        }
-        self.inner.poll(work)
+        self.inner.poll_with_cancel(work, cancel)
     }
     /// [`poll`](Self::poll), with the table once it is built.
     pub(crate) fn poll_table(
@@ -93,12 +74,7 @@ impl RunRecoveryBuilder {
     /// Returns the table once [`poll`](Self::poll) has returned [`BuildStatus::Ready`];
     /// fails with `Error::Invalid` before that, or with the failure `poll` returned.
     pub fn finish(self) -> Result<RunRecoveryTable> {
-        let storage = match self.inner.stage {
-            Stage::Validate { table, rows } if rows.check == Check::Done => table,
-            Stage::Failed(error) => return Err(error),
-            _ => return Err(Error::Invalid("run recovery builder not ready")),
-        };
-        let found = self.inner.findings;
+        let (storage, found) = self.inner.finish_rows("run recovery builder not ready")?;
         Ok(RunRecoveryTable {
             storage,
             coverage: found.coverage,
@@ -137,10 +113,10 @@ impl RunRecoveryTable {
     pub fn decode_run_completed(&self) -> bool {
         !self
             .storage
-            .stts
+            .decode_runs()
             .raw
             .bytes()
-            .shares_storage_with(self.storage.raw.bytes())
+            .shares_storage_with(self.storage.raw().bytes())
     }
     /// Walks the samples the sample sizes declare, in decode order, timed by the runs that
     /// cover them; runs past the last sample are not read. The table is still invalid:
@@ -160,7 +136,7 @@ impl RunRecoveryTable {
     #[cfg(feature = "reference-trace")]
     fn stream_view_for_recovery_header(
         &self,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         major_brand: Option<[u8; 4]>,
     ) -> Result<crate::compat::mov::view::StreamView> {
         let entry = self
@@ -199,7 +175,7 @@ impl RunRecoveryTable {
     pub fn packet_cursor<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [std::ops::Range<u64>],
         limits: crate::compat::mov::cursor::PacketLimits,
     ) -> Result<RecoveryPacketCursor<'a>> {
@@ -225,7 +201,7 @@ impl RunRecoveryTable {
     pub fn index_cursor<'a>(
         &'a self,
         pool: &Budget,
-        header: &crate::compat::mov::field_recovery::RecoveryTrackHeader,
+        header: &RecoveryTrackHeader,
         media: &'a [std::ops::Range<u64>],
         limits: crate::compat::mov::index::IndexLimits,
     ) -> Result<RecoveryIndexCursor<'a>> {
