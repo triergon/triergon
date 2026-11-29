@@ -208,7 +208,7 @@ impl Picture {
                         .is_some_and(|end| end <= plane.data.len())
             })
         }
-        let chroma = [x / 2, y / 2, width / 2, height / 2];
+        let chroma = [x / 2, y / 2, width.div_ceil(2), height.div_ceil(2)];
         let crop = [[x, y, width, height], chroma, chroma];
         let fits = match &frame {
             FrameRef::U8(frame) => fits(&frame.planes, crop),

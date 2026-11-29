@@ -82,6 +82,7 @@ assert_eq!((placed.width, placed.height, placed.x, placed.y), (1920, 1080, 0, 0)
 
 **Decoded storage.** `Frame::packed` uses tightly packed rows and
 `Frame::try_new` pads the stride of each `FramePlane` to 32 samples.
+Their 4:2:0 chroma dimensions round up odd luma extents.
 `SharedFrame` retains either byte or word storage through `FrameRef`.
 `Picture::from_frame` checks the crop against the coded geometry and
 available backing samples. Each `PlaneRef` keeps its frame alive independently.

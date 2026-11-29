@@ -67,6 +67,28 @@ fn cropping_checks_the_backing_samples() {
 }
 
 #[test]
+fn odd_luma_extents_keep_the_last_chroma_row_and_column() {
+    let budget = Budget::new(4096).unwrap();
+    let pool = Arc::new(FramePool::default());
+    let info = PictureInfo {
+        bit_depth: 8,
+        pts: None,
+        sar: None,
+        colour: ColourDescription::default(),
+        field_coded: false,
+    };
+    for frame in [
+        Frame::packed(&budget, 3, 3, [128u8; 3]).unwrap(),
+        Frame::try_new(&budget, 3, 3, 128u8).unwrap(),
+    ] {
+        let frame = FrameRef::U8(SharedFrame::new(frame, &pool));
+        let picture = Picture::from_frame(frame, [0, 0, 3, 3], info, 0).unwrap();
+        assert!(matches!(picture.planes[1].row(1), Row::U8([128, 128])));
+        assert_eq!(picture.view().planes[1].sample(1, 1), 128);
+    }
+}
+
+#[test]
 fn padded_word_planes_survive_a_dropped_pool() {
     let budget = Budget::new(4096).unwrap();
     let idle = budget.used();

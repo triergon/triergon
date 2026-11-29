@@ -57,9 +57,9 @@ pub struct Frame<P> {
 }
 
 impl<P: Copy> Frame<P> {
-    /// Allocate a 4:2:0 frame with padded rows and half-size chroma dimensions.
+    /// Allocate a 4:2:0 frame with padded rows and chroma dimensions rounded up.
     pub fn try_new(budget: &Budget, width: usize, height: usize, fill: P) -> Result<Self, Error> {
-        let chroma = (width / 2, height / 2);
+        let chroma = (width.div_ceil(2), height.div_ceil(2));
         Self::with_planes(budget, [(width, height), chroma, chroma], fill)
     }
 
@@ -86,7 +86,7 @@ impl<P: Copy> Frame<P> {
         height: usize,
         [y, cb, cr]: [P; 3],
     ) -> Result<Self, Error> {
-        let (cw, ch) = (width / 2, height / 2);
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
         Ok(Self {
             planes: [
                 FramePlane::filled(budget, width, height, width, y)?,
