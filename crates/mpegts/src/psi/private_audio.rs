@@ -74,6 +74,21 @@ impl PrivateAudioCarriage {
         Self::from_pmt(stream_type, source, limits, true)
     }
 
+    pub(crate) fn from_dvb_pmt(
+        source: PrivateAudioDescriptors<'_>,
+        limits: ParseLimits,
+    ) -> Result<Self> {
+        let kind = stream_type::PES_PRIVATE_DATA;
+        Self::from_pmt(kind, source, limits, false).or_else(|error| {
+            // An elementary registration can corroborate the DVB descriptor.
+            if matches!(error, Error::Unsupported(_)) {
+                Self::from_pmt(kind, source, limits, true).map_err(|_| error)
+            } else {
+                Err(error)
+            }
+        })
+    }
+
     fn from_pmt(
         stream_type: u8,
         source: PrivateAudioDescriptors<'_>,

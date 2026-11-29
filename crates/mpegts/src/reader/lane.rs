@@ -247,24 +247,7 @@ impl Framer {
                     program: track.program_map().program_descriptors.as_ref(),
                     elementary: stream.descriptor_bytes.as_ref(),
                 };
-                let carriage = PrivateAudioCarriage::from_observed_pmt(
-                    stream_type::PES_PRIVATE_DATA,
-                    descriptors,
-                    limits.transport,
-                )
-                .or_else(|error| {
-                    // An elementary registration can corroborate the DVB descriptor.
-                    if matches!(error, Error::Unsupported(_)) {
-                        PrivateAudioCarriage::from_hls_pmt(
-                            stream_type::PES_PRIVATE_DATA,
-                            descriptors,
-                            limits.transport,
-                        )
-                        .map_err(|_| error)
-                    } else {
-                        Err(error)
-                    }
-                })?;
+                let carriage = PrivateAudioCarriage::from_dvb_pmt(descriptors, limits.transport)?;
                 if carriage == PrivateAudioCarriage::DvbEac3Tag {
                     Ok(Self::Bytes(ByteFramer::Eac3(eac3::Reader::new(
                         pool, track, limits, source, caps,
