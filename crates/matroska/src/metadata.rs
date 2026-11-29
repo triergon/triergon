@@ -13,12 +13,9 @@ use crate::ids::{
     TAG_LANGUAGE_BCP_47, TAG_NAME, TAG_STRING, TARGET_TYPE, TARGET_TYPE_VALUE, TARGETS,
     TIMESTAMP_SCALE, TITLE, WRITING_APP,
 };
-use crate::{
-    Error, Result, ebml,
-    storage::{SharedBytes, StorageVec},
-};
+use crate::{Error, Result, ebml, storage::SharedBytes};
 use std::{mem::size_of, ops::Range, sync::Arc};
-use triergon_core::{Budget, Reservation};
+use triergon_core::{Budget, BudgetVec, Reservation};
 
 pub use crate::ids::{ATTACHMENTS, CHAPTERS, INFO, TAGS};
 pub(crate) use crate::ids::{CLUSTER, CUES, SEEK_HEAD, SEGMENT, TRACKS};
@@ -48,7 +45,7 @@ const REPEATED_UID: u32 = 1 << 31;
 #[derive(Debug)]
 pub struct Document {
     raw: SharedBytes,
-    nodes: StorageVec<Node>,
+    nodes: BudgetVec<Node>,
     attachment_bytes: usize,
     source_offset: Option<u64>,
     // Reserve the enclosing Arc/object before Arc::new; release children first.
@@ -463,7 +460,7 @@ fn text(data: &[u8], ascii_only: bool) -> Result<&str> {
 #[derive(Debug)]
 pub(crate) struct Catalogue {
     pool: Budget,
-    documents: StorageVec<SharedDocument>,
+    documents: BudgetVec<SharedDocument>,
     retained: usize,
     nodes: usize,
     attachments: usize,
@@ -472,7 +469,7 @@ impl Catalogue {
     pub(crate) fn new(pool: &Budget) -> Self {
         Self {
             pool: pool.clone(),
-            documents: StorageVec::new(pool),
+            documents: BudgetVec::new(pool),
             retained: 0,
             nodes: 0,
             attachments: 0,

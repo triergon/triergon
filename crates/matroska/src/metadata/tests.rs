@@ -110,7 +110,7 @@ fn incomplete_arena_tail_keeps_encoded_length_before_a_sibling_is_inserted() {
     let source = [e(0x7ba9, b"title"), e(0x4d80, b"muxer")].concat();
     let mut doc = parse(INFO, source).unwrap();
     let root = doc.nodes[0];
-    doc.nodes.0.try_resize(2, root).unwrap();
+    doc.nodes.try_resize(2, root).unwrap();
     doc.nodes[0].next = 1; // actual root state before child parsing completes
     assert_eq!(doc.nodes[1].next, 2); // completed child, but not final in raw source
     let title = Element {

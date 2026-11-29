@@ -1,6 +1,6 @@
 //! Immutable views of charged storage. Cloning a view shares its allocation.
 use crate::{Error, Result};
-use std::ops::{Deref, DerefMut, Range};
+use std::ops::{Deref, Range};
 use triergon_core::{Budget, BudgetVec, Bytes};
 
 /// Empty values need no allocation. Nonempty spans retain their complete backing
@@ -137,47 +137,6 @@ impl<T: AsRef<str> + ?Sized> PartialEq<T> for SharedText {
     }
 }
 impl Eq for SharedText {}
-
-/// Pool-charged vector whose growth holds both allocations until copying finishes.
-#[derive(Debug)]
-pub(crate) struct StorageVec<T>(pub(crate) BudgetVec<T>);
-impl<T> StorageVec<T> {
-    pub(crate) fn new(pool: &Budget) -> Self {
-        Self(BudgetVec::new(pool))
-    }
-    pub(crate) fn capacity(&self) -> usize {
-        self.0.capacity()
-    }
-    pub(crate) fn push(&mut self, value: T) -> Result<()> {
-        self.0.try_push(value).map_err(|e| e.error)
-    }
-}
-impl<T> Deref for StorageVec<T> {
-    type Target = [T];
-    fn deref(&self) -> &[T] {
-        self.0.as_slice()
-    }
-}
-impl<T> DerefMut for StorageVec<T> {
-    fn deref_mut(&mut self) -> &mut [T] {
-        self.0.as_mut_slice()
-    }
-}
-
-impl<'a, T> IntoIterator for &'a StorageVec<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-impl<'a, T> IntoIterator for &'a mut StorageVec<T> {
-    type Item = &'a mut T;
-    type IntoIter = std::slice::IterMut<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
-    }
-}
 
 pub(crate) mod copy_vec;
 pub(crate) mod text;

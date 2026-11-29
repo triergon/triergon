@@ -19,7 +19,7 @@ use crate::step::check;
 use crate::{
     Error, Result, ebml,
     step::ParseStep,
-    storage::{SharedBytes, StorageVec, text::TextCheck},
+    storage::{SharedBytes, text::TextCheck},
 };
 use std::{
     mem::size_of,
@@ -935,7 +935,7 @@ impl DocumentJob {
                             std::mem::replace(&mut self.owner, Reservation::empty(&self.pool));
                         let document = Document {
                             raw: self.raw.clone(),
-                            nodes: StorageVec(nodes),
+                            nodes,
                             attachment_bytes: self.attachment_bytes,
                             source_offset: self.source_offset,
                             _pool: self.pool.clone(),
@@ -1143,7 +1143,7 @@ impl CataloguePrepareJob {
             }
             let copied = self.at == catalogue.documents.len();
             if let Some(replacement) = self.replacement.take_if(|_| copied) {
-                catalogue.documents = StorageVec(replacement);
+                catalogue.documents = replacement;
                 self.ready = true;
                 continue;
             }
@@ -1300,7 +1300,7 @@ impl CatalogueJob {
                         // explicit 256-document policy can be present here.
                         let replacement =
                             std::mem::replace(&mut self.replacement, BudgetVec::new(&self.pool));
-                        catalogue.documents = StorageVec(replacement);
+                        catalogue.documents = replacement;
                         self.start_document(catalogue)?;
                         continue;
                     }
@@ -1336,7 +1336,10 @@ impl CatalogueJob {
                         .retained
                         .checked_add(document.retained_bytes())
                         .ok_or(Error::Overflow)?;
-                    catalogue.documents.push(document.clone())?;
+                    catalogue
+                        .documents
+                        .try_push(document.clone())
+                        .map_err(|error| error.error)?;
                     catalogue.nodes = nodes;
                     catalogue.attachments = attachments;
                     catalogue.retained = retained;
@@ -1409,7 +1412,7 @@ impl crate::storage::usage::Storage for SharedDocument {
     }
 }
 crate::storage::usage::storage!(Catalogue, |s| [
-    s.documents.0,
+    s.documents,
     crate::storage::usage::Documents(&s.documents)
 ]);
 crate::storage::usage::storage!(DocumentJob, |s| [
