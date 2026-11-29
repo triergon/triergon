@@ -255,14 +255,14 @@ impl Incomplete {
         pieces: &[Piece],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<bool> {
-        if self.bytes.is_some() {
-            return Ok(true);
+    ) -> Result<Option<Bytes>> {
+        if let Some(bytes) = self.bytes.take() {
+            return Ok(Some(bytes));
         }
         let mut index = match self.stage {
             FragmentStage::Scan { span } => {
                 if !self.prepare(span, reader_storage, pieces, work, cancel)? {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 0
             }
@@ -274,7 +274,7 @@ impl Incomplete {
             }
             let Some(span) = piece.source.pes().spans().get(index) else {
                 if !work.try_charge(1) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 self.piece += 1;
                 index = 0;
@@ -296,7 +296,7 @@ impl Incomplete {
                 .map_err(|_| Error::Overflow)?;
             if self.copied == length {
                 if !work.try_charge(1) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 index += 1;
                 self.stage = FragmentStage::Copy { span: index };
@@ -310,21 +310,18 @@ impl Incomplete {
             let count = usize::try_from(work.take((length - self.copied).min(4096) as u64))
                 .map_err(|_| Error::Overflow)?;
             if count == 0 {
-                return Ok(false);
+                return Ok(None);
             }
             let at = usize::try_from(start - begin).map_err(|_| Error::Overflow)? + self.copied;
             self.buffer.try_extend_from_slice(&bytes[at..at + count])?;
             self.copied += count;
         }
         if !work.try_charge(1) {
-            return Ok(false);
+            return Ok(None);
         }
         let empty = BudgetVec::new(self.buffer.budget());
         match std::mem::replace(&mut self.buffer, empty).freeze() {
-            Ok(bytes) => {
-                self.bytes = Some(bytes);
-                Ok(true)
-            }
+            Ok(bytes) => Ok(Some(bytes)),
             Err(error) => {
                 self.buffer = error.value;
                 Err(error.error)

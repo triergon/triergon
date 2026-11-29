@@ -1089,42 +1089,32 @@ impl Lane {
         let Some(reader_storage) = incomplete.reader_storage.bytes() else {
             return Ok(Some(LaneStep::DeferredFragment));
         };
-        if !incomplete.copy(reader_storage, self.pieces.as_slice(), work, cancel)? {
+        let Some(bytes) = incomplete.copy(reader_storage, self.pieces.as_slice(), work, cancel)?
+        else {
             return Ok(Some(LaneStep::Yield));
-        }
-        let count = incomplete.origins;
-        if !self.finish_fragment(count, work, cancel)? {
-            return Ok(Some(LaneStep::Yield));
-        }
-        Ok(None)
-    }
-
-    // Keep the fragment's allocation and packet construction out of the byte-framing loop.
-    #[inline(never)]
-    #[expect(
-        clippy::expect_used,
-        reason = "called after the fragment bytes have been copied"
-    )]
-    fn finish_fragment(
-        &mut self,
-        count: usize,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if !work.try_charge(1) {
-            return Ok(false);
-        }
-        let mut origins = BudgetVec::new(&self.pool);
-        origins.try_reserve_exact(count)?;
-        let incomplete = self.incomplete.take().expect("finished fragment copy");
-        let bytes = incomplete.bytes.expect("copied fragment bytes");
+        };
+        let reserved = (|| {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if !work.try_charge(1) {
+                return Ok(None);
+            }
+            let mut origins = BudgetVec::new(&self.pool);
+            origins.try_reserve_exact(incomplete.origins)?;
+            Ok(Some(origins))
+        })();
+        let origins = match reserved {
+            Ok(Some(origins)) => origins,
+            result => {
+                incomplete.bytes = Some(bytes);
+                return result.map(|_| Some(LaneStep::Yield));
+            }
+        };
         let unit = match incomplete.kind {
             FragmentKind::Audio => BuildUnit::Packet(
                 AccessUnit::IncompleteAudio {
-                    range: incomplete.range,
+                    range: incomplete.range.clone(),
                     bytes,
                     reason: Error::Truncated,
                 },
@@ -1132,13 +1122,14 @@ impl Lane {
             ),
             FragmentKind::Unframed(kind) => BuildUnit::Unframed {
                 kind,
-                range: incomplete.range,
+                range: incomplete.range.clone(),
                 bytes,
                 sources: origins,
             },
         };
+        self.incomplete = None;
         self.build = Some(Build::with_unit(unit, &self.pool, self.last_anchor));
-        Ok(true)
+        Ok(None)
     }
 
     fn check_output_limit(&self) -> Result<()> {
