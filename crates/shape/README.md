@@ -64,7 +64,8 @@ implementations come with the crate:
   without `endchar` or a subroutine without `return`, more than 513 operands,
   its 200,000th operation, or an accented `endchar` naming a glyph the charset
   lacks). CFF2 `blend` keeps the default values. Each font dictionary range
-  visited by a CFF extents lookup costs one unit of its work budget.
+  visited by a CFF extents lookup costs one unit of its work budget. A Font or
+  Private DICT scan in an extents lookup costs one unit per byte of its input.
 - `compat::libass::SizedMetrics` answers as libass's FreeType-backed functions do over a face at
   a size (`triergon_font::SizedFont`): the character map libass selects, or with
   `SizedMetrics::with_charmap` the one a face has been left on, read as libass

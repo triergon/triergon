@@ -212,11 +212,12 @@ impl<'a> Face<'a> {
                     Some(at) => fd_select(self.table, at, glyph, self.version.is_cff2(), work)?,
                     None => 0,
                 };
-                dict_find(fonts.get(fd).ok_or(Fault::Glyph)?, 18).ok_or(Fault::Glyph)?
+                let dict = fonts.get(fd).ok_or(Fault::Glyph)?;
+                charge_dict(work, dict)?;
+                dict_find(dict, 18).ok_or(Fault::Glyph)?
             }
         };
-        let (local, vsindex) =
-            Program::private(self.table, private, self.version.is_cff2()).ok_or(Fault::Glyph)?;
+        let (local, vsindex) = Program::private(self.table, private, self.version.is_cff2(), work)?;
         Ok(Program {
             version: self.version,
             charstrings: self.charstrings,
@@ -342,19 +343,30 @@ impl<'a> Program<'a> {
         table: &'a [u8],
         [size, at]: [i64; 2],
         cff2: bool,
-    ) -> Option<(Option<Index<'a>>, i64)> {
-        let at = offset(at)?;
-        let dict = table.get(at..at.checked_add(offset(size)?)?)?;
+        work: &mut WorkBudget,
+    ) -> Step<(Option<Index<'a>>, i64)> {
+        let at = offset(at).ok_or(Fault::Glyph)?;
+        let end = offset(size)
+            .and_then(|size| at.checked_add(size))
+            .ok_or(Fault::Glyph)?;
+        let dict = table.get(at..end).ok_or(Fault::Glyph)?;
+        charge_dict(work, dict)?;
         let local = match dict_find(dict, 19) {
-            Some(v) => Some(Index::read(table, at.checked_add(offset(v[1])?)?, cff2)?.0),
+            Some(v) => {
+                let subrs = offset(v[1])
+                    .and_then(|offset| at.checked_add(offset))
+                    .ok_or(Fault::Glyph)?;
+                Some(Index::read(table, subrs, cff2).ok_or(Fault::Glyph)?.0)
+            }
             None => None,
         };
         let vsindex = if cff2 {
+            charge_dict(work, dict)?;
             dict_find(dict, 22).map_or(0, |v| v[1])
         } else {
             0
         };
-        Some((local, vsindex))
+        Ok((local, vsindex))
     }
 
     /// The regions of ItemVariationData `ivd`: none for one the store lacks,
@@ -371,6 +383,12 @@ impl<'a> Program<'a> {
             Version::Cff { .. } => 0,
         }
     }
+}
+
+/// A DICT lookup reserves enough work to read its entire input.
+fn charge_dict(work: &mut WorkBudget, dict: &[u8]) -> Step<()> {
+    work.charge(dict.len() as u64, "charstring work")
+        .map_err(Fault::Limit)
 }
 
 /// The Font DICT FDSelect at `at` gives `glyph` (formats 0 and 3; 4 in
@@ -948,7 +966,7 @@ impl<'a> Run<'_, 'a, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fault, Index, fd_select, table_extents};
+    use super::{Fault, Index, Program, fd_select, table_extents};
     use triergon_core::{Error, WorkBudget};
 
     /// A CFF2 INDEX with one-byte offsets.
@@ -1205,6 +1223,21 @@ mod tests {
         let table = cff2(&[&[n(1); 40]], &[]);
         let result = table_extents(&table, true, 0, 16, &mut WorkBudget::new(10));
         assert!(matches!(result, Err(Error::Policy(_))));
+    }
+
+    #[test]
+    fn private_dictionary_reads_reserve_their_input_size() {
+        let dict = [139, 22];
+        let mut work = WorkBudget::new(3);
+        assert!(matches!(
+            Program::private(&dict, [2, 0], true, &mut work),
+            Err(Fault::Limit(Error::Policy("charstring work")))
+        ));
+        assert_eq!(work.spent(), 2);
+        assert!(matches!(
+            Program::private(&dict, [2, 0], true, &mut WorkBudget::new(4)),
+            Ok((None, 0))
+        ));
     }
 
     #[test]
