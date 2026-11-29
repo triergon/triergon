@@ -8,6 +8,63 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::json::{self, Value};
 
+/// The path, digest and rights recorded for a comparison input.
+#[derive(Clone, PartialOrd, Ord, PartialEq, Eq)]
+pub struct Input {
+    pub file: String,
+    pub sha256: String,
+    pub rights: &'static str,
+}
+
+impl Input {
+    pub fn authored(file: impl Into<String>, sha256: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            sha256: sha256.into(),
+            rights: "authored-synthetic",
+        }
+    }
+
+    pub fn fetched(file: impl Into<String>, sha256: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            sha256: sha256.into(),
+            rights: "fetched-not-redistributed",
+        }
+    }
+}
+
+/// Writes authored files under `dir` and names them under `prefix` in rows.
+#[derive(Clone)]
+pub struct Writer {
+    dir: PathBuf,
+    prefix: String,
+}
+
+impl Writer {
+    pub fn new(dir: PathBuf, prefix: impl Into<String>) -> Self {
+        Self {
+            dir,
+            prefix: prefix.into(),
+        }
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    pub fn write(&self, name: &str, data: &[u8]) -> Result<Input, String> {
+        let file = if self.prefix.is_empty() {
+            name.into()
+        } else {
+            format!("{}/{name}", self.prefix)
+        };
+        let path = self.path(name);
+        let sha256 = crate::files::write_if_changed(&path, data)?;
+        Ok(Input::authored(file, sha256))
+    }
+}
+
 pub struct Row<'a> {
     pub id: &'a str,
     pub profile: &'a str,
@@ -33,9 +90,45 @@ impl Row<'_> {
 }
 
 #[derive(Default)]
-pub struct Rows(pub Vec<Value>);
+pub struct Rows(pub Vec<Value>, RowMode);
+
+#[derive(Default)]
+enum RowMode {
+    #[default]
+    Plain,
+    Required,
+}
+
+impl From<Vec<Value>> for Rows {
+    fn from(cases: Vec<Value>) -> Self {
+        Self(cases, RowMode::Plain)
+    }
+}
 
 impl Rows {
+    pub fn required(mut self) -> Self {
+        self.1 = RowMode::Required;
+        self
+    }
+
+    pub fn case(
+        &mut self,
+        input: &Input,
+        id: &str,
+        profile: &str,
+        args: impl IntoIterator<Item = impl Into<String>>,
+    ) {
+        let row = Row {
+            id,
+            profile,
+            file: &input.file,
+            sha256: &input.sha256,
+            rights: input.rights,
+            required: matches!(self.1, RowMode::Required).then_some(true),
+        };
+        self.push(row, args);
+    }
+
     pub fn push(&mut self, row: Row<'_>, args: impl IntoIterator<Item = impl Into<String>>) {
         self.0.push(row.to_value(args));
     }
@@ -240,7 +333,8 @@ mod tests {
     fn verification_requires_matching_rows_and_comparison_pins() {
         let contract = json::parse(r#"{"worker_operation":"test-"}"#).unwrap();
         let authored = json::parse(r#"{"id":"one","required":true}"#).unwrap();
-        let rows = Rows(vec![authored]);
+        let mut rows = Rows::default();
+        rows.0.push(authored);
         let listed = json::parse(r#"{"cases":[{"id":"one","required":false}]}"#).unwrap();
         assert!(!rows.verify(&listed, &contract).unwrap());
 

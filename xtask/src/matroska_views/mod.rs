@@ -115,5 +115,5 @@ pub(crate) fn manifest(root: &Path, id: &str) -> Result<Value, String> {
             ));
         }
     }
-    Ok(Rows(rows).manifest("."))
+    Ok(Rows::from(rows).manifest("."))
 }

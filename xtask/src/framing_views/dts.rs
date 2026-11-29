@@ -2,11 +2,11 @@
 use crate::DECODER;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::files::unhex_or_empty;
-use crate::fixtures::{Row, Rows};
+use crate::fixtures::{Input, Rows, Writer};
 use crate::harness::{manifest, report, worker};
 use crate::json::{self, Value};
 use crate::sha256;
@@ -28,7 +28,7 @@ const WINDOWS: [&str; 5] = ["1", "7", "100", "4096", WHOLE];
 type Result<T> = std::result::Result<T, String>;
 
 struct Corpus {
-    directory: PathBuf,
+    writer: Writer,
     cases: [Rows; IDS.len()],
     /// The streams [`Corpus::core`] has registered, by SHA-256 and frame limit: a
     /// stream met again under another name is compared once, under its first name.
@@ -37,32 +37,15 @@ struct Corpus {
 
 impl Corpus {
     fn input(&mut self, id: &str, bytes: &[u8], fetched: bool) -> Result<Input> {
-        let file = format!("{id}.dts");
-        let sha256 = crate::files::write_if_changed(&self.directory.join(&file), bytes)?;
-        let rights = if fetched {
-            "fetched-not-redistributed"
-        } else {
-            "authored-synthetic"
-        };
-        Ok(Input {
-            file,
-            sha256,
-            rights,
-        })
+        let mut input = self.writer.write(&format!("{id}.dts"), bytes)?;
+        if fetched {
+            input.rights = "fetched-not-redistributed";
+        }
+        Ok(input)
     }
 
     fn case(&mut self, feature: usize, input: &Input, id: &str, profile: &str, args: &[&str]) {
-        self.cases[feature].push(
-            Row {
-                id,
-                profile,
-                file: &input.file,
-                sha256: &input.sha256,
-                rights: input.rights,
-                required: None,
-            },
-            args.iter().copied(),
-        );
+        self.cases[feature].case(input, id, profile, args.iter().copied());
     }
 
     fn core(&mut self, id: &str, profile: &str, bytes: &[u8], limit: &str) -> Result<()> {
@@ -131,12 +114,6 @@ impl Corpus {
         }
         Ok(())
     }
-}
-
-struct Input {
-    file: String,
-    sha256: String,
-    rights: &'static str,
 }
 
 fn core_extent(bytes: &[u8]) -> Option<usize> {
@@ -428,7 +405,7 @@ fn authored_at(root: &Path, output: &Path) -> Result<Corpus> {
     let directory = output.join(DIRECTORY);
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let mut corpus = Corpus {
-        directory,
+        writer: Writer::new(directory, ""),
         cases: std::array::from_fn(|_| Rows::default()),
         streams: BTreeSet::new(),
     };

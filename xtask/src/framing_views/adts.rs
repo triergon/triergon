@@ -2,7 +2,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::{codecs::derived, corpus::Paths};
+use crate::{codecs::derived, corpus::Paths, fixtures::Input};
 
 use super::{Result, StreamCorpus};
 
@@ -49,8 +49,10 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
     let protected = frame(false, Some(0xabcd), 3, 2, 2047, 0, &payload);
     let mut control = |name: &str, data: &[u8]| {
         let file = format!("{name}.adts");
-        let pin = corpus.write(&file, data)?;
-        corpus.case(name, "authored", &file, &pin, "authored-synthetic", &[]);
+        let input = corpus.writer.write(&file, data)?;
+        corpus
+            .cases
+            .case(&input, name, "authored", std::iter::empty::<&str>());
         Ok::<(), String>(())
     };
     control("aligned", &base.repeat(4))?;
@@ -155,16 +157,16 @@ pub(super) fn fate(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> Res
                 return Err(format!("{} failed its derivation pin", recipe.name));
             }
             super::verify_hash(&path, &recipe.sha256)?;
-            corpus.write(&recipe.name, &crate::files::read(&path)?)?;
+            corpus
+                .writer
+                .write(&recipe.name, &crate::files::read(&path)?)?;
         }
         let id = recipe.name.trim_end_matches(".adts");
-        corpus.case(
+        corpus.cases.case(
+            &Input::fetched(&recipe.name, &recipe.sha256),
             id,
             "fate",
-            &recipe.name,
-            &recipe.sha256,
-            "fetched-not-redistributed",
-            &[],
+            std::iter::empty::<&str>(),
         );
     }
     Ok(())

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::corpus::Paths;
 use crate::files::unhex;
-use crate::fixtures::{Row, Rows, be32};
+use crate::fixtures::{Rows, Writer, be32};
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -98,39 +98,23 @@ impl Codec {
     }
 }
 
-fn add(cases: &mut Rows, file: &str, id: &str, profile: &str, sha256: &str, args: &[&str]) {
-    cases.push(
-        Row {
-            id,
-            profile,
-            file,
-            sha256,
-            rights: "authored-synthetic",
-            required: Some(true),
-        },
-        args.iter().copied(),
-    );
-}
-
-struct Corpora<'a> {
-    output: &'a Path,
+struct Corpora {
+    output: Writer,
     units: Rows,
     config: Rows,
     hvcc: Rows,
 }
 
-impl Corpora<'_> {
+impl Corpora {
     fn units(&mut self, id: &str, profile: &str, codec: Codec, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.bsf");
-        let hash = crate::files::write_if_changed(&self.output.join(&file), bytes)?;
+        let input = self.output.write(&file, bytes)?;
         for window in ["1", "7", "4096"] {
-            add(
-                &mut self.units,
-                &file,
+            self.units.case(
+                &input,
                 &format!("{id}-w{window}"),
                 profile,
-                &hash,
-                &[codec.name(), window],
+                [codec.name(), window],
             );
         }
         Ok(())
@@ -138,15 +122,9 @@ impl Corpora<'_> {
 
     fn annexb(&mut self, id: &str, codec: Codec, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.annexb");
-        let hash = crate::files::write_if_changed(&self.output.join(&file), bytes)?;
-        add(
-            &mut self.config,
-            &file,
-            id,
-            "annexb",
-            &hash,
-            &["annexb", codec.name()],
-        );
+        let input = self.output.write(&file, bytes)?;
+        self.config
+            .case(&input, id, "annexb", ["annexb", codec.name()]);
         let mut sample = Vec::new();
         for unit in annexb_units(bytes) {
             append_length(&mut sample, 4, unit)?;
@@ -171,30 +149,22 @@ impl Corpora<'_> {
             Some((operation, width, layout)) => (operation, width, layout.to_owned()),
             None => ("declared", codec.width(bytes), declarations(codec, bytes)),
         };
-        let hash = crate::files::write_if_changed(&self.output.join(&file), bytes)?;
-        add(
-            &mut self.config,
-            &file,
+        let input = self.output.write(&file, bytes)?;
+        self.config.case(
+            &input,
             id,
             "declared",
-            &hash,
-            &[operation, codec.name(), &width.to_string(), &layout],
+            [operation, codec.name(), &width.to_string(), &layout],
         );
         Ok(())
     }
 
     fn hvcc(&mut self, id: &str, profile: &str, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.hvcc");
-        let hash = crate::files::write_if_changed(&self.output.join(&file), bytes)?;
+        let input = self.output.write(&file, bytes)?;
         for mode in ["all", "decoder"] {
-            add(
-                &mut self.hvcc,
-                &file,
-                &format!("{id}-{mode}"),
-                profile,
-                &hash,
-                &[mode],
-            );
+            self.hvcc
+                .case(&input, &format!("{id}-{mode}"), profile, [mode]);
         }
         Ok(())
     }
@@ -287,7 +257,7 @@ fn raw_samples(codec: Codec, width: usize, packets: &[&[u8]]) -> Result<Vec<Vec<
         .collect()
 }
 
-fn scripts(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
+fn scripts(paths: &Paths, corpora: &mut Corpora) -> Result<()> {
     let original = paths.out.join(".research/nal-script-source");
     crate::framing_bench::generate(&original)?;
     let manifest = json::read(&paths.root.join(SCRIPTS))?;
@@ -323,7 +293,7 @@ fn scripts(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
     Ok(())
 }
 
-fn raw_fixture(paths: &Paths, id: &str, codec: Codec, corpora: &mut Corpora<'_>) -> Result<()> {
+fn raw_fixture(paths: &Paths, id: &str, codec: Codec, corpora: &mut Corpora) -> Result<()> {
     let ext = if codec == Codec::Avc { "h264" } else { "hevc" };
     let root = paths.root.join(RAW);
     let raw = crate::files::read(&root.join(format!("{id}.{ext}")))?;
@@ -361,12 +331,7 @@ fn raw_fixture(paths: &Paths, id: &str, codec: Codec, corpora: &mut Corpora<'_>)
     Ok(())
 }
 
-fn raw_controls(
-    id: &str,
-    codec: Codec,
-    packets: &[&[u8]],
-    corpora: &mut Corpora<'_>,
-) -> Result<()> {
+fn raw_controls(id: &str, codec: Codec, packets: &[&[u8]], corpora: &mut Corpora) -> Result<()> {
     for width in 1..=4 {
         let samples = raw_samples(codec, width, packets)?;
         let suffix = if width == 1 && id != "avc-authored" {
@@ -543,7 +508,7 @@ fn append_array(
     *cursor > bytes.len()
 }
 
-fn samples(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
+fn samples(paths: &Paths, corpora: &mut Corpora) -> Result<()> {
     let vectors = fs::read_to_string(paths.root.join("crates/framing/fixtures/framing-v1.tsv"))
         .map_err(|e| e.to_string())?;
     for line in vectors.lines().skip(1) {
@@ -651,7 +616,7 @@ fn hvcc_record(arrays: &[Vec<u8>]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn hevc_controls(corpora: &mut Corpora<'_>) -> Result<()> {
+fn hevc_controls(corpora: &mut Corpora) -> Result<()> {
     let vps: &[u8] = &[0x40, 1, 0x80];
     let sps: &[u8] = &[0x42, 1, 0x81];
     let pps: &[u8] = &[0x44, 1, 0x82];
@@ -721,10 +686,10 @@ fn hevc_controls(corpora: &mut Corpora<'_>) -> Result<()> {
 fn rows(paths: &Paths, output: &Path) -> Result<[Rows; 3]> {
     fs::create_dir_all(output).map_err(|e| e.to_string())?;
     let mut corpora = Corpora {
-        output,
-        units: Rows::default(),
-        config: Rows::default(),
-        hvcc: Rows::default(),
+        output: Writer::new(output.to_path_buf(), ""),
+        units: Rows::default().required(),
+        config: Rows::default().required(),
+        hvcc: Rows::default().required(),
     };
     scripts(paths, &mut corpora)?;
     for (id, codec) in [

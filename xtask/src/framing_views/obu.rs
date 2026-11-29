@@ -25,23 +25,21 @@ fn ivf(payload: &[u8]) -> Vec<u8> {
     output
 }
 
+use crate::fixtures::Input;
+
 fn cases(
     corpus: &mut StreamCorpus,
     name: &str,
     profile: &str,
-    file: &str,
-    sha: &str,
-    rights: &str,
+    input: &Input,
     [mode, exclude]: [&str; 2],
 ) {
     for window in ["1", "7", "4096"] {
-        corpus.case(
+        corpus.cases.case(
+            input,
             &format!("{name}-w{window}"),
             profile,
-            file,
-            sha,
-            rights,
-            &[mode, window, exclude],
+            [mode, window, exclude],
         );
     }
 }
@@ -62,22 +60,14 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
             None => return Err(format!("{id}: missing fixture bytes")),
         };
         let file = format!("{id}.ivf");
-        let pin = corpus.write(&file, &ivf(&payload))?;
+        let input = corpus.writer.write(&file, &ivf(&payload))?;
         let projection = match id {
             // These three complete OBUs deliberately carry opaque payloads.
             "three-obu-order" => "wire",
             "type-0" => "14",
             _ => "0",
         };
-        cases(
-            corpus,
-            id,
-            profile,
-            &file,
-            &pin,
-            "authored-synthetic",
-            [mode, projection],
-        );
+        cases(corpus, id, profile, &input, [mode, projection]);
     }
     // A reduced still-picture sequence header, independent of the opaque type matrix.
     for (id, mode, profile, wire) in [
@@ -107,16 +97,10 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
         ),
     ] {
         let file = format!("{id}.ivf");
-        let pin = corpus.write(&file, &ivf(&crate::files::unhex(wire)?))?;
-        cases(
-            corpus,
-            id,
-            profile,
-            &file,
-            &pin,
-            "authored-synthetic",
-            [mode, "0"],
-        );
+        let input = corpus
+            .writer
+            .write(&file, &ivf(&crate::files::unhex(wire)?))?;
+        cases(corpus, id, profile, &input, [mode, "0"]);
     }
     Ok(())
 }
@@ -149,7 +133,7 @@ pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> 
         let origin = text("source")?;
         let fate = origin.starts_with("av1/");
         if prepare {
-            let output = corpus.directory.join(&file);
+            let output = corpus.writer.path(&file);
             if !output.is_file() {
                 let input = source(root, origin, text("source_sha256")?, fate)?;
                 let temporary = output.with_extension(format!("{}.partial", std::process::id()));
@@ -174,20 +158,12 @@ pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> 
             }
             super::verify_hash(&output, pin)?;
         }
-        let (profile, rights) = if fate {
-            ("fate", "fetched-not-redistributed")
+        let (profile, input) = if fate {
+            ("fate", Input::fetched(file, pin))
         } else {
-            ("encoded-authored", "authored-synthetic")
+            ("encoded-authored", Input::authored(file, pin))
         };
-        cases(
-            corpus,
-            name,
-            profile,
-            &file,
-            pin,
-            rights,
-            ["low-overhead", "0"],
-        );
+        cases(corpus, name, profile, &input, ["low-overhead", "0"]);
     }
     Ok(())
 }

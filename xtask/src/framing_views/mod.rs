@@ -7,9 +7,9 @@ pub(crate) mod nal;
 mod obu;
 
 use crate::DECODER;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::fixtures::{Row, Rows};
+use crate::fixtures::{Rows, Writer};
 use crate::json::Value;
 
 pub(crate) fn prepare(
@@ -62,36 +62,8 @@ type Result<T, E = String> = std::result::Result<T, E>;
 const STREAM_DIRECTORY: &str = "stream-parser-fixtures";
 
 struct StreamCorpus {
-    directory: PathBuf,
+    writer: Writer,
     cases: Rows,
-}
-
-impl StreamCorpus {
-    fn write(&self, name: &str, bytes: &[u8]) -> Result<String> {
-        crate::files::write_if_changed(&self.directory.join(name), bytes)
-    }
-
-    fn case(
-        &mut self,
-        id: &str,
-        profile: &str,
-        file: &str,
-        pin: &str,
-        rights: &str,
-        args: &[&str],
-    ) {
-        self.cases.push(
-            Row {
-                id,
-                profile,
-                file,
-                sha256: pin,
-                rights,
-                required: None,
-            },
-            args.iter().copied(),
-        );
-    }
 }
 
 fn verify_hash(path: &Path, pin: &str) -> Result<()> {
@@ -108,7 +80,7 @@ fn verify_hash(path: &Path, pin: &str) -> Result<()> {
 /// Author the stream parser input controls for static gate preflight.
 pub(crate) fn stream_controls(paths: &crate::corpus::Paths) -> Result<()> {
     let mut corpus = StreamCorpus {
-        directory: paths.fixtures(STREAM_DIRECTORY)?,
+        writer: Writer::new(paths.fixtures(STREAM_DIRECTORY)?, ""),
         cases: Rows::default(),
     };
     obu::authored(paths, &mut corpus)?;
@@ -122,13 +94,13 @@ pub(crate) fn stream_feature(id: &str) -> bool {
 fn stream_cases(paths: &crate::corpus::Paths, prepare: bool) -> Result<[StreamCorpus; 2]> {
     let directory = paths.fixtures(STREAM_DIRECTORY)?;
     let mut av1 = StreamCorpus {
-        directory: directory.clone(),
+        writer: Writer::new(directory.clone(), ""),
         cases: Rows::default(),
     };
     obu::authored(paths, &mut av1)?;
     obu::encoded(&paths.root, &mut av1, prepare)?;
     let mut adts = StreamCorpus {
-        directory,
+        writer: Writer::new(directory, ""),
         cases: Rows::default(),
     };
     adts::authored(paths, &mut adts)?;
@@ -157,7 +129,7 @@ fn stream_rows(id: &str, corpus: &StreamCorpus) -> Rows {
         })
         .cloned()
         .collect();
-    Rows(cases)
+    Rows::from(cases)
 }
 
 pub(crate) fn stream_manifest(paths: &crate::corpus::Paths, id: &str) -> Result<Value> {
@@ -175,10 +147,7 @@ fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
             let count = cases.0.len();
             let manifest = cases.manifest(&format!(".research/{STREAM_DIRECTORY}"));
             if drafts {
-                crate::json::write(
-                    &corpus.directory.join(format!("{id}-draft.json")),
-                    &manifest,
-                )?;
+                crate::json::write(&corpus.writer.path(&format!("{id}-draft.json")), &manifest)?;
             } else {
                 crate::harness::view_corpus::verify(root, id, manifest)?;
                 println!("verified {count} cases for {id}");

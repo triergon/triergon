@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::fixtures::{BitWriter, Row, Rows};
+use crate::fixtures::{BitWriter, Input, Rows, Writer};
 use crate::{
     DECODER,
     codecs::derived,
@@ -37,26 +37,11 @@ enum View {
 }
 
 struct Corpus {
-    root: PathBuf,
+    writer: Writer,
     cases: [Rows; 4],
 }
 
 impl Corpus {
-    fn case(&mut self, view: View, id: &str, profile: &str, input: [&str; 3], args: &[&str]) {
-        let [file, hash, rights] = input;
-        self.cases[view as usize].push(
-            Row {
-                id,
-                profile,
-                file,
-                sha256: hash,
-                rights,
-                required: None,
-            },
-            args.iter().copied(),
-        );
-    }
-
     fn authored(
         &mut self,
         view: View,
@@ -65,15 +50,8 @@ impl Corpus {
         bytes: &[u8],
         args: &[&str],
     ) -> Result<()> {
-        let file = format!("{DIRECTORY}/{id}.bin");
-        let hash = crate::files::write_if_changed(&self.root.join(&file), bytes)?;
-        self.case(
-            view,
-            id,
-            profile,
-            [&file, &hash, "authored-synthetic"],
-            args,
-        );
+        let input = self.writer.write(&format!("{id}.bin"), bytes)?;
+        self.cases[view as usize].case(&input, id, profile, args.iter().copied());
         Ok(())
     }
 
@@ -89,13 +67,8 @@ impl Corpus {
             .path
             .strip_prefix(".research/")
             .ok_or("vector outside corpus directory")?;
-        self.case(
-            view,
-            id,
-            profile,
-            [file, &input.sha256, "fetched-not-redistributed"],
-            args,
-        );
+        let input = Input::fetched(file, &input.sha256);
+        self.cases[view as usize].case(&input, id, profile, args.iter().copied());
         Ok(())
     }
 }
@@ -107,10 +80,7 @@ fn text(path: &Path) -> Result<String> {
 fn rows(paths: &Paths) -> Result<(PathBuf, [Rows; 4])> {
     let directory = paths.fixtures(DIRECTORY)?;
     let mut corpus = Corpus {
-        root: directory
-            .parent()
-            .ok_or("missing corpus parent")?
-            .to_path_buf(),
+        writer: Writer::new(directory.clone(), DIRECTORY),
         cases: std::array::from_fn(|_| Rows::default()),
     };
     hvcc(&paths.root, &mut corpus)?;
