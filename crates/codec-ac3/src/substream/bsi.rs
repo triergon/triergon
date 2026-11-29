@@ -277,8 +277,7 @@ impl Substream {
             t.transproc_data_bit = Some(br.position());
         }
         if transproce {
-            // Transient pre-noise processing data: parsed, not applied (FFmpeg 9.0.2 does
-            // not apply it either).
+            // Skip transient pre-noise processing parameters.
             self.features.tpnp = true;
             for _ in 0..nfch {
                 if br.bit() {

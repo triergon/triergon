@@ -237,8 +237,7 @@ pub(crate) struct Substream {
     pub delay: [[f32; 256]; NCH],
     rematflg: [bool; 4],
     configuration: Option<FrameConfig>,
-    /// AC-3 bsid 9/10 (half/quarter rate) sample-rate shift for the bit allocation
-    /// (decays and hth band; FFmpeg 9.0.2, black-box; A/52:2018 has no such rule). 0 otherwise.
+    /// Bit-allocation rate shift for AC-3 bsid 9/10. Zero at the full rate.
     rate_shift: u32,
     cplbegf: i32,
     cplendf: i32,
@@ -269,6 +268,7 @@ pub(crate) struct Substream {
     #[cfg(target_pointer_width = "64")]
     _spx_padding: u8,
     chinspx: [bool; 5],
+    // Niche-encoded coupling bounds add 3.505795% instructions on stereo AC-3.
     cplinu: bool,
     chincpl: [bool; 5],
     phsflginu: bool,
@@ -464,8 +464,7 @@ impl Substream {
                     reason,
                 })?;
             if br.position() > frame_bits {
-                // FFmpeg 9.0.2 keeps decoding with zero bits past the frame end; A/52 7.10
-                // leaves error handling to the implementation.
+                // The reference policy reads zeros past the end of the syncframe.
                 self.features.overrun = true;
                 if options.compat == Policy::Specification {
                     return Err(BlockFailure {

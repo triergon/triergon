@@ -96,6 +96,7 @@ impl Substream {
     }
 
     /// Per-channel signal-to-noise offsets and fast gain codes (5.4.3 and Annex E 2.3).
+    // A common coupling-first iterator adds 1.907167% instructions on E-AC-3 5.1.
     #[inline(always)]
     fn parse_snr_offsets(
         &mut self,

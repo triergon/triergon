@@ -55,7 +55,7 @@ const MAX_FRAMES_PER_AU: usize = 64;
 /// What to do with syncframes whose CRC does not check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CrcPolicy {
-    /// Decode anyway and report `crc_ok = false` (FFmpeg 9.0.2's default behaviour).
+    /// Decodes and reports `crc_ok = false` when a checksum fails.
     #[default]
     Report,
     /// Refuse an access unit whose CRC fails with [`DecodeError::CrcMismatch`], and an
@@ -118,8 +118,7 @@ pub struct FrameInfo {
     pub substreams: usize,
     /// False if any decoded syncframe failed its CRC check.
     pub crc_ok: bool,
-    /// Set when some or all blocks were replaced by a repeat of the last decoded block
-    /// (A/52 7.10 "block repeat" concealment, which FFmpeg 9.0.2 also applies).
+    /// Reason for repeating the last decoded block (A/52 7.10).
     pub concealed: Option<DecodeError>,
     /// Combined report across every syncframe in the access unit.
     pub concealment: Concealment,
@@ -505,11 +504,8 @@ impl Decoder {
                         "dependent substream block count/rate mismatch",
                     ));
                 }
-                // FFmpeg 9.0.2 drops a dependent whose rate or block count differs from the
-                // independent substream ("non-compatible") and outputs the core alone, e.g.
-                // a bsid 9 core (24 kHz) with a 48 kHz dependent. Behind a bsid 9/10 core
-                // it then labels the output with the dependent's rate (an FFmpeg quirk,
-                // black-box); behind any other core the core's rate is kept.
+                // The reference policy drops a mismatched dependent and uses its rate
+                // for the remaining independent substream only at bsid 9 or 10.
                 if first.syntax == Syntax::Ac3 && first.bsid > 8 {
                     program.sample_rate = h.sample_rate;
                 }
@@ -523,8 +519,7 @@ impl Decoder {
             }
             off += h.frame_bytes;
         }
-        // FFmpeg 9.0.2 refuses E-AC-3 reduced sample rates (fscod2) in any substream it would
-        // decode and outputs nothing for the access unit (black-box).
+        // Under the reference policy a reduced-rate E-AC-3 substream refuses the unit.
         if self.opts.compat == Policy::Reference
             && program
                 .frames()
@@ -548,7 +543,7 @@ impl Decoder {
     }
 
     /// AC-3 frame cut short: six repeats of the last decoded block, or silence when the
-    /// layout changed (FFmpeg-compatible concealment).
+    /// layout changed.
     fn conceal_truncated(
         &mut self,
         first: &FrameHeader,

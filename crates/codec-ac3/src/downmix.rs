@@ -65,9 +65,7 @@ impl DownmixInfo {
     }
 }
 
-/// Annex D Tables D2.3-D2.6 gains for the 3-bit mix level codes (+3 dB .. -6 dB, -inf),
-/// i.e. powers of 2^(1/4); FFmpeg 9.0.2 also uses this table for the reserved
-/// surround codes 0..2.
+/// Annex D Tables D2.3–D2.6. The reference policy also indexes reserved surround codes.
 const MIX_GAINS: [f64; 8] = [
     core::f64::consts::SQRT_2,
     1.189_207_115_002_721,
@@ -91,9 +89,8 @@ pub(crate) fn downmix_info(
     }
     let g = |code: u8| MIX_GAINS[(code & 7) as usize];
     if !eac3 && (policy == Policy::Reference || c.dmixmod.is_none()) {
-        // Tables 5.9 / 5.10 (reserved codes as the intermediate -4.5 / -6 dB values);
-        // absent fields default to -4.5 dB / -6 dB. Lt/Rt levels are not carried by the
-        // main-body syntax (FFmpeg ignores the Annex D xbsi1 fields) and report -3 dB.
+        // Tables 5.9 and 5.10. Absent and reserved codes use the intermediate gains.
+        // Main-body metadata defaults Lt/Rt levels to −3 dB.
         let clev = match c.cmixlev {
             Some(0) => g(4),
             Some(2) => g(6),

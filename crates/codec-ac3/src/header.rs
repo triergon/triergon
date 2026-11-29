@@ -126,11 +126,8 @@ pub(crate) fn ac3_dialnorm(bsi_prefix: [u8; 2], mode: AudioCodingMode) -> u8 {
 /// Which syntax a syncframe uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Syntax {
-    /// A/52 main body (bsid 0..=8; bsid 6 = Annex D alternate bsi), and bsid 9/10: the
-    /// reduced-sample-rate AC-3 variants (half/quarter rate; RealAudio "dnet"). These are not in
-    /// A/52:2018, whose Annex E 2.3.1.6 says to mute on them, but FFmpeg 9.0.2 decodes them with
-    /// the bsid 8 syntax, the Table 5.18 frame size in bytes and the sample rate divided by 2/4
-    /// (black-box).
+    /// A/52 main-body syntax (bsid 0–8), including the Annex D metadata at bsid 6.
+    /// The compatibility policy also decodes bsid 9 and 10 at half and quarter rate.
     Ac3,
     /// A/52 Annex E (bsid 11..=16).
     Eac3,
@@ -276,7 +273,7 @@ pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
 
 /// Split the leading access unit off `data`: one AC-3 syncframe, or one E-AC-3
 /// independent syncframe together with all following dependent/other-program syncframes
-/// up to the next independent substream 0 (the grouping FFmpeg's parser uses).
+/// up to the next independent substream 0.
 /// Returns the AU length in bytes (may exceed `data.len()` for a truncated final frame).
 pub fn access_unit_len(data: &[u8]) -> Result<usize, DecodeError> {
     let first = parse_header(data)?;
