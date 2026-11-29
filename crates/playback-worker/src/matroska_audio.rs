@@ -1,21 +1,20 @@
 //! Matroska audio startup and forward clocks through the playback engine: open a
 //! preloaded seekable input read in 4 KiB windows, discover the streams, bind every
 //! selected AAC-LC, AC-3 or E-AC-3 track to its feed, project the discovery prefix
-//! through `demux_aac_clock_probe` or `demux_dolby_clock_probe`, continue with the
+//! through `demux_audio_clock_probe` or `demux_audio_clock_probe`, continue with the
 //! forward clock through the end of file and fold every selected packet with its
 //! native PTS, DTS and duration in nanoseconds.
 //!
 //! AAC packets pass through the ADTS feed before their clock; Dolby packets use the
 //! source clock, so a syncframe the decoder would refuse keeps its packet and time.
 
-use crate::matroska::{AVC_AAC, HEVC_DOLBY, WORK, ready};
+use crate::matroska::{AVC_AAC, WORK, ready};
 use crate::packet_fold::{Packet, Work, drive};
 use crate::runner::Result;
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::matroska::{
     MatroskaClock, MatroskaClockPrefix, MatroskaCompactDiscovery, MatroskaDiscoveryLimits,
-    MatroskaDiscoveryStep, MatroskaFeedSetup, MatroskaHevcDolbyFeed, MatroskaHevcDolbySetup,
-    MatroskaPacketTiming, MatroskaTrackFeed,
+    MatroskaDiscoveryStep, MatroskaFeedSetup, MatroskaPacketTiming, MatroskaTrackFeed,
 };
 use triergon_core::container::{CodecId, MediaKind, TrackInfo};
 use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId, WorkBudget};
@@ -70,17 +69,17 @@ impl Select {
 
 enum Feed {
     Aac(MatroskaTrackFeed),
-    Dolby(MatroskaHevcDolbyFeed),
+    Dolby(MatroskaTrackFeed),
 }
 
 enum Prefix<'a> {
     Aac(MatroskaClockPrefix<'a, MatroskaTrackFeed>),
-    Dolby(MatroskaClockPrefix<'a, MatroskaHevcDolbyFeed>),
+    Dolby(MatroskaClockPrefix<'a, MatroskaTrackFeed>),
 }
 
 enum Clock<'a> {
     Aac(MatroskaClock<'a, MatroskaTrackFeed>),
-    Dolby(MatroskaClock<'a, MatroskaHevcDolbyFeed>),
+    Dolby(MatroskaClock<'a, MatroskaTrackFeed>),
 }
 
 fn output_packet(output: &Output) -> Option<&MatroskaPacket> {
@@ -137,7 +136,7 @@ fn feeds(
                 }
                 Some(Family::Dolby) => {
                     let mut setup =
-                        MatroskaHevcDolbySetup::new(pool, id, configuration, track, HEVC_DOLBY)?;
+                        MatroskaFeedSetup::new(pool, id, configuration, track, AVC_AAC)?;
                     Some(Feed::Dolby(ready(|work| setup.step(work, &cancel))?))
                 }
             },
@@ -199,7 +198,7 @@ fn operation(pool: &Budget, raw: &Bytes, select: Select, mut work: Work) -> Resu
             None => None,
             Some(Feed::Aac(feed)) => {
                 let mut probe = feed
-                    .demux_aac_clock_probe(pool, count)?
+                    .demux_audio_clock_probe(pool, count)?
                     .ok_or("AAC clock probe")?;
                 for (ordinal, event) in prefix.events().enumerate() {
                     if source_packet(event).is_some_and(|p| p.packet.track == track) {
@@ -213,7 +212,7 @@ fn operation(pool: &Budget, raw: &Bytes, select: Select, mut work: Work) -> Resu
             }
             Some(Feed::Dolby(feed)) => {
                 let mut probe = feed
-                    .demux_dolby_clock_probe(pool, count)?
+                    .demux_audio_clock_probe(pool, count)?
                     .ok_or("Dolby clock probe")?;
                 for packet in prefix.events().filter_map(source_packet) {
                     if packet.packet.track == track {

@@ -1,6 +1,6 @@
 //! The demux packet clock of the single-layer HEVC feed, kept beside its source times.
-use super::{FeedCodec, MatroskaHevcDolbyFeed, MatroskaHevcDolbyPacket, MatroskaHevcDolbyPayload};
 use crate::matroska::{Association, MatroskaPacketTiming, video_clock::DecodeClock};
+use crate::matroska::{FeedCodec, MatroskaFeedPacket, MatroskaFeedPayload, MatroskaTrackFeed};
 use triergon_core::{Error, Result};
 use triergon_framing::{
     hevc::{HevcAnnexBConfig, check_parameter_sets, read_sps_timing, read_vps_timing},
@@ -21,7 +21,7 @@ pub struct MatroskaHevcClock<'feed> {
     clock: DecodeClock,
 }
 
-impl MatroskaHevcDolbyFeed {
+impl MatroskaTrackFeed {
     /// Bind a demux clock to this feed's single base-layer parameter-set
     /// chain and temporal sublayer. A Dolby audio feed returns `None`.
     pub fn demux_hevc_clock(&self) -> Result<Option<MatroskaHevcClock<'_>>> {
@@ -49,11 +49,8 @@ impl MatroskaHevcClock<'_> {
     /// Project one complete checked sample. Matching parameter sets may
     /// repeat before the first slice. A changed set or unsupported sample
     /// ends this clock's continuity.
-    pub fn observe(
-        &mut self,
-        packet: &MatroskaHevcDolbyPacket<'_>,
-    ) -> Result<MatroskaPacketTiming> {
-        let MatroskaHevcDolbyPayload::Hevc(unit) = &packet.payload else {
+    pub fn observe(&mut self, packet: &MatroskaFeedPacket<'_>) -> Result<MatroskaPacketTiming> {
+        let MatroskaFeedPayload::Hevc(unit) = &packet.payload else {
             return Err(Error::Invalid("HEVC demux clock requires an HEVC packet"));
         };
         if !self.association.matches(packet.source)

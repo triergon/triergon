@@ -6,8 +6,8 @@ use triergon_bridge::{
     av1::{Av1Bridge, Av1BridgeSetup, Av1Input},
     matroska::{
         MatroskaCompactDiscovery, MatroskaDiscovery, MatroskaDiscoveryLimits,
-        MatroskaDiscoveryStep, MatroskaFeedLimits, MatroskaFeedSetup, MatroskaHevcDolbyLimits,
-        MatroskaHevcDolbySetup, MatroskaReplayPrefix, MatroskaTrackFeed, MatroskaVideoSeekGate,
+        MatroskaDiscoveryStep, MatroskaFeedLimits, MatroskaFeedSetup, MatroskaReplayPrefix,
+        MatroskaTrackFeed, MatroskaVideoSeekGate,
     },
     subtitles::{
         bitmap::{PgsBridge, PgsStep},
@@ -665,9 +665,6 @@ const AVC_AAC: MatroskaFeedLimits = MatroskaFeedLimits {
     },
     aac_config: ASC_LIMITS,
     aac_output_bytes: 8191,
-};
-
-const HEVC_DOLBY: MatroskaHevcDolbyLimits = MatroskaHevcDolbyLimits {
     hevc_config: triergon_framing::hevc::HvcConfigLimits {
         maximum_record_bytes: 8192,
         maximum_arrays: 16,
@@ -1025,7 +1022,7 @@ fn discover(pool: &Budget, data: &Bytes, mode: Discovery, rows: &mut Records) ->
     let mut dolby = Vec::new();
     for (index, track) in config.tracks().iter().enumerate() {
         dolby.push(if matches!(track.codec(), CodecId::Ac3 | CodecId::Eac3) {
-            let mut setup = MatroskaHevcDolbySetup::new(pool, SOURCE, &config, index, HEVC_DOLBY)?;
+            let mut setup = MatroskaFeedSetup::new(pool, SOURCE, &config, index, AVC_AAC)?;
             Some(ready(|w| setup.step(w, CANCEL))?)
         } else {
             None

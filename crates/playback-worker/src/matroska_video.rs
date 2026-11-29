@@ -6,14 +6,14 @@
 //! The input is a capsule: an 8-byte magic, the operation kind (startup, seek, or
 //! seek after draining) and the seek target in milliseconds, then the Matroska file.
 
-use crate::matroska::{AVC_AAC, HEVC_DOLBY, WORK, ready};
+use crate::matroska::{AVC_AAC, WORK, ready};
 use crate::packet_fold::Work;
 use crate::runner::{Invocation, Result, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::matroska::{
     MatroskaAvcClock, MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
-    MatroskaFeedSetup, MatroskaHevcClock, MatroskaHevcDolbyFeed, MatroskaHevcDolbySetup,
-    MatroskaPacketTiming, MatroskaTrackFeed, MatroskaVideoSeekGate,
+    MatroskaFeedSetup, MatroskaHevcClock, MatroskaPacketTiming, MatroskaTrackFeed,
+    MatroskaVideoSeekGate,
 };
 use triergon_core::{
     Budget, Bytes, SourceId, Time, WorkBudget,
@@ -82,12 +82,12 @@ impl Work<()> {
 
 enum Feed {
     Avc(MatroskaTrackFeed),
-    Hevc(MatroskaHevcDolbyFeed),
+    Hevc(MatroskaTrackFeed),
 }
 
 enum TimedFeed<'a> {
     Avc(&'a MatroskaTrackFeed, MatroskaAvcClock<'a>),
-    Hevc(&'a MatroskaHevcDolbyFeed, MatroskaHevcClock<'a>),
+    Hevc(&'a MatroskaTrackFeed, MatroskaHevcClock<'a>),
 }
 
 /// Discover, optionally seek, and fold one video session from the validated corpus.
@@ -220,9 +220,8 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work<()> {
             Feed::Avc(ready(|work| setup.step(work, &cancel)).expect("Matroska AVC feed ready"))
         }
         "V_MPEGH/ISO/HEVC" => {
-            let mut setup =
-                MatroskaHevcDolbySetup::new(pool, id, &configuration, track, HEVC_DOLBY)
-                    .expect("Matroska HEVC feed setup");
+            let mut setup = MatroskaFeedSetup::new(pool, id, &configuration, track, AVC_AAC)
+                .expect("Matroska HEVC feed setup");
             Feed::Hevc(ready(|work| setup.step(work, &cancel)).expect("Matroska HEVC feed ready"))
         }
         _ => panic!("unknown video codec"),

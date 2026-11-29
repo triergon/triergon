@@ -2,7 +2,7 @@
 //! `mkv-audio-`).
 
 use crate::runner::Result;
-use triergon_bridge::matroska::{MatroskaDolbyLimits, MatroskaFeedLimits, MatroskaHevcDolbyLimits};
+use triergon_bridge::matroska::{MatroskaDolbyLimits, MatroskaFeedLimits};
 use triergon_core::WorkBudget;
 use triergon_framing::{
     BuildStep,
@@ -20,7 +20,7 @@ const ANNEX_B: AvcAnnexBLimits = AvcAnnexBLimits {
     maximum_nals: 64,
 };
 
-/// Limits of the AVC and AAC feeds.
+/// Limits of the Matroska feeds.
 pub const AVC_AAC: MatroskaFeedLimits = MatroskaFeedLimits {
     avc_config: AvcConfigLimits {
         maximum_record_bytes: 8192,
@@ -34,10 +34,6 @@ pub const AVC_AAC: MatroskaFeedLimits = MatroskaFeedLimits {
         maximum_comment_bytes: 64,
     },
     aac_output_bytes: 8191,
-};
-
-/// Limits of the HEVC, AC-3 and E-AC-3 feeds.
-pub const HEVC_DOLBY: MatroskaHevcDolbyLimits = MatroskaHevcDolbyLimits {
     hevc_config: HvcConfigLimits {
         maximum_record_bytes: 8192,
         maximum_arrays: 16,

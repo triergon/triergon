@@ -12,11 +12,8 @@ pub use discovery::{
     MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits, MatroskaDiscoveryStep, MatroskaReplayPrefix,
     MatroskaStartupSource,
 };
-pub use hevc_dolby::{
-    MatroskaDolbyLimits, MatroskaHevcClock, MatroskaHevcDolbyFeed, MatroskaHevcDolbyJob,
-    MatroskaHevcDolbyLimits, MatroskaHevcDolbyPacket, MatroskaHevcDolbyPayload,
-    MatroskaHevcDolbySetup,
-};
+use hevc_dolby::{DolbyCodec, DolbyJob};
+pub use hevc_dolby::{MatroskaDolbyLimits, MatroskaHevcClock};
 pub use probe_clock::{
     MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe, MatroskaPacketTiming,
 };
@@ -26,9 +23,14 @@ use triergon_core::{Budget, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
     BuildStep,
     aac::{AacAdtsParameters, AacAscParser, AacConfigLimits, AacSource},
+    ac3::Ac3Family,
     avc::{
         AvcAnnexBAccessUnit, AvcAnnexBConfig, AvcAnnexBJob, AvcAnnexBLimits, AvcConfigLimits,
         AvcConfigParser, AvcConfigSource,
+    },
+    hevc::{
+        HevcAnnexBAccessUnit, HevcAnnexBConfig, HevcAnnexBJob, HevcAnnexBLimits, HvcConfigLimits,
+        HvcConfigParser, HvcConfigSource,
     },
 };
 use triergon_matroska::{
@@ -60,7 +62,7 @@ pub fn access_units(
     }
 }
 
-/// Bounds of a Matroska AVC or AAC feed.
+/// Bounds of a Matroska elementary feed.
 #[derive(Clone, Copy, Debug)]
 pub struct MatroskaFeedLimits {
     /// AVC decoder configuration record bounds.
@@ -71,6 +73,12 @@ pub struct MatroskaFeedLimits {
     pub aac_config: AacConfigLimits,
     /// The largest ADTS frame in bytes, header included.
     pub aac_output_bytes: usize,
+    /// HEVC decoder configuration record bounds.
+    pub hevc_config: HvcConfigLimits,
+    /// HEVC access unit bounds.
+    pub hevc_packet: HevcAnnexBLimits,
+    /// AC-3 and E-AC-3 packet bounds.
+    pub dolby_packet: MatroskaDolbyLimits,
 }
 
 fn check_limit(requested: usize, maximum: usize) -> Result<()> {
@@ -123,6 +131,8 @@ impl Association {
 
 #[derive(Debug)]
 enum Parser {
+    Hevc(HvcConfigParser),
+    Dolby(DolbyCodec),
     Avc(AvcConfigParser),
     DerivedAac(AacAdtsParameters),
     Aac {
@@ -135,6 +145,8 @@ enum Parser {
 
 #[derive(Debug)]
 enum FeedCodec {
+    Hevc(HevcAnnexBConfig),
+    Dolby(DolbyCodec),
     Avc(AvcAnnexBConfig),
     Aac {
         params: AacAdtsParameters,
@@ -169,64 +181,87 @@ impl MatroskaFeedSetup {
             .get(track)
             .ok_or(Error::Invalid("Matroska feed track index"))?;
         let codec = descriptor.codec.as_str();
-        let (maximum_record_bytes, superseded_aac) = match (descriptor.kind, codec) {
-            (1, "V_MPEG4/ISO/AVC") => (limits.avc_config.maximum_record_bytes, false),
-            (2, "A_AAC") => (limits.aac_config.maximum_record_bytes, false),
-            (2, _) if descriptor.legacy_aac_profile() == Some(LegacyAacProfile::LowComplexity) => {
-                (limits.aac_config.maximum_record_bytes, true)
-            }
-            _ => return Err(Error::Unsupported("Matroska feed codec")),
-        };
-        let derived = if superseded_aac {
-            superseded_aac_lc_parameters(configuration, track)?
-        } else {
-            None
-        };
-        let init = configuration
-            .initialization(track)
-            .ok_or(Error::Invalid("missing Matroska initialization"))?;
-        let parser = if let Some(params) = derived {
-            check_limit(2, maximum_record_bytes)?;
-            if limits.aac_output_bytes < 7 {
-                return Err(Error::Invalid("Matroska AAC output limit"));
-            }
-            Parser::DerivedAac(params)
-        } else {
-            check_limit(init.data.len(), maximum_record_bytes)?;
-            let record = match configuration.initialization_bytes(track) {
-                Some(record) => record,
-                None => Bytes::copy_from_slice(pool, init.data)?,
-            };
-            if codec == "V_MPEG4/ISO/AVC" {
+        let parser = match (descriptor.kind, codec) {
+            (1, "V_MPEG4/ISO/AVC") => {
+                let (generation, record) = initialization(
+                    pool,
+                    configuration,
+                    track,
+                    limits.avc_config.maximum_record_bytes,
+                )?;
                 Parser::Avc(AvcConfigParser::new(
                     pool,
                     AvcConfigSource {
                         source,
-                        generation: init.generation,
+                        generation,
                         offset: 0,
                     },
                     record,
                     limits.avc_config,
                 )?)
-            } else {
-                if limits.aac_output_bytes < 7 {
-                    return Err(Error::Invalid("Matroska AAC output limit"));
-                }
-                Parser::Aac {
-                    parser: AacAscParser::new(
-                        pool,
-                        AacSource {
-                            source,
-                            generation: init.generation,
-                            offset: 0,
-                        },
-                        record,
-                        limits.aac_config,
-                    )?,
-                    // FFmpeg's Matroska demuxer leaves these IDs' missing durations unknown.
-                    infer_duration: !superseded_aac,
+            }
+            (1, "V_MPEGH/ISO/HEVC") => {
+                let (generation, record) = initialization(
+                    pool,
+                    configuration,
+                    track,
+                    limits.hevc_config.maximum_record_bytes,
+                )?;
+                Parser::Hevc(HvcConfigParser::new(
+                    pool,
+                    HvcConfigSource {
+                        source,
+                        generation,
+                        offset: 0,
+                    },
+                    record,
+                    limits.hevc_config,
+                )?)
+            }
+            (2, _)
+                if codec == "A_AAC"
+                    || descriptor.legacy_aac_profile() == Some(LegacyAacProfile::LowComplexity) =>
+            {
+                let maximum = limits.aac_config.maximum_record_bytes;
+                let legacy = codec != "A_AAC";
+                let derived = if legacy {
+                    superseded_aac_lc_parameters(configuration, track)?
+                } else {
+                    None
+                };
+                if let Some(params) = derived {
+                    // The implied AAC-LC AudioSpecificConfig occupies two bytes.
+                    check_limit(2, maximum)?;
+                    if limits.aac_output_bytes < 7 {
+                        return Err(Error::Invalid("Matroska AAC output limit"));
+                    }
+                    Parser::DerivedAac(params)
+                } else {
+                    let (generation, record) = initialization(pool, configuration, track, maximum)?;
+                    if limits.aac_output_bytes < 7 {
+                        return Err(Error::Invalid("Matroska AAC output limit"));
+                    }
+                    Parser::Aac {
+                        parser: AacAscParser::new(
+                            pool,
+                            AacSource {
+                                source,
+                                generation,
+                                offset: 0,
+                            },
+                            record,
+                            limits.aac_config,
+                        )?,
+                        // The superseded IDs' missing durations stay unknown.
+                        infer_duration: !legacy,
+                    }
                 }
             }
+            (2, "A_AC3") => Parser::Dolby(DolbyCodec::Ac3),
+            (2, "A_AC3/BSID9") => Parser::Dolby(DolbyCodec::Ac3Bsid(9)),
+            (2, "A_AC3/BSID10") => Parser::Dolby(DolbyCodec::Ac3Bsid(10)),
+            (2, "A_EAC3") => Parser::Dolby(DolbyCodec::Eac3),
+            _ => return Err(Error::Unsupported("Matroska feed codec")),
         };
         Ok(Self {
             association: Association {
@@ -265,6 +300,23 @@ impl MatroskaFeedSetup {
     }
 }
 
+fn initialization(
+    pool: &Budget,
+    configuration: &Configuration,
+    track: usize,
+    maximum: usize,
+) -> Result<(u64, Bytes)> {
+    let init = configuration
+        .initialization(track)
+        .ok_or(Error::Invalid("missing Matroska initialization"))?;
+    check_limit(init.data.len(), maximum)?;
+    let bytes = match configuration.initialization_bytes(track) {
+        Some(record) => record,
+        None => Bytes::copy_from_slice(pool, init.data)?,
+    };
+    Ok((init.generation, bytes))
+}
+
 /// The feed's codec once `parser` has read the initialization; `Complete` after
 /// `Done`.
 fn parse(
@@ -274,6 +326,23 @@ fn parse(
 ) -> Result<BuildStep<FeedCodec>> {
     match parser {
         Parser::Done => Ok(BuildStep::Complete),
+        Parser::Hevc(parser) => Ok(match parser.step(work, cancel)? {
+            BuildStep::Ready(record) => {
+                BuildStep::Ready(FeedCodec::Hevc(HevcAnnexBConfig::new(record)?))
+            }
+            BuildStep::Yield => BuildStep::Yield,
+            BuildStep::Complete => return Err(Error::Invalid("HEVC setup lost its configuration")),
+        }),
+        Parser::Dolby(codec) => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            Ok(if work.try_charge(1) {
+                BuildStep::Ready(FeedCodec::Dolby(*codec))
+            } else {
+                BuildStep::Yield
+            })
+        }
         Parser::Avc(parser) => Ok(match parser.step(work, cancel)? {
             BuildStep::Ready(record) => {
                 BuildStep::Ready(FeedCodec::Avc(AvcAnnexBConfig::new(record)?))
@@ -319,7 +388,7 @@ fn parse(
 // A completed framing job must already have delivered its configuration.
 const SETUP_LOST: Error = Error::Invalid("AVC/AAC setup lost its configuration");
 
-/// The feed of one bound AVC or AAC track.
+/// The feed of one bound AVC, HEVC, AAC, AC-3 or E-AC-3 track.
 #[derive(Debug)]
 pub struct MatroskaTrackFeed {
     association: Association,
@@ -340,6 +409,12 @@ impl MatroskaTrackFeed {
     fn prepare_packet<'a>(&'a self, source: &'a Packet) -> Result<MatroskaFeedJob<'a>> {
         let payload = source.packet.data.as_ref();
         let codec = match &self.codec {
+            FeedCodec::Hevc(config) => {
+                PacketJob::Hevc(config.job(payload, self.limits.hevc_packet)?)
+            }
+            FeedCodec::Dolby(codec) => {
+                PacketJob::Dolby(DolbyJob::new(*codec, payload, self.limits.dolby_packet)?)
+            }
             FeedCodec::Avc(config) => {
                 PacketJob::Avc(AvcAnnexBJob::new(config, payload, self.limits.avc_packet)?)
             }
@@ -368,6 +443,8 @@ impl MatroskaTrackFeed {
 
 #[derive(Debug)]
 enum PacketJob<'a> {
+    Hevc(HevcAnnexBJob<'a>),
+    Dolby(DolbyJob<'a>),
     Avc(AvcAnnexBJob<'a>),
     Aac(Option<[u8; 7]>),
 }
@@ -388,6 +465,19 @@ impl<'a> MatroskaFeedJob<'a> {
         cancel: &AtomicBool,
     ) -> Result<BuildStep<MatroskaFeedPacket<'a>>> {
         let payload = match &mut self.codec {
+            PacketJob::Hevc(job) => match job.step(work, cancel)? {
+                BuildStep::Ready(unit) => MatroskaFeedPayload::Hevc(unit),
+                BuildStep::Yield => return Ok(BuildStep::Yield),
+                BuildStep::Complete => return Ok(BuildStep::Complete),
+            },
+            PacketJob::Dolby(job) => match job.step(work, cancel)? {
+                BuildStep::Ready(raw) => MatroskaFeedPayload::Dolby {
+                    family: job.family(),
+                    raw,
+                },
+                BuildStep::Yield => return Ok(BuildStep::Yield),
+                BuildStep::Complete => return Ok(BuildStep::Complete),
+            },
             PacketJob::Avc(job) => match job.step(work, cancel)? {
                 BuildStep::Ready(unit) => MatroskaFeedPayload::Avc(unit),
                 BuildStep::Yield => return Ok(BuildStep::Yield),
@@ -427,9 +517,40 @@ pub struct MatroskaFeedPacket<'a> {
     pub payload: MatroskaFeedPayload<'a>,
 }
 
+impl MatroskaFeedPacket<'_> {
+    /// Return the declared duration on the demux packet clock, or project
+    /// the final CRC-valid independent syncframe of an admitted Dolby packet.
+    /// The fallback checks up to 32 complete syncframes. The typed source
+    /// keeps its original container timing.
+    #[cfg(feature = "reference-trace")]
+    pub fn demux_duration_ns(&self) -> Result<Option<u64>> {
+        let timing = self.source.packet.timing;
+        if let Some(declared) = triergon_matroska::compat::clock::packet_timing(timing)?.duration {
+            return Ok(Some(declared.rounded_duration_ns()?));
+        }
+        let MatroskaFeedPayload::Dolby { family, raw } = self.payload else {
+            return Ok(None);
+        };
+        Ok(hevc_dolby::dolby_duration_ns(
+            family,
+            raw,
+            timing.scale_ns.get(),
+        ))
+    }
+}
+
 /// The framed payload of a packet.
 #[derive(Debug)]
 pub enum MatroskaFeedPayload<'a> {
+    /// An HEVC access unit in Annex B form.
+    Hevc(HevcAnnexBAccessUnit<'a>),
+    /// Complete AC-3 or E-AC-3 syncframes.
+    Dolby {
+        /// The syncframes' bitstream family.
+        family: Ac3Family,
+        /// The packet bytes, every syncframe checked.
+        raw: &'a [u8],
+    },
     /// An AVC access unit in Annex B form.
     Avc(AvcAnnexBAccessUnit<'a>),
     /// An AAC access unit behind its ADTS header.
@@ -446,6 +567,8 @@ impl MatroskaFeedPayload<'_> {
     pub fn byte_len(&self) -> usize {
         match self {
             Self::Avc(unit) => unit.byte_len(),
+            Self::Hevc(unit) => unit.byte_len(),
+            Self::Dolby { raw, .. } => raw.len(),
             Self::Aac { header, raw } => header.len() + raw.len(),
         }
     }
@@ -455,23 +578,33 @@ impl MatroskaFeedPayload<'_> {
     pub fn segments(&self) -> impl Iterator<Item = &[u8]> {
         match self {
             Self::Avc(unit) => FeedSegments::Avc(unit.segments()),
+            Self::Hevc(unit) => FeedSegments::Hevc(unit.segments()),
+            Self::Dolby { raw, .. } => FeedSegments::Dolby(Some(*raw)),
             Self::Aac { header, raw } => FeedSegments::Aac([header.as_slice(), *raw].into_iter()),
         }
     }
 }
 
-enum FeedSegments<'a, Avc> {
+enum FeedSegments<'a, Avc, Hevc> {
     Avc(Avc),
+    Hevc(Hevc),
+    Dolby(Option<&'a [u8]>),
     Aac(std::array::IntoIter<&'a [u8], 2>),
 }
 
-impl<'a, Avc: Iterator<Item = &'a [u8]>> Iterator for FeedSegments<'a, Avc> {
+impl<'a, Avc, Hevc> Iterator for FeedSegments<'a, Avc, Hevc>
+where
+    Avc: Iterator<Item = &'a [u8]>,
+    Hevc: Iterator<Item = &'a [u8]>,
+{
     type Item = &'a [u8];
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Avc(iter) => iter.next(),
+            Self::Hevc(iter) => iter.next(),
+            Self::Dolby(raw) => raw.take(),
             Self::Aac(iter) => iter.next(),
         }
     }
@@ -479,6 +612,8 @@ impl<'a, Avc: Iterator<Item = &'a [u8]>> Iterator for FeedSegments<'a, Avc> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         match self {
             Self::Avc(iter) => iter.size_hint(),
+            Self::Hevc(iter) => iter.size_hint(),
+            Self::Dolby(raw) => raw.iter().size_hint(),
             Self::Aac(iter) => iter.size_hint(),
         }
     }

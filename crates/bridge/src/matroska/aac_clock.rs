@@ -1,4 +1,4 @@
-//! The demux clock of AAC-LC packets in order.
+//! Ordered demux clocks for Matroska audio feeds.
 use super::{
     FeedCodec, MatroskaFeedPacket, MatroskaFeedPayload, MatroskaTrackFeed, check_limit,
     probe_clock::{
@@ -12,18 +12,26 @@ use triergon_framing::aac;
 impl MatroskaTrackFeed {
     /// Prepare one bounded prefix in the same generation as this feed.
     /// The caller retains the original packets in playback order.
-    pub fn demux_aac_clock_probe(
+    pub fn demux_audio_clock_probe(
         &self,
         budget: &Budget,
         maximum_packets: usize,
     ) -> Result<Option<MatroskaClockProbe<'_, Self>>> {
-        if !matches!(self.codec, FeedCodec::Aac { .. }) {
+        if !matches!(self.codec, FeedCodec::Aac { .. } | FeedCodec::Dolby(_)) {
             return Ok(None);
         }
         if !self.association.configuration.belongs_to(budget) {
             return Err(Error::ForeignPool);
         }
         MatroskaClockProbe::new(self, budget, maximum_packets).map(Some)
+    }
+
+    fn audio_timing(&self, packet: &MatroskaFeedPacket<'_>) -> Result<MatroskaPacketTiming> {
+        if matches!(self.codec, FeedCodec::Dolby(_)) {
+            self.dolby_timing(packet)
+        } else {
+            self.aac_timing(packet)
+        }
     }
 
     fn aac_timing(&self, packet: &MatroskaFeedPacket<'_>) -> Result<MatroskaPacketTiming> {
@@ -64,7 +72,7 @@ impl MatroskaClockProbe<'_, MatroskaTrackFeed> {
     /// Observe one checked packet and return its ordinal within this prefix.
     /// Allocation pressure leaves both the ordinal and the clock unchanged.
     pub fn push(&mut self, packet: &MatroskaFeedPacket<'_>) -> Result<usize> {
-        self.push_timing(|feed| feed.aac_timing(packet))
+        self.push_timing(|feed| feed.audio_timing(packet))
     }
 }
 
@@ -72,13 +80,18 @@ impl MatroskaClockPrefix<'_, MatroskaTrackFeed> {
     /// The clock of the packet the probe numbered `ordinal`. Fails with `Invalid` for an
     /// ordinal it did not give.
     pub fn timing(&self, ordinal: usize) -> Result<MatroskaPacketTiming> {
-        self.resolve(ordinal, "AAC clock prefix ordinal")
+        let missing = if matches!(self.feed().codec, FeedCodec::Dolby(_)) {
+            "Dolby clock prefix ordinal"
+        } else {
+            "AAC clock prefix ordinal"
+        };
+        self.resolve(ordinal, missing)
     }
 }
 
 impl MatroskaClock<'_, MatroskaTrackFeed> {
     /// The clock of the next framed packet.
     pub fn observe(&mut self, packet: &MatroskaFeedPacket<'_>) -> Result<MatroskaPacketTiming> {
-        self.advance(|feed| feed.aac_timing(packet))
+        self.advance(|feed| feed.audio_timing(packet))
     }
 }

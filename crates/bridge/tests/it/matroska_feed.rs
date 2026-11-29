@@ -1,8 +1,7 @@
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::matroska::{
     MatroskaDolbyLimits, MatroskaFeedLimits, MatroskaFeedPacket, MatroskaFeedPayload,
-    MatroskaFeedSetup, MatroskaHevcDolbyFeed, MatroskaHevcDolbyLimits, MatroskaHevcDolbyPacket,
-    MatroskaHevcDolbyPayload, MatroskaHevcDolbySetup, MatroskaTrackFeed,
+    MatroskaFeedSetup, MatroskaTrackFeed,
 };
 use triergon_core::{
     Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceId, Step, Time, WorkBudget,
@@ -40,6 +39,21 @@ const LIMITS: MatroskaFeedLimits = MatroskaFeedLimits {
         maximum_comment_bytes: 64,
     },
     aac_output_bytes: 8191,
+    hevc_config: HvcConfigLimits {
+        maximum_record_bytes: 8192,
+        maximum_arrays: 16,
+        maximum_nals: 64,
+        maximum_nal_bytes: 4096,
+    },
+    hevc_packet: AvcAnnexBLimits {
+        maximum_packet_bytes: 32768,
+        maximum_output_bytes: 49152,
+        maximum_nals: 64,
+    },
+    dolby_packet: MatroskaDolbyLimits {
+        maximum_packet_bytes: 16384,
+        maximum_syncframes: 8,
+    },
 };
 
 fn player(quantum: usize) -> (Player<ByteSource>, Budget) {
@@ -503,31 +517,13 @@ const HEVC_DOLBY_INPUT: &[u8] =
     include_bytes!("../../../playback/tests/fixtures/mkv-feed/hevc-dolby.mkv");
 const HEVC_DOLBY_GOLD: &[u8] =
     include_bytes!("../../../playback/tests/fixtures/mkv-feed/hevc-dolby.feed");
-const HEVC_DOLBY_LIMITS: MatroskaHevcDolbyLimits = MatroskaHevcDolbyLimits {
-    hevc_config: HvcConfigLimits {
-        maximum_record_bytes: 8192,
-        maximum_arrays: 16,
-        maximum_nals: 64,
-        maximum_nal_bytes: 4096,
-    },
-    hevc_packet: AvcAnnexBLimits {
-        maximum_packet_bytes: 32768,
-        maximum_output_bytes: 49152,
-        maximum_nals: 64,
-    },
-    dolby_packet: MatroskaDolbyLimits {
-        maximum_packet_bytes: 16384,
-        maximum_syncframes: 8,
-    },
-};
 
 fn hevc_dolby_setup(
     pool: &Budget,
     configuration: &Configuration,
     track: usize,
-) -> MatroskaHevcDolbyFeed {
-    let mut setup =
-        MatroskaHevcDolbySetup::new(pool, ID, configuration, track, HEVC_DOLBY_LIMITS).unwrap();
+) -> MatroskaTrackFeed {
+    let mut setup = MatroskaFeedSetup::new(pool, ID, configuration, track, LIMITS).unwrap();
     let cancel = AtomicBool::new(false);
     assert!(matches!(
         setup.step(&mut WorkBudget::new(0), &cancel).unwrap(),
@@ -549,10 +545,7 @@ fn hevc_dolby_setup(
     panic!("setup stalled")
 }
 
-fn hevc_dolby_frame<'a>(
-    feed: &'a MatroskaHevcDolbyFeed,
-    event: &'a Output,
-) -> MatroskaHevcDolbyPacket<'a> {
+fn hevc_dolby_frame<'a>(feed: &'a MatroskaTrackFeed, event: &'a Output) -> MatroskaFeedPacket<'a> {
     let mut job = feed.packet(event).unwrap().unwrap();
     let cancel = AtomicBool::new(false);
     assert!(matches!(
@@ -613,15 +606,18 @@ fn matroska_hevc_ac3_and_eac3_match_complete_feed_packets_and_source_pts() {
                     let size = u32::from_be_bytes(header[11..15].try_into().unwrap()) as usize;
                     assert_eq!(output.payload.byte_len(), size);
                     match &output.payload {
-                        MatroskaHevcDolbyPayload::Hevc(unit) => {
+                        MatroskaFeedPayload::Hevc(unit) => {
                             assert_eq!(track, 0);
                             assert_eq!(header[10] != 0, unit.is_random_access());
                         }
-                        MatroskaHevcDolbyPayload::Dolby { family, raw } => {
+                        MatroskaFeedPayload::Dolby { family, raw } => {
                             assert_eq!(*family, [Ac3Family::Ac3, Ac3Family::Eac3][track - 1]);
                             assert!(std::ptr::eq(*raw, packet.packet.data.as_ref()));
                             #[cfg(feature = "reference-trace")]
                             assert_eq!(output.demux_duration_ns().unwrap(), Some(32_000_000));
+                        }
+                        MatroskaFeedPayload::Avc(_) | MatroskaFeedPayload::Aac { .. } => {
+                            panic!("unexpected AVC or AAC on the selected HEVC/Dolby track")
                         }
                     }
                     let (mut expected, after) = rest.split_at(size);
@@ -1124,14 +1120,7 @@ fn matroska_feed_setup_reuses_charged_initialization_under_pool_pressure() {
         let pressure = pool.reserve(pool.limit() - pool.used()).unwrap();
         for &track in tracks {
             assert!(!configuration.initialization(track).unwrap().data.is_empty());
-            if input == INPUT {
-                assert!(MatroskaFeedSetup::new(&pool, ID, configuration, track, LIMITS).is_ok());
-            } else {
-                assert!(
-                    MatroskaHevcDolbySetup::new(&pool, ID, configuration, track, HEVC_DOLBY_LIMITS)
-                        .is_ok()
-                );
-            }
+            assert!(MatroskaFeedSetup::new(&pool, ID, configuration, track, LIMITS).is_ok());
         }
         drop(pressure);
     }
@@ -1554,7 +1543,7 @@ fn matroska_dolby_clock_matches_pinned_startup_and_forward_lace_timestamps() {
             })
             .unwrap();
         let feed = hevc_dolby_setup(&pool, configuration, 0);
-        let mut probe = feed.demux_dolby_clock_probe(&pool, count).unwrap().unwrap();
+        let mut probe = feed.demux_audio_clock_probe(&pool, count).unwrap().unwrap();
         for (ordinal, output) in packets.by_ref().take(count).enumerate() {
             let packet = hevc_dolby_frame(&feed, output);
             assert_eq!(probe.push(&packet).unwrap(), ordinal);
@@ -1603,14 +1592,14 @@ fn matroska_aac_clock_matches_pinned_mixed_rates_from_probe_through_eof() {
     ];
     for &(track, duration_ns, expected) in cases {
         let feed = setup(&pool, configuration, track);
-        assert!(feed.demux_aac_clock_probe(&pool, 4097).is_err());
+        assert!(feed.demux_audio_clock_probe(&pool, 4097).is_err());
         let foreign = Budget::new(1 << 20).unwrap();
-        assert!(feed.demux_aac_clock_probe(&foreign, 2).is_err());
+        assert!(feed.demux_audio_clock_probe(&foreign, 2).is_err());
         let mut packets = outputs.iter().filter(|output| {
             matches!(output.event(), Event::Matroska(MkvEvent::Packet(packet))
                 if packet.packet.track == track)
         });
-        let mut probe = feed.demux_aac_clock_probe(&pool, 2).unwrap().unwrap();
+        let mut probe = feed.demux_audio_clock_probe(&pool, 2).unwrap().unwrap();
         for (ordinal, output) in packets.by_ref().take(2).enumerate() {
             let packet = frame(&feed, output);
             assert_eq!(probe.push(&packet).unwrap(), ordinal);
@@ -1666,7 +1655,7 @@ fn matroska_dolby_source_clock_preserves_damaged_ac3_before_decoder_admission() 
     let cancel = AtomicBool::new(false);
     assert!(frame.step(&mut WorkBudget::new(4096), &cancel).is_err());
 
-    let mut probe = feed.demux_dolby_clock_probe(&pool, 1).unwrap().unwrap();
+    let mut probe = feed.demux_audio_clock_probe(&pool, 1).unwrap().unwrap();
     assert_eq!(probe.push_source(source).unwrap(), 0);
     let prefix = probe.finish();
     let expected = |pts_ns| MatroskaPacketTiming {

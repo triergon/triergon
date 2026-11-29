@@ -66,6 +66,10 @@ impl<'feed, F> MatroskaClockProbe<'feed, F> {
 pub struct MatroskaClockPrefix<'feed, F>(MatroskaClockProbe<'feed, F>);
 
 impl<'feed, F> MatroskaClockPrefix<'feed, F> {
+    pub(super) fn feed(&self) -> &'feed F {
+        self.0.feed
+    }
+
     pub(super) fn resolve(
         &self,
         ordinal: usize,

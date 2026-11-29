@@ -1,34 +1,17 @@
 //! The demux clock of AC-3 and E-AC-3 packets in order.
-use super::{
-    FeedCodec, MatroskaHevcDolbyFeed, MatroskaHevcDolbyPacket, MatroskaHevcDolbyPayload,
-    check_limit, dolby_final_syncframe, syncframe_duration_ns,
-};
-use crate::matroska::probe_clock::{
-    MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe, MatroskaPacketTiming,
-};
-use triergon_core::{Budget, Error, Result};
+use super::{check_limit, dolby_final_syncframe, syncframe_duration_ns};
+use crate::matroska::probe_clock::{MatroskaClock, MatroskaClockProbe, MatroskaPacketTiming};
+use crate::matroska::{FeedCodec, MatroskaFeedPacket, MatroskaFeedPayload, MatroskaTrackFeed};
+use triergon_core::{Error, Result};
 use triergon_framing::ac3::Ac3Family;
 use triergon_matroska::TypedPacket as Packet;
 
-impl MatroskaHevcDolbyFeed {
-    /// Prepare one bounded prefix in the same generation as this feed.
-    /// The caller retains the original packets in playback order.
-    pub fn demux_dolby_clock_probe(
+impl MatroskaTrackFeed {
+    pub(in crate::matroska) fn dolby_timing(
         &self,
-        budget: &Budget,
-        maximum_packets: usize,
-    ) -> Result<Option<MatroskaClockProbe<'_, Self>>> {
-        if !matches!(self.codec, FeedCodec::Dolby(_)) {
-            return Ok(None);
-        }
-        if !self.association.configuration.belongs_to(budget) {
-            return Err(Error::ForeignPool);
-        }
-        MatroskaClockProbe::new(self, budget, maximum_packets).map(Some)
-    }
-
-    fn dolby_timing(&self, packet: &MatroskaHevcDolbyPacket<'_>) -> Result<MatroskaPacketTiming> {
-        let (FeedCodec::Dolby(codec), MatroskaHevcDolbyPayload::Dolby { family, raw }) =
+        packet: &MatroskaFeedPacket<'_>,
+    ) -> Result<MatroskaPacketTiming> {
+        let (FeedCodec::Dolby(codec), MatroskaFeedPayload::Dolby { family, raw }) =
             (&self.codec, &packet.payload)
         else {
             return Err(Error::Invalid(
@@ -89,13 +72,7 @@ fn integral_nominal_ac3_duration(rate: f64, scale: u64) -> Option<u64> {
     syncframe_duration_ns(1536, rate, scale)
 }
 
-impl MatroskaClockProbe<'_, MatroskaHevcDolbyFeed> {
-    /// Observe one checked packet and return its ordinal within this prefix.
-    /// Allocation pressure leaves both the ordinal and the clock unchanged.
-    pub fn push(&mut self, packet: &MatroskaHevcDolbyPacket<'_>) -> Result<usize> {
-        self.push_timing(|feed| feed.dolby_timing(packet))
-    }
-
+impl MatroskaClockProbe<'_, MatroskaTrackFeed> {
     /// Project the original demux packet even when syncframe validation
     /// would refuse it for the decoder. The bytes stay with the caller.
     pub fn push_source(&mut self, packet: &Packet) -> Result<usize> {
@@ -103,23 +80,7 @@ impl MatroskaClockProbe<'_, MatroskaHevcDolbyFeed> {
     }
 }
 
-impl MatroskaClockPrefix<'_, MatroskaHevcDolbyFeed> {
-    /// The clock of the packet the probe numbered `ordinal`. Fails with `Invalid` for an
-    /// ordinal it did not give.
-    pub fn timing(&self, ordinal: usize) -> Result<MatroskaPacketTiming> {
-        self.resolve(ordinal, "Dolby clock prefix ordinal")
-    }
-}
-
-impl MatroskaClock<'_, MatroskaHevcDolbyFeed> {
-    /// The clock of the next framed packet.
-    pub fn observe(
-        &mut self,
-        packet: &MatroskaHevcDolbyPacket<'_>,
-    ) -> Result<MatroskaPacketTiming> {
-        self.advance(|feed| feed.dolby_timing(packet))
-    }
-
+impl MatroskaClock<'_, MatroskaTrackFeed> {
     /// Continue the source clock without requiring decoder admission.
     pub fn observe_source(&mut self, packet: &Packet) -> Result<MatroskaPacketTiming> {
         self.advance(|feed| feed.dolby_source_timing(packet))
