@@ -30,7 +30,7 @@ pub use config::{
 pub use feed::{FeedConfiguration, RawFeedClock, RawVideoFeed, RawVideoFeedPacket};
 pub use probe::{
     InputSignature, ProbeReplay, RawVideoProbe, RawVideoProbeLimits, RawVideoProbeStep,
-    SignatureProbe, SignatureStep,
+    SignatureProbe, SignatureStep, detect_container_signature,
 };
 
 #[expect(

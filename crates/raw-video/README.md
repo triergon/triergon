@@ -56,7 +56,9 @@ fn read_annex_b(
 sets, charging one work unit per scanned byte. A probe that exceeds its
 configured NAL count returns `Error::Policy`. `SignatureProbe` can look
 for container signatures before it scans for Annex B. It replays every
-byte it read to the selected source.
+byte it read to the selected source. `detect_container_signature` applies
+the same policy to an available prefix or a complete source without driving
+an input cursor.
 Each packet carries the active configuration with its revision, once known.
 A caller-supplied cadence assigns submission times to coded pictures. A packet
 without an assigned time returns `None` from `submission_timestamp_ns`.

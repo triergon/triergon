@@ -3,7 +3,7 @@
 use crate::{Format, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::signature::{
-    self, CAPTURE_SIGNATURE_BYTES, Container, Selection,
+    self, CAPTURE_SIGNATURE_BYTES, Container,
     TransportSync::{M2ts192, Ts188},
     TransportTie,
 };
@@ -14,7 +14,8 @@ use triergon_core::{
 };
 use triergon_framing::nal::{Codec, RawAnnexBLimits};
 use triergon_raw_video::{
-    InputSignature, ProbeReplay, RawVideoProbeLimits, RawVideoSource, SignatureProbe, SignatureStep,
+    InputSignature, ProbeReplay, RawVideoProbeLimits, RawVideoSource, SignatureProbe,
+    SignatureStep, detect_container_signature,
 };
 
 /// An input whose container format is known, with its source.
@@ -244,18 +245,8 @@ pub const SELECTION: signature::Policy = signature::Policy {
 /// The container format a prefix starts with under [`SELECTION`]; `None` when it
 /// matches none or is too short to say. If none match after 580 bytes, check for
 /// a displaced transport grid. Fails with `Invalid` if both transport spacings fit.
-// Out of line: a probe calls it for its first few windows only, and inlined into
-// the raw video probe's loop it cost that loop 0.07 to 0.10% of its instructions.
-#[inline(never)]
 pub fn detect_container(prefix: &[u8]) -> Result<Option<Format>> {
-    let selection = signature::select(prefix, &SELECTION);
-    if selection == Selection::Unrecognised && prefix.len() >= CAPTURE_SIGNATURE_BYTES {
-        return format(signature::select_displaced_transport(
-            prefix,
-            SELECTION.transport_tie,
-        ));
-    }
-    format(selection)
+    Ok(detect_container_signature(prefix, &SELECTION, false)?.and_then(format))
 }
 
 /// [`detect_container`] for a whole source, which no more bytes follow: a cut-short
@@ -263,32 +254,17 @@ pub fn detect_container(prefix: &[u8]) -> Result<Option<Format>> {
 /// source holds, two at least (one packet and all or part of a second). Fails with
 /// `Invalid` for a source both packet sizes fit. A displaced grid is checked
 /// after the aligned signatures fail.
-#[inline(never)]
 pub fn detect_container_whole(source: &[u8]) -> Result<Option<Format>> {
-    match signature::select_whole(source, &SELECTION) {
-        Selection::Unrecognised => format(signature::select_displaced_transport(
-            source,
-            SELECTION.transport_tie,
-        )),
-        selection => format(selection),
-    }
+    Ok(detect_container_signature(source, &SELECTION, true)?.and_then(format))
 }
 
-#[inline(always)]
-fn format(selection: Selection) -> Result<Option<Format>> {
-    match selection {
-        Selection::Container(Container::Matroska) => Ok(Some(Format::Matroska)),
-        Selection::Container(Container::Isobmff) => Ok(Some(Format::Mp4)),
-        Selection::Container(Container::Transport(Ts188)) => {
-            Ok(Some(Format::Ts(triergon_mpegts::PacketFormat::Ts188)))
-        }
-        Selection::Container(Container::Transport(M2ts192)) => {
-            Ok(Some(Format::Ts(triergon_mpegts::PacketFormat::M2ts192)))
-        }
-        Selection::Ambiguous => Err(Error::Invalid("ambiguous transport signature")),
-        Selection::Container(Container::Ogg) | Selection::Need(_) | Selection::Unrecognised => {
-            Ok(None)
-        }
+fn format(container: Container) -> Option<Format> {
+    match container {
+        Container::Matroska => Some(Format::Matroska),
+        Container::Isobmff => Some(Format::Mp4),
+        Container::Transport(Ts188) => Some(Format::Ts(triergon_mpegts::PacketFormat::Ts188)),
+        Container::Transport(M2ts192) => Some(Format::Ts(triergon_mpegts::PacketFormat::M2ts192)),
+        Container::Ogg => None,
     }
 }
 
@@ -395,7 +371,7 @@ impl<S: Source> PlaybackProbe<S> {
 fn playback_kind(input: InputSignature) -> Result<PlaybackInputKind> {
     match input {
         InputSignature::RawVideo(codec) => Ok(PlaybackInputKind::RawVideo(codec)),
-        InputSignature::Container(container) => format(Selection::Container(container))?
+        InputSignature::Container(container) => format(container)
             .map(PlaybackInputKind::Container)
             .ok_or(Error::Unsupported("playback container format")),
     }
