@@ -60,7 +60,9 @@ fn decode(scc: &str, options: Options) -> Vec<Event> {
 fn decode_refusing(scc: &str, options: Options, refuse: bool) -> Vec<Event> {
     let pool = Budget::new(1 << 24).expect("pool");
     let text = fs::read(fixture(scc)).expect("scc");
-    let packets = SccPackets::read(&pool, &text, &mut WorkBudget::new(1 << 20)).expect("packets");
+    let packets = SccPackets::read(&pool, &text, &mut WorkBudget::new(1 << 20))
+        .expect("packets")
+        .expect("funded");
     let mut decoder = Decoder::new(&pool, options);
     assert_eq!(decoder.header(), ASS_HEADER);
     let mut subtitle = Subtitle::new(&pool);
@@ -207,4 +209,18 @@ fn a_pop_on_caption_lasts_until_it_is_erased() {
         &[[0xfc, 0x94, 0x2c]]
     ));
     assert!(!decoder.drain(&mut subtitle).expect("drain"));
+}
+
+#[test]
+fn scc_read_with_insufficient_work_leaves_the_budget_available() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let held = pool.used();
+    let mut work = WorkBudget::new(4);
+    assert!(
+        SccPackets::read(&pool, b"Scenarist_SCC V1.0", &mut work)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(work.remaining(), 4);
+    assert_eq!(pool.used(), held);
 }

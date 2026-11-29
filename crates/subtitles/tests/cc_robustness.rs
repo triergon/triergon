@@ -81,7 +81,9 @@ fn the_scc_reader_takes_any_text() {
         let text: Vec<u8> = (0..len)
             .map(|_| alphabet[(random.next() % alphabet.len() as u64) as usize])
             .collect();
-        let packets = SccPackets::read(&pool, &text, &mut WorkBudget::new(1 << 20)).expect("read");
+        let packets = SccPackets::read(&pool, &text, &mut WorkBudget::new(1 << 20))
+            .expect("read")
+            .expect("funded");
         assert!(packets.iter().all(|p| p.data.len() % 3 == 0));
     }
 }

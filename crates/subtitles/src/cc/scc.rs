@@ -14,7 +14,6 @@
 //! packets are ordered by time, packets of the same time in file order, and a
 //! packet equal to the one before it in time, duration and data is dropped.
 
-use super::charge;
 use crate::text_buffer::TextBuffer as Text;
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
@@ -45,14 +44,16 @@ pub struct SccPackets {
 }
 
 impl SccPackets {
-    /// Reads `text`. Charges one work unit per byte.
+    /// Reads `text`, charging one work unit per byte. Returns `None`
+    /// without consuming work if the whole input cannot be paid for.
     ///
     /// # Errors
     ///
-    /// When the budget cannot hold the packets or `work` cannot cover `text`.
-    // Returning an optional document adds up to three instructions on MPEG-2 caption workloads.
-    pub fn read(pool: &Budget, text: &[u8], work: &mut WorkBudget) -> Result<Self> {
-        charge(work, text.len())?;
+    /// When the pool cannot hold the packets.
+    pub fn read(pool: &Budget, text: &[u8], work: &mut WorkBudget) -> Result<Option<Self>> {
+        if !work.try_charge(text.len() as u64) {
+            return Ok(None);
+        }
         let mut packets = Self {
             data: Text::new(pool),
             entries: BudgetVec::new(pool),
@@ -81,7 +82,7 @@ impl SccPackets {
         }
         entries.sort_by_key(|entry| entry.pts);
         packets.drop_repeats();
-        Ok(packets)
+        Ok(Some(packets))
     }
 
     /// Drops each packet equal to the one before it in time, duration and data.
