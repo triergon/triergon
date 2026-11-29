@@ -13,7 +13,7 @@
 use std::ops::Range;
 
 use crate::number::{dtoi32, hex_tag_value, strtod, strtoi32};
-use crate::scan::is_blank;
+use crate::scan::{is_blank, trim_start};
 use crate::{Alignment, Bold, ColourSlot, Italic, Rgba, WrapStyle};
 
 /// The most arguments a tag takes (seven, for `\fade`) plus one, to detect
@@ -574,9 +574,7 @@ fn movement<'a>(args: &Args<'a>) -> Option<Tag<'a>> {
 
 /// `\fn`, leading blanks dropped; `0` is no name.
 fn font_name<'a>(args: &Args<'a>) -> Tag<'a> {
-    Tag::FontName(
-        (args.len() > 0 && args.bytes(0) != b"0").then(|| crate::scan::trim_start(args.bytes(0))),
-    )
+    Tag::FontName((args.len() > 0 && args.bytes(0) != b"0").then(|| trim_start(args.bytes(0))))
 }
 
 /// `\an` with 1 to 9.
