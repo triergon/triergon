@@ -47,13 +47,7 @@ fn complete(i: &InputCursor, w: &InputWindow, format: PacketFormat) -> InputCont
     }
 }
 fn observer(b: &Budget) -> DemuxObserver {
-    DemuxObserver::new_registered(
-        super::support::avc_scope(SourceEpochs::default()),
-        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
-        b.clone(),
-        ParseLimits::default(),
-    )
-    .unwrap()
+    super::support::avc_observer(b, SourceEpochs::default(), ParseLimits::default())
 }
 #[test]
 fn actual_original_long_m2ts_first_pes_uses_carrier_start_with_real_context() {

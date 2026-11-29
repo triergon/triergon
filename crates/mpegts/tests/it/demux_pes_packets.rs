@@ -6,7 +6,7 @@ use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
 use triergon_mpegts::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, SourceContext, TimestampOrigin,
 };
-use triergon_mpegts::transport::{TransportPacket, parse_transport};
+use triergon_mpegts::transport::TransportPacket;
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
 
 const EPOCHS: SourceEpochs = SourceEpochs {
@@ -27,46 +27,17 @@ fn input(source: &[u8], format: PacketFormat, budget: &Budget) -> Vec<TransportP
         .chunks_exact(format.bytes())
         .enumerate()
         .map(|(index, bytes)| {
-            let bytes = Bytes::copy_from_slice(budget, bytes).unwrap();
-            let mut packet =
-                parse_transport(bytes, format, (index * format.bytes()) as u64).unwrap();
-            packet.source_id = Some(SourceId(1));
-            packet
+            super::support::carrier(bytes, budget, format, (index * format.bytes()) as u64)
         })
         .collect()
 }
 
 fn observer(budget: &Budget) -> DemuxObserver {
-    DemuxObserver::new_registered(
-        scope(),
-        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
-        budget.clone(),
-        ParseLimits::default(),
-    )
-    .unwrap()
+    super::support::avc_observer(budget, EPOCHS, ParseLimits::default())
 }
 
 fn drain(observer: &mut DemuxObserver, ended: bool) -> Vec<DemuxPacket> {
-    let cancel = AtomicBool::new(false);
-    let mut output = Vec::new();
-    for _ in 0..100_000 {
-        match observer
-            .poll(&mut WorkBudget::new(1), &cancel)
-            .expect("expected an input-bound demux PES packet")
-        {
-            AssemblyStep::Output(packet) => output.push(packet),
-            AssemblyStep::Yield => {}
-            AssemblyStep::NeedPayload => {
-                assert!(!ended);
-                return output;
-            }
-            AssemblyStep::Finished => {
-                assert!(ended);
-                return output;
-            }
-        }
-    }
-    panic!("PES observer failed to make bounded progress");
+    super::support::drain(100_000, Some(ended), |work, stop| observer.poll(work, stop)).unwrap()
 }
 
 #[derive(Clone, Copy)]

@@ -89,9 +89,7 @@ fn observer(case: Case, budget: &Budget) -> DemuxObserver {
 }
 fn carrier(case: Case, budget: &Budget) -> TransportPacket {
     assert_eq!(case.bytes.len(), 564);
-    let bytes = Bytes::copy_from_slice(budget, &case.bytes[376..564]).unwrap();
-    let mut packet = parse_transport(bytes, PacketFormat::Ts188, 376).unwrap();
-    packet.source_id = Some(SourceId(1));
+    let packet = super::support::carrier(&case.bytes[376..564], budget, PacketFormat::Ts188, 376);
     assert_eq!(packet.pid, case.pid);
     packet
 }

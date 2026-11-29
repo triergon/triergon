@@ -1,5 +1,6 @@
 //! The demuxer's PES packets for any stream type ([`PesCutter`]), its clock
 //! ([`DemuxClock::place`]) and packet format detection.
+use super::support::timestamp;
 use triergon_core::{Budget, Bytes};
 use triergon_mpegts::compat::pes::{CutPes, DemuxBoundary, DemuxClock, PesCutter};
 use triergon_mpegts::transport::{TransportPacket, parse_transport};
@@ -46,16 +47,6 @@ fn packet(pid: u16, start: bool, payload: &[u8], pcr: Option<u64>) -> Vec<u8> {
     out.extend_from_slice(payload);
     assert_eq!(out.len(), 188);
     out
-}
-
-fn timestamp(prefix: u8, value: u64) -> [u8; 5] {
-    [
-        prefix << 4 | ((value >> 29) & 0x0e) as u8 | 1,
-        (value >> 22) as u8,
-        ((value >> 14) & 0xfe) as u8 | 1,
-        (value >> 7) as u8,
-        ((value << 1) & 0xfe) as u8 | 1,
-    ]
 }
 
 /// A PES packet with stream ID 0xbd; `declared` false leaves its length 0.

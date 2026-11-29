@@ -20,12 +20,7 @@ fn reader(maximum: usize, source: u64, length: Option<u64>, window: usize) -> (R
     (reader, pool)
 }
 
-fn provide(
-    reader: &mut Reader,
-    pool: &Budget,
-    request: triergon_core::InputRequest,
-    window: usize,
-) {
+fn provide(reader: &mut Reader, pool: &Budget, request: InputRequest, window: usize) {
     let start = request.offset as usize;
     let end = VIDEO.len().min(start + request.maximum.min(window));
     if start == end {

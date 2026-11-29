@@ -23,13 +23,7 @@ fn context(ordinal: u64) -> SourceContext {
     super::support::context(ordinal, EPOCHS)
 }
 fn observer(budget: &Budget, limits: ParseLimits) -> DemuxObserver {
-    DemuxObserver::new_registered(
-        super::support::avc_scope(EPOCHS),
-        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
-        budget.clone(),
-        limits,
-    )
-    .unwrap()
+    super::support::avc_observer(budget, EPOCHS, limits)
 }
 fn source(data: &[u8], budget: &Budget) -> Vec<(TraceEvent, SourceContext)> {
     let backing = Bytes::copy_from_slice(budget, data).unwrap();
@@ -148,18 +142,7 @@ fn following_fault(budget: &Budget, capacity: usize) -> TransportPacket {
     packet
 }
 fn drain(policy: &mut TransportFaultRecovery) -> triergon_core::Result<Vec<RecoveredPes>> {
-    let mut packets = Vec::new();
-    for _ in 0..4096 {
-        let mut work = WorkBudget::new(1);
-        let step = policy.poll(&mut work, &AtomicBool::new(false))?;
-        assert!(work.spent() <= 1);
-        match step {
-            AssemblyStep::Output(packet) => packets.push(packet),
-            AssemblyStep::Yield => {}
-            AssemblyStep::NeedPayload | AssemblyStep::Finished => return Ok(packets),
-        }
-    }
-    panic!("bounded policy did not progress");
+    super::support::drain(4096, None, |work, stop| policy.poll(work, stop))
 }
 fn one(policy: &mut TransportFaultRecovery) -> PesFaultPacket {
     let mut packets = drain(policy).unwrap();

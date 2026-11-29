@@ -133,19 +133,7 @@ fn feed(o: &mut RecoveryObserver, event: &TraceEvent, c: SourceContext) {
     }
 }
 fn drain(o: &mut RecoveryObserver) -> Vec<DemuxObservation> {
-    let mut results = Vec::new();
-    for _ in 0..2048 {
-        let mut w = WorkBudget::new(1);
-        let step = o.poll(&mut w, &AtomicBool::new(false)).unwrap();
-        assert!(w.spent() <= 1);
-        match step {
-            AssemblyStep::Yield => {}
-            AssemblyStep::Output(p) => results.push(p),
-            AssemblyStep::NeedPayload => return results,
-            other @ AssemblyStep::Finished => panic!("unexpected {other:?}"),
-        }
-    }
-    panic!("bounded PES assembly failed to progress");
+    super::support::drain(2048, Some(false), |work, stop| o.poll(work, stop)).unwrap()
 }
 fn diagnostic(id: &str, expected: PesFaultKind, raw: Option<u64>) {
     let b = Budget::new(1 << 20).unwrap();

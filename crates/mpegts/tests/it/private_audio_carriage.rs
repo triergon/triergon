@@ -93,28 +93,14 @@ fn observer(case: Case, budget: &Budget) -> DemuxObserver {
     })
 }
 fn carrier(raw: &[u8], budget: &Budget, offset: u64) -> TransportPacket {
-    let bytes = Bytes::copy_from_slice(budget, raw).unwrap();
-    let mut packet = parse_transport(bytes, PacketFormat::Ts188, offset).unwrap();
-    packet.source_id = Some(SourceId(1));
-    packet
+    super::support::carrier(raw, budget, PacketFormat::Ts188, offset)
 }
 fn original(case: Case, budget: &Budget) -> TransportPacket {
     assert_eq!(case.bytes.len(), 564);
     carrier(&case.bytes[376..564], budget, 376)
 }
 fn drain(observer: &mut DemuxObserver) -> Vec<DemuxPacket> {
-    let mut out = Vec::new();
-    for _ in 0..16_384 {
-        let mut work = WorkBudget::new(1);
-        match observer.poll(&mut work, &AtomicBool::new(false)).unwrap() {
-            AssemblyStep::Output(packet) => out.push(packet),
-            AssemblyStep::Yield => (),
-            AssemblyStep::NeedPayload => return out,
-            AssemblyStep::Finished => panic!("input starvation is not EOF"),
-        }
-        assert!(work.spent() <= 1);
-    }
-    panic!("bounded actual field/byte work did not finish");
+    super::support::drain(16_384, Some(false), |work, stop| observer.poll(work, stop)).unwrap()
 }
 fn check_packet(packet: &DemuxPacket, case: Case) {
     assert_eq!((packet.program, packet.pid), (1, 257));
@@ -697,13 +683,7 @@ fn audio_hidden_backing_is_fully_charged_and_not_replaced_by_visible_length() {
 // Authored H.222 transport/PES byte encodings.
 fn time(value: u64) -> [u8; 5] {
     assert!(value < (1_u64 << 33));
-    [
-        0x21 | (((value >> 30) as u8 & 7) << 1),
-        (value >> 22) as u8,
-        (((value >> 15) as u8 & 0x7f) << 1) | 1,
-        (value >> 7) as u8,
-        ((value as u8 & 0x7f) << 1) | 1,
-    ]
+    super::support::timestamp(2, value)
 }
 fn pes(body: &[u8], pts: u64) -> Vec<u8> {
     let length = u16::try_from(body.len() + 8).unwrap();

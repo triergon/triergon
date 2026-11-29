@@ -49,23 +49,10 @@ fn make(b: &Budget, limits: ParseLimits) -> DemuxObserver {
         .expect("expected a DVB subtitle PES observer")
 }
 fn packet(b: &Budget, raw: &[u8], offset: u64) -> TransportPacket {
-    let mut p = parse_transport(
-        Bytes::copy_from_slice(b, raw).unwrap(),
-        PacketFormat::Ts188,
-        offset,
-    )
-    .unwrap();
-    p.source_id = Some(SourceId(1));
-    p
+    super::support::carrier(raw, b, PacketFormat::Ts188, offset)
 }
 fn timestamp(v: u64, prefix: u8) -> [u8; 5] {
-    [
-        (prefix << 4) | (((v >> 30) as u8 & 7) << 1) | 1,
-        (v >> 22) as u8,
-        (((v >> 15) as u8 & 0x7f) << 1) | 1,
-        (v >> 7) as u8,
-        ((v as u8 & 0x7f) << 1) | 1,
-    ]
+    super::support::timestamp(prefix, v)
 }
 fn pes(body: &[u8], pts: Option<u64>, dts: Option<u64>) -> Vec<u8> {
     assert!(dts.is_none() || pts.is_some());
@@ -109,18 +96,7 @@ fn ts(payload: &[u8], start: bool, cc: u8) -> [u8; 188] {
     p
 }
 fn drain(o: &mut DemuxObserver) -> Vec<DemuxPacket> {
-    let mut out = Vec::new();
-    for _ in 0..16384 {
-        let mut w = WorkBudget::new(1);
-        match o.poll(&mut w, &AtomicBool::new(false)).unwrap() {
-            AssemblyStep::Output(p) => out.push(p),
-            AssemblyStep::Yield => (),
-            AssemblyStep::NeedPayload => return out,
-            AssemblyStep::Finished => panic!("starvation is not entity EOF"),
-        }
-        assert!(w.spent() <= 1);
-    }
-    panic!("bounded field work stalled")
+    super::support::drain(16_384, Some(false), |work, stop| o.poll(work, stop)).unwrap()
 }
 fn check(p: &DemuxPacket, body: &[u8], offset: u64, pts: Option<u64>, dts: Option<u64>) {
     assert_eq!((p.program, p.pid, p.stream_id), (1, 256, 0xbd));
