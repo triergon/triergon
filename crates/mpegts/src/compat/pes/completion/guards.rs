@@ -62,11 +62,24 @@ fn finish(
 fn pmt_sections(v: &PacketCompletion) -> usize {
     v.routes.as_slice().iter().map(|route| route.sections).sum()
 }
+fn first_event(run: &Run) -> (&TraceEvent, &SourceContext, &TraceOrigin) {
+    let Item::Event(event, context, origin) = &run.items[0] else {
+        panic!("first source event");
+    };
+    (event, context, origin)
+}
 fn first(run: &Run) -> (&TransportPacket, SourceContext) {
-    match &run.items[0] {
-        Item::Event(TraceEvent::Transport(p), c, _) => (p, *c),
-        _ => panic!("first carrier fixture"),
-    }
+    let (event, context, _) = first_event(run);
+    let TraceEvent::Transport(packet) = event else {
+        panic!("first source carrier");
+    };
+    (packet, *context)
+}
+fn bad_crc_view() -> (Budget, Run, PacketCompletion) {
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let run = source(BAD_CRC, &budget);
+    let completion = view(&budget);
+    (budget, run, completion)
 }
 #[test]
 fn control_completion_requires_the_same_cursor_and_parser_at_end() {
@@ -288,12 +301,8 @@ fn rejected_transport_and_malformed_pes_cannot_confirm_no_media() {
 
 #[test]
 fn storage_pressure_cannot_become_a_no_media_confirmation() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
-    let mut completion = view(&b);
-    let Item::Event(event, context, _) = &run.items[0] else {
-        panic!("first carrier")
-    };
+    let (b, run, mut completion) = bad_crc_view();
+    let (event, context, _) = first_event(&run);
     let before = b.used();
     let pressure = b.reserve(b.available()).unwrap();
     let work = completion.required_work(event).unwrap();
@@ -336,12 +345,8 @@ fn inactive_pat_association_stays_inactive_and_raw() {
 }
 #[test]
 fn zero_event_work_is_unconsumed_and_retryable() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    let Item::Event(e, c, _) = &run.items[0] else {
-        panic!("carrier")
-    };
+    let (_budget, run, mut v) = bad_crc_view();
+    let (e, c, _) = first_event(&run);
     assert!(
         !v.observe(
             e,
@@ -367,12 +372,8 @@ fn zero_event_work_is_unconsumed_and_retryable() {
 }
 #[test]
 fn cancellation_before_event_cannot_allocate_or_consume() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    let Item::Event(e, c, _) = &run.items[0] else {
-        panic!("carrier")
-    };
+    let (b, run, mut v) = bad_crc_view();
+    let (e, c, _) = first_event(&run);
     let before = b.used();
     assert_eq!(
         v.observe(
@@ -393,9 +394,7 @@ fn foreign_pool_carrier_cannot_be_a_source_witness() {
     let run = source(BAD_CRC, &a);
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut v = view(&b);
-    let Item::Event(e, c, _) = &run.items[0] else {
-        panic!("carrier")
-    };
+    let (e, c, _) = first_event(&run);
     assert_eq!(
         v.observe(
             e,
@@ -456,12 +455,8 @@ fn repeated_source_ordinal_is_sticky() {
 }
 #[test]
 fn foreign_entity_is_not_the_original_source() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    let Item::Event(e, c, _) = &run.items[0] else {
-        panic!("carrier")
-    };
+    let (_budget, run, mut v) = bad_crc_view();
+    let (e, c, _) = first_event(&run);
     assert!(
         v.observe(
             e,
@@ -478,7 +473,8 @@ fn missing_physical_carrier_cannot_be_empty_completion() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(BAD_CRC, &b);
     let mut v = view(&b);
-    let Item::Event(TraceEvent::Transport(p), c, origin) = &run.items[0] else {
+    let (event, c, origin) = first_event(&run);
+    let TraceEvent::Transport(p) = event else {
         panic!("first carrier")
     };
     let mut shifted = p.clone();
@@ -961,9 +957,7 @@ fn observe_first_m2ts(budget: &Budget, run: &Run) -> PacketCompletion {
         PacketFormat::M2ts192,
     )
     .unwrap();
-    let Item::Event(e, c, origin) = &run.items[0] else {
-        panic!("first carrier fixture");
-    };
+    let (e, c, origin) = first_event(run);
     let n = v.required_work(e).unwrap();
     assert_eq!(n, 192 * 512 + 16384);
     assert!(
