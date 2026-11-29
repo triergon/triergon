@@ -1,6 +1,6 @@
 //! Shared lower bound for materializing a validated PES-backed unit.
 use super::{Piece, table_storage};
-use crate::pes::{Pes, PesSpan};
+use crate::pes::Pes;
 use crate::reader::PayloadSource;
 use crate::reader::model::{PacketData, Shared};
 use crate::stream::TraceEvent;
@@ -19,9 +19,7 @@ impl Storage {
     pub(super) fn new(pes: &Pes, pieces: &BudgetVec<Piece>, copy: Option<usize>) -> Result<Self> {
         let minimum = Budget::control_storage_bytes()
             .checked_add(table_storage(pieces)?)
-            .and_then(|n| n.checked_add(table_storage(&pes.header_source_ranges).ok()?))
-            .and_then(|n| n.checked_add(pes.spans().len().checked_mul(size_of::<PesSpan>())?))
-            .and_then(|n| n.checked_add(pes.header.retained_storage()))
+            .and_then(|n| n.checked_add(pes.table_storage().ok()?))
             .and_then(|n| n.checked_add(Shared::<TraceEvent>::allocation_bytes().ok()?))
             .and_then(|n| n.checked_add(Shared::<PacketData>::allocation_bytes().ok()?))
             .and_then(|n| n.checked_add(size_of::<PayloadSource>()))
@@ -79,5 +77,51 @@ impl Storage {
             self.prior = 0;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AssemblyStep, ParseLimits, SourceEpochs, pes::PesAssembler};
+    use triergon_core::SourceId;
+
+    #[test]
+    fn the_minimum_includes_charged_pes_tables_and_backing() {
+        let pool = Budget::new(4096).unwrap();
+        let mut assembler = PesAssembler::new(
+            256,
+            true,
+            pool.clone(),
+            ParseLimits::default(),
+            SourceEpochs::default(),
+        )
+        .unwrap();
+        let data = Bytes::copy_from_slice(&pool, &[0, 0, 1, 0xe0, 0, 4, 0x80, 0, 0, 1]).unwrap();
+        assembler.push(data, true, SourceId(1), 0).unwrap();
+        let cancel = AtomicBool::new(false);
+        let AssemblyStep::Output(pes) = assembler.poll(&mut WorkBudget::new(64), &cancel).unwrap()
+        else {
+            panic!("finite PES was not assembled");
+        };
+        drop(assembler);
+
+        let projected = pool.used()
+            + Shared::<TraceEvent>::allocation_bytes().unwrap()
+            + Shared::<PacketData>::allocation_bytes().unwrap()
+            + size_of::<PayloadSource>();
+        let mut storage = Storage::new(&pes, &BudgetVec::new(&pool), None).unwrap();
+        assert!(
+            storage
+                .step(&pes, &mut WorkBudget::new(1), &cancel)
+                .unwrap()
+        );
+        assert_eq!(
+            storage.check_limit(&Budget::new(projected - 1).unwrap()),
+            Err(Error::Limit {
+                requested: projected,
+                maximum: projected - 1,
+            })
+        );
     }
 }

@@ -447,7 +447,9 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
   reader also counts what it holds itself when a PES of the stream grows, at the end
   of the source, for an unframed run and when an Annex B access unit cannot be
   copied. The audit returns `Limit` when the request can never fit beside those
-  owners. Shared source event allocations report the pool's current backpressure.
+  owners. It also includes the full charged capacity of the retained PES tables when
+  materializing a PES-backed MPEG video or DVB subtitle unit. Shared source event
+  allocations report the pool's current backpressure.
 - **Cancellation.** Cancellation and backpressure preserve pending input.
 - **Clocks.** Invalid PCR signalling sets `clock_is_quarantined()` until an
   explicit `discontinuity()`. A signalled PCR discontinuity with a new PCR starts a
