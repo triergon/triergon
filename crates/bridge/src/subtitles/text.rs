@@ -6,7 +6,7 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation, Time, WorkBudget,
 };
 use triergon_playback::{Event, Output, mp4::Mp4Packet};
-use triergon_subtitles::text::{self, Extractor, Input, RawClock, Timing};
+use triergon_subtitles::text::{self, Input, Packet, PacketOutcome, RawClock, Receiver, Timing};
 #[derive(Clone, Debug)]
 enum Record {
     Mp4(Mp4Packet),
@@ -189,7 +189,18 @@ enum AdditionScan {
 #[derive(Debug)]
 struct PendingText {
     source: TextSource,
-    copy: Option<CopyStage>,
+    copy: CopyStage,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the admitted packet and its spans stay inline during copying"
+)]
+enum Phase {
+    Idle,
+    Copy(PendingText),
+    Receiving,
 }
 
 /// Extracts the cues of one text track's packets in order, one pending packet at a
@@ -197,13 +208,13 @@ struct PendingText {
 /// [`TextStep::Refused`], and later packets are read as if it had not been sent.
 #[derive(Debug)]
 pub struct TextBridge {
-    extractor: Extractor,
+    receiver: Receiver<TextSource>,
     pool: Budget,
     source: SourceId,
     track: u64,
     generation: u64,
     limits: text::Limits,
-    pending: Option<PendingText>,
+    phase: Phase,
     configuration: Option<TrackText>,
     sequence: u64,
     finishing: bool,
@@ -221,13 +232,13 @@ impl TextBridge {
         limits: text::Limits,
     ) -> Self {
         Self {
-            extractor: Extractor::tx3g_iso_boxes(pool, limits, generation),
+            receiver: Receiver::new(pool, source, generation, limits),
             pool: pool.clone(),
             source,
             track,
             generation,
             limits,
-            pending: None,
+            phase: Phase::Idle,
             configuration: None,
             sequence: 0,
             finishing: false,
@@ -235,9 +246,9 @@ impl TextBridge {
     }
     /// Starts over in `generation`, dropping a pending packet.
     pub fn reset(&mut self, generation: u64) {
-        self.extractor.reset(generation);
+        self.receiver.reset(generation);
         self.generation = generation;
-        self.pending = None;
+        self.phase = Phase::Idle;
         self.configuration = None;
         self.sequence = 0;
         self.finishing = false;
@@ -245,8 +256,8 @@ impl TextBridge {
     /// Marks the end of the track's packets.
     pub fn finish(&mut self) {
         self.finishing = true;
-        if !self.copying() {
-            self.extractor.finish_input();
+        if !matches!(self.phase, Phase::Copy(_)) {
+            self.receiver.finish_input();
         }
     }
     fn admit(&self, source: &TextSource) -> Result<Admission> {
@@ -334,53 +345,54 @@ impl TextBridge {
     /// `finish` (`Invalid`), for another source (`SourceMismatch`), or when the
     /// extractor refuses it.
     pub fn provide(&mut self, source: TextSource) -> std::result::Result<(), TextRejection> {
-        if self.pending.is_some() || self.finishing {
+        if !matches!(self.phase, Phase::Idle) || self.finishing {
             return Err(TextRejection {
                 source,
                 error: Error::Invalid("text packet pending or finished"),
             });
         }
-        let copy = match self.admit(&source) {
+        self.phase = match self.admit(&source) {
             Ok(Admission::Direct(input)) => {
-                if let Err(rejected) = self.extractor.provide(input) {
-                    return Err(TextRejection {
-                        source,
-                        error: rejected.error,
-                    });
-                }
-                None
+                self.receiver
+                    .provide(Packet {
+                        input,
+                        metadata: source,
+                    })
+                    .map_err(|refused| TextRejection {
+                        source: refused.value.metadata,
+                        error: refused.error,
+                    })?;
+                Phase::Receiving
             }
-            Ok(Admission::Matroska(mapping)) => Some(CopyStage {
-                mapping,
-                buffer: BudgetVec::new(&self.pool),
-                payload: None,
-                addition: AdditionScan::Reading {
-                    next: 0,
-                    found: None,
+            Ok(Admission::Matroska(mapping)) => Phase::Copy(PendingText {
+                source,
+                copy: CopyStage {
+                    mapping,
+                    buffer: BudgetVec::new(&self.pool),
+                    payload: None,
+                    addition: AdditionScan::Reading {
+                        next: 0,
+                        found: None,
+                    },
                 },
             }),
             Err(error) => return Err(TextRejection { source, error }),
         };
-        self.pending = Some(PendingText { source, copy });
         Ok(())
-    }
-
-    fn copying(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.copy.is_some())
     }
 
     // Without this boundary and the inline span gather, span copies cost 0.0046% more than byte copies in subtitle views.
     #[inline(never)]
     fn copy_step(&mut self, work: &mut WorkBudget) -> Result<()> {
-        let pending = self
-            .pending
-            .as_mut()
-            .ok_or(Error::Internal("text copy source"))?;
-        let (Record::Matroska(packet), Some(stage)) = (&pending.source.record, &mut pending.copy)
+        let Phase::Copy(PendingText {
+            source,
+            copy: stage,
+        }) = &mut self.phase
         else {
             return Err(Error::Internal("text copy state"));
+        };
+        let Record::Matroska(packet) = &source.record else {
+            return Err(Error::Internal("Matroska text copy source"));
         };
         let addition = match &mut stage.addition {
             AdditionScan::Ready(index) => *index,
@@ -482,13 +494,24 @@ impl TextBridge {
             configuration_epoch: revision,
             container_position: None,
         };
-        self.extractor
-            .provide(input)
-            .map_err(|failure| failure.error)?;
+        let Phase::Copy(PendingText { source, copy }) =
+            std::mem::replace(&mut self.phase, Phase::Receiving)
+        else {
+            return Err(Error::Internal("text copy state"));
+        };
+        if let Err(refused) = self.receiver.provide(Packet {
+            input,
+            metadata: source,
+        }) {
+            self.phase = Phase::Copy(PendingText {
+                source: refused.value.metadata,
+                copy,
+            });
+            return Err(refused.error);
+        }
         self.sequence = sequence;
-        pending.copy = None;
         if self.finishing {
-            self.extractor.finish_input();
+            self.receiver.finish_input();
         }
         Ok(())
     }
@@ -502,59 +525,58 @@ impl TextBridge {
         if work.remaining() == 0 {
             return Ok(TextStep::Yield);
         }
-        if self.copying() {
+        if matches!(self.phase, Phase::Copy(_)) {
             if let Err(error) = self.copy_step(work) {
-                return self.refuse(error);
+                return self.refuse_copy(error);
             }
             return Ok(TextStep::Yield);
         }
-        let status = match self.extractor.step(work, cancel) {
-            Ok(status) => status,
-            Err(error) => return self.refuse(error),
-        };
-        Ok(match status {
+        Ok(match self.receiver.poll(work, cancel)? {
             text::Status::Yield | text::Status::Backpressure(_) => TextStep::Yield,
             text::Status::NeedInput => {
-                self.pending = None;
+                self.phase = Phase::Idle;
                 TextStep::NeedPacket
             }
             text::Status::End => {
-                self.pending = None;
+                self.phase = Phase::Idle;
                 TextStep::Finished
             }
-            text::Status::Ready(cue) => TextStep::Output(TextOutput {
-                source: self
-                    .pending
-                    .as_ref()
-                    .ok_or(Error::Internal("text event without source"))?
-                    .source
-                    .clone(),
-                cue,
-            }),
+            text::Status::Ready(PacketOutcome::Cue { cue, metadata }) => {
+                TextStep::Output(TextOutput {
+                    source: metadata,
+                    cue,
+                })
+            }
+            text::Status::Ready(PacketOutcome::Refused(refused)) => {
+                self.phase = Phase::Idle;
+                TextStep::Refused(TextRejection {
+                    source: refused.value.metadata,
+                    error: refused.error,
+                })
+            }
         })
     }
 
-    /// Drops the pending packet for `error` when the packet itself is at fault (its
-    /// bytes break the format or exceed a limit), and the extractor's hold on it.
-    /// Any other error stands: one that leaves the packet pending (cancellation,
-    /// memory), a feature the bridge does not read, or one with no packet pending.
     #[cold]
     #[inline(never)]
-    fn refuse(&mut self, error: Error) -> Result<TextStep> {
-        let fault = matches!(
+    fn refuse_copy(&mut self, error: Error) -> Result<TextStep> {
+        if !matches!(
             error,
             Error::Invalid(_)
                 | Error::Truncated
                 | Error::Overflow
                 | Error::Limit { .. }
                 | Error::Policy(_)
-        );
-        let Some(PendingText { source, .. }) = self.pending.take_if(|_| fault) else {
+        ) {
+            return Err(error);
+        }
+        let Phase::Copy(PendingText { source, .. }) =
+            std::mem::replace(&mut self.phase, Phase::Idle)
+        else {
             return Err(error);
         };
-        self.extractor.reset(self.generation);
         if self.finishing {
-            self.extractor.finish_input();
+            self.receiver.finish_input();
         }
         Ok(TextStep::Refused(TextRejection { source, error }))
     }

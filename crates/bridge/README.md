@@ -123,6 +123,9 @@ in its place (`Discarded`); and a packet the DVB decoder refuses as malformed is
 `Refused`. Each bridge then takes the next. A feature `TextBridge` does not read
 (`Error::Unsupported`) ends the track.
 
+The text bridge maps container packets to the subtitle receiver. Each cue
+carries the original packet or document.
+
 **Text.** `TextBridge` reports every tx3g sample, an empty one included, as a
 cue. A size-0 tx3g modifier box extends to the end of its sample.
 A tx3g string must fit inside the sample, and a modifier box must fit inside the
