@@ -425,7 +425,7 @@ pub(crate) struct Ps {
     /// before any).
     count: usize,
     count_before: usize,
-    bands: Option<Bands>,
+    bands: Bands,
     previous_bands: Option<Bands>,
     frame: Frame,
     /// Target matrices per envelope index, real and imaginary parts, and the start
@@ -480,7 +480,7 @@ impl Ps {
             phase_history: [[[0; MAX_PAR]; 2]; 2],
             count: 0,
             count_before: 0,
-            bands: Some(Bands::Twenty),
+            bands: Bands::Twenty,
             previous_bands: None,
             frame: Frame::new(),
             stored: MatrixParts {
@@ -508,7 +508,7 @@ impl Ps {
         self.phase_history = [[[0; MAX_PAR]; 2]; 2];
         self.count = 0;
         self.count_before = 0;
-        self.bands = Some(Bands::Twenty);
+        self.bands = Bands::Twenty;
         self.previous_bands = None;
         if self.running == Running::On {
             self.running = Running::AwaitingFrame;
@@ -751,13 +751,13 @@ impl Ps {
     /// The configuration of a frame with header `h`: a header with IID and ICC disabled
     /// keeps the previous one (20 bands at the start).
     fn config(&self, h: Header) -> Bands {
-        h.bands().or(self.bands).unwrap_or(Bands::Twenty)
+        h.bands().unwrap_or(self.bands)
     }
 
     /// Records the grid of the frame just read.
     fn read_config(&mut self, bands: Bands) {
-        self.previous_bands = self.bands;
-        self.bands = Some(bands);
+        self.previous_bands = Some(self.bands);
+        self.bands = bands;
     }
 
     /// Keep the values of the `coded` (at least one) envelopes read: the first entries of
@@ -1007,7 +1007,8 @@ impl Ps {
     }
 
     fn changed(&self) -> bool {
-        matches!((self.previous_bands, self.bands), (Some(a), Some(b)) if a != b)
+        self.previous_bands
+            .is_some_and(|previous| previous != self.bands)
     }
 
     /// Write the frame's per-slot matrices into the synthesis scratch.
