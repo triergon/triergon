@@ -51,13 +51,13 @@ pub(crate) fn window(record: &Bytes, request: &InputRequest) -> Result<Option<In
     let remaining = record
         .len()
         .checked_sub(start)
-        .ok_or(Error::Invalid("record input offset"))?;
+        .ok_or(Error::Internal("record input offset"))?;
     if remaining == 0 {
         return Ok(None);
     }
     let count = remaining.min(request.maximum);
     if count == 0 {
-        return Err(Error::Invalid("zero record input request"));
+        return Err(Error::Internal("zero record input request"));
     }
     let end = start.checked_add(count).ok_or(Error::Overflow)?;
     Ok(Some(InputWindow::new(
