@@ -6,7 +6,7 @@ use std::{
     num::NonZeroU32,
     sync::atomic::{AtomicBool, Ordering},
 };
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, Time, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Bytes, BytesView, Error, Result, Time, WorkBudget};
 use triergon_framing::aac::{self, AacAdtsHeader};
 use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::compat::pes::{PesInput, SpentLists};
@@ -21,6 +21,30 @@ use triergon_playback::compat::pes::AdmittedCarriage;
 const PREFIX_BYTES: usize = 7;
 /// The largest ADTS frame: its 13-bit `frame_length`.
 pub(crate) const MAXIMUM_ADTS_BYTES: usize = 0x1fff;
+
+fn next_span<'a>(
+    spans: &'a mut PayloadCursor,
+    remaining: &mut usize,
+    pool: &Budget,
+) -> Result<Option<BytesView<'a>>> {
+    let needs_validation = !spans.has_current();
+    let Some(bytes) = spans.next_bytes() else {
+        return if *remaining == 0 {
+            Ok(None)
+        } else {
+            Err(Error::Invalid("HLS AAC PES payload extent"))
+        };
+    };
+    if needs_validation {
+        if !bytes.belongs_to(pool) {
+            return Err(Error::ForeignPool);
+        }
+        *remaining = remaining
+            .checked_sub(bytes.len())
+            .ok_or(Error::Invalid("HLS AAC PES payload extent"))?;
+    }
+    Ok(Some(bytes))
+}
 
 /// One ADTS AAC frame with the timestamps of the PES it starts in.
 #[derive(Debug)]
@@ -314,7 +338,6 @@ impl HlsAac {
         }
     }
 
-    // Extracting span admission into a helper raises gated progressive counts by 0.247%.
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -360,27 +383,14 @@ impl HlsAac {
             let span = if let Some(joined) = &input.joined {
                 joined.view(0..joined.len())?
             } else {
-                let needs_validation = !input.spans.has_current();
-                let Some(bytes) = input.spans.next_bytes() else {
-                    if input.remaining != 0 {
-                        return Err(Error::Invalid("HLS AAC PES payload extent"));
-                    }
+                let Some(bytes) = next_span(&mut input.spans, &mut input.remaining, &self.pool)?
+                else {
                     self.spent.spans = self
                         .pending
                         .take()
                         .map(|pending| pending.spans.into_spans());
                     continue;
                 };
-                if needs_validation {
-                    if !bytes.belongs_to(&self.pool) {
-                        return Err(Error::ForeignPool);
-                    }
-                    // Validate a span's full extent before reading any of it.
-                    input.remaining = input
-                        .remaining
-                        .checked_sub(bytes.len())
-                        .ok_or(Error::Invalid("HLS AAC PES payload extent"))?;
-                }
                 bytes
             };
             let bytes = &span.as_ref()[input.offset..];
