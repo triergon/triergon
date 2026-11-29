@@ -296,19 +296,28 @@ pub fn access_unit_len(data: &[u8]) -> Result<usize, DecodeError> {
     Ok(len)
 }
 
-/// Returns (crc1 ok, crc2 ok). E-AC-3 has a single CRC; it is reported in both.
-pub(crate) fn check_crc(frame: &[u8], h: &FrameHeader) -> (bool, bool) {
+pub(crate) struct SyncframeCrc {
+    pub(crate) crc1_ok: bool,
+    pub(crate) crc2_ok: bool,
+}
+
+/// Checks both AC-3 CRCs. E-AC-3 reports its single CRC in both fields.
+pub(crate) fn check_crc(frame: &[u8], h: &FrameHeader) -> SyncframeCrc {
     let words = frame.len() / 2;
     match h.syntax {
         Syntax::Ac3 => {
             let five8 = (words >> 1) + (words >> 3);
-            let c1 = Crc16A52::of(&frame[2..five8 * 2]) == 0;
-            let c2 = Crc16A52::of(&frame[2..]) == 0;
-            (c1, c2)
+            SyncframeCrc {
+                crc1_ok: crc16(0, &frame[2..five8 * 2]) == 0,
+                crc2_ok: crc16(0, &frame[2..]) == 0,
+            }
         }
         Syntax::Eac3 => {
-            let c = Crc16A52::of(&frame[2..]) == 0;
-            (c, c)
+            let crc2_ok = crc16(0, &frame[2..]) == 0;
+            SyncframeCrc {
+                crc1_ok: crc2_ok,
+                crc2_ok,
+            }
         }
     }
 }

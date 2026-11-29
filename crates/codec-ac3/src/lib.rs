@@ -37,7 +37,7 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
 use compat::ffmpeg::Policy;
 use downmix::downmix_info;
 use header::AudioCodingMode;
-use header::{Eac3Prefix, check_crc, peek_eac3_prefix};
+use header::{Eac3Prefix, SyncframeCrc, check_crc, peek_eac3_prefix};
 use quant::{GROUP_TABLES, GroupTables};
 use substream::{BlockFailure, BlockSink, LFE, NCH, PlaneMap, Substream};
 use triergon_codec::SampleFormat;
@@ -365,14 +365,12 @@ impl Decoder {
     fn check_crcs(&self, au: &[u8], program: &Program) -> Result<bool, DecodeError> {
         let mut crc_ok = true;
         for f in program.frames() {
-            let (c1, c2) = check_crc(&au[f.offset..f.offset + f.header.frame_bytes], &f.header);
-            if !(c1 && c2) {
+            let SyncframeCrc { crc1_ok, crc2_ok } =
+                check_crc(&au[f.offset..f.offset + f.header.frame_bytes], &f.header);
+            if !(crc1_ok && crc2_ok) {
                 crc_ok = false;
                 if self.opts.crc == CrcPolicy::Reject {
-                    return Err(DecodeError::CrcMismatch {
-                        crc1_ok: c1,
-                        crc2_ok: c2,
-                    });
+                    return Err(DecodeError::CrcMismatch { crc1_ok, crc2_ok });
                 }
             }
         }
