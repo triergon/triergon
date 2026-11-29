@@ -1,4 +1,3 @@
-use crate::compat::block_additions::BlockAdditionContainer;
 use crate::configuration::Configuration;
 use crate::packet::batch::{
     PacketBatchJob, RecoveryCutoff, SimplePacketJob, SimpleProgress, TypedPacket,
@@ -1620,7 +1619,7 @@ impl Stream {
         match &mut self.state {
             State::Ebml { header, job } => match job.step(work, cancel)? {
                 ParseStep::Event(doctype) => {
-                    self.webm_vp9_t35 &= doctype == BlockAdditionContainer::WebM;
+                    self.webm_vp9_t35 &= doctype == head::DocType::WebM;
                     self.metadata_used = job.source().len();
                     let event = ElementEvent::Leaf {
                         header: *header,
