@@ -183,30 +183,6 @@ impl<P> Entry<'_, P> {
         }
     }
 
-    #[cfg(test)]
-    #[must_use]
-    fn is_reference(&self) -> bool {
-        self.0.reference()
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    fn is_waiting(&self) -> bool {
-        self.0.waiting
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    fn was_output(&self) -> bool {
-        self.0.output
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    fn is_held(&self) -> bool {
-        self.0.held
-    }
-
     /// Lets bumping output the picture: a held first field whose second
     /// field the caller no longer expects.
     pub fn release(&mut self) {

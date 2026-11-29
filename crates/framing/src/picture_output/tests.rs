@@ -518,8 +518,8 @@ fn avc_second_field_joins_its_own_first_field() {
     let entry = dpb.entry(first).expect("first");
     assert_eq!(entry.picture(), &vec![1, 3]);
     assert_eq!(entry.marking(Parity::Bottom), Marking::ShortTerm);
-    assert!(entry.is_waiting() && !entry.is_held());
-    assert!(dpb.entry(other).expect("other").is_held());
+    assert!(entry.0.waiting && !entry.0.held);
+    assert!(dpb.entry(other).expect("other").0.held);
     assert!(dpb.bump(|l| {
         if let Leave::Output { picture, .. } = l {
             output.push(picture.clone());
@@ -571,7 +571,7 @@ fn avc_second_field_of_a_frame_already_output_is_output_on_its_own() {
     .expect("joined");
     assert_eq!(output, [(5, vec![2])]);
     let entry = dpb.entry(first).expect("first");
-    assert!(!entry.is_waiting() && entry.was_output());
+    assert!(!entry.0.waiting && entry.0.output);
 }
 
 #[test]
@@ -605,7 +605,7 @@ fn avc_store_reports_a_buffer_full_of_references() {
     dpb.remove_unused(|_| {});
     let id = dpb.avc_store_gap_frame(3, 3, 2, |_| {}).expect("gap frame");
     let entry = dpb.entry(id).expect("stored");
-    assert!(entry.is_reference() && !entry.is_waiting());
+    assert!(entry.0.reference() && !entry.0.waiting);
 }
 
 #[test]
@@ -721,7 +721,7 @@ fn stored_pictures_read_in_storage_order_and_bumping_skips_a_held_field() {
     let field = dpb.entries().nth(1).expect("field");
     assert_eq!(field.marking(Parity::Top), Marking::ShortTerm);
     assert_eq!(field.marking(Parity::Bottom), Marking::Unused);
-    assert!(field.is_reference());
+    assert!(field.0.reference());
     // Two pictures wait for output; bumping may output only the frame.
     assert_eq!((dpb.waiting(), dpb.bumpable()), (2, 1));
     *dpb.picture_mut(c).expect("stored") = 30;
@@ -743,7 +743,7 @@ fn a_second_field_pairs_with_the_first_whose_payload_the_caller_joins() {
     assert!(!entry.pair(field_store(5, Parity::Bottom, false)));
     assert_eq!(entry.poc(), 5);
     assert_eq!(entry.marking(Parity::Bottom), Marking::ShortTerm);
-    assert!(entry.is_waiting() && !entry.is_held());
+    assert!(entry.0.waiting && !entry.0.held);
     // A field whose first field has been output is for the caller to output on its own.
     let lone = dpb
         .store(field_store(8, Parity::Top, false), 'l')
@@ -757,7 +757,7 @@ fn a_second_field_pairs_with_the_first_whose_payload_the_caller_joins() {
     assert_eq!(seen_poc, [5, 8]);
     let mut entry = dpb.entry(lone).expect("lone");
     assert!(entry.pair(field_store(9, Parity::Bottom, false)));
-    assert!(!entry.is_waiting());
+    assert!(!entry.0.waiting);
     assert_eq!(entry.poc(), 8);
     // A second field with OutputFlag 0 leaves the pair's output as it was.
     let quiet = dpb
@@ -767,6 +767,6 @@ fn a_second_field_pairs_with_the_first_whose_payload_the_caller_joins() {
     let mut second = field_store(11, Parity::Bottom, false);
     second.output = false;
     assert!(!entry.pair(second));
-    assert!(entry.is_waiting() && !entry.is_held());
+    assert!(entry.0.waiting && !entry.0.held);
     assert_eq!(entry.poc(), 10);
 }

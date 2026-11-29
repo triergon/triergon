@@ -1642,70 +1642,52 @@ mod inline_packet_segments {
     }
 
     #[test]
-    fn large_hints_keep_inline_appends_uncharged_then_size_the_spill() {
-        for hint in [INLINE_PACKET_SEGMENTS + 1, 9] {
+    fn inline_segments_and_spills_keep_charges_and_order() {
+        let inline = INLINE_PACKET_SEGMENTS;
+        for (hint, count) in [
+            (None, inline + 2),
+            (Some(inline + 1), inline + 1),
+            (Some(9), 3),
+            (Some(9), inline - 1),
+            (Some(9), inline),
+            (Some(9), inline + 1),
+        ] {
             let pool = Budget::new(4096).unwrap();
             let base = pool.used();
             let mut parts = empty_packet_segments();
-            for index in 0..INLINE_PACKET_SEGMENTS {
+            assert!(parts.as_slice().is_empty());
+            for index in 0..count {
                 parts
-                    .try_push_spilling(|| (&pool, usize::MAX), Some(hint), segment(index))
+                    .try_push_spilling(|| (&pool, usize::MAX), hint, segment(index))
                     .unwrap();
-                assert!(matches!(parts, PacketSegmentStorage::Inline { .. }));
-                assert_eq!(pool.used(), base);
-                assert_eq!(pool.peak(), base);
-            }
-            parts
-                .try_push_spilling(
-                    || (&pool, usize::MAX),
-                    Some(hint),
-                    segment(INLINE_PACKET_SEGMENTS),
-                )
-                .unwrap();
-            let PacketSegmentStorage::Heap(heap) = &parts else {
-                panic!("descriptor did not spill");
-            };
-            assert_eq!(heap.capacity(), hint);
-            assert_eq!(pool.used(), base + hint * size_of::<NalPacketSegment>());
-            for (index, part) in parts.as_slice().iter().enumerate() {
-                assert_eq!(*part, segment(index));
+                assert_eq!(parts.len(), index + 1);
+                if index < inline {
+                    assert!(matches!(parts, PacketSegmentStorage::Inline { .. }));
+                    assert_eq!(pool.used(), base);
+                    assert_eq!(pool.peak(), base);
+                } else {
+                    let PacketSegmentStorage::Heap(heap) = &parts else {
+                        panic!("descriptor did not spill");
+                    };
+                    if let Some(hint) = hint {
+                        assert_eq!(heap.capacity(), hint);
+                    }
+                    assert_eq!(
+                        pool.used(),
+                        base + heap.capacity() * size_of::<NalPacketSegment>()
+                    );
+                }
+                assert!(
+                    parts
+                        .as_slice()
+                        .iter()
+                        .copied()
+                        .eq((0..=index).map(segment))
+                );
             }
             drop(parts);
             assert_eq!(pool.used(), base);
         }
-    }
-
-    #[test]
-    fn initial_descriptors_are_inline_and_spill_keeps_every_entry() {
-        let pool = Budget::new(4096).unwrap();
-        let base = pool.used();
-        let mut parts = empty_packet_segments();
-        assert!(parts.as_slice().is_empty());
-        for index in 0..INLINE_PACKET_SEGMENTS {
-            parts
-                .try_push_spilling(|| (&pool, usize::MAX), None, segment(index))
-                .unwrap();
-            assert_eq!(pool.used(), base);
-            assert_eq!(parts.len(), index + 1);
-        }
-        for index in INLINE_PACKET_SEGMENTS..9 {
-            parts
-                .try_push_spilling(|| (&pool, usize::MAX), None, segment(index))
-                .unwrap();
-            let PacketSegmentStorage::Heap(heap) = &parts else {
-                panic!("descriptor did not spill");
-            };
-            assert_eq!(
-                pool.used(),
-                base + heap.capacity() * size_of::<NalPacketSegment>()
-            );
-            assert_eq!(parts.len(), index + 1);
-            for (index, part) in parts.as_slice().iter().enumerate() {
-                assert_eq!(*part, segment(index));
-            }
-        }
-        drop(parts);
-        assert_eq!(pool.used(), base);
     }
 
     #[test]
@@ -1778,39 +1760,5 @@ mod inline_packet_segments {
             PacketSegmentStorage::required_heap_bytes(usize::MAX),
             Err(Error::Overflow)
         );
-    }
-
-    #[test]
-    fn upper_bounds_preserve_inline_progress_across_the_spill() {
-        for actual in [
-            3,
-            INLINE_PACKET_SEGMENTS - 1,
-            INLINE_PACKET_SEGMENTS,
-            INLINE_PACKET_SEGMENTS + 1,
-        ] {
-            let pool = Budget::new(4096).unwrap();
-            let base = pool.used();
-            let hint = 9;
-            let mut parts = empty_packet_segments();
-            for index in 0..actual {
-                parts
-                    .try_push_spilling(|| (&pool, usize::MAX), Some(hint), segment(index))
-                    .unwrap();
-                assert_eq!(parts.len(), index + 1);
-                assert_eq!(parts.as_slice()[index], segment(index));
-                if index < INLINE_PACKET_SEGMENTS {
-                    assert!(matches!(parts, PacketSegmentStorage::Inline { .. }));
-                    assert_eq!(pool.used(), base);
-                } else {
-                    let PacketSegmentStorage::Heap(heap) = &parts else {
-                        panic!("descriptor did not spill");
-                    };
-                    assert_eq!(heap.capacity(), hint);
-                    assert_eq!(pool.used(), base + hint * size_of::<NalPacketSegment>());
-                }
-            }
-            drop(parts);
-            assert_eq!(pool.used(), base);
-        }
     }
 }
