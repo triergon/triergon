@@ -669,14 +669,14 @@ impl Found {
             .transpose()
     }
 
-    fn time_bound(&self, ticks: u32) -> Result<()> {
-        if let (Some(relative), Some(duration)) =
-            (self.relative(ticks)?, self.semantics.source.duration)
+    fn checked_time(&self, ticks: u32) -> Result<Option<Time>> {
+        let relative = self.relative(ticks)?;
+        if let (Some(relative), Some(duration)) = (relative, self.semantics.source.duration)
             && relative > duration
         {
             return Err(Error::Invalid("tx3g modifier time exceeds sample duration"));
         }
-        Ok(())
+        Ok(relative)
     }
 
     fn reference_font(&self, id: u16) -> Result<Option<usize>> {
@@ -750,7 +750,7 @@ impl Found {
                 if self.semantics.karaoke_header.is_some() {
                     return Err(Error::Invalid("duplicate tx3g karaoke box"));
                 }
-                self.time_bound(*start_tick)?;
+                self.checked_time(*start_tick)?;
                 self.semantics.karaoke_header = Some(KaraokeHeader {
                     source: source.clone(),
                     start_tick: *start_tick,
@@ -767,7 +767,7 @@ impl Found {
                 if *end_tick < self.next_tick {
                     return Err(Error::Invalid("unordered tx3g karaoke times"));
                 }
-                self.time_bound(*end_tick)?;
+                let end_time = self.checked_time(*end_tick)?;
                 let possible_end = (*end_tick > self.next_tick).then_some(span.characters.end);
                 let event = KaraokeEvent {
                     source: source.clone(),
@@ -775,7 +775,7 @@ impl Found {
                     start_tick: self.next_tick,
                     end_tick: *end_tick,
                     start_time: self.relative(self.next_tick)?,
-                    end_time: self.relative(*end_tick)?,
+                    end_time,
                 };
                 self.semantics
                     .karaoke
@@ -789,7 +789,7 @@ impl Found {
             }
             Item::HighlightColour(source, rgba) => unique!(highlight_colour, *rgba, source),
             Item::ScrollDelay(source, ticks) => {
-                self.time_bound(*ticks)?;
+                self.checked_time(*ticks)?;
                 unique!(scroll_delay, *ticks, source);
             }
             Item::TextBox(source, rect) => unique!(text_box, *rect, source),
@@ -839,40 +839,32 @@ impl Found {
     fn finish_globals(&mut self) {
         let semantics = &mut self.semantics;
         let globals = &mut semantics.globals;
-        globals.resolved_text_box = globals
-            .text_box
-            .as_ref()
-            .map(|x| DerivedValue {
-                value: x.value,
-                origin: ValueOrigin::Sample,
-            })
-            .or_else(|| {
-                semantics.description.as_ref().map(|x| DerivedValue {
-                    value: x.defaults.text_box,
-                    origin: ValueOrigin::Description,
-                })
+        globals.resolved_text_box = resolve_global(
+            globals.text_box.as_ref(),
+            semantics.description.as_ref().map(|d| d.defaults.text_box),
+        );
+        let absent_disparity = semantics
+            .context
+            .description_parsed
+            .then_some(DerivedValue {
+                value: 0,
+                origin: ValueOrigin::SpecifiedAbsentDefault,
             });
-        globals.resolved_disparity = globals
-            .disparity
-            .as_ref()
-            .map(|x| DerivedValue {
-                value: x.value,
-                origin: ValueOrigin::Sample,
-            })
-            .or(globals.description_disparity.map(|x| DerivedValue {
-                value: x,
-                origin: ValueOrigin::Description,
-            }))
-            .or_else(|| {
-                semantics
-                    .context
-                    .description_parsed
-                    .then_some(DerivedValue {
-                        value: 0,
-                        origin: ValueOrigin::SpecifiedAbsentDefault,
-                    })
-            });
+        globals.resolved_disparity =
+            resolve_global(globals.disparity.as_ref(), globals.description_disparity)
+                .or(absent_disparity);
     }
+}
+
+fn resolve_global<T: Copy>(
+    sample: Option<&SampleValue<T>>,
+    description: Option<T>,
+) -> Option<DerivedValue<T>> {
+    let (value, origin) = match sample {
+        Some(sample) => (sample.value, ValueOrigin::Sample),
+        None => (description?, ValueOrigin::Description),
+    };
+    Some(DerivedValue { value, origin })
 }
 
 impl Conflicts {
