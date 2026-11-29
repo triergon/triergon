@@ -18,7 +18,6 @@ pub mod mov {
     pub(crate) mod encoded_edits;
     pub(crate) mod encoded_metadata;
     pub(crate) mod encoded_recovery;
-    pub(crate) mod encoded_recovery_context;
     pub(crate) mod encoded_stream;
     pub(crate) mod field_recovery;
     pub(crate) mod front_movie;
@@ -105,8 +104,7 @@ pub mod mov {
             EncodedCreationSource, EncodedSelection, EncodedSource, HandlerSource, LanguageCause,
             LanguageSource,
         };
-        pub use super::encoded_recovery::{RecoveryFacts, RecoveryGroup};
-        pub use super::encoded_recovery_context::RecoveryObservation;
+        pub use super::encoded_recovery::{RecoveryFacts, RecoveryGroup, RecoveryObservation};
         pub use super::encoded_stream::{EncodedEntryKind, EncodedStream, EncodedStreamJob};
         pub use crate::quicktime::SoundV1Source;
     }

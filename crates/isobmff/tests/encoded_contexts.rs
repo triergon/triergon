@@ -542,6 +542,34 @@ fn configuration_and_group_limits_are_never_converted_to_demux_context() {
     ));
 }
 #[test]
+fn context_refuses_a_later_key_group_before_reporting_an_earlier_recovery_fault() {
+    let mut source = Source::new(include_bytes!(
+        "fixtures/encoded-recovery/coverage-over.mp4"
+    ));
+    assert!(
+        source
+            .plan(1)
+            .unwrap()
+            .recovery_observation()
+            .unwrap()
+            .source_result()
+            .is_err()
+    );
+
+    let raw = source.table.raw();
+    let mut payload = raw.payload().to_vec();
+    payload.extend(common::atom(b"sbgp", b"\0\0\0\0rap "));
+    let bytes = common::bytes(&source.pool, &common::atom(b"stbl", &payload));
+    let raw = triergon_isobmff::boxes::BoxView::new(bytes, raw.header().start).unwrap();
+    source.table = table(raw, &source.pool, 1).unwrap();
+
+    assert_eq!(
+        source.plan(1).unwrap_err(),
+        Error::Unsupported("encoded sample group that changes key frames")
+    );
+}
+
+#[test]
 fn valid_context_outputs_retain_original_whole_backing_after_parser_drop() {
     let s = Source::new(include_bytes!("fixtures/encoded-metadata/qt-v1-wave.mov"));
     let pool = s.pool.clone();

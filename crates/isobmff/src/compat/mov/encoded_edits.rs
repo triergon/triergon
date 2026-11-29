@@ -123,7 +123,7 @@ pub struct EncodedEditPlan {
     dts_scale: Option<u32>,
     dependency_table: bool,
     recovery_facts: Option<crate::compat::mov::encoded_recovery::RecoveryFacts>,
-    recovery_observation: Option<crate::compat::mov::encoded_recovery_context::RecoveryObservation>,
+    recovery_observation: Option<crate::compat::mov::encoded_recovery::RecoveryObservation>,
 }
 impl EncodedEditPlan {
     /// The sample groups as the context view read them, for a plan from
@@ -131,7 +131,7 @@ impl EncodedEditPlan {
     /// [`EncodedEditJob::new_range_playback`]; `None` otherwise.
     pub fn recovery_observation(
         &self,
-    ) -> Option<&crate::compat::mov::encoded_recovery_context::RecoveryObservation> {
+    ) -> Option<&crate::compat::mov::encoded_recovery::RecoveryObservation> {
         self.recovery_observation.as_ref()
     }
 
@@ -468,10 +468,8 @@ pub struct EncodedEditJob<'a> {
     dependency_table: bool,
     dependency_recovery: bool,
     recovery_walk: Option<crate::compat::mov::encoded_recovery::RecoveryWalk>,
-    recovery_contexts:
-        Option<crate::compat::mov::encoded_recovery_context::RecoveryContextReceiver>,
     recovery_facts: Option<crate::compat::mov::encoded_recovery::RecoveryFacts>,
-    recovery_observation: Option<crate::compat::mov::encoded_recovery_context::RecoveryObservation>,
+    recovery_observation: Option<crate::compat::mov::encoded_recovery::RecoveryObservation>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -600,14 +598,14 @@ impl<'a> EncodedEditJob<'a> {
     ) -> Result<Self> {
         let count = u32::try_from(descriptions).map_err(|_| Error::Overflow)?;
         let dependency = context.table.has_dependency_table();
-        let recovery = crate::compat::mov::encoded_recovery_context::RecoveryContextReceiver::new(
+        let recovery = crate::compat::mov::encoded_recovery::RecoveryWalk::for_context(
             context.table,
             limits.max_samples,
         )?;
         let mut out =
             Self::new_description_bound(context, input, limits, count, dependency, range_playback)?;
         out.dependency_recovery = true;
-        out.recovery_contexts = Some(recovery);
+        out.recovery_walk = Some(recovery);
         Ok(out)
     }
     /// Plans the edit for range playback of a stream from
@@ -832,7 +830,6 @@ impl<'a> EncodedEditJob<'a> {
             dependency_table,
             dependency_recovery: false,
             recovery_walk: None,
-            recovery_contexts: None,
             recovery_observation: None,
             recovery_facts: None,
         })
@@ -1097,18 +1094,13 @@ impl<'a> EncodedEditJob<'a> {
     /// Polls the jobs that precede the scan: recovery groups, the AAC program and
     /// Dolby configurations, and the edit's clock. `false` when the budget ran out.
     fn poll_setup(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        if let Some(recovery) = &mut self.recovery_contexts {
-            let Some(observation) = recovery.poll(work, cancel)? else {
-                return Ok(false);
-            };
-            self.recovery_observation = Some(observation);
-            self.recovery_contexts = None;
-        }
-        if let Some(recovery) = &mut self.recovery_walk {
-            let Some(facts) = recovery.poll(work, cancel)? else {
-                return Ok(false);
-            };
-            self.recovery_facts = Some(facts);
+        if let Some(walk) = &mut self.recovery_walk {
+            use crate::compat::mov::encoded_recovery::RecoveryResult;
+            match walk.poll(work, cancel)? {
+                Some(RecoveryResult::Facts(facts)) => self.recovery_facts = Some(facts),
+                Some(RecoveryResult::Context(context)) => self.recovery_observation = Some(context),
+                None => return Ok(false),
+            }
             self.recovery_walk = None;
         }
         if let Some(parser) = &mut self.aac_program {

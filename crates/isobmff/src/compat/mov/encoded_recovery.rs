@@ -5,7 +5,8 @@
 //! key flag is changed.
 use crate::{
     BuildStatus, Limits, Next,
-    boxes::BoxChildren,
+    boxes::{BoxChildren, BoxView},
+    compat::mov::encoded_contexts::SourceProfileFault,
     fields,
     sample_groups::{
         RecoveryDescriptions, RecoveryKind, RecoveryLimits, RecoveryMappings, RecoveryScope,
@@ -88,16 +89,50 @@ enum Pending {
         slot: usize,
     },
 }
-fn source_result<T>(
-    value: Result<T>,
-    raw: &crate::boxes::BoxView,
-    fault: &mut Option<crate::boxes::BoxView>,
-) -> Result<T> {
+fn source_result<T>(value: Result<T>, raw: &BoxView, fault: &mut Option<BoxView>) -> Result<T> {
     if value.is_err() {
         *fault = Some(raw.clone());
     }
     value
 }
+/// A track's sample groups as the context view read them: the checked `roll` and `prol`
+/// groups, or the first fault that stopped the check.
+#[derive(Clone, Debug)]
+pub struct RecoveryObservation {
+    raw: BoxView,
+    groups: u32,
+    outcome: std::result::Result<RecoveryFacts, SourceProfileFault>,
+}
+impl RecoveryObservation {
+    /// The `stbl` box the groups were read from.
+    pub fn raw_source_table(&self) -> &BoxView {
+        &self.raw
+    }
+    /// Number of `sgpd` and `sbgp` boxes in the table, of any grouping type; the
+    /// demuxer applies none of them.
+    pub fn ignored_group_boxes(&self) -> u32 {
+        self.groups
+    }
+    /// The checked groups, or the fault that stopped the check: an `Error::Invalid`,
+    /// `Error::Unsupported` or `Error::Truncated` with its `sgpd` or `sbgp` box.
+    pub fn source_result(&self) -> std::result::Result<&RecoveryFacts, &SourceProfileFault> {
+        self.outcome.as_ref()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum RecoveryResult {
+    Facts(RecoveryFacts),
+    Context(RecoveryObservation),
+}
+
+#[derive(Debug)]
+struct ContextScan {
+    raw: BoxView,
+    groups: u32,
+    fault: Option<SourceProfileFault>,
+}
+
 #[derive(Debug)]
 pub(crate) struct RecoveryWalk {
     children: BoxChildren,
@@ -105,7 +140,8 @@ pub(crate) struct RecoveryWalk {
     facts: RecoveryFacts,
     maximum_indices: [u32; 2],
     limits: RecoveryLimits,
-    error_backing: Option<crate::boxes::BoxView>,
+    error_backing: Option<BoxView>,
+    context: Option<ContextScan>,
 }
 impl RecoveryWalk {
     pub(crate) fn new(table: &SampleTable, maximum: u64) -> Result<Self> {
@@ -122,18 +158,83 @@ impl RecoveryWalk {
                 max_runs: u32::try_from(maximum).unwrap_or(u32::MAX),
             },
             error_backing: None,
+            context: None,
         })
     }
-    pub(crate) fn error_backing(&self) -> Option<&crate::boxes::BoxView> {
-        self.error_backing.as_ref()
+
+    pub(crate) fn for_context(table: &SampleTable, maximum: u64) -> Result<Self> {
+        Ok(Self {
+            context: Some(ContextScan {
+                raw: table.raw().clone(),
+                groups: 0,
+                fault: None,
+            }),
+            ..Self::new(table, maximum)?
+        })
     }
-    pub(crate) fn take_facts(&mut self) -> RecoveryFacts {
+
+    fn publish(&mut self, facts: RecoveryFacts) -> Result<RecoveryResult> {
+        let Some(context) = &mut self.context else {
+            return Ok(RecoveryResult::Facts(facts));
+        };
+        let outcome = match context.fault.take() {
+            Some(fault)
+                if matches!(
+                    fault.error,
+                    Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated
+                ) =>
+            {
+                Err(fault)
+            }
+            Some(fault) => return Err(fault.error),
+            None => Ok(facts),
+        };
+        Ok(RecoveryResult::Context(RecoveryObservation {
+            raw: context.raw.clone(),
+            groups: context.groups,
+            outcome,
+        }))
+    }
+
+    fn take_facts(&mut self) -> RecoveryFacts {
         RecoveryFacts {
             groups: std::mem::take(&mut self.facts.groups),
             samples: self.facts.samples,
         }
     }
     pub(crate) fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<RecoveryResult>> {
+        loop {
+            match self.poll_inner(work, cancel) {
+                Err(error) if error != Error::Cancelled => {
+                    let (Some(context), Some(raw)) = (&mut self.context, self.error_backing.take())
+                    else {
+                        return Err(error);
+                    };
+                    // Context checks on later group headers precede any strict fault.
+                    context.fault = Some(SourceProfileFault {
+                        error,
+                        raw,
+                        ordinal: None,
+                    });
+                    self.pending = None;
+                }
+                Ok(Some(facts)) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(Error::Cancelled);
+                    }
+                    return self.publish(facts).map(Some);
+                }
+                Ok(None) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn poll_inner(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -246,6 +347,13 @@ impl RecoveryWalk {
             match self.children.poll(work)? {
                 Next::Yield => return Ok(None),
                 Next::End => {
+                    if self
+                        .context
+                        .as_ref()
+                        .is_some_and(|context| context.fault.is_some())
+                    {
+                        return Ok(Some(self.take_facts()));
+                    }
                     for (slot, group) in self.facts.groups.iter().enumerate() {
                         let count = group
                             .descriptions
@@ -264,23 +372,21 @@ impl RecoveryWalk {
                         x if x == *b"sbgp" => false,
                         _ => continue,
                     };
-                    let kind = source_result(
-                        fields::fourcc(raw.payload(), 4),
-                        &raw,
-                        &mut self.error_backing,
-                    )?;
-                    let kind = match kind {
-                        x if x == *b"roll" => RecoveryKind::Roll,
-                        x if x == *b"prol" => RecoveryKind::Prol,
-                        x if x == *b"sync" || (!description && x == *b"rap ") => {
-                            return source_result(
-                                Err(Error::Unsupported(
-                                    "encoded sample group that changes key frames",
-                                )),
-                                &raw,
-                                &mut self.error_backing,
-                            );
+                    let tag = fields::fourcc(raw.payload(), 4)?;
+                    if tag == *b"sync" || (!description && tag == *b"rap ") {
+                        return Err(Error::Unsupported(
+                            "encoded sample group that changes key frames",
+                        ));
+                    }
+                    if let Some(context) = &mut self.context {
+                        context.groups = context.groups.checked_add(1).ok_or(Error::Overflow)?;
+                        if context.fault.is_some() {
+                            continue;
                         }
+                    }
+                    let kind = match &tag {
+                        b"roll" => RecoveryKind::Roll,
+                        b"prol" => RecoveryKind::Prol,
                         _ => continue,
                     };
                     let group = self.facts.group(kind);
