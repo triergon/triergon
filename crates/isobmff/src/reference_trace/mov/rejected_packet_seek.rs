@@ -191,30 +191,14 @@ impl<'a> InitialOperationJob<'a> {
         error
     }
     fn binding(&self, input: &InputCursor) -> Result<()> {
-        if !input.budget().same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        let token = input.token();
-        if token.generation() != self.token.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: token.generation(),
-            });
-        }
-        if token != self.token {
-            return Err(Error::StaleRequest {
-                expected: self.token.request(),
-                received: token.request(),
-            });
-        }
-        if input.position() != self.position {
-            return Err(Error::Invalid(
-                "input moved during the rejected seek's initial operation",
-            ));
-        }
+        crate::require_bound_input(
+            input,
+            &self.pool,
+            self.source,
+            &self.token,
+            self.position,
+            "input moved during the rejected seek's initial operation",
+        )?;
         if input.capabilities().length != Some(self.model.physical_length())
             || !input.capabilities().random_access
         {

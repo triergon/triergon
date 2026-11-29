@@ -67,6 +67,52 @@ pub(crate) fn require_count(value: u64, maximum: u64, name: &'static str) -> Res
     Ok(())
 }
 
+#[inline]
+pub(crate) fn require_input_generation(
+    cursor: &triergon_core::InputCursor,
+    pool: &triergon_core::Budget,
+    source: triergon_core::SourceId,
+    generation: u64,
+) -> Result<()> {
+    if !cursor.budget().same_pool(pool) {
+        return Err(Error::ForeignPool);
+    }
+    if cursor.source() != source {
+        return Err(Error::SourceMismatch);
+    }
+    if cursor.generation() != generation {
+        return Err(Error::StaleGeneration {
+            expected: generation,
+            received: cursor.generation(),
+        });
+    }
+    Ok(())
+}
+
+/// Checks a reader's saved input coordinates in source, generation, request order.
+#[inline]
+pub(crate) fn require_bound_input(
+    cursor: &triergon_core::InputCursor,
+    pool: &triergon_core::Budget,
+    source: triergon_core::SourceId,
+    token: &triergon_core::InputToken,
+    position: u64,
+    moved: &'static str,
+) -> Result<()> {
+    require_input_generation(cursor, pool, source, token.generation())?;
+    let current = cursor.token();
+    if &current != token {
+        return Err(Error::StaleRequest {
+            expected: token.request(),
+            received: current.request(),
+        });
+    }
+    if cursor.position() != position {
+        return Err(Error::Invalid(moved));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Error, require_count};

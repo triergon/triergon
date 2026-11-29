@@ -403,28 +403,14 @@ impl PcmSampleReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<PcmSourcePacket>> {
-        if !input.budget().same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        let token = input.token();
-        if token.generation() != self.token.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: token.generation(),
-            });
-        }
-        if token != self.token {
-            return Err(Error::StaleRequest {
-                expected: self.token.request(),
-                received: token.request(),
-            });
-        }
-        if input.position() != self.position {
-            return Err(Error::Invalid("QT PCM input moved outside reader"));
-        }
+        crate::require_bound_input(
+            input,
+            &self.pool,
+            self.source,
+            &self.token,
+            self.position,
+            "QT PCM input moved outside reader",
+        )?;
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }

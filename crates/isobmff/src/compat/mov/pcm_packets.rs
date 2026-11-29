@@ -214,31 +214,15 @@ impl PcmPacket {
         1
     }
     fn bind(&self, input: &InputCursor) -> Result<()> {
-        bind(input, &self.pool, self.source, &self.generation)
+        crate::require_input_generation(
+            input,
+            &self.pool,
+            self.source,
+            self.generation.generation(),
+        )
     }
 }
 
-fn bind(
-    input: &InputCursor,
-    pool: &Budget,
-    source: SourceId,
-    generation: &InputToken,
-) -> Result<()> {
-    if !input.budget().same_pool(pool) {
-        return Err(Error::ForeignPool);
-    }
-    if input.source() != source {
-        return Err(Error::SourceMismatch);
-    }
-    let current = input.token();
-    if current.generation() != generation.generation() {
-        return Err(Error::StaleGeneration {
-            expected: generation.generation(),
-            received: current.generation(),
-        });
-    }
-    Ok(())
-}
 #[derive(Debug)]
 struct Group {
     count: u32,
@@ -345,7 +329,12 @@ impl<'a> PcmCursor<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        bind(input, &self.pool, self.source, &self.generation)?;
+        crate::require_input_generation(
+            input,
+            &self.pool,
+            self.source,
+            self.generation.generation(),
+        )?;
         input.read_into(&mut [], work, cancel)?;
         Ok(())
     }

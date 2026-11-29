@@ -881,18 +881,7 @@ impl<'a> EncodedEditJob<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        if !self.pool.same_pool(input.budget()) {
-            return Err(Error::ForeignPool);
-        }
-        if self.source != input.source() {
-            return Err(Error::SourceMismatch);
-        }
-        if self.token.generation() != input.token().generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: input.token().generation(),
-            });
-        }
+        crate::require_input_generation(input, &self.pool, self.source, self.token.generation())?;
         input.read_into(&mut [], work, cancel)?;
         Ok(())
     }

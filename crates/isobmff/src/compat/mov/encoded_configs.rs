@@ -250,18 +250,7 @@ impl<'a> EncodedConfigSequence<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<EncodedConfigStep> {
-        if !self.pool.same_pool(input.budget()) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        if input.generation() != self.token.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: input.generation(),
-            });
-        }
+        crate::require_input_generation(input, &self.pool, self.source, self.token.generation())?;
         input.read_into(&mut [], work, cancel)?;
         if !work.try_charge(1) {
             return Ok(EncodedConfigStep::Yield);
