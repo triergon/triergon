@@ -92,10 +92,13 @@ impl PgsTsTrack {
         if self.pending.is_some() {
             return Ok(false);
         }
-        self.pending = match self.binding.take(mailbox)? {
+        self.pending = match self.binding.take(mailbox, |_, pts, dts| Ok((pts, dts)))? {
             None => return Ok(false),
             Some(Taken::Discarded(error)) => Some(Pending::Discarded(error)),
-            Some(Taken::Pes(TakenPes { pes, pts, dts })) => {
+            Some(Taken::Pes(TakenPes {
+                pes,
+                timing: (pts, dts),
+            })) => {
                 let facts = TsPesFacts {
                     pid: pes.pid,
                     elementary_offset: pes.elementary_offset,

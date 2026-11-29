@@ -132,8 +132,8 @@ impl TeletextTsBridge {
 
     /// Moves the next PES of this stream out of `mailbox`, or the fault the
     /// player reported for the PID in place of one, which the next poll returns
-    /// as [`TeletextStep::Discarded`]. A busy bridge returns `false`; a refused
-    /// output stays in the mailbox.
+    /// as [`TeletextStep::Discarded`]. A busy bridge returns `false`.
+    /// A refused output or one whose time overflows stays in the mailbox.
     pub fn push(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
         if mailbox.is_some() && !matches!(self.end, End::Open) {
             return Err(Error::Invalid("teletext bridge input after EOF"));
@@ -141,22 +141,17 @@ impl TeletextTsBridge {
         if self.pending.is_some() {
             return Ok(false);
         }
-        let (pes, pts) = match self.binding.take(mailbox)? {
+        let packet = self
+            .binding
+            .take(mailbox, |pes, pts, _| self.clock.presentation(pes, pts))?;
+        let (pes, pts) = match packet {
             None => return Ok(false),
             Some(Taken::Discarded(error)) => {
                 self.pending = Some(Pending::Discarded(error));
                 return Ok(true);
             }
-            Some(Taken::Pes(TakenPes { pes, pts, .. })) => (pes, pts),
+            Some(Taken::Pes(TakenPes { pes, timing })) => (pes, timing),
         };
-        let pts = self
-            .clock
-            .bounded(&pes, pts)
-            .map(|ticks| {
-                let ticks = i64::try_from(ticks).map_err(|_| Error::Overflow)?;
-                TimeBase::HZ_90000.rescale(ticks, TimeBase::MICROSECONDS, Rounding::NearestAway)
-            })
-            .transpose()?;
         self.pending = Some(Pending::Pes(PesData::new(pes, self.binding.pool()), pts));
         Ok(true)
     }
@@ -281,19 +276,62 @@ impl ProgramClock {
         }
     }
 
-    /// The PES time on the player's timeline, in 90 kHz ticks, bounded by
-    /// the PCR before its unit start; `None` without one.
-    fn bounded(&mut self, pes: &Pes, pts: Option<SourceTimestamp>) -> Option<i128> {
-        let start = pes.header_source_ranges.as_slice().first()?.offset;
-        let pcr = self
+    /// The PES time bounded by the PCR before its unit start. A failed projection
+    /// leaves the remembered start available to the caller's next attempt.
+    fn presentation(&mut self, pes: &Pes, pts: Option<SourceTimestamp>) -> Result<Option<i64>> {
+        let Some(start) = pes.header_source_ranges.as_slice().first() else {
+            return Ok(None);
+        };
+        let Some(entry) = self
             .starts
             .iter_mut()
-            .find(|entry| entry.is_some_and(|(offset, _)| offset == start))?
-            .take()?
-            .1;
-        let pts = pts?;
-        let raw = pts.raw33?;
-        let bounded = pcr_bounded_pts(Some(raw), pcr)?;
-        Some(pts.ticks90? + i128::from(bounded) - i128::from(raw))
+            .find(|entry| entry.is_some_and(|(offset, _)| offset == start.offset))
+        else {
+            return Ok(None);
+        };
+        let pcr = entry.and_then(|(_, pcr)| pcr);
+        let time = bounded_ticks(pts, pcr)?
+            .map(|ticks| {
+                let ticks = i64::try_from(ticks).map_err(|_| Error::Overflow)?;
+                TimeBase::HZ_90000.rescale(ticks, TimeBase::MICROSECONDS, Rounding::NearestAway)
+            })
+            .transpose()?;
+        *entry = None;
+        Ok(time)
+    }
+}
+
+fn bounded_ticks(pts: Option<SourceTimestamp>, pcr: Option<u64>) -> Result<Option<i128>> {
+    let Some(pts) = pts else {
+        return Ok(None);
+    };
+    let (Some(raw), Some(ticks)) = (pts.raw33, pts.ticks90) else {
+        return Ok(None);
+    };
+    let Some(bounded) = pcr_bounded_pts(Some(raw), pcr) else {
+        return Ok(None);
+    };
+    let delta = i128::from(bounded) - i128::from(raw);
+    ticks.checked_add(delta).map(Some).ok_or(Error::Overflow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bounded_ticks;
+    use triergon_mpegts::clock::{SourceTimeStatus, SourceTimestamp};
+
+    #[test]
+    fn pcr_projection_applies_the_difference_before_adding_to_source_ticks() {
+        let pts = SourceTimestamp {
+            raw33: Some(7),
+            ticks90: Some(i128::MAX),
+            exact: None,
+            status: SourceTimeStatus::Anchored,
+        };
+        assert_eq!(bounded_ticks(Some(pts), Some(0)), Ok(Some(i128::MAX)));
+        assert_eq!(
+            bounded_ticks(Some(pts), Some(10)),
+            Err(triergon_core::Error::Overflow)
+        );
     }
 }

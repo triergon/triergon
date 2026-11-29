@@ -14,17 +14,16 @@ use triergon_playback::{Delivery, Event, Output, TrackKey, TsEvent};
 
 /// A PES taken from the player with its timestamps.
 #[derive(Debug)]
-pub(crate) struct TakenPes {
+pub(crate) struct TakenPes<T> {
     pub pes: Pes,
-    pub pts: Option<SourceTimestamp>,
-    pub dts: Option<SourceTimestamp>,
+    pub timing: T,
 }
 
 /// What the player delivered for the bound stream.
 #[derive(Debug)]
-pub(crate) enum Taken {
+pub(crate) enum Taken<T> {
     /// The next PES.
-    Pes(TakenPes),
+    Pes(TakenPes<T>),
     /// The fault the player reported for the stream in place of a PES it discarded.
     Discarded(Error),
 }
@@ -100,7 +99,7 @@ impl PesBinding {
     /// discarded, moved out of it; any other output is refused and stays there.
     #[cold]
     #[inline(never)]
-    fn discarded(&self, mailbox: &mut Option<Output>) -> Result<Option<Taken>> {
+    fn discarded<T>(&self, mailbox: &mut Option<Output>) -> Result<Option<Taken<T>>> {
         let Some(Event::Ts(TsEvent {
             source: TraceEvent::Diagnostic(fault),
             ..
@@ -118,8 +117,13 @@ impl PesBinding {
 
     /// Move the next PES of the bound stream out of `mailbox`, or the fault the
     /// player reported for the stream in place of one. An empty mailbox gives
-    /// `None`; a refused output stays in the mailbox.
-    pub(crate) fn take(&mut self, mailbox: &mut Option<Output>) -> Result<Option<Taken>> {
+    /// `None`; a refused packet or a failed time projection leaves the output in the
+    /// mailbox.
+    pub(crate) fn take<T>(
+        &mut self,
+        mailbox: &mut Option<Output>,
+        project: impl FnOnce(&Pes, Option<SourceTimestamp>, Option<SourceTimestamp>) -> Result<T>,
+    ) -> Result<Option<Taken<T>>> {
         let Some(output) = mailbox.as_ref() else {
             return Ok(None);
         };
@@ -170,7 +174,7 @@ impl PesBinding {
                 maximum: self.packet_limit,
             });
         }
-        let (pts, dts) = (*source_pts, *source_dts);
+        let timing = project(pes, *source_pts, *source_dts)?;
         let Some(Event::Ts(TsEvent {
             source: TraceEvent::Pes(pes),
             ..
@@ -179,7 +183,7 @@ impl PesBinding {
             return Err(Error::Internal("validated TS bridge PES disappeared"));
         };
         self.clock_epoch = Some(pes.epochs.clock);
-        Ok(Some(Taken::Pes(TakenPes { pes, pts, dts })))
+        Ok(Some(Taken::Pes(TakenPes { pes, timing })))
     }
 }
 

@@ -145,7 +145,9 @@ them, read from the transport packets offered to `TeletextTsBridge::observe`.
 whatever other descriptors it carries; `new_for_service` selects one of
 several. Either keeps the service's composition and ancillary pages.
 `PgsTsTrack` hands each PES to `PgsBridge`. A teletext decode needs the
-decoder's whole packet work in one budget.
+decoder's whole packet work in one budget. When a timestamp exceeds the
+teletext clock's range, `push` returns `Error::Overflow` and the caller retains
+the output.
 
 Observe every transport output before offering its PES to the teletext bridge.
 When the bridge has requested input, use this loop to submit one output and

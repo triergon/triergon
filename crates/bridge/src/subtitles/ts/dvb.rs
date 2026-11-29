@@ -220,13 +220,12 @@ impl DvbTsBridge {
         if self.pending.is_some() {
             return Ok(false);
         }
-        self.pending = match self.binding.take(mailbox)? {
+        self.pending = match self.binding.take(mailbox, |_, pts, _| Ok(pts))? {
             None => return Ok(false),
             Some(Taken::Discarded(error)) => Some(Pending::Discarded(error)),
             Some(Taken::Pes(TakenPes {
                 pes,
-                pts: source_pts,
-                ..
+                timing: source_pts,
             })) => {
                 if let Some(timestamp) =
                     source_pts.filter(|t| t.raw33.is_some() || t.ticks90.is_some())
