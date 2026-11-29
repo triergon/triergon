@@ -34,7 +34,7 @@ use triergon_harness_runner::RefusalCause;
 use triergon_mpegts::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DvbSubtitlesDescriptors,
     MalformedInputCompletion, MalformedSourceDisposition, NoMediaConfirmation, PacketCompletion,
-    PesFaultPolicy, PrivateAudioCarriage, PrivateAudioDescriptors, RecoveredPes,
+    PesFaultKind, PesFaultPolicy, PrivateAudioCarriage, PrivateAudioDescriptors, RecoveredPes,
     RegisteredCarriage, SourceContext, TransportFaultRecovery,
 };
 use triergon_mpegts::psi::{DescriptorNamespace, Descriptors, ProgramMap};
@@ -44,6 +44,11 @@ use triergon_mpegts::stream::{
 use triergon_mpegts::{AssemblyStep, ParseLimits, SourceEpochs, SourceRange};
 
 pub(crate) mod au_recovery;
+
+const PCR_ENCODING: Error = PesFaultKind::PcrEncoding.source_error();
+const OPCR_WITHOUT_PCR: Error = PesFaultKind::OpcrWithoutPcr.source_error();
+const TIMESTAMP_MARKERS: Error = PesFaultKind::TimestampMarkers.source_error();
+const FORBIDDEN_TIME_FLAGS: Error = PesFaultKind::ForbiddenTimeFlags.source_error();
 
 pub const PREFIX: &str = "ts-";
 const OPERATION: &str = "mpegts-pes-packets";
@@ -406,10 +411,7 @@ impl Session {
             }
             TraceEvent::Diagnostic(fault)
                 if fault.rejected.is_some()
-                    && matches!(
-                        fault.error,
-                        Error::Invalid("PCR reserved bits/extension" | "OPCR without PCR")
-                    ) =>
+                    && matches!(fault.error, PCR_ENCODING | OPCR_WITHOUT_PCR) =>
             {
                 self.observer
                     .as_mut()
@@ -417,23 +419,14 @@ impl Session {
                     .push_rejected_fault(fault.clone(), context)
                     .map_err(|rejected| rejected.error)?;
             }
-            TraceEvent::Diagnostic(fault)
-                if fault.kind == FaultKind::Transport
-                    && matches!(
-                        fault.error,
-                        Error::Truncated | Error::Invalid("TS sync byte")
-                    ) =>
-            {
+            TraceEvent::Diagnostic(fault) if fault.breaks_packet_grid() => {
                 hold_terminal(self.observer.as_mut().ok_or_else(unrouted)?)
                     .map_err(boundary_error)?;
             }
             TraceEvent::Diagnostic(fault)
                 if matches!(fault.kind, FaultKind::Transport | FaultKind::Program)
                     || (fault.kind == FaultKind::Pes
-                        && matches!(
-                            fault.error,
-                            Error::Invalid("PES timestamp markers" | "forbidden PES time flags")
-                        ))
+                        && matches!(fault.error, TIMESTAMP_MARKERS | FORBIDDEN_TIME_FLAGS))
                     || (fault.kind == FaultKind::Psi && self.observer.is_some()) =>
             {
                 return Err(unrouted());

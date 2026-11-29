@@ -61,7 +61,7 @@ pub enum PesFaultKind {
 }
 impl PesFaultKind {
     /// The error the source view reports for this fault.
-    pub fn source_error(self) -> Error {
+    pub const fn source_error(self) -> Error {
         match self {
             Self::TransportError => Error::Invalid(TRANSPORT_ERROR_INDICATOR),
             Self::Scrambling => Error::Unsupported(SCRAMBLED_PAYLOAD),
