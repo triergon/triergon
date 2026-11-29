@@ -7,7 +7,7 @@ use triergon_matroska::compat::block_additions::{self, BlockAdditionContainer};
 use triergon_matroska::{Error, Event, Hdr10Plus, Hdr10PlusPeakGrid, Limits, Reader};
 
 use super::extensions::track_extensions;
-use triergon_harness_runner::{Operation, Totals};
+use triergon_harness_runner::{Operation, Totals, records::write_row};
 
 pub(super) const SOURCE: SourceId = SourceId(1);
 const WINDOW: usize = 32 * 1024;
@@ -114,17 +114,7 @@ impl Rows<'_, '_> {
     ) -> triergon_matroska::Result<()> {
         self.work.record(kind, words, payload);
         if let Some(trace) = &mut self.trace {
-            write!(trace, "{kind}")?;
-            for word in words {
-                write!(trace, " {word}")?;
-            }
-            if !payload.is_empty() {
-                write!(trace, " ")?;
-                for byte in payload {
-                    write!(trace, "{byte:02x}")?;
-                }
-            }
-            writeln!(trace)?;
+            write_row(trace, kind, words, payload)?;
         }
         Ok(())
     }
@@ -302,12 +292,19 @@ fn side_data(
     Ok(())
 }
 
-fn state_words(state: &triergon_matroska::CodecState) -> Vec<u64> {
-    let mut words = vec![
-        state.data().len() as u64,
-        u64::from(state.position().is_some()),
-    ];
-    if let Some(position) = state.position() {
+fn codec_state_row(
+    rows: &mut Rows<'_, '_>,
+    kind: u64,
+    track: usize,
+    state: Option<&triergon_matroska::CodecState>,
+) -> triergon_matroska::Result<()> {
+    let mut words = vec![track as u64, u64::from(state.is_some())];
+    let Some(state) = state else {
+        return rows.record(kind, &words, &[]);
+    };
+    let position = state.position();
+    words.extend([state.data().len() as u64, u64::from(position.is_some())]);
+    if let Some(position) = position {
         words.extend([
             position.source.0,
             position.header,
@@ -316,7 +313,7 @@ fn state_words(state: &triergon_matroska::CodecState) -> Vec<u64> {
             position.segment_position,
         ]);
     }
-    words
+    rows.record(kind, &words, state.data())
 }
 
 fn codec_state(bytes: &[u8], rows: &mut Rows<'_, '_>) -> triergon_matroska::Result<()> {
@@ -325,30 +322,12 @@ fn codec_state(bytes: &[u8], rows: &mut Rows<'_, '_>) -> triergon_matroska::Resu
         match event {
             Event::Configuration(configuration) => {
                 for track in 0..configuration.tracks().len() {
-                    let mut words = vec![
-                        track as u64,
-                        u64::from(configuration.codec_state(track).is_some()),
-                    ];
-                    if let Some(state) = configuration.codec_state(track) {
-                        words.extend(state_words(state));
-                        rows.record(2, &words, state.data())?;
-                    } else {
-                        rows.record(2, &words, &[])?;
-                    }
+                    codec_state_row(rows, 2, track, configuration.codec_state(track))?;
                 }
             }
             Event::Packet(packet) => {
                 let track = packet.packet.track;
-                let state = packet.configuration.codec_state(track);
-                let mut words = vec![track as u64, u64::from(state.is_some())];
-                if let Some(state) = state {
-                    words.extend(state_words(state));
-                }
-                rows.record(
-                    1,
-                    &words,
-                    state.map_or(&[], triergon_matroska::CodecState::data),
-                )?;
+                codec_state_row(rows, 1, track, packet.configuration.codec_state(track))?;
             }
             _ => (),
         }

@@ -1,13 +1,19 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
+use triergon_matroska::ids::{TAG_ATTACHMENT_UID, TAG_CHAPTER_UID, TAG_EDITION_UID, TAG_TRACK_UID};
 use triergon_matroska::metadata::{Attachment, Chapter, SimpleTag, Tag};
 use triergon_matroska::{Reader, Result};
 
 use super::side_data::{Input, Rows};
 use triergon_harness_runner::Operation;
 
-const TARGETS: [u64; 4] = [0x63c5, 0x63c9, 0x63c4, 0x63c6];
+const TARGETS: [u64; 4] = [
+    TAG_TRACK_UID,
+    TAG_EDITION_UID,
+    TAG_CHAPTER_UID,
+    TAG_ATTACHMENT_UID,
+];
 
 fn text(rows: &mut Rows<'_, '_>, field: u64, value: Option<&str>) -> Result<()> {
     rows.optional(3, field, value.map(str::as_bytes))
@@ -67,48 +73,42 @@ fn simple_tag(rows: &mut Rows<'_, '_>, tag: SimpleTag<'_>, depth: u64) -> Result
 }
 
 fn source(reader: &Reader, rows: &mut Rows<'_, '_>) -> Result<()> {
-    for doc in reader.catalogue() {
-        if let Some(info) = doc.info() {
-            text(rows, 0, info.title()?)?;
-            text(rows, 1, info.muxing_app()?)?;
-            text(rows, 2, info.writing_app()?)?;
-        }
+    for info in reader.catalogue().iter().filter_map(|doc| doc.info()) {
+        text(rows, 0, info.title()?)?;
+        text(rows, 1, info.muxing_app()?)?;
+        text(rows, 2, info.writing_app()?)?;
     }
-    for doc in reader.catalogue() {
-        for edition in doc.editions() {
-            let uid = edition.uid()?;
-            rows.record(
+    for edition in reader.catalogue().iter().flat_map(|doc| doc.editions()) {
+        let uid = edition.uid()?;
+        rows.record(
+            3,
+            &[
                 3,
-                &[
-                    3,
-                    u64::from(uid.is_some()),
-                    uid.unwrap_or_default(),
-                    u64::from(edition.is_default()?),
-                    u64::from(edition.ordered()?),
-                ],
-                &[],
-            )?;
-            for chapter in edition.chapters() {
-                chapters(rows, chapter, 0)?;
-            }
+                u64::from(uid.is_some()),
+                uid.unwrap_or_default(),
+                u64::from(edition.is_default()?),
+                u64::from(edition.ordered()?),
+            ],
+            &[],
+        )?;
+        for chapter in edition.chapters() {
+            chapters(rows, chapter, 0)?;
         }
     }
-    for doc in reader.catalogue() {
-        for tag in doc.tags() {
-            let target = tag.targets();
-            rows.record(3, &[7, u64::from(target.is_some())], &[])?;
-            if let Some(target) = target {
-                rows.record(3, &[8, target.level()?], &[])?;
-                text(rows, 14, target.type_name()?)?;
-                for kind in TARGETS {
-                    for uid in target.uids(kind) {
-                        rows.record(3, &[15, kind, uid?], &[])?;
-                    }
+    for tag in reader.catalogue().iter().flat_map(|doc| doc.tags()) {
+        let target = tag.targets();
+        rows.record(3, &[7, u64::from(target.is_some())], &[])?;
+        if let Some(target) = target {
+            rows.record(3, &[8, target.level()?], &[])?;
+            text(rows, 14, target.type_name()?)?;
+            for kind in TARGETS {
+                for uid in target.uids(kind) {
+                    rows.record(3, &[15, kind, uid?], &[])?;
                 }
             }
-            for value in tag.values() {
-                simple_tag(rows, value, 0)?;
-            }
+        }
+        for value in tag.values() {
+            simple_tag(rows, value, 0)?;
         }
     }
     for view in reader.attachments() {
@@ -155,7 +155,7 @@ fn apply<'a>(dict: &mut Dictionary<'a>, tag: Tag<'a>, prefix: &str) -> Result<()
 
 fn target(tag: Tag<'_>) -> Result<Option<(u64, u64)>> {
     if let Some(target) = tag.targets() {
-        for kind in [0x63c6, 0x63c4, 0x63c5] {
+        for kind in [TAG_ATTACHMENT_UID, TAG_CHAPTER_UID, TAG_TRACK_UID] {
             if let Some(uid) = target
                 .uids(kind)
                 .last()
@@ -186,8 +186,7 @@ fn dictionary(
 /// Every attachment with the title RFC 9559 section 24.1 presents: a TITLE tag
 /// that targets the attachment takes precedence over its FileDescription.
 fn presented_attachments(reader: &Reader, rows: &mut Rows<'_, '_>) -> Result<()> {
-    let attachments: Vec<_> = reader.attachments().collect();
-    for view in &attachments {
+    for view in reader.attachments() {
         let mut dict = Dictionary::new();
         if let Some(description) = view.description()? {
             set(&mut dict, "title", description);
@@ -195,12 +194,12 @@ fn presented_attachments(reader: &Reader, rows: &mut Rows<'_, '_>) -> Result<()>
         let uid = view.uid()?;
         for doc in reader.catalogue() {
             for tag in doc.tags() {
-                if target(tag)? == Some((0x63c6, uid)) {
+                if target(tag)? == Some((TAG_ATTACHMENT_UID, uid)) {
                     apply(&mut dict, tag, "")?;
                 }
             }
         }
-        attachment(rows, view, dict.get("title").map(|&(_, title)| title))?;
+        attachment(rows, &view, dict.get("title").map(|&(_, title)| title))?;
     }
     Ok(())
 }
@@ -218,7 +217,7 @@ fn published(reader: &Reader, rows: &mut Rows<'_, '_>) -> Result<()> {
         if track.language.as_ref() != "und" {
             set(&mut dict, "language", track.language.as_ref());
         }
-        streams.push((track.uid, 0x63c5, dict));
+        streams.push((track.uid, TAG_TRACK_UID, dict));
     }
     for view in &attachments {
         if view.data()?.is_empty() {
@@ -230,7 +229,7 @@ fn published(reader: &Reader, rows: &mut Rows<'_, '_>) -> Result<()> {
         if let Some(description) = view.description()? {
             set(&mut dict, "title", description);
         }
-        streams.push((view.uid()?, 0x63c6, dict));
+        streams.push((view.uid()?, TAG_ATTACHMENT_UID, dict));
     }
     for doc in reader.catalogue() {
         if let Some(info) = doc.info() {
@@ -263,7 +262,7 @@ fn published(reader: &Reader, rows: &mut Rows<'_, '_>) -> Result<()> {
     for doc in reader.catalogue() {
         for tag in doc.tags() {
             match target(tag)? {
-                Some((0x63c4, uid)) => {
+                Some((TAG_CHAPTER_UID, uid)) => {
                     for (id, _, _, dict) in &mut chapters {
                         if *id == uid {
                             apply(dict, tag, "")?;
