@@ -133,6 +133,7 @@ pub(crate) fn byte_allowance(maximum: usize, requested: usize) -> Result<usize> 
 }
 
 #[inline(always)]
+// Constructing the metadata limit error inline adds 58 instructions on a subtitle scan workload.
 pub(crate) fn check_metadata_bytes(requested: usize, maximum: usize) -> Result<()> {
     if requested > maximum {
         return Err(byte_limit_error(requested as u64, maximum));

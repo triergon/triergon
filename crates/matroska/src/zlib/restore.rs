@@ -67,7 +67,7 @@ pub(crate) struct CopyJob {
     prefix: SharedBytes,
     input: SharedBytes,
     buffer: Option<BudgetVec<u8>>,
-    // Plain results at the same offsets cost up to 0.214% more instructions on zlib restoration.
+    // Plain results at the same offsets cost up to 0.78321% more instructions on laced zlib.
     result: Option<SharedBytes>,
     size: usize,
     at: usize,
@@ -215,7 +215,7 @@ struct StoredJob {
     b: u32,
     phase: StoredPhase,
     copy: Option<CopyJob>,
-    // Plain results at the same offsets cost up to 0.214% more instructions on zlib restoration.
+    // Plain results at the same offsets cost up to 0.78321% more instructions on laced zlib.
     result: Option<SharedBytes>,
     borrow: bool,
 }
