@@ -1,7 +1,10 @@
 //! The order in which a demux-clock seek replays the occurrences of a complete source.
 
 use crate::MAXIMUM_TRACKS;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_isobmff::compat::mov::{clock::seekable_head_precedes, packets::PacketOccurrence};
 
@@ -12,11 +15,30 @@ struct Slot {
 }
 
 #[derive(Clone, Copy, Debug)]
-// Storing the candidate row beside its slot increases gated MP4 forward counts by up to 0.229%.
+struct Head {
+    slot: usize,
+    row: NonZeroUsize,
+}
+
+impl Head {
+    fn new(slot: usize, row: usize) -> Result<Self> {
+        let row = row
+            .checked_add(1)
+            .and_then(NonZeroUsize::new)
+            .ok_or(Error::Overflow)?;
+        Ok(Self { slot, row })
+    }
+
+    fn row(self) -> usize {
+        self.row.get() - 1
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Phase {
-    Ready { slot: usize },
+    Ready(Head),
     Search { slot: usize, next: usize },
-    Select { next: usize, best: Option<usize> },
+    Select { next: usize, best: Option<Head> },
     End,
 }
 
@@ -81,7 +103,7 @@ impl DemuxReplay {
             track_count: track_ids.len(),
             row_count: rows.len(),
             first_row: starts[first],
-            phase: Phase::Ready { slot: first },
+            phase: Phase::Ready(Head::new(first, starts[first])?),
         })
     }
 
@@ -103,8 +125,8 @@ impl DemuxReplay {
                 return Err(Error::Cancelled);
             }
             match self.phase {
-                Phase::Ready { slot } => {
-                    return Ok(DemuxReplayStep::Ready(self.head(slot)?));
+                Phase::Ready(head) => {
+                    return Ok(DemuxReplayStep::Ready(head.row()));
                 }
                 Phase::Search { slot, next } => {
                     if let Some(row) = rows.get(next) {
@@ -129,7 +151,7 @@ impl DemuxReplay {
                 }
                 Phase::Select { next, mut best } => {
                     if next == self.track_count {
-                        self.phase = best.map_or(Phase::End, |slot| Phase::Ready { slot });
+                        self.phase = best.map_or(Phase::End, Phase::Ready);
                         continue;
                     }
                     if !work.try_charge(1) {
@@ -137,13 +159,11 @@ impl DemuxReplay {
                     }
                     if let Some(row) = self.slots[next].head {
                         let prefer = match best {
-                            Some(slot) => {
-                                seekable_head_precedes(&rows[row], &rows[self.head(slot)?])
-                            }
+                            Some(head) => seekable_head_precedes(&rows[row], &rows[head.row()]),
                             None => true,
                         };
                         if prefer {
-                            best = Some(next);
+                            best = Some(Head::new(next, row)?);
                         }
                     }
                     self.phase = Phase::Select {
@@ -157,11 +177,11 @@ impl DemuxReplay {
     }
 
     pub(crate) fn delivered(&mut self, row: usize) -> Result<()> {
-        if let Phase::Ready { slot } = self.phase
-            && self.head(slot)? == row
+        if let Phase::Ready(head) = self.phase
+            && head.row() == row
         {
             self.phase = Phase::Search {
-                slot,
+                slot: head.slot,
                 next: row + 1,
             };
             return Ok(());
@@ -169,12 +189,6 @@ impl DemuxReplay {
         Err(Error::Invalid(
             "delivered row is not at the head of MP4 demux replay",
         ))
-    }
-
-    fn head(&self, slot: usize) -> Result<usize> {
-        self.slots[slot]
-            .head
-            .ok_or(Error::Invalid("MP4 demux replay head absent"))
     }
 }
 
