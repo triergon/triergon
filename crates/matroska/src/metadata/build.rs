@@ -1084,6 +1084,32 @@ pub(crate) struct CatalogueCommit {
     pub timestamp_scale: Option<u64>,
 }
 
+/// The next catalogue capacity, if inserting requires an allocation.
+#[inline(always)]
+fn catalogue_growth(catalogue: &Catalogue, storage_limit: usize) -> Result<Option<usize>> {
+    const MAX_DOCUMENTS: usize = 256;
+    let documents = catalogue.documents.len();
+    if documents >= MAX_DOCUMENTS {
+        return Err(Error::Policy("metadata documents"));
+    }
+    if documents < catalogue.documents.capacity() {
+        return Ok(None);
+    }
+    let target = documents.checked_add(1).ok_or(Error::Overflow)?;
+    let pointers = target
+        .checked_mul(size_of::<SharedDocument>())
+        .ok_or(Error::Overflow)?;
+    if catalogue
+        .retained
+        .checked_add(pointers)
+        .ok_or(Error::Overflow)?
+        > storage_limit
+    {
+        return Err(Error::Policy("metadata retained storage"));
+    }
+    Ok(Some(target))
+}
+
 #[derive(Debug)]
 pub(crate) struct CataloguePrepareJob {
     replacement: Option<BudgetVec<SharedDocument>>,
@@ -1134,29 +1160,10 @@ impl CataloguePrepareJob {
             if !work.try_charge(1) {
                 return Ok(ParseStep::Yield);
             }
-            if catalogue.documents.len() >= 256 {
-                return Err(Error::Policy("metadata documents"));
-            }
-            if catalogue.documents.len() < catalogue.documents.capacity() {
+            let Some(target) = catalogue_growth(catalogue, limits.metadata_storage_bytes)? else {
                 self.ready = true;
                 continue;
-            }
-            let target = catalogue
-                .documents
-                .len()
-                .checked_add(1)
-                .ok_or(Error::Overflow)?;
-            let pointers = target
-                .checked_mul(size_of::<SharedDocument>())
-                .ok_or(Error::Overflow)?;
-            if catalogue
-                .retained
-                .checked_add(pointers)
-                .ok_or(Error::Overflow)?
-                > limits.metadata_storage_bytes
-            {
-                return Err(Error::Policy("metadata retained storage"));
-            }
+            };
             let mut replacement = BudgetVec::new(&catalogue.pool);
             replacement.try_reserve_exact(target)?;
             self.replacement = Some(replacement);
@@ -1276,26 +1283,9 @@ impl CatalogueJob {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    if catalogue.documents.len() >= 256 {
-                        return Err(Error::Policy("metadata documents"));
-                    }
-                    if catalogue.documents.len() == catalogue.documents.capacity() {
-                        let target = catalogue
-                            .documents
-                            .len()
-                            .checked_add(1)
-                            .ok_or(Error::Overflow)?;
-                        let pointers = target
-                            .checked_mul(size_of::<SharedDocument>())
-                            .ok_or(Error::Overflow)?;
-                        if catalogue
-                            .retained
-                            .checked_add(pointers)
-                            .ok_or(Error::Overflow)?
-                            > self.limits.metadata_storage_bytes
-                        {
-                            return Err(Error::Policy("metadata retained storage"));
-                        }
+                    if let Some(target) =
+                        catalogue_growth(catalogue, self.limits.metadata_storage_bytes)?
+                    {
                         self.replacement.try_reserve_exact(target)?;
                         self.at = 0;
                         self.phase = CommitPhase::Copy;
