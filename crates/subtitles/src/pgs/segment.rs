@@ -128,10 +128,6 @@ impl<'a> Cursor<'a> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
-    fn u24(&mut self) -> Result<u32> {
-        let b = self.take(3)?;
-        Ok(u32::from_be_bytes([0, b[0], b[1], b[2]]))
-    }
     fn u32(&mut self) -> Result<u32> {
         let b = self.take(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
@@ -258,24 +254,25 @@ impl<'a> ObjectFragment<'a> {
     /// fragment's data length is below 4; `Error::Truncated` when a field is
     /// cut short.
     pub fn parse(segment: Segment<'a>) -> Result<Self> {
-        let mut c = body(segment, OBJECT)?;
-        let id = c.u16()?;
-        let version = c.u8()?;
-        let flags = c.u8()?;
-        let first = if flags & 0x80 != 0 {
-            let data_length = c.u24()?;
+        let (id, version, flags, data) =
+            object_header(body(segment, OBJECT)?.input).ok_or(Error::Truncated)?;
+        let (first, data) = if flags & OBJECT_FIRST != 0 {
+            let (data_length, dimensions) = object_length(data).ok_or(Error::Truncated)?;
             if data_length < 4 {
                 return Err(Error::Invalid("PGS object length excludes dimensions"));
             }
-            Some(ObjectStart {
-                data_length,
-                width: c.u16()?,
-                height: c.u16()?,
-            })
+            let (width, height, data) = object_dimensions(dimensions).ok_or(Error::Truncated)?;
+            (
+                Some(ObjectStart {
+                    data_length,
+                    width,
+                    height,
+                }),
+                data,
+            )
         } else {
-            None
+            (None, data)
         };
-        let data = c.take(c.input.len() - c.at)?;
         Ok(Self {
             id,
             version,
@@ -285,6 +282,27 @@ impl<'a> ObjectFragment<'a> {
             data,
         })
     }
+}
+
+pub(super) const OBJECT_FIRST: u8 = 0x80;
+
+pub(super) fn object_header(body: &[u8]) -> Option<(u16, u8, u8, &[u8])> {
+    let (&[hi, lo, version, flags], data) = body.split_first_chunk::<4>()?;
+    Some((u16::from_be_bytes([hi, lo]), version, flags, data))
+}
+
+pub(super) fn object_length(body: &[u8]) -> Option<(u32, &[u8])> {
+    let (&[high, middle, low], dimensions) = body.split_first_chunk::<3>()?;
+    Some((u32::from_be_bytes([0, high, middle, low]), dimensions))
+}
+
+pub(super) fn object_dimensions(body: &[u8]) -> Option<(u16, u16, &[u8])> {
+    let (&[w0, w1, h0, h1], data) = body.split_first_chunk::<4>()?;
+    Some((
+        u16::from_be_bytes([w0, w1]),
+        u16::from_be_bytes([h0, h1]),
+        data,
+    ))
 }
 
 /// The cropping rectangle of a composition object, as stored. The PGS

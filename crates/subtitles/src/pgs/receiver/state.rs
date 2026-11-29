@@ -5,7 +5,10 @@
 //! zero past the end of the packet (the decoder API's padding). Variable parts
 //! (composition objects, palette entries, object data) stop at the segment end.
 
-use super::super::{CompositionObject, Crop};
+use super::super::{
+    CompositionObject, Crop,
+    segment::{OBJECT_FIRST, object_dimensions, object_header, object_length},
+};
 use super::{Clock, Limits, Refusal, reserve_amortised, reserve_room};
 use std::ops::Range;
 use std::sync::Arc;
@@ -180,18 +183,16 @@ impl Object {
         limits: &Limits,
         budget: &Budget,
     ) -> Result<Update<'a>> {
-        let [l0, l1, l2, w0, w1, h0, h1, data @ ..] = fragment else {
+        let Some((length, dimensions)) = object_length(fragment) else {
             return Ok(Update::Keep);
         };
-        let (width, height) = (
-            u16::from_be_bytes([*w0, *w1]),
-            u16::from_be_bytes([*h0, *h1]),
-        );
+        let Some((width, height, data)) = object_dimensions(dimensions) else {
+            return Ok(Update::Keep);
+        };
         if data.is_empty() || width == 0 || height == 0 || width > canvas[0] || height > canvas[1] {
             return Ok(Update::Keep);
         }
-        let length = usize::from(*l0) << 16 | usize::from(*l1) << 8 | usize::from(*l2);
-        let Some(declared) = length.checked_sub(4) else {
+        let Some(declared) = (length as usize).checked_sub(4) else {
             return Ok(Update::Unallocated(Object {
                 width,
                 height,
@@ -437,15 +438,14 @@ impl Receiver {
         limits: &Limits,
         budget: &Budget,
     ) -> Result<Option<Refusal>> {
-        let [id_high, id_low, _version, flags, fragment @ ..] = body else {
+        let Some((id, _, flags, fragment)) = object_header(body) else {
             return Ok(None);
         };
-        let id = u16::from_be_bytes([*id_high, *id_low]);
         let index = self.objects.as_slice().iter().position(|o| o.id == id);
         if index.is_none() && self.objects.len() >= limits.max_objects {
             return Ok(None);
         }
-        let update = if flags & 0x80 != 0 {
+        let update = if flags & OBJECT_FIRST != 0 {
             Object::start(id, fragment, self.canvas, limits, budget)?
         } else if let Some(index) = index {
             self.objects.as_mut_slice()[index].continuation(fragment, limits)?
