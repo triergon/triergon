@@ -39,7 +39,6 @@ pub(super) struct Reader {
     group: Option<Group>,
     pending: Option<Ac3Frame>,
     converter_sync: ConverterSync,
-    sealed: bool,
     end: Option<SourceLocation>,
 }
 
@@ -104,13 +103,13 @@ impl Reader {
             group: None,
             pending: None,
             converter_sync: ConverterSync::Unchecked,
-            sealed: false,
             end: None,
         })
     }
 
     pub(super) fn input_wait_storage(&self) -> Result<usize> {
-        debug_assert!(!self.sealed && self.pending.is_none());
+        debug_assert!(self.pending.is_none());
+        debug_assert!(self.group.as_ref().is_none_or(Group::is_collecting));
         let frames = self
             .group
             .as_ref()
@@ -150,7 +149,8 @@ impl Reader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        debug_assert!(self.pending.is_none() && !self.sealed);
+        debug_assert!(self.pending.is_none());
+        debug_assert!(self.group.as_ref().is_none_or(Group::is_collecting));
         match self.framer.read_frame_parts(
             request,
             pes.payload_len,
@@ -186,12 +186,10 @@ impl Reader {
             if work.remaining() == 0 {
                 return Ok(Step::Yield);
             }
-            if self.sealed {
+            if let Some(group) = &mut self.group
+                && group.phase == GroupPhase::Sealed
+            {
                 let lookahead = self.pending.as_ref().map(Ac3Frame::bytes);
-                let group = self
-                    .group
-                    .as_mut()
-                    .ok_or(Error::Internal("sealed E-AC-3 group"))?;
                 if self.direct_carriage {
                     group.validate_complete()?;
                 }
@@ -199,7 +197,6 @@ impl Reader {
                     return Ok(Step::Yield);
                 };
                 self.group = None;
-                self.sealed = false;
                 return Ok(Step::Ready(unit));
             }
             if let Some(location) = self.end {
@@ -212,7 +209,9 @@ impl Reader {
                     Ok(Step::Yield) => return Ok(Step::Yield),
                     Ok(Step::End(location)) => {
                         self.end = Some(location);
-                        self.sealed = self.group.is_some();
+                        if let Some(group) = &mut self.group {
+                            group.phase = GroupPhase::Sealed;
+                        }
                         continue;
                     }
                     Ok(Step::Backpressure(never)) => match never {},
@@ -276,7 +275,7 @@ impl Reader {
                                 self.maximum_group_bytes,
                             )?;
                         } else {
-                            self.sealed = true;
+                            group.phase = GroupPhase::Sealed;
                         }
                     } else {
                         // A/52 Annex G §3.3 requires convsync on a short first
@@ -338,7 +337,14 @@ enum Member {
     Dependent(u8),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupPhase {
+    Collecting,
+    Sealed,
+}
+
 struct Group {
+    phase: GroupPhase,
     first: Ac3FrameFacts,
     current_blocks: u8,
     blocks: u8,
@@ -356,6 +362,7 @@ struct Group {
 impl Group {
     fn new(frame: Ac3Frame) -> Self {
         Self {
+            phase: GroupPhase::Collecting,
             first: frame.facts(),
             current_blocks: frame.facts().header.blocks,
             blocks: frame.facts().header.blocks,
@@ -368,6 +375,10 @@ impl Group {
             frame_index: 0,
             copied: 0,
         }
+    }
+
+    fn is_collecting(&self) -> bool {
+        self.phase == GroupPhase::Collecting
     }
 
     fn end(&self) -> Result<u64> {
@@ -674,6 +685,7 @@ mod tests {
             })
             .unwrap();
         Group {
+            phase: GroupPhase::Sealed,
             first,
             current_blocks: first.header.blocks,
             blocks: first.header.blocks,
