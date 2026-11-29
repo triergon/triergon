@@ -66,12 +66,11 @@ fn all_lace_modes_keep_empty_frames_and_last_frame_bounds_under_work_one() {
             assert_eq!(job.frame_count(), Some(sizes.len()));
             let mut at = 6 + data_at;
             for (index, size) in sizes.into_iter().enumerate() {
+                assert_eq!(job.frame(), index);
                 let mut range = None;
                 for _ in 0..4096 {
                     let mut work = WorkBudget::new(quantum);
-                    let step = job
-                        .frame_range(index, &mut work, &AtomicBool::new(false))
-                        .unwrap();
+                    let step = job.frame_range(&mut work, &AtomicBool::new(false)).unwrap();
                     assert!(work.spent() <= quantum);
                     assert_eq!(pool.used(), before);
                     if let Some(value) = step {
@@ -82,20 +81,18 @@ fn all_lace_modes_keep_empty_frames_and_last_frame_bounds_under_work_one() {
                 assert_eq!(range, Some(at..at + size));
                 let mut exhausted = WorkBudget::new(0);
                 assert!(matches!(
-                    job.frame_range(index, &mut exhausted, &AtomicBool::new(false)).unwrap(),
+                    job.frame_range(&mut exhausted, &AtomicBool::new(false)).unwrap(),
                     Some(cached) if cached == (at..at + size)
                 ));
                 assert_eq!(exhausted.spent(), 0);
                 at += size;
+                assert_eq!(job.advance_frame(), index + 1 < job.frame_count().unwrap());
             }
             assert_eq!(at, 6 + bytes.len());
+            assert_eq!(job.frame(), job.frame_count().unwrap());
             assert!(
-                job.frame_range(
-                    job.frame_count().unwrap(),
-                    &mut WorkBudget::new(1),
-                    &AtomicBool::new(false)
-                )
-                .is_err()
+                job.frame_range(&mut WorkBudget::new(1), &AtomicBool::new(false))
+                    .is_err()
             );
             drop(source);
             assert_eq!(

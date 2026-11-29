@@ -146,7 +146,6 @@ impl SimplePacketJob {
             flags: self.flags,
             track: self.track,
             staged: Staged::Single(self.staged.take()),
-            frame: 0,
             publish: 0,
             ready: SharedBytes::default(),
             decoded_capacity: 0,

@@ -271,6 +271,7 @@ enum Phase {
     Publish,
     Ready,
     Done,
+    CompleteFrames,
 }
 /// The ordinary one-frame batch needs no pointer-vector allocation. Laced
 /// batches keep a precharged arena and validate every frame first.
@@ -383,7 +384,6 @@ pub(crate) struct PacketBatchJob {
     flags: u8,
     track: usize,
     staged: Staged,
-    frame: usize,
     publish: usize,
     ready: SharedBytes,
     decoded_capacity: usize,
@@ -435,7 +435,6 @@ impl PacketBatchJob {
             flags: 0,
             track: 0,
             staged: Staged::Single(None),
-            frame: 0,
             publish: 0,
             ready: SharedBytes::default(),
             decoded_capacity: 0,
@@ -459,7 +458,7 @@ impl PacketBatchJob {
     ) -> Result<Option<Range<usize>>> {
         match &mut self.lace {
             None => Ok(Some(self.payload.clone())),
-            Some(lace) => lace.frame_range(self.frame, work, cancel),
+            Some(lace) => lace.frame_range(work, cancel),
         }
     }
     pub(crate) fn step(
@@ -626,25 +625,6 @@ impl PacketBatchJob {
                     }
                     Phase::StartFrame => {
                         let frames = self.frames;
-                        if self.frame == frames {
-                            self.source = SharedBytes::default();
-                            self.lace = None;
-                            if let Some(group) = self
-                                .group
-                                .as_ref()
-                                .filter(|group| group.codec_state().is_some())
-                            {
-                                self.side = SideJob::StateCopy(StateCopyJob::new(
-                                    group,
-                                    self.limits.block_bytes,
-                                    self.live_configuration()?.budget(),
-                                )?);
-                                self.phase = Phase::Publish;
-                                continue 'side;
-                            }
-                            self.phase = Phase::Publish;
-                            continue;
-                        }
                         let Some(range) = self.frame_range(work, cancel)? else {
                             return Ok(ParseStep::Yield);
                         };
@@ -720,7 +700,7 @@ impl PacketBatchJob {
                             offset: self.offset,
                             scale: self.scale,
                             duration_ticks: self.duration,
-                            frame: self.frame as u16,
+                            frame: self.lace.as_ref().map_or(0, LaceJob::frame) as u16,
                             frames: frames as u16,
                         }
                         .fields(
@@ -741,8 +721,29 @@ impl PacketBatchJob {
                             return Err(rejected.error);
                         }
                         self.decoded_capacity = capacity;
-                        self.frame += 1;
-                        self.phase = Phase::StartFrame;
+                        self.phase = if self.lace.as_mut().is_some_and(LaceJob::advance_frame) {
+                            Phase::StartFrame
+                        } else {
+                            Phase::CompleteFrames
+                        };
+                    }
+                    Phase::CompleteFrames => {
+                        self.source = SharedBytes::default();
+                        self.lace = None;
+                        if let Some(group) = self
+                            .group
+                            .as_ref()
+                            .filter(|group| group.codec_state().is_some())
+                        {
+                            self.side = SideJob::StateCopy(StateCopyJob::new(
+                                group,
+                                self.limits.block_bytes,
+                                self.live_configuration()?.budget(),
+                            )?);
+                            self.phase = Phase::Publish;
+                            continue 'side;
+                        }
+                        self.phase = Phase::Publish;
                     }
                     Phase::Publish => {
                         if self.publish == self.staged.len() {

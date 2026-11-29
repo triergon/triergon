@@ -96,16 +96,26 @@ impl LaceJob {
         matches!(self.phase, Phase::Done).then_some(self.count)
     }
 
+    pub(crate) fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// Release a staged range and advance to the next frame.
+    pub(crate) fn advance_frame(&mut self) -> bool {
+        self.frame += 1;
+        self.ready = None;
+        self.frame < self.count
+    }
+
     pub(crate) fn frame_range(
         &mut self,
-        index: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Range<usize>>> {
-        if self.failed || !matches!(self.phase, Phase::Done) || index >= self.count {
+        if self.failed || !matches!(self.phase, Phase::Done) || self.frame >= self.count {
             return Err(Error::Invalid("missing frame range"));
         }
-        let result = self.advance_range(index, work, cancel);
+        let result = self.advance_range(work, cancel);
         if result.is_err() {
             self.failed = true;
         }
@@ -114,23 +124,12 @@ impl LaceJob {
 
     fn advance_range(
         &mut self,
-        index: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Range<usize>>> {
         check(cancel)?;
         if let Some(range) = &self.ready {
-            if self.frame == index {
-                return Ok(Some(range.clone()));
-            }
-            if index != self.frame + 1 {
-                return Err(Error::Invalid("lace frame order"));
-            }
-            self.frame = index;
-            self.ready = None;
-        }
-        if self.frame != index {
-            return Err(Error::Invalid("lace frame order"));
+            return Ok(Some(range.clone()));
         }
         loop {
             check(cancel)?;
