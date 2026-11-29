@@ -101,13 +101,17 @@ fn blocking_seek_returns_the_receipt_before_delivery_resumes() {
     let first = reader.next_packet().unwrap().unwrap();
     let track = first.track();
     let target = first.pts_time().unwrap();
-    let receipt = reader
-        .seek(SeekRequest {
-            track,
-            target,
-            policy: SeekPolicy::PlaybackPreroll,
-        })
-        .unwrap();
+    let request = SeekRequest {
+        track,
+        target,
+        policy: SeekPolicy::PlaybackPreroll,
+    };
+    let cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        reader.seek_or_cancel(request, &cancelled),
+        Err(Error::Cancelled)
+    ));
+    let receipt = reader.seek(request).unwrap();
     assert_eq!(receipt.requested, target);
     assert_eq!(receipt.landing, target);
     assert_eq!(receipt.discard_until, target);
@@ -119,6 +123,10 @@ fn blocking_seek_returns_the_receipt_before_delivery_resumes() {
         })
         .unwrap();
     assert_eq!(replayed.payload(), first.payload());
+    assert!(matches!(
+        reader.next_packet_or_cancel(&cancelled),
+        Err(Error::Cancelled)
+    ));
 }
 
 #[test]

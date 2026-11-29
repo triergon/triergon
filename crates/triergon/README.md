@@ -92,6 +92,8 @@ yet. Use `source::ByteSource` to serve ranges from existing pooled bytes.
 `std::io::Read + Seek` source and returns a `Blocking` driver with `next_event`,
 `next_packet` and `seek`. `reader()` gives access to tracks and format-specific
 metadata. `into_inner()` returns the source at its current read position.
+Use `next_packet_or_cancel` and `seek_or_cancel` to check a cancellation flag
+between blocking calls.
 `open` supports pipes without random access or a known length. Its
 `Replayed` source serves the unread prefix before the rest of the pipe. Calling
 `Replayed::into_inner()` yields the pipe at its current position and discards the

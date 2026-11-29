@@ -69,6 +69,10 @@ assert_eq!(base.rescale(183_003, TimeBase::MILLISECONDS, Rounding::Floor)?, 2033
 | Container model | module `container`: `ContainerReader`, `ReaderStep`, `Event`, `PacketInfo`, `TrackInfo`, `TrackId`, `MediaKind`, `CodecId`, `RandomAccess`, `Trim`, seek and colour types |
 | Errors | `Error`, `Result`, `Refused<T>` retains a value whose operation failed |
 
+The blocking adapters provide cancellation checks for events, packets and
+seek receipts between source calls. `blocking::read_retrying` retries interrupted
+reads and returns other I/O errors unchanged.
+
 ## Behaviour and limits
 
 **Source signatures.** `signature::select_displaced_transport` is an opt-in

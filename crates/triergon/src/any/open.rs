@@ -4,8 +4,8 @@ use crate::probe::{
     ELEMENTARY, LIMIT, POLICY, SourceFormat, container, displaced_transport, elementary, extended,
     probe_whole,
 };
-use std::io::{ErrorKind, Read, Seek};
-use triergon_core::blocking::{Blocking, SINGLE_SOURCE};
+use std::io::{Read, Seek};
+use triergon_core::blocking::{Blocking, SINGLE_SOURCE, read_retrying};
 use triergon_core::signature::{
     CAPTURE_SIGNATURE_BYTES, Selection, TransportSync::M2ts192, select,
 };
@@ -161,7 +161,7 @@ impl ProbeBuffer {
             match selection {
                 Selection::Container(kind) => return Ok(Some(container(kind))),
                 Selection::Need(end) => {
-                    let count = read(source, &mut self.header[self.used..end])?;
+                    let count = read_retrying(source, &mut self.header[self.used..end])?;
                     if count == 0 {
                         return Ok(probe_whole(&self.header[..self.used]));
                     }
@@ -279,20 +279,11 @@ impl ProbeBuffer {
 fn fill(source: &mut impl Read, buffer: &mut [u8]) -> Result<usize> {
     let mut used = 0;
     while used < buffer.len() {
-        let count = read(source, &mut buffer[used..])?;
+        let count = read_retrying(source, &mut buffer[used..])?;
         if count == 0 {
             break;
         }
         used += count;
     }
     Ok(used)
-}
-
-fn read(source: &mut impl Read, out: &mut [u8]) -> Result<usize> {
-    loop {
-        match source.read(out) {
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            result => return Ok(result?),
-        }
-    }
 }

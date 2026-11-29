@@ -11,7 +11,7 @@ use crate::{
     SourceCapabilities, SourceFailure, SourceId, Step, WorkBudget,
 };
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Work units per reader step.
 const WORK: u64 = 1 << 20;
@@ -104,7 +104,13 @@ impl<R: ContainerReader, S: Read> Blocking<R, S> {
 
     /// The next packet, skipping other events; `None` at the end of the source.
     pub fn next_packet(&mut self) -> Result<Option<R::Packet>> {
-        while let Some(event) = self.next_event()? {
+        self.next_packet_or_cancel(&NOT_CANCELLED)
+    }
+
+    /// The next packet, checking `cancel` between blocking operations.
+    /// The format reader determines whether a cancelled read can resume.
+    pub fn next_packet_or_cancel(&mut self, cancel: &AtomicBool) -> Result<Option<R::Packet>> {
+        while let Some(event) = self.next_event_or_cancel(cancel)? {
             if let Event::Packet(packet) = event {
                 return Ok(Some(packet));
             }
@@ -117,8 +123,26 @@ impl<R: ContainerReader, S: Read> Blocking<R, S> {
     /// is [`Error::Truncated`]; a packet before it violates the reader contract.
     pub fn seek(&mut self, request: SeekRequest) -> Result<SeekReceipt> {
         self.begin_seek(request)?;
+        self.seek_receipt(&NOT_CANCELLED)
+    }
+
+    /// Seeks unless already cancelled, and checks `cancel` while waiting for
+    /// the receipt. Cancellation cannot interrupt a blocking source call.
+    pub fn seek_or_cancel(
+        &mut self,
+        request: SeekRequest,
+        cancel: &AtomicBool,
+    ) -> Result<SeekReceipt> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        self.begin_seek(request)?;
+        self.seek_receipt(cancel)
+    }
+
+    fn seek_receipt(&mut self, cancel: &AtomicBool) -> Result<SeekReceipt> {
         loop {
-            match self.next_event()? {
+            match self.next_event_or_cancel(cancel)? {
                 Some(Event::Seek(receipt)) => return Ok(receipt),
                 Some(Event::Other(_)) => {}
                 Some(Event::Packet(_)) => return Err(Error::Invalid("packet before seek receipt")),
@@ -196,7 +220,10 @@ impl<R: ContainerReader, S: Read + Seek> Blocking<R, S> {
     }
 }
 
-fn read_retrying(source: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<usize> {
+/// Reads once, retrying interrupted operations. Zero means the underlying
+/// source returned zero. Other I/O errors pass through.
+#[inline(always)]
+pub fn read_retrying(source: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<usize> {
     loop {
         match source.read(buffer) {
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
@@ -265,19 +292,14 @@ impl<S: Read + Seek> Feed<S> {
     }
 
     /// Read into `buffer` from `offset`, seeking only when the last response ended
-    /// elsewhere. Inlined, unlike `read_retrying`: one-byte windows read once per byte.
+    /// elsewhere. One-byte windows read once per byte.
     #[inline(always)]
     fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
         if self.position != Some(offset) {
             self.position = None;
             self.source.seek(SeekFrom::Start(offset))?;
         }
-        loop {
-            match self.source.read(buffer) {
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                result => return result,
-            }
-        }
+        read_retrying(&mut self.source, buffer)
     }
 
     #[inline(always)]
