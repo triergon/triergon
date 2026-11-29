@@ -167,7 +167,8 @@ impl Stroker<'_> {
         )?;
         if self.contour.normal != normal {
             let points = self.tolerances.offsets(start, self.contour.normal);
-            self.border.move_first_point(points, ending.minus(skipped));
+            self.border
+                .move_first_point(points, ending.minus(skipped))?;
         }
         self.contour = Contour::default();
         self.border.close_contour(sides);

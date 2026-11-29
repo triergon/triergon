@@ -143,8 +143,8 @@ Shifting a bitmap without coverage updates only its origin. A refused stroke
 clears its destination shape. Rasterising a valid bitmap reports the budget's
 allocation errors when the pool runs out.
 
-Outline coordinates stay within ±(2²⁸ − 1); conversions and transforms that leave
-the range are `Error::Invalid`, and the glyph pipeline drops such outlines as
+Outline coordinates stay within ±(2²⁸ − 1); conversions, transforms and border
+joins that leave the range are `Error::Invalid`, and the glyph pipeline drops such outlines as
 libass does. Where libass's result depends on the target for values far out of
 range (conversions of doubles beyond the `long` range, shifts by 32 or more), the
 crate follows libass on 32-bit ARM hard-float with GCC on every target:

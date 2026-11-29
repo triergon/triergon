@@ -130,7 +130,8 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::Vector;
+    use crate::geometry::{OUTLINE_MAX, Vector};
+    use crate::outline::SegmentKind;
 
     #[test]
     fn invalid_pen_clears_the_previous_border() {
@@ -146,6 +147,33 @@ mod tests {
         assert_eq!(
             raster.stroke(&outline, &pen, &mut border, &mut work),
             Err(Error::Invalid("border size out of range"))
+        );
+        assert!(border.is_empty());
+    }
+
+    #[test]
+    fn a_closing_join_cannot_move_a_border_point_out_of_range() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut raster = Raster::new(&budget, Limits::default());
+        let mut border = Shape::new(&budget);
+        let mut outline = Outline::new(&budget);
+        let x = OUTLINE_MAX - 100;
+        for point in [
+            Vector::new(x, 0),
+            Vector::new(x - 300, 1500),
+            Vector::new(x - 300, -1500),
+        ] {
+            outline.push_segment(SegmentKind::Line, &[point]).unwrap();
+        }
+        outline.close_contour();
+        let pen = Pen {
+            width: Vector::new(100, 100),
+            tolerance: 10,
+        };
+        let mut work = WorkBudget::new(1 << 10);
+        assert_eq!(
+            raster.stroke(&outline, &pen, &mut border, &mut work),
+            Err(Error::Invalid("outline point out of range"))
         );
         assert!(border.is_empty());
     }

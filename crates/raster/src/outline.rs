@@ -188,11 +188,15 @@ impl Outline {
         Ok(())
     }
 
-    /// Overwrites point `index`, if there is one.
-    pub(crate) fn set_point(&mut self, index: usize, point: Vector) {
+    /// Overwrites point `index`, if there is one and the new point is in range.
+    pub(crate) fn set_point(&mut self, index: usize, point: Vector) -> Result<()> {
         if let Some(slot) = self.points.as_mut_slice().get_mut(index) {
+            if !point.in_outline_range() {
+                return Err(OUT_OF_RANGE);
+            }
             *slot = point;
         }
+        Ok(())
     }
 
     /// Makes the last segment close its contour; without segments, nothing.
