@@ -641,10 +641,10 @@ impl PacketBatchJob {
                             continue;
                         }
                         let limit = if laced {
-                            self.limits
-                                .block_bytes
-                                .checked_sub(self.decoded_capacity)
-                                .ok_or(Error::Policy("decoded laced block bytes"))?
+                            crate::step::byte_allowance(
+                                self.limits.block_bytes,
+                                self.decoded_capacity,
+                            )?
                         } else {
                             self.limits.block_bytes
                         };

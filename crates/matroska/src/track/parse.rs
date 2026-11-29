@@ -816,11 +816,10 @@ impl TracksJob {
                                 if self.tracks.len() >= self.limits.tracks {
                                     return Err(Error::Policy("track count"));
                                 }
-                                let available = self
-                                    .metadata_left
-                                    .checked_sub(self.source.len())
-                                    .and_then(|n| n.checked_sub(self.private_bytes))
-                                    .ok_or(Error::Policy("decoded private metadata"))?;
+                                let available = crate::step::byte_allowance(
+                                    self.metadata_left,
+                                    self.metadata_bytes()?,
+                                )?;
                                 self.side = TracksSide::Entry(TrackJob::new(
                                     self.source.slice(child.payload)?,
                                     self.limits,

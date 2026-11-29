@@ -825,8 +825,8 @@ impl ElementReader {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        body.target = usize::try_from(body.remaining)
-                            .map_err(|_| Error::Policy("address space"))?;
+                        body.target =
+                            usize::try_from(body.remaining).map_err(|_| Error::Overflow)?;
                         // Admit the exact output capacity before requesting data.
                         // A complete input owner of that capacity may become the
                         // leaf directly; partial/hidden owners use the builder.

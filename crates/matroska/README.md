@@ -170,7 +170,7 @@ Zlib restoration also reports `Limit` when output exceeds the byte or
 expansion-ratio cap.
 Read allowances for open and seek scans report `Limit` for excess bytes.
 The decompression work budget, counts and nesting report named
-`Error::Policy` bounds. An unrepresentable metadata offset or index reports
+`Error::Policy` bounds. An unrepresentable offset, index or byte length reports
 `Error::Overflow`. The pool returns
 `Error::Limit` for a storage request it can never grant. The reader also
 reports `Limit` when the storage it must retain and the requested allocation

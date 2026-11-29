@@ -78,21 +78,35 @@ fn raw_tracks_job_builds_configuration_with_bounded_work_and_original_source_vie
 #[test]
 fn raw_tracks_job_keeps_late_duplicate_and_decoded_private_limits_atomic() {
     let extra = [zlib_encoding(2), element(0x63a2, &ABC)].concat();
-    for (raw, metadata_left, message) in [
+    let restore = track(1, 1, &extra);
+    let restored_limit = restore.len() + 2;
+    let structural = track(1, 1, &[]);
+    let structural_size = structural.len();
+    for (raw, left, expected) in [
         (
             [track(1, 1, &[]), track(1, 1, &[])].concat(),
             4096,
-            "duplicate track number",
+            Error::Invalid("duplicate track number"),
         ),
-        (track(1, 1, &extra), 0, "decoded private metadata"),
+        (
+            restore,
+            restored_limit,
+            Error::Limit {
+                requested: 3,
+                maximum: 2,
+            },
+        ),
+        (
+            structural,
+            1,
+            Error::Limit {
+                requested: structural_size,
+                maximum: 1,
+            },
+        ),
     ] {
         let pool = Budget::new(64 * 1024).unwrap();
         let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-        let left = if metadata_left == 0 {
-            raw.len() + 2
-        } else {
-            metadata_left
-        };
         let mut job = TracksJob::new(source, None, Limits::default(), left, &pool, 1, 1).unwrap();
         let mut error = None;
         for _ in 0..10_000 {
@@ -105,17 +119,7 @@ fn raw_tracks_job_keeps_late_duplicate_and_decoded_private_limits_atomic() {
                 other => panic!("invalid Tracks published: {other:?}"),
             }
         }
-        if message == "decoded private metadata" {
-            assert_eq!(
-                error,
-                Some(Error::Limit {
-                    requested: 3,
-                    maximum: 2,
-                })
-            );
-        } else {
-            assert!(matches!(error,Some(Error::Invalid(value)) if value==message));
-        }
+        assert_eq!(error, Some(expected));
     }
 }
 
