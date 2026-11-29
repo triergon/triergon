@@ -84,40 +84,63 @@ struct Node<T> {
     released: Released,
 }
 
-/// The entries whose values were let go since the cache last looked, by
-/// slot and generation: only values the cache lent, cut while held, since
-/// the cache lets go of the others itself.
-#[derive(Debug, Default)]
+/// A slot queues once until the cache checks whether its lent value is gone.
+#[derive(Clone, Copy, Debug)]
+enum Release {
+    Idle,
+    Queued(Option<SlotId>),
+}
+
+#[derive(Debug)]
+struct ReleaseQueue {
+    slots: BudgetVec<Release>,
+    newest: Option<SlotId>,
+}
+
+#[derive(Debug)]
 struct ReleaseLog {
-    records: Mutex<Vec<(SlotId, u32)>>,
-    /// Whether `records` holds any, kept with them, so that the cache looks
-    /// without locking the log.
+    queue: Mutex<ReleaseQueue>,
     pending: AtomicBool,
 }
 
 impl ReleaseLog {
-    /// The records, locked. A poisoned log only means a holder panicked
-    /// while pushing, which leaves the records whole.
-    fn lock(&self) -> MutexGuard<'_, Vec<(SlotId, u32)>> {
-        self.records.lock().unwrap_or_else(PoisonError::into_inner)
+    fn new(budget: &Budget) -> Self {
+        Self {
+            queue: Mutex::new(ReleaseQueue {
+                slots: BudgetVec::new(budget),
+                newest: None,
+            }),
+            pending: AtomicBool::new(false),
+        }
     }
 
-    fn push(&self, record: (SlotId, u32)) {
-        let mut records = self.lock();
-        // The cache keeps room for a record per entry, so this does not
-        // allocate.
-        records.push(record);
-        self.pending.store(true, Ordering::Relaxed);
+    fn lock(&self) -> MutexGuard<'_, ReleaseQueue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn pop(&self) -> Option<(SlotId, u32)> {
+    fn push(&self, slot: SlotId) {
+        let mut queue = self.lock();
+        if matches!(queue.slots[slot.index()], Release::Idle) {
+            queue.slots[slot.index()] = Release::Queued(queue.newest);
+            queue.newest = Some(slot);
+            self.pending.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn pop(&self) -> Option<SlotId> {
         if !self.pending.load(Ordering::Relaxed) {
             return None;
         }
-        let mut records = self.lock();
-        let record = records.pop();
-        self.pending.store(!records.is_empty(), Ordering::Relaxed);
-        record
+        let mut queue = self.lock();
+        let slot = queue.newest.take()?;
+        if let Release::Queued(next) =
+            std::mem::replace(&mut queue.slots[slot.index()], Release::Idle)
+        {
+            queue.newest = next;
+        }
+        self.pending
+            .store(queue.newest.is_some(), Ordering::Relaxed);
+        Some(slot)
     }
 }
 
@@ -125,7 +148,6 @@ impl ReleaseLog {
 struct Released {
     log: Arc<ReleaseLog>,
     slot: SlotId,
-    generation: u32,
     /// Whether the cache holds the value only weakly, cut while held: its
     /// last holder then tells the cache.
     lent: AtomicBool,
@@ -133,14 +155,9 @@ struct Released {
 
 impl<T> Drop for Node<T> {
     fn drop(&mut self) {
-        let Released {
-            log,
-            slot,
-            generation,
-            lent,
-        } = &self.released;
+        let Released { log, slot, lent } = &self.released;
         if lent.load(Ordering::Relaxed) {
-            log.push((*slot, *generation));
+            log.push(*slot);
         }
     }
 }
@@ -201,14 +218,6 @@ struct Entry<K, T> {
     /// is in no queue.
     older: Option<SlotId>,
     newer: Option<SlotId>,
-}
-
-/// A slot of the slab entries live in, and how many entries it has held, so
-/// that a release record of an earlier one is told apart.
-#[derive(Debug)]
-struct Slot<K, T> {
-    generation: u32,
-    state: SlotState<K, T>,
 }
 
 #[derive(Debug)]
@@ -318,7 +327,7 @@ impl Hasher for Prehashed {
 /// value holds beyond them is charged where it is allocated.
 #[derive(Debug)]
 pub(super) struct Cache<K, T> {
-    slots: BudgetVec<Slot<K, T>>,
+    slots: BudgetVec<SlotState<K, T>>,
     /// The first free slot.
     free: Option<SlotId>,
     /// The first entry of each hash.
@@ -336,7 +345,7 @@ pub(super) struct Cache<K, T> {
     /// What the entries kept count, held ones too.
     size: usize,
     limit: usize,
-    /// The index's, the values' and the release log's storage.
+    /// The index's and the values' storage.
     charge: Reservation,
 }
 
@@ -359,7 +368,7 @@ impl<K: CacheKey, T> Cache<K, T> {
             hasher: KeyHasher::new(),
             oldest: None,
             newest: None,
-            released: Arc::default(),
+            released: Arc::new(ReleaseLog::new(budget)),
             records: 0,
             values: 0,
             size: 0,
@@ -401,13 +410,12 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// `Overflow` when the count would, and the budget's errors; the cache is
     /// then unchanged.
     pub(super) fn insert(&mut self, key: K, value: T, size: usize) -> Result<Kept<T>> {
-        let (at, generation) = self.add(key, size, Self::NODE_BYTES)?;
+        let at = self.add(key, size, Self::NODE_BYTES)?;
         let node = Arc::new(Node {
             value,
             released: Released {
                 log: Arc::clone(&self.released),
                 slot: at,
-                generation,
                 lent: AtomicBool::new(false),
             },
         });
@@ -429,9 +437,8 @@ impl<K: CacheKey, T> Cache<K, T> {
     }
 
     /// Adds an entry for `key` without a value as the newest in the queue,
-    /// without cutting, with room charged for `value_bytes` more; its slot
-    /// and the slot's generation.
-    fn add(&mut self, key: K, size: usize, value_bytes: usize) -> Result<(SlotId, u32)> {
+    /// without cutting, with room charged for `value_bytes` more.
+    fn add(&mut self, key: K, size: usize, value_bytes: usize) -> Result<SlotId> {
         let hash = self.hasher.hash_one(key.view());
         debug_assert!(self.find(&key.view()).is_none(), "a key kept twice");
         let size = if size == 1 {
@@ -446,8 +453,7 @@ impl<K: CacheKey, T> Cache<K, T> {
         let (size, total) = total;
         self.take_slot(at);
         let chain = self.index.insert(hash, at);
-        let slot = &mut self.slots[at.index()];
-        slot.state = SlotState::Used(Entry {
+        self.slots[at.index()] = SlotState::Used(Entry {
             key,
             hash,
             chain,
@@ -456,10 +462,9 @@ impl<K: CacheKey, T> Cache<K, T> {
             older: None,
             newer: None,
         });
-        let generation = slot.generation;
         self.size = total;
         self.queue(at);
-        Ok((at, generation))
+        Ok(at)
     }
 
     /// Cuts the cache to `limit` as libass cuts its caches, and keeps it
@@ -514,13 +519,14 @@ impl<K: CacheKey, T> Cache<K, T> {
 
     /// Takes out the entries whose values were let go, cut while held.
     fn take_released(&mut self) {
-        while let Some((at, generation)) = self.released.pop() {
-            if let Some(Slot {
-                generation: current,
-                state: SlotState::Used(entry),
-            }) = self.slots.get(at.index())
-                && *current == generation
-                && matches!(entry.value, Value::Lent(_))
+        while let Some(at) = self.released.pop() {
+            // A release may arrive after a lookup removed the dead value and
+            // the slot was reused. Only the slot's current dead value can go.
+            if let Some(SlotState::Used(Entry {
+                value: Value::Lent(value),
+                ..
+            })) = self.slots.get(at.index())
+                && value.strong_count() == 0
             {
                 self.remove(at);
             }
@@ -547,13 +553,13 @@ impl<K: CacheKey, T> Cache<K, T> {
             at
         };
         self.index.try_reserve(1).map_err(|_| Error::Allocation)?;
-        let records = self.slots.capacity() + 1;
+        let records = self.slots.capacity();
         if self.records < records {
-            let mut log = self.released.lock();
-            let len = log.len();
-            log.try_reserve_exact(records - len)
-                .map_err(|_| Error::Allocation)?;
-            self.records = log.capacity();
+            self.released
+                .lock()
+                .slots
+                .try_resize(records, Release::Idle)?;
+            self.records = records;
         }
         let bytes = self.charged_bytes().saturating_add(value_bytes);
         self.charge.resize_to(bytes)?;
@@ -561,10 +567,8 @@ impl<K: CacheKey, T> Cache<K, T> {
     }
 
     /// What the cache charges beyond its slots: its index, by buckets as
-    /// the map lays them out; its values' shared allocations; and its
-    /// release log.
+    /// the map lays them out, and its values' shared allocations.
     fn charged_bytes(&self) -> usize {
-        let log = self.records.saturating_mul(size_of::<(SlotId, u32)>());
         // The map's buckets are a power of two, all but an eighth of them
         // usable past eight, all but one below.
         let capacity = self.index.capacity();
@@ -582,23 +586,16 @@ impl<K: CacheKey, T> Cache<K, T> {
                 .saturating_add(Self::INDEX_TAIL_BYTES)
         };
         let values = self.values.saturating_mul(Self::NODE_BYTES);
-        index.saturating_add(values).saturating_add(log)
+        index.saturating_add(values)
     }
 
     /// A free slot, from the free list or new.
     fn take_slot(&mut self, at: SlotId) {
-        if let Some(Slot {
-            state: SlotState::Free { next },
-            ..
-        }) = self.slots.get(at.index())
-        {
+        if let Some(SlotState::Free { next }) = self.slots.get(at.index()) {
             self.free = *next;
             return;
         }
-        let free = Slot {
-            generation: 0,
-            state: SlotState::Free { next: None },
-        };
+        let free = SlotState::Free { next: None };
         // Reserved in `reserve`.
         let _ = self.slots.try_push(free);
     }
@@ -620,7 +617,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// those link only slots in use, which the slab's numbering cannot show
     /// the compiler.
     fn entry(&self, at: SlotId) -> &Entry<K, T> {
-        match &self.slots[at.index()].state {
+        match &self.slots[at.index()] {
             SlotState::Used(entry) => entry,
             SlotState::Free { .. } => unreachable!("a free slot linked"),
         }
@@ -628,7 +625,7 @@ impl<K: CacheKey, T> Cache<K, T> {
 
     /// [`Cache::entry`], to change.
     fn entry_mut(&mut self, at: SlotId) -> &mut Entry<K, T> {
-        match &mut self.slots[at.index()].state {
+        match &mut self.slots[at.index()] {
             SlotState::Used(entry) => entry,
             SlotState::Free { .. } => unreachable!("a free slot linked"),
         }
@@ -694,10 +691,10 @@ impl<K: CacheKey, T> Cache<K, T> {
                 before = next;
             }
         }
-        let slot = &mut self.slots[at.index()];
-        // A record of the entry let go of before is stale from now on.
-        slot.generation = slot.generation.wrapping_add(1);
-        let state = std::mem::replace(&mut slot.state, SlotState::Free { next: self.free });
+        let state = std::mem::replace(
+            &mut self.slots[at.index()],
+            SlotState::Free { next: self.free },
+        );
         self.free = Some(at);
         if let SlotState::Used(entry) = state {
             if !matches!(entry.value, Value::Absent) {
@@ -720,7 +717,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// The entries kept.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        let used = |slot: &&Slot<K, T>| matches!(slot.state, SlotState::Used(_));
+        let used = |slot: &&SlotState<K, T>| matches!(slot, SlotState::Used(_));
         self.slots.iter().filter(used).count()
     }
 }
@@ -843,7 +840,7 @@ mod tests {
 
     use std::hash::BuildHasher;
 
-    use super::{CacheKey, Found, ITEM_BYTES, Kept, KeyHasher};
+    use super::{CacheKey, Found, ITEM_BYTES, Kept, KeyHasher, Release, ReleaseLog, SlotId};
 
     type Cache<T = u32> = super::Cache<u32, T>;
 
@@ -955,6 +952,23 @@ mod tests {
         drop(held);
         assert!(cache.get(0).is_none());
         assert_eq!((cache.len(), cache.size()), (0, 0));
+    }
+
+    #[test]
+    fn releases_use_one_charged_record_per_slot() {
+        let budget = Budget::new(1024).unwrap();
+        let log = ReleaseLog::new(&budget);
+        log.lock().slots.try_resize(1, Release::Idle).unwrap();
+        let charge = budget.used();
+        let slot = SlotId::new(0).unwrap();
+        log.push(slot);
+        log.push(slot);
+        assert_eq!(log.pop(), Some(slot));
+        assert_eq!(log.pop(), None);
+        assert_eq!(budget.used(), charge);
+        assert!(charge > Budget::control_storage_bytes());
+        drop(log);
+        assert_eq!(budget.used(), Budget::control_storage_bytes());
     }
 
     #[test]
