@@ -49,7 +49,7 @@ pub fn open_segment(
 }
 
 /// An elementary stream identified by its program number and PID.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 // A four-byte track puts replay-avc-aac-02 13,922 instructions above its shared limit.
 #[cfg_attr(target_pointer_width = "64", repr(C, align(8)))]
 pub struct ProgramTrack {
@@ -64,14 +64,14 @@ pub struct ProgramTrack {
 }
 
 #[cfg(target_pointer_width = "64")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[repr(u8)]
 enum ProgramTrackTag {
     Transport = 2,
 }
 
 #[cfg(target_pointer_width = "64")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[repr(align(8))]
 struct ProgramTrackReserved {
     _byte: u8,
@@ -88,6 +88,22 @@ impl ProgramTrack {
             #[cfg(target_pointer_width = "64")]
             _reserved: ProgramTrackReserved { _byte: 0 },
         }
+    }
+}
+
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::missing_fields_in_debug,
+        reason = "layout fields carry no stream identity"
+    )
+)]
+impl std::fmt::Debug for ProgramTrack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgramTrack")
+            .field("program", &self.program)
+            .field("pid", &self.pid)
+            .finish()
     }
 }
 

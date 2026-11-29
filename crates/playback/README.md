@@ -111,7 +111,8 @@ Transport engines take `ProgramOptions` for the selected program and its
 clock and descriptor policies. A PES startup's `BoundInput::into_player`
 takes the same options and the elementary PIDs to observe.
 An admitted PES carriage identifies its elementary stream with a
-`compat::pes::ProgramTrack` (program number and PID).
+`compat::pes::ProgramTrack` (program number and PID), also the two fields
+shown in its debug representation.
 
 **Two clocks.** A packet keeps its source timestamps: `PacketInfo` on a `Packet`
 reports them. The demux clock is what FFmpeg's demuxers report for the same
