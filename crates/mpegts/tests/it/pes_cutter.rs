@@ -274,3 +274,16 @@ fn formats_are_detected_by_repeated_sync_bytes() {
     assert_eq!(PacketFormat::detect(b"PG\0\0"), None);
     assert_eq!(PacketFormat::detect(&[]), None);
 }
+
+#[test]
+fn teletext_upper_tick_cannot_overflow() {
+    let pcr = Some(u64::MAX - 1);
+    assert_eq!(
+        triergon_mpegts::compat::pes::pcr_bounded_pts(Some(u64::MAX), pcr),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        triergon_mpegts::compat::pes::pcr_bounded_pts(Some(0), pcr),
+        pcr
+    );
+}

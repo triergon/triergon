@@ -46,11 +46,11 @@ impl CutPes {
 /// The PTS the demuxer gives a teletext packet whose raw PTS is `pts_raw33`
 /// and whose unit start followed the PCR base `pcr_base`: none before the
 /// program's first PCR, otherwise the PTS kept within 12,654 ticks (about
-/// 141 ms) after that PCR.
+/// 141 ms) after that PCR. The upper tick saturates at `u64::MAX`.
 #[must_use]
 pub fn pcr_bounded_pts(pts_raw33: Option<u64>, pcr_base: Option<u64>) -> Option<u64> {
     let pcr = pcr_base?;
-    Some(pts_raw33?.clamp(pcr, pcr + PCR_LEAD))
+    Some(pts_raw33?.clamp(pcr, pcr.saturating_add(PCR_LEAD)))
 }
 
 #[derive(Debug)]
