@@ -134,8 +134,8 @@ pub struct Backpressure {
     pub available: usize,
 }
 
-/// The outcome of one bounded unit of resumable work. Every variant but
-/// `Ready` leaves the operation where it was, to be called again.
+/// The outcome of one unit of bounded work. Work already done is preserved
+/// when a caller resumes after `NeedInput`, `Yield`, or `Backpressure`.
 ///
 /// `B` is the backpressure payload. Operations that retain no output storage
 /// (input cursors, most framers) use the default uninhabited `Infallible`, so
@@ -532,8 +532,8 @@ impl InputCursor {
     }
 
     /// Copies one or more bytes, or reports why none are ready. An empty
-    /// destination is invalid. Cancellation and work accounting follow
-    /// [`Self::read_into`].
+    /// destination is invalid. For a nonempty destination, cancellation and
+    /// work accounting follow [`Self::read_into`].
     #[inline]
     pub fn read_nonempty(
         &mut self,
