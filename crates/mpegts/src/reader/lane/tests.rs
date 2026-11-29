@@ -2,21 +2,47 @@ use super::*;
 use crate::Reader;
 use triergon_core::container::{Event, PacketInfo};
 
-#[test]
-fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_origins() {
-    let raw = include_bytes!("../../../../playback/tests/fixtures/hls/baseline-stereo.ts");
-    let pool = Budget::new(32 << 20).unwrap();
-    let mut reader = Reader::new(
+const VIDEO: &[u8] = include_bytes!("../../../../playback/tests/fixtures/hls/baseline-stereo.ts");
+
+fn reader(maximum: usize, source: u64, length: Option<u64>, window: usize) -> (Reader, Budget) {
+    let pool = Budget::new(maximum).unwrap();
+    let reader = Reader::new(
         &pool,
-        SourceId(301),
+        SourceId(source),
         SourceCapabilities {
-            length: None,
+            length,
             random_access: false,
         },
         ReaderLimits::default(),
-        4096,
+        window,
     )
     .unwrap();
+    (reader, pool)
+}
+
+fn provide(
+    reader: &mut Reader,
+    pool: &Budget,
+    request: triergon_core::InputRequest,
+    window: usize,
+) {
+    let start = request.offset as usize;
+    let end = VIDEO.len().min(start + request.maximum.min(window));
+    if start == end {
+        reader.finish(request.source, request.token).unwrap();
+    } else {
+        let bytes = Bytes::copy_from_slice(pool, &VIDEO[start..end]).unwrap();
+        reader
+            .provide(
+                &InputWindow::new(request.source, request.token, request.offset, bytes).unwrap(),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_origins() {
+    let (mut reader, pool) = reader(32 << 20, 301, None, 4096);
     let cancel = AtomicBool::new(false);
     let mut checkpoints = 0;
     let mut expected = Vec::new();
@@ -71,21 +97,7 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
                 );
                 return;
             }
-            Step::NeedInput(r) => {
-                let at = r.offset as usize;
-                if at == raw.len() {
-                    reader.finish(r.source, r.token).unwrap();
-                } else {
-                    let bytes = Bytes::copy_from_slice(
-                        &pool,
-                        &raw[at..raw.len().min(at + r.maximum.min(7))],
-                    )
-                    .unwrap();
-                    reader
-                        .provide(&InputWindow::new(r.source, r.token, r.offset, bytes).unwrap())
-                        .unwrap();
-                }
-            }
+            Step::NeedInput(r) => provide(&mut reader, &pool, r, 7),
             Step::Yield | Step::Ready(_) => (),
             other => panic!("publication retry ended early: {other:?}"),
         }
@@ -96,19 +108,7 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
 #[test]
 fn a_framed_copy_that_cannot_fit_beside_its_source_is_a_limit() {
     fn at_copy(maximum: usize) -> (Reader, Budget, usize) {
-        let raw = include_bytes!("../../../../playback/tests/fixtures/hls/baseline-stereo.ts");
-        let pool = Budget::new(maximum).unwrap();
-        let mut reader = Reader::new(
-            &pool,
-            SourceId(302),
-            SourceCapabilities {
-                length: Some(raw.len() as u64),
-                random_access: false,
-            },
-            ReaderLimits::default(),
-            188,
-        )
-        .unwrap();
+        let (mut reader, pool) = reader(maximum, 302, Some(VIDEO.len() as u64), 188);
         let cancel = AtomicBool::new(false);
         for _ in 0..100_000 {
             for lane in reader.run.lanes.as_slice() {
@@ -123,18 +123,7 @@ fn a_framed_copy_that_cannot_fit_beside_its_source_is_a_limit() {
                 }
             }
             match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                Step::NeedInput(r) => {
-                    let start = r.offset as usize;
-                    let end = raw.len().min(start + r.maximum);
-                    if start == end {
-                        reader.finish(r.source, r.token).unwrap();
-                    } else {
-                        let bytes = Bytes::copy_from_slice(&pool, &raw[start..end]).unwrap();
-                        reader
-                            .provide(&InputWindow::new(r.source, r.token, r.offset, bytes).unwrap())
-                            .unwrap();
-                    }
-                }
+                Step::NeedInput(r) => provide(&mut reader, &pool, r, 188),
                 Step::Ready(_) | Step::Yield => (),
                 other => panic!("video copy was not staged: {other:?}"),
             }
