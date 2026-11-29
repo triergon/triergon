@@ -105,9 +105,11 @@ before it starts leaves the source at its current position.
 `Limits` bounds the largest access unit (4 MiB: a verbatim FLAC frame of 65535 samples
 of eight 32-bit channels is about 2.2 MB), retained tags and metadata (4 MiB in all),
 sync search (1 MiB), SEEKTABLE points (65536) and bisection jumps (64); `Reader::new`
-takes the largest input window (`BlockingReader` reads 64 KiB). Frame confirmation
-grows its probe in chunks and accepts any nonzero frame limit. Every input-dependent
-allocation is charged to the reader's `Budget`; exceeding a limit is a typed error. A
+takes the largest input window (`BlockingReader` reads 64 KiB). The sync
+search caps candidate start offsets even in a larger input window. Frame
+confirmation grows its probe in chunks and accepts any nonzero frame limit. Every
+input-dependent allocation is charged to the reader's `Budget`; exceeding a limit is a
+typed error. A
 full pool is `Step::Backpressure`, and the step resumes once output is released.
 `BlockingReader` returns it as `Error::Backpressure`. Other step errors persist until reset.
 

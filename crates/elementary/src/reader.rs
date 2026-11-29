@@ -708,8 +708,10 @@ impl<F: Format> Reader<F> {
                 "frame sync lost beyond the scan limit",
             ),
         };
+        let last = first.saturating_add(usize::try_from(limit).unwrap_or(usize::MAX));
+        let stop = last.saturating_add(1);
         loop {
-            if (*at - first) as u64 > limit {
+            if *at > last {
                 return Err(Error::Policy(refusal));
             }
             if matches!(search, SyncSearch::Opening { .. }) && *at >= SCAN_CHUNK {
@@ -720,7 +722,7 @@ impl<F: Format> Reader<F> {
             }
             let at_end = self.input.ended();
             let view = self.input.view();
-            let candidate = match scan(view, *at, F::SYNC, work) {
+            let candidate = match scan(&view[..view.len().min(stop)], *at, F::SYNC, work) {
                 Scan::Found(candidate) => candidate,
                 Scan::Passed(next) if next < view.len() || !at_end => {
                     *at = next;

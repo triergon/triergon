@@ -151,6 +151,41 @@ fn mpeg_audio_junk_joins_the_next_packet_and_a_short_tail_is_incomplete() {
 }
 
 #[test]
+fn opening_sync_cannot_start_beyond_its_byte_limit() {
+    let mut file = vec![0; 32];
+    file.extend(mp3_stream(3));
+    for window in [4096, 13, 1] {
+        for limit in [31, 32] {
+            let pool = Budget::new(1 << 20).unwrap();
+            let limits = Limits {
+                sync_scan_bytes: limit,
+                ..Limits::default()
+            };
+            let mut reader = Reader::<MpegAudio>::new(
+                &pool,
+                triergon_core::SourceId(1),
+                capabilities(&file, true),
+                limits,
+                window,
+            )
+            .unwrap();
+            let result = read(&mut reader, &pool, &file, 4096, window);
+            if limit == 31 {
+                assert!(
+                    matches!(
+                        result,
+                        Err(Error::Policy("no frame sync within the scan limit"))
+                    ),
+                    "window {window}: {result:?}"
+                );
+            } else {
+                assert_eq!(result.unwrap().packets[0].offset, 32);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_lame_info_frame_is_not_audio_and_trims_like_ffmpeg() {
     let frames = 10;
     let audio = mp3_stream(frames);
