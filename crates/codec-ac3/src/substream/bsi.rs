@@ -121,15 +121,11 @@ impl Substream {
                 dm.lfemixlevcod = Some(br.read(5) as u8);
             }
             if stream_type == StreamType::Independent {
-                if br.bit() {
-                    br.skip(6); // pgmscl
+                skip_present::<6>(br); // pgmscl
+                if mode == AudioCodingMode::DualMono {
+                    skip_present::<6>(br); // pgmscl2
                 }
-                if mode == AudioCodingMode::DualMono && br.bit() {
-                    br.skip(6); // pgmscl2
-                }
-                if br.bit() {
-                    br.skip(6); // extpgmscl
-                }
+                skip_present::<6>(br); // extpgmscl
                 match br.read(2) {
                     1 => br.skip(5),
                     2 => br.skip(12),
@@ -144,11 +140,9 @@ impl Substream {
                     _ => {}
                 }
                 if !mode.has_front_pair() {
-                    if br.bit() {
-                        br.skip(14); // panmean, paninfo
-                    }
-                    if mode == AudioCodingMode::DualMono && br.bit() {
-                        br.skip(14); // panmean2, paninfo2
+                    skip_present::<14>(br); // panmean, paninfo
+                    if mode == AudioCodingMode::DualMono {
+                        skip_present::<14>(br); // panmean2, paninfo2
                     }
                 }
                 if br.bit() {
@@ -157,9 +151,7 @@ impl Substream {
                         br.skip(5);
                     } else {
                         for _ in 0..num_blocks {
-                            if br.bit() {
-                                br.skip(5);
-                            }
+                            skip_present::<5>(br);
                         }
                     }
                 }
@@ -179,11 +171,9 @@ impl Substream {
             if mode.has_surround_pair() {
                 br.skip(2); // dsurexmod
             }
-            if br.bit() {
-                br.skip(8); // mixlevel, roomtyp, adconvtyp
-            }
-            if mode == AudioCodingMode::DualMono && br.bit() {
-                br.skip(8);
+            skip_present::<8>(br); // mixlevel, roomtyp, adconvtyp
+            if mode == AudioCodingMode::DualMono {
+                skip_present::<8>(br);
             }
             if fscod < 3 {
                 br.skip(1); // sourcefscod
@@ -262,7 +252,7 @@ impl Substream {
                 br.skip(5 * nfch);
             }
         }
-        self.read_hybrid_transform_flags(br, ahte, nfch, ncplblks);
+        self.read_hybrid_transform_flags(br, ahte, ncplblks);
         if self.snr_offsets == SnrOffsets::Frame {
             self.frmcsnroffst = br.read(6) as u8;
             self.frmfsnroffst = br.read(4) as u8;
@@ -352,9 +342,7 @@ impl Substream {
             self.features.frame_expstr = true;
             if self.audio_coding_mode.has_front_pair() && ncplblks > 0 {
                 let s = br.read(5) as usize;
-                for blk in 0..6 {
-                    self.expstr[CPL][blk] = FRM_EXPSTR[s][blk];
-                }
+                self.expstr[CPL] = FRM_EXPSTR[s];
             } else {
                 self.expstr[CPL] = [ExpStrategy::Reuse; 6];
             }
@@ -372,13 +360,7 @@ impl Substream {
 
     /// Adaptive hybrid transform flags of the channels eligible to use it.
     #[inline(always)]
-    fn read_hybrid_transform_flags(
-        &mut self,
-        br: &mut BitReader<'_>,
-        ahte: bool,
-        nfch: usize,
-        ncplblks: usize,
-    ) {
+    fn read_hybrid_transform_flags(&mut self, br: &mut BitReader<'_>, ahte: bool, ncplblks: usize) {
         self.aht = [Aht::Off; NCH];
         if ahte {
             let ncplregs = (0..6)
@@ -387,20 +369,12 @@ impl Substream {
             if ncplblks == 6 && ncplregs == 1 {
                 self.aht[CPL] = Aht::when(br.bit());
             }
-            for ch in 0..nfch {
+            for ch in self.channels(false) {
                 let nregs = (0..6)
                     .filter(|&b| self.expstr[ch][b] != ExpStrategy::Reuse)
                     .count();
                 if nregs == 1 {
                     self.aht[ch] = Aht::when(br.bit());
-                }
-            }
-            if self.lfeon {
-                let nregs = (0..6)
-                    .filter(|&b| self.expstr[LFE][b] != ExpStrategy::Reuse)
-                    .count();
-                if nregs == 1 {
-                    self.aht[LFE] = Aht::when(br.bit());
                 }
             }
             self.features.aht |= self.aht.iter().copied().any(Aht::enabled);
