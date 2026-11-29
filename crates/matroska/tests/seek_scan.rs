@@ -698,6 +698,7 @@ fn scan_prefix_real_subtitle_recovery_prefix_preserves_all_native_suffix_rows() 
     assert_eq!(a.receipt, b.receipt);
     assert_eq!(a.packets, b.packets);
     assert_eq!(a.packets.len(), 78);
+    assert_eq!(a.packets.len(), NATIVE.lines().count());
     assert_eq!(
         a.packets
             .iter()
@@ -992,9 +993,7 @@ fn immutable_cold_seek_coalesces_refills_and_keeps_scan_faults() {
         assert!(fast_feed.requests < ordinary_feed.requests);
         match (ordinary_result, fast_result) {
             (Ok((expected, _)), Ok((receipt, _))) => assert_eq!(receipt, expected),
-            (Err(expected), Err(error)) => {
-                assert_eq!(format!("{error:?}"), format!("{expected:?}"));
-            }
+            (Err(expected), Err(error)) => assert_eq!(error, expected),
             (ordinary, fast) => panic!("ordinary {ordinary:?}, immutable {fast:?}"),
         }
     }

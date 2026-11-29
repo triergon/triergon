@@ -573,11 +573,14 @@ fn state_revisions_are_track_local_and_do_not_change_parser_generation_or_clocks
         configurations[2].initialization(1).unwrap().data,
         b"audio-new"
     );
-    for event in &events {
-        if let Event::Packet(packet) = event {
-            assert_eq!(packet.packet.pts_ns, Some(7_000_000));
-        }
-    }
+    let packets: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Packet(packet) => Some((packet.packet.track, packet.packet.pts_ns)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(packets, [(0, Some(7_000_000)), (1, Some(7_000_000))]);
 }
 
 fn finish_mapping(
@@ -1261,7 +1264,7 @@ fn implicit_vp9_hdr10_plus_admission_is_bound_to_the_webm_track() {
 }
 
 #[test]
-fn control_ordinary_group_keeps_initial_private_and_timestamp() {
+fn ordinary_group_keeps_initial_private_and_timestamp() {
     let raw = file(&[], &[e(0xa0, &block())]);
     let cancel = AtomicBool::new(false);
     let mut reader =
@@ -1320,6 +1323,15 @@ fn unknown_addition_kind_and_default_id_do_not_discard_the_block() {
             .collect();
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].packet.data.as_ref(), b"V");
+        let group = packets[0].group.as_ref().unwrap();
+        let additions: Vec<_> = group
+            .additions()
+            .map(|entry| (entry.id(), entry.data()))
+            .collect();
+        assert_eq!(
+            additions,
+            [(1, b"default".as_slice()), (4, b"opaque-4".as_slice())]
+        );
     }
 }
 #[test]

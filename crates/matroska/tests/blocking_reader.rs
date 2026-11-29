@@ -1495,7 +1495,7 @@ fn sequential_short_reads_restore_private_and_laced_packets_without_a_second_par
 }
 
 #[test]
-fn seekable_adapter_resolves_late_catalogue_and_matches_preroll_receipt_and_replayed_packets() {
+fn seekable_adapter_resolves_late_chapters_and_replays_preroll_packets() {
     let target = |id: u32, position| {
         element(
             0x4dbb,
@@ -1564,53 +1564,41 @@ fn seekable_adapter_resolves_late_catalogue_and_matches_preroll_receipt_and_repl
     let head = make_head(cues_position as u64, (cues_position + cues.len()) as u64);
     assert_eq!(head.len(), placeholder.len());
     let raw = mkv(&[head, tracks, first, second, cues, chapters].concat());
-    let mut old = BlockingReader::open(Cursor::new(raw.clone()).into(), Limits::default()).unwrap();
-    let mut new = BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
-    let a: Vec<_> = old
-        .opaque_metadata()
-        .map(|(id, raw)| (id, raw.to_vec()))
-        .collect();
-    let b: Vec<_> = new
-        .opaque_metadata()
-        .map(|(id, raw)| (id, raw.to_vec()))
-        .collect();
-    assert_eq!(a, b);
-    assert_eq!(a.len(), 1);
+    let mut reader = BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
+    let mut documents = reader.opaque_metadata();
+    let (id, bytes) = documents.next().unwrap();
+    assert_eq!(id, 0x1043a770);
+    assert!(
+        bytes
+            .windows("épisode".len())
+            .any(|name| name == "épisode".as_bytes())
+    );
+    assert!(documents.next().is_none());
+    drop(documents);
     let cancel = AtomicBool::new(false);
-    let a = old.seek_for_playback(0, 90_000_000, &cancel).unwrap();
-    let b = new.seek_for_playback(0, 90_000_000, &cancel).unwrap();
+    let receipt = reader.seek_for_playback(0, 90_000_000, &cancel).unwrap();
     assert_eq!(
         (
-            a.requested_ns,
-            a.actual_ns,
-            a.scanned_bytes,
-            a.used_index,
-            a.discard_until_ns,
-            a.preroll_ns,
-            a.replays_from_start
+            receipt.requested_ns,
+            receipt.actual_ns,
+            receipt.discard_until_ns,
+            receipt.preroll_ns,
         ),
-        (
-            b.requested_ns,
-            b.actual_ns,
-            b.scanned_bytes,
-            b.used_index,
-            b.discard_until_ns,
-            b.preroll_ns,
-            b.replays_from_start
-        )
+        (90_000_000, 5_000_000, 90_000_000, 32_000_000)
     );
-    assert_eq!(b.actual_ns, 5_000_000);
-    assert!(b.replays_from_start);
-    loop {
-        match (
-            old.next_packet(&cancel).unwrap(),
-            new.next_packet(&cancel).unwrap(),
-        ) {
-            (Some(a), Some(b)) => packets_equal(&a, &b),
-            (None, None) => break,
-            _ => panic!("replayed packet count differs"),
-        }
+    assert!(receipt.used_index && receipt.replays_from_start);
+    for (track, pts, data) in [
+        (1, 5_000_000, b"A"),
+        (0, 5_000_000, b"V"),
+        (0, 100_000_000, b"E"),
+    ] {
+        let packet = reader.next_packet(&cancel).unwrap().unwrap();
+        assert_eq!(
+            (packet.track, packet.pts_ns, packet.data.as_ref()),
+            (track, Some(pts), data.as_slice())
+        );
     }
+    assert!(reader.next_packet(&cancel).unwrap().is_none());
 }
 
 #[test]

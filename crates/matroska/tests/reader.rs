@@ -229,7 +229,7 @@ fn configuration_precedes_atomic_laced_packets_and_retains_original_source_views
 }
 
 #[test]
-fn late_lace_crc_failure_cannot_publish_a_packet_or_succeed_at_eof() {
+fn bad_adler_checksum_in_the_last_lace_prevents_all_packet_publication() {
     let raw = stored_laced_source(true);
     let pool = Budget::new(128 * 1024).unwrap();
     let mut reader = reader_kit::source_reader(
