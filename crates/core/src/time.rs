@@ -62,6 +62,7 @@ impl TimeBase {
         }
         let [numerator, denominator] =
             exact_quotients([numerator, denominator], gcd_u64(numerator, denominator));
+        // Positive terms divided exactly by their gcd stay positive.
         Ok(Self {
             numerator: NonZeroU64::new(numerator).ok_or(Error::Invalid("timebase"))?,
             denominator: NonZeroU64::new(denominator).ok_or(Error::Invalid("timebase"))?,

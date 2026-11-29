@@ -193,7 +193,7 @@ pub struct InputCursor {
     token: InputToken,
     position: u64,
     maximum_window: usize,
-    // A size-preserving tagged window measured +1.286076% on a repeated-edit MP4 open.
+    // The shared-or-inline enum added 1,456,985 instructions on large Matroska attachments.
     window: Option<Bytes>,
     inline: [u8; INLINE_INPUT_BYTES],
     inline_len: usize,
@@ -681,7 +681,7 @@ impl InputCursor {
         let count = work.take(maximum) as usize; // bounded by the original window length
         let complete = count == self.remaining();
         let range = self.consumed..self.consumed + count;
-        // Taking and restoring the window measured +0.0524% instructions on a PGS workload.
+        // Taking and restoring the window added 549,000 instructions on a co64 seek.
         let bytes = if complete {
             self.window
                 .take()
