@@ -3,8 +3,7 @@
 //! decode table one sample short and out-of-order or out-of-range sync entries; direct
 //! recovery ([`RunRecoveryBuilder::new_direct`]) also a zero first description index;
 //! description recovery ([`DescriptionRecoveryBuilder`]) invalid description indexes in
-//! any row. The raw tables stay as stated, and each table reports what strict parsing
-//! rejects.
+//! any row. The raw tables stay as stated, and each table reports the original declarations.
 use crate::{
     Access, BuildStatus, Limits, Next, Sample,
     boxes::BoxView,

@@ -1,5 +1,3 @@
-use triergon_core::Error;
-
 /// The timing table a [`RunCoverage`] describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunKind {
@@ -26,7 +24,6 @@ pub struct RunCoverage {
     pub bounded_samples: u64,
     /// `declared_samples` minus `bounded_samples`; never zero.
     pub surplus_samples: u64,
-    pub(crate) strict_error: Error,
 }
 /// The first `stss` entry strict parsing rejects: one not after the entry before it, or
 /// past the last sample.
@@ -38,7 +35,6 @@ pub struct SyncDiagnostic {
     pub source_value: u32,
     pub(crate) field_start: u64,
     pub(crate) field_end: u64,
-    pub(crate) strict_error: Error,
 }
 
 /// The zero description index in the first `stsc` row and the replacement used to
@@ -55,7 +51,4 @@ pub struct InitialDescriptionDiagnostic {
     pub declared_first_chunk_samples: u32,
     /// `samples_per_chunk` of the second row, used to read the first chunk.
     pub observed_first_chunk_samples: u32,
-    /// 1-based replacement description index for the samples; always 1.
-    pub demux_catalogue_entry: u32,
-    pub(crate) strict_error: Error,
 }

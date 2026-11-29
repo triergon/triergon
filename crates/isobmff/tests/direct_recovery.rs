@@ -109,10 +109,9 @@ fn raw_description_counts_ranges_and_configuration_are_not_repaired() {
         (
             d.raw_description,
             d.declared_first_chunk_samples,
-            d.observed_first_chunk_samples,
-            d.demux_catalogue_entry
+            d.observed_first_chunk_samples
         ),
-        (0, 2, 1, 1)
+        (0, 2, 1)
     );
     assert_eq!(
         &BAD_DESC[d.field_start as usize..d.field_end as usize],

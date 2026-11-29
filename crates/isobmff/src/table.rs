@@ -862,7 +862,6 @@ impl Findings {
                                 declared_samples: total,
                                 bounded_samples: t.sample_count(),
                                 surplus_samples: total - t.sample_count(),
-                                strict_error: Error::Invalid("time run exceeds sample count"),
                             });
                         }
                         rows.total = total;
@@ -927,8 +926,6 @@ impl Findings {
                             raw_description: 0,
                             declared_first_chunk_samples: per_chunk,
                             observed_first_chunk_samples: t.stsc.word(1, 4)?,
-                            demux_catalogue_entry: 1,
-                            strict_error: Error::Invalid("stsc order/count/description"),
                         });
                     }
                     let span = (next - u64::from(first))
@@ -984,7 +981,6 @@ impl Findings {
                                 source_value: sample,
                                 field_start: start,
                                 field_end: start.checked_add(4).ok_or(Error::Overflow)?,
-                                strict_error: Error::Invalid("sync sample order/range"),
                             });
                         }
                     }

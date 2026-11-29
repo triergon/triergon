@@ -96,7 +96,6 @@ pub struct DescriptionRowDiagnostic {
     pub field_start: u64,
     /// Absolute file offset just past that 4-byte field.
     pub field_end: u64,
-    pub(crate) strict_error: Error,
 }
 
 /// One declared sample of a [`DescriptionPacketCursor`], with the packet FFmpeg reports for
@@ -315,7 +314,6 @@ impl DescriptionRecoveryTable {
             declared_samples_per_chunk: table.chunk_runs().word(row, 4)?,
             field_start,
             field_end: field_start.checked_add(4).ok_or(Error::Overflow)?,
-            strict_error: Error::Invalid("stsc order/count/description"),
         }))
     }
     /// Projects the first description into FFmpeg's recovered stream clock. A zero
