@@ -5,9 +5,10 @@ use crate::DecodeError;
 use crate::bits::BitReader;
 use crate::books;
 use crate::subframe::{
-    HIST, SubBuf, SubframeParams, adpcm, joint_copy, read_indices, read_prediction, sat24,
+    HIST, SubBuf, SubframeParams, adpcm, check_subsubframe_sync, joint_copy, read_indices,
+    read_joint_information, read_prediction, sat24,
 };
-use crate::tables::{JOINT_SCALE, SCALE_6BIT, STEP_LOSSLESS, STEP_LOSSY};
+use crate::tables::{SCALE_6BIT, STEP_LOSSLESS, STEP_LOSSY};
 use crate::vq::HF_VQ;
 
 /// SYNC96 (Table 6-1).
@@ -254,29 +255,13 @@ fn read_side_information(
             side.scale[ch][n] = SCALE_6BIT[sum as usize] as f32;
         }
     }
-    let mut join_shuff = [0u8; MAX_CH];
-    for ch in 0..nch {
-        if h.joinx[ch] > 0 {
-            join_shuff[ch] = br.read(3) as u8;
-        }
-    }
-    for ch in 0..nch {
-        if h.joinx[ch] > 0 {
-            let src = h.joinx[ch] as usize - 1;
-            let js = join_shuff[ch];
-            for n in h.sbe[ch]..h.sbe[src] {
-                let v = if js < 5 {
-                    br.huff(books::SCALE_BOOKS[js as usize])
-                } else {
-                    br.read(6) as i32
-                } + 64;
-                if !(0..=128).contains(&v) {
-                    return Err(DecodeError::Invalid("X96 joint scale index"));
-                }
-                side.jscale[ch][n] = JOINT_SCALE[v as usize];
-            }
-        }
-    }
+    read_joint_information::<64, true>(
+        br,
+        &h.joinx[..nch],
+        &mut side.jscale,
+        |ch| h.sbe[ch],
+        |src| h.sbe[src],
+    )?;
     if p.crc_present {
         let _sicrc96 = br.read(16);
     }
@@ -353,9 +338,7 @@ fn read_audio_arrays(
                 }
             }
         }
-        if (ssf == nssc - 1 || p.sync_each_subsubframe) && br.read(16) != 0xFFFF {
-            return Err(DecodeError::Invalid("X96 DSYNC"));
-        }
+        check_subsubframe_sync::<true>(br, p, ssf)?;
     }
     if br.overrun() {
         return Err(DecodeError::Invalid("X96 audio data past frame end"));

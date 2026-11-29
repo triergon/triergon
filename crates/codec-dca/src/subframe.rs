@@ -325,28 +325,13 @@ fn read_side_information(
             side.scale[ch][n][0] = scale_value(shuff, i)?;
         }
     }
-    let mut join_shuff = [0u8; MAX_SET_CH];
-    for ch in 0..nch {
-        if hdr.joinx[ch] > 0 {
-            join_shuff[ch] = br.read(3) as u8;
-            if join_shuff[ch] == 7 {
-                return Err(DecodeError::Invalid("JOIN_SHUFF = 7"));
-            }
-        }
-    }
-    for ch in 0..nch {
-        if hdr.joinx[ch] > 0 {
-            let src = hdr.joinx[ch] as usize - 1;
-            for n in hdr.nsubs[ch] as usize..nsubs_all[src] as usize {
-                let mut s = 0;
-                let v = read_scale_index(br, join_shuff[ch], &mut s) + 64;
-                if !(0..=128).contains(&v) {
-                    return Err(DecodeError::Invalid("joint scale index"));
-                }
-                side.jscale[ch][n] = JOINT_SCALE[v as usize];
-            }
-        }
-    }
+    read_joint_information::<32, false>(
+        br,
+        &hdr.joinx[..nch],
+        &mut side.jscale,
+        |ch| usize::from(hdr.nsubs[ch]),
+        |src| usize::from(nsubs_all[src]),
+    )?;
     // RANGE (dynamic range coefficient): parsed, not applied — FFmpeg, the reference,
     // does not apply it (synthetic `dynf` stream).
     if p.dynamic_range_present {
@@ -359,6 +344,63 @@ fn read_side_information(
         return Err(DecodeError::Invalid("side information past frame end"));
     }
 
+    Ok(())
+}
+
+/// Reads all joint scale book selectors, then the joint scale of each added band.
+#[inline(always)]
+pub(crate) fn read_joint_information<const BANDS: usize, const X96: bool>(
+    br: &mut BitReader<'_>,
+    sources: &[u8],
+    scales: &mut [[f32; BANDS]],
+    first: impl Fn(usize) -> usize,
+    end: impl Fn(usize) -> usize,
+) -> Result<(), DecodeError> {
+    let mut selectors = [0u8; MAX_SET_CH];
+    for (selector, &source) in selectors.iter_mut().zip(sources) {
+        if source != 0 {
+            *selector = br.read(3) as u8;
+            if !X96 && *selector == 7 {
+                return Err(DecodeError::Invalid("JOIN_SHUFF = 7"));
+            }
+        }
+    }
+    for (ch, (&source, &selector)) in sources.iter().zip(&selectors).enumerate() {
+        if let Some(source) = source.checked_sub(1) {
+            for band in first(ch)..end(usize::from(source)) {
+                let index = if X96 && selector >= 5 {
+                    br.read(6) as i32
+                } else {
+                    read_scale_index(br, selector, &mut 0)
+                } + 64;
+                scales[ch][band] =
+                    *JOINT_SCALE
+                        .get(index as usize)
+                        .ok_or(DecodeError::Invalid(if X96 {
+                            "X96 joint scale index"
+                        } else {
+                            "joint scale index"
+                        }))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks the subframe sync word where the frame's sync interval places it.
+#[inline(always)]
+pub(crate) fn check_subsubframe_sync<const X96: bool>(
+    br: &mut BitReader<'_>,
+    p: &SubframeParams,
+    ssf: usize,
+) -> Result<(), DecodeError> {
+    if (ssf + 1 == p.nssc || p.sync_each_subsubframe) && br.read(16) != 0xFFFF {
+        return Err(DecodeError::Invalid(if X96 {
+            "X96 DSYNC"
+        } else {
+            "DSYNC"
+        }));
+    }
     Ok(())
 }
 
@@ -460,9 +502,7 @@ fn read_audio_arrays(
                 }
             }
         }
-        if (ssf == nssc - 1 || p.sync_each_subsubframe) && br.read(16) != 0xFFFF {
-            return Err(DecodeError::Invalid("DSYNC"));
-        }
+        check_subsubframe_sync::<false>(br, p, ssf)?;
     }
     if br.overrun() {
         return Err(DecodeError::Invalid("audio data past frame end"));
