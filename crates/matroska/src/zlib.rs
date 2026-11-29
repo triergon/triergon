@@ -177,7 +177,8 @@ fn header(data: &[u8]) -> Result<usize> {
 /// stream goes through the resumable inflater. No bytes are returned until the Adler-32
 /// checksum matches. Fails with [`Error::Truncated`] or [`Error::Invalid`] for a
 /// malformed stream, [`Error::Unsupported`] for a preset dictionary,
-/// [`Error::Policy`] past `limits` and [`Error::Cancelled`].
+/// [`Error::Limit`] past the effective output cap, [`Error::Policy`] past the
+/// work budget, or [`Error::Cancelled`] when cancelled.
 #[cfg(any(test, feature = "reference-trace"))]
 pub fn decompress(data: &[u8], limits: InflateLimits, cancel: &AtomicBool) -> Result<Vec<u8>> {
     use crate::{step::ParseStep, storage::SharedBytes};
