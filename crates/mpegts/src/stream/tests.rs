@@ -402,14 +402,14 @@ impl PayloadFeed {
     }
 
     fn ordinary(&mut self, work: &mut WorkBudget) -> Step<TraceEvent> {
-        self.stream
-            .poll_feed_carriers(
-                &mut self.input,
-                work,
-                &AtomicBool::new(false),
-                &mut |_, _, _, _| Ok(FeedContinuation::Emit),
-            )
-            .unwrap()
+        crate::compat::pes::TransportFeed::poll_source_with_carriers(
+            &mut self.stream,
+            &mut self.input,
+            work,
+            &AtomicBool::new(false),
+            &mut |_, _, _, _| Ok(FeedContinuation::Emit),
+        )
+        .unwrap()
     }
 
     fn finish(&mut self) -> FeedPacket {
@@ -706,31 +706,30 @@ fn payload_run_preserves_work_boundary_and_span_provenance() {
     assert_eq!(single.input.position(), TS188_BYTES as u64);
     assert_eq!(work.spent(), 0);
     let observer = &mut single.observer;
-    let step = single
-        .stream
-        .poll_feed_carriers(
-            &mut single.input,
-            &mut work,
-            &cancel,
-            &mut |carrier, omitted, epochs, work| {
-                assert_eq!(
-                    carrier.append_ready_continuation(
-                        observer,
-                        context(2 + omitted, epochs),
-                        work,
-                        &cancel
-                    )?,
-                    ReadyContinuation::Buffered
-                );
-                assert!(work.try_charge(1));
-                Ok(if work.remaining() == 0 {
-                    FeedContinuation::Yield
-                } else {
-                    FeedContinuation::Buffered
-                })
-            },
-        )
-        .unwrap();
+    let step = crate::compat::pes::TransportFeed::poll_source_with_carriers(
+        &mut single.stream,
+        &mut single.input,
+        &mut work,
+        &cancel,
+        &mut |carrier, omitted, epochs, work| {
+            assert_eq!(
+                carrier.append_ready_continuation(
+                    observer,
+                    context(2 + omitted, epochs),
+                    work,
+                    &cancel
+                )?,
+                ReadyContinuation::Buffered
+            );
+            assert!(work.try_charge(1));
+            Ok(if work.remaining() == 0 {
+                FeedContinuation::Yield
+            } else {
+                FeedContinuation::Buffered
+            })
+        },
+    )
+    .unwrap();
     assert!(matches!(step, Step::Yield));
     assert_eq!(work.remaining(), 0);
     assert_eq!(single.stream.feed_omissions, Some(3));

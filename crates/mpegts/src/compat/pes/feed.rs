@@ -108,18 +108,53 @@ impl TransportFeed {
             &mut WorkBudget,
         ) -> Result<FeedContinuation>,
     ) -> Result<Step<TraceEvent>> {
-        // This mode offers literal carriers only; anything else would be emitted as it is.
-        self.0.poll_feed_inner::<false, false>(
-            input,
-            work,
-            cancel,
-            |item, omitted, epochs, work| {
-                let FeedItem::Carrier(FeedCarrier(FramedCarrier::Packet(packet))) = item else {
-                    return Ok(FeedContinuation::Emit);
-                };
-                consume(packet, omitted, epochs, work)
-            },
-        )
+        poll_literal_packets(&mut self.0, input, work, cancel, consume)
+    }
+
+    /// Compare the literal source's single-carrier feed projection without accepting runs.
+    #[cfg(feature = "reference-trace")]
+    pub fn poll_literal_source(
+        stream: &mut TransportStream,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        consume: &mut impl FnMut(
+            &mut TransportPacket,
+            u64,
+            SourceEpochs,
+            &mut WorkBudget,
+        ) -> Result<FeedContinuation>,
+    ) -> Result<Step<TraceEvent>> {
+        poll_literal_packets(stream, input, work, cancel, consume)
+    }
+
+    /// Offer single continuations in carrier form when comparing source event views.
+    /// Complete or refused input retains its ordinary transport events.
+    #[cfg(any(test, feature = "reference-trace"))]
+    pub fn poll_source_with_carriers(
+        stream: &mut TransportStream,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        consume: &mut impl FnMut(
+            FeedCarrier<'_>,
+            u64,
+            SourceEpochs,
+            &mut WorkBudget,
+        ) -> Result<FeedContinuation>,
+    ) -> Result<Step<TraceEvent>> {
+        // These modes offer no payload runs; a declined run would fall back to its carriers.
+        let mut single = |item: FeedItem<'_>, omitted, epochs, work: &mut WorkBudget| {
+            let FeedItem::Carrier(carrier) = item else {
+                return Ok(FeedContinuation::Emit);
+            };
+            consume(carrier, omitted, epochs, work)
+        };
+        if stream.provides_feed_runs() {
+            stream.poll_feed_inner::<true, false>(input, work, cancel, &mut single)
+        } else {
+            stream.poll_feed_inner::<false, false>(input, work, cancel, &mut single)
+        }
     }
 
     /// Offer compact carriers and shared-window runs of complete TS188 carriers
@@ -147,6 +182,27 @@ impl TransportFeed {
                 .poll_feed_inner::<false, false>(input, work, cancel, consume)
         }
     }
+}
+
+fn poll_literal_packets(
+    stream: &mut TransportStream,
+    input: &mut InputCursor,
+    work: &mut WorkBudget,
+    cancel: &AtomicBool,
+    consume: &mut impl FnMut(
+        &mut TransportPacket,
+        u64,
+        SourceEpochs,
+        &mut WorkBudget,
+    ) -> Result<FeedContinuation>,
+) -> Result<Step<TraceEvent>> {
+    // This mode offers literal carriers only; anything else would be emitted as it is.
+    stream.poll_feed_inner::<false, false>(input, work, cancel, |item, omitted, epochs, work| {
+        let FeedItem::Carrier(FeedCarrier(FramedCarrier::Packet(packet))) = item else {
+            return Ok(FeedContinuation::Emit);
+        };
+        consume(packet, omitted, epochs, work)
+    })
 }
 
 /// What a reader checks of a PES before it takes the payload, the same for

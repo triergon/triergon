@@ -183,63 +183,6 @@ impl TransportStream {
         )
     }
 
-    /// Offer stable PES continuations to a feed before publishing a trace event.
-    /// The callback receives the number of preceding events omitted in this poll
-    /// window and the current source epochs. Buffered consumes the carrier,
-    /// and Yield consumes it and returns control to the feed. Both advance
-    /// the omitted count. Emit and errors must leave the carrier unchanged.
-    /// After an error, the carrier is retained for ordinary transport delivery.
-    #[cfg(feature = "reference-trace")]
-    pub fn poll_feed(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        consume: &mut impl FnMut(
-            &mut TransportPacket,
-            u64,
-            SourceEpochs,
-            &mut WorkBudget,
-        ) -> Result<FeedContinuation>,
-    ) -> Result<Step<TraceEvent>> {
-        // This mode offers literal carriers only; anything else would be emitted as it is.
-        self.poll_feed_inner::<false, false>(input, work, cancel, |item, omitted, epochs, work| {
-            let FeedItem::Carrier(FeedCarrier(FramedCarrier::Packet(packet))) = item else {
-                return Ok(FeedContinuation::Emit);
-            };
-            consume(packet, omitted, epochs, work)
-        })
-    }
-
-    /// Like poll_feed, with compact carriers for ordinary progressive TS188
-    /// continuations. Emit and errors retain the full transport event.
-    #[cfg(any(test, feature = "reference-trace"))]
-    pub fn poll_feed_carriers(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        consume: &mut impl FnMut(
-            FeedCarrier<'_>,
-            u64,
-            SourceEpochs,
-            &mut WorkBudget,
-        ) -> Result<FeedContinuation>,
-    ) -> Result<Step<TraceEvent>> {
-        // These modes offer no payload runs; a declined run would fall back to its carriers.
-        let mut single = |item: FeedItem<'_>, omitted, epochs, work: &mut WorkBudget| {
-            let FeedItem::Carrier(carrier) = item else {
-                return Ok(FeedContinuation::Emit);
-            };
-            consume(carrier, omitted, epochs, work)
-        };
-        if self.feed_validated_carriers {
-            self.poll_feed_inner::<true, false>(input, work, cancel, &mut single)
-        } else {
-            self.poll_feed_inner::<false, false>(input, work, cancel, &mut single)
-        }
-    }
-
     // A stream runs one of the two variants, so neither is inlined into the
     // other's caller: the one that runs stays contiguous.
     #[inline(never)]

@@ -17,7 +17,7 @@ use triergon_mpegts::compat::input::InputContext;
 use triergon_mpegts::compat::pes::{
     CompactDemuxPacket, DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxSpanViews,
     DvbSubtitlesDescriptors, PrivateAudioCarriage, PrivateAudioDescriptors, RegisteredCarriage,
-    SourceContext,
+    SourceContext, TransportFeed,
 };
 use triergon_mpegts::pes::{Pes, PesAssembler};
 use triergon_mpegts::psi::{DescriptorNamespace, Descriptors, ProgramMap};
@@ -345,17 +345,25 @@ fn view_poll(
         PollForm::Poll => return Ok(map_step(stream.poll(input, work, &CANCEL)?, Some)),
         PollForm::Feed => {
             return Ok(map_step(
-                stream.poll_feed(input, work, &CANCEL, &mut |_, _, _, _| {
-                    Ok(FeedContinuation::Emit)
-                })?,
+                TransportFeed::poll_literal_source(
+                    stream,
+                    input,
+                    work,
+                    &CANCEL,
+                    &mut |_, _, _, _| Ok(FeedContinuation::Emit),
+                )?,
                 Some,
             ));
         }
         PollForm::FeedCarriers => {
             return Ok(map_step(
-                stream.poll_feed_carriers(input, work, &CANCEL, &mut |_, _, _, _| {
-                    Ok(FeedContinuation::Emit)
-                })?,
+                TransportFeed::poll_source_with_carriers(
+                    stream,
+                    input,
+                    work,
+                    &CANCEL,
+                    &mut |_, _, _, _| Ok(FeedContinuation::Emit),
+                )?,
                 Some,
             ));
         }
