@@ -107,16 +107,6 @@ struct Set<T> {
     info: T,
 }
 
-/// The parameter-set NAL types a tracker records.
-#[derive(Clone, Copy)]
-enum ParameterSet {
-    HevcVps,
-    HevcSps,
-    HevcPps,
-    AvcSps,
-    AvcPps,
-}
-
 #[derive(Clone, Copy)]
 enum Update<'a> {
     Vps(u8, &'a Bytes),
@@ -211,33 +201,27 @@ impl RawVideoConfigTracker {
     }
 
     fn parameter<'a>(&self, nal_type: u8, bytes: &'a Bytes) -> Result<Option<Update<'a>>> {
-        let kind = match (self.codec, nal_type) {
-            (Codec::Hevc, hevc::VPS) => ParameterSet::HevcVps,
-            (Codec::Hevc, hevc::SPS) => ParameterSet::HevcSps,
-            (Codec::Hevc, hevc::PPS) => ParameterSet::HevcPps,
-            (Codec::Avc, avc::SPS) => ParameterSet::AvcSps,
-            (Codec::Avc, avc::PPS) => ParameterSet::AvcPps,
-            _ => return Ok(None),
+        let payload = || {
+            if bytes.len() > self.maximum_parameter_set_bytes {
+                return Err(Error::Limit {
+                    requested: bytes.len(),
+                    maximum: self.maximum_parameter_set_bytes,
+                });
+            }
+            Ok(&bytes[self.codec.minimum_header_bytes()..])
         };
-        if bytes.len() > self.maximum_parameter_set_bytes {
-            return Err(Error::Limit {
-                requested: bytes.len(),
-                maximum: self.maximum_parameter_set_bytes,
-            });
-        }
-        let raw = &bytes[self.codec.minimum_header_bytes()..];
-        let update = match kind {
-            ParameterSet::HevcVps => Update::Vps(hevc::read_vps_id(raw)?, bytes),
-            ParameterSet::HevcSps => {
-                let (id, info) = hevc::sps(raw)?;
+        let update = match (self.codec, nal_type) {
+            (Codec::Hevc, hevc::VPS) => Update::Vps(hevc::read_vps_id(payload()?)?, bytes),
+            (Codec::Hevc, hevc::SPS) => {
+                let (id, info) = hevc::sps(payload()?)?;
                 Update::Sps(id, info, bytes)
             }
-            ParameterSet::HevcPps => {
-                let (id, sps) = hevc::read_pps_ids(raw)?;
+            (Codec::Hevc, hevc::PPS) => {
+                let (id, sps) = hevc::read_pps_ids(payload()?)?;
                 Update::Pps(id, sps, bytes)
             }
-            ParameterSet::AvcSps => {
-                let (id, raster, avc_timing) = avc::read_sps_timing(raw)?;
+            (Codec::Avc, avc::SPS) => {
+                let (id, raster, avc_timing) = avc::read_sps_timing(payload()?)?;
                 Update::Sps(
                     id,
                     Sps {
@@ -249,10 +233,11 @@ impl RawVideoConfigTracker {
                     bytes,
                 )
             }
-            ParameterSet::AvcPps => {
-                let (id, sps) = avc::read_pps_ids(raw)?;
+            (Codec::Avc, avc::PPS) => {
+                let (id, sps) = avc::read_pps_ids(payload()?)?;
                 Update::Pps(id, sps, bytes)
             }
+            _ => return Ok(None),
         };
         Ok(Some(update))
     }
