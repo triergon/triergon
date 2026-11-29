@@ -32,51 +32,45 @@ impl WindowSequence {
     }
 }
 
-/// Huffman book selected by one AAC section. Wire code 12 is reserved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum BandType {
-    Zero,
-    Spectral1,
-    Spectral2,
-    Spectral3,
-    Spectral4,
-    Spectral5,
-    Spectral6,
-    Spectral7,
-    Spectral8,
-    Spectral9,
-    Spectral10,
-    Escape,
-    Noise = 13,
-    IntensityInverted,
-    Intensity,
+macro_rules! band_types {
+    ($($code:literal => $name:ident),+ $(,)?) => {
+        /// Huffman book selected by one AAC section. Wire code 12 is reserved.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        pub(crate) enum BandType {
+            $($name = $code),+
+        }
+
+        impl BandType {
+            fn read(br: &mut CachedBitReader<'_>) -> Result<Self> {
+                match br.read(4) {
+                    $($code => Ok(Self::$name),)+
+                    _ => Err(DecodeError::Invalid("reserved codebook 12")),
+                }
+            }
+        }
+    };
+}
+
+band_types! {
+    0 => Zero,
+    1 => Spectral1,
+    2 => Spectral2,
+    3 => Spectral3,
+    4 => Spectral4,
+    5 => Spectral5,
+    6 => Spectral6,
+    7 => Spectral7,
+    8 => Spectral8,
+    9 => Spectral9,
+    10 => Spectral10,
+    11 => Escape,
+    13 => Noise,
+    14 => IntensityInverted,
+    15 => Intensity,
 }
 
 impl BandType {
-    fn read(br: &mut CachedBitReader<'_>) -> Result<Self> {
-        use BandType::*;
-        const CODEBOOK: [Option<BandType>; 16] = [
-            Some(Zero),
-            Some(Spectral1),
-            Some(Spectral2),
-            Some(Spectral3),
-            Some(Spectral4),
-            Some(Spectral5),
-            Some(Spectral6),
-            Some(Spectral7),
-            Some(Spectral8),
-            Some(Spectral9),
-            Some(Spectral10),
-            Some(Escape),
-            None,
-            Some(Noise),
-            Some(IntensityInverted),
-            Some(Intensity),
-        ];
-        CODEBOOK[br.read(4) as usize].ok_or(DecodeError::Invalid("reserved codebook 12"))
-    }
-
     fn is_spectral(self) -> bool {
         (1..=11).contains(&(self as u8))
     }
