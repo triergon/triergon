@@ -809,6 +809,58 @@ fn seeks_land_before_the_target_and_resume_the_linear_packets() {
 }
 
 #[test]
+fn a_seek_probe_stops_before_a_page_that_crosses_its_byte_limit() {
+    let mut file = Vec::new();
+    opus_stream(5, 4000, 6, 0, &mut file);
+    let limit = 32;
+    for window in [1, 13, 4096] {
+        let pool = Budget::new(64 << 20).unwrap();
+        let capabilities = SourceCapabilities {
+            length: Some(file.len() as u64),
+            random_access: true,
+        };
+        let limits = Limits {
+            seek_probe_bytes: limit,
+            end_scan_bytes: 0,
+            ..Limits::default()
+        };
+        let mut reader = Reader::new(&pool, SourceId(1), capabilities, limits, window).unwrap();
+        drive(
+            &mut reader,
+            &pool,
+            &file,
+            64 << 10,
+            &mut Vec::new(),
+            Some(30),
+        )
+        .unwrap();
+
+        let request = reader
+            .request_seek(SeekRequest {
+                track: reader.tracks()[0].id(),
+                target: Time::new(50, 1).unwrap(),
+                policy: SeekPolicy::PreviousRandomAccess,
+            })
+            .unwrap();
+        assert!(request.offset > 0);
+        assert_eq!(request.maximum, window.min(limit as usize));
+        assert_eq!(reader.request().maximum, request.maximum);
+        supply(&mut reader, &pool, &file, &request).unwrap();
+        let mut events = Vec::new();
+        drive(&mut reader, &pool, &file, 64 << 10, &mut events, None).unwrap();
+        let receipt = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Seek(receipt) => Some(receipt),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(receipt.scanned_bytes, limit);
+        assert_eq!(receipt.landing, Time::new(2_399_688, 48_000).unwrap());
+    }
+}
+
+#[test]
 fn a_seek_that_cannot_start_keeps_the_first_queued_packet() {
     let mut file = Vec::new();
     opus_stream(5, 10, 4, 0, &mut file);

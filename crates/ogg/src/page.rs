@@ -232,6 +232,7 @@ pub(crate) struct PageReader {
 
 /// The capture-pattern scanner reached its byte bound without finding a page.
 pub(crate) const CAPTURE_SCAN_LIMIT: Error = Error::Policy("Ogg capture pattern scan");
+pub(crate) const SEEK_PROBE_LIMIT: Error = Error::Policy("Ogg seek probe bytes");
 
 impl PageReader {
     pub(crate) fn new(input: &InputCursor, max_skip: u64) -> PageReader {
@@ -280,6 +281,26 @@ impl PageReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<Page>> {
+        self.read::<false>(input, work, cancel, 0)
+    }
+
+    pub(crate) fn probe(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        end: u64,
+    ) -> Result<Step<Page>> {
+        self.read::<true>(input, work, cancel, end)
+    }
+
+    fn read<const BOUNDED: bool>(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        end: u64,
+    ) -> Result<Step<Page>> {
         loop {
             if !self.buffer.is_empty() {
                 match examine(&self.buffer) {
@@ -317,7 +338,11 @@ impl PageReader {
                         return Ok(Step::Ready(self.page(header, bytes, offset)));
                     }
                     Examined::Need(needed) => {
-                        let missing = needed - self.buffer.len();
+                        let missing = bounded_read::<BOUNDED>(
+                            needed - self.buffer.len(),
+                            input.position(),
+                            end,
+                        )?;
                         match input.read_append(&mut self.buffer, missing, work, cancel)? {
                             Step::Ready(_) => {}
                             Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
@@ -335,7 +360,14 @@ impl PageReader {
                 continue;
             }
             let offset = input.position();
-            if input.buffered().is_empty() {
+            let available = input.buffered();
+            let available = if BOUNDED {
+                let limit = bounded_read::<true>(usize::MAX, offset, end)?;
+                &available[..available.len().min(limit)]
+            } else {
+                available
+            };
+            if available.is_empty() {
                 if let Some(request) = input.pending_request(cancel)? {
                     return Ok(Step::NeedInput(request));
                 }
@@ -347,7 +379,7 @@ impl PageReader {
                     .map(Step::End)
                     .ok_or(Error::Internal("empty Ogg input window"));
             }
-            let need = match examine(input.buffered()) {
+            let need = match examine(available) {
                 Examined::Garbage(count) => {
                     match input.read_discard(count, work, cancel)? {
                         Step::Ready(discarded) => self.skip(discarded)?,
@@ -369,6 +401,7 @@ impl PageReader {
                 }
                 Examined::Need(needed) => needed,
             };
+            let need = bounded_read::<BOUNDED>(need, offset, end)?;
             self.buffer_offset = offset;
             match input.read_append(&mut self.buffer, need, work, cancel)? {
                 Step::Ready(_) => {}
@@ -388,6 +421,18 @@ impl PageReader {
             skipped: std::mem::take(&mut self.skipped),
         }
     }
+}
+
+#[inline]
+fn bounded_read<const BOUNDED: bool>(len: usize, start: u64, end: u64) -> Result<usize> {
+    if BOUNDED {
+        let remaining = end.saturating_sub(start);
+        if remaining == 0 {
+            return Err(SEEK_PROBE_LIMIT);
+        }
+        return Ok(len.min(usize::try_from(remaining).unwrap_or(usize::MAX)));
+    }
+    Ok(len)
 }
 
 /// Append one version-zero page and compute its CRC. Supply at most 255 lacing values

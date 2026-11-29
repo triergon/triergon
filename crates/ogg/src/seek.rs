@@ -24,7 +24,7 @@ use crate::page::{MAX_PAGE, Page};
 use crate::queue::Queue;
 use crate::track::{Packet, Track};
 use triergon_core::container::{Event, RandomAccess, SeekMethod, SeekPolicy, SeekReceipt};
-use triergon_core::{Result, Rounding, Time, TimeBase};
+use triergon_core::{InputRequest, Result, Rounding, Time, TimeBase};
 
 /// Search spans at most this long are read forward instead of probed.
 const LINEAR: u64 = MAX_PAGE as u64;
@@ -49,20 +49,21 @@ pub(crate) struct Bisection {
     pub scanned: u64,
 }
 
-/// The offset being probed and the bytes read since.
+/// The source range that one probe may read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProbeWindow {
-    start: u64,
-    read: u64,
+    pub start: u64,
+    pub end: u64,
 }
 
-/// What a probe concluded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Probe {
-    /// Keep reading pages.
-    Continue,
-    /// The probe is settled; choose the next.
-    Settled,
+impl ProbeWindow {
+    pub(crate) fn limit(self, mut request: InputRequest) -> InputRequest {
+        let remaining = self.end.saturating_sub(request.offset);
+        request.maximum = request
+            .maximum
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        request
+    }
 }
 
 impl Bisection {
@@ -90,16 +91,17 @@ impl Bisection {
 
     /// The next offset to probe, or `None` when delivery should resume at
     /// [`Bisection::resume`].
-    pub(crate) fn next_probe(&mut self) -> Option<u64> {
+    pub(crate) fn next_probe(&mut self) -> Option<ProbeWindow> {
         let floor = self.lo.max(self.data);
-        if self.hi <= floor || self.hi - floor <= LINEAR {
+        if self.probe_limit == 0 || self.hi.saturating_sub(floor) <= LINEAR {
             return None;
         }
-        let probe = floor + (self.hi - floor) / 2;
-        self.probe = Some(ProbeWindow {
-            start: probe,
-            read: 0,
-        });
+        let start = floor + (self.hi - floor) / 2;
+        let probe = ProbeWindow {
+            start,
+            end: start.saturating_add(self.probe_limit),
+        };
+        self.probe = Some(probe);
         Some(probe)
     }
 
@@ -113,15 +115,11 @@ impl Bisection {
     }
 
     /// A page read while probing; `known` says whether its serial belongs to the link.
-    pub(crate) fn page(&mut self, mut probe: ProbeWindow, page: &Page, known: bool) -> Probe {
-        let bytes = page.skipped + page.bytes.len() as u64;
-        probe.read += bytes;
-        self.scanned += bytes;
+    pub(crate) fn page(&mut self, probe: ProbeWindow, page: &Page, known: bool, position: u64) {
         let header = &page.header;
         if page.offset >= self.hi || (header.begin_of_stream() && !known) {
-            return self.exhausted(probe);
-        }
-        if header.serial == self.serial
+            self.exhausted(probe, position);
+        } else if header.serial == self.serial
             && page.offset >= self.data
             && let Some(granule) = header.granule_position()
         {
@@ -130,21 +128,19 @@ impl Bisection {
             } else {
                 self.hi = probe.start;
             }
-            self.probe = None;
-            return Probe::Settled;
+            self.settle(probe, position);
         }
-        if probe.read > self.probe_limit {
-            return self.exhausted(probe);
-        }
-        self.probe = Some(probe);
-        Probe::Continue
     }
 
     /// The probe found no page of the serial before the end, the next link or its limit.
-    pub(crate) fn exhausted(&mut self, probe: ProbeWindow) -> Probe {
+    pub(crate) fn exhausted(&mut self, probe: ProbeWindow, position: u64) {
         self.hi = probe.start;
+        self.settle(probe, position);
+    }
+
+    fn settle(&mut self, probe: ProbeWindow, position: u64) {
+        self.scanned = self.scanned.saturating_add(position - probe.start);
         self.probe = None;
-        Probe::Settled
     }
 }
 

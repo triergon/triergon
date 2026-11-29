@@ -103,9 +103,10 @@ the target. The target is on the physical stream's timeline: in a chained source
 seek lands in the link holding it, on the track at the requested track's position in
 that link, following into links reading has not reached yet. Seekable sources of known
 length are bisected by granule position within that link, each probe reading at most
-`Limits::seek_probe_bytes` (a Theora target that is not a keyframe is bisected again
-for the keyframe its granule positions name); other sources are read again from the
-start (`SeekMethod::Restart`). The receipt sets `replays_from_start` when delivery
+`Limits::seek_probe_bytes`. A page must fit entirely inside the probe to guide the
+search. A zero limit skips bisection. A Theora target between keyframes triggers a
+second search for its keyframe. Other sources are read again from the start
+(`SeekMethod::Restart`). The receipt sets `replays_from_start` when delivery
 starts at the first media packet. Blocking seeks preserve format events for
 `next_event`, reject a packet before the receipt and report an end before the receipt
 as `Error::Truncated`. Cancellation before the seek or refusal of its track

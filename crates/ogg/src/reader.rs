@@ -2,9 +2,9 @@
 use crate::compat::clock::{Policy, ReferenceClock, ReferenceLink};
 use crate::mapping::{Configuration, Headers, Mapping, Previous};
 use crate::packets::{Assembler, Completed, Continuity};
-use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader};
+use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader, SEEK_PROBE_LIMIT};
 use crate::queue::Queue;
-use crate::seek::{Bisection, Landing, Offer, Output, Probe};
+use crate::seek::{Bisection, Landing, Offer, Output};
 use crate::timing::{Clock, PageClock, Slot};
 use crate::track::{HeaderState, Packet, Track};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -268,7 +268,13 @@ impl Reader {
 
     /// The request for the input the reader needs next.
     pub fn request(&self) -> InputRequest {
-        self.input.request()
+        let request = self.input.request();
+        if let Phase::Bisect(bisection) = &self.phase
+            && let Some(probe) = bisection.probe()
+        {
+            return probe.limit(request);
+        }
+        request
     }
 
     /// Whether every logical stream of the current link has read its headers.
@@ -298,13 +304,13 @@ impl Reader {
                 Phase::Pages => self.pages.next(&mut self.input, work, cancel)?,
                 Phase::Bisect(bisection) => {
                     let Some(probe) = bisection.probe() else {
-                        if let Some(offset) = bisection.next_probe() {
-                            self.input.request_range(offset)?;
+                        if let Some(next) = bisection.next_probe() {
+                            self.input.request_range(next.start)?;
                             self.pages.clear();
                         } else {
                             let offset = bisection.resume();
                             if let Some(landing) = self.landing.as_mut() {
-                                landing.scanned += bisection.scanned;
+                                landing.scanned = landing.scanned.saturating_add(bisection.scanned);
                                 landing.replays_from_start &= self
                                     .links
                                     .get(self.link)
@@ -314,22 +320,21 @@ impl Reader {
                         }
                         continue;
                     };
-                    match self.pages.next(&mut self.input, work, cancel) {
+                    match self.pages.probe(&mut self.input, work, cancel, probe.end) {
                         Ok(Step::Ready(page)) => {
                             let serial = page.header.serial;
                             let known = self.streams.iter().any(|s| s.serial == serial)
                                 || self.tracks.iter().any(|track| {
                                     track.link as usize == self.link && track.serial == serial
                                 });
-                            if bisection.page(probe, &page, known) == Probe::Settled {
-                                self.pages.clear();
-                            }
+                            bisection.page(probe, &page, known, self.input.position());
                             continue;
                         }
-                        Ok(Step::End(_)) | Err(CAPTURE_SCAN_LIMIT) => {
-                            bisection.exhausted(probe);
+                        Ok(Step::End(_)) | Err(CAPTURE_SCAN_LIMIT | SEEK_PROBE_LIMIT) => {
+                            bisection.exhausted(probe, self.input.position());
                             continue;
                         }
+                        Ok(Step::NeedInput(request)) => Step::NeedInput(probe.limit(request)),
                         step => step?,
                     }
                 }
@@ -943,7 +948,7 @@ impl Reader {
         self.link = link;
         self.link_start = None;
         if let Some(probe) = bisection.next_probe() {
-            let request = self.input.request_range(probe)?;
+            let request = probe.limit(self.input.request_range(probe.start)?);
             self.pages.clear();
             self.phase = Phase::Bisect(bisection);
             Ok(request)
