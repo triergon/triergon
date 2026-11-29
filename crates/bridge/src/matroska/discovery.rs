@@ -175,9 +175,7 @@ impl Readiness {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if packet.configuration.generation() != self.configuration.generation()
-            || packet.configuration.revision() != self.configuration.revision()
-            || !std::ptr::eq(packet.configuration.tracks(), self.configuration.tracks())
+        if !super::same_configuration(&packet.configuration, &self.configuration)
             || packet.packet.track >= self.configuration.tracks().len()
         {
             return Err(Error::Invalid("Matroska discovery packet configuration"));

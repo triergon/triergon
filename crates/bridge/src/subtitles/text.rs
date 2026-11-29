@@ -397,8 +397,7 @@ impl TextBridge {
         }
         let revision = packet.configuration.revision();
         if self.configuration.as_ref().is_none_or(|cached| {
-            cached.configuration.revision() != revision
-                || !std::ptr::eq(cached.configuration.tracks(), packet.configuration.tracks())
+            !crate::matroska::same_configuration(&cached.configuration, &packet.configuration)
         }) {
             self.configuration = None;
             if !work.try_charge(1) {

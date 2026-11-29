@@ -80,6 +80,12 @@ fn check_limit(requested: usize, maximum: usize) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn same_configuration(a: &Configuration, b: &Configuration) -> bool {
+    a.generation() == b.generation()
+        && a.revision() == b.revision()
+        && std::ptr::eq(a.tracks(), b.tracks())
+}
+
 /// A track of one Matroska configuration, which its packets must match.
 #[derive(Clone, Debug)]
 pub(crate) struct Association {
@@ -89,12 +95,8 @@ pub(crate) struct Association {
 
 impl Association {
     pub(crate) fn matches(&self, packet: &Packet) -> bool {
-        let a = &self.configuration;
-        let b = &packet.configuration;
         self.track == packet.packet.track
-            && a.generation() == b.generation()
-            && a.revision() == b.revision()
-            && std::ptr::eq(a.tracks(), b.tracks())
+            && same_configuration(&self.configuration, &packet.configuration)
     }
 
     fn selected_packet<'a>(&self, output: &'a Output) -> Result<Option<&'a Packet>> {
