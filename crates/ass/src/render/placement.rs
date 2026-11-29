@@ -178,7 +178,7 @@ impl Anchor {
     /// `int` overflow wraps.
     pub(super) fn event_box(&self, layout: &Layout, par: f64) -> collisions::Rect {
         let (lines, text_box) = (&layout.lines, &layout.text_box);
-        let top = (self.y - lines.first().asc - f64::from(lines.border_top)) as i32;
+        let top = (self.y - lines.lines[0].asc - f64::from(lines.border_top)) as i32;
         let height =
             (lines.height + f64::from(lines.border_bottom) + f64::from(lines.border_top)) as i32;
         let left = ((self.x + text_box.x_min) * par - f64::from(lines.border_x) + 0.5) as i32;
@@ -235,7 +235,7 @@ fn position(
         _ if !positioned => x = geometry.x_left(f64::from(margins.left), explicit),
         _ => {}
     }
-    let first_asc = lines.first().asc;
+    let first_asc = lines.lines[0].asc;
     match state.scroll.and_then(|s| s.band.map(|band| (s, band))) {
         Some((s, (y0, _))) if s.direction == ScrollDirection::TopToBottom => {
             y = geometry.y_mid(f64::from(y0) + s.shift, explicit) - bbox.y_max;

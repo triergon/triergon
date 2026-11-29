@@ -18,10 +18,6 @@ const SPACE: u32 = b' ' as u32;
 const NEWLINE: u32 = b'\n' as u32;
 
 impl Unbroken<'_> {
-    fn is_space(&self, i: usize) -> bool {
-        matches!(self.symbol(i), SPACE | NEWLINE)
-    }
-
     /// The right end of character `e` minus the left end of `s`, in pixels.
     fn width(&self, s: usize, e: usize) -> f64 {
         from_26_6(self.extent(e).1.wrapping_sub(self.extent(s).0))
@@ -99,10 +95,6 @@ impl Lines {
     pub(super) fn fit(&mut self) -> Result<()> {
         super::fit(&mut self.lines)?;
         super::fit(&mut self.starts)
-    }
-
-    pub(super) fn first(&self) -> &Line {
-        &self.lines[0]
     }
 
     /// Breaks `chars`, which are not none, into lines, balanced unless
@@ -264,7 +256,7 @@ impl Lines {
 /// The characters of one line left shown: its leading spaces and `\n`s, and
 /// its trailing ones after its first character, are hidden.
 fn shown(chars: &Unbroken<'_>, line: Range<usize>) -> Range<usize> {
-    let is_space = |&i: &usize| chars.is_space(i);
+    let is_space = |&i: &usize| matches!(chars.symbol(i), SPACE | NEWLINE);
     let lead = line.clone().take_while(is_space).count();
     if lead == line.len() {
         return line.end..line.end;

@@ -463,7 +463,7 @@ impl Layout {
 
     /// The shown characters' extent, and the lines'.
     fn measure_text_box(&self, shaped: &Shaped) -> TextBox {
-        let y_min = -self.lines.first().asc;
+        let y_min = -self.lines.lines[0].asc;
         let (mut x_min, mut x_max) = (32000.0_f64, -32000.0_f64);
         for ((laid, cluster), advance) in self
             .chars
