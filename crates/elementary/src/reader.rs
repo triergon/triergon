@@ -68,7 +68,7 @@ enum Owner {
 }
 
 /// The access unit being delimited. Offsets are from the start of the view.
-// A stage enum costs 0.672% by value and 0.578% stepped in place on multichannel FLAC.
+// Typed header, unit and end stages add 0.533% on six-channel FLAC.
 #[derive(Clone, Copy, Debug)]
 struct Cut<H> {
     /// Bytes before the unit's first header that belong to its packet.

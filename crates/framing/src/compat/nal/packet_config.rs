@@ -336,7 +336,7 @@ impl<'a> NalPacketConfigWriter<'a> {
                     if !work.try_charge(1) {
                         return Ok(BuildStep::Yield);
                     }
-                    // Freezing in place measured +0.66% with an empty vector, +0.29% with a slot, and +0.39% out of line.
+                    // Freezing in place added 3,644 instructions with an empty vector and 1,951 with a slot on unconfigured AVC.
                     let Phase::Write { output, .. } =
                         std::mem::replace(&mut self.phase, Phase::Complete)
                     else {
