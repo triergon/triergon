@@ -234,7 +234,7 @@ fn trace_colour_source<R: Read>(d: Demuxer<R>) -> Outcome {
 /// sample trims and payload, under `view`. `initial_trim` applies CodecDelay to each
 /// track's first packet.
 fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome {
-    let catalogue = view.metadata == Metadata::Catalogue;
+    let catalogue = view == View::Catalogue;
     let mut out = format!(
         "{{\"schema\":{},\"operation\":{},\"tracks\":[",
         if catalogue { 2 } else { 1 },
@@ -277,7 +277,7 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
                 quoted(&t.name)
             )?;
         }
-        if view.metadata != Metadata::None {
+        if view.colour() {
             write!(
                 out,
                 ",\"colour\":{:?}",
@@ -291,7 +291,7 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
     let mut first = true;
     let mut seen = vec![false; d.tracks().len()];
     while let Some(p) = d.next_packet(&cancel)? {
-        if view.codec_packets && !decoder_packet(&d.tracks()[p.track], &p) {
+        if view == View::Codec && !decoder_packet(&d.tracks()[p.track], &p) {
             continue;
         }
         let clock = packet_timing(p.timing)?;
@@ -361,7 +361,7 @@ fn run(
         for t in d.tracks() {
             fold_bytes(&mut digest, codec(&t.codec).as_bytes());
             fold_bytes(&mut digest, &t.codec_private);
-            if view.metadata != Metadata::Catalogue {
+            if view != View::Catalogue {
                 fold_bytes(&mut digest, t.language.as_bytes());
                 fold_bytes(&mut digest, t.name.as_bytes());
             }
@@ -384,7 +384,7 @@ fn run(
             ] {
                 fold(&mut digest, value);
             }
-            if view.metadata != Metadata::None {
+            if view.colour() {
                 for value in t.colour.unwrap_or_default().trace_fields()? {
                     fold(&mut digest, value as u64);
                 }
@@ -392,7 +392,7 @@ fn run(
         }
         let mut seen = vec![false; d.tracks().len()];
         while let Some(p) = d.next_packet(&cancel)? {
-            if view.codec_packets && !decoder_packet(&d.tracks()[p.track], &p) {
+            if view == View::Codec && !decoder_packet(&d.tracks()[p.track], &p) {
                 continue;
             }
             packets += 1;
@@ -420,7 +420,7 @@ fn run(
                 fold(&mut digest, value);
             }
         }
-        if view.metadata == Metadata::Catalogue {
+        if view == View::Catalogue {
             catalogue::CatalogueView::new(&d)?.output(None, &mut digest)?;
         }
         // Release the bookkeeping before the reader hands the input back.
@@ -451,45 +451,35 @@ extern "C" fn main(
     triergon_worker_entry::enter(worker_main)
 }
 
-/// What a demux fold or trace carries beyond the default view.
-#[derive(Clone, Copy)]
-struct View {
-    /// Only the packets a decoder receives (`codec-`).
-    codec_packets: bool,
-    metadata: Metadata,
-}
-
-/// The metadata a demux fold or trace adds to the tracks and packets.
+/// Which packet and metadata fields a comparison includes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Metadata {
-    None,
-    /// The colour fields of each track (`metadata-`).
+enum View {
+    Plain,
+    /// Only the packets a decoder receives.
+    Codec,
+    /// The colour fields of each track.
     Colour,
-    /// The catalogue in place of track languages and names (`catalogue-`).
+    /// The catalogue in place of track languages and names.
     Catalogue,
 }
 
 impl View {
-    const PLAIN: Self = Self {
-        codec_packets: false,
-        metadata: Metadata::None,
-    };
+    fn colour(self) -> bool {
+        matches!(self, Self::Colour | Self::Catalogue)
+    }
 
-    /// The view a mode's prefix names, and the mode without it.
+    /// The view named by the prefix and the operation that follows.
     fn of(mode: &str) -> (Self, &str) {
-        let view = |codec_packets, metadata| Self {
-            codec_packets,
-            metadata,
-        };
-        if let Some(rest) = mode.strip_prefix("codec-") {
-            (view(true, Metadata::None), rest)
-        } else if let Some(rest) = mode.strip_prefix("metadata-") {
-            (view(false, Metadata::Colour), rest)
-        } else if let Some(rest) = mode.strip_prefix("catalogue-") {
-            (view(false, Metadata::Catalogue), rest)
-        } else {
-            (Self::PLAIN, mode)
+        for (prefix, view) in [
+            ("codec-", Self::Codec),
+            ("metadata-", Self::Colour),
+            ("catalogue-", Self::Catalogue),
+        ] {
+            if let Some(rest) = mode.strip_prefix(prefix) {
+                return (view, rest);
+            }
         }
+        (Self::Plain, mode)
     }
 }
 
@@ -525,9 +515,9 @@ fn entry(args: &[String]) -> Outcome {
         "playback-seek-trace" => seek_trace(data, words, true),
         "inflate" => inflate(&data, words),
         "seek" => seek(data, words),
-        "seek-bench" => bench(data, words, true, View::PLAIN),
-        "seek-memory" => memory(data, words, Some(true), View::PLAIN),
-        "memory-baseline" => memory(data, words, None, View::PLAIN),
+        "seek-bench" => bench(data, words, true, View::Plain),
+        "seek-memory" => memory(data, words, Some(true), View::Plain),
+        "memory-baseline" => memory(data, words, None, View::Plain),
         other => match View::of(other) {
             (view, "trace") => traced(data, None, view),
             (view, "trace-short") => traced(data, Some(words), view),
@@ -647,7 +637,7 @@ fn seek_trace(data: Vec<u8>, words: &[String], playback: bool) -> Outcome {
         at_block_start(&mut demux, 0, target, &cancel)?
     };
     let initial_trim = seek_initial_trim(&demux, 0, &landing)?;
-    trace(demux, initial_trim, View::PLAIN)
+    trace(demux, initial_trim, View::Plain)
 }
 
 /// `inflate FILE [OUTPUT_BYTES [EXPANSION_RATIO [WORK]]]`.
