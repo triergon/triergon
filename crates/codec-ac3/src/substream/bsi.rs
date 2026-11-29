@@ -4,7 +4,7 @@
 use super::{
     Aht, CPL, DownmixCodes, E, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets, Substream, bad,
 };
-use crate::header::{AudioCodingMode, FrameHeader, StreamType, read_eac3_prefix};
+use crate::header::{AudioCodingMode, Eac3Prefix, FrameHeader, StreamType, read_eac3_prefix};
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
 use crate::trace::Trace;
 use triergon_bitstream::BitReader;
@@ -77,11 +77,17 @@ impl Substream {
         &mut self,
         br: &mut BitReader<'_>,
         header: &FrameHeader,
+        prefix: Option<Eac3Prefix>,
         rate_index: usize,
     ) {
         let mode = header.audio_coding_mode();
         let stream_type = header.stream_type;
-        let (dialnorm, _) = read_eac3_prefix(br, mode, stream_type);
+        let dialnorm = if let Some(prefix) = prefix {
+            br.skip(usize::from(prefix.end_bit) - br.position());
+            prefix.dialnorm
+        } else {
+            read_eac3_prefix(br, mode, stream_type).dialnorm
+        };
         let dm =
             Self::parse_mixing_metadata(br, mode, header.lfeon, stream_type, header.num_blocks);
         Self::skip_information_metadata(br, mode, header.fscod);

@@ -14,7 +14,9 @@ pub(crate) use exponents::ExpStrategy;
 
 use crate::bitalloc::{BaCache, BaParams, BaRerun, Dba};
 use crate::error::DecodeError;
-use crate::header::{AC3_BSI, AudioCodingMode, EAC3_BSI, FrameHeader, StreamType, Syntax};
+use crate::header::{
+    AC3_BSI, AudioCodingMode, EAC3_BSI, Eac3Prefix, FrameHeader, StreamType, Syntax,
+};
 use crate::imdct::Imdct;
 use crate::noise::Rng;
 use crate::quant::GroupTables;
@@ -416,6 +418,7 @@ impl Substream {
         &mut self,
         buf: &[u8],
         header: &FrameHeader,
+        prefix: Option<Eac3Prefix>,
         imdct: &mut Imdct,
         rng: &mut Rng,
         noise: NoiseMode,
@@ -434,7 +437,7 @@ impl Substream {
             } else {
                 header.fscod
             };
-            self.parse_bsi_eac3(&mut br, header, usize::from(rate_code));
+            self.parse_bsi_eac3(&mut br, header, prefix, usize::from(rate_code));
         } else {
             self.parse_bsi_ac3(&mut br, header);
         }

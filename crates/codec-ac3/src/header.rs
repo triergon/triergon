@@ -316,13 +316,21 @@ pub(crate) fn check_crc(frame: &[u8], h: &FrameHeader) -> (bool, bool) {
     }
 }
 
-/// Read the custom channel map of an E-AC-3 dependent substream (Annex E Table E1.2).
-pub(crate) fn peek_chanmap(frame: &[u8], header: &FrameHeader) -> Option<u16> {
-    let mut b = [0u8; 24];
-    let n = frame.len().min(16);
-    b[..n].copy_from_slice(&frame[..n]);
-    let mut r = BitReader::at(&b, EAC3_BSI);
-    read_eac3_prefix(&mut r, header.audio_coding_mode(), header.stream_type).1
+/// Leading fields reused by the layout and BSI readers of a dependent syncframe.
+#[derive(Clone, Copy)]
+pub(crate) struct Eac3Prefix {
+    pub(crate) dialnorm: u8,
+    pub(crate) channel_map: Option<u16>,
+    pub(crate) end_bit: u8,
+}
+
+/// Reads a dependent substream's prefix from unpadded input.
+pub(crate) fn peek_eac3_prefix(frame: &[u8], header: &FrameHeader) -> Eac3Prefix {
+    let mut bytes = [0u8; 24];
+    let len = frame.len().min(16);
+    bytes[..len].copy_from_slice(&frame[..len]);
+    let mut reader = BitReader::at(&bytes, EAC3_BSI);
+    read_eac3_prefix(&mut reader, header.audio_coding_mode(), header.stream_type)
 }
 
 /// Reads dialnorm through the optional dependent channel map (Annex E Table E1.2).
@@ -331,7 +339,7 @@ pub(crate) fn read_eac3_prefix(
     r: &mut BitReader<'_>,
     mode: AudioCodingMode,
     stream_type: StreamType,
-) -> (u8, Option<u16>) {
+) -> Eac3Prefix {
     let dialnorm = r.read(5) as u8;
     if r.bit() {
         r.skip(8);
@@ -347,7 +355,11 @@ pub(crate) fn read_eac3_prefix(
     } else {
         None
     };
-    (dialnorm, chanmap)
+    Eac3Prefix {
+        dialnorm,
+        channel_map: chanmap,
+        end_bit: r.position() as u8,
+    }
 }
 
 #[cfg(test)]

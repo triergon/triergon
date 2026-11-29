@@ -37,7 +37,7 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
 use compat::ffmpeg::Policy;
 use downmix::downmix_info;
 use header::AudioCodingMode;
-use header::{check_crc, peek_chanmap};
+use header::{Eac3Prefix, check_crc, peek_eac3_prefix};
 use quant::{GROUP_TABLES, GroupTables};
 use substream::{BlockSink, LFE, NCH, PlaneMap, Substream};
 use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
@@ -135,6 +135,7 @@ pub struct FrameInfo {
 struct SyncframeRef {
     offset: usize,
     header: FrameHeader,
+    prefix: Option<Eac3Prefix>,
 }
 
 /// Independent substream 0 and the dependent substreams that extend it: at most one
@@ -315,9 +316,10 @@ impl Decoder {
         au: &[u8],
         out: &mut AudioFrame,
     ) -> Result<FrameInfo, DecodeError> {
-        let program = self.program(au)?;
+        let mut program = self.program(au)?;
         let first = program.frames[0].header;
-        let ProgramLayout { layout, maps } = program_layout(au, program.frames())?;
+        let ProgramLayout { layout, maps } =
+            program_layout(au, &mut program.frames[..program.len])?;
         let dual_mono = first.audio_coding_mode() == AudioCodingMode::DualMono;
         let rate = program.sample_rate;
         let samples = first.samples();
@@ -400,6 +402,7 @@ impl Decoder {
             let r = sub.decode_frame(
                 &self.buf[..fb.len() + PAD],
                 &h,
+                f.prefix,
                 &mut self.imdct,
                 &mut self.rng,
                 self.opts.noise,
@@ -462,6 +465,7 @@ impl Decoder {
             frames: [SyncframeRef {
                 offset: 0,
                 header: first,
+                prefix: None,
             }; MAX_PROGRAM_FRAMES],
             len: 1,
             sample_rate: first.sample_rate,
@@ -494,6 +498,7 @@ impl Decoder {
                 program.frames[program.len] = SyncframeRef {
                     offset: off,
                     header: h,
+                    prefix: None,
                 };
                 program.len += 1;
             }
@@ -626,14 +631,10 @@ const CHANMAP_SPEAKERS: [&[Speaker]; 15] = [
 
 /// Speaker of each coded channel of syncframe `f`: from a dependent substream's custom
 /// channel map, else from acmod.
-fn coded_speakers(au: &[u8], f: &SyncframeRef) -> Result<[Option<Speaker>; NCH], DecodeError> {
+fn coded_speakers(f: &SyncframeRef) -> Result<[Option<Speaker>; NCH], DecodeError> {
     let h = &f.header;
     let mut speakers = [None; NCH];
-    let chanmap = if h.stream_type == StreamType::Dependent {
-        peek_chanmap(&au[f.offset..f.offset + h.frame_bytes], h)
-    } else {
-        None
-    };
+    let chanmap = f.prefix.and_then(|prefix| prefix.channel_map);
     if let Some(map) = chanmap {
         let nf = h.audio_coding_mode().speakers().len();
         let mut n = 0;
@@ -663,12 +664,12 @@ fn coded_speakers(au: &[u8], f: &SyncframeRef) -> Result<[Option<Speaker>; NCH],
 
 /// The output layout of a program in native order and the plane of every coded channel.
 /// A speaker written by a later substream replaces the earlier one.
-fn program_layout(au: &[u8], frames: &[SyncframeRef]) -> Result<ProgramLayout, DecodeError> {
+fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayout, DecodeError> {
     let too_many = DecodeError::Invalid("more than 16 channels");
     let mut speakers = [Speaker::FrontCenter; MAX_CHANNELS];
     let mut nsp = 0usize;
     let mut coded = [[None; NCH]; MAX_PROGRAM_FRAMES];
-    for (i, f) in frames.iter().enumerate() {
+    for (i, f) in frames.iter_mut().enumerate() {
         if i > 0 && f.offset + f.header.frame_bytes > au.len() {
             // A truncated dependent substream cannot be decoded.
             return Err(DecodeError::Truncated {
@@ -676,7 +677,11 @@ fn program_layout(au: &[u8], frames: &[SyncframeRef]) -> Result<ProgramLayout, D
                 available: au.len(),
             });
         }
-        coded[i] = coded_speakers(au, f)?;
+        if f.header.stream_type == StreamType::Dependent {
+            let frame = &au[f.offset..f.offset + f.header.frame_bytes];
+            f.prefix = Some(peek_eac3_prefix(frame, &f.header));
+        }
+        coded[i] = coded_speakers(f)?;
         for sp in coded[i].iter().flatten() {
             if !speakers[..nsp].contains(sp) {
                 *speakers.get_mut(nsp).ok_or(too_many)? = *sp;
