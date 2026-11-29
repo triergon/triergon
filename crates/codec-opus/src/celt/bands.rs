@@ -68,36 +68,37 @@ const ORDERY: [usize; 30] = [
     15, 0, 8, 7, 12, 3, 11, 4, 14, 1, 9, 6, 13, 2, 10, 5,
 ];
 
-fn ordery(stride: usize) -> &'static [usize] {
-    &ORDERY[stride - 2..2 * stride - 2]
+#[derive(Clone, Copy)]
+enum BlockOrder {
+    Consecutive,
+    Interleaved,
 }
 
-/// Gather `stride` interleaved blocks of `n0` bins into consecutive blocks.
-/// `tmp` is scratch.
-fn deinterleave(
+/// Convert between consecutive and interleaved blocks, optionally in sequency order.
+#[inline]
+fn reorder(
     x: &mut [f32],
     n0: usize,
     stride: usize,
     hadamard: bool,
+    output: BlockOrder,
     tmp: &mut [f32; MAX_BAND],
 ) {
     let n = n0 * stride;
-    for i in 0..stride {
-        let to = if hadamard { ordery(stride)[i] } else { i } * n0;
-        for j in 0..n0 {
-            tmp[to + j] = x[j * stride + i];
-        }
-    }
-    x[..n].copy_from_slice(&tmp[..n]);
-}
-
-/// The inverse of [`deinterleave`].
-fn interleave(x: &mut [f32], n0: usize, stride: usize, hadamard: bool, tmp: &mut [f32; MAX_BAND]) {
-    let n = n0 * stride;
-    for i in 0..stride {
-        let from = if hadamard { ordery(stride)[i] } else { i } * n0;
-        for j in 0..n0 {
-            tmp[j * stride + i] = x[from + j];
+    for lane in 0..stride {
+        let rank = if hadamard {
+            ORDERY[stride - 2 + lane]
+        } else {
+            lane
+        };
+        for bin in 0..n0 {
+            let consecutive = rank * n0 + bin;
+            let interleaved = bin * stride + lane;
+            let (from, to) = match output {
+                BlockOrder::Consecutive => (interleaved, consecutive),
+                BlockOrder::Interleaved => (consecutive, interleaved),
+            };
+            tmp[to] = x[from];
         }
     }
     x[..n].copy_from_slice(&tmp[..n]);
@@ -558,7 +559,14 @@ impl Bands<'_, '_> {
         // Order the bins by time instead of frequency.
         if let Some(lowband) = lowband.as_deref_mut().filter(|_| blocks0 > 1) {
             let (n0, stride) = (n_b >> recombine, blocks0 << recombine);
-            deinterleave(lowband, n0, stride, long_blocks, &mut self.reorder);
+            reorder(
+                lowband,
+                n0,
+                stride,
+                long_blocks,
+                BlockOrder::Consecutive,
+                &mut self.reorder,
+            );
         }
 
         shape.blocks = blocks0 as u32;
@@ -568,7 +576,14 @@ impl Bands<'_, '_> {
         // Undo the reordering and the time-frequency changes.
         if blocks0 > 1 {
             let (n0, stride) = (n_b >> recombine, blocks0 << recombine);
-            interleave(x, n0, stride, long_blocks, &mut self.reorder);
+            reorder(
+                x,
+                n0,
+                stride,
+                long_blocks,
+                BlockOrder::Interleaved,
+                &mut self.reorder,
+            );
         }
         n_b = n_b0;
         b_count = blocks0;
@@ -993,8 +1008,22 @@ mod tests {
         for (n0, stride) in [(16, 2), (8, 4), (4, 8), (2, 16)] {
             for hadamard in [false, true] {
                 let mut x = original.clone();
-                deinterleave(&mut x, n0, stride, hadamard, &mut tmp);
-                interleave(&mut x, n0, stride, hadamard, &mut tmp);
+                reorder(
+                    &mut x,
+                    n0,
+                    stride,
+                    hadamard,
+                    BlockOrder::Consecutive,
+                    &mut tmp,
+                );
+                reorder(
+                    &mut x,
+                    n0,
+                    stride,
+                    hadamard,
+                    BlockOrder::Interleaved,
+                    &mut tmp,
+                );
                 assert_eq!(x, original);
             }
         }
