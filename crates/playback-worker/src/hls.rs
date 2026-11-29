@@ -22,10 +22,6 @@ use triergon_hls::{
 pub const PREFIX: &str = "hls-";
 const OPERATION: &str = "hls-segment-feed";
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one stack reader per operation avoids a heap allocation"
-)]
 enum Reader {
     AvcAac(HlsSegmentReader<ByteSource>),
     Family(HlsMediaSegmentReader<ByteSource>),
