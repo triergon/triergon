@@ -267,10 +267,8 @@ impl Decoder {
         let mapping = &setup.mappings[usize::from(mode.mapping)];
         let floors_read = decode_floors(setup, mapping, r, floors);
         if r.overrun() && self.policy == Policy::Specification {
-            for floor in floors.iter_mut() {
-                *floor = ChannelFloor::Unused;
-            }
-            self.synthesize(block, out).inspect_err(|_| out.clear())?;
+            floors.fill(ChannelFloor::Unused);
+            self.synthesize(mode, 0, out).inspect_err(|_| out.clear())?;
             return Ok(Concealment::INPUT_TRUNCATED);
         }
         floors_read.inspect_err(|_| out.clear())?;
@@ -303,8 +301,8 @@ impl Decoder {
                 Policy::Reference => decouple::<true>(magnitude, angle),
             }
         }
-        apply_floors(setup, mapping, block, floors, spectra, coded);
-        self.synthesize(block, out).inspect_err(|_| out.clear())?;
+        self.synthesize(mode, coded, out)
+            .inspect_err(|_| out.clear())?;
         Ok(if exhausted {
             Concealment::INPUT_TRUNCATED
         } else {
@@ -337,8 +335,14 @@ impl Decoder {
         Ok(mode)
     }
 
-    /// Inverse MDCT and overlap-add of every channel into `out` (sections 4.3.7, 4.3.8).
-    fn synthesize(&mut self, block: Block, out: &mut AudioFrame) -> Result<(), DecodeError> {
+    /// Applies each floor curve, inverse MDCT and overlap-add (sections 4.3.6–4.3.8).
+    fn synthesize(
+        &mut self,
+        mode: Mode,
+        coded: usize,
+        out: &mut AudioFrame,
+    ) -> Result<(), DecodeError> {
+        let block = mode.block;
         let half = self.blocksizes[block] / 2;
         let quarter = half / 2;
         let len = self
@@ -351,18 +355,40 @@ impl Decoder {
         out.sample_format = SampleFormat::Float;
         let imdct = &mut self.imdct[block];
         let dct = &mut self.dct[..half];
-        for ((spectrum, saved), (floor, &plane)) in self
+        let mapping = &self.setup.mappings[usize::from(mode.mapping)];
+        let curves = mapping.mux.iter().map(|&submap| {
+            &self.setup.floors[usize::from(mapping.submaps[usize::from(submap)].floor)]
+        });
+        let floors = self.floors.iter().zip(curves);
+        for ((spectrum, saved), ((floor, curve), &plane)) in self
             .spectra
             .channels_mut()
             .zip(self.overlap.channels_mut())
-            .zip(self.floors.iter().zip(&self.planes))
+            .zip(floors.zip(&self.planes))
         {
             let lapped = self.previous.map(|previous| {
                 let len = self.blocksizes[previous] / 4;
                 (&saved[..len], self.slopes.between(previous, block))
             });
             let out = &mut out.planes[usize::from(plane)];
-            if matches!(floor, ChannelFloor::Unused) {
+            let active = match (floor, curve) {
+                (
+                    ChannelFloor::Lsp {
+                        amplitude,
+                        coefficients,
+                    },
+                    Floor::Lsp(lsp),
+                ) => {
+                    lsp.apply(block, *amplitude, coefficients, &mut spectrum[..coded]);
+                    true
+                }
+                (ChannelFloor::Linear(points), Floor::Linear(linear)) => {
+                    linear.apply(points, &mut spectrum[..coded]);
+                    true
+                }
+                _ => false,
+            };
+            if !active {
                 if let Some((previous, slope)) = lapped {
                     fade_out(previous, slope, out);
                 }
@@ -473,35 +499,6 @@ fn decode_residues<const ZERO_EXTEND: bool>(
         coded_lines = coded_lines.max(lines);
     }
     coded_lines
-}
-
-/// The dot product of each channel's floor curve and residue (section 4.3.6) over the
-/// first `coded` lines; the floor leaves the zero lines after them zero.
-fn apply_floors(
-    setup: &Setup,
-    mapping: &Mapping,
-    block: Block,
-    floors: &[ChannelFloor],
-    spectra: &mut Spectra,
-    coded: usize,
-) {
-    for ((spectrum, floor), &submap) in spectra.channels_mut().zip(floors).zip(mapping.mux.iter()) {
-        let spectrum = &mut spectrum[..coded];
-        let number = mapping.submaps[usize::from(submap)].floor;
-        match (floor, &setup.floors[usize::from(number)]) {
-            (
-                ChannelFloor::Lsp {
-                    amplitude,
-                    coefficients,
-                },
-                Floor::Lsp(lsp),
-            ) => {
-                lsp.apply(block, *amplitude, coefficients, spectrum);
-            }
-            (ChannelFloor::Linear(points), Floor::Linear(linear)) => linear.apply(points, spectrum),
-            _ => spectrum.fill(0.0),
-        }
-    }
 }
 
 /// FFmpeg's layout for `channels` coded channels and the output plane of each: the
