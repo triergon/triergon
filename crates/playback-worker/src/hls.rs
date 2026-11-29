@@ -9,7 +9,7 @@ use crate::runner::{Invocation, MAX_INPUT, Result, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_core::source::ByteSource;
 use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, WorkBudget};
-use triergon_harness_protocol::digest::fold;
+use triergon_harness_protocol::digest::{fold, fold_bytes};
 use triergon_hls::{
     clock::HlsAudioClockNs,
     segment::{
@@ -44,9 +44,7 @@ impl Work<()> {
     }
 
     fn end_packet(&mut self, data: &[u8]) {
-        for &byte in data {
-            fold(&mut self.digest, u64::from(byte));
-        }
+        fold_bytes(&mut self.digest, data);
         self.bytes += data.len() as u64;
         self.packets += 1;
     }
