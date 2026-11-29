@@ -1,0 +1,15 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "5842e897bdd94dc8e9784cb3c7a0c55d5bcf96c50b0ee8ba717377d24ce7504f",
+  "pins": {
+    "legacy-absent-dts": {"expected": {"trace_sha256": "82b4c9e1129388678658288762a7bb5c5f3d7f3df375b9f40193410eca6d9154"}},
+    "negative-wrap": {"expected": {"trace_sha256": "0f6730d093538947e3221896085f915a60c2e67b9899f3bed6f569e3b57680d7"}},
+    "positive-wrap": {"expected": {"trace_sha256": "229bacff6c67e92050a4b173f3355d58b086cc48f23e9051d7ec7f3f8fcf7330"}},
+    "inclusive-bound": {"expected": {"trace_sha256": "c2befaf6d5d6bbfe3b4e83820b17101b85cb65f97be8727433d9d74d6e1d0fe1"}},
+    "outside-one-pcr-tick": {"expected": {"trace_sha256": "4b4b582279971d7d1bfe8a7e759be296756220b51270d59edb7bbe61a93421ef"}},
+    "fractional-anchor-boundary": {"expected": {"trace_sha256": "c2befaf6d5d6bbfe3b4e83820b17101b85cb65f97be8727433d9d74d6e1d0fe1"}},
+    "half-period": {"expected": {"trace_sha256": "f1e8a56440202b3a3e211347da33092bfcec822b2fb65a860d1828c4ac01d171"}},
+    "half-period-fraction": {"expected": {"trace_sha256": "28832d139fd7521ea00ff1d3b7ea3c818f8b678cf943230e99e2018127057513"}},
+    "wrong-clock-epoch": {"expected": {"trace_sha256": "7385ba422d0b9c1f0889aea97eebf6e3e42dc4c78bb2c635cb2b5693eb247c63"}}
+  }
+}

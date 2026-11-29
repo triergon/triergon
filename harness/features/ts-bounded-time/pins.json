@@ -1,0 +1,9 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "08d870ee4af296adbb3ec701e781c9269a318219293bf5ba6c45c59c1bfd0721",
+  "pins": {
+    "source-wrap": {"expected": {"packets": 3, "bytes": 0, "digest": 9601712317872}},
+    "access-unit-wrap": {"expected": {"packets": 5, "bytes": 0, "digest": 4738823543454334299}},
+    "linear": {"expected": {"packets": 5, "bytes": 0, "digest": 5614142879781709645}}
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "249cd759c2d16c7214fa33929b871bd1e4635726db9ce941d3f1a4d7eb111ef1",
+  "pins": {
+    "flac-extra": {"expected": {"trace_sha256": "16774a2a8f249e29c59683e2c077e0da5b7622c8f0bb10505f2c931aed3b7160"}},
+    "id3v1-plain": {"expected": {"trace_sha256": "14e09d1d46b5d679e84547c08a652c2926b17bdc0582500b67e9134d6453ac81"}},
+    "id3v1-track": {"expected": {"trace_sha256": "add21ddcf2f789c261e1c2c425cee2c614c8c3ca8756779a922bc162e2eccbe8"}},
+    "apev2": {"expected": {"trace_sha256": "2fab35b652fa6897880c2feae842a4c55b753a4154349629fb96ac536ccef952"}},
+    "flac-id3v2": {"expected": {"trace_sha256": "1fc0535e5493d9f4f20074fcc662a43c52755811267a4e8a4658e5138d5dbb5d"}},
+    "mp3-id3v2": {"expected": {"trace_sha256": "4d7b1046978aea5480775bcf5d7cfc993cf2fe22f1cb29ce01d74692efaad7e9"}},
+    "aac-id3v2": {"expected": {"trace_sha256": "321a78ad8f2f43f198addb478cc5bbc5dede7a745d77b96399d6b0be4cd80ead"}},
+    "ac3-id3v2": {"expected": {"trace_sha256": "ee05dad6961379922380be52104201a60c96c32b68a75c0eaa3af7798e11dc24"}},
+    "eac3-id3v2": {"expected": {"trace_sha256": "74585dab8c5a3f6ce85ba759382993caed76ce7c4efa6faa4c5af867e6eead88"}},
+    "flac-default.flac": {"expected": {"trace_sha256": "b1607f3411dbb56c5937760ed82825e6aa9df43a68208ed0af8d6c371a1d70a4"}},
+    "flac-small-blocks.flac": {"expected": {"trace_sha256": "670d4f792e3cf72ae65de17d70b0d8f350ef5619b16605a117130074f7d33b56"}},
+    "mp3-vbr-xing.mp3": {"expected": {"trace_sha256": "c5fcb0ab7cf5c951b8e755fdd9f77294b42466b56ad5743fcef4764abe582e89"}},
+    "mp3-cbr-info.mp3": {"expected": {"trace_sha256": "276002e39a21c723efb5db34b18ea0bdebcfaf2dfc5a264d4262a3dcda5fbb63"}},
+    "adts-51.aac": {"expected": {"trace_sha256": "a20430165d3ff17044b47915a508b256b9427394c2121fb3354ef29460ff923f"}},
+    "adts-lc.aac": {"expected": {"trace_sha256": "efef4e5f8dacebe53a3b7c664bba9fadbb71c3e94df90a6a108c623c63aa4474"}},
+    "ac3-stereo.ac3": {"expected": {"trace_sha256": "82d31770266efdbc05356bd4a1f03db20c1e1c1204c52a2726000c9233dca5de"}},
+    "ac3-51.ac3": {"expected": {"trace_sha256": "38ed6ae6e683d071a04199361b51e2df3040918a2a2f78402a784dda3e7c77d8"}},
+    "eac3-stereo.eac3": {"expected": {"trace_sha256": "aa7958a7f637c4addf249c68d66e957e07aff7fb7ed2447bc593ca4af4f59d83"}},
+    "eac3-51.eac3": {"expected": {"trace_sha256": "a75565c14241d6a9108510e4e9f915798b5e78d67fd96fcbb24aada0b39aa086"}},
+    "crafted-mp3-name-lame.mp3": {"expected": {"trace_sha256": "686bd6f86713028eb9665c0dedd75aec84982ff7de837ad74d2ccb7019b632b1"}},
+    "mp3-vbri": {"expected": {"trace_sha256": "3a61ec4bdbe03989d8834ec6a607b198eea73674aea1d7d5289a1bc6588d3b09"}},
+    "mp3-id3-utf16": {"expected": {"trace_sha256": "acf296421f0b89b14631daaa6ae3b17d97d28620b88e362e018889d920a1c932"}}
+  }
+}

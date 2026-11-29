@@ -1,0 +1,15 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "baeb6c5a40c5615c3d2af1952d6459bac7a2e11e70362df03c080ab485dc6d9e",
+  "pins": {
+    "mkv-selected-video": {"expected": {"packets": 9, "bytes": 4806, "digest": 6913200193987984265}},
+    "mkv-video-and-audio": {"expected": {"packets": 57, "bytes": 8874, "digest": 8661506969625446522}, "candidate_expected": {"packets": 57, "bytes": 8874, "digest": 18142133643900957989}},
+    "mkv-reordered-video": {"expected": {"packets": 13, "bytes": 1871, "digest": 17454669043508806917}, "candidate_expected": {"packets": 13, "bytes": 1871, "digest": 11610660818932009329}},
+    "mkv-switch-audio": {"expected": {"packets": 47, "bytes": 8043, "digest": 14356535813224844551}, "candidate_expected": {"packets": 47, "bytes": 8043, "digest": 6975992882751375453}},
+    "mp4-selected-video": {"expected": {"packets": 49, "bytes": 48961, "digest": 9862809373735154234}},
+    "mp4-selected-audio": {"expected": {"packets": 62, "bytes": 15652, "digest": 9040201106846934279}},
+    "mp4-selected-subtitle": {"expected": {"packets": 37, "bytes": 46172, "digest": 17244039992287110025}},
+    "ts-selected-video": {"expected": {"packets": 61, "bytes": 3192, "digest": 4789047872115163936}},
+    "ts-selected-audio": {"expected": {"packets": 7, "bytes": 8892, "digest": 15881103611432416112}}
+  }
+}

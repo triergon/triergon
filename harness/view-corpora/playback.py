@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from functools import cache
 from pathlib import Path
 
 
@@ -19,11 +20,22 @@ def inherited(manifest, feature):
         yield case, media
 
 
+@cache
+def prepared_inputs(root):
+    lines = (root / "harness/view-corpora/prepared-inputs.tsv").read_text().splitlines()
+    pins = dict(line.split("\t") for line in lines)
+    if len(pins) != len(lines):
+        raise ValueError("duplicate path in the prepared input inventory")
+    return pins
+
+
 def authored(root, path):
-    with path.open("rb") as stream:
-        pin = hashlib.file_digest(stream, "sha256").hexdigest()
-    return {"file": str(path.relative_to(root)), "sha256": pin,
-            "rights": "authored-synthetic"}
+    file = path.relative_to(root).as_posix()
+    pin = prepared_inputs(root).get(file) if file.startswith(".research/") else None
+    if pin is None:
+        with path.open("rb") as stream:
+            pin = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"file": file, "sha256": pin, "rights": "authored-synthetic"}
 
 
 def row(id, media, arguments):
@@ -316,9 +328,10 @@ def mp4_seek(root):
         media = authored(root, file)
         if file.parent == ranges / "mov":
             media.update(rights="fetched-not-redistributed", source=f"fate-suite/mov/{file.name}")
+        row = {"id": label, "profile": label, **media, "arguments": [mode, "1", str(stamp)]}
         if companion:
-            media["companions"] = [authored(root, file.with_name(file.name + ".native-seek"))]
-        return {"id": label, "profile": label, **media, "arguments": [mode, "1", str(stamp)]}
+            row["companions"] = [authored(root, file.with_name(file.name + ".native-seek"))]
+        return row
 
     def open_and_seek(file, label, seeks, demux=True):
         yield make(f"{label}-open", file, "open", 0)

@@ -15,13 +15,13 @@ def access(root):
         media = authored(root, path)
         if fetched:
             media["rights"] = "fetched-not-redistributed"
-            media["source"] = f"fate-suite/mov/{path.name}"
+        source = {"source": f"fate-suite/mov/{path.name}"} if fetched else {}
         label = path.stem.replace("_", "-")
         for index, specification in tracks:
             coding = specification.split("-")
             yield {"id": f"{mode}-{label}-{index}-{specification}",
                    "profile": f"{layout}-{specification}", **media,
-                   "arguments": [layout, str(index), *coding]}
+                   "arguments": [layout, str(index), *coding], **source}
 
     avc_aac = ((0, "h264"), (1, "aac"))
     hevc_aac = ((0, "hevc"), (1, "aac"))
@@ -96,7 +96,8 @@ def discovery(root):
     dvb = root / ".research/subtitle-corpus/dvb"
     yield row("matroska-dvb-source-dts",
               dvb / "research/mkv-bitmap-dvb-v1--valid-video-carrier.mkv", "full")
-    yield row("matroska-dvb-ancillary", dvb / "pages-ancillary.mkv", "full")
+    yield {"id": "matroska-dvb-ancillary", **authored(root, dvb / "pages-ancillary.mkv"),
+           "arguments": ["full"], "profile": "full"}
 
 
 def cases(root, load, feature):
