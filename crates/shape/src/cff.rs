@@ -171,48 +171,53 @@ impl<'a> Face<'a> {
     ///
     /// # Errors
     ///
-    /// `Policy` when the charstring's operators, or the charset an accented
-    /// glyph is looked up in, exceed `work`, or its subroutine calls nest deeper
+    /// `Policy` when the charstring or its charset or font dictionary lookup
+    /// exceeds `work`, or its subroutine calls nest deeper
     /// than the face's [`Limits`](triergon_font::Limits) depth.
     pub(crate) fn extents(
         &self,
         glyph: GlyphId,
         work: &mut WorkBudget,
     ) -> Result<Option<[i32; 4]>> {
-        let Some(program) = self.program(glyph.0) else {
-            return Ok(None);
-        };
-        let Some(charstring) = program.charstrings.get(u32::from(glyph.0)) else {
-            return Ok(None);
-        };
+        match self.draw(glyph.0, work) {
+            Ok(extents) => Ok(Some(extents)),
+            Err(Fault::Glyph) => Ok(None),
+            Err(Fault::Limit(error)) => Err(error),
+        }
+    }
+
+    fn draw(&self, glyph: u16, work: &mut WorkBudget) -> Step<[i32; 4]> {
+        let program = self.program(glyph, work)?;
+        let charstring = program
+            .charstrings
+            .get(u32::from(glyph))
+            .ok_or(Fault::Glyph)?;
         let mut run = Run {
             program: &program,
             work,
             depth: self.depth,
             bounds: None,
         };
-        match run.glyph(charstring, (0.0, 0.0), true) {
-            Ok(()) => Ok(Some(run.extents())),
-            Err(Fault::Glyph) => Ok(None),
-            Err(Fault::Limit(error)) => Err(error),
-        }
+        run.glyph(charstring, (0.0, 0.0), true)?;
+        Ok(run.extents())
     }
 
     /// The parts `glyph`'s charstring runs with: the face's, and the local
     /// subroutines and `vsindex` of its Private DICT.
-    fn program(&self, glyph: u16) -> Option<Program<'a>> {
+    fn program(&self, glyph: u16, work: &mut WorkBudget) -> Step<Program<'a>> {
         let private = match self.privates {
             Privates::One(private) => private,
             Privates::FdArray { select, fonts } => {
                 let fd = match select {
-                    Some(at) => fd_select(self.table, at, glyph, self.version.is_cff2())?,
+                    Some(at) => fd_select(self.table, at, glyph, self.version.is_cff2(), work)?,
                     None => 0,
                 };
-                dict_find(fonts.get(fd)?, 18)?
+                dict_find(fonts.get(fd).ok_or(Fault::Glyph)?, 18).ok_or(Fault::Glyph)?
             }
         };
-        let (local, vsindex) = Program::private(self.table, private, self.version.is_cff2())?;
-        Some(Program {
+        let (local, vsindex) =
+            Program::private(self.table, private, self.version.is_cff2()).ok_or(Fault::Glyph)?;
+        Ok(Program {
             version: self.version,
             charstrings: self.charstrings,
             global: self.global,
@@ -370,37 +375,44 @@ impl<'a> Program<'a> {
 
 /// The Font DICT FDSelect at `at` gives `glyph` (formats 0 and 3; 4 in
 /// CFF2).
-fn fd_select(table: &[u8], at: usize, glyph: u16, cff2: bool) -> Option<u32> {
-    // `at` lies inside the table, so the offsets below cannot overflow.
-    let data = table.get(at..)?;
-    let g = u32::from(glyph);
-    match *data.first()? {
-        0 => data.get(1 + usize::from(glyph)).map(|&fd| u32::from(fd)),
-        3 => {
-            let ranges = data
-                .get(3..)?
-                .chunks_exact(3)
-                .take(usize::from(u16_at(data, 1)?));
-            ranges.enumerate().find_map(|(i, range)| {
-                let first = u16::from_be_bytes([range[0], range[1]]);
-                let next = u16_at(data, 3 + 3 * i + 3)?;
-                (glyph >= first && glyph < next).then_some(u32::from(range[2]))
-            })
+fn fd_select(table: &[u8], at: usize, glyph: u16, cff2: bool, work: &mut WorkBudget) -> Step<u32> {
+    let data = table.get(at..).ok_or(Fault::Glyph)?;
+    let glyph = u32::from(glyph);
+    let (field, record) = match data.first() {
+        Some(0) => {
+            return data
+                .get(1 + glyph as usize)
+                .copied()
+                .map(u32::from)
+                .ok_or(Fault::Glyph);
         }
-        4 if cff2 => {
-            let ranges = data
-                .get(5..)?
-                .chunks_exact(6)
-                .take(u32_at(data, 1)? as usize);
-            ranges.enumerate().find_map(|(i, range)| {
-                let first = u32::from_be_bytes([range[0], range[1], range[2], range[3]]);
-                let next = u32_at(data, 5 + 6 * i + 6)?;
-                (g >= first && g < next)
-                    .then_some(u32::from(u16::from_be_bytes([range[4], range[5]])))
-            })
+        Some(3) => (2, 3),
+        Some(4) if cff2 => (4, 6),
+        _ => return Err(Fault::Glyph),
+    };
+    let number = |at| {
+        if field == 4 {
+            u32_at(data, at)
+        } else {
+            u16_at(data, at).map(u32::from)
         }
-        _ => None,
+    };
+    let count = number(1).ok_or(Fault::Glyph)? as usize;
+    let start = 1 + field;
+    for (i, range) in data[start..].chunks_exact(record).take(count).enumerate() {
+        charge(work)?;
+        let at = start + i * record;
+        let first = number(at).ok_or(Fault::Glyph)?;
+        let next = number(at + record).ok_or(Fault::Glyph)?;
+        if (first..next).contains(&glyph) {
+            return Ok(if field == 4 {
+                u32::from(u16::from_be_bytes([range[4], range[5]]))
+            } else {
+                u32::from(range[2])
+            });
+        }
     }
+    Err(Fault::Glyph)
 }
 
 /// A name-keyed CFF table's charset (TN 5176 §13), which maps glyphs to
@@ -936,7 +948,7 @@ impl<'a> Run<'_, 'a, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Index, table_extents};
+    use super::{Fault, Index, fd_select, table_extents};
     use triergon_core::{Error, WorkBudget};
 
     /// A CFF2 INDEX with one-byte offsets.
@@ -1193,6 +1205,26 @@ mod tests {
         let table = cff2(&[&[n(1); 40]], &[]);
         let result = table_extents(&table, true, 0, 16, &mut WorkBudget::new(10));
         assert!(matches!(result, Err(Error::Policy(_))));
+    }
+
+    #[test]
+    fn font_dictionary_selection_charges_each_range() {
+        let data = [3, 0, 2, 0, 0, 1, 0, 10, 2, 0, 20];
+        let mut limited = WorkBudget::new(1);
+        assert!(matches!(
+            fd_select(&data, 0, 15, false, &mut limited),
+            Err(Fault::Limit(Error::Policy("charstring work")))
+        ));
+        assert_eq!(limited.spent(), 1);
+        assert!(matches!(
+            fd_select(&data, 0, 15, false, &mut WorkBudget::new(2)),
+            Ok(2)
+        ));
+        let wide = [4, 0, 0, 0, 1, 0, 0, 0, 10, 1, 2, 0, 0, 0, 20];
+        assert!(matches!(
+            fd_select(&wide, 0, 15, true, &mut WorkBudget::new(1)),
+            Ok(258)
+        ));
     }
 
     #[test]
