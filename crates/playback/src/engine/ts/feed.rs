@@ -125,7 +125,7 @@ impl TsStepProjection for EngineStep {
         })
     }
     #[inline(always)]
-    fn packet(_: &mut (), packet: FeedPacket, clock: DemuxTimeView) -> Result<Self> {
+    fn packet((): &mut (), packet: FeedPacket, clock: DemuxTimeView) -> Result<Self> {
         let FeedPacket::Owned(packet) = packet else {
             return Err(Error::Invalid("compact TS payload polling required"));
         };
