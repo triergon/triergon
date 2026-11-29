@@ -27,8 +27,7 @@ impl Mapping {
         if channels > ChannelLayout::CAPACITY {
             return Err(DecodeError::Policy("more than 93 output channels"));
         }
-        // Each coded channel's output plane. Families 0 and 1 use the Vorbis order (one
-        // and two channels are the same in both), which FFmpeg reports in native order.
+        // Convert Vorbis-order mappings for families 0 and 1 to the plane layout.
         let (layout, plane) = match head.mapping_family {
             0 | 1 => vorbis_order(channels)
                 .and_then(native_order)

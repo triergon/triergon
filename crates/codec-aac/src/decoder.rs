@@ -335,7 +335,7 @@ pub(crate) struct Core {
     pub(crate) random: u32,
     extension: ExtensionMode,
     pce: Option<Pce>,
-    /// Keep slot order for planes (FFmpeg unspecified-order layouts).
+    /// Keep PCE element order for layouts without distinct speaker positions.
     plane_order: PlaneOrder,
     /// Coupling channel state (one per CCE tag)
     pub(crate) cce: Vec<Charged<Box<crate::cce::CceState>>>,
@@ -345,7 +345,7 @@ pub(crate) struct Core {
     pub(crate) budget: Budget,
     /// Charge of the output frame the last access unit sized.
     output_charge: Reservation,
-    /// Output samples (per channel) still to be dropped (FFmpeg skip_samples behaviour).
+    /// Leading output samples per channel still to discard.
     pub(crate) skip_samples: usize,
     pub(crate) extension_policy: ExtensionPolicy,
     pub(crate) priming_policy: crate::compat::ffmpeg::priming::Policy,
@@ -626,7 +626,6 @@ impl Core {
                 }
             }
         }
-        // stable sort by speaker id: FFmpeg native order
         if plane_order == PlaneOrder::Native {
             entries.sort_by_key(|plane| plane.speaker);
         }
@@ -687,7 +686,7 @@ impl Core {
     fn element_index(&self, kind: ElementId, tag: u8, occurrence: usize) -> Option<usize> {
         // map to a slot
         let slot = if self.configuration().channel_config != 0 {
-            // FFmpeg maps fixed configurations by element order, ignoring tags.
+            // Fixed layouts map consecutive elements of each kind by occurrence.
             let mut n = 0;
             let mut found = None;
             for (i, s) in self.slots.iter().enumerate() {
@@ -768,8 +767,8 @@ impl Core {
                         && !F::RAW
                         && self.policy == Policy::Reference
                     {
-                        // FFmpeg maps SCEs of a channel_configuration 2 stream to FL then FR
-                        // (probed); the CPE slot's channel o carries them.
+                        // Reference mode places the two SCEs in the front-left and
+                        // front-right outputs of the CPE slot.
                         if let Some(i) = self.element_index(ElementId::Cpe, 0, 0) {
                             self.elements[i].bs_tag = tag;
                             self.decode_sce(br, &cfg, i, o)?;
@@ -784,8 +783,7 @@ impl Core {
                         && !F::RAW
                         && self.policy == Policy::Reference
                     {
-                        // FFmpeg switches a channel_configuration 1 stream to stereo when a
-                        // CPE appears (probed).
+                        // Reference mode switches configuration 1 to stereo for a CPE.
                         self.switch_layout(
                             fixed_config_slots(2, FixedLayout::Adts(self.policy)),
                             self.plane_order,
@@ -975,13 +973,11 @@ impl Core {
     ) -> Result<()> {
         let frequency_index = self.configuration().frequency_index();
         let is_cpe = self.elements[ei].kind == ElementId::Cpe;
-        // A mono stream whose very first frame carries SBR is output as stereo (FFmpeg assumes
-        // HE-AAC v2 for implicitly signalled mono SBR).
+        // Implicit SBR in the first frame of a mono stream enables stereo output.
         let to_stereo =
             self.frames_out == 0 && !self.ps_active() && !is_cpe && self.slots.len() == 1;
         let channels = if to_stereo { 2 } else { self.layout.channels() };
         if !self.sbr_active() {
-            // implicit SBR signalling: FFmpeg switches the output to twice the core rate
             if SAMPLE_RATES[frequency_index] > 48000 {
                 self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
                 return Ok(());
@@ -1511,9 +1507,7 @@ fn skip_dse(br: &mut CachedBitReader<'_>, block_start: usize) {
     br.skip(count * 8);
 }
 
-/// Whether the EXT_FILL payload at `br` (`bits` bits after its extension type) carries a
-/// "libfaac <major>.<minor>" encoder signature. FFmpeg then skips the first 1024 output
-/// samples (faac's encoder delay); the decoder does the same for output parity.
+/// Whether the fill payload signals 1024 samples of encoder priming.
 fn has_libfaac_signature(br: &CachedBitReader<'_>, bits: usize) -> bool {
     let mut r = *br;
     r.skip(13);
@@ -1528,7 +1522,6 @@ fn has_libfaac_signature(br: &CachedBitReader<'_>, bits: usize) -> bool {
     is_libfaac_signature(&txt[..n])
 }
 
-/// sscanf("libfaac %d.%d") == 2 equivalent.
 fn is_libfaac_signature(t: &[u8]) -> bool {
     let Some(rest) = t.strip_prefix(b"libfaac") else {
         return false;

@@ -244,7 +244,7 @@ pub(super) struct SlotMatrix {
 
 /// One line of decorrelator state, kept over the whole stream.
 ///
-/// Observed behaviour, given by no available text. Each band of a layout owns one of 91
+/// Each band of a layout owns one of 91
 /// lines ([`layout`]); a frame reads its layout's lines as stored and writes back what it
 /// updates, and everything else keeps its value, lines the other layout left included. A
 /// registered change between 20 and 34 bands clears every line and the ducking state

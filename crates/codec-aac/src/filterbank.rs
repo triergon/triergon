@@ -72,7 +72,7 @@ pub(crate) struct Filterbank {
     tmp: Vec<f32>,
 }
 
-/// Output scaling: FFmpeg's float output is the ISO 16-bit PCM scale divided by 32768.
+/// Scales the 16-bit PCM domain to normalised floating-point samples.
 pub(crate) const OUT_SCALE: f64 = 1.0 / 32768.0;
 
 impl Filterbank {

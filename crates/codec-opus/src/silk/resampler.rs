@@ -1,9 +1,7 @@
 //! Resampling of the SILK output to 48 kHz.
 //!
-//! The resampler is not normative (RFC 6716 section 4.2.9). This one matches FFmpeg's Opus
-//! decoder (see RESAMPLER.md): an integer-ratio polyphase interpolator with a 16-tap
-//! Kaiser-windowed sinc (beta 9), primed at start with a few zero input samples, that only
-//! produces an output once its whole filter span of input is present. With less priming
+//! The integer-ratio polyphase interpolator uses a 16-tap Kaiser-windowed sinc and
+//! waits for its whole input span (see RESAMPLER.md). With less priming
 //! than half the filter span (8 kHz input) the first frame after a start comes out short,
 //! and [`Resampler::flush`] returns the held-back samples.
 
@@ -90,8 +88,8 @@ impl Resampler {
     }
 
     /// Emit the outputs still owed for the input so far, continuing the input by its mirror
-    /// image (the last sample repeated first), as FFmpeg's resampler does when flushed;
-    /// returns the samples written. The resampler then starts over.
+    /// image beginning with the last sample. Returns the samples written and resets the
+    /// resampler.
     pub(super) fn flush(&mut self, output: &mut [f32]) -> usize {
         self.compact();
         let owed = self.owed.min(output.len());

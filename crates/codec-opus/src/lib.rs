@@ -48,9 +48,9 @@ impl Default for Limits {
 /// An Opus decoder for one logical stream: a single Opus stream or a multistream
 /// (RFC 7845 section 5.1.1), decoding to 48 kHz.
 ///
-/// Output planes follow FFmpeg's channel order. The header's output gain is applied;
-/// its pre-skip is reported as the stream's start [`delay`](AudioDecoder::delay) for the
-/// consumer to discard, as containers may state it themselves.
+/// Mapped planes use the workspace's speaker order. The decoder applies the header's
+/// output gain and reports pre-skip as the stream's start [`delay`](AudioDecoder::delay)
+/// for the consumer to discard if the container has not already trimmed it.
 ///
 /// SILK output may lag its packet: after a start, the SILK resampler holds back up to
 /// 24 samples of the first narrowband frame and releases them ahead of the next frame

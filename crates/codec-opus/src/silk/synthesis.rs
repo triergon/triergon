@@ -24,7 +24,7 @@ pub(super) struct ChannelState {
     out: [f32; HISTORY + MAX_FRAME],
     /// Unclamped LPC synthesis output of the last `MAX_ORDER` samples, oldest first. All
     /// of them are kept whatever the current order, so that a switch to wideband
-    /// continues from the true signal history (as FFmpeg does).
+    /// continues from the full signal history.
     lpc: [f32; MAX_ORDER],
     prev_nlsf: Option<Nlsf>,
     prev_log_gain: i32,

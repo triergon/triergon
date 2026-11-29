@@ -258,7 +258,7 @@ enum Running {
     Off,
     /// A discontinuity cleared the frame, but the header remains valid.
     AwaitingFrame,
-    /// The last accepted frame can be synthesized or repeated.
+    /// The last accepted frame can be synthesised or repeated.
     On,
     /// An extension without the initial header has been skipped.
     AwaitingHeader,

@@ -171,7 +171,6 @@ struct SavedGrid {
     amp_res: bool,
 }
 
-/// Per-channel SBR data and state.
 /// Inverse filtering strength for a noise band.
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -195,9 +194,9 @@ impl InverseFilter {
     }
 }
 
+/// Per-channel SBR data and state.
 #[derive(Debug)]
-// The pinned 64-bit field order preserves HE-AAC instruction counts (+0.000%).
-// Pin the channel layout on 64-bit targets: moving the live grid fields added 0.251% instructions.
+// Grouping the live grid fields adds 0.251% instructions on HE-AAC stereo.
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Chan {
     analysis: qmf::Analysis,
@@ -210,7 +209,6 @@ pub(crate) struct Chan {
     y: BudgetVec<[Cpx; 64]>,
     /// sinusoid mapping of the last envelope of the previous frame (per subband - kx)
     s_index_prev: [bool; 64],
-    // Grouping the live fields in a Grid adds 0.251% instructions on HE-AAC stereo.
     num_env: usize,
     t_env: [usize; 6],
     num_noise: usize,
@@ -319,7 +317,7 @@ impl Chan {
         self.amp_res = grid.amp_res;
     }
 
-    /// Dequantizes this channel's envelope and noise energies.
+    /// Dequantises this channel's envelope and noise energies.
     fn dequantize(&mut self, ft: &FreqTables) {
         let alpha = if self.amp_res { 1.0f32 } else { 0.5 };
         for e in 0..self.num_env {
@@ -841,10 +839,8 @@ impl Sbr {
                     }
                     self.ps.apply(stereo, &mut self.x);
                     if !ready {
-                        // without its SBR element the frame's PS output above kx is zero,
-                        // the decorrelated signal of earlier frames included (observed
-                        // behaviour: probes o00, o31, o32 in
-                        // harness/codecs/aac/ps/signal/open, all with kx = 32)
+                        // Without SBR data, mute the PS output above kx, including the
+                        // decorrelator's carry from earlier frames.
                         for row in self.x[..32].iter_mut().chain(stereo.right[..32].iter_mut()) {
                             row[kx..].fill(Cpx::default());
                         }
@@ -876,7 +872,7 @@ impl Sbr {
     }
 }
 
-/// Analyzes the core PCM into the QMF low bands and bounds the available history.
+/// Analyses the core PCM into the QMF low bands and bounds the available history.
 #[inline]
 fn analyse_core(ch: &mut Chan, input: &[f32], kx: usize, qmf: &mut Modulation) {
     // QMF analysis of the core output (float scale -> 16-bit domain)
@@ -1211,7 +1207,7 @@ fn parse_noise(
     Ok(())
 }
 
-/// Dequantizes the level and balance into a pair's envelope and noise energies.
+/// Dequantises the level and balance into a pair's envelope and noise energies.
 fn dequantize_pair(c0: &mut Chan, c1: &mut Chan, ft: &FreqTables) {
     let alpha = if c0.amp_res { 1.0f32 } else { 0.5 };
     let pan = if c0.amp_res { 12.0f32 } else { 24.0 };
