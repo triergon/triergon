@@ -13,6 +13,7 @@ use crate::{
     },
     fields,
     movie::{EntryLayout, SampleDescription, TrackHeader},
+    quicktime::{WaveChild, WaveFields},
     table::SampleTable,
 };
 use std::sync::atomic::AtomicBool;
@@ -117,9 +118,7 @@ impl EncodedStream {
 struct Wave {
     raw: BoxView,
     children: Option<BoxChildren>,
-    format: Option<BoxView>,
-    marker: Option<BoxView>,
-    terminator: Option<BoxView>,
+    fields: WaveFields,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,18 +442,14 @@ impl<'a> EncodedStreamJob<'a> {
             && self.wave_fields.is_some()
             && self.kind == EncodedEntryKind::Aac
         {
-            if let Some(report) = &mut self.wave_source {
-                report.configuration_count = report
-                    .configuration_count
-                    .checked_add(1)
-                    .ok_or(Error::Overflow)?;
-                if self.configuration.is_some() {
-                    report.fault(
-                        Error::Unsupported("encoded duplicate configuration box"),
-                        raw.clone(),
-                        report.child_count,
-                    )?;
-                }
+            if let Some(report) = &mut self.wave_source
+                && self.configuration.is_some()
+            {
+                report.fault(
+                    Error::Unsupported("encoded duplicate configuration box"),
+                    raw.clone(),
+                    report.child_count,
+                )?;
             }
             let at = usize::from(raw.header().header_size);
             let bytes = raw.bytes().slice(at..raw.bytes().len())?;
@@ -566,7 +561,7 @@ impl<'a> EncodedStreamJob<'a> {
                         } else {
                             0
                         };
-                        if w.terminator.is_some() {
+                        if w.fields.terminator {
                             let error = Error::Invalid("encoded wave child after terminator");
                             if let Some(report) = &mut self.wave_source {
                                 report.fault(error, raw.clone(), ordinal)?;
@@ -574,12 +569,10 @@ impl<'a> EncodedStreamJob<'a> {
                                 return Err(error);
                             }
                         }
-                        match raw.header().kind {
-                            x if x == *b"frma" => {
-                                if raw.payload().len() != 4 {
-                                    return Err(Error::Truncated);
-                                }
-                                if w.format.is_some() {
+                        match WaveChild::read(&raw) {
+                            WaveChild::Format(format) => {
+                                let format = format.ok_or(Error::Truncated)?;
+                                if w.fields.format {
                                     let e = Error::Invalid("encoded duplicate wave format");
                                     if let Some(r) = &mut self.wave_source {
                                         r.fault(e, raw.clone(), ordinal)?;
@@ -587,7 +580,7 @@ impl<'a> EncodedStreamJob<'a> {
                                         return Err(e);
                                     }
                                 }
-                                if raw.payload() != b"mp4a" {
+                                if format != *b"mp4a" {
                                     let e = Error::Unsupported(
                                         "encoded wave format conflicts with entry",
                                     );
@@ -597,35 +590,28 @@ impl<'a> EncodedStreamJob<'a> {
                                         return Err(e);
                                     }
                                 }
-                                if let Some(r) = &mut self.wave_source {
-                                    r.format_count =
-                                        r.format_count.checked_add(1).ok_or(Error::Overflow)?;
-                                    if r.format.is_none() {
-                                        r.format = Some(raw.clone());
-                                    }
+                                if let Some(r) = &mut self.wave_source
+                                    && r.format.is_none()
+                                {
+                                    r.format = Some(raw);
                                 }
-                                if w.format.is_none() {
-                                    w.format = Some(raw);
-                                }
+                                w.fields.format = true;
                             }
-                            x if x == *b"mp4a" => {
-                                if w.marker.is_some() {
+                            WaveChild::Marker { zero } => {
+                                if w.fields.marker {
                                     return Err(Error::Invalid(
                                         "encoded duplicate wave mp4a marker",
                                     ));
                                 }
-                                if raw.payload() != [0; 4] {
+                                if !zero {
                                     return Err(Error::Unsupported(
                                         "encoded wave mp4a marker profile",
                                     ));
                                 }
-                                if let Some(r) = &mut self.wave_source {
-                                    r.marker = Some(raw.clone());
-                                }
-                                w.marker = Some(raw);
+                                w.fields.marker = true;
                             }
-                            [0, 0, 0, 0] => {
-                                if !raw.payload().is_empty() {
+                            WaveChild::Terminator { empty } => {
+                                if !empty {
                                     let e = Error::Invalid("encoded wave terminator data");
                                     if let Some(r) = &mut self.wave_source {
                                         r.fault(e, raw.clone(), ordinal)?;
@@ -638,22 +624,24 @@ impl<'a> EncodedStreamJob<'a> {
                                 {
                                     r.terminator = Some(raw.clone());
                                 }
-                                w.terminator = Some(raw);
+                                w.fields.terminator = true;
                             }
-                            x if x == self.config_kind => self.accept_configuration(raw)?,
-                            x if x == *b"wave" => {
+                            WaveChild::Other(kind) if kind == self.config_kind => {
+                                self.accept_configuration(raw)?;
+                            }
+                            WaveChild::Other(kind) if kind == *b"wave" => {
                                 return Err(Error::Unsupported("encoded nested wave box"));
                             }
-                            _ => {}
+                            WaveChild::Other(_) => {}
                         }
                     }
                     Next::End => {
                         // QuickTime recommends a format atom. Range playback requires it.
-                        if w.terminator.is_none()
+                        if !w.fields.terminator
                             || (self.sound_source.is_some()
-                                && (w.marker.is_none()
+                                && (!w.fields.marker
                                     || (self.view == DescriptionView::RangePlayback
-                                        && w.format.is_none())))
+                                        && !w.fields.format)))
                         {
                             let error = Error::Unsupported("encoded incomplete mp4a wave context");
                             if let Some(report) = &mut self.wave_source {
@@ -710,9 +698,7 @@ impl<'a> EncodedStreamJob<'a> {
                             self.wave_fields = Some(Wave {
                                 raw,
                                 children: Some(nested),
-                                format: None,
-                                marker: None,
-                                terminator: None,
+                                fields: WaveFields::default(),
                             });
                         } else if raw.header().kind == *b"wave"
                             && self.view == DescriptionView::RangePlayback

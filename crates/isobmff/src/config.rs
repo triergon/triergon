@@ -5,6 +5,7 @@ use crate::{
     boxes::{BoxChildren, BoxView},
     fields,
     movie::{EntryLayout, SampleDescription},
+    quicktime::{WaveChild, WaveFields},
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Bytes, Error, Result, WorkBudget};
@@ -424,7 +425,7 @@ struct EsdsDescriptionWalk {
     wave: Option<BoxChildren>,
     seen_wave: bool,
     quicktime_extended_sound: bool,
-    wave_fields: AacWaveFields,
+    wave_fields: WaveFields,
     scanned: bool,
     limits: ConfigurationLimits,
     inspected_boxes: u32,
@@ -488,7 +489,7 @@ impl EsdsDescriptionWalk {
             wave: None,
             seen_wave: false,
             quicktime_extended_sound,
-            wave_fields: AacWaveFields::default(),
+            wave_fields: WaveFields::default(),
             scanned: false,
             limits,
             inspected_boxes: 0,
@@ -656,38 +657,31 @@ pub(crate) fn check_configuration_size(raw: &BoxView, limits: ConfigurationLimit
     Ok(())
 }
 
-#[derive(Debug, Default)]
-struct AacWaveFields {
-    format: bool,
-    marker: bool,
-    terminator: bool,
-}
-
-impl AacWaveFields {
+impl WaveFields {
     fn inspect(&mut self, raw: &BoxView) -> Result<()> {
         if self.terminator {
             return Err(Error::Invalid("AAC wave child after terminator"));
         }
-        match &raw.header().kind {
-            b"frma" => {
-                if self.format || raw.payload() != b"mp4a" {
+        match WaveChild::read(raw) {
+            WaveChild::Format(format) => {
+                if self.format || format != Some(*b"mp4a") {
                     return Err(Error::Invalid("AAC wave format"));
                 }
                 self.format = true;
             }
-            b"mp4a" => {
-                if self.marker || raw.payload() != [0; 4] {
+            WaveChild::Marker { zero } => {
+                if self.marker || !zero {
                     return Err(Error::Invalid("AAC wave marker"));
                 }
                 self.marker = true;
             }
-            [0, 0, 0, 0] => {
-                if !raw.payload().is_empty() {
+            WaveChild::Terminator { empty } => {
+                if !empty {
                     return Err(Error::Invalid("AAC wave terminator data"));
                 }
                 self.terminator = true;
             }
-            _ => {}
+            WaveChild::Other(_) => {}
         }
         Ok(())
     }

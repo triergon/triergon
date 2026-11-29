@@ -102,6 +102,36 @@ pub(crate) fn sound_v2_extensions(entry: &SampleDescription) -> Result<usize> {
     Ok(offset)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WaveChild {
+    Format(Option<[u8; 4]>),
+    Marker { zero: bool },
+    Terminator { empty: bool },
+    Other([u8; 4]),
+}
+
+impl WaveChild {
+    pub(crate) fn read(raw: &BoxView) -> Self {
+        match raw.header().kind {
+            kind if kind == *b"frma" => Self::Format(raw.payload().try_into().ok()),
+            kind if kind == *b"mp4a" => Self::Marker {
+                zero: raw.payload() == [0; 4],
+            },
+            [0, 0, 0, 0] => Self::Terminator {
+                empty: raw.payload().is_empty(),
+            },
+            kind => Self::Other(kind),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WaveFields {
+    pub(crate) format: bool,
+    pub(crate) marker: bool,
+    pub(crate) terminator: bool,
+}
+
 /// A PCM sample format that [`PcmLayout`] supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PcmEncoding {
