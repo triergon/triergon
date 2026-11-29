@@ -58,7 +58,6 @@ pub(crate) struct Workspace {
     synthesis: Synthesis,
     /// Normalised shapes, then spectra, of both channels (`MAX_FRAME` each).
     shapes: [f32; 2 * MAX_FRAME],
-    spectrum: [f32; 2 * MAX_FRAME],
     norm: [f32; 2 * NORM_LEN],
 }
 
@@ -68,7 +67,6 @@ impl Workspace {
         Ok(Workspace {
             synthesis: Synthesis::new(budget)?,
             shapes: [0.0; 2 * MAX_FRAME],
-            spectrum: [0.0; 2 * MAX_FRAME],
             norm: [0.0; 2 * NORM_LEN],
         })
     }
@@ -279,7 +277,7 @@ impl CeltDecoder {
         collapse
     }
 
-    /// Scale the shapes by the band amplitudes into `work.spectrum`, matching the coded
+    /// Scale the shapes by the band amplitudes in `work.shapes`, matching the coded
     /// channels to the output channels.
     fn denormalise(&self, layout: FrameLayout, silence: bool, work: &mut Workspace) {
         let FrameLayout {
@@ -294,20 +292,19 @@ impl CeltDecoder {
             if !silence {
                 energy::amplitudes(&self.energy[ch], start..end, &mut amplitude);
             }
-            let shape = &work.shapes[ch * MAX_FRAME..ch * MAX_FRAME + n];
-            let spectrum = &mut work.spectrum[ch * MAX_FRAME..ch * MAX_FRAME + n];
+            let spectrum = &mut work.shapes[ch * MAX_FRAME..ch * MAX_FRAME + n];
             // The coded bands are written below; only the bins outside them are cleared.
             spectrum[..EBANDS[start] << lm].fill(0.0);
             spectrum[EBANDS[end] << lm..].fill(0.0);
             for band in start..end {
                 let range = EBANDS[band] << lm..EBANDS[band + 1] << lm;
                 let gain = amplitude[band] * SIGNAL_SCALE;
-                for (f, &v) in spectrum[range.clone()].iter_mut().zip(&shape[range]) {
-                    *f = v * gain;
+                for bin in &mut spectrum[range] {
+                    *bin *= gain;
                 }
             }
         }
-        let (left, right) = work.spectrum.split_at_mut(MAX_FRAME);
+        let (left, right) = work.shapes.split_at_mut(MAX_FRAME);
         match (self.channels, coded_channels) {
             (2, 1) => right[..n].copy_from_slice(&left[..n]),
             (1, 2) => {
@@ -319,7 +316,7 @@ impl CeltDecoder {
         }
     }
 
-    /// Inverse transform, post-filter and de-emphasis (unless deferred) of `work.spectrum`
+    /// Inverse transform, post-filter and de-emphasis (unless deferred) of `work.shapes`
     /// into `out`; `pitch` is this frame's post-filter, which fades in after the first
     /// short block.
     fn synthesize(
@@ -339,7 +336,7 @@ impl CeltDecoder {
         for ch in 0..self.channels {
             let history = &mut self.history[ch];
             history.copy_within(n.., 0);
-            let spectrum = &work.spectrum[ch * MAX_FRAME..ch * MAX_FRAME + n];
+            let spectrum = &work.shapes[ch * MAX_FRAME..ch * MAX_FRAME + n];
             work.synthesis.inverse(
                 spectrum,
                 blocks,
