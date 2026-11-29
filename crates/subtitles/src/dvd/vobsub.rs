@@ -93,7 +93,7 @@ fn classify(line: &[u8]) -> Result<Line<'_>> {
         };
         let index = Scanner(rest)
             .word(b"index:")
-            .and_then(|mut s| s.number())
+            .and_then(|mut s| s.digits(10))
             .map(|n| u8::try_from(n).map_err(|_| Error::Invalid("VobSub track index")))
             .transpose()?;
         let language = language.trim_ascii();
@@ -112,7 +112,7 @@ fn classify(line: &[u8]) -> Result<Line<'_>> {
         let filepos = scanner
             .word(b",")
             .and_then(|s| s.word(b"filepos:"))
-            .and_then(|mut s| s.hex())
+            .and_then(|mut s| s.digits(16))
             .ok_or(Error::Invalid("VobSub file position"))?;
         return Ok(Line::Timestamp {
             milliseconds,
@@ -148,29 +148,19 @@ impl<'a> Scanner<'a> {
 
     fn digits(&mut self, radix: u32) -> Option<u64> {
         self.space();
-        let length = self
-            .0
-            .iter()
-            .take_while(|b| char::from(**b).is_digit(radix))
-            .count();
-        let (digits, rest) = self.0.split_at(length);
+        let (&first, rest) = self.0.split_first()?;
+        let mut value = u64::from(char::from(first).to_digit(radix)?);
         self.0 = rest;
-        digits
-            .iter()
-            .try_fold(0_u64, |value, &digit| {
-                value
-                    .checked_mul(u64::from(radix))?
-                    .checked_add(u64::from(char::from(digit).to_digit(radix)?))
-            })
-            .filter(|_| length != 0)
-    }
-
-    fn number(&mut self) -> Option<u64> {
-        self.digits(10)
-    }
-
-    fn hex(&mut self) -> Option<u64> {
-        self.digits(16)
+        while let Some((&byte, rest)) = self.0.split_first() {
+            let Some(digit) = char::from(byte).to_digit(radix) else {
+                break;
+            };
+            value = value
+                .checked_mul(u64::from(radix))?
+                .checked_add(u64::from(digit))?;
+            self.0 = rest;
+        }
+        Some(value)
     }
 
     /// `H:M:S:ms` in milliseconds; each field any number of digits.
@@ -180,7 +170,7 @@ impl<'a> Scanner<'a> {
             if i != 0 && !self.literal(b":") {
                 return None;
             }
-            let field = i64::try_from(self.number()?).ok()?;
+            let field = i64::try_from(self.digits(10)?).ok()?;
             total = total.checked_add(field.checked_mul(scale)?)?;
         }
         Some(total)
