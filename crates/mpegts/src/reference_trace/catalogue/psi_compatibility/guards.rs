@@ -1,8 +1,8 @@
 use super::*;
 use crate::SourceEpochs;
 use crate::psi::PMT_PROGRAM_IDENTITY;
-use crate::stream::TransportStream;
-use triergon_core::{InputWindow, SourceCapabilities, Step};
+use crate::stream::test_source;
+use triergon_core::SourceCapabilities;
 const BAD_DESC: &[u8] = include_bytes!("../../../../tests/data/pmt-descriptor-overrun.ts");
 const BAD_NUMBER: &[u8] = include_bytes!("../../../../tests/data/pmt-multi-section-forbidden.ts");
 const PARTIAL_PAT: &[u8] = include_bytes!("../../../../tests/data/pat-incomplete-version.ts");
@@ -16,76 +16,20 @@ struct SourceRun {
     input: InputCursor,
 }
 fn source(data: &[u8], budget: &Budget) -> SourceRun {
-    let mut input = InputCursor::new(
-        budget,
-        SourceId(1),
-        SourceCapabilities {
-            length: Some(data.len() as u64),
-            random_access: false,
-        },
-        4096,
-    )
-    .unwrap();
-    let mut stream = TransportStream::new(
-        budget.clone(),
-        PacketFormat::Ts188,
-        ParseLimits::default(),
-        1,
-    )
-    .unwrap();
-    let cancel = AtomicBool::new(false);
+    let run = test_source::record(data, budget, PacketFormat::Ts188, Some(data.len() as u64));
     let mut items = Vec::new();
     let mut end = None;
-    for _ in 0..500_000 {
-        match stream
-            .poll(&mut input, &mut WorkBudget::new(17), &cancel)
-            .unwrap()
-        {
-            Step::Ready(event) => {
-                let context = SourceContext {
-                    source_event_ordinal: items.len() as u64,
-                    epochs: stream.source_epochs(),
-                    byte_run_epoch: None,
-                };
-                let done = matches!(event, TraceEvent::Finished);
-                items.push(Item { event, context });
-                if done {
-                    return SourceRun {
-                        items,
-                        end: end.unwrap(),
-                        input,
-                    };
-                }
-            }
-            Step::Yield => {}
-            Step::NeedInput(r) => {
-                let at = usize::try_from(r.offset).unwrap();
-                if at == data.len() {
-                    input.finish(r.source, r.token).unwrap();
-                } else {
-                    let limit = data.len().min(at + r.maximum.min(7));
-                    input
-                        .provide(
-                            &InputWindow::new(
-                                r.source,
-                                r.token,
-                                r.offset,
-                                Bytes::copy_from_slice(budget, &data[at..limit]).unwrap(),
-                            )
-                            .unwrap(),
-                        )
-                        .unwrap();
-                }
-            }
-            Step::End(_) => {
-                end = stream
-                    .media_entity_end(&mut input, &mut WorkBudget::new(1), &cancel)
-                    .unwrap();
-                stream.end_of_source().unwrap();
-            }
+    for record in run.items {
+        match record {
+            test_source::Item::Event(event, context, _) => items.push(Item { event, context }),
+            test_source::Item::End(witness) => end = Some(witness),
         }
     }
-    panic!("source guard fixture did not terminate")
+    SourceRun {
+        items,
+        end: end.unwrap(),
+        input: run.input,
+    }
 }
 fn view(budget: &Budget, policies: PsiCompatibilityPolicies) -> Catalogue {
     let mut v = Catalogue::new(budget.clone(), ParseLimits::default(), 1).unwrap();

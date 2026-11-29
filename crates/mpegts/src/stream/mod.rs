@@ -377,4 +377,6 @@ impl TransportStream {
 }
 
 #[cfg(test)]
+pub(crate) mod test_source;
+#[cfg(test)]
 mod tests;

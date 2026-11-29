@@ -2,6 +2,7 @@ use super::*;
 use crate::SourceEpochs;
 use crate::compat::pes::PacketCompletion;
 use crate::stream::TransportStream;
+use crate::stream::test_source::{Item, Run, new_source, record};
 use triergon_core::{InputRequest, InputWindow, SourceCapabilities, SourceFailure};
 const BAD_CRC: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -15,93 +16,12 @@ const INACTIVE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/data/psi-pending-not-current.ts"
 ));
-#[expect(
-    clippy::large_enum_variant,
-    reason = "test recorder retains the original inline owned source event; no extra boxed allocation"
-)]
-enum Item {
-    Event(TraceEvent, SourceContext, TraceOrigin),
-    End(MediaEntityEnd),
-}
-struct Run {
-    items: Vec<Item>,
-    input: InputCursor,
-}
 fn source(data: &[u8], budget: &Budget) -> Run {
     source_in_format(data, budget, PacketFormat::Ts188)
 }
-fn new_source(
-    budget: &Budget,
-    format: PacketFormat,
-    length: Option<u64>,
-) -> (TransportStream, InputCursor) {
-    let input = InputCursor::new(
-        budget,
-        SourceId(1),
-        SourceCapabilities {
-            length,
-            random_access: false,
-        },
-        4096,
-    )
-    .unwrap();
-    let stream = TransportStream::new(budget.clone(), format, ParseLimits::default(), 1).unwrap();
-    (stream, input)
-}
+
 fn source_in_format(data: &[u8], budget: &Budget, format: PacketFormat) -> Run {
-    let (mut stream, mut input) = new_source(budget, format, None);
-    let cancel = AtomicBool::new(false);
-    let mut ordinal = 0;
-    let mut items = Vec::new();
-    for _ in 0..500_000 {
-        match stream
-            .poll_observed(&mut input, &mut WorkBudget::new(17), &cancel)
-            .unwrap()
-        {
-            Step::Ready(event) => {
-                let finished = matches!(event.event(), TraceEvent::Finished);
-                let context = SourceContext {
-                    source_event_ordinal: ordinal,
-                    epochs: stream.source_epochs(),
-                    byte_run_epoch: None,
-                };
-                ordinal += 1;
-                items.push(Item::Event(event.event, context, event.origin));
-                if finished {
-                    return Run { items, input };
-                }
-            }
-            Step::Yield => {}
-            Step::NeedInput(r) => {
-                let at = usize::try_from(r.offset).unwrap();
-                if at == data.len() {
-                    input.finish(r.source, r.token).unwrap();
-                } else {
-                    let end = data.len().min(at + r.maximum.min(7));
-                    input
-                        .provide(
-                            &InputWindow::new(
-                                r.source,
-                                r.token,
-                                r.offset,
-                                Bytes::copy_from_slice(budget, &data[at..end]).unwrap(),
-                            )
-                            .unwrap(),
-                        )
-                        .unwrap();
-                }
-            }
-            Step::End(_) => {
-                let end = stream
-                    .media_entity_end(&mut input, &mut WorkBudget::new(1), &cancel)
-                    .unwrap()
-                    .unwrap();
-                items.push(Item::End(end));
-                stream.end_of_source().unwrap();
-            }
-        }
-    }
-    panic!("bounded source guard did not finish")
+    record(data, budget, format, None)
 }
 fn view(b: &Budget) -> PacketCompletion {
     PacketCompletion::new(b.clone(), ParseLimits::default(), 1).unwrap()
