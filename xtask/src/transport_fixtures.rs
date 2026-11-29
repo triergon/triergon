@@ -78,6 +78,7 @@ const SOURCES: [(&str, &str); 9] = [
 pub fn source_inputs() -> Vec<String> {
     [
         "xtask/src/transport_fixtures.rs",
+        "xtask/src/fixtures/ts.rs",
         "harness/features/mpegts-access-units/contract.json",
         "harness/features/mpegts-access-units/corpus.json",
     ]

@@ -526,6 +526,7 @@ pub(super) fn candidate_graph(root: &Path, name: &str) -> R<Value> {
             "harness/ts_descriptor_oracle.py",
             "harness/ts_packet_oracle.py",
             "harness/ts_time_oracle.py",
+            "xtask/src/fixtures/ts.rs",
             "xtask/src/transport_views/catalogue.rs",
             "xtask/src/transport_views/mux.rs",
             "xtask/src/transport_views/packets.rs",
