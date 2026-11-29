@@ -41,125 +41,95 @@ fn step_view(
     work: &mut WorkBudget,
     cancel: &AtomicBool,
 ) -> Result<(String, Option<InputRequest>, bool)> {
-    if compact {
+    let progress = if compact {
         match reader.step_typed_compact(work, cancel)? {
-            CompactEnvelopeProgress::Header(header) => {
-                assert_eq!(header.generation, reader.generation());
-                reader.admit_typed_leaf(header, None, false)?;
-                Ok((
-                    format!(
-                        "admit {} {:?} {} {}",
-                        header.id, header.size, header.start, header.data
-                    ),
-                    None,
-                    false,
-                ))
+            CompactEnvelopeProgress::Header(header) => EnvelopeProgress::Header(header),
+            CompactEnvelopeProgress::Step(ParseStep::Event(event)) => {
+                let event = match event {
+                    CompactElementEvent::Leaf(header) => ElementEvent::Leaf {
+                        header,
+                        data: reader.take_compact_leaf(header)?,
+                    },
+                    CompactElementEvent::Start(header) => ElementEvent::Start(header),
+                    CompactElementEvent::Skipped(header) => ElementEvent::Skipped(header),
+                    CompactElementEvent::End {
+                        id,
+                        offset,
+                        generation,
+                    } => ElementEvent::End {
+                        id,
+                        offset,
+                        generation,
+                    },
+                };
+                EnvelopeProgress::Step(ParseStep::Event(event))
             }
-            CompactEnvelopeProgress::Step(step) => match step {
-                ParseStep::Event(CompactElementEvent::Leaf(header)) => {
-                    let data = reader.take_compact_leaf(header)?;
-                    Ok((leaf_view(header, data), None, false))
-                }
-                ParseStep::Event(CompactElementEvent::Start(header)) => {
-                    assert_eq!(header.generation, reader.generation());
-                    Ok((
-                        format!(
-                            "start {} {:?} {} {}",
-                            header.id, header.size, header.start, header.data
-                        ),
-                        None,
-                        false,
-                    ))
-                }
-                ParseStep::Event(CompactElementEvent::Skipped(header)) => Ok((
-                    format!(
-                        "skip {} {:?} {} {}",
-                        header.id, header.size, header.start, header.data
-                    ),
-                    None,
-                    false,
-                )),
-                ParseStep::Event(CompactElementEvent::End {
-                    id,
-                    offset,
-                    generation,
-                }) => {
-                    assert_eq!(generation, reader.generation());
-                    Ok((format!("end {id} {offset}"), None, false))
-                }
-                ParseStep::NeedInput(request) => Ok((
-                    format!("input {} {}", request.offset, request.maximum),
-                    Some(request),
-                    false,
-                )),
-                ParseStep::Yield => Ok(("yield".into(), None, false)),
-                ParseStep::Backpressure {
-                    requested,
-                    available,
-                } => Ok((format!("pressure {requested} {available}"), None, false)),
-                ParseStep::Finished => Ok(("finished".into(), None, true)),
-            },
+            CompactEnvelopeProgress::Step(wait) => {
+                EnvelopeProgress::Step(crate::step::pending(wait)?)
+            }
         }
     } else {
-        match reader.step_typed_envelope(work, cancel)? {
-            EnvelopeProgress::Header(header) => {
+        reader.step_typed_envelope(work, cancel)?
+    };
+    match progress {
+        EnvelopeProgress::Header(header) => {
+            assert_eq!(header.generation, reader.generation());
+            reader.admit_typed_leaf(header, None, false)?;
+            Ok((
+                format!(
+                    "admit {} {:?} {} {}",
+                    header.id, header.size, header.start, header.data
+                ),
+                None,
+                false,
+            ))
+        }
+        EnvelopeProgress::Step(step) => match step {
+            ParseStep::Event(ElementEvent::Leaf { header, data }) => {
+                Ok((leaf_view(header, data), None, false))
+            }
+            ParseStep::Event(ElementEvent::Start(header)) => {
                 assert_eq!(header.generation, reader.generation());
-                reader.admit_typed_leaf(header, None, false)?;
                 Ok((
                     format!(
-                        "admit {} {:?} {} {}",
+                        "start {} {:?} {} {}",
                         header.id, header.size, header.start, header.data
                     ),
                     None,
                     false,
                 ))
             }
-            EnvelopeProgress::Step(step) => match step {
-                ParseStep::Event(ElementEvent::Leaf { header, data }) => {
-                    Ok((leaf_view(header, data), None, false))
-                }
-                ParseStep::Event(ElementEvent::Start(header)) => {
-                    assert_eq!(header.generation, reader.generation());
-                    Ok((
-                        format!(
-                            "start {} {:?} {} {}",
-                            header.id, header.size, header.start, header.data
-                        ),
-                        None,
-                        false,
-                    ))
-                }
-                ParseStep::Event(ElementEvent::Skipped(header)) => Ok((
-                    format!(
-                        "skip {} {:?} {} {}",
-                        header.id, header.size, header.start, header.data
-                    ),
-                    None,
-                    false,
-                )),
-                ParseStep::Event(ElementEvent::End {
-                    id,
-                    offset,
-                    generation,
-                }) => {
-                    assert_eq!(generation, reader.generation());
-                    Ok((format!("end {id} {offset}"), None, false))
-                }
-                ParseStep::NeedInput(request) => Ok((
-                    format!("input {} {}", request.offset, request.maximum),
-                    Some(request),
-                    false,
-                )),
-                ParseStep::Yield => Ok(("yield".into(), None, false)),
-                ParseStep::Backpressure {
-                    requested,
-                    available,
-                } => Ok((format!("pressure {requested} {available}"), None, false)),
-                ParseStep::Finished => Ok(("finished".into(), None, true)),
-            },
-        }
+            ParseStep::Event(ElementEvent::Skipped(header)) => Ok((
+                format!(
+                    "skip {} {:?} {} {}",
+                    header.id, header.size, header.start, header.data
+                ),
+                None,
+                false,
+            )),
+            ParseStep::Event(ElementEvent::End {
+                id,
+                offset,
+                generation,
+            }) => {
+                assert_eq!(generation, reader.generation());
+                Ok((format!("end {id} {offset}"), None, false))
+            }
+            ParseStep::NeedInput(request) => Ok((
+                format!("input {} {}", request.offset, request.maximum),
+                Some(request),
+                false,
+            )),
+            ParseStep::Yield => Ok(("yield".into(), None, false)),
+            ParseStep::Backpressure {
+                requested,
+                available,
+            } => Ok((format!("pressure {requested} {available}"), None, false)),
+            ParseStep::Finished => Ok(("finished".into(), None, true)),
+        },
     }
 }
+
 fn trace(
     compact: bool,
     quantum: u64,

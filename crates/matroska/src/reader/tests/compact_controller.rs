@@ -6,31 +6,7 @@ use crate::test_kit;
 
 fn admitted_body(pool: &Budget) -> Reader {
     let mut reader = test_kit::reader(pool, SourceId(3013), None, true, 32);
-    let request = reader.request();
-    reader
-        .stream
-        .envelope
-        .range_input()
-        .provide_inline(
-            request.source,
-            request.token,
-            0,
-            &[0x1a, 0x45, 0xdf, 0xa3, 0x83],
-        )
-        .unwrap();
-    let result = reader
-        .stream
-        .envelope
-        .step_typed_compact(&mut WorkBudget::new(64), &AtomicBool::new(false))
-        .unwrap();
-    let CompactEnvelopeProgress::Header(header) = result else {
-        panic!("missing exact admission {result:?}")
-    };
-    reader
-        .stream
-        .envelope
-        .admit_typed_leaf(header, None, false)
-        .unwrap();
+    super::admit_inline_ebml(&mut reader);
     let request = reader.request();
     reader
         .stream

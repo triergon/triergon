@@ -15,7 +15,7 @@ fn group(extra: &[u8]) -> Vec<u8> {
         &[element(0xa1, &[0x81, 0, 1, 0, b'G']), extra.to_vec()].concat(),
     )
 }
-fn fixture(blocks: &[Vec<u8>]) -> Vec<u8> {
+fn tracks() -> Vec<u8> {
     let track = |number, kind, codec: &[u8]| {
         element(
             0xae,
@@ -30,16 +30,18 @@ fn fixture(blocks: &[Vec<u8>]) -> Vec<u8> {
             .concat(),
         )
     };
-    let tracks = element(
+    element(
         0x1654ae6b,
         &[
             track(1, 1, b"V_AUTHORED/OPAQUE"),
             track(2, 17, b"S_TEXT/UTF8"),
         ]
         .concat(),
-    );
+    )
+}
+fn fixture(blocks: &[Vec<u8>]) -> Vec<u8> {
     let cluster = cluster(0, blocks.concat());
-    mkv(&[tracks, cluster].concat())
+    mkv(&[tracks(), cluster].concat())
 }
 fn plain() -> Vec<u8> {
     fixture(&[
@@ -502,28 +504,7 @@ fn legacy_projection_late_source_failure_and_truncation_match_original_consumer(
 // Independent serialized lengths determine CueClusterPosition; the fixed-width
 // UInt encoding makes the Cue size invariant while its actual position is set.
 fn indexed_second_cluster_additions() -> Vec<u8> {
-    let track = |number, kind, codec: &[u8]| {
-        element(
-            0xae,
-            &[
-                unsigned(0xd7, number),
-                unsigned(0x73c5, number),
-                unsigned(0x83, kind),
-                element(0x86, codec),
-                element(0x63a2, b"initial"),
-                unsigned(0x55ee, 1),
-            ]
-            .concat(),
-        )
-    };
-    let tracks = element(
-        0x1654ae6b,
-        &[
-            track(1, 1, b"V_AUTHORED/OPAQUE"),
-            track(2, 17, b"S_TEXT/UTF8"),
-        ]
-        .concat(),
-    );
+    let tracks = tracks();
     let first = element(
         0x1f43b675,
         &[unsigned(0xe7, 0), simple(1, 0, 0x80, b"A")].concat(),
