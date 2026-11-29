@@ -18,8 +18,7 @@ use triergon_isobmff::{
         seek::IndexLimits,
     },
     reference_trace::mov::transport::{
-        RawVideoTransportBuilder, RawVideoTransportProfile, RootWalkTransportBuilder,
-        RootWalkTransportModel, RootWalkTransportProfile,
+        RawVideoTransportBuilder, RootWalkTransportBuilder, RootWalkTransportModel,
     },
 };
 
@@ -92,7 +91,6 @@ impl Source {
                 physical_length: self.length,
                 custom_read_maximum: read,
             },
-            RootWalkTransportProfile,
         )
     }
     fn model(&self, read: usize, work: u64) -> Result<RootWalkTransportModel, Error> {
@@ -167,7 +165,6 @@ fn original_terminal_only_refusal_is_unchanged() {
             physical_length: source.length,
             custom_read_maximum: 64,
         },
-        RawVideoTransportProfile,
     );
     assert!(matches!(
         old,
@@ -190,7 +187,6 @@ fn modeled_read_does_not_repair_the_invalid_source_range_or_clock() {
             &source.media,
             PacketLimits::default(),
             &model,
-            RootWalkTransportProfile,
         )
         .unwrap();
     while cursor
@@ -376,7 +372,6 @@ fn unrepresentable_or_discontinuous_source_roots_remain_refused() {
                 physical_length: i64::MAX as u64 + 1,
                 custom_read_maximum: 64
             },
-            RootWalkTransportProfile
         ),
         Err(Error::Unsupported(_))
     ));
@@ -400,7 +395,6 @@ fn foreign_pool_and_changed_root_or_media_binding_fail_closed() {
                 physical_length: source.length,
                 custom_read_maximum: 64
             },
-            RootWalkTransportProfile
         ),
         Err(Error::ForeignPool)
     ));
@@ -413,7 +407,6 @@ fn foreign_pool_and_changed_root_or_media_binding_fail_closed() {
             std::slice::from_ref(&media_extent),
             PacketLimits::default(),
             &model,
-            RootWalkTransportProfile
         ),
         Err(Error::Unsupported(_))
     ));
@@ -472,7 +465,6 @@ fn all_demux_index_declarations_survive_even_when_initial_packet_is_eof() {
             &source.media,
             IndexLimits::default(),
             &model,
-            RootWalkTransportProfile,
         )
         .unwrap();
     let mut entries = Vec::new();
@@ -499,14 +491,7 @@ fn all_demux_index_declarations_survive_even_when_initial_packet_is_eof() {
     assert!(matches!(
         source
             .table
-            .root_walk_index_cursor(
-                &source.pool,
-                &source.track,
-                &source.media,
-                limits,
-                &model,
-                RootWalkTransportProfile
-            )
+            .root_walk_index_cursor(&source.pool, &source.track, &source.media, limits, &model,)
             .unwrap()
             .poll(&mut WorkBudget::new(64), &AtomicBool::new(false)),
         Err(Error::Limit { .. })
@@ -525,7 +510,6 @@ fn cancelled_pending_event_cannot_be_published_after_resetting_cancel() {
             &source.media,
             PacketLimits::default(),
             &model,
-            RootWalkTransportProfile,
         )
         .unwrap();
     let cancel = AtomicBool::new(false);

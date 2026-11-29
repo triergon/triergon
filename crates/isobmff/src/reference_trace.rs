@@ -37,11 +37,10 @@ pub mod mov {
         //! end-of-file FFmpeg reaches ([`ModeledInitialRead`]).
         pub use super::raw_video_transport::{
             EntryRevisit, ModeledInitialRead, ModeledOpenState, RawVideoTransportBuilder,
-            RawVideoTransportModel, RawVideoTransportProfile,
+            RawVideoTransportModel,
         };
         pub use super::root_walk_transport::{
             RootWalkAccess, RootWalkTransportBuilder, RootWalkTransportModel,
-            RootWalkTransportProfile,
         };
     }
 
@@ -52,7 +51,7 @@ pub mod mov {
         //! source, FFmpeg's read fails. [`InitialOperationJob`] detects that case and
         //! reports it as a [`RejectedPacketSeek`], with FFmpeg's return code.
         pub use super::rejected_packet_seek::{
-            InitialOperation, InitialOperationJob, RejectedPacketSeek, RejectedPacketSeekProfile,
+            InitialOperation, InitialOperationJob, RejectedPacketSeek,
         };
     }
 
@@ -65,11 +64,10 @@ pub mod mov {
         //! [`PrivateConfigurationJob`] derives the private bytes FFmpeg publishes for a
         //! raw-video entry.
         pub use super::private_catalogue::{
-            PrivateCatalogueProfile, PrivateConfigCause, PrivateConfiguration,
-            PrivateConfigurationJob,
+            PrivateConfigCause, PrivateConfiguration, PrivateConfigurationJob,
         };
         pub use super::sample_entry_header::{
-            RawVisualEntriesJob, SampleEntryHeader, SampleEntryHeaderJob, SampleEntryHeaderProfile,
+            RawVisualEntriesJob, SampleEntryHeader, SampleEntryHeaderJob,
         };
     }
 
@@ -81,7 +79,7 @@ pub mod mov {
         //! [`check_signed_decode_runs`] refuses the fragments of a file whose decode run
         //! ends past that clock.
         pub use super::fragment_open_clock::{
-            FragmentClockJob, FragmentClockProfile, FragmentClockResult, check_signed_decode_runs,
+            FragmentClockJob, FragmentClockResult, check_signed_decode_runs,
         };
     }
 
@@ -91,9 +89,7 @@ pub mod mov {
         //! The API moves timestamps near the top of the signed range to a relative
         //! value. [`ReceiverClock`] reports that value beside the demuxer's field and
         //! [`ReceiverOrigin`] says which of the two it is.
-        pub use super::receiver_clock::{
-            ReceiverClock, ReceiverClockProfile, ReceiverOrigin, ReceiverPacketTimes,
-        };
+        pub use super::receiver_clock::{ReceiverClock, ReceiverOrigin, ReceiverPacketTimes};
     }
 
     pub mod diagnostics {

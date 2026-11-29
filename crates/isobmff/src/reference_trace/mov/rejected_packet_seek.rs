@@ -14,8 +14,7 @@ use crate::{
     },
     compat::mov::{cursor::PacketLimits, field_recovery::RecoveryTrackHeader},
     reference_trace::mov::{
-        raw_video_transport::ModeledOpenState,
-        root_walk_transport::{RootWalkTransportModel, RootWalkTransportProfile},
+        raw_video_transport::ModeledOpenState, root_walk_transport::RootWalkTransportModel,
     },
 };
 use std::{
@@ -23,10 +22,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use triergon_core::{Budget, Error, InputCursor, InputToken, Result, SourceId, WorkBudget};
-
-/// Selects FFmpeg's first-read failure; pass it to [`InitialOperationJob::new`].
-#[derive(Clone, Copy, Debug)]
-pub struct RejectedPacketSeekProfile;
 
 /// A first packet read that FFmpeg fails, with the source's own error kept beside it. No
 /// source sample, clock, configuration or range is repaired.
@@ -143,7 +138,6 @@ impl<'a> InitialOperationJob<'a> {
         input: &InputCursor,
         limits: PacketLimits,
         maximum_packet: usize,
-        _profile: RejectedPacketSeekProfile,
     ) -> Result<Self> {
         if !table.raw().bytes().belongs_to(input.budget())
             || !header.source().raw_mdhd.bytes().belongs_to(input.budget())
@@ -157,14 +151,7 @@ impl<'a> InitialOperationJob<'a> {
         {
             return Err(Error::Unsupported("rejected seek source capabilities"));
         }
-        let cursor = table.root_walk_packet_cursor(
-            input.budget(),
-            header,
-            media,
-            limits,
-            model,
-            RootWalkTransportProfile,
-        )?;
+        let cursor = table.root_walk_packet_cursor(input.budget(), header, media, limits, model)?;
         Ok(Self {
             cursor: Some(cursor),
             table,

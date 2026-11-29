@@ -18,8 +18,8 @@ use triergon_isobmff::{
         },
     },
     reference_trace::mov::{
-        operation::{InitialOperation, InitialOperationJob, RejectedPacketSeekProfile},
-        transport::{RootWalkTransportBuilder, RootWalkTransportModel, RootWalkTransportProfile},
+        operation::{InitialOperation, InitialOperationJob},
+        transport::{RootWalkTransportBuilder, RootWalkTransportModel},
     },
 };
 const BASE: &[u8] = include_bytes!("fixtures/transport/geometry-00.mov");
@@ -90,7 +90,6 @@ impl Source {
                 physical_length: self.length,
                 custom_read_maximum: read,
             },
-            RootWalkTransportProfile,
         )
     }
     fn model(&self, read: usize, work: u64) -> Result<RootWalkTransportModel, Error> {
@@ -138,7 +137,6 @@ impl Source {
             input,
             PacketLimits::default(),
             maximum,
-            RejectedPacketSeekProfile,
         )
     }
 }

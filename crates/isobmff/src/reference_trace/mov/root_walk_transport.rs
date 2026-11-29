@@ -27,10 +27,6 @@ const ROOT_LIMIT: usize = 64;
 const CONSUMPTION_BOUNDS: &str = "root-walk transport metadata consumption bounds";
 const RGB24_FIELDS: &str = "root-walk transport unreviewed RGB24 entry fields";
 
-/// Selects the root-walk transport model; pass it to [`RootWalkTransportBuilder::new`].
-#[derive(Clone, Copy, Debug)]
-pub struct RootWalkTransportProfile;
-
 /// Consecutive read fills and absolute seeks during open with fixed callback geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RootWalkAccess {
@@ -233,7 +229,6 @@ impl<'a> RootWalkTransportBuilder<'a> {
         table: &DescriptionRecoveryTable,
         pool: &Budget,
         context: DescriptionContext,
-        _profile: RootWalkTransportProfile,
     ) -> Result<Self> {
         if roots.len() > ROOT_LIMIT {
             return Err(Error::Limit {

@@ -486,7 +486,6 @@ impl DescriptionRecoveryTable {
         media: &'a [Range<u64>],
         limits: PacketLimits,
         model: &'a crate::reference_trace::mov::root_walk_transport::RootWalkTransportModel,
-        _profile: crate::reference_trace::mov::root_walk_transport::RootWalkTransportProfile,
     ) -> Result<DescriptionPacketCursor<'a>> {
         let context = model.context();
         model.require_binding(self.raw(), pool, context, media)?;
@@ -506,10 +505,8 @@ impl DescriptionRecoveryTable {
         media: &'a [Range<u64>],
         limits: IndexLimits,
         model: &'a crate::reference_trace::mov::root_walk_transport::RootWalkTransportModel,
-        profile: crate::reference_trace::mov::root_walk_transport::RootWalkTransportProfile,
     ) -> Result<DescriptionIndexCursor<'a>> {
-        let inner =
-            self.root_walk_packet_cursor(pool, header, media, limits.packets, model, profile)?;
+        let inner = self.root_walk_packet_cursor(pool, header, media, limits.packets, model)?;
         Ok(DescriptionIndexCursor::new(inner, limits.max_entries))
     }
     /// [`description_packet_cursor`](Self::description_packet_cursor) in the context of a

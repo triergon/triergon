@@ -1,9 +1,7 @@
 use triergon_core::{Budget, Time, TimeBase};
 use triergon_isobmff::{
     compat::mov::{clock::ClockField, packets::PacketView},
-    reference_trace::mov::receiver::{
-        ReceiverClock, ReceiverClockProfile, ReceiverOrigin, ReceiverPacketTimes,
-    },
+    reference_trace::mov::receiver::{ReceiverClock, ReceiverOrigin, ReceiverPacketTimes},
 };
 const M: i128 = i64::MAX as i128;
 const W: i128 = 1i128 << 48;
@@ -13,7 +11,7 @@ fn field(x: i128) -> ClockField {
     ClockField::from_exact_ticks(x).unwrap()
 }
 fn receiver(x: i128) -> ReceiverClock {
-    ReceiverClock::from_demux(field(x), ReceiverClockProfile).unwrap()
+    ReceiverClock::from_demux(field(x)).unwrap()
 }
 #[test]
 fn below_threshold_remains_literal() {
@@ -108,14 +106,14 @@ fn view(pts: i128, dts: i128) -> PacketView {
 #[test]
 fn pts_projection_does_not_change_literal_dts() {
     let v = view(BASE + 4, -7);
-    let r = ReceiverPacketTimes::from_demux(&v, ReceiverClockProfile).unwrap();
+    let r = ReceiverPacketTimes::from_demux(&v).unwrap();
     assert_eq!(r.pts.public_api_ticks(), Some(4));
     assert_eq!(r.dts.public_api_ticks(), Some(-7));
 }
 #[test]
 fn dts_projection_does_not_fill_absent_pts() {
     let v = view(1i128 << 63, BASE + 5);
-    let r = ReceiverPacketTimes::from_demux(&v, ReceiverClockProfile).unwrap();
+    let r = ReceiverPacketTimes::from_demux(&v).unwrap();
     assert_eq!(r.pts.public_api_ticks(), None);
     assert_eq!(r.dts.public_api_ticks(), Some(5));
 }
@@ -123,7 +121,7 @@ fn dts_projection_does_not_fill_absent_pts() {
 fn demux_view_and_legacy_api_method_are_unchanged() {
     let v = view(M - 19, M - 9);
     let original = v.clone();
-    let r = ReceiverPacketTimes::from_demux(&v, ReceiverClockProfile).unwrap();
+    let r = ReceiverPacketTimes::from_demux(&v).unwrap();
     assert_eq!(v, original);
     assert_eq!(v.pts_field.api_ticks(), Some((M - 19) as i64));
     assert_eq!(v.dts_field.api_ticks(), Some((M - 9) as i64));

@@ -15,7 +15,7 @@ use triergon_isobmff::{
     interleave::SourceTrack,
     open::{Movie, MovieOpen, MovieTrack, OpenLimits, OpenStep},
     payload::SampleReader,
-    reference_trace::mov::sample_entry::{RawVisualEntriesJob, SampleEntryHeaderProfile},
+    reference_trace::mov::sample_entry::RawVisualEntriesJob,
     seek::{
         CompositionTarget, SourceCompositionLookup, SourceSeekLimits, SourceSeekPlanner,
         SourceSeekRequest,
@@ -254,12 +254,8 @@ impl Source<'_> {
         match query {
             Query::Track { ticks, eof, .. } => {
                 for track in movie.tracks() {
-                    let mut check = RawVisualEntriesJob::new(
-                        track.header(),
-                        track.table(),
-                        Limits::default(),
-                        SampleEntryHeaderProfile,
-                    );
+                    let mut check =
+                        RawVisualEntriesJob::new(track.header(), track.table(), Limits::default());
                     while check.poll(&mut self.work(), &self.cancel)? == BuildStatus::Yield {}
                 }
                 let drained = if *eof {

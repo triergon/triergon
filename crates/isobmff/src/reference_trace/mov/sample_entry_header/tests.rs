@@ -24,7 +24,7 @@ fn entry(pool: &Budget, extensions: &[u8], at: u64) -> SampleDescription {
     SampleDescription::parse(raw, 1).unwrap()
 }
 fn job(d: &SampleDescription, limits: Limits) -> SampleEntryHeaderJob {
-    SampleEntryHeaderJob::new(d, EntryLayout::Visual, limits, SampleEntryHeaderProfile).unwrap()
+    SampleEntryHeaderJob::new(d, EntryLayout::Visual, limits).unwrap()
 }
 fn finish(mut j: SampleEntryHeaderJob, quantum: u64) -> Result<SampleEntryHeader> {
     let cancel = AtomicBool::new(false);

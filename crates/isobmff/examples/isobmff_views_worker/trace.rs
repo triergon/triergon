@@ -20,17 +20,11 @@ use triergon_isobmff::{
     open::{OpenLimits, OpenStep},
     reference_trace::mov::{
         diagnostics::{DiagnosticKind, PrivateDiagnosticJob},
-        fragment_clock::{FragmentClockProfile, check_signed_decode_runs},
-        operation::{InitialOperationJob, RejectedPacketSeekProfile},
-        receiver::{ReceiverClockProfile, ReceiverPacketTimes},
-        sample_entry::{
-            PrivateCatalogueProfile, PrivateConfigurationJob, SampleEntryHeaderJob,
-            SampleEntryHeaderProfile,
-        },
-        transport::{
-            RootWalkAccess, RootWalkTransportBuilder, RootWalkTransportModel,
-            RootWalkTransportProfile,
-        },
+        fragment_clock::check_signed_decode_runs,
+        operation::InitialOperationJob,
+        receiver::ReceiverPacketTimes,
+        sample_entry::{PrivateConfigurationJob, SampleEntryHeaderJob},
+        transport::{RootWalkAccess, RootWalkTransportBuilder, RootWalkTransportModel},
     },
     table::SampleTableBuilder,
 };
@@ -376,12 +370,8 @@ impl RawMovie {
                 out.result(result.demux_open_result.map_or(0, i64::from))
             }
             Model::Header => {
-                let mut header = SampleEntryHeaderJob::new(
-                    description,
-                    EntryLayout::Visual,
-                    limits,
-                    SampleEntryHeaderProfile,
-                )?;
+                let mut header =
+                    SampleEntryHeaderJob::new(description, EntryLayout::Visual, limits)?;
                 while header.poll(&mut WorkBudget::new(quantum), &cancel)? == BuildStatus::Yield {}
                 let result = header.try_finish(&cancel)?;
                 let code = result.demux_open_result().map_or(0, i64::from);
@@ -407,13 +397,8 @@ impl RawMovie {
         cancel: &AtomicBool,
         out: &mut Output<'_, '_>,
     ) -> Result<()> {
-        let mut job = PrivateConfigurationJob::new(
-            description,
-            &self.pool,
-            MAX_PACKET,
-            Limits::default(),
-            PrivateCatalogueProfile,
-        )?;
+        let mut job =
+            PrivateConfigurationJob::new(description, &self.pool, MAX_PACKET, Limits::default())?;
         while job.poll(&mut WorkBudget::new(quantum), cancel)? == BuildStatus::Yield {}
         let result = job.try_finish(cancel)?;
         let code = result.source().demux_open_result().map_or(0, i64::from);
@@ -441,7 +426,6 @@ impl RawMovie {
                 physical_length: self.size,
                 custom_read_maximum: window,
             },
-            RootWalkTransportProfile,
         )?;
         match model {
             Model::Transport(rewind) => builder = builder.with_fixed_rewind(rewind)?,
@@ -476,7 +460,6 @@ impl RawMovie {
             &input,
             limits,
             MAX_PACKET,
-            RejectedPacketSeekProfile,
         )?;
         while job.poll(&mut input, &mut WorkBudget::new(quantum), cancel)? == BuildStatus::Yield {}
         let first = job.try_finish(&mut input, cancel)?;
@@ -485,14 +468,8 @@ impl RawMovie {
         }
         // The rejection job leaves available packets and forward-discard EOF to
         // the root-walk packet cursor. It does not synthesize a return code for them.
-        let mut cursor = table.root_walk_packet_cursor(
-            &self.pool,
-            &track,
-            &self.media,
-            limits,
-            transport,
-            RootWalkTransportProfile,
-        )?;
+        let mut cursor =
+            table.root_walk_packet_cursor(&self.pool, &track, &self.media, limits, transport)?;
         loop {
             match cursor.poll(&mut WorkBudget::new(quantum), cancel)? {
                 CursorStatus::Yield => (),
@@ -565,7 +542,7 @@ fn receiver(input: &[u8], window: usize, quantum: u64, out: &mut Output<'_, '_>)
         }
     };
     for track in movie.tracks() {
-        match check_signed_decode_runs(track.fragments(), FragmentClockProfile) {
+        match check_signed_decode_runs(track.fragments()) {
             Ok(()) => (),
             Err(Error::Invalid(_)) => return out.result(INVALID_DATA),
             Err(error) => return Err(error),
@@ -593,7 +570,7 @@ fn receiver(input: &[u8], window: usize, quantum: u64, out: &mut Output<'_, '_>)
             CursorStatus::End => return out.result(EOF),
             CursorStatus::Ready => {
                 let row = cursor.take_occurrence()?;
-                let times = ReceiverPacketTimes::from_demux(&row.demux, ReceiverClockProfile)?;
+                let times = ReceiverPacketTimes::from_demux(&row.demux)?;
                 out.row(
                     1,
                     &[

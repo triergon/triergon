@@ -18,7 +18,7 @@ use triergon_isobmff::{
         seek::IndexLimits,
     },
     reference_trace::mov::transport::{
-        EntryRevisit, RawVideoTransportBuilder, RawVideoTransportModel, RawVideoTransportProfile,
+        EntryRevisit, RawVideoTransportBuilder, RawVideoTransportModel,
     },
 };
 
@@ -91,7 +91,6 @@ impl Source {
                 physical_length: self.length,
                 custom_read_maximum: read,
             },
-            RawVideoTransportProfile,
         )
     }
     fn model(&self, read: usize, work: u64) -> Result<RawVideoTransportModel, Error> {

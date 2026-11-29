@@ -23,10 +23,6 @@ use triergon_core::{Budget, Error, Result, WorkBudget};
 const CONSUMPTION_BOUNDS: &str = "raw-video transport metadata consumption bounds";
 const RGB24_FIELDS: &str = "raw-video transport unreviewed RGB24 entry fields";
 
-/// Selects the raw-video transport model; pass it to [`RawVideoTransportBuilder::new`].
-#[derive(Clone, Copy, Debug)]
-pub struct RawVideoTransportProfile;
-
 /// How FFmpeg's reader returns to the start of the sample entry after reading the entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryRevisit {
@@ -225,7 +221,6 @@ impl<'a> RawVideoTransportBuilder<'a> {
         table: &DescriptionRecoveryTable,
         pool: &Budget,
         context: DescriptionContext,
-        _profile: RawVideoTransportProfile,
     ) -> Result<Self> {
         if !ftyp.bytes().belongs_to(pool)
             || !movie.bytes().belongs_to(pool)

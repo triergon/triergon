@@ -6,9 +6,8 @@ use triergon_core::TimeBase;
 use triergon_core::{Budget, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 #[cfg(feature = "reference-trace")]
 use triergon_isobmff::{
-    BuildStatus,
-    compat::mov::packets::StreamView,
-    reference_trace::mov::sample_entry::{PrivateCatalogueProfile, PrivateConfigurationJob},
+    BuildStatus, compat::mov::packets::StreamView,
+    reference_trace::mov::sample_entry::PrivateConfigurationJob,
 };
 use triergon_isobmff::{
     CursorStatus, Limits, Next,
@@ -137,7 +136,6 @@ fn private(
         &s.pool,
         1024 * 1024,
         Limits::default(),
-        PrivateCatalogueProfile,
     )
     .unwrap();
     for _ in 0..10000 {
@@ -172,14 +170,8 @@ fn same_bytes_relocated_physical_entry_is_rejected() {
     assert_eq!(a.bytes().len(), b.bytes().len());
     assert_ne!(a.header().start, b.header().start);
     let config = private(&s, &shifted);
-    let result = StreamView::for_source_private(
-        &s.header,
-        &s.table,
-        false,
-        Some(*b"qt  "),
-        &config,
-        PrivateCatalogueProfile,
-    );
+    let result =
+        StreamView::for_source_private(&s.header, &s.table, false, Some(*b"qt  "), &config);
     assert!(
         matches!(
             result,
@@ -292,15 +284,8 @@ fn private_same_allocation_same_physical_start_stays_valid() {
     let reconstructed = s.shifted(0);
     let config = private(&s, &reconstructed);
     assert!(
-        StreamView::for_source_private(
-            &s.header,
-            &s.table,
-            false,
-            Some(*b"qt  "),
-            &config,
-            PrivateCatalogueProfile
-        )
-        .is_ok()
+        StreamView::for_source_private(&s.header, &s.table, false, Some(*b"qt  "), &config,)
+            .is_ok()
     );
 }
 #[test]

@@ -13,11 +13,6 @@ use crate::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
 
-/// Selects FFmpeg's sample entry checks during open; pass it to
-/// [`SampleEntryHeaderJob::new`] or [`RawVisualEntriesJob::new`].
-#[derive(Clone, Copy, Debug)]
-pub struct SampleEntryHeaderProfile;
-
 /// Why FFmpeg's open rejects a sample entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderCause {
@@ -104,7 +99,6 @@ impl SampleEntryHeaderJob {
         description: &SampleDescription,
         layout: EntryLayout,
         limits: Limits,
-        _profile: SampleEntryHeaderProfile,
     ) -> Result<Self> {
         let children = description.extensions(layout, limits)?;
         Ok(Self {
@@ -293,12 +287,7 @@ pub struct RawVisualEntriesJob<'a> {
 impl<'a> RawVisualEntriesJob<'a> {
     /// Starts a check of `table`'s `raw ` entries longer than the 78 bytes of visual
     /// fields. A track whose handler is not `vide` has none to check.
-    pub fn new(
-        header: &TrackHeader,
-        table: &'a SampleTable,
-        limits: Limits,
-        _profile: SampleEntryHeaderProfile,
-    ) -> Self {
+    pub fn new(header: &TrackHeader, table: &'a SampleTable, limits: Limits) -> Self {
         let entries: &[SampleDescription] = if header.handler == *b"vide" {
             table.descriptions()
         } else {
@@ -339,7 +328,6 @@ impl<'a> RawVisualEntriesJob<'a> {
                     entry,
                     EntryLayout::Visual,
                     self.limits,
-                    SampleEntryHeaderProfile,
                 )?);
                 continue;
             };

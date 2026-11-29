@@ -13,10 +13,6 @@ use crate::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Error, InputCursor, InputToken, Result, SourceId, WorkBudget};
 
-/// Selects FFmpeg's signed fragment clock; pass it to [`FragmentClockJob::new`] or
-/// [`check_signed_decode_runs`]. It is not an ISO clock rule.
-#[derive(Clone, Copy, Debug)]
-pub struct FragmentClockProfile;
 /// One fragment's start and end on FFmpeg's signed clock, beside the source values.
 #[derive(Debug)]
 pub struct FragmentClockResult {
@@ -52,10 +48,7 @@ impl FragmentClockResult {
 /// the run must also end at or below it. Its open and index operations fail on such
 /// a fragment. A higher start stays on [`ClockField`], and source indexes keep the
 /// unsigned start and the exact end either way.
-pub fn check_signed_decode_runs(
-    fragments: &[FragmentIndex],
-    _profile: FragmentClockProfile,
-) -> Result<()> {
+pub fn check_signed_decode_runs(fragments: &[FragmentIndex]) -> Result<()> {
     let maximum = i128::from(i64::MAX);
     for fragment in fragments {
         if fragment
@@ -94,12 +87,7 @@ impl<'a> FragmentClockJob<'a> {
     /// Fails with `Error::ForeignPool` when the fragment is not in `input`'s pool,
     /// `Error::Unsupported` when it has no `tfdt` or no known decode end, and
     /// `Error::Limit` when it has more than `maximum` samples.
-    pub fn new(
-        index: &'a FragmentIndex,
-        input: &InputCursor,
-        maximum: u64,
-        _profile: FragmentClockProfile,
-    ) -> Result<Self> {
+    pub fn new(index: &'a FragmentIndex, input: &InputCursor, maximum: u64) -> Result<Self> {
         if !index.raw().bytes().belongs_to(input.budget()) {
             return Err(Error::ForeignPool);
         }

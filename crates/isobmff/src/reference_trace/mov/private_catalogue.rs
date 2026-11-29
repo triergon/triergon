@@ -8,17 +8,11 @@ use crate::{
     BuildStatus, Limits,
     compat::mov::view::StreamView,
     movie::{EntryLayout, SampleDescription, TrackHeader},
-    reference_trace::mov::sample_entry_header::{
-        SampleEntryHeader, SampleEntryHeaderJob, SampleEntryHeaderProfile,
-    },
+    reference_trace::mov::sample_entry_header::{SampleEntryHeader, SampleEntryHeaderJob},
     table::SampleTable,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, WorkBudget};
-/// Selects FFmpeg's private configuration for raw video; pass it to
-/// [`PrivateConfigurationJob::new`] or [`StreamView::for_source_private`].
-#[derive(Clone, Copy, Debug)]
-pub struct PrivateCatalogueProfile;
 /// Where the private bytes come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrivateConfigCause {
@@ -74,7 +68,6 @@ impl PrivateConfigurationJob {
         pool: &Budget,
         maximum: usize,
         limits: Limits,
-        _profile: PrivateCatalogueProfile,
     ) -> Result<Self> {
         if !description.raw().bytes().belongs_to(pool) {
             return Err(Error::ForeignPool);
@@ -90,7 +83,6 @@ impl PrivateConfigurationJob {
                 description,
                 EntryLayout::Visual,
                 limits,
-                SampleEntryHeaderProfile,
             )?),
             pending: None,
             ready: None,
@@ -235,7 +227,6 @@ impl StreamView {
         has_fragments: bool,
         major: Option<[u8; 4]>,
         configuration: &PrivateConfiguration,
-        _profile: PrivateCatalogueProfile,
     ) -> Result<Self> {
         if has_fragments || header.handler != *b"vide" || table.descriptions().len() != 1 {
             return Err(Error::Unsupported(

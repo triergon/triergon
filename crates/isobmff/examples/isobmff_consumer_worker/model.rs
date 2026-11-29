@@ -30,9 +30,8 @@ use triergon_isobmff::{
     movie::{EditList, MovieHeader, SampleDescription, TrackHeader},
     payload::{SampleReader, SourcePacket},
     reference_trace::mov::{
-        fragment_clock::{FragmentClockProfile, check_signed_decode_runs},
-        sample_entry::{RawVisualEntriesJob, SampleEntryHeaderProfile},
-        transport::{RawVideoTransportBuilder, RawVideoTransportProfile},
+        fragment_clock::check_signed_decode_runs, sample_entry::RawVisualEntriesJob,
+        transport::RawVideoTransportBuilder,
     },
     sample_groups::{
         RecoveryDescriptions, RecoveryKind, RecoveryMappings, RecoveryScope, RecoverySyntax,
@@ -843,7 +842,6 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                     &table,
                     &self.budget,
                     context,
-                    RawVideoTransportProfile,
                 )?;
                 while transport.poll(&mut WorkBudget::new(self.quantum), &self.cancel)?
                     != BuildStatus::Ready
@@ -946,18 +944,14 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
             return Err(Error::Truncated.into());
         }
         if matches!(operation, DemuxOperation::Open | DemuxOperation::Index) {
-            check_signed_decode_runs(model.fragments.as_slice(), FragmentClockProfile)?;
+            check_signed_decode_runs(model.fragments.as_slice())?;
         }
         let mut tracks = BudgetVec::new(&self.budget);
         let mut streams = BudgetVec::new(&self.budget);
         let movie_base = model.movie.time_base()?;
         for record in model.records.as_slice() {
-            let mut entries = RawVisualEntriesJob::new(
-                &record.header,
-                &record.table,
-                Limits::default(),
-                SampleEntryHeaderProfile,
-            );
+            let mut entries =
+                RawVisualEntriesJob::new(&record.header, &record.table, Limits::default());
             while entries.poll(&mut WorkBudget::new(self.quantum), &self.cancel)?
                 != BuildStatus::Ready
             {}
