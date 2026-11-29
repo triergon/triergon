@@ -974,7 +974,7 @@ fn odd_word_eof_limits_frame_count_and_foreign_pool_are_explicit_errors() {
     assert!(next(&mut r, &pool, &source, 1, 1).unwrap().is_some());
     assert!(matches!(
         next(&mut r, &pool, &source, 1, 1),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("DTS normal frame count"))
     ));
     let other = Budget::new(4096).unwrap();
     let raw = Bytes::copy_from_slice(&other, &[0; 4]).unwrap();

@@ -133,8 +133,7 @@ latency counts intact for a retry.
 Byte capacity refusals report `Error::Limit`. Configured frame, packet,
 descriptor and segment counts report `Error::Policy`. The Annex B and
 length-prefixed NAL readers report their unit counts through `Error::Limit`,
-as do the raw Annex B access-unit NAL count and the normal-source DTS frame
-count.
+as does the raw Annex B access-unit NAL count.
 
 **Reference compatibility.** The format modules follow the specifications.
 `compat::nal` reproduces FFmpeg's `mp4toannexb` packet receiver where a consumer needs

@@ -358,8 +358,8 @@ impl DtsNormalSourceReader {
     /// the stream starts neither with `SYNC` nor with an extension substream, or with a
     /// `SHORT` code the frame type rules out, [`Error::Unsupported`] when it starts with
     /// an extension substream, [`Error::Truncated`] when the source ends inside a header
-    /// or a source word, and
-    /// [`Error::Limit`] when a frame or the number of frames exceeds its limit. A frame
+    /// or a source word, [`Error::Limit`] when a frame exceeds its byte limit, and
+    /// [`Error::Policy`] when the configured frame count is exhausted. A frame
     /// whose whole source units hold its `FSIZE` + 1 bytes is returned before the
     /// part of a source unit after it is refused.
     pub fn step(
@@ -617,12 +617,8 @@ impl DtsNormalSourceReader {
                     return Err(Error::Invalid("empty DTS header read"));
                 }
                 self.prefix_len += count;
-                // Reclassifying this count added 15.6 million instructions to the packed-frame comparison.
                 if self.completed >= self.limits.maximum_frames {
-                    return Err(Error::Limit {
-                        requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                        maximum: self.limits.maximum_frames,
-                    });
+                    return Err(Error::Policy("DTS normal frame count"));
                 }
                 if self.prefix_len == self.prefix.len() {
                     self.frame = Frame::Probe;
