@@ -327,6 +327,28 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    const fn binary(name: &'static str, package: &'static str) -> Self {
+        Self {
+            name,
+            package,
+            example: None,
+            features: &[],
+            nightly: false,
+        }
+    }
+
+    const fn traced_example(
+        name: &'static str,
+        package: &'static str,
+        example: &'static str,
+    ) -> Self {
+        Self {
+            example: Some(example),
+            features: &["reference-trace"],
+            ..Self::binary(name, package)
+        }
+    }
+
     /// The toolchain that builds the worker, as rustup names it.
     pub fn toolchain(&self, pinned: &str) -> String {
         if self.nightly {
@@ -338,184 +360,71 @@ impl Candidate {
 }
 
 /// The worker every contract names unless it names another.
-const MEDIA_WORKER: Candidate = Candidate {
-    name: "media-worker",
-    package: "media-worker",
-    example: None,
-    features: &[],
-    nightly: false,
-};
+const MEDIA_WORKER: Candidate = Candidate::binary("media-worker", "media-worker");
 
 /// Measurement workers a contract may name as its candidate besides
 /// `media-worker`.
 const ADDITIONAL_CANDIDATES: [Candidate; 23] = [
-    Candidate {
-        name: "playback-worker",
-        package: "playback-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
+    Candidate::binary("playback-worker", "playback-worker"),
     // A second binary of the playback-worker package with the Matroska runners
     // alone, the runner families its reference build can demux.
+    Candidate::binary("playback-matroska-worker", "playback-worker"),
+    Candidate::binary("transport-worker", "transport-worker"),
     Candidate {
-        name: "playback-matroska-worker",
-        package: "playback-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "transport-worker",
-        package: "transport-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "transport-views-worker",
-        package: "transport-worker",
-        example: None,
         features: &["views"],
-        nightly: false,
+        ..Candidate::binary("transport-views-worker", "transport-worker")
     },
     Candidate {
-        name: "playback-views-worker",
-        package: "playback-worker",
-        example: None,
         features: &["views"],
-        nightly: false,
+        ..Candidate::binary("playback-views-worker", "playback-worker")
     },
     Candidate {
-        name: "play-views-worker",
-        package: "views-worker",
-        example: None,
         features: &["play"],
-        nightly: false,
+        ..Candidate::binary("play-views-worker", "views-worker")
     },
-    Candidate {
-        name: "codec-worker",
-        package: "codec-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
+    Candidate::binary("codec-worker", "codec-worker"),
     // The AAC decode operations alone, with the decoder's SBR filter banks in
     // `std::simd` form: without explicit vector types LLVM emits no NEON float code for
     // the 32-bit ARM target. Every other operation is measured from `codec-worker`.
     Candidate {
-        name: "codec-aac-worker",
-        package: "codec-worker",
-        example: None,
         features: &["aac-simd"],
         nightly: true,
+        ..Candidate::binary("codec-aac-worker", "codec-worker")
     },
     Candidate {
-        name: "codec-hevc-worker",
-        package: "codec-worker",
-        example: None,
         features: &["hevc-simd"],
         nightly: true,
+        ..Candidate::binary("codec-hevc-worker", "codec-worker")
     },
     Candidate {
-        name: "codec-views-worker",
-        package: "views-worker",
-        example: None,
         features: &["views"],
-        nightly: false,
+        ..Candidate::binary("codec-views-worker", "views-worker")
     },
-    Candidate {
-        name: "capture-worker",
-        package: "capture-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "font-worker",
-        package: "font-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "shape-worker",
-        package: "shape-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "raster-worker",
-        package: "raster-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "ass-worker",
-        package: "ass-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "subtitle-worker",
-        package: "subtitle-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
+    Candidate::binary("capture-worker", "capture-worker"),
+    Candidate::binary("font-worker", "font-worker"),
+    Candidate::binary("shape-worker", "shape-worker"),
+    Candidate::binary("raster-worker", "raster-worker"),
+    Candidate::binary("ass-worker", "ass-worker"),
+    Candidate::binary("subtitle-worker", "subtitle-worker"),
     // A second binary of the subtitle-worker package.
+    Candidate::binary("subtitle-capsule-worker", "subtitle-worker"),
     Candidate {
-        name: "subtitle-capsule-worker",
-        package: "subtitle-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "subtitle-views-worker",
-        package: "subtitle-worker",
-        example: None,
         features: &["triergon-subtitles/reference-trace"],
-        nightly: false,
+        ..Candidate::binary("subtitle-views-worker", "subtitle-worker")
     },
-    Candidate {
-        name: "matroska-views-worker",
-        package: "matroska-views-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "isobmff-worker",
-        package: "triergon-isobmff",
-        example: Some("isobmff_consumer_worker"),
-        features: &["reference-trace"],
-        nightly: false,
-    },
-    Candidate {
-        name: "framing-worker",
-        package: "triergon-framing",
-        example: Some("framing_worker"),
-        features: &["reference-trace"],
-        nightly: false,
-    },
-    Candidate {
-        name: "framing-views-worker",
-        package: "framing-views-worker",
-        example: None,
-        features: &[],
-        nightly: false,
-    },
-    Candidate {
-        name: "isobmff-views-worker",
-        package: "triergon-isobmff",
-        example: Some("isobmff_views_worker"),
-        features: &["reference-trace"],
-        nightly: false,
-    },
+    Candidate::binary("matroska-views-worker", "matroska-views-worker"),
+    Candidate::traced_example(
+        "isobmff-worker",
+        "triergon-isobmff",
+        "isobmff_consumer_worker",
+    ),
+    Candidate::traced_example("framing-worker", "triergon-framing", "framing_worker"),
+    Candidate::binary("framing-views-worker", "framing-views-worker"),
+    Candidate::traced_example(
+        "isobmff-views-worker",
+        "triergon-isobmff",
+        "isobmff_views_worker",
+    ),
 ];
 
 /// Every measurement worker, `media-worker` first.
@@ -1017,6 +926,12 @@ const REFERENCE: ProfileReference = ProfileReference {
     instrumented: false,
 };
 
+const CONTAINER_REFERENCE: ProfileReference = ProfileReference {
+    packages: CONTAINER_PACKAGES,
+    options: CONTAINER_OPTIONS,
+    ..REFERENCE
+};
+
 /// The libass builds: against the FreeType, FriBidi and HarfBuzz references,
 /// with libass's private headers and its own compiler flags.
 const LIBASS: ProfileReference = ProfileReference {
@@ -1036,10 +951,8 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-video-native",
         kind: "pinned FFmpeg with the H.264 and HEVC decoders; feed operations",
         libraries: "video_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         identity: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1048,10 +961,8 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-formats-native",
         kind: "pinned FFmpeg MOV, TS and subtitle build for HLS and MP4 range operations",
         libraries: "formats_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         identity: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1060,9 +971,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-ts-eac3",
         kind: "FFmpeg public demux/parser ATSC E-AC-3 six-block comparison adapter",
         libraries: "ts_eac3_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1071,9 +980,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-ts-seek",
         kind: "FFmpeg MPEG-TS access-unit scan and replay by preceding picture",
         libraries: "ts_seek_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1083,9 +990,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-ts-audio-seek",
         kind: "FFmpeg MPEG-TS access-unit scan and replay by preceding timestamped audio frame",
         libraries: "ts_audio_seek_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-transport-dts",
@@ -1095,9 +1000,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-ts-dts-seek",
         kind: "FFmpeg MPEG-TS access-unit scan and replay for DTS core",
         libraries: "ts_dts_seek_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-transport-dts",
@@ -1106,9 +1009,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-transport-dts",
         kind: "FFmpeg MPEG-TS and DTS core access units",
         libraries: "transport_dts_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-transport-mpeg-video",
@@ -1117,9 +1018,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-transport-mpeg-video",
         kind: "FFmpeg MPEG-TS and ordinary MPEG-1/2 video access units",
         libraries: "transport_mpeg_video_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: crate::mpg123::CACHE,
@@ -1142,14 +1041,12 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-subtitles-native",
         kind: "pinned FFmpeg subtitle decoders with libzvbi and the video decoders closed captions need; subtitle decode operations",
         libraries: "subtitles_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         wrapped: SUBTITLE_WRAPS,
         identity: true,
         // Its wrappers run inside the timed operation, so it is never timed or
         // measured; `ffmpeg-subtitles-plain-native` is.
         instrumented: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-subtitles",
@@ -1158,10 +1055,8 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-subtitles-plain-native",
         kind: "the subtitles reference without its flagging wrappers; the timing and memory reference of the subtitle decode features",
         libraries: "subtitles_plain_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         identity: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-decode",
@@ -1171,7 +1066,6 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         kind: "FFmpeg 9.0.2 decoders with the letterbox and downmix filter chains; codec operations",
         libraries: "decode_reference",
         packages: DECODE_PACKAGES,
-        options: RELEASE_OPTIONS,
         ..REFERENCE
     },
     ProfileReference {
@@ -1182,7 +1076,6 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         kind: "AAC floating-point correctness reference with zero-initialized planes",
         libraries: "aac_initialized_pcm_reference",
         packages: CONTAINER_PACKAGES,
-        options: RELEASE_OPTIONS,
         instrumented: true,
         ..REFERENCE
     },
@@ -1194,7 +1087,6 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         kind: "FFmpeg 9.0.2 capture component set (gating); RGBA conversion, MPEG-1 encode, MPEG-TS mux",
         libraries: "capture_reference",
         packages: CAPTURE_PACKAGES,
-        options: RELEASE_OPTIONS,
         ..REFERENCE
     },
     ProfileReference {
@@ -1205,7 +1097,6 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         kind: "FFmpeg 9.0.2 capture component set built with --enable-small; reported, not gating",
         libraries: "capture_small_reference",
         packages: CAPTURE_PACKAGES,
-        options: RELEASE_OPTIONS,
         ..REFERENCE
     },
     ProfileReference {
@@ -1215,9 +1106,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-isobmff-native",
         kind: "pinned FFmpeg MOV public-API open and index operations",
         libraries: "isobmff_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1226,9 +1115,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-framing-native",
         kind: "pinned FFmpeg AVC and HEVC public-API packet framing operations",
         libraries: "framing_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-framing-views",
@@ -1237,9 +1124,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-framing-views-native",
         kind: "pinned FFmpeg framing public-API views",
         libraries: "framing_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1248,9 +1133,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-isobmff-views-native",
         kind: "pinned FFmpeg isobmff public-API views",
         libraries: "isobmff_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-decode",
@@ -1259,9 +1142,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-codec-views-native",
         kind: "FFmpeg 9.0.2 codec public-API views",
         libraries: "codec_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference",
@@ -1270,9 +1151,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-matroska-views-native",
         kind: "pinned FFmpeg Matroska public-API views",
         libraries: "matroska_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1281,9 +1160,7 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-subtitle-views-native",
         kind: "pinned FFmpeg subtitle public-API views",
         libraries: "subtitle_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1292,10 +1169,8 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-transport-views-native",
         kind: "pinned FFmpeg MPEG-TS public-API views",
         libraries: "transport_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         identity: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-decode",
@@ -1304,10 +1179,8 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-transport-views-raw-native",
         kind: "FFmpeg 9.0.2 raw MPEG-TS packet views",
         libraries: "transport_views_raw_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         identity: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-formats",
@@ -1316,10 +1189,8 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-playback-views-native",
         kind: "pinned FFmpeg playback public-API views",
         libraries: "playback_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         identity: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-decode",
@@ -1328,10 +1199,8 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-bridge-views-native",
         kind: "FFmpeg 9.0.2 bitstream filter and muxer views",
         libraries: "bridge_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         identity: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-subtitles",
@@ -1341,12 +1210,10 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-playback-subtitle-views-native",
         kind: "pinned FFmpeg subtitle playback views with host-dependent conversion detection",
         libraries: "playback_subtitle_views_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         wrapped: SUBTITLE_WRAPS,
         identity: true,
         instrumented: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-subtitles",
@@ -1355,10 +1222,8 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         record: "ffmpeg-playback-subtitle-views-plain-native",
         kind: "pinned FFmpeg subtitle playback views for timing and memory",
         libraries: "playback_subtitle_views_plain_reference",
-        packages: CONTAINER_PACKAGES,
-        options: CONTAINER_OPTIONS,
         identity: true,
-        ..REFERENCE
+        ..CONTAINER_REFERENCE
     },
     ProfileReference {
         profile: ".research/reference-decode",
@@ -1380,7 +1245,6 @@ const PROFILE_REFERENCES: &[ProfileReference] = &[
         kind: "FreeType 2.15.0, static, without optional libraries; face tables, cmaps, kerning and unhinted outlines",
         libraries: "freetype_reference",
         packages: &["freetype2"],
-        options: RELEASE_OPTIONS,
         ..REFERENCE
     },
     ProfileReference {
