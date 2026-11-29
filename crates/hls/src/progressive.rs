@@ -150,7 +150,7 @@ impl<S: Source> TsProgressiveReader<S> {
             return Err(Error::Invalid("progressive TS requires a sequential body"));
         }
         Ok(Self {
-            transport: Some(Transport::progressive(
+            transport: Some(Transport::new(
                 ProgressiveFeed::new(input, limits.transport)?,
                 source,
             )),
@@ -664,7 +664,7 @@ mod tests {
             pid: 257,
         };
         let error = Error::Unsupported("test carriage");
-        let mut transport = Transport::progressive(
+        let mut transport = Transport::new(
             ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
             SourceOwner::new(source),
         );
@@ -784,7 +784,7 @@ mod tests {
                 4096,
             )
             .unwrap();
-            Transport::progressive(
+            Transport::new(
                 ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
                 SourceOwner::new(Waiting(seen.clone())),
             )

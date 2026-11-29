@@ -2,7 +2,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Error, InputRequest, Result, WorkBudget};
-use triergon_playback::pes_feed::{Feed, FeedSignal, FeedStep, ProgressiveFeed, SegmentFeed};
+use triergon_playback::pes_feed::{Feed, FeedSignal, FeedStep};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TransportStep {
@@ -19,43 +19,21 @@ pub(super) struct Transport<S: Source, const PROGRESSIVE: bool> {
     pub(super) request: Option<InputRequest>,
     pub(super) pending: Option<FeedStep>,
     events: u64,
-    maximum_bytes: usize,
     pub(super) maximum_events: u64,
 }
 
-impl<S: Source> Transport<S, true> {
-    pub(super) fn progressive(engine: ProgressiveFeed, source: SourceOwner<S>) -> Self {
-        Self {
-            engine,
-            source,
-            request: None,
-            pending: None,
-            events: 0,
-            maximum_bytes: 0,
-            maximum_events: 0,
-        }
-    }
-}
-
-impl<S: Source> Transport<S, false> {
-    pub(super) fn segment(
-        source: SourceOwner<S>,
-        engine: SegmentFeed,
-        maximum_bytes: usize,
-    ) -> Self {
-        Self {
-            engine,
-            source,
-            request: None,
-            pending: None,
-            events: 0,
-            maximum_bytes,
-            maximum_events: 10_000_000,
-        }
-    }
-}
-
 impl<S: Source, const PROGRESSIVE: bool> Transport<S, PROGRESSIVE> {
+    pub(super) fn new(engine: Feed<PROGRESSIVE>, source: SourceOwner<S>) -> Self {
+        Self {
+            engine,
+            source,
+            request: None,
+            pending: None,
+            events: 0,
+            maximum_events: if PROGRESSIVE { 0 } else { 10_000_000 },
+        }
+    }
+
     pub(super) fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         let request = self
             .request
@@ -104,7 +82,7 @@ impl<S: Source, const PROGRESSIVE: bool> Transport<S, PROGRESSIVE> {
             if let Some(request) = &self.request {
                 let reply = self.source.poll(request, work, cancel)?;
                 if !PROGRESSIVE {
-                    validate_reply(&reply, self.maximum_bytes)?;
+                    validate_reply(&reply, maximum_payload_bytes)?;
                 }
                 let accepted = self.provide(&reply)?;
                 if (!PROGRESSIVE || !accepted) && work.remaining() == 0 {
@@ -144,7 +122,7 @@ impl<S: Source, const PROGRESSIVE: bool> Transport<S, PROGRESSIVE> {
                     if PROGRESSIVE {
                         request = carrier_aligned_request(request);
                     } else {
-                        limit_request(&mut request, self.maximum_bytes)?;
+                        limit_request(&mut request, maximum_payload_bytes)?;
                     }
                     self.request = Some(request);
                     if work.remaining() == 0 {

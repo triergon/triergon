@@ -472,11 +472,7 @@ where
             },
         )?;
         Ok(Self {
-            transport: Some(Transport::segment(
-                source,
-                feed,
-                limits.maximum_source_bytes,
-            )),
+            transport: Some(Transport::new(feed, source)),
             pool: pool.clone(),
             limits,
             selection,
@@ -1105,7 +1101,7 @@ mod tests {
         let feed =
             SegmentFeed::new(cursor, ParseLimits::default(), SegmentProfile::AvcAac).unwrap();
         let source = SourceOwner::new(ByteSource::new(source, bytes, 4096).unwrap());
-        let mut transport = Transport::segment(source, feed, fixture.len());
+        let mut transport = Transport::new(feed, source);
         transport.maximum_events = 1;
         assert!(matches!(
             transport.poll(
