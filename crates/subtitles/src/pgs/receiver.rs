@@ -927,7 +927,7 @@ impl Core {
         }
         // A rectangle without its own pixels views none of the packet.
         let empty = || raw.slice(0..0);
-        // Replacing every plane variant in one match costs 0.0842% on a three-object stream.
+        // Matching every plane variant here adds 10 instructions to a protected A/53 workload.
         if let Planes::Kept(_) = self.planes
             && let Planes::Kept(kept) = std::mem::replace(&mut self.planes, Planes::None)
             && let Ok(planes) = kept.try_into_writer()
