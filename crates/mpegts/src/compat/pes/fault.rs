@@ -898,7 +898,8 @@ impl TransportFaultJob {
                     FaultPhase::CheckLength(prefix.packet_length())
                 }
                 FaultPhase::CheckLength(length) => {
-                    if crate::pes::declared_total(length) != Some(body.len()) {
+                    let cut = crate::pes::BodyCut::new(body.len(), crate::pes::declared_total(length));
+                    if !cut.complete || cut.surplus {
                         return Err(Error::Unsupported(if OPCR_VIEW {
                             "rejected carrier does not contain one complete finite PES"
                         } else {

@@ -20,10 +20,23 @@ use triergon_core::{BudgetVec, Bytes, Error, Result, Time};
 pub(crate) const HEADER_MAX: usize = 264; // 9 fixed bytes plus 8-bit optional-header length
 const INLINE_HEADER_BYTES: usize = 19; // Fixed header plus PTS and DTS.
 
-/// Bytes from the current carrier that fit the PES body.
-#[inline]
-pub(crate) fn body_bytes(available: usize, remaining: Option<usize>) -> usize {
-    remaining.map_or(available, |limit| limit.min(available))
+/// The part of a carrier inside the declared PES extent and its end conditions.
+pub(crate) struct BodyCut {
+    pub(crate) bytes: usize,
+    pub(crate) surplus: bool,
+    pub(crate) complete: bool,
+}
+
+impl BodyCut {
+    #[inline(always)]
+    pub(crate) fn new(available: usize, remaining: Option<usize>) -> Self {
+        let bytes = remaining.map_or(available, |limit| limit.min(available));
+        Self {
+            bytes,
+            surplus: bytes < available,
+            complete: remaining == Some(bytes),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

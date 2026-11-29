@@ -7,7 +7,7 @@
 //! a repeated or missing transport packet changes the data as it arrives.
 use super::observer::DemuxBoundary;
 use crate::pes::{
-    HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, body_bytes, stream_id, timestamp_bits,
+    BodyCut, HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, stream_id, timestamp_bits,
 };
 use crate::transport::TransportPacket;
 use crate::{ParseLimits, checked_pid, limit};
@@ -191,8 +191,8 @@ impl PesCutter {
                 State::Data {
                     remaining, data, ..
                 } => {
-                    // Sharing completion and surplus with the other cutters added 24,948 SCTE-20 instructions.
-                    let count = body_bytes(bytes.len(), *remaining);
+                    let cut = BodyCut::new(bytes.len(), *remaining);
+                    let count = cut.bytes;
                     let length = data.len() + count;
                     if length > self.limits.pes_bytes {
                         return Err(limit(length, self.limits.pes_bytes));
@@ -216,10 +216,9 @@ impl PesCutter {
                     data.try_extend_from_slice(&bytes[..count])?;
                     if let Some(remaining) = remaining {
                         *remaining -= count;
-                        if *remaining == 0 {
-                            // Bytes after the declared length are not PES data.
-                            return self.end_with::<false>(DemuxBoundary::FiniteLength);
-                        }
+                    }
+                    if cut.complete {
+                        return self.end_with::<false>(DemuxBoundary::FiniteLength);
                     }
                     return Ok(());
                 }

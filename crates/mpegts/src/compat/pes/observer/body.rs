@@ -1,6 +1,6 @@
 //! The start and body of the packet being cut.
 use super::{Arena, CarrierStep, DEFAULT_PACKET_CAP, DemuxBoundary, DemuxObserver, DemuxSpan};
-use crate::pes::body_bytes;
+use crate::pes::BodyCut;
 use crate::{SourceRange, limit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
@@ -120,8 +120,9 @@ impl DemuxObserver {
                 ))
             })
             .transpose()?;
-        let count = body_bytes(available, remaining);
-        if count < available && !self.trim_finite_surplus(pending.carrier.payload_unit_start)? {
+        let cut = BodyCut::new(available, remaining);
+        let count = cut.bytes;
+        if cut.surplus && !self.trim_finite_surplus(pending.carrier.payload_unit_start)? {
             return Ok(true);
         }
         let next = self
@@ -175,7 +176,7 @@ impl DemuxObserver {
         source.end()?;
         transport.end()?;
         let complete = end == payload.len();
-        let next_position = if count < available {
+        let next_position = if cut.surplus {
             payload.len()
         } else {
             end
