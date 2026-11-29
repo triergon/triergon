@@ -15,7 +15,11 @@ type R<T> = Result<T, String>;
 const DIRECTORY: &str = ".research/fonts/files";
 
 /// The files case rows are generated from, besides the pins.
-pub const ROW_SOURCES: [&str; 2] = [CORPUS, "xtask/src/fonts/manifest.rs"];
+pub const ROW_SOURCES: [&str; 3] = [
+    CORPUS,
+    "xtask/src/fixtures.rs",
+    "xtask/src/fonts/manifest.rs",
+];
 
 /// The height libass 0.17.5 loads every glyph at by default (ASS_HINTING_NONE):
 /// 256 pixels in 26.6, unhinted, with HarfBuzz advances from FT_LOAD_DEFAULT there.
@@ -105,40 +109,23 @@ fn rows(root: &Path, id: &str) -> R<Vec<Value>> {
         if !super::serves(&source, "font") {
             continue;
         }
-        let rights = if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
-            vec![("rights", Value::str("authored-synthetic"))]
-        } else {
-            let licence = source
-                .get("licence")
-                .and_then(Value::as_str)
-                .ok_or("corpus source without licence")?;
-            vec![
-                ("rights", Value::str("reviewed-licence")),
-                ("licence", Value::str(licence)),
-            ]
-        };
+        let rights = crate::fixtures::font_rights(&source)?;
         for file in files {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path);
             let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
             let stem = format!("{stem}-{extension}").to_lowercase();
-            let row = |id: String, arguments: Vec<String>| {
-                let mut fields = vec![
-                    ("id", Value::str(id)),
-                    ("profile", Value::str(&file.format)),
-                    ("file", Value::str(&file.path)),
-                    ("sha256", Value::str(&file.sha256)),
-                ];
-                fields.extend(rights.iter().cloned());
-                fields.push(("arguments", Value::strings(arguments)));
-                Value::object(fields)
-            };
             match load {
-                Load::Faces => rows.push(row(stem.clone(), Vec::new())),
+                Load::Faces => rows.push(file.row(&stem, &file.path, &rights, Vec::new())),
                 Load::Sized(modes, heights) => {
                     for &height in heights {
                         for &mode in modes {
                             let arguments = vec![mode.to_owned(), height.to_string()];
-                            rows.push(row(format!("{stem}-{mode}-{height}"), arguments));
+                            rows.push(file.row(
+                                &format!("{stem}-{mode}-{height}"),
+                                &file.path,
+                                &rights,
+                                arguments,
+                            ));
                         }
                     }
                 }

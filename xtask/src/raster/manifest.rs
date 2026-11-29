@@ -21,7 +21,11 @@ const FONT_FILES: &str = "fonts/files";
 pub const INPUTS: &str = "raster/inputs";
 
 /// The files case rows are generated from, besides the pins.
-pub const ROW_SOURCES: [&str; 2] = ["harness/fonts/corpus.json", "xtask/src/raster/manifest.rs"];
+pub const ROW_SOURCES: [&str; 3] = [
+    "harness/fonts/corpus.json",
+    "xtask/src/fixtures.rs",
+    "xtask/src/raster/manifest.rs",
+];
 
 /// 26.6 pixel heights: 13.33 and 37.5 pixels, which libass requests with hinting
 /// on, and the 256 pixels it loads every glyph at by default.
@@ -653,18 +657,7 @@ fn glyph_rows(root: &Path, all: bool, glyphs: usize) -> R<Vec<Value>> {
         if !crate::fonts::serves(&source, "raster") {
             continue;
         }
-        let rights = if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
-            vec![("rights", Value::str("authored-synthetic"))]
-        } else {
-            let licence = source
-                .get("licence")
-                .and_then(Value::as_str)
-                .ok_or("corpus source without licence")?;
-            vec![
-                ("rights", Value::str("reviewed-licence")),
-                ("licence", Value::str(licence)),
-            ]
-        };
+        let rights = crate::fixtures::font_rights(&source)?;
         for file in files {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path);
             if !all && !REQUIRED_FONTS.contains(&name) {
@@ -677,15 +670,12 @@ fn glyph_rows(root: &Path, all: bool, glyphs: usize) -> R<Vec<Value>> {
                     vec!["glyphs".to_owned(), height.to_string(), glyphs.to_string()];
                 let reach = if all { Reach::Full } else { Reach::Moderate };
                 arguments.extend(glyph_cases(&id, glyphs, f64::from(height), reach));
-                let mut fields = vec![
-                    ("id", Value::str(id)),
-                    ("profile", Value::str(&file.format)),
-                    ("file", Value::str(format!("{FONT_FILES}/{}", file.path))),
-                    ("sha256", Value::str(&file.sha256)),
-                ];
-                fields.extend(rights.iter().cloned());
-                fields.push(("arguments", Value::strings(arguments)));
-                rows.push(Value::object(fields));
+                rows.push(file.row(
+                    &id,
+                    &format!("{FONT_FILES}/{}", file.path),
+                    &rights,
+                    arguments,
+                ));
             }
         }
     }

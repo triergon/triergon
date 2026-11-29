@@ -76,6 +76,41 @@ impl Rows {
     }
 }
 
+impl crate::fonts::CorpusFile {
+    pub(crate) fn row(
+        &self,
+        id: &str,
+        path: &str,
+        rights: &[(&str, Value)],
+        arguments: impl IntoIterator<Item = String>,
+    ) -> Value {
+        let mut fields = vec![
+            ("id", Value::str(id)),
+            ("profile", Value::str(&self.format)),
+            ("file", Value::str(path)),
+            ("sha256", Value::str(&self.sha256)),
+        ];
+        fields.extend_from_slice(rights);
+        fields.push(("arguments", Value::strings(arguments)));
+        Value::object(fields)
+    }
+}
+
+/// The rights fields of a case whose file comes from corpus `source`.
+pub(crate) fn font_rights(source: &Value) -> Result<Vec<(&'static str, Value)>, String> {
+    if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
+        return Ok(vec![("rights", Value::str("authored-synthetic"))]);
+    }
+    let licence = source
+        .get("licence")
+        .and_then(Value::as_str)
+        .ok_or("corpus source without licence")?;
+    Ok(vec![
+        ("rights", Value::str("reviewed-licence")),
+        ("licence", Value::str(licence)),
+    ])
+}
+
 /// A big-endian length or count in a four-byte fixture field.
 pub fn be32(value: usize) -> Result<[u8; 4], String> {
     u32::try_from(value)

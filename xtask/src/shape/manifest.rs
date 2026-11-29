@@ -19,8 +19,9 @@ const FONT_DIRECTORY: &str = crate::fonts::CORPUS_FILES;
 pub const TEXT_DIRECTORY: &str = ".research/shape/texts";
 
 /// The files case rows are generated from, besides the pins.
-pub const ROW_SOURCES: [&str; 3] = [
+pub const ROW_SOURCES: [&str; 4] = [
     "harness/fonts/corpus.json",
+    "xtask/src/fixtures.rs",
     "xtask/src/shape/manifest.rs",
     "xtask/src/shape/texts.rs",
 ];
@@ -338,21 +339,6 @@ fn covers(name: &str, script: &str) -> bool {
 
 /// The text case rows of a feature, in corpus order; with a `size`, each row's
 /// arguments start with it.
-/// The rights fields of a case whose file comes from corpus `source`.
-fn rights(source: &Value) -> R<Vec<(&'static str, Value)>> {
-    if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
-        return Ok(vec![("rights", Value::str("authored-synthetic"))]);
-    }
-    let licence = source
-        .get("licence")
-        .and_then(Value::as_str)
-        .ok_or("corpus source without licence")?;
-    Ok(vec![
-        ("rights", Value::str("reviewed-licence")),
-        ("licence", Value::str(licence)),
-    ])
-}
-
 /// One case per CFF, CFF2 and collection file of the corpus, its profile the
 /// file's format.
 fn extents_rows(root: &Path) -> R<Vec<Value>> {
@@ -366,18 +352,13 @@ fn extents_rows(root: &Path) -> R<Vec<Value>> {
                 continue;
             }
             let name = file.path.rsplit('/').next().unwrap_or(&file.path);
-            let mut fields = vec![
-                (
-                    "id",
-                    Value::str(format!("{}-extents", name.replace('.', "-").to_lowercase())),
-                ),
-                ("profile", Value::str(&file.format)),
-                ("file", Value::str(&file.path)),
-                ("sha256", Value::str(&file.sha256)),
-            ];
-            fields.extend(rights(&source)?);
-            fields.push(("arguments", Value::strings(Vec::<String>::new())));
-            rows.push(Value::object(fields));
+            let id = format!("{}-extents", name.replace('.', "-").to_lowercase());
+            rows.push(file.row(
+                &id,
+                &file.path,
+                &crate::fixtures::font_rights(&source)?,
+                std::iter::empty::<String>(),
+            ));
         }
     }
     Ok(rows)
@@ -393,7 +374,7 @@ fn text_rows(root: &Path, all: bool, size: Option<u32>) -> R<Vec<Value>> {
         if !crate::fonts::serves(&source, "shape") {
             continue;
         }
-        let rights = rights(&source)?;
+        let rights = crate::fixtures::font_rights(&source)?;
         for file in files {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path);
             let stem = name.replace('.', "-").to_lowercase();
