@@ -52,8 +52,14 @@ struct PesWork {
     /// The PES time in 90 kHz ticks, on the player's timeline when it has
     /// one, else as coded: the parser groups segments by it.
     pts: Option<i128>,
-    parser_input: bool,
-    codec: Option<PesPacket>,
+    cut: Cut,
+}
+
+#[derive(Debug)]
+enum Cut {
+    Gathering,
+    Parsing,
+    Ready(PesPacket),
 }
 
 /// A service in the active elementary stream's descriptor loop, in wire order.
@@ -234,8 +240,7 @@ impl DvbTsBridge {
                     pts: source_pts.and_then(|timestamp| {
                         timestamp.ticks90.or(timestamp.raw33.map(i128::from))
                     }),
-                    parser_input: false,
-                    codec: None,
+                    cut: Cut::Gathering,
                 }))
             }
         };
@@ -251,7 +256,8 @@ impl DvbTsBridge {
     /// presents nothing asks for the next, as does one the decoder refuses as
     /// malformed, after [`DvbStep::Refused`]. A PES too large for the pool
     /// (`Limit`) is dropped with its error; one refused for memory
-    /// (`Backpressure`) stays pending.
+    /// (`Backpressure`) stays pending. Cancellation ends the bridge and drops
+    /// the pending PES.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<DvbStep<'_>> {
         if cancel.load(Ordering::Relaxed) {
             self.decoder.abandon();
@@ -379,21 +385,25 @@ impl PesWork {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<&PesPacket>> {
-        if self.codec.is_some() {
-            return Ok(self.codec.as_ref());
-        }
-        if !self.parser_input {
+        if matches!(self.cut, Cut::Gathering) {
             let Some(raw) = self.data.poll(pool, work)? else {
                 return Ok(None);
             };
             parser.provide(raw, self.pts)?;
-            self.parser_input = true;
+            self.cut = Cut::Parsing;
         }
-        match parser.step(work, cancel)? {
-            PesProgress::Yield => Ok(None),
-            PesProgress::Ready(packet) => Ok(Some(self.codec.insert(packet))),
-            // The parser has this PES until it reports completion.
-            PesProgress::NeedInput => Err(Error::Invalid("DVB parser input disappeared")),
+        if matches!(self.cut, Cut::Parsing) {
+            self.cut = match parser.step(work, cancel)? {
+                PesProgress::Yield => return Ok(None),
+                PesProgress::Ready(packet) => Cut::Ready(packet),
+                PesProgress::NeedInput => {
+                    return Err(Error::Internal("DVB parser input disappeared"));
+                }
+            };
         }
+        Ok(match &self.cut {
+            Cut::Ready(packet) => Some(packet),
+            Cut::Gathering | Cut::Parsing => None,
+        })
     }
 }

@@ -27,7 +27,7 @@ use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::teletext::{Decoded, Decoder, Options, Refusal};
 
 /// Drain calls after the last packet, as the reference makes at most.
-const MAX_DRAIN: usize = 64;
+const MAX_DRAIN: u8 = 64;
 /// Unit starts remembered until their PES arrives.
 const UNIT_STARTS: usize = 4;
 
@@ -68,8 +68,14 @@ pub struct TeletextTsBridge {
     header: Bytes,
     pending: Option<Pending>,
     sequence: u64,
-    eof: bool,
-    drains: usize,
+    end: End,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Open,
+    Draining(u8),
+    Finished,
 }
 
 impl TeletextTsBridge {
@@ -96,8 +102,7 @@ impl TeletextTsBridge {
             header,
             pending: None,
             sequence: 0,
-            eof: false,
-            drains: 0,
+            end: End::Open,
         })
     }
 
@@ -134,7 +139,7 @@ impl TeletextTsBridge {
     /// as [`TeletextStep::Discarded`]. A busy bridge returns `false`; a refused
     /// output stays in the mailbox.
     pub fn push(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
-        if mailbox.is_some() && self.eof {
+        if mailbox.is_some() && !matches!(self.end, End::Open) {
             return Err(Error::Invalid("teletext bridge input after EOF"));
         }
         if self.pending.is_some() {
@@ -162,18 +167,19 @@ impl TeletextTsBridge {
 
     /// Marks the end of the PID's PES.
     pub fn finish_input(&mut self) {
-        self.eof = true;
+        if matches!(self.end, End::Open) {
+            self.end = End::Draining(0);
+        }
     }
 
     /// Gather and decode the pushed PES. A decode needs
     /// [`Decoder::MAX_PACKET_WORK`] of `work`: a partly spent budget yields,
     /// a smaller fresh one is refused with [`Error::Backpressure`], and the
-    /// packet is kept.
+    /// packet is kept. Cancellation ends the bridge and drops any pending packet.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TeletextStep> {
         if cancel.load(Ordering::Relaxed) {
             self.pending = None;
-            self.eof = true;
-            self.drains = MAX_DRAIN;
+            self.end = End::Finished;
             return Err(Error::Cancelled);
         }
         let decoded = if let Some(Pending::Discarded(error)) = self.pending {
@@ -192,28 +198,29 @@ impl TeletextTsBridge {
                 .decode(raw, PacketClock::from_microseconds(*pts), work)?;
             self.pending = None;
             decoded
-        } else if !self.eof {
-            return Ok(TeletextStep::NeedPacket);
-        } else if self.drains < MAX_DRAIN {
-            let decoded = self
-                .decoder
-                .decode(&[], PacketClock::from_microseconds(None), work)?;
-            self.drains = match decoded {
-                Decoded::Nothing => MAX_DRAIN,
-                _ => self.drains + 1,
-            };
-            decoded
         } else {
-            return Ok(TeletextStep::Finished);
+            match self.end {
+                End::Open => return Ok(TeletextStep::NeedPacket),
+                End::Finished => return Ok(TeletextStep::Finished),
+                End::Draining(drains) => {
+                    let decoded =
+                        self.decoder
+                            .decode(&[], PacketClock::from_microseconds(None), work)?;
+                    self.end = if matches!(decoded, Decoded::Nothing) || drains + 1 == MAX_DRAIN {
+                        End::Finished
+                    } else {
+                        End::Draining(drains + 1)
+                    };
+                    decoded
+                }
+            }
         };
         let subtitle = match decoded {
             Decoded::Nothing => {
-                return Ok(if self.drains == MAX_DRAIN {
-                    TeletextStep::Finished
-                } else if self.eof {
-                    TeletextStep::Yield
-                } else {
-                    TeletextStep::NeedPacket
+                return Ok(match self.end {
+                    End::Open => TeletextStep::NeedPacket,
+                    End::Draining(_) => TeletextStep::Yield,
+                    End::Finished => TeletextStep::Finished,
                 });
             }
             Decoded::Refused(refusal) => return Ok(TeletextStep::Refused(refusal)),
