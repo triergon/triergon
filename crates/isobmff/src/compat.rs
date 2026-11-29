@@ -134,10 +134,10 @@ pub mod mov {
         //!   drops from its catalogue, and [`PhysicalReader`] reads an event's bytes at
         //!   the physical end of the file.
         pub use super::field_recovery::{
-            PartialSampleReader, PayloadBounds, RecoveredPayload, RecoverySampleExtent,
-            RecoverySampleRead, RecoveryTrackHeader, ShortSample,
+            PartialSampleReader, PayloadBounds, RecoveredPayload, RecoveryTrackHeader,
         };
         pub use super::physical_read::{PhysicalPayload, PhysicalRead, PhysicalReader};
+        pub use crate::payload::{RecoverySampleExtent, RecoverySampleRead, ShortSample};
         pub use crate::table::diagnostics::{RunCoverage, RunKind, SyncDiagnostic};
         pub use crate::table::recovery::{
             DescriptionAssociation, DescriptionContext, DescriptionEmission, DescriptionEvent,

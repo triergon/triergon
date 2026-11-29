@@ -315,7 +315,9 @@ media header time and the creation tag the metadata view reports.
   caller that checks a file's consistency. By default an out-of-range `stss` entry
   is refused; `SyncSamplePolicy::BoundedPrefix` counts such entries in
   `SampleTable::unused_sync_entries` and never seeks to them.
-- **Payload ranges.** `SampleReader::new` requires the sample inside the caller's
+- **Payload ranges.** `SampleReader::poll_recovery` reports complete or short
+  source payloads as `payload::RecoverySampleRead`. `SampleReader::new` requires
+  the sample inside the caller's
   `mdat` payload extent; `PhysicalSampleCursor::new_with_media_extents` checks every
   track first and returns `Unsupported` for valid backward-ordered layouts. Physical
   order and per-track decode order cannot both be maintained in such a track. After

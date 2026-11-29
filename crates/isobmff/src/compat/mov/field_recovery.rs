@@ -1,16 +1,10 @@
 //! Field recovery, as FFmpeg's MOV demuxer reads malformed fields: a track header whose
 //! `mdhd` timescale is zero, and the part of a sample that exists before the physical end
 //! of the file. The declared values stay beside what is read.
-use crate::{
-    Sample,
-    boxes::BoxView,
-    movie::TrackHeader,
-    payload::{SampleReader, SourcePacket, TerminalMdat},
-};
+use crate::{Sample, boxes::BoxView, movie::TrackHeader, payload::SampleReader};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{
-    Bytes, Error, InputCursor, InputToken, Result, SourceId, SourceLocation, Step, TimeBase,
-    WorkBudget,
+    Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, TimeBase, WorkBudget,
 };
 
 /// A track's headers as FFmpeg's MOV demuxer reads them, accepting a zero `mdhd` timescale.
@@ -51,41 +45,6 @@ impl RecoveryTrackHeader {
     pub fn source_clock_error(&self) -> Option<Error> {
         (!self.source_clock_valid()).then_some(Error::Invalid("zero media/movie timescale"))
     }
-}
-
-/// The bytes of a sample that exist before its source ends, at least one, from
-/// [`SampleReader::poll_recovery`]. The declared sample and the place the source ended are
-/// kept apart.
-#[derive(Clone, Debug)]
-pub struct ShortSample {
-    /// The sample as the table declares it, its range unchanged.
-    pub declared: Sample,
-    /// The bytes read before the source ended: a nonempty prefix of the declared range.
-    pub payload: Bytes,
-    /// Where the source ended, as the input reported it.
-    pub end: SourceLocation,
-    /// The input token of the read.
-    pub token: InputToken,
-}
-
-/// The result of [`SampleReader::poll_recovery`].
-#[derive(Debug)]
-pub enum RecoverySampleRead {
-    /// The whole declared sample was read.
-    Complete(SourcePacket),
-    /// The source ended inside the sample after at least one byte.
-    Short(ShortSample),
-}
-
-/// The media extent a recovery read is checked against, for
-/// [`SampleReader::new_recovery`].
-#[derive(Debug)]
-pub enum RecoverySampleExtent {
-    /// A finite `mdat` payload extent in absolute file offsets; the sample must lie inside
-    /// it.
-    Finite(Range<u64>),
-    /// A terminal size-zero `mdat`; the sample must start at or after its payload.
-    Terminal(TerminalMdat),
 }
 
 /// A sample's declared byte range beside the part of it that exists before a known source

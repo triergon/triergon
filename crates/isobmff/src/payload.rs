@@ -1,14 +1,11 @@
 //! Sample payloads. [`SampleReader`] reads one sample's bytes through the caller's input
 //! cursor into a [`SourcePacket`], and [`TerminalMdat`] bounds samples in a final `mdat`
 //! whose length is not known.
-use crate::{
-    Sample,
-    boxes::BoxHeader,
-    compat::mov::field_recovery::{RecoverySampleExtent, RecoverySampleRead, ShortSample},
-};
+use crate::{Sample, boxes::BoxHeader};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{
-    BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget,
+    BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, SourceLocation, Step,
+    WorkBudget,
 };
 
 /// One sample and its payload, from [`SampleReader`].
@@ -23,6 +20,41 @@ pub struct SourcePacket {
     pub source: SourceId,
     /// The input token of the read that produced it.
     pub token: InputToken,
+}
+
+/// The bytes of a sample that exist before its source ends, at least one, from
+/// [`SampleReader::poll_recovery`]. The declared sample and the place the source ended are
+/// kept apart.
+#[derive(Clone, Debug)]
+pub struct ShortSample {
+    /// The sample as the table declares it, its range unchanged.
+    pub declared: Sample,
+    /// The bytes read before the source ended: a nonempty prefix of the declared range.
+    pub payload: Bytes,
+    /// Where the source ended, as the input reported it.
+    pub end: SourceLocation,
+    /// The input token of the read.
+    pub token: InputToken,
+}
+
+/// The result of [`SampleReader::poll_recovery`].
+#[derive(Debug)]
+pub enum RecoverySampleRead {
+    /// The whole declared sample was read.
+    Complete(SourcePacket),
+    /// The source ended inside the sample after at least one byte.
+    Short(ShortSample),
+}
+
+/// The media extent a recovery read is checked against, for
+/// [`SampleReader::new_recovery`].
+#[derive(Debug)]
+pub enum RecoverySampleExtent {
+    /// A finite `mdat` payload extent in absolute file offsets; the sample must lie inside
+    /// it.
+    Finite(Range<u64>),
+    /// A terminal size-zero `mdat`; the sample must start at or after its payload.
+    Terminal(TerminalMdat),
 }
 
 /// A top-level size-zero `mdat`, which runs to the end of a source of unknown length.
