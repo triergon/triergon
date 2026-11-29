@@ -563,14 +563,6 @@ impl<S: Source> Player<S> {
     pub fn engine(&self) -> Option<&Engine> {
         self.engine.as_ref()
     }
-    /// Hands a consumed PES's lists back to the observer of `pid`, so that it
-    /// allocates nothing for its next PES. Does nothing for other engines.
-    #[inline]
-    pub fn reuse_pes_lists(&mut self, pid: u16, lists: triergon_mpegts::compat::pes::SpentLists) {
-        if let Some(engine) = self.engine.as_mut() {
-            engine.reuse_pes_lists(pid, lists);
-        }
-    }
     /// The input request the player waits on, if any.
     pub fn pending_request(&self) -> Option<&InputRequest> {
         self.request.as_ref()
@@ -1294,12 +1286,6 @@ impl<S: Source> Player<S> {
         } else {
             engine.poll(w, &self.cancel)
         };
-        let skipped = engine.take_suppressed_events();
-        if skipped != 0 {
-            let next = events.checked_add(skipped).ok_or(Error::Overflow)?;
-            Self::check_event_limit(next, self.policy.maximum_events)?;
-            *events = next;
-        }
         match step {
             Ok(EngineStep::Event(event)) => {
                 let source = engine.source();

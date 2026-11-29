@@ -8,7 +8,7 @@ pub(crate) use mp4::{Mp4RangeLanding, Mp4SyncLanding};
 
 use crate::engine::matroska::MkvEngine;
 use crate::engine::mp4::Mp4Engine;
-use crate::engine::ts::{Delivery as TsDelivery, Entities, TsEngine};
+use crate::engine::ts::{Entities, TsEngine};
 use crate::event::EngineStep;
 use crate::{
     MAXIMUM_TRACKS, Result, SeekIntent, TrackKey,
@@ -132,18 +132,6 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// Hands a consumed PES's lists back to the observer of `pid`, when this
-    /// is a transport stream engine.
-    #[inline]
-    pub(crate) fn reuse_pes_lists(
-        &mut self,
-        pid: u16,
-        lists: triergon_mpegts::compat::pes::SpentLists,
-    ) {
-        if let Self::Ts(engine) = self {
-            engine.reuse_pes_lists(pid, lists);
-        }
-    }
     /// Takes a configured Matroska reader. A player refuses it once it has read
     /// or repositioned the input.
     pub fn matroska(reader: Reader) -> Self {
@@ -376,22 +364,7 @@ impl Engine {
         match self {
             Self::Matroska(r) => Ok(EngineStep::from_matroska(r.step(w, c)?)),
             Self::Mp4(r) => r.poll(w, c, None),
-            Self::Ts(r) => {
-                // A progressive engine exists only inside a `ProgressiveFeed`, so this
-                // never refuses; it tells the poll inlined here that the progressive
-                // tests are false (without it, TS program input +0.19% instructions).
-                if r.delivery == TsDelivery::Progressive {
-                    return Err(Error::Invalid("compact TS payload polling required"));
-                }
-                r.poll::<EngineStep>(w, c, &mut ())
-            }
-        }
-    }
-
-    pub(crate) fn take_suppressed_events(&mut self) -> u64 {
-        match self {
-            Self::Ts(engine) => engine.take_suppressed_events(),
-            _ => 0,
+            Self::Ts(r) => r.poll::<EngineStep>(w, c, &mut ()),
         }
     }
 

@@ -50,12 +50,6 @@ impl Delivery {
         !matches!(self, Self::Program)
     }
 
-    /// Whether a progressive reader takes the PES.
-    #[inline]
-    pub(crate) const fn is_progressive(self) -> bool {
-        matches!(self, Self::Progressive)
-    }
-
     /// Whether only the PES feed is delivered, not the source events.
     #[inline]
     pub(crate) const fn is_feed(self) -> bool {
@@ -401,9 +395,7 @@ impl TsEngine {
         discovery: Delivery,
     ) -> Result<Self> {
         let budget = input.budget().clone();
-        let stream = if discovery.is_progressive() {
-            TransportStream::new_single_program_progressive_feed(budget, limits, namespace)?
-        } else if discovery.is_feed() {
+        let stream = if discovery.is_feed() {
             TransportStream::new_single_program_feed(budget, limits, namespace)?
         } else {
             TransportStream::new_single_program_segment(budget, limits, namespace)?
@@ -719,11 +711,7 @@ impl TsEngine {
                 match result {
                     Ok(ts::AssemblyStep::Output(packet)) => {
                         self.pes_pending = Some(packet);
-                        if T::PROGRESSIVE
-                            || (!T::SEGMENT
-                                && (self.delivery == Delivery::Program
-                                    || self.delivery.is_progressive()))
-                        {
+                        if T::PROGRESSIVE || (!T::SEGMENT && self.delivery == Delivery::Program) {
                             return self.project_pending_packet(w, c, storage);
                         }
                         return T::project(storage, FeedStep::Yield);
@@ -743,8 +731,8 @@ impl TsEngine {
             }
             self.pes_active = self.life.drains().then_some(index + 1);
         }
-        let progressive = T::PROGRESSIVE || (!T::SEGMENT && self.delivery.is_progressive());
-        let feed_only = T::SEGMENT || progressive || self.delivery.is_feed();
+        let progressive = T::PROGRESSIVE;
+        let feed_only = T::SEGMENT || progressive;
         if self.life.ended() {
             return T::project(storage, FeedStep::End);
         }
