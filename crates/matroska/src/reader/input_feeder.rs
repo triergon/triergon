@@ -228,44 +228,9 @@ impl<R: Read> InputFeeder<R> {
         // chunk. Its actual reader position remains known for the next seek.
         self.discard_stale(&request);
         if self.pending.is_none() {
-            if self.position != request.offset {
-                if !input.capabilities().random_access {
-                    return Err(Error::Unsupported("range on sequential blocking input"));
-                }
-                let seek = reposition.ok_or(Error::Unsupported("blocking source requires Seek"))?;
-                match seek(&mut self.reader, request.offset) {
-                    Ok(position) if position == request.offset => self.position = position,
-                    Ok(_) => {
-                        input.fail(request.source, request.token, SourceFailure::Transport)?;
-                        return Err(Error::Transport);
-                    }
-                    Err(error) => {
-                        input.fail(request.source, request.token, SourceFailure::Transport)?;
-                        return Err(error.into());
-                    }
-                }
-            }
+            self.align(input, &request, reposition)?;
             if request.maximum == 0 {
-                // A real one-byte probe is necessary at a known-length boundary:
-                // Read(&mut []) would return zero without observing the source.
-                let mut probe = [0];
-                let count = match read_retry(&mut self.reader, &mut probe) {
-                    Ok(count) => count,
-                    Err(error) => {
-                        input.fail(request.source, request.token, SourceFailure::Transport)?;
-                        return Err(error.into());
-                    }
-                };
-                if count != 0 {
-                    self.position = self
-                        .position
-                        .checked_add(count as u64)
-                        .ok_or(Error::Overflow)?;
-                    input.fail(request.source, request.token, SourceFailure::Transport)?;
-                    return Err(Error::Transport);
-                }
-                input.finish(request.source, request.token)?;
-                return Ok(FeedStep::End);
+                return self.probe_end(input, &request);
             }
             let mut inline_fallback = match mode {
                 Mode::Header { fallback } => fallback,
@@ -378,6 +343,57 @@ impl<R: Read> InputFeeder<R> {
         )?)?;
         Ok(FeedStep::Provided)
     }
+    #[inline]
+    fn align(
+        &mut self,
+        input: &mut InputCursor,
+        request: &InputRequest,
+        reposition: Option<fn(&mut R, u64) -> io::Result<u64>>,
+    ) -> Result<()> {
+        if self.position != request.offset {
+            if !input.capabilities().random_access {
+                return Err(Error::Unsupported("range on sequential blocking input"));
+            }
+            let seek = reposition.ok_or(Error::Unsupported("blocking source requires Seek"))?;
+            match seek(&mut self.reader, request.offset) {
+                Ok(position) if position == request.offset => self.position = position,
+                Ok(_) => {
+                    input.fail(request.source, request.token, SourceFailure::Transport)?;
+                    return Err(Error::Transport);
+                }
+                Err(error) => {
+                    input.fail(request.source, request.token, SourceFailure::Transport)?;
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn probe_end(&mut self, input: &mut InputCursor, request: &InputRequest) -> Result<FeedStep> {
+        // A real one-byte probe is necessary at a known-length boundary:
+        // Read(&mut []) would return zero without observing the source.
+        let mut probe = [0];
+        let count = match read_retry(&mut self.reader, &mut probe) {
+            Ok(count) => count,
+            Err(error) => {
+                input.fail(request.source, request.token, SourceFailure::Transport)?;
+                return Err(error.into());
+            }
+        };
+        if count != 0 {
+            self.position = self
+                .position
+                .checked_add(count as u64)
+                .ok_or(Error::Overflow)?;
+            input.fail(request.source, request.token, SourceFailure::Transport)?;
+            return Err(Error::Transport);
+        }
+        input.finish(request.source, request.token)?;
+        Ok(FeedStep::End)
+    }
+
     fn read_owned_header(
         &mut self,
         input: &mut InputCursor,
