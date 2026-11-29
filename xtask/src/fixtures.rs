@@ -86,6 +86,39 @@ impl Writer {
     }
 }
 
+pub(crate) fn stage(root: &Path) -> Result<crate::process::TempDir, String> {
+    let directory = root.join(".research");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    crate::process::TempDir::new(Some(&directory))
+}
+
+pub(crate) fn with_stage<T>(
+    root: &Path,
+    author: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let temporary = stage(root)?;
+    let result = author(&temporary.0);
+    let clean = std::fs::remove_dir_all(&temporary.0)
+        .map_err(|error| format!("{}: {error}", temporary.0.display()));
+    let value = result?;
+    clean.map(|()| value)
+}
+
+pub(crate) fn publish_pinned(source: &Path, output: &Path, pin: &str) -> Result<(), String> {
+    let bytes = crate::files::read(source)?;
+    if crate::sha256::hex(&bytes) != pin {
+        return Err(format!("{} differs from its pin", output.display()));
+    }
+    if source != output {
+        let parent = output.parent().ok_or("fixture without a directory")?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        crate::fetch::publish(output, &bytes)?;
+    }
+    Ok(())
+}
+
 pub struct Row<'a> {
     pub id: &'a str,
     pub profile: &'a str,

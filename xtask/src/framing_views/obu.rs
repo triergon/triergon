@@ -136,13 +136,14 @@ pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> 
             let output = corpus.writer.path(&file);
             if !output.is_file() {
                 let input = source(root, origin, text("source_sha256")?, fate)?;
-                let temporary = output.with_extension(format!("{}.partial", std::process::id()));
+                let stage = crate::fixtures::stage(root)?;
+                let temporary = stage.0.join(&file);
                 let mut ffmpeg = Command::new(root.join(super::DECODER));
                 ffmpeg.args(["-nostdin", "-v", "error", "-y"]);
                 if let Some(format) = entry.get("format").and_then(Value::as_str) {
                     ffmpeg.args(["-f", format]);
                 }
-                let result = crate::process::run(
+                crate::process::run(
                     ffmpeg
                         .arg("-i")
                         .arg(input)
@@ -150,11 +151,7 @@ pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> 
                         .arg(&temporary),
                 )
                 .and_then(|()| super::verify_hash(&temporary, pin))
-                .and_then(|()| fs::rename(&temporary, &output).map_err(|e| e.to_string()));
-                if result.is_err() {
-                    let _ = fs::remove_file(&temporary);
-                    result?;
-                }
+                .and_then(|()| fs::rename(&temporary, &output).map_err(|e| e.to_string()))?;
             }
             super::verify_hash(&output, pin)?;
         }
