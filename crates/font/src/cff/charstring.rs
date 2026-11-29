@@ -448,6 +448,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         s: &mut State<'_, N>,
     ) -> Result<Flow> {
         use CharstringOperator as Op;
+        let arithmetic = arithmetic::<N, CFF2>;
         match op {
             Op::HStem | Op::VStem | Op::HStemHm | Op::VStemHm => {
                 if s.pen.path.takes_stems() {
@@ -517,32 +518,6 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 s.stack.clear();
             }
             Op::Blend => self.blend(s)?,
-            // FreeType's CFF2 interpreter skips the Type 2 arithmetic operators.
-            Op::DotSection
-            | Op::And
-            | Op::Or
-            | Op::Not
-            | Op::Abs
-            | Op::Add
-            | Op::Sub
-            | Op::Div
-            | Op::Neg
-            | Op::Eq
-            | Op::Drop
-            | Op::Put
-            | Op::Get
-            | Op::IfElse
-            | Op::Random
-            | Op::Mul
-            | Op::Sqrt
-            | Op::Dup
-            | Op::Exch
-            | Op::Index
-            | Op::Roll
-                if CFF2 =>
-            {
-                s.stack.clear();
-            }
             Op::DotSection => arithmetic(ArithmeticOp::DotSection, s)?,
             Op::And => arithmetic(ArithmeticOp::And, s)?,
             Op::Or => arithmetic(ArithmeticOp::Or, s)?,
@@ -808,9 +783,17 @@ enum ArithmeticOp {
 }
 
 /// The Type 2 arithmetic, storage and stack operators (TN 5177 4.4 and 4.5).
-fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<()> {
+fn arithmetic<const N: usize, const CFF2: bool>(
+    op: ArithmeticOp,
+    s: &mut State<'_, N>,
+) -> Result<()> {
     use ArithmeticOp as Op;
     let stack = &mut s.stack;
+    // CFF2 skips Type 2 arithmetic, storage and stack operators.
+    if CFF2 {
+        stack.clear();
+        return Ok(());
+    }
     match op {
         Op::DotSection => {} // Deprecated, a no-op.
         Op::And | Op::Or | Op::Add | Op::Sub | Op::Div | Op::Eq | Op::Mul => {
