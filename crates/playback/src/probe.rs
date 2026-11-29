@@ -3,9 +3,7 @@
 use crate::{Format, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::signature::{
-    self, CAPTURE_SIGNATURE_BYTES, Container,
-    TransportSync::{M2ts192, Ts188},
-    TransportTie,
+    self, CAPTURE_SIGNATURE_BYTES, Container, TransportSync::M2ts192, TransportTie,
 };
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{
@@ -262,8 +260,7 @@ fn format(container: Container) -> Option<Format> {
     match container {
         Container::Matroska => Some(Format::Matroska),
         Container::Isobmff => Some(Format::Mp4),
-        Container::Transport(Ts188) => Some(Format::Ts(triergon_mpegts::PacketFormat::Ts188)),
-        Container::Transport(M2ts192) => Some(Format::Ts(triergon_mpegts::PacketFormat::M2ts192)),
+        Container::Transport(spacing) => Some(Format::Ts(spacing)),
         Container::Ogg => None,
     }
 }

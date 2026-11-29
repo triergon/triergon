@@ -17,7 +17,7 @@ pub fn ogg(prefix: &[u8]) -> bool {
     prefix.starts_with(b"OggS\0")
 }
 
-/// Three physical MPEG transport packet sync bytes at one spacing.
+/// Wire size and sync-byte position of an MPEG transport packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportSync {
     /// 188-byte packets with sync at the first byte.
@@ -27,11 +27,33 @@ pub enum TransportSync {
 }
 
 impl TransportSync {
-    const fn offsets(self) -> [usize; 3] {
+    /// Bytes per packet on the wire, prefix included: 188 or 192.
+    #[inline]
+    pub const fn bytes(self) -> usize {
         match self {
-            Self::Ts188 => [0, 188, 376],
-            Self::M2ts192 => [4, 196, 388],
+            Self::Ts188 => 188,
+            Self::M2ts192 => 192,
         }
+    }
+
+    /// Bytes before the sync byte: zero for TS188 or four for M2TS192.
+    #[inline]
+    pub const fn prefix_bytes(self) -> usize {
+        self.bytes() - Self::Ts188.bytes()
+    }
+
+    /// The first spacing with a sync byte at the first packet and each of the
+    /// next two packet positions that `prefix` reaches. Prefers TS188 on a tie.
+    pub fn detect(prefix: &[u8]) -> Option<Self> {
+        [Self::Ts188, Self::M2ts192].into_iter().find(|format| {
+            prefix.len() > format.prefix_bytes() && format.observed(prefix) != Some(false)
+        })
+    }
+
+    const fn offsets(self) -> [usize; 3] {
+        let first = self.prefix_bytes();
+        let width = self.bytes();
+        [first, first + width, first + 2 * width]
     }
 
     /// Prefix length through the third sync byte.
@@ -211,7 +233,8 @@ pub fn select_whole(source: &[u8], policy: &Policy) -> Selection {
 }
 
 /// Bytes sufficient to check three syncs at every initial packet displacement.
-pub const CAPTURE_SIGNATURE_BYTES: usize = TransportSync::M2ts192.prefix_len() + 192 - 1;
+pub const CAPTURE_SIGNATURE_BYTES: usize =
+    TransportSync::M2ts192.prefix_len() + TransportSync::M2ts192.bytes() - 1;
 
 /// Look for a displaced transport grid after the aligned signatures fail. The first
 /// packet may start within one packet width of the source start. Two sync bytes

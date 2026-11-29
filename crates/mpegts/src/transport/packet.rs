@@ -1,6 +1,5 @@
 //! Transport packets and their adaptation fields (H.222.0 (08/2023) §§2.4.3.1 to 2.4.3.5).
-use super::SYNC;
-use super::carrier::{M2TS192_BYTES, TS188_BYTES};
+use super::carrier::TS188_BYTES;
 use std::ops::Range;
 use triergon_core::{Bytes, Error, Result, SourceId, Time};
 
@@ -13,40 +12,7 @@ pub(crate) const TRANSPORT_ERROR_INDICATOR: &str = "TS transport error indicator
 /// A PCR whose reserved bits are not all set or whose extension exceeds 299.
 pub(crate) const PCR_ENCODING: &str = "PCR reserved bits/extension";
 
-/// Transport packet size on the wire.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PacketFormat {
-    /// Plain 188-byte transport packets.
-    Ts188,
-    /// 192-byte M2TS packets: an opaque 4-byte prefix before each 188-byte transport packet.
-    M2ts192,
-}
-impl PacketFormat {
-    /// Bytes per packet on the wire, prefix included: 188 or 192.
-    pub fn bytes(self) -> usize {
-        match self {
-            Self::Ts188 => TS188_BYTES,
-            Self::M2ts192 => M2TS192_BYTES,
-        }
-    }
-    /// Bytes before the sync byte of each packet: 0 for TS, 4 for M2TS.
-    pub fn prefix_bytes(self) -> usize {
-        self.bytes() - TS188_BYTES
-    }
-    /// The format whose sync bytes the start of an input repeats at
-    /// three successive packets, as far as `head` reaches: 188-byte packets
-    /// first, then 192-byte packets after their 4-byte prefix.
-    pub fn detect(head: &[u8]) -> Option<Self> {
-        [Self::Ts188, Self::M2ts192].into_iter().find(|format| {
-            let sync = format.prefix_bytes();
-            head.len() > sync
-                && (0..3).all(|n| {
-                    head.get(sync + n * format.bytes())
-                        .is_none_or(|&b| b == SYNC)
-                })
-        })
-    }
-}
+pub use triergon_core::signature::TransportSync as PacketFormat;
 
 /// How to handle the reserved bits of a program clock reference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
