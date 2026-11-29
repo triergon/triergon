@@ -197,35 +197,43 @@ extension_books!(PsBooks {
     opd_time: probed::OPD_DT, 5;
 });
 
-/// The lookup table sizes of spectral books 1 to 11, computed when the crate compiles.
-const SPECTRAL_ENTRIES: [usize; 11] = [
-    table_len(&t::SPECTRUM_1, 9),
-    table_len(&t::SPECTRUM_2, 9),
-    table_len(&t::SPECTRUM_3, 9),
-    table_len(&t::SPECTRUM_4, 9),
-    table_len(&t::SPECTRUM_5, 9),
-    table_len(&t::SPECTRUM_6, 9),
-    table_len(&t::SPECTRUM_7, 9),
-    table_len(&t::SPECTRUM_8, 9),
-    table_len(&t::SPECTRUM_9, 9),
-    table_len(&t::SPECTRUM_10, 9),
-    table_len(&t::SPECTRUM_11, 9),
+const SPECTRAL_CODES: [&[(u32, u8)]; 11] = [
+    &t::SPECTRUM_1,
+    &t::SPECTRUM_2,
+    &t::SPECTRUM_3,
+    &t::SPECTRUM_4,
+    &t::SPECTRUM_5,
+    &t::SPECTRUM_6,
+    &t::SPECTRUM_7,
+    &t::SPECTRUM_8,
+    &t::SPECTRUM_9,
+    &t::SPECTRUM_10,
+    &t::SPECTRUM_11,
 ];
 
-fn spectral_book(n: usize) -> SpectralBook {
-    let (codes, unsigned, quad, modulo, offset): (&[(u32, u8)], bool, bool, i32, i32) = match n {
-        1 => (&t::SPECTRUM_1, false, true, 3, 1),
-        2 => (&t::SPECTRUM_2, false, true, 3, 1),
-        3 => (&t::SPECTRUM_3, true, true, 3, 0),
-        4 => (&t::SPECTRUM_4, true, true, 3, 0),
-        5 => (&t::SPECTRUM_5, false, false, 9, 4),
-        6 => (&t::SPECTRUM_6, false, false, 9, 4),
-        7 => (&t::SPECTRUM_7, true, false, 8, 0),
-        8 => (&t::SPECTRUM_8, true, false, 8, 0),
-        9 => (&t::SPECTRUM_9, true, false, 13, 0),
-        10 => (&t::SPECTRUM_10, true, false, 13, 0),
-        _ => (&t::SPECTRUM_11, true, false, 17, 0),
+/// The lookup table sizes, computed once from the spectral codes.
+const SPECTRAL_ENTRIES: [usize; SPECTRAL_CODES.len()] = {
+    let mut sizes = [0; SPECTRAL_CODES.len()];
+    let mut index = 0;
+    while index < sizes.len() {
+        sizes[index] = table_len(SPECTRAL_CODES[index], 9);
+        index += 1;
+    }
+    sizes
+};
+
+fn spectral_book(index: usize) -> SpectralBook {
+    let codes = SPECTRAL_CODES[index];
+    let quad = index < 4;
+    let (modulo, offset) = match index {
+        0 | 1 => (3, 1),
+        2 | 3 => (3, 0),
+        4 | 5 => (9, 4),
+        6 | 7 => (8, 0),
+        8 | 9 => (13, 0),
+        _ => (17, 0),
     };
+    let unsigned = offset == 0;
     let mut values = Vec::with_capacity(codes.len());
     for i in 0..codes.len() as i32 {
         if quad {
@@ -250,7 +258,7 @@ fn spectral_book(n: usize) -> SpectralBook {
         .collect();
     let fast = fast_table(codes, &values, unsigned, if quad { 4 } else { 2 });
     SpectralBook {
-        vlc: Vlc::new(codes, 9, SPECTRAL_ENTRIES[n.min(11) - 1]),
+        vlc: Vlc::new(codes, 9, SPECTRAL_ENTRIES[index]),
         values,
         fvalues,
         fast,
@@ -302,7 +310,7 @@ fn fast_table(codes: &[(u32, u8)], values: &[[i8; 4]], unsigned: bool, n: usize)
 pub(crate) fn books() -> &'static Books {
     static BOOKS: LazyLock<Books> = LazyLock::new(|| Books {
         scalefactor: vlc!(t::SCALEFACTOR, 9),
-        spectral: core::array::from_fn(|i| spectral_book(i + 1)),
+        spectral: core::array::from_fn(spectral_book),
         sbr: SbrBooks::new(),
         ps: PsBooks::new(),
     });
@@ -379,22 +387,7 @@ mod tests {
     #[test]
     fn all_codebooks_complete_and_prefix_free() {
         check("sf", &t::SCALEFACTOR);
-        for (i, c) in [
-            &t::SPECTRUM_1[..],
-            &t::SPECTRUM_2,
-            &t::SPECTRUM_3,
-            &t::SPECTRUM_4,
-            &t::SPECTRUM_5,
-            &t::SPECTRUM_6,
-            &t::SPECTRUM_7,
-            &t::SPECTRUM_8,
-            &t::SPECTRUM_9,
-            &t::SPECTRUM_10,
-            &t::SPECTRUM_11,
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (i, c) in SPECTRAL_CODES.iter().enumerate() {
             check(&format!("cb{}", i + 1), c);
         }
         for c in [
