@@ -639,14 +639,7 @@ impl Sbr {
         parse_invf(br, c, ft.noise_bands());
         parse_envelope(br, c, ft, amp, false)?;
         parse_noise(br, c, ft, false)?;
-        c.add_harmonic_flag = br.bit();
-        if c.add_harmonic_flag {
-            for h in &mut c.add_harmonic[..ft.high_bands()] {
-                *h = br.bit();
-            }
-        } else {
-            c.add_harmonic = [false; 49];
-        }
+        parse_harmonics(br, c, ft.high_bands());
         Ok(())
     }
 
@@ -660,39 +653,32 @@ impl Sbr {
             br.skip(8);
         }
         let coupled = br.bit();
+        parse_grid(br, c0)?;
         if coupled {
-            parse_grid(br, c0)?;
             c1.restore_grid(c0.save_grid());
-            parse_dtdf(br, c0);
-            parse_dtdf(br, c1);
-            parse_invf(br, c0, ft.noise_bands());
-            c1.invf = c0.invf;
-            parse_envelope(br, c0, ft, amp, false)?;
-            parse_noise(br, c0, ft, false)?;
-            parse_envelope(br, c1, ft, amp, true)?;
-            parse_noise(br, c1, ft, true)?;
         } else {
-            parse_grid(br, c0)?;
             parse_grid(br, c1)?;
-            parse_dtdf(br, c0);
-            parse_dtdf(br, c1);
-            parse_invf(br, c0, ft.noise_bands());
+        }
+        parse_dtdf(br, c0);
+        parse_dtdf(br, c1);
+        parse_invf(br, c0, ft.noise_bands());
+        if coupled {
+            c1.invf = c0.invf;
+        } else {
             parse_invf(br, c1, ft.noise_bands());
-            parse_envelope(br, c0, ft, amp, false)?;
-            parse_envelope(br, c1, ft, amp, false)?;
+        }
+
+        parse_envelope(br, c0, ft, amp, false)?;
+        if coupled {
             parse_noise(br, c0, ft, false)?;
-            parse_noise(br, c1, ft, false)?;
         }
-        for c in [c0, c1] {
-            c.add_harmonic_flag = br.bit();
-            if c.add_harmonic_flag {
-                for h in &mut c.add_harmonic[..ft.high_bands()] {
-                    *h = br.bit();
-                }
-            } else {
-                c.add_harmonic = [false; 49];
-            }
+        parse_envelope(br, c1, ft, amp, coupled)?;
+        if !coupled {
+            parse_noise(br, c0, ft, false)?;
         }
+        parse_noise(br, c1, ft, coupled)?;
+        parse_harmonics(br, c0, ft.high_bands());
+        parse_harmonics(br, c1, ft.high_bands());
         Ok(if coupled {
             Payload::Coupled
         } else {
@@ -1061,6 +1047,15 @@ fn parse_dtdf(br: &mut CachedBitReader<'_>, c: &mut Chan) {
     }
     for n in 0..c.num_noise {
         c.df_noise[n] = br.bit();
+    }
+}
+
+fn parse_harmonics(br: &mut CachedBitReader<'_>, channel: &mut Chan, bands: usize) {
+    channel.add_harmonic_flag = br.bit();
+    if channel.add_harmonic_flag {
+        channel.add_harmonic[..bands].fill_with(|| br.bit());
+    } else {
+        channel.add_harmonic.fill(false);
     }
 }
 
