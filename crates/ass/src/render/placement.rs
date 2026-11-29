@@ -252,7 +252,7 @@ fn position(
         _ if !positioned => match state.alignment.vertical {
             VAlign::Top => {
                 y = geometry.y_aligned(f64::from(margins.vertical), explicit, VAlign::Top)
-                    + first_asc
+                    + first_asc;
             }
             VAlign::Middle => {
                 let scr_y = geometry.y_aligned(f64::from(play_y) / 2.0, explicit, VAlign::Middle);
