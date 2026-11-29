@@ -26,14 +26,14 @@ pub enum StartupStep {
     /// The startup context is known: call `finish`.
     Ready,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 #[repr(u8)]
 enum Phase {
     Window,
-    Prefix,
-    Eof,
+    Prefix(PrefixRead),
+    Eof(InputRequest),
     Bootstrap,
-    Ready,
+    Ready(InputContext),
     Failed,
 }
 
@@ -41,14 +41,11 @@ enum Phase {
 /// whole up to its confirmed end, or an M2TS prefix ([`Self::new_m2ts_prefix`]).
 #[derive(Debug)]
 pub struct Startup<S: Source> {
-    // An inline bootstrap adds 14% in M2TS views; typing only the small payloads adds 0.0082% in startup views.
     input: InputCursor,
     source: SourceOwner<S>,
     format: PacketFormat,
+    // Putting the bootstrap in the phase copies 1.6 KB per startup: +14% in M2TS views, +0.001% gated.
     bootstrap: Option<InputBootstrap>,
-    prefix: Option<PrefixRead>,
-    eof_request: Option<InputRequest>,
-    context: Option<InputContext>,
     phase: Phase,
 }
 /// A TS input with its startup context, ready for a player.
@@ -75,9 +72,6 @@ impl<S: Source> Startup<S> {
             source: selected.source,
             format,
             bootstrap: None,
-            prefix: None,
-            eof_request: None,
-            context: None,
             phase: Phase::Window,
         })
     }
@@ -94,8 +88,7 @@ impl<S: Source> Startup<S> {
         }
         let bytes = BudgetVec::new(selected.input.budget());
         let mut startup = Self::new(selected)?;
-        startup.phase = Phase::Prefix;
-        startup.prefix = Some(PrefixRead {
+        startup.phase = Phase::Prefix(PrefixRead {
             bytes,
             pending: None,
         });
@@ -105,11 +98,11 @@ impl<S: Source> Startup<S> {
     /// Reads within `w`. A failure closes the source and is final, except backpressure
     /// or an allocation failure while reading an M2TS prefix.
     pub fn advance(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<StartupStep> {
-        if self.phase == Phase::Failed {
+        if matches!(self.phase, Phase::Failed) {
             return Err(Error::Closed);
         }
         let result = self.inner(w, c);
-        let retry = self.phase == Phase::Prefix
+        let retry = matches!(self.phase, Phase::Prefix(_))
             && matches!(&result, Err(Error::Backpressure { .. } | Error::Allocation));
         if result.is_err() && !retry {
             self.phase = Phase::Failed;
@@ -124,129 +117,128 @@ impl<S: Source> Startup<S> {
         if w.remaining() == 0 {
             return Ok(StartupStep::Yield);
         }
-        if self.phase == Phase::Ready {
-            return Ok(StartupStep::Ready);
-        }
         let input = &mut self.input;
         let source = &mut self.source;
-        if self.phase == Phase::Prefix {
-            let prefix = self.prefix.as_mut().ok_or(Error::Closed)?;
-            if let Some(bootstrap) = prefix.poll(input, source, w, c)? {
-                self.bootstrap = Some(bootstrap);
-                self.prefix = None;
-                self.phase = Phase::Bootstrap;
-            }
-            return Ok(StartupStep::Yield);
-        }
-        if self.phase == Phase::Window {
-            let request = input.request();
-            match source.poll(&request, w, c)? {
-                SourceReply::Pending => return Ok(StartupStep::Yield),
-                SourceReply::Failed {
-                    source,
-                    token,
-                    failure,
-                } => {
-                    input.fail(source, token, failure)?;
-                    return Err(failure.into());
-                }
-                SourceReply::End { source, token } => {
-                    input.finish(source, token)?;
-                    return Err(Error::Unsupported("empty entity at PES startup"));
-                }
-                SourceReply::Data(window) => {
-                    if window.bytes().is_empty() {
-                        return Ok(StartupStep::Yield);
-                    }
-                    if input
-                        .capabilities()
-                        .length
-                        .is_some_and(|n| n != window.bytes().len() as u64)
-                    {
-                        return Err(Error::Unsupported(
-                            "finite PES startup needs an initial window containing the whole entity",
-                        ));
-                    }
-                    input.provide(&window)?;
-                    let bootstrap = InputBootstrap::new(input, &window, self.format)?;
-                    let mut eof = request;
-                    eof.offset = window.bytes().len() as u64;
-                    eof.maximum = 1;
+        match &mut self.phase {
+            Phase::Failed => Err(Error::Closed),
+            Phase::Ready(_) => Ok(StartupStep::Ready),
+            Phase::Prefix(prefix) => {
+                if let Some(bootstrap) = prefix.poll(input, source, w, c)? {
                     self.bootstrap = Some(bootstrap);
-                    self.eof_request = Some(eof);
-                    self.phase = Phase::Eof;
-                    return Ok(StartupStep::NeedEof);
-                }
-            }
-        }
-        if self.phase == Phase::Eof {
-            let request = self.eof_request.as_ref().ok_or(Error::Closed)?;
-            match source.poll(request, w, c)? {
-                SourceReply::Pending => return Ok(StartupStep::NeedEof),
-                SourceReply::Failed {
-                    source,
-                    token,
-                    failure,
-                } => {
-                    input.fail(source, token, failure)?;
-                    return Err(failure.into());
-                }
-                SourceReply::Data(window) => {
-                    if window.source != input.source() {
-                        return Err(Error::SourceMismatch);
-                    }
-                    if window.token != input.token() {
-                        return Err(Error::Invalid("stale EOF-probe reply"));
-                    }
-                    if !window.bytes().belongs_to(input.budget()) {
-                        return Err(Error::ForeignPool);
-                    }
-                    if window.offset != request.offset || window.bytes().len() > request.maximum {
-                        return Err(Error::Invalid("EOF-probe range"));
-                    }
-                    if window.bytes().is_empty() {
-                        return Ok(StartupStep::NeedEof);
-                    }
-                    return Err(Error::Unsupported(
-                        "positive-size read found more entity data; finite startup unproven",
-                    ));
-                }
-                SourceReply::End { source, token } => {
-                    self.bootstrap
-                        .as_mut()
-                        .ok_or(Error::Closed)?
-                        .observe_entity_eof(input, source, &token, request.offset)?;
-                    self.eof_request = None;
                     self.phase = Phase::Bootstrap;
                 }
+                Ok(StartupStep::Yield)
             }
-            return Ok(StartupStep::Yield);
-        }
-        match self
-            .bootstrap
-            .as_mut()
-            .ok_or(Error::Closed)?
-            .poll(input, w, c)?
-        {
-            InputStep::NeedEntityEof => Ok(StartupStep::NeedEof),
-            InputStep::Yield => Ok(StartupStep::Yield),
-            InputStep::Ready(context) => {
-                self.context = Some(context);
-                self.phase = Phase::Ready;
-                Ok(StartupStep::Ready)
+            Phase::Window => {
+                let request = input.request();
+                match source.poll(&request, w, c)? {
+                    SourceReply::Pending => Ok(StartupStep::Yield),
+                    SourceReply::Failed {
+                        source,
+                        token,
+                        failure,
+                    } => {
+                        input.fail(source, token, failure)?;
+                        Err(failure.into())
+                    }
+                    SourceReply::End { source, token } => {
+                        input.finish(source, token)?;
+                        Err(Error::Unsupported("empty entity at PES startup"))
+                    }
+                    SourceReply::Data(window) => {
+                        if window.bytes().is_empty() {
+                            return Ok(StartupStep::Yield);
+                        }
+                        if input
+                            .capabilities()
+                            .length
+                            .is_some_and(|n| n != window.bytes().len() as u64)
+                        {
+                            return Err(Error::Unsupported(
+                                "finite PES startup needs an initial window containing the whole entity",
+                            ));
+                        }
+                        input.provide(&window)?;
+                        let bootstrap = InputBootstrap::new(input, &window, self.format)?;
+                        let mut eof = request;
+                        eof.offset = window.bytes().len() as u64;
+                        eof.maximum = 1;
+                        self.bootstrap = Some(bootstrap);
+                        self.phase = Phase::Eof(eof);
+                        Ok(StartupStep::NeedEof)
+                    }
+                }
+            }
+            Phase::Eof(request) => {
+                match source.poll(request, w, c)? {
+                    SourceReply::Pending => return Ok(StartupStep::NeedEof),
+                    SourceReply::Failed {
+                        source,
+                        token,
+                        failure,
+                    } => {
+                        input.fail(source, token, failure)?;
+                        return Err(failure.into());
+                    }
+                    SourceReply::Data(window) => {
+                        if window.source != input.source() {
+                            return Err(Error::SourceMismatch);
+                        }
+                        if window.token != input.token() {
+                            return Err(Error::Invalid("stale EOF-probe reply"));
+                        }
+                        if !window.bytes().belongs_to(input.budget()) {
+                            return Err(Error::ForeignPool);
+                        }
+                        if window.offset != request.offset || window.bytes().len() > request.maximum
+                        {
+                            return Err(Error::Invalid("EOF-probe range"));
+                        }
+                        if window.bytes().is_empty() {
+                            return Ok(StartupStep::NeedEof);
+                        }
+                        return Err(Error::Unsupported(
+                            "positive-size read found more entity data; finite startup unproven",
+                        ));
+                    }
+                    SourceReply::End { source, token } => {
+                        self.bootstrap
+                            .as_mut()
+                            .ok_or(Error::Closed)?
+                            .observe_entity_eof(input, source, &token, request.offset)?;
+                        self.phase = Phase::Bootstrap;
+                    }
+                }
+                Ok(StartupStep::Yield)
+            }
+            Phase::Bootstrap => {
+                match self
+                    .bootstrap
+                    .as_mut()
+                    .ok_or(Error::Closed)?
+                    .poll(input, w, c)?
+                {
+                    InputStep::NeedEntityEof => Ok(StartupStep::NeedEof),
+                    InputStep::Yield => Ok(StartupStep::Yield),
+                    InputStep::Ready(context) => {
+                        self.phase = Phase::Ready(context);
+                        Ok(StartupStep::Ready)
+                    }
+                }
             }
         }
     }
+
     /// The bound input. Fails with `Closed` after a failure and with `Invalid` before
     /// `Ready`.
     pub fn finish(self) -> Result<BoundInput<S>> {
-        if self.phase == Phase::Failed {
-            return Err(Error::Closed);
-        }
+        let context = match self.phase {
+            Phase::Ready(context) => context,
+            Phase::Failed => return Err(Error::Closed),
+            _ => return Err(Error::Invalid("PES startup context not ready")),
+        };
         Ok(BoundInput {
-            context: self
-                .context
-                .ok_or(Error::Invalid("PES startup context not ready"))?,
+            context,
             input: self.input,
             source: self.source,
             format: self.format,
