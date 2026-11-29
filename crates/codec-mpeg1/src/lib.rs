@@ -27,7 +27,6 @@ use std::num::NonZeroU8;
 
 use analysis::Decision;
 use bits::BitWriter;
-use block::Quantizer;
 pub use error::{EncodeError, Result};
 use motion::Mv;
 use planes::Planes;
@@ -166,7 +165,6 @@ pub struct Encoder {
     writer: BitWriter,
     /// Writer of the first I picture's trial pass, dropped once it has run.
     probe: Option<BitWriter>,
-    quant: Box<Quantizer>,
     rc: RateControl,
     /// Motion decisions for the P picture being analysed or coded.
     analysis: BudgetVec<Decision>,
@@ -232,7 +230,6 @@ impl Encoder {
                 budget,
                 (g.macroblock_width() * MB_BITS).div_ceil(8) + 8,
             )?),
-            quant: Quantizer::new(),
             rc: RateControl::new(cfg.bit_rate, cfg.max_rate, cfg.vbv_bits, cfg.gop, fps),
             analysis: BudgetVec::try_filled(budget, Decision::default(), mbs)?,
             row_activity: BudgetVec::try_filled(budget, 0.0, g.macroblock_height())?,

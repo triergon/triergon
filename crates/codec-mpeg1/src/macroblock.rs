@@ -2,6 +2,7 @@
 //! macroblock row of a slice, intra and inter macroblocks with their blocks, skipped
 //! macroblocks, and the reconstruction the next picture predicts from.
 
+use crate::block::QUANTIZER;
 use crate::motion::{self, Mv};
 use crate::planes::samples;
 use crate::rate::VBV_GUARD_BITS;
@@ -205,9 +206,9 @@ impl Encoder {
             let mask = if dc_only {
                 0
             } else if MEASURE {
-                self.quant.intra::<false>(&coeffs, s.q, &mut levels)
+                QUANTIZER.intra::<false>(&coeffs, s.q, &mut levels)
             } else {
-                self.quant.intra::<true>(&coeffs, s.q, &mut levels)
+                QUANTIZER.intra::<true>(&coeffs, s.q, &mut levels)
             };
             let start = self.writer.bit_len() + END_OF_BLOCK.1 as usize;
             write_coefficients(&mut self.writer, &levels, mask, true);
@@ -322,11 +323,11 @@ impl Encoder {
                     }
                 }
                 let magnitude: u32 = columns.iter().map(|&m| u32::from(m)).sum();
-                if self.quant.inter_is_zero(magnitude, s.target_q) {
+                if QUANTIZER.inter_is_zero(magnitude, s.target_q) {
                     continue;
                 }
                 dct::fdct(&mut coeffs);
-                masks[b] = self.quant.inter(&coeffs, s.target_q, &mut self.levels[b]);
+                masks[b] = QUANTIZER.inter(&coeffs, s.target_q, &mut self.levels[b]);
                 if masks[b] != 0 {
                     cbp |= 32 >> b;
                 }

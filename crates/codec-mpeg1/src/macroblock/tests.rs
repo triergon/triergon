@@ -44,7 +44,7 @@ fn code(
     let mut expected = [0; 64];
     let mut coefficients = *residual;
     dct::fdct_raster(&mut coefficients);
-    e.quant.inter(&coefficients, q, &mut expected);
+    QUANTIZER.inter(&coefficients, q, &mut expected);
     e.levels.fill([0; 64]);
     let mut bytes = Vec::new();
     e.writer.take_into(&mut bytes).unwrap();
