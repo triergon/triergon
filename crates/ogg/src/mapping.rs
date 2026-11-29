@@ -40,19 +40,24 @@ pub(crate) enum Mapping {
     Other(MediaKind),
 }
 
-/// Identification magic of mappings carried as [`Mapping::Other`], with what they code.
-const OTHER: &[(&[u8], MediaKind)] = &[
-    (b"\x80daala", MediaKind::Video),
-    (b"OVP80", MediaKind::Video),
-    (b"BBCD\0", MediaKind::Video),
-    (b"CELT    ", MediaKind::Audio),
-    (b"PCM     ", MediaKind::Audio),
-    (b"\x80kate\0\0\0", MediaKind::Subtitle),
-    (b"fishead\0", MediaKind::Data),
-    (b"fisbone\0", MediaKind::Data),
-    (b"\x01video\0\0\0", MediaKind::Video),
-    (b"\x01audio\0\0\0", MediaKind::Audio),
-    (b"\x01text\0\0\0\0", MediaKind::Subtitle),
+/// Identification bytes and the mappings they select.
+const IDENTIFICATION: &[(&[u8], Mapping)] = &[
+    (b"\x01vorbis", Mapping::Vorbis),
+    (b"OpusHead", Mapping::Opus),
+    (b"\x7fFLAC", Mapping::Flac),
+    (THEORA, Mapping::Theora),
+    (SPEEX, Mapping::Speex),
+    (b"\x80daala", Mapping::Other(MediaKind::Video)),
+    (b"OVP80", Mapping::Other(MediaKind::Video)),
+    (b"BBCD\0", Mapping::Other(MediaKind::Video)),
+    (b"CELT    ", Mapping::Other(MediaKind::Audio)),
+    (b"PCM     ", Mapping::Other(MediaKind::Audio)),
+    (b"\x80kate\0\0\0", Mapping::Other(MediaKind::Subtitle)),
+    (b"fishead\0", Mapping::Other(MediaKind::Data)),
+    (b"fisbone\0", Mapping::Other(MediaKind::Data)),
+    (b"\x01video\0\0\0", Mapping::Other(MediaKind::Video)),
+    (b"\x01audio\0\0\0", Mapping::Other(MediaKind::Audio)),
+    (b"\x01text\0\0\0\0", Mapping::Other(MediaKind::Subtitle)),
 ];
 
 /// The Theora identification header's type and magic (Theora I section 6.1).
@@ -65,26 +70,10 @@ const UNKNOWN_TAG: usize = 8;
 
 impl Mapping {
     /// The mapping and its identifying magic (the codec tag) of a first packet.
-    // Dispatching every mapping through one table adds 35 instructions on a protected AAC workload.
     pub(crate) fn identify(first: &[u8]) -> (Mapping, &[u8]) {
-        if vorbis::header_type(first) == Some(1) {
-            return (Mapping::Vorbis, &first[..7]);
-        }
-        if first.starts_with(b"OpusHead") {
-            return (Mapping::Opus, &first[..8]);
-        }
-        if first.starts_with(b"\x7fFLAC") {
-            return (Mapping::Flac, &first[..5]);
-        }
-        if first.starts_with(THEORA) {
-            return (Mapping::Theora, &first[..THEORA.len()]);
-        }
-        if first.starts_with(SPEEX) {
-            return (Mapping::Speex, &first[..SPEEX.len()]);
-        }
-        for &(magic, kind) in OTHER {
+        for &(magic, mapping) in IDENTIFICATION {
             if first.starts_with(magic) {
-                return (Mapping::Other(kind), magic);
+                return (mapping, magic);
             }
         }
         (
