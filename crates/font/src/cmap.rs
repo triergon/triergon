@@ -435,7 +435,9 @@ impl Kept {
 struct Record {
     platform: Platform,
     encoding: u16,
-    offset: usize,
+    offset: u32,
+    index: u16,
+    kept: Kept,
 }
 
 impl Subtables {
@@ -459,12 +461,15 @@ impl Subtables {
     }
 
     /// Keeps the subtable `record` points at, as validation found it.
-    fn keep(&mut self, table: Table, record: Record, kept: Kept) -> Result<()> {
+    fn keep(&mut self, table: Table, record: Record) -> Result<()> {
         let Record {
             platform,
             encoding,
             offset,
+            kept,
+            ..
         } = record;
+        let offset = offset as usize;
         match kept {
             Kept::Format(format, order) => {
                 let subtable = Subtable {
@@ -509,33 +514,24 @@ pub(crate) fn parse(
 ) -> Result<Subtables> {
     let bytes = slice(data, table.offset, table.len)?;
     let mut subtables = Subtables::empty(budget);
-    let records = records(bytes, budget, work)?;
-    // Each distinct subtable, validated once.
-    let mut validated: BudgetVec<(usize, Kept)> = BudgetVec::new(budget);
-    validated.try_reserve_exact(records.len())?;
-    for record in records.as_slice() {
-        validated
-            .try_push((record.offset, Kept::None))
-            .map_err(|e| e.error)?;
-    }
-    let validated = validated.as_mut_slice();
-    validated.sort_unstable_by_key(|&(offset, _)| offset);
-    let mut last: Option<(usize, Kept)> = None;
-    for (offset, kept) in validated.iter_mut() {
-        if let Some((_, result)) = last.filter(|&(seen, _)| seen == *offset) {
-            *kept = result;
+    let mut records = records(bytes, budget, work)?;
+    let records = records.as_mut_slice();
+    records.sort_unstable_by_key(|r| r.offset);
+    let mut last: Option<(u32, Kept)> = None;
+    for record in records.iter_mut() {
+        if let Some((_, kept)) = last.filter(|&(seen, _)| seen == record.offset) {
+            record.kept = kept;
             continue;
         }
         let mut visits = Visits::new(work);
-        // An offset outside the table is validated as an empty subtable.
-        *kept = Kept::of(bytes.get(*offset..).unwrap_or_default(), &mut visits);
+        let subtable = bytes.get(record.offset as usize..).unwrap_or_default();
+        record.kept = Kept::of(subtable, &mut visits);
         visits.settle(work)?;
-        last = Some((*offset, *kept));
+        last = Some((record.offset, record.kept));
     }
-    let validated = &*validated;
-    for &record in records.as_slice() {
-        let at = validated.partition_point(|&(o, _)| o < record.offset);
-        subtables.keep(table, record, validated[at].1)?;
+    records.sort_unstable_by_key(|r| r.index);
+    for &record in records.iter() {
+        subtables.keep(table, record)?;
     }
     Ok(subtables)
 }
@@ -552,15 +548,17 @@ fn records(bytes: &[u8], budget: &Budget, work: &mut WorkBudget) -> Result<Budge
     charge(work, records)?;
     list.try_reserve_exact(records)?;
     let mut r = Reader::at(bytes, 4)?;
-    for _ in 0..records {
+    for index in 0..records as u16 {
         let platform = Platform::from_id(r.u16()?);
         let encoding = r.u16()?;
-        let offset = usize::try_from(r.u32()?).map_err(|_| Error::Overflow)?;
+        let offset = r.u32()?;
         if offset != 0 {
             let record = Record {
                 platform,
                 encoding,
                 offset,
+                index,
+                kept: Kept::None,
             };
             list.try_push(record).map_err(|e| e.error)?;
         }
