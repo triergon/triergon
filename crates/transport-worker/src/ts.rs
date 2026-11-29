@@ -36,7 +36,7 @@ use triergon_mpegts::compat::pes::{
     PROGRAM_LEVEL_READER_REQUIRED, PacketCompletion, RecoveredPes, SelectedProgramRecovery,
     SourceContext, TransportFaultRecovery,
 };
-use triergon_mpegts::stream::{MediaEntityEnd, ObservedTrace, TraceEvent, TransportStream};
+use triergon_mpegts::stream::{MediaEntityEnd, TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, ParseLimits, SourceEpochs, SourceRange};
 
 pub(crate) mod au_recovery;
@@ -317,12 +317,7 @@ impl Session {
         if demux.clock_is_quarantined() {
             return Err(PROGRAM_LEVEL_READER_REQUIRED);
         }
-        if next.discontinuity
-            && self
-                .recovery
-                .observer()
-                .is_some_and(|observer| !observer.discard_idle())
-        {
+        if next.discontinuity && !self.recovery.discard_idle() {
             return Err(Error::Unsupported(
                 "discontinuity requires a drained PES observer",
             ));
@@ -332,14 +327,13 @@ impl Session {
             .checked_add(i64::try_from(end.location().offset).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
         input.continue_source(next.source, capabilities(&next.input))?;
-        if let Some(observer) = self.recovery.observer_mut() {
-            if !observer.continue_media_entity(end, input, &mut WorkBudget::new(WORK), cancel)? {
-                return Err(Error::Invalid(
-                    "media entity continuation yielded on fixed grant",
-                ));
-            }
-        } else {
-            end.validate_continuation(input)?;
+        if !self
+            .recovery
+            .continue_media_entity(end, input, &mut WorkBudget::new(WORK), cancel)?
+        {
+            return Err(Error::Invalid(
+                "media entity continuation yielded on fixed grant",
+            ));
         }
         if next.discontinuity {
             demux.discontinuity()?;
@@ -355,42 +349,17 @@ impl Session {
         input: &mut InputCursor,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        if let Some(observer) = self.recovery.observer_mut()
-            && observer.awaiting_terminal_completion()
-            && !observer.seal_terminal_end(end, input, &mut WorkBudget::new(WORK), cancel)?
+        if !self
+            .recovery
+            .seal_terminal_end(end, input, &mut WorkBudget::new(WORK), cancel)?
         {
             return Err("terminal End yielded on fixed grant".into());
         }
         Ok(())
     }
 
-    fn confirm_terminal_finished(
-        &mut self,
-        context: SourceContext,
-        input: &mut InputCursor,
-        cancel: &AtomicBool,
-        witness: impl FnOnce(&InputCursor) -> triergon_core::Result<ObservedTrace<()>>,
-    ) -> triergon_core::Result<bool> {
-        if let Some(observer) = self.recovery.observer_mut()
-            && observer.awaiting_terminal_completion()
-        {
-            let finished = witness(input)?;
-            return observer.confirm_terminal_finished(
-                &finished,
-                context,
-                input,
-                &mut WorkBudget::new(WORK),
-                cancel,
-            );
-        }
-        Ok(true)
-    }
-
     fn logical_end(&mut self, cancel: &AtomicBool) -> Result<()> {
-        self.recovery
-            .observer_mut()
-            .ok_or(PROGRAM_LEVEL_READER_REQUIRED)?
-            .end_of_source()?;
+        self.recovery.end_of_source()?;
         self.drain(cancel)?;
         if !self.finished {
             return Err("logical EOF did not finish the observer".into());
@@ -504,9 +473,13 @@ fn packet_operation(
                         let error = Error::Invalid("source finished without logical EOF");
                         return refused(session, &error, cause, false);
                     };
-                    match session.confirm_terminal_finished(context, &mut input, cancel, |input| {
-                        malformed.source_finished(input)
-                    }) {
+                    match session.recovery.confirm_terminal_finished(
+                        context,
+                        &mut input,
+                        &mut WorkBudget::new(WORK),
+                        cancel,
+                        |input| malformed.source_finished(input),
+                    ) {
                         Ok(true) => {}
                         Ok(false) => {
                             return Err("terminal confirmation yielded on fixed grant".into());
@@ -514,8 +487,8 @@ fn packet_operation(
                         Err(error) => return refused(session, &error, cause, false),
                     }
                     if malformed.discarded_carriers() != 0 && session.totals.packets == 0 {
-                        match malformed.confirm_no_packets(
-                            session.recovery.observer_mut(),
+                        match session.recovery.confirm_no_packets(
+                            &mut malformed,
                             &mut input,
                             &mut WorkBudget::new(WORK),
                             cancel,
@@ -623,9 +596,13 @@ fn sequence_operation(pool: &Budget, request: &Request, cancel: &AtomicBool) -> 
                         let error = Error::Invalid("source finished without logical EOF");
                         return Ok(session.refusal(&error, cause));
                     };
-                    match session.confirm_terminal_finished(context, &mut input, cancel, |input| {
-                        demux.source_finished(input)
-                    }) {
+                    match session.recovery.confirm_terminal_finished(
+                        context,
+                        &mut input,
+                        &mut WorkBudget::new(WORK),
+                        cancel,
+                        |input| demux.source_finished(input),
+                    ) {
                         Ok(true) => {}
                         Ok(false) => {
                             return Err("terminal confirmation yielded on fixed grant".into());

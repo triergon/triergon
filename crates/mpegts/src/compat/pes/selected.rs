@@ -1,10 +1,11 @@
 //! Source event routing for recovery scoped to one elementary stream.
 use super::{
-    DemuxClock, DemuxScope, DemuxTimeView, DiagnosticTimeView, PROGRAM_LEVEL_READER_REQUIRED,
-    PesFaultKind, PesFaultPacket, RecoveredPes, SourceContext, TransportFaultRecovery,
+    DemuxClock, DemuxScope, DemuxTimeView, DiagnosticTimeView, MalformedInputCompletion,
+    NoPacketsConfirmation, PROGRAM_LEVEL_READER_REQUIRED, PesFaultKind, PesFaultPacket,
+    RecoveredPes, SourceContext, TransportFaultRecovery,
 };
 use crate::pes::PesHeader;
-use crate::stream::{FaultKind, TraceEvent};
+use crate::stream::{FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent};
 use crate::{AssemblyStep, ParseLimits, SourceEpochs};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, InputCursor, Result, WorkBudget};
@@ -180,6 +181,92 @@ impl SelectedProgramRecovery {
     #[inline]
     pub fn observer_mut(&mut self) -> Option<&mut TransportFaultRecovery> {
         self.observer.as_mut()
+    }
+
+    /// Whether a discontinuity can drop the current bound observer.
+    #[inline]
+    pub fn discard_idle(&self) -> bool {
+        self.observer
+            .as_ref()
+            .is_none_or(TransportFaultRecovery::discard_idle)
+    }
+
+    /// Carry the observer across the next physical input of the same media sequence.
+    /// A short grant yields false and leaves the witness available.
+    #[inline]
+    pub fn continue_media_entity(
+        &mut self,
+        end: &MediaEntityEnd,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        if let Some(observer) = &mut self.observer {
+            observer.continue_media_entity(end, input, work, cancel)
+        } else {
+            end.validate_continuation(input)?;
+            Ok(true)
+        }
+    }
+
+    /// If a terminal carrier is held, record the physical End that followed it.
+    #[inline]
+    pub fn seal_terminal_end(
+        &mut self,
+        end: &MediaEntityEnd,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        if let Some(observer) = &mut self.observer
+            && observer.awaiting_terminal_completion()
+        {
+            observer.seal_terminal_end(end, input, work, cancel)
+        } else {
+            Ok(true)
+        }
+    }
+
+    /// If a terminal carrier is held, verify the issuing source's Finished event.
+    #[inline]
+    pub fn confirm_terminal_finished(
+        &mut self,
+        context: SourceContext,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        witness: impl FnOnce(&InputCursor) -> Result<ObservedTrace<()>>,
+    ) -> Result<bool> {
+        if let Some(observer) = &mut self.observer
+            && observer.awaiting_terminal_completion()
+        {
+            let finished = witness(input)?;
+            observer.confirm_terminal_finished(&finished, context, input, work, cancel)
+        } else {
+            Ok(true)
+        }
+    }
+
+    /// Confirm a completed logical source with no observation, including any
+    /// physical discards already verified by the issued-source operation.
+    #[inline]
+    pub fn confirm_no_packets(
+        &mut self,
+        completion: &mut MalformedInputCompletion,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<NoPacketsConfirmation>> {
+        completion.confirm_no_packets(self.observer.as_mut(), input, work, cancel)
+    }
+
+    /// Declare a logical end and allow the bound observer to drain.
+    #[inline]
+    pub fn end_of_source(&mut self) -> Result<()> {
+        self.observer
+            .as_mut()
+            .ok_or(PROGRAM_LEVEL_READER_REQUIRED)?
+            .end_of_source()
     }
 
     /// Drain a ready packet from the observer, or request more carriers.
