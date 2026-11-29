@@ -65,6 +65,16 @@ enum Part {
     Shadow,
 }
 
+impl Part {
+    fn bitmap(self, composite: &Composited) -> Option<&Bitmap> {
+        match self {
+            Self::Fill => composite.fill.as_ref(),
+            Self::Border => composite.border.as_ref(),
+            Self::Shadow => composite.shadow.as_ref(),
+        }
+    }
+}
+
 /// Where an image's pixels come from: a part of a composited run, which
 /// the composite cache gives for an equal key as long as anything holds
 /// it, or pixels made for this image alone, which [`apply_vector_clip`]
@@ -125,11 +135,7 @@ impl Image {
     /// The bitmap the image shows a window of.
     fn pixels(&self) -> Option<&Bitmap> {
         match &self.source {
-            Source::Run(composite, part) => match part {
-                Part::Fill => composite.fill.as_ref(),
-                Part::Border => composite.border.as_ref(),
-                Part::Shadow => composite.shadow.as_ref(),
-            },
+            Source::Run(composite, part) => part.bitmap(composite),
             Source::Own(bitmap) => Some(bitmap),
         }
     }
@@ -307,82 +313,58 @@ pub(super) fn text_images(
     out: &mut BudgetVec<Image>,
 ) -> Result<()> {
     let start = out.len();
-    let mut emit = |run: &Combined,
-                    which: Part,
-                    bitmap: &Bitmap,
-                    colours: [Rgba; 2],
-                    split: i32,
-                    kind: ImageKind|
-     -> Result<()> {
-        for part in clipping
-            .clip
-            .parts(bitmap, run.origin, split, &clipping.frame)
-        {
-            out.try_push(Image {
-                kind,
-                x: part.position.x,
-                y: part.position.y,
-                colour: match part.colour {
-                    Colour::First => colours[0],
-                    Colour::Second => colours[1],
-                },
-                width: part.width,
-                height: part.height,
-                column: part.source_x,
-                row: part.source_y,
-                stride: bitmap.stride(),
-                source: Source::Run(run.composite.clone(), which),
-            })
-            .map_err(|e| e.error)?;
-        }
-        Ok(())
-    };
     const WHOLE: i32 = 1_000_000;
-    if with_shadows {
-        for run in runs {
-            if let Some(shadow) = &run.composite.shadow {
-                emit(
-                    run,
-                    Part::Shadow,
-                    shadow,
-                    [run.colours[3], Rgba(0)],
-                    WHOLE,
-                    ImageKind::Shadow,
-                )?;
-            }
-        }
-    }
-    for run in runs {
-        if let Some(border) = &run.composite.border
-            && !(run.effect == Some(Karaoke::Outline) && run.effect_timing <= 0)
-        {
-            emit(
-                run,
-                Part::Border,
-                border,
-                [run.colours[2], Rgba(0)],
-                WHOLE,
-                ImageKind::Border,
-            )?;
-        }
-    }
-    for run in runs {
-        let Some(fill) = &run.composite.fill else {
+    for which in [Part::Shadow, Part::Border, Part::Fill] {
+        if which == Part::Shadow && !with_shadows {
             continue;
-        };
-        let (colours, split) = match run.effect {
-            Some(Karaoke::Switch | Karaoke::Outline) => {
-                let colour = if run.effect_timing > 0 {
-                    run.colours[0]
-                } else {
-                    run.colours[1]
-                };
-                ([colour, Rgba(0)], WHOLE)
+        }
+        for run in runs {
+            let Some(bitmap) = which.bitmap(&run.composite) else {
+                continue;
+            };
+            let (kind, first, second, split) = match which {
+                Part::Shadow => (ImageKind::Shadow, run.colours[3], Rgba(0), WHOLE),
+                Part::Border => {
+                    if run.effect == Some(Karaoke::Outline) && run.effect_timing <= 0 {
+                        continue;
+                    }
+                    (ImageKind::Border, run.colours[2], Rgba(0), WHOLE)
+                }
+                Part::Fill => match run.effect {
+                    Some(Karaoke::Fill) => (
+                        ImageKind::Fill,
+                        run.colours[0],
+                        run.colours[1],
+                        run.effect_timing,
+                    ),
+                    Some(Karaoke::Switch | Karaoke::Outline) if run.effect_timing <= 0 => {
+                        (ImageKind::Fill, run.colours[1], Rgba(0), WHOLE)
+                    }
+                    _ => (ImageKind::Fill, run.colours[0], Rgba(0), WHOLE),
+                },
+            };
+            for part in clipping
+                .clip
+                .parts(bitmap, run.origin, split, &clipping.frame)
+            {
+                out.try_push(Image {
+                    kind,
+                    x: part.position.x,
+                    y: part.position.y,
+                    colour: match part.colour {
+                        Colour::First => first,
+                        Colour::Second => second,
+                    },
+                    width: part.width,
+                    height: part.height,
+                    column: part.source_x,
+                    row: part.source_y,
+                    stride: bitmap.stride(),
+                    source: Source::Run(run.composite.clone(), which),
+                })
+                .map_err(|e| e.error)?;
             }
-            Some(Karaoke::Fill) => ([run.colours[0], run.colours[1]], run.effect_timing),
-            None => ([run.colours[0], Rgba(0)], WHOLE),
-        };
-        emit(run, Part::Fill, fill, colours, split, ImageKind::Fill)?;
+        }
     }
     if let Some(mask) = mask {
         for image in &mut out.as_mut_slice()[start..] {
