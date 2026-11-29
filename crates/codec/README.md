@@ -79,6 +79,7 @@ unit as a whole. An end-of-stream flush emits previously decoded samples.
 | `mdct::Imdct` | inverse MDCT and DCT-IV for any `N` with `N / 4` a product of 2, 3 and 5: an iterative mixed-radix FFT over split real and imaginary planes; `new` charges its tables to a budget |
 | `Speaker` | loudspeaker position; `mask()` gives its WAVEFORMATEXTENSIBLE or extended bit |
 | `Decoded` | optional stream downmix levels and a set of concealment conditions for the access unit |
+| `CrcPolicy` | `Ignore` leaves the checksum unchecked, `Report` verifies it and reports the result, and `Reject` refuses a mismatch. The decoder defines its default and the policies it supports. |
 | `DownmixLevels` | `center`, `surround`, `lfe` gains and `SurroundEncoding` (`None`, `Dolby`, `ProLogicII`) |
 | `Error` (associated) | the decoder's error type: `DecodeError`, or a codec crate's own `DecodeError` with the same classes and more detail; each is `Copy` and converts to `triergon_core::Error` without formatting or allocating |
 | `DecodeError` | `Unsupported`, `Invalid`, `Policy` (each with a `&'static str` naming the feature, check or cap) and `Budget` (a refused storage charge): the error of the H.264, HEVC, DTS, MPEG audio, Opus and Vorbis decoders |
