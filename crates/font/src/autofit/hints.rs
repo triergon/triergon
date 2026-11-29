@@ -228,6 +228,15 @@ pub(super) struct Point {
     pub(super) prev: usize,
 }
 
+impl Point {
+    fn font_delta_from(&self, origin: &Self) -> (i64, i64) {
+        (
+            i64::from(self.fx) - i64::from(origin.fx),
+            i64::from(self.fy) - i64::from(origin.fy),
+        )
+    }
+}
+
 /// Index in one axis's segment array.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -577,8 +586,6 @@ pub(super) struct GlyphHints {
 }
 
 fn find_directions(points: &mut [Point], contours: &[usize], near_limit: i64) {
-    let fx = |p: &[Point], i: usize| i64::from(p[i].fx);
-    let fy = |p: &[Point], i: usize| i64::from(p[i].fy);
     // In and out directions: vectors to near points accumulate into the
     // next one that is not near, and the points between are weak.
     let near_limit2 = 2 * near_limit - 1;
@@ -588,10 +595,7 @@ fn find_directions(points: &mut [Point], contours: &[usize], near_limit: i64) {
         let mut first = contour;
         let mut prev = points[first].prev;
         while prev != contour {
-            let (dx, dy) = (
-                fx(points, first) - fx(points, prev),
-                fy(points, first) - fy(points, prev),
-            );
+            let (dx, dy) = points[first].font_delta_from(&points[prev]);
             if dx.abs() + dy.abs() >= near_limit2 {
                 break;
             }
@@ -604,8 +608,9 @@ fn find_directions(points: &mut [Point], contours: &[usize], near_limit: i64) {
         loop {
             let point = next;
             next = points[point].next;
-            out_x += fx(points, next) - fx(points, point);
-            out_y += fy(points, next) - fy(points, point);
+            let (dx, dy) = points[next].font_delta_from(&points[point]);
+            out_x += dx;
+            out_y += dy;
             if out_x.abs() + out_y.abs() < near_limit {
                 points[next].flags.insert(PointFlags::WEAK);
             } else {
@@ -631,8 +636,6 @@ fn find_directions(points: &mut [Point], contours: &[usize], near_limit: i64) {
 }
 
 fn weaken_flat_points(points: &mut [Point]) {
-    let fx = |p: &[Point], i: usize| i64::from(p[i].fx);
-    let fy = |p: &[Point], i: usize| i64::from(p[i].fy);
     // Vectors into one quadrant act as one long vector: the points
     // between are weak.
     for i in 0..points.len() {
@@ -644,14 +647,8 @@ fn weaken_flat_points(points: &mut [Point]) {
             continue;
         }
         let (next, prev) = (p.next_strong as usize, p.previous_strong as usize);
-        let (in_x, in_y) = (
-            fx(points, i) - fx(points, prev),
-            fy(points, i) - fy(points, prev),
-        );
-        let (out_x, out_y) = (
-            fx(points, next) - fx(points, i),
-            fy(points, next) - fy(points, i),
-        );
+        let (in_x, in_y) = p.font_delta_from(&points[prev]);
+        let (out_x, out_y) = points[next].font_delta_from(&p);
         if (in_x ^ out_x) >= 0 && (in_y ^ out_y) >= 0 {
             points[i].flags.insert(PointFlags::WEAK);
             link_strong(points, prev, next);
@@ -671,12 +668,9 @@ fn weaken_flat_points(points: &mut [Point]) {
                 true
             } else {
                 let (next, prev) = (p.next_strong as usize, p.previous_strong as usize);
-                let flat = corner_is_flat(
-                    fx(points, i) - fx(points, prev),
-                    fy(points, i) - fy(points, prev),
-                    fx(points, next) - fx(points, i),
-                    fy(points, next) - fy(points, i),
-                );
+                let (in_x, in_y) = p.font_delta_from(&points[prev]);
+                let (out_x, out_y) = points[next].font_delta_from(&p);
+                let flat = corner_is_flat(in_x, in_y, out_x, out_y);
                 if flat {
                     link_strong(points, prev, next);
                 }
