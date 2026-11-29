@@ -362,6 +362,33 @@ mod tests {
     use super::*;
     use Speaker::*;
 
+    const SURROUND_5_1_SIDE: [Speaker; 6] = [
+        FrontLeft,
+        FrontRight,
+        FrontCenter,
+        LowFrequency,
+        SideLeft,
+        SideRight,
+    ];
+    const SURROUND_5_1_BACK: [Speaker; 6] = [
+        FrontLeft,
+        FrontRight,
+        FrontCenter,
+        LowFrequency,
+        BackLeft,
+        BackRight,
+    ];
+    const SURROUND_7_1: [Speaker; 8] = [
+        FrontLeft,
+        FrontRight,
+        FrontCenter,
+        LowFrequency,
+        BackLeft,
+        BackRight,
+        SideLeft,
+        SideRight,
+    ];
+
     fn for_layout(speakers: &[Speaker]) -> StereoMatrix {
         StereoMatrix::with_levels(speakers, DownmixLevels::default())
     }
@@ -420,17 +447,7 @@ mod tests {
             encoding: SurroundEncoding::None,
         };
         close(
-            &StereoMatrix::with_levels(
-                &[
-                    FrontLeft,
-                    FrontRight,
-                    FrontCenter,
-                    LowFrequency,
-                    SideLeft,
-                    SideRight,
-                ],
-                ac3_51,
-            ),
+            &StereoMatrix::with_levels(&SURROUND_5_1_SIDE, ac3_51),
             &[0.453082, 0.0, 0.320377, 0.0, 0.226541, 0.0],
         );
         close(
@@ -444,19 +461,7 @@ mod tests {
             encoding: SurroundEncoding::None,
         };
         close(
-            &StereoMatrix::with_levels(
-                &[
-                    FrontLeft,
-                    FrontRight,
-                    FrontCenter,
-                    LowFrequency,
-                    BackLeft,
-                    BackRight,
-                    SideLeft,
-                    SideRight,
-                ],
-                seven,
-            ),
+            &StereoMatrix::with_levels(&SURROUND_7_1, seven),
             &[0.385415, 0.0, 0.229169, 0.0, 0.192708, 0.0, 0.192708, 0.0],
         );
         let dpl2 = DownmixLevels {
@@ -465,17 +470,7 @@ mod tests {
             lfe: 1.0,
             encoding: SurroundEncoding::ProLogicII,
         };
-        let m = StereoMatrix::with_levels(
-            &[
-                FrontLeft,
-                FrontRight,
-                FrontCenter,
-                LowFrequency,
-                SideLeft,
-                SideRight,
-            ],
-            dpl2,
-        );
+        let m = StereoMatrix::with_levels(&SURROUND_5_1_SIDE, dpl2);
         close(
             &m,
             &[0.264534, 0.0, 0.187053, 0.187053, -0.229093, -0.132267],
@@ -502,36 +497,11 @@ mod tests {
         );
         let five = [FrontLeft, FrontRight, FrontCenter, SideLeft, SideRight];
         assert_eq!(left(&q15(&five)), [13573, 0, 9598, 9598, 0]);
-        let five_one = [
-            FrontLeft,
-            FrontRight,
-            FrontCenter,
-            LowFrequency,
-            SideLeft,
-            SideRight,
-        ];
-        assert_eq!(left(&q15(&five_one)), [13573, 0, 9597, 0, 9598, 0]);
-        let m = q15(&[
-            FrontLeft,
-            FrontRight,
-            FrontCenter,
-            LowFrequency,
-            BackLeft,
-            BackRight,
-        ]);
+        assert_eq!(left(&q15(&SURROUND_5_1_SIDE)), [13573, 0, 9597, 0, 9598, 0]);
+        let m = q15(&SURROUND_5_1_BACK);
         assert_eq!(m.gains[2], [9597, 9597]);
-        let seven_one = [
-            FrontLeft,
-            FrontRight,
-            FrontCenter,
-            LowFrequency,
-            BackLeft,
-            BackRight,
-            SideLeft,
-            SideRight,
-        ];
         assert_eq!(
-            left(&q15(&seven_one)),
+            left(&q15(&SURROUND_7_1)),
             [10498, 0, 7424, 0, 7423, 0, 7423, 0]
         );
         let five_one_two = [
@@ -571,17 +541,9 @@ mod tests {
         // Gains summing to 32769 overshoot full scale and wrap.
         assert_eq!(out, [-32768, -32768, 32767, 32767, -32768, 9598]);
         out.clear();
-        let five_one = [
-            FrontLeft,
-            FrontRight,
-            FrontCenter,
-            LowFrequency,
-            SideLeft,
-            SideRight,
-        ];
         let mut planes = vec![vec![0.0]; 6];
         planes[2][0] = 14225.0 / 32768.0;
-        mix_q15_into(&q15(&five_one), &planes, 1, &mut out);
+        mix_q15_into(&q15(&SURROUND_5_1_SIDE), &planes, 1, &mut out);
         assert_eq!(out, [4166, 4166]);
     }
 
@@ -627,18 +589,10 @@ mod tests {
 
     #[test]
     fn float_mix_adds_the_planes_in_order_for_every_frame() {
-        let five_one = [
-            FrontLeft,
-            FrontRight,
-            FrontCenter,
-            LowFrequency,
-            BackLeft,
-            BackRight,
-        ];
-        let matrix = for_layout(&five_one);
+        let matrix = for_layout(&SURROUND_5_1_BACK);
         let mut seed = 7_u32;
         for samples in [0, 1, 3, 4, 5, 1023, 1024] {
-            let planes: Vec<Vec<f32>> = (0..6)
+            let planes: Vec<Vec<f32>> = (0..SURROUND_5_1_BACK.len())
                 .map(|_| {
                     (0..samples)
                         .map(|_| {
