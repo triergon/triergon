@@ -398,7 +398,7 @@ impl Eac3BsiParser {
             stream_type, fscod, ..
         } = header.details
         else {
-            return Err(Error::Invalid("E-AC-3 frame/header family disagreement"));
+            return Err(Error::Internal("E-AC-3 frame/header family disagreement"));
         };
         if stream_type == 3 {
             return Err(Error::Unsupported("reserved E-AC-3 stream type BSI"));
@@ -694,8 +694,7 @@ impl Walk {
                 ProgrammeField::Definition
             }
             ProgrammeField::Definition => {
-                let definition =
-                    u8::try_from(field!(self, input, 2)).map_err(|_| Error::Overflow)?;
+                let definition = field!(self, input, 2) as u8;
                 self.facts.mixing_definition = Some(definition);
                 match definition {
                     0 => ProgrammeField::PanFlag,
@@ -782,8 +781,7 @@ impl Walk {
                 InfoField::Service
             }
             InfoField::Service => {
-                self.facts.bitstream_mode =
-                    Some(u8::try_from(field!(self, input, 3)).map_err(|_| Error::Overflow)?);
+                self.facts.bitstream_mode = Some(field!(self, input, 3) as u8);
                 InfoField::Copyright
             }
             InfoField::Copyright => {
@@ -796,22 +794,19 @@ impl Walk {
             }
             InfoField::Surround => {
                 if self.mode == 2 {
-                    self.facts.surround_mode =
-                        Some(u8::try_from(field!(self, input, 2)).map_err(|_| Error::Overflow)?);
+                    self.facts.surround_mode = Some(field!(self, input, 2) as u8);
                 }
                 InfoField::Headphone
             }
             InfoField::Headphone => {
                 if self.mode == 2 {
-                    self.facts.headphone_mode =
-                        Some(u8::try_from(field!(self, input, 2)).map_err(|_| Error::Overflow)?);
+                    self.facts.headphone_mode = Some(field!(self, input, 2) as u8);
                 }
                 InfoField::SurroundEx
             }
             InfoField::SurroundEx => {
                 if self.mode >= 6 {
-                    self.facts.surround_ex_mode =
-                        Some(u8::try_from(field!(self, input, 2)).map_err(|_| Error::Overflow)?);
+                    self.facts.surround_ex_mode = Some(field!(self, input, 2) as u8);
                 }
                 InfoField::ProductionFlag
             }
@@ -823,8 +818,7 @@ impl Walk {
                 }
             }
             InfoField::ProductionValue => {
-                self.facts.production =
-                    Some(u8::try_from(field!(self, input, 8)).map_err(|_| Error::Overflow)?);
+                self.facts.production = Some(field!(self, input, 8) as u8);
                 InfoField::Production2Flag
             }
             InfoField::Production2Flag => {
@@ -835,8 +829,7 @@ impl Walk {
                 }
             }
             InfoField::Production2Value => {
-                self.facts.second_production =
-                    Some(u8::try_from(field!(self, input, 8)).map_err(|_| Error::Overflow)?);
+                self.facts.second_production = Some(field!(self, input, 8) as u8);
                 InfoField::SourceRate
             }
             InfoField::SourceRate => {
@@ -887,8 +880,7 @@ impl Walk {
                 }
             }
             ConversionField::Size => {
-                self.facts.converted_frame_size_code =
-                    Some(u8::try_from(field!(self, input, 6)).map_err(|_| Error::Overflow)?);
+                self.facts.converted_frame_size_code = Some(field!(self, input, 6) as u8);
                 Phase::Additional(AdditionalField::Flag)
             }
         };
@@ -911,10 +903,7 @@ impl Walk {
                 }
             }
             AdditionalField::Length => {
-                self.additional_remaining = u8::try_from(field!(self, input, 6))
-                    .map_err(|_| Error::Overflow)?
-                    .checked_add(1)
-                    .ok_or(Error::Overflow)?;
+                self.additional_remaining = field!(self, input, 6) as u8 + 1;
                 self.facts.additional_bsi = Some(Eac3BitRange {
                     start: self.reader.position,
                     bits: usize::from(self.additional_remaining) * 8,
