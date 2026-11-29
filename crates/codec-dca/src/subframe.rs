@@ -48,8 +48,21 @@ impl SubBuf {
     /// A refused charge changes nothing.
     fn reserve(&mut self, slots: usize, samples: usize) -> Result<(), Error> {
         if self.saved.is_empty() {
-            self.saved.try_resize(self.slots * self.bands * HIST, 0.0)?;
+            return self.reserve_initial(slots, samples);
         }
+        self.reserve_data(slots, samples)
+    }
+
+    #[cold]
+    fn reserve_initial(&mut self, slots: usize, samples: usize) -> Result<(), Error> {
+        let history =
+            BudgetVec::try_filled(self.saved.budget(), 0.0, self.slots * self.bands * HIST)?;
+        self.reserve_data(slots, samples)?;
+        self.saved = history;
+        Ok(())
+    }
+
+    fn reserve_data(&mut self, slots: usize, samples: usize) -> Result<(), Error> {
         let stride = self.stride.max(HIST + samples.min(MAX_T));
         let len = (slots * self.bands * stride).max(self.data.len() / self.stride * stride);
         if stride != self.stride || len > self.data.len() {
@@ -618,5 +631,24 @@ pub(crate) fn adpcm(row: &mut [f32], span: core::ops::Range<usize>, predictors: 
     for m in span {
         let p = c[0] * row[m - 1] + c[1] * row[m - 2] + c[2] * row[m - 3] + c[3] * row[m - 4];
         row[m] = sat24(row[m] + p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_initial_rows_return_the_history_charge() {
+        let budget = Budget::new(8 << 10).unwrap();
+        let initial = budget.used();
+        let mut buffer = SubBuf::new(&budget, 8, 32);
+        assert!(matches!(
+            buffer.start_frame(0..8, 128, false),
+            Err(Error::Limit { .. })
+        ));
+        assert_eq!(budget.used(), initial);
+        buffer.start_frame(0..1, 8, false).unwrap();
+        assert_eq!(&buffer.row(0, 0)[..HIST], &[0.0; HIST]);
     }
 }

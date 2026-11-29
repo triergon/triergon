@@ -73,6 +73,7 @@ that are missing or skipped.
   0.7 MiB). `Decoder::with_limits` sets the limit and `Decoder::new_in` charges a caller's
   `Budget`; a refused charge is `DecodeError::Budget` and drops the frame like any other
   error.
+  Refusing the initial subband rows releases their predictor-history storage.
 
 The default uses the Annex D.8 prototype for 32-band perfect reconstruction (FILTS = 1)
 and the Table 6-11 interpolation filter for X96 LFE. It carries the predictor history
