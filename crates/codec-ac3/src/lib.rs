@@ -163,6 +163,12 @@ struct ProgramLayout {
     maps: [PlaneMap; MAX_PROGRAM_FRAMES],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlockLayout {
+    layout: ChannelLayout,
+    dual_mono: bool,
+}
+
 /// AC-3 / E-AC-3 decoder.
 #[derive(Debug)]
 pub struct Decoder {
@@ -181,7 +187,7 @@ pub struct Decoder {
     output_charge: Reservation,
     last_block: Box<[[f32; 256]; MAX_CHANNELS]>,
     /// Layout and dual-mono flag of the last decoded block, for concealment.
-    last_layout: Option<(ChannelLayout, bool)>,
+    last_layout: Option<BlockLayout>,
     scratch: Box<[f32; 256]>,
     trace: Trace,
     mixed_transform_pending: bool,
@@ -438,9 +444,17 @@ impl Decoder {
                     return Err(reason);
                 }
                 info.report_repeat(reason);
-                let repeat_from = (self.last_layout == Some((info.layout, info.dual_mono)))
-                    .then_some(&*self.last_block);
-                repeat_blocks(out, &map, blocks_written..h.num_blocks, repeat_from);
+                let layout = BlockLayout {
+                    layout: info.layout,
+                    dual_mono: info.dual_mono,
+                };
+                let last = (self.last_layout == Some(layout)).then_some(&*self.last_block);
+                repeat_blocks(
+                    out,
+                    map.into_iter().flatten(),
+                    blocks_written..h.num_blocks,
+                    last,
+                );
             }
         }
         Ok(())
@@ -453,7 +467,7 @@ impl Decoder {
         for p in 0..layout.channels() {
             self.last_block[p].copy_from_slice(&out.planes[p][last..last + 256]);
         }
-        self.last_layout = Some((layout, dual_mono));
+        self.last_layout = Some(BlockLayout { layout, dual_mono });
     }
 
     /// The syncframes of program 0 that `au` starts with: independent substream 0 and
@@ -547,17 +561,9 @@ impl Decoder {
         let dual_mono = first.audio_coding_mode() == AudioCodingMode::DualMono;
         let samples = first.samples();
         self.prepare_output(out, &layout, rate, samples)?;
-        let same = self.last_layout == Some((layout, dual_mono));
-        for p in 0..layout.channels() {
-            for blk in 0..first.num_blocks {
-                let dst = &mut out.planes[p][blk * 256..blk * 256 + 256];
-                if same {
-                    dst.copy_from_slice(&self.last_block[p]);
-                } else {
-                    dst.fill(0.0);
-                }
-            }
-        }
+        let same = self.last_layout == Some(BlockLayout { layout, dual_mono });
+        let last = same.then_some(&*self.last_block);
+        repeat_blocks(out, 0..layout.channels(), 0..first.num_blocks, last);
         let mut info = FrameInfo {
             dialnorm,
             downmix_codes: self.indep.downmix,
@@ -717,26 +723,28 @@ fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayou
     Ok(ProgramLayout { layout, maps })
 }
 
-/// Block repeat concealment (A/52 7.10) of `blocks` of the planes `map` routes to: block
-/// 0 repeats `last` (or is silent without it), later blocks repeat their predecessor.
+/// Repeats the previous block over each selected plane (A/52 7.10).
+/// At block zero, uses the last access unit's block or fills with silence.
 fn repeat_blocks(
     out: &mut AudioFrame,
-    map: &PlaneMap,
+    planes: impl Iterator<Item = usize>,
     blocks: core::ops::Range<usize>,
     last: Option<&[[f32; 256]; MAX_CHANNELS]>,
 ) {
-    for &p in map.iter().flatten() {
-        for b in blocks.clone() {
-            let dst = b * 256;
-            if b == 0 {
-                let block = &mut out.planes[p][dst..dst + 256];
-                match last {
-                    Some(last) => block.copy_from_slice(&last[p]),
-                    None => block.fill(0.0),
-                }
-            } else {
-                out.planes[p].copy_within(dst - 256..dst, dst);
+    if blocks.is_empty() {
+        return;
+    }
+    for p in planes {
+        let plane = &mut out.planes[p];
+        if blocks.start == 0 {
+            match last {
+                Some(last) => plane[..256].copy_from_slice(&last[p]),
+                None => plane[..256].fill(0.0),
             }
+        }
+        for b in blocks.start.max(1)..blocks.end {
+            let dst = b * 256;
+            plane.copy_within(dst - 256..dst, dst);
         }
     }
 }
