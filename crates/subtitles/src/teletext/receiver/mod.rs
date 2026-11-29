@@ -18,7 +18,7 @@ mod writer;
 
 pub use selection::PageSelection;
 
-use super::data_unit::{DATA_UNIT_BYTES, DataUnitKind, TELETEXT_UNIT_LENGTH, TeletextUnit};
+use super::data_unit::{DATA_UNIT_BYTES, TELETEXT_UNIT_LENGTH, TeletextUnit, is_teletext_unit};
 use super::page::{Assembler, Reception};
 use crate::PacketClock;
 use crate::data_field::DataField;
@@ -193,7 +193,11 @@ impl Decoder {
         clock: PacketClock,
         work: &mut WorkBudget,
     ) -> Result<Decoded<'_>> {
-        self.decode_microseconds(payload, clock.pts_microseconds()?, work)
+        let pts = clock.pts_microseconds()?;
+        if work.remaining() < Self::MAX_PACKET_WORK {
+            return Ok(Decoded::Yield);
+        }
+        self.decode_microseconds(payload, pts, work)
     }
 
     fn decode_microseconds(
@@ -202,9 +206,6 @@ impl Decoder {
         pts: Option<i64>,
         work: &mut WorkBudget,
     ) -> Result<Decoded<'_>> {
-        if work.remaining() < Self::MAX_PACKET_WORK {
-            return Ok(Decoded::Yield);
-        }
         if let Some(field) = DataField::new(payload) {
             // The payload and the 45-byte PES header fill whole transport packets.
             if !(payload.len() + 45).is_multiple_of(184) {
@@ -212,9 +213,9 @@ impl Decoder {
             }
             if field.is_teletext() {
                 let units = field.data.chunks_exact(DATA_UNIT_BYTES);
-                let malformed = units.clone().any(|unit| {
-                    DataUnitKind::from_id(unit[0]).is_teletext() && unit[1] != TELETEXT_UNIT_LENGTH
-                });
+                let malformed = units
+                    .clone()
+                    .any(|unit| is_teletext_unit(unit[0]) && unit[1] != TELETEXT_UNIT_LENGTH);
                 if malformed {
                     return Ok(Decoded::Refused(Refusal::InvalidData));
                 }

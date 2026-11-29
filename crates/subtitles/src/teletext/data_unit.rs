@@ -6,35 +6,9 @@ pub(crate) const DATA_UNIT_BYTES: usize = 46;
 /// Length of the data field of an EBU teletext data unit.
 pub(crate) const TELETEXT_UNIT_LENGTH: u8 = 0x2C;
 
-/// What a data unit carries (EN 300 472 table 2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DataUnitKind {
-    /// EBU teletext non-subtitle data (`0x02`).
-    Teletext,
-    /// EBU teletext subtitle data (`0x03`).
-    Subtitle,
-    /// Stuffing (`0xFF`).
-    Stuffing,
-    /// Any other identifier, reserved or for another service.
-    Other(u8),
-}
-
-impl DataUnitKind {
-    #[must_use]
-    pub(crate) fn from_id(id: u8) -> Self {
-        match id {
-            0x02 => Self::Teletext,
-            0x03 => Self::Subtitle,
-            0xFF => Self::Stuffing,
-            other => Self::Other(other),
-        }
-    }
-
-    /// Whether the unit holds one EBU teletext packet.
-    #[must_use]
-    pub(crate) fn is_teletext(self) -> bool {
-        matches!(self, Self::Teletext | Self::Subtitle)
-    }
+/// Whether an EN 300 472 data unit carries an EBU teletext packet.
+pub(crate) fn is_teletext_unit(id: u8) -> bool {
+    matches!(id, 0x02 | 0x03)
 }
 
 /// One EBU teletext data unit with its packet in transmission bit order.
@@ -50,8 +24,7 @@ impl TeletextUnit {
     /// the length EN 300 472 requires.
     #[must_use]
     pub(crate) fn parse(unit: &[u8; DATA_UNIT_BYTES]) -> Option<Self> {
-        let kind = DataUnitKind::from_id(unit[0]);
-        if !kind.is_teletext() || unit[1] != TELETEXT_UNIT_LENGTH {
+        if !is_teletext_unit(unit[0]) || unit[1] != TELETEXT_UNIT_LENGTH {
             return None;
         }
         let mut packet = [0; 42];
