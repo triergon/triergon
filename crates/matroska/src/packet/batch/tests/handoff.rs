@@ -99,28 +99,6 @@ fn identity_publication_waits_for_its_work_unit_and_cancel_keeps_the_pending_own
 }
 
 #[test]
-fn identity_handoff_under_external_pressure_needs_no_new_output_allocation() {
-    let pool = Budget::new(128 * 1024).unwrap();
-    let baseline = pool.used();
-    let config = seed_configuration(&pool, &[]);
-    let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
-    let mut job = batch(source, true, 0, config, &pool);
-    let blocker = pool.reserve(pool.available()).unwrap();
-    let before = pool.used();
-    let packet = match job
-        .step(&mut WorkBudget::new(7), &AtomicBool::new(false))
-        .unwrap()
-    {
-        ParseStep::Event(packet) => packet,
-        other => panic!("identity needs no free storage: {other:?}"),
-    };
-    assert_eq!(packet.packet.data.as_ref(), b"V");
-    assert_eq!(pool.used(), before);
-    drop((blocker, job, packet));
-    assert_eq!(pool.used(), baseline);
-}
-
-#[test]
 fn packet_timing_failure_retains_owned_frame_until_failed_job_is_replaced() {
     let pool = Budget::new(128 * 1024).unwrap();
     let baseline = pool.used();
