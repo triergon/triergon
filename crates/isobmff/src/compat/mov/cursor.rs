@@ -57,7 +57,8 @@ pub struct ResumePoint {
     /// 0-based position of the first packet to yield among the track's packets.
     pub occurrence: u64,
 }
-/// Limits of a packet cursor; passing one is `Error::Limit`.
+/// Bounds on one packet cursor. Track and media extent bounds return `Error::Limit`.
+/// Source sample, packet occurrence and edit bounds return `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct PacketLimits {
     /// Tracks in one cursor; never more than 64, whatever the value.
@@ -496,10 +497,8 @@ impl<'a> Slot<'a> {
                     .ok_or(Error::Invalid("fragment sample has no source run"))?;
                 self.starts_fragment_run = self.append_run != Some(run);
                 if self.starts_fragment_run {
-                    // Actual reference-demux partition controls distinguish trun
-                    // appends from a whole traf or lifetime peak. Snapshot the
-                    // immediately preceding index tail once, even after rollback.
-                    // Current-run samples never raise this discard threshold.
+                    // Fix the discard threshold at the preceding index tail for this run,
+                    // including after a rollback.
                     self.discard_boundary = Some(
                         self.previous_clock
                             .map_or(i128::from(i64::MIN), |previous| {

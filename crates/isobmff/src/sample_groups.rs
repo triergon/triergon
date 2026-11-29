@@ -7,7 +7,7 @@
 //!
 //! Specification: ISO/IEC 14496-12:2015 §§8.9.2–8.9.4 and 10.1 cover group
 //! mapping, fragment-local description indexes and the signed recovery distance.
-//! The opt-in version-2 layout reads a default length before the default index.
+//! The version-2 layout in ISO/IEC 14496-12:2012/Amd.3:2015 reads a default length before the default index.
 use crate::{BuildStatus, boxes::BoxView, fields, require_count};
 use std::{
     ops::Range,

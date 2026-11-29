@@ -294,9 +294,9 @@ the length of each recovery description individually. The dependency view can re
 `sdtp` flags for tracks with their own roll groups. `EncodedCreationSource` gives the
 media header time and the creation tag the metadata view reports.
 
-The MOV edit planner builds plans over a `compat::mov::edits::DemuxMovie`.
-That wrapper owns the cached streams and edit plans and borrows as source
-metadata. `DemuxMovie::into_source` releases those plans and returns the movie.
+The MOV edit planner borrows a `compat::mov::edits::DemuxMovie` that owns the
+source movie, cached streams and edit plans. `DemuxMovie::into_source` returns
+the movie and releases the cache.
 
 ## Behaviour and limits
 
@@ -324,8 +324,8 @@ through a blocking source.
   origins through `PredecessorClock` and `DurationBasis`. A fragment clock
   continued from a predecessor names the sample and duration it used.
 - **Table policies.** A sample's times come from the `stts` and `ctts` runs that
-  cover it. The default bounded-prefix policy matches the MOV reference's reading
-  of a nonempty table with surplus timing runs. The reader stops at the last sample,
+  cover it. The reader defaults to the bounded-prefix policy, matching the MOV
+  reference on nonempty tables with surplus timing runs. It stops at the last sample,
   and `SampleTable::timing_run_surplus` reports the surplus. Runs that leave a sample
   uncovered are refused. `TimingRunPolicy::Strict` refuses surplus runs too, for a
   caller that checks a file's consistency. By default an out-of-range `stss` entry
@@ -398,8 +398,8 @@ Specification basis:
   14496-12:2008/FDAmd2 §8.8.7.1 (moof-relative base).
 - ISO/IEC 14496-12:2015 §§8.7.3.3, 8.8.8, 8.9.2–8.9.4 and 10.1
   (`stz2`, signed version-1 `trun` offsets, fragment-local group indexes
-  and `roll`/`prol`). `RecoverySyntax::Versions0To2` also reads the
-  version-2 `sgpd` layout with a default entry length before the default description index.
+  and `roll`/`prol`). `RecoverySyntax::Versions0To2` also reads the version-2
+  `sgpd` layout in 14496-12:2012/Amd.3:2015, with the default entry length first.
 - ETSI TS 102 366 Annex F (AC-3/E-AC-3 in ISO media).
 
 Fixture hashes and provenance are in `tests/fixtures/PROVENANCE.json`;

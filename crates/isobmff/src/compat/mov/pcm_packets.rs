@@ -16,7 +16,8 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget,
 };
 
-/// Limits of a [`PcmCursor`]; passing one is `Error::Limit`.
+/// Bounds on a [`PcmCursor`]. The metadata row cap returns `Error::Policy`.
+/// Sample, packet and byte caps return `Error::Limit`.
 #[derive(Clone, Copy, Debug)]
 pub struct PcmLimits {
     /// Samples in the track's sample table.
