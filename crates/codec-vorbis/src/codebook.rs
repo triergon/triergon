@@ -418,11 +418,10 @@ impl Tree {
         let mut long = 0;
         for (entry, length) in used {
             let length = length as usize;
-            let depth = (0..=length)
+            let (depth, prefix) = (0..=length)
                 .rev()
-                .find(|&depth| free[depth].is_some())
+                .find_map(|depth| free[depth].take().map(|prefix| (depth, prefix)))
                 .ok_or(DecodeError::Invalid("overspecified codebook"))?;
-            let prefix = free[depth].take().unwrap_or(0);
             for (below, slot) in free.iter_mut().enumerate().take(length + 1).skip(depth + 1) {
                 *slot = Some(prefix << (below - depth) | 1);
             }
