@@ -536,11 +536,18 @@ pub enum OpenStep {
 }
 
 #[derive(Debug)]
+enum TrackBuildPhase {
+    References {
+        children: BoxChildren,
+        pending: Option<bool>,
+    },
+    Descriptions(usize),
+}
+
+#[derive(Debug)]
 struct TrackBuild {
     builder: SampleTableBuilder,
-    refs: Option<BoxChildren>,
-    pending_reference: Option<bool>,
-    description_at: usize,
+    phase: TrackBuildPhase,
 }
 
 struct TrackIndexing<'a> {
@@ -560,7 +567,9 @@ impl TrackIndexing<'_> {
     #[inline(always)]
     fn poll(self, w: &mut WorkBudget) -> Result<OpenStep> {
         let p = self.part;
-        if self.build.is_none() {
+        let build = if let Some(build) = self.build {
+            build
+        } else {
             if !w.try_charge(1) {
                 return Ok(OpenStep::Yield);
             }
@@ -581,27 +590,26 @@ impl TrackIndexing<'_> {
             if fields::u32_at(dref.payload(), 0)? != 0 {
                 return Err(Error::Unsupported("data reference flags"));
             }
-            *self.build = Some(TrackBuild {
-                builder,
-                refs: Some(dref.children(8, self.limits)?),
-                pending_reference: None,
-                description_at: 0,
-            });
+            let children = dref.children(8, self.limits)?;
             p.stbl = None;
-        }
-        let Some(build) = self.build.as_mut() else {
-            return Ok(OpenStep::Yield);
+            self.build.insert(TrackBuild {
+                builder,
+                phase: TrackBuildPhase::References {
+                    children,
+                    pending: None,
+                },
+            })
         };
-        if let Some(value) = build.pending_reference {
-            if !w.try_charge(1) {
+        if let TrackBuildPhase::References { children, pending } = &mut build.phase {
+            if let Some(value) = *pending {
+                if !w.try_charge(1) {
+                    return Ok(OpenStep::Yield);
+                }
+                push(self.references, value)?;
+                *pending = None;
                 return Ok(OpenStep::Yield);
             }
-            push(self.references, value)?;
-            build.pending_reference = None;
-            return Ok(OpenStep::Yield);
-        }
-        if let Some(refs) = build.refs.as_mut() {
-            match refs.poll(w)? {
+            match children.poll(w)? {
                 Next::Yield => return Ok(OpenStep::Yield),
                 Next::Item(raw) => {
                     if self.references.len() >= self.limits.max_descriptions as usize {
@@ -610,24 +618,29 @@ impl TrackIndexing<'_> {
                             maximum: self.limits.max_descriptions as usize,
                         });
                     }
-                    build.pending_reference =
-                        Some(raw.header().kind == *b"url " && raw.payload() == [0, 0, 0, 1]);
+                    *pending = Some(raw.header().kind == *b"url " && raw.payload() == [0, 0, 0, 1]);
                     return Ok(OpenStep::Yield);
                 }
                 Next::End => {
-                    let dref = refs.parent();
-                    if fields::u32_at(dref.payload(), 4)? as usize != self.references.len() {
+                    if fields::u32_at(children.parent().payload(), 4)? as usize
+                        != self.references.len()
+                    {
                         return Err(Error::Invalid("data reference count"));
                     }
-                    build.refs = None;
+                    build.phase = TrackBuildPhase::Descriptions(0);
                 }
             }
         }
+        let TrackBuildPhase::Descriptions(description_at) = &mut build.phase else {
+            return Err(Error::Internal(
+                "description validation before data references",
+            ));
+        };
         build.builder.poll(w)?;
         let Some(table) = build.builder.built() else {
             return Ok(OpenStep::Yield);
         };
-        if let Some(desc) = table.descriptions().get(build.description_at) {
+        if let Some(desc) = table.descriptions().get(*description_at) {
             if !w.try_charge(1) {
                 return Ok(OpenStep::Yield);
             }
@@ -641,7 +654,7 @@ impl TrackIndexing<'_> {
                 }
                 None => return Err(Error::Invalid("dangling source data reference")),
             }
-            build.description_at += 1;
+            *description_at += 1;
             return Ok(OpenStep::Yield);
         }
         if !w.try_charge(1) {
@@ -671,20 +684,22 @@ impl TrackIndexing<'_> {
             .transpose()?;
         self.tracks.try_reserve_exact(1)?;
         let next_ordinal = table.sample_count().checked_add(1).ok_or(Error::Overflow)?;
-        if let Some(build) = self.build.take() {
-            push(
-                self.tracks,
-                MovieTrack {
-                    header,
-                    next_ordinal,
-                    table: build.builder.finish()?,
-                    edits,
-                    fragments: BudgetVec::new(self.pool),
-                    // Moving the reference into the child walk costs 0.15% on a playback open.
-                    raw_dref: required(p.dref.take(), "missing dref")?,
-                },
-            )?;
-        }
+        let build = self
+            .build
+            .take()
+            .ok_or(Error::Internal("track build missing"))?;
+        push(
+            self.tracks,
+            MovieTrack {
+                header,
+                next_ordinal,
+                table: build.builder.finish()?,
+                edits,
+                fragments: BudgetVec::new(self.pool),
+                // Moving the reference into the child walk costs 0.15% on a playback open.
+                raw_dref: required(p.dref.take(), "missing dref")?,
+            },
+        )?;
         p.elst = None;
         self.references.clear();
         *self.at += 1;
