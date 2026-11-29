@@ -167,7 +167,8 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
 **Codec-specific limits.**
 
 - NAL: Annex B start-code offsets, padding and widths use `AnnexBPrefix`, also
-  carried by `NalFraming::AnnexB`. Payload bytes are opaque; no RBSP, SPS/PPS body or decoder-consistency check.
+  carried by `NalFraming::AnnexB`. In-memory start-code searches return no match for
+  offsets beyond the slice. Payload bytes are opaque; no RBSP, SPS/PPS body or decoder-consistency check.
   The leading `zero_byte` rule is not enforced. `AnnexBWriter` never edits emulation
   prevention.
 - avcC/hvcC parsers refuse `lengthSizeMinusOne = 2` (three-byte lengths) and unknown
@@ -178,6 +179,7 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
 - AV1: LEB128 up to 8 bytes and `u32::MAX`; `OneObu` needs an external length; AV1
   Annex-B (length-delimited) streams and sequence headers are not parsed.
 - VP9: only vpcC version 1; no frame header or superframe parsing.
+- MPEG audio: frame length is unavailable for free-format headers or a zero sample rate.
 - AAC: other object types, unsupported extension modes and frequency indices 13/14 are
   refused. ADTS wrapping refuses channel configurations above 7. ADTS CRC is carried but
   not verified; multi-block and protected frames are not parsed.

@@ -189,13 +189,13 @@ impl MpegAudioHeader {
         }
     }
 
-    /// Frame length in bytes, header included; `None` for free format.
+    /// Frame length in bytes, header included, or `None` for free format or a zero sample rate.
     pub fn frame_bytes(&self) -> Option<usize> {
         if self.bitrate_kbps == 0 {
             return None;
         }
         let bitrate = u64::from(self.bitrate_kbps) * 1000;
-        let rate = u64::from(self.sample_rate);
+        let rate = u64::from(std::num::NonZeroU32::new(self.sample_rate)?.get());
         let padding = u64::from(self.padding);
         let bytes = if self.layer == MpegLayer::I {
             (12 * bitrate / rate + padding) * 4
@@ -363,6 +363,14 @@ mod tests {
         assert_eq!(h.frame_bytes(), Some(417));
         assert_eq!(h.samples_per_frame(), 1152);
         assert_eq!(h.side_info_bytes(), 32);
+        assert_eq!(
+            MpegAudioHeader {
+                sample_rate: 0,
+                ..h
+            }
+            .frame_bytes(),
+            None
+        );
         // MPEG-2 Layer III, 64 kbit/s, 22.05 kHz, mono, padded.
         let h = MpegAudioHeader::parse(0xfff3_82c4).unwrap();
         assert_eq!(
