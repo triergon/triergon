@@ -2,7 +2,7 @@
 //! candidates, temporal motion vectors and AMVP (8.5.3.2).
 
 use super::{Cu, Partition, RefEntry, SliceDecoder};
-use crate::cabac::ctx;
+use crate::cabac::{Bins, ctx};
 use crate::picture::{ColMotion, Mv, Pixel, PuMotion};
 use crate::slice::SliceType;
 use crate::state::*;
@@ -159,7 +159,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             if g0 {
                 let mut a = 1i32;
                 if g1 {
-                    a = 2 + self.eg_k(1) as i32;
+                    a = 2 + self.cabac.exp_golomb(1) as i32;
                 }
                 if self.cabac.bypass() == 1 {
                     a = -a;
@@ -168,24 +168,6 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             }
         }
         out
-    }
-
-    /// k-th order Exp-Golomb bypass decoding (9.3.3.3).
-    pub(super) fn eg_k(&mut self, mut k: u32) -> u32 {
-        let mut v = 0u32;
-        let mut guard = 0;
-        while self.cabac.bypass() == 1 {
-            v = v.wrapping_add(1 << k);
-            k += 1;
-            guard += 1;
-            if guard > 31 {
-                break;
-            }
-        }
-        if k > 0 {
-            v = v.wrapping_add(self.cabac.bypass_bits(k.min(31)));
-        }
-        v
     }
 
     // ------------------------------------------------------------------ motion derivation

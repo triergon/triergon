@@ -206,6 +206,8 @@ pub(crate) trait Bins {
     fn overrun(&self) -> bool;
     /// coeff_abs_level_remaining (9.3.3.11) with cRiceParam `rice`.
     fn level_remaining(&mut self, rice: u32) -> u32;
+    /// k-th order Exp-Golomb bypass bins (9.3.3.3).
+    fn exp_golomb(&mut self, k: u32) -> u32;
 }
 
 impl Bins for Cabac<'_> {
@@ -237,6 +239,20 @@ impl Bins for Cabac<'_> {
             (((1u32 << (prefix - 3).min(31)) + 2) << rice).wrapping_add(suf)
         }
     }
+
+    /// The prefix ends at bit 32 of the value: no element it codes is that long, and the
+    /// next prefix bin would shift past the value's width.
+    fn exp_golomb(&mut self, mut k: u32) -> u32 {
+        let mut v = 0u32;
+        while k < 32 && self.bypass() == 1 {
+            v = v.wrapping_add(1 << k);
+            k += 1;
+        }
+        if k > 0 {
+            v = v.wrapping_add(self.bypass_bits(k.min(31)));
+        }
+        v
+    }
 }
 
 #[cfg(test)]
@@ -259,5 +275,23 @@ mod tests {
             assert_eq!(c.bypass(), 0);
         }
         assert_eq!(c.terminate(), 0);
+    }
+
+    /// Offset 509 of range 510 doubles past the range with every one bit, so this input
+    /// decodes a one for every bypass bin.
+    fn ones() -> [u8; 64] {
+        let mut data = [0xff; 64];
+        data[0] = 0xfe;
+        data
+    }
+
+    #[test]
+    fn an_exp_golomb_prefix_stops_at_the_value_width() {
+        let data = ones();
+        // 32 - k prefix ones, then 31 suffix ones, summed modulo 2^32.
+        for (k, value) in [(0, 0x7fff_fffe), (1, 0x7fff_fffd)] {
+            let mut c = Cabac::new(&data, 0).unwrap();
+            assert_eq!(c.exp_golomb(k), value);
+        }
     }
 }

@@ -2,7 +2,7 @@
 //! prediction of each transform block (8.4.4.2).
 
 use super::{Cu, Partition, SliceDecoder};
-use crate::cabac::ctx;
+use crate::cabac::{Bins, ctx};
 use crate::intra::{self, MAX_REF};
 use crate::picture::Pixel;
 use crate::state::*;
@@ -138,7 +138,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 v += 1;
             }
             if v == 5 {
-                v += self.eg_k(0) as i32;
+                v += self.cabac.exp_golomb(0) as i32;
             }
             if v != 0 && self.cabac.bypass() == 1 {
                 v = -v;
