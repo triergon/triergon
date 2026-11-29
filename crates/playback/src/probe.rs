@@ -67,12 +67,12 @@ impl<S: Source> Probe<S> {
     pub fn new(
         pool: &Budget,
         id: SourceId,
-        caps: SourceCapabilities,
+        capabilities: SourceCapabilities,
         window: usize,
         source: S,
     ) -> Result<Self> {
         let source = SourceOwner::new(source);
-        let input = InputCursor::new(pool, id, caps, window)?;
+        let input = InputCursor::new(pool, id, capabilities, window)?;
         Ok(Self {
             input,
             source,
@@ -311,13 +311,21 @@ impl<S: Source> PlaybackProbe<S> {
     pub fn new(
         pool: &Budget,
         id: SourceId,
-        caps: SourceCapabilities,
+        capabilities: SourceCapabilities,
         window: usize,
         source: S,
         limits: RawVideoProbeLimits,
     ) -> Result<Self> {
         Ok(Self {
-            driver: SignatureProbe::new(pool, id, caps, window, source, limits, Some(&SELECTION))?,
+            driver: SignatureProbe::new(
+                pool,
+                id,
+                capabilities,
+                window,
+                source,
+                limits,
+                Some(&SELECTION),
+            )?,
         })
     }
 

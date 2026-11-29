@@ -686,7 +686,7 @@ impl<S: Source> Player<S> {
     pub fn continue_entity(
         &mut self,
         id: triergon_core::SourceId,
-        caps: triergon_core::SourceCapabilities,
+        capabilities: triergon_core::SourceCapabilities,
         next: &mut Option<S>,
         discontinuity: bool,
         work: &mut WorkBudget,
@@ -710,7 +710,7 @@ impl<S: Source> Player<S> {
             .engine
             .as_mut()
             .ok_or(Error::Closed)
-            .and_then(|engine| engine.continue_entity(id, caps, discontinuity));
+            .and_then(|engine| engine.continue_entity(id, capabilities, discontinuity));
         if let Err(error) = result {
             *next = Some(source);
             return Err(error);
