@@ -426,16 +426,18 @@ impl StateCopyJob {
     }
 }
 #[derive(Debug)]
+enum StateBuild {
+    Pending(BudgetVec<Option<CodecState>>),
+    Complete(Configuration),
+}
+
+#[derive(Debug)]
 pub(crate) struct StateChangeJob {
     base: Configuration,
     pool: Budget,
     track: usize,
     state: Option<CodecState>,
-    // An enum holding the arena or configuration adds 51 instructions on a subtitle workload.
-    entries: Option<BudgetVec<Option<CodecState>>>,
-    at: usize,
-    reserved: bool,
-    result: Option<Configuration>,
+    build: StateBuild,
     failed: bool,
 }
 impl StateChangeJob {
@@ -461,10 +463,7 @@ impl StateChangeJob {
             pool: pool.clone(),
             track,
             state,
-            entries: Some(BudgetVec::new(pool)),
-            at: 0,
-            reserved: false,
-            result: None,
+            build: StateBuild::Pending(BudgetVec::new(pool)),
             failed: false,
         })
     }
@@ -480,6 +479,8 @@ impl StateChangeJob {
         }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
+    // Keep CodecState construction out of the frame loop.
+    #[inline(never)]
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -487,34 +488,28 @@ impl StateChangeJob {
     ) -> Result<ParseStep<Configuration>> {
         loop {
             check(cancel)?;
-            if let Some(result) = &self.result {
-                return Ok(ParseStep::Event(result.clone()));
-            }
-            if !self.reserved {
+            let entries = match &mut self.build {
+                StateBuild::Pending(entries) => entries,
+                StateBuild::Complete(result) => return Ok(ParseStep::Event(result.clone())),
+            };
+            let tracks = self.base.tracks().len();
+            if entries.capacity() < tracks {
                 if !work.try_charge(1) {
                     return Ok(ParseStep::Yield);
                 }
-                self.entries
-                    .as_mut()
-                    .required("missing state arena")?
-                    .try_reserve_exact(self.base.tracks().len())?;
-                self.reserved = true;
+                entries.try_reserve_exact(tracks)?;
             }
-            if self.at != self.base.tracks().len() {
+            let at = entries.len();
+            if at != tracks {
                 if !work.try_charge(1) {
                     return Ok(ParseStep::Yield);
                 }
-                let state = if self.at == self.track {
+                let state = if at == self.track {
                     self.state.clone()
                 } else {
-                    self.base.codec_state(self.at).cloned()
+                    self.base.codec_state(at).cloned()
                 };
-                self.entries
-                    .as_mut()
-                    .required("missing state arena")?
-                    .try_push(state)
-                    .map_err(|error| error.error)?;
-                self.at += 1;
+                entries.try_push(state).map_err(|error| error.error)?;
                 continue;
             }
             if !work.try_charge(1) {
@@ -523,7 +518,7 @@ impl StateChangeJob {
             let charge = self
                 .pool
                 .reserve(size_of::<StateData>() + 2 * size_of::<usize>())?;
-            let entries = self.entries.take().required("missing state arena")?;
+            let entries = std::mem::replace(entries, BudgetVec::new(&self.pool));
             let states = CodecStates(Arc::new(StateData { entries, charge }));
             let result = Configuration {
                 data: self.base.data.clone(),
@@ -531,7 +526,7 @@ impl StateChangeJob {
                 revision: self.base.revision.checked_add(1).ok_or(Error::Overflow)?,
                 states: Some(states),
             };
-            self.result = Some(result.clone());
+            self.build = StateBuild::Complete(result.clone());
             return Ok(ParseStep::Event(result));
         }
     }
@@ -552,14 +547,7 @@ impl crate::storage::usage::Storage for CodecStates {
         if index == 0 {
             return Ok(Some(crate::storage::usage::Owner::States(self.clone())));
         }
-        self.0
-            .entries
-            .as_slice()
-            .get(index - 1)
-            .and_then(Option::as_ref)
-            .map_or(Ok(None), |state| {
-                crate::storage::usage::Storage::storage_owner(state, 0)
-            })
+        StateEntries(self.0.entries.as_slice()).storage_owner(index - 1)
     }
 }
 struct StateEntries<'a>(&'a [Option<CodecState>]);
@@ -577,10 +565,22 @@ impl crate::storage::usage::Storage for StateEntries<'_> {
     }
 }
 crate::storage::usage::storage!(StateCopyJob, |s| [s.copy, s.result]);
-crate::storage::usage::storage!(StateChangeJob, |s| [
-    s.base,
-    s.state,
-    s.entries,
-    StateEntries(s.entries.as_ref().map_or(&[][..], BudgetVec::as_slice)),
-    s.result
-]);
+crate::storage::usage::storage!(StateChangeJob, |s| [s.base, s.state, s.build]);
+impl crate::storage::usage::Storage for StateBuild {
+    fn storage_slots(&self) -> Result<usize> {
+        match self {
+            Self::Pending(entries) => {
+                crate::storage::usage::slots(&[entries, &StateEntries(entries.as_slice())])
+            }
+            Self::Complete(configuration) => configuration.storage_slots(),
+        }
+    }
+    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
+        match self {
+            Self::Pending(entries) => {
+                crate::storage::usage::owner(&[entries, &StateEntries(entries.as_slice())], index)
+            }
+            Self::Complete(configuration) => configuration.storage_owner(index),
+        }
+    }
+}
