@@ -112,8 +112,8 @@ start trim carrying into the next packet when it is longer than one.
 `AudioSession::feed_packet` does the same for a clock-paced session. Both sessions'
 `feed_packet` methods accept decoder-ready packets and round their presentation
 times down to nanoseconds. The comparison example `examples/decode_audio.rs`
-writes interleaved f32le for the first supported audio track and reports PCM and
-decoder diagnostics to stderr.
+writes interleaved f32le when the first audio track has a supported codec.
+It reports PCM and decoder diagnostics to stderr.
 
 `examples/session_decode.rs` writes planar PCM or stereo device samples from a
 bounded session. Its `--audio-policy reference` option selects the compatibility
