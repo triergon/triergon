@@ -225,6 +225,14 @@ struct Line {
     sections_live: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+struct Ducking {
+    peak: f32,
+    smoothed_difference: f32,
+    smoothed_power: f32,
+}
+
 /// Signal state and scratch of the synthesis.
 #[derive(Debug)]
 pub(super) struct Synth {
@@ -234,7 +242,7 @@ pub(super) struct Synth {
     lines: BudgetVec<Line>,
     /// Ducking state per parameter band: peak, smoothed peak excess, smoothed power. A
     /// 20-band frame keeps the values of bands 20..33.
-    duck: [[f32; 3]; MAX_PAR],
+    duck: [Ducking; MAX_PAR],
     /// Scratch: hybrid samples of the split bands, ducking gains per slot.
     low: BudgetVec<[Cpx; SLOTS]>,
     gain: BudgetVec<[f32; MAX_PAR]>,
@@ -254,7 +262,7 @@ impl Synth {
         Ok(Synth {
             history: [[Cpx::default(); AHEAD]; MAX_SPLIT],
             lines: BudgetVec::try_filled(budget, Line::default(), MAX_HYBRID)?,
-            duck: [[0.0; 3]; MAX_PAR],
+            duck: [Ducking::default(); MAX_PAR],
             low: BudgetVec::try_filled(budget, [Cpx::default(); SLOTS], MAX_LOW)?,
             gain: BudgetVec::try_filled(budget, [0.0; MAX_PAR], SLOTS)?,
             matrix: BudgetVec::try_filled(budget, [SlotMatrix::default(); MAX_PAR], SLOTS)?,
@@ -272,7 +280,7 @@ impl Synth {
     /// registered change between 20 and 34 bands (the hybrid filter history is kept).
     pub(super) fn restart(&mut self) {
         self.lines.fill(Line::default());
-        self.duck = [[0.0; 3]; MAX_PAR];
+        self.duck = [Ducking::default(); MAX_PAR];
     }
 
     /// Process one frame in configuration `big`: `x` (38 slots: 32 of the frame and 6
@@ -384,11 +392,11 @@ impl Synth {
         for row in self.gain.iter_mut() {
             for (g, s) in row.iter_mut().zip(self.duck.iter_mut()).take(lay.pars) {
                 let p = *g;
-                s[0] = p.max(peak_decay * s[0]);
-                s[1] += smooth * (s[0] - p - s[1]);
-                s[2] += smooth * (p - s[2]);
-                *g = if limit * s[1] > s[2] {
-                    s[2] / (limit * s[1])
+                s.peak = p.max(peak_decay * s.peak);
+                s.smoothed_difference += smooth * (s.peak - p - s.smoothed_difference);
+                s.smoothed_power += smooth * (p - s.smoothed_power);
+                *g = if limit * s.smoothed_difference > s.smoothed_power {
+                    s.smoothed_power / (limit * s.smoothed_difference)
                 } else {
                     1.0
                 };
