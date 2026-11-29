@@ -65,6 +65,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "matroska-views-worker"
+version = "0.0.0"
+dependencies = [
+ "triergon-core",
+ "triergon-harness-runner",
+ "triergon-matroska",
+ "triergon-worker-entry",
+]
+
+[[package]]
 name = "media-worker"
 version = "0.0.0"
 dependencies = [
@@ -406,8 +416,6 @@ dependencies = [
  "triergon-bitstream",
  "triergon-core",
  "triergon-harness-protocol",
- "triergon-harness-runner",
- "triergon-worker-entry",
 ]
 
 [[package]]

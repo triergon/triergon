@@ -483,9 +483,9 @@ const ADDITIONAL_CANDIDATES: [Candidate; 23] = [
     },
     Candidate {
         name: "matroska-views-worker",
-        package: "triergon-matroska",
-        example: Some("matroska_views_worker"),
-        features: &["reference-trace"],
+        package: "matroska-views-worker",
+        example: None,
+        features: &[],
         nightly: false,
     },
     Candidate {
