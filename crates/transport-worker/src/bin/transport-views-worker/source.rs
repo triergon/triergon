@@ -18,7 +18,7 @@ use triergon_mpegts::compat::pes::{
     DvbSubtitlesDescriptors, PrivateAudioCarriage, PrivateAudioDescriptors, RegisteredCarriage,
     SourceContext,
 };
-use triergon_mpegts::pes::{Pes, PesAssembler, PesHeader};
+use triergon_mpegts::pes::{Pes, PesAssembler};
 use triergon_mpegts::psi::{DescriptorNamespace, Descriptors, ProgramMap};
 use triergon_mpegts::stream::{CompactTraceEvent, FeedContinuation, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{Continuity, ContinuityOutcome, PacketFormat, TransportPacket};
@@ -341,25 +341,27 @@ fn view_poll(
 ) -> Result<Step<Option<TraceEvent>>, Stop> {
     let work = &mut WorkBudget::new(GRANT);
     let compact = match form {
+        PollForm::Poll => return Ok(map_step(stream.poll(input, work, &CANCEL)?, Some)),
+        PollForm::Feed => {
+            return Ok(map_step(
+                stream.poll_feed(input, work, &CANCEL, &mut |_, _, _, _| {
+                    Ok(FeedContinuation::Emit)
+                })?,
+                Some,
+            ));
+        }
+        PollForm::FeedCarriers => {
+            return Ok(map_step(
+                stream.poll_feed_carriers(input, work, &CANCEL, &mut |_, _, _, _| {
+                    Ok(FeedContinuation::Emit)
+                })?,
+                Some,
+            ));
+        }
         PollForm::Compact => stream.poll_compact(input, work, &CANCEL),
         PollForm::CompactObserved => stream
             .poll_compact_observed(input, work, &CANCEL)
             .map(|step| map_step(step, triergon_mpegts::stream::ObservedTrace::into_event)),
-        _ => {
-            let step = match form {
-                PollForm::Poll => stream.poll(input, work, &CANCEL),
-                PollForm::Feed => stream.poll_feed(input, work, &CANCEL, &mut |_, _, _, _| {
-                    Ok(FeedContinuation::Emit)
-                }),
-                PollForm::FeedCarriers => {
-                    stream.poll_feed_carriers(input, work, &CANCEL, &mut |_, _, _, _| {
-                        Ok(FeedContinuation::Emit)
-                    })
-                }
-                _ => unreachable!("literal poll forms"),
-            };
-            return Ok(map_step(step?, Some));
-        }
     };
     let step = compact?;
     if let Step::Ready(CompactTraceEvent::NullRun(run)) = &step {
@@ -802,12 +804,27 @@ impl Observer {
     }
 }
 
-fn observer_times(clock: &mut DemuxClock, header: Option<&PesHeader>) -> Result<[u64; 2], Stop> {
+fn observer_fields<P>(
+    packet: &DemuxPacket<P>,
+    base: u64,
+    clock: &mut DemuxClock,
+) -> Result<[u64; 8], Stop> {
+    let header = packet.time_header();
     let (pts, dts) = clock.place(
         header.and_then(|h| h.pts_raw33),
         header.and_then(|h| h.dts_raw33),
     )?;
-    Ok([pts, dts].map(|time| signed(time.map_or(NO_TIME, |value| value as i64))))
+    let [pts, dts] = [pts, dts].map(|time| signed(time.map_or(NO_TIME, |value| value as i64)));
+    Ok([
+        0,
+        u64::from(packet.pid),
+        pts,
+        dts,
+        signed(packet.duration90_raw),
+        (packet.position as u64).wrapping_add(base),
+        u64::from(packet.flags),
+        packet.payload_len as u64,
+    ])
 }
 
 fn owned_packet(
@@ -816,18 +833,8 @@ fn owned_packet(
     clock: &mut DemuxClock,
     output: &mut Output<'_, '_>,
 ) -> Result<(), Stop> {
-    let [pts, dts] = observer_times(clock, packet.time_header())?;
     output.packet(
-        [
-            0,
-            u64::from(packet.pid),
-            pts,
-            dts,
-            signed(packet.duration90_raw),
-            (packet.position as u64).wrapping_add(base),
-            u64::from(packet.flags),
-            packet.payload_len as u64,
-        ],
+        observer_fields(packet, base, clock)?,
         packet.stream_id,
         packet.payload(),
     )?;
@@ -841,17 +848,7 @@ fn compact_packet(
     clock: &mut DemuxClock,
     output: &mut Output<'_, '_>,
 ) -> Result<(), Stop> {
-    let [pts, dts] = observer_times(clock, packet.time_header())?;
-    let fields = [
-        0,
-        u64::from(packet.pid),
-        pts,
-        dts,
-        signed(packet.duration90_raw),
-        (packet.position as u64).wrapping_add(observer.position_base),
-        u64::from(packet.flags),
-        packet.payload_len as u64,
-    ];
+    let fields = observer_fields(&packet, observer.position_base, clock)?;
     let spans: DemuxSpanViews<'_> = packet.spans.spans();
     let mut expected = Vec::new();
     for span in spans {
