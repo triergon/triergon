@@ -298,7 +298,7 @@ impl Imdct {
             self.tables
                 .fft128
                 .run(z, (c1, s1), emit, &mut self.re, &mut self.im);
-            window_overlap(&self.yr, &self.yi, w, delay, out);
+            window_overlap(&self.yr, self.yi.split_at(64), w, delay, out);
         }
     }
 
@@ -317,30 +317,18 @@ impl Imdct {
             let emit = |n: usize, y: Complex| (yr[64 * half + n], yi[64 * half + n]) = y;
             self.tables.fft64.run(z, (c2, s2), emit, re, im);
         }
-        let (y1r, y2r) = self.yr.split_at(64);
         let (y1i, y2i) = self.yi.split_at(64);
         let w = &self.tables.w;
-        for n in 0..64 {
-            out[2 * n] = -y1i[n] * w[2 * n] + delay[2 * n];
-            out[2 * n + 1] = y1r[63 - n] * w[2 * n + 1] + delay[2 * n + 1];
-            out[128 + 2 * n] = -y1r[n] * w[128 + 2 * n] + delay[128 + 2 * n];
-            out[128 + 2 * n + 1] = y1i[63 - n] * w[128 + 2 * n + 1] + delay[128 + 2 * n + 1];
-        }
-        for n in 0..64 {
-            delay[2 * n] = -y2r[n] * w[255 - 2 * n];
-            delay[2 * n + 1] = y2i[63 - n] * w[254 - 2 * n];
-            delay[128 + 2 * n] = y2i[n] * w[127 - 2 * n];
-            delay[128 + 2 * n + 1] = -y2r[63 - n] * w[126 - 2 * n];
-        }
+        window_overlap(&self.yr, (y2i, y1i), w, delay, out);
     }
 }
 
-/// Step 5 and 6 of 7.9.4.1 for the 512-sample transform: windowing, de-interleaving and
-/// overlap-add with the previous block's second half.
+/// Window, de-interleave and add the previous block's second half (7.9.4,
+/// steps 5 and 6). The short transform swaps the two imaginary halves.
 #[inline(always)]
 fn window_overlap(
     yr: &[f32; 128],
-    yi: &[f32; 128],
+    (yi_lo, yi_hi): (&[f32], &[f32]),
     w: &[f32; 256],
     delay: &mut [f32; 256],
     out: &mut [f32; 256],
@@ -349,19 +337,19 @@ fn window_overlap(
     let (d_lo, d_hi) = delay.split_at_mut(128);
     let (w_lo, w_hi) = w.split_at(128);
     for n in 0..64 {
-        o_lo[2 * n] = -yi[64 + n] * w_lo[2 * n] + d_lo[2 * n];
+        o_lo[2 * n] = -yi_hi[n] * w_lo[2 * n] + d_lo[2 * n];
         o_lo[2 * n + 1] = yr[63 - n] * w_lo[2 * n + 1] + d_lo[2 * n + 1];
     }
     for n in 0..64 {
         o_hi[2 * n] = -yr[n] * w_hi[2 * n] + d_hi[2 * n];
-        o_hi[2 * n + 1] = yi[127 - n] * w_hi[2 * n + 1] + d_hi[2 * n + 1];
+        o_hi[2 * n + 1] = yi_hi[63 - n] * w_hi[2 * n + 1] + d_hi[2 * n + 1];
     }
     for n in 0..64 {
         d_lo[2 * n] = -yr[64 + n] * w_hi[127 - 2 * n];
-        d_lo[2 * n + 1] = yi[63 - n] * w_hi[126 - 2 * n];
+        d_lo[2 * n + 1] = yi_lo[63 - n] * w_hi[126 - 2 * n];
     }
     for n in 0..64 {
-        d_hi[2 * n] = yi[n] * w_lo[127 - 2 * n];
+        d_hi[2 * n] = yi_lo[n] * w_lo[127 - 2 * n];
         d_hi[2 * n + 1] = -yr[127 - n] * w_lo[126 - 2 * n];
     }
 }
