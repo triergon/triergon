@@ -35,6 +35,14 @@ fn view(budget: &Budget, policies: PsiCompatibilityPolicies) -> Catalogue {
     v.enable_psi_compatibility(policies).unwrap();
     v
 }
+fn enabled_fixture(data: &[u8]) -> (SourceRun, Catalogue) {
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    (
+        source(data, &budget),
+        view(&budget, PsiCompatibilityPolicies::ALL),
+    )
+}
+
 fn feed(v: &mut Catalogue, item: &Item) -> Result<bool> {
     let cost = v.required_psi_compatibility_work(&item.event)?;
     v.observe_psi_compatibility(
@@ -113,18 +121,14 @@ fn default_observe_still_refuses_the_rejected_pmt() {
 }
 #[test]
 fn enabling_does_not_change_the_default_entry_point() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_DESC, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(BAD_DESC);
     let error = plain_refusal(&mut v, &run);
     assert!(error.is_some());
     assert!(v.psi_compatibility_evidence().is_empty());
 }
 #[test]
 fn zero_work_does_not_consume_a_source_event() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(PARTIAL_PAT, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(PARTIAL_PAT);
     let item = &run.items[0];
     assert!(
         !v.observe_psi_compatibility(
@@ -141,9 +145,7 @@ fn zero_work_does_not_consume_a_source_event() {
 }
 #[test]
 fn cancelled_event_does_not_consume_source_or_allocate_evidence() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(PARTIAL_PAT, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(PARTIAL_PAT);
     let item = &run.items[0];
     assert_eq!(
         v.observe_psi_compatibility(
@@ -170,18 +172,14 @@ fn foreign_pool_actual_carrier_is_refused() {
 }
 #[test]
 fn repeated_source_ordinal_is_sticky() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(PARTIAL_PAT, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(PARTIAL_PAT);
     assert!(feed(&mut v, &run.items[0]).unwrap());
     assert!(feed(&mut v, &run.items[0]).is_err());
     assert!(v.fault().is_some());
 }
 #[test]
 fn changed_entity_cannot_reuse_a_source_context() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(PARTIAL_PAT, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(PARTIAL_PAT);
     let item = &run.items[0];
     assert!(
         v.observe_psi_compatibility(
@@ -196,9 +194,7 @@ fn changed_entity_cannot_reuse_a_source_context() {
 }
 #[test]
 fn actual_raw_carrier_cannot_have_its_decoded_pid_replaced() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(PARTIAL_PAT, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(PARTIAL_PAT);
     let TraceEvent::Transport(original) = &run.items[0].event else {
         panic!("carrier fixture")
     };
@@ -217,9 +213,7 @@ fn actual_raw_carrier_cannot_have_its_decoded_pid_replaced() {
     );
 }
 fn reject_changed_pmt(change: impl FnOnce(&mut TraceFault, &mut SourceContext)) {
-    let budget = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_DESC, &budget);
-    let mut view = view(&budget, PsiCompatibilityPolicies::ALL);
+    let (mut run, mut view) = enabled_fixture(BAD_DESC);
     let index = before_rejection(&mut view, &run);
     let item = &mut run.items[index];
     let TraceEvent::Diagnostic(fault) = &mut item.event else {
@@ -268,9 +262,7 @@ fn unsupported_source_policy_remains_a_refusal() {
 }
 #[test]
 fn a_source_section_without_its_real_transports_cannot_be_admitted() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(PARTIAL_PAT, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(PARTIAL_PAT);
     let item = run
         .items
         .iter()
@@ -281,9 +273,7 @@ fn a_source_section_without_its_real_transports_cannot_be_admitted() {
 }
 #[test]
 fn partial_pat_retains_source_incompleteness_and_real_demux_metadata() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(PARTIAL_PAT, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(PARTIAL_PAT);
     feed_before_finish(&mut v, &run);
     assert!(v.has_pending_current_pat());
     assert_eq!(v.programs()[0].pcr_pid, 256);
@@ -303,9 +293,7 @@ fn partial_pat_retains_source_incompleteness_and_real_demux_metadata() {
 }
 #[test]
 fn original_nonzero_section_numbers_are_not_rewritten() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_NUMBER, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(BAD_NUMBER);
     feed_before_finish(&mut v, &run);
     let e = &v.psi_compatibility_evidence()[0];
     assert_eq!(
@@ -325,9 +313,7 @@ fn original_nonzero_section_numbers_are_not_rewritten() {
 }
 #[test]
 fn original_descriptor_tail_and_actual_error_location_are_retained() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_DESC, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(BAD_DESC);
     feed_before_finish(&mut v, &run);
     let e = &v.psi_compatibility_evidence()[0];
     assert_eq!(e.descriptor_stop_offset(), Some(17));
@@ -345,18 +331,14 @@ fn original_descriptor_tail_and_actual_error_location_are_retained() {
 }
 #[test]
 fn end_with_unconfirmed_actual_source_diagnostic_is_not_eof() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_DESC, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(BAD_DESC);
     let _ = before_rejection(&mut v, &run);
     assert!(finish(&mut v, &run).is_err());
     assert!(!v.is_ended());
 }
 #[test]
 fn cancelled_end_cannot_publish_a_successful_object() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_DESC, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(BAD_DESC);
     feed_before_finish(&mut v, &run);
     assert_eq!(
         v.finish_psi_compatibility(
@@ -424,9 +406,7 @@ fn exhausted_retained_history_is_explicit_and_releases_its_backings() {
 fn invalid_crc_never_activates_a_compatibility_fact() {
     let mut bytes = BAD_DESC.to_vec();
     *bytes.last_mut().unwrap() ^= 1;
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(&bytes, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(&bytes);
     feed_before_finish(&mut v, &run);
     assert!(v.psi_compatibility_evidence().is_empty());
     assert!(v.streams().is_empty());
@@ -434,9 +414,7 @@ fn invalid_crc_never_activates_a_compatibility_fact() {
 }
 #[test]
 fn zero_terminal_work_keeps_the_witness_retryable() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(PARTIAL_PAT, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
+    let (run, mut v) = enabled_fixture(PARTIAL_PAT);
     feed_before_finish(&mut v, &run);
     assert!(
         !v.finish_psi_compatibility(
