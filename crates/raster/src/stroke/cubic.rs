@@ -116,7 +116,7 @@ impl Cubic {
         };
         Some(Self {
             points,
-            legs: [first, tolerances.derivative(from, to), last],
+            legs: [first, tolerances.derivative(to.offset_from(from)), last],
             normals: [Normal::of(first), Normal::of(last)],
         })
     }

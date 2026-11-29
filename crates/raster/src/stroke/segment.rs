@@ -55,20 +55,19 @@ impl Tolerances {
         }
     }
 
-    /// The step from `from` to `to` in normal space, turned a quarter:
-    /// (dy / y width, −dx / x width).
-    pub(super) fn derivative(&self, from: Vector, to: Vector) -> DVector {
-        let (dx, dy) = (to.x.wrapping_sub(from.x), to.y.wrapping_sub(from.y));
-        DVector::new(f64::from(dy) * self.scale.y, f64::from(-dx) * self.scale.x)
+    /// A quarter turn of `step` after scaling its axes into normal space.
+    pub(super) fn derivative(&self, step: Vector) -> DVector {
+        DVector::new(
+            f64::from(step.y) * self.scale.y,
+            f64::from(-step.x) * self.scale.x,
+        )
     }
 
-    /// The derivative from `from` to `to`, or `None` when the step is shorter
-    /// than the tolerance along both axes and has no direction.
+    /// The derivative of a step that reaches the tolerance on either axis.
     pub(super) fn leg(&self, from: Vector, to: Vector) -> Option<DVector> {
-        let (dx, dy) = (to.x.wrapping_sub(from.x), to.y.wrapping_sub(from.y));
-        let eps = self.eps;
-        let negligible = dx > -eps && dx < eps && dy > -eps && dy < eps;
-        (!negligible).then(|| self.derivative(from, to))
+        let step = to.offset_from(from);
+        let length = step.x.unsigned_abs().max(step.y.unsigned_abs());
+        (length >= self.eps as u32).then(|| self.derivative(step))
     }
 
     /// `at` displaced by +`offset` and −`offset` scaled by the widths and
