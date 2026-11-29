@@ -108,9 +108,7 @@ pub struct VideoPacket<'a> {
     pub duration: Option<i64>,
 }
 
-// One extractor holds one variant for its stream's life; boxing the larger
-// would allocate outside the pool.
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant, reason = "Decoder state stays inline.")]
 #[derive(Debug)]
 enum Decode {
     Mpeg2(Mpeg2Decode),

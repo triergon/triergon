@@ -751,10 +751,10 @@ impl NalDecode {
                 // count above the intra picture.
                 state.recovered_from = Some(order);
                 for mut entry in self.pictures.entries_mut() {
-                    if entry.poc() >= order {
-                        if let Some(avc) = entry.picture_mut().avc.as_mut() {
-                            avc.recovered = true;
-                        }
+                    if entry.poc() >= order
+                        && let Some(avc) = entry.picture_mut().avc.as_mut()
+                    {
+                        avc.recovered = true;
                     }
                 }
             }
@@ -857,10 +857,9 @@ impl NalDecode {
             state.floor = None;
             if let Some(id) = id
                 && let Some(mut entry) = self.pictures.entry(id)
+                && let Some(avc) = entry.picture_mut().avc.as_mut()
             {
-                if let Some(avc) = entry.picture_mut().avc.as_mut() {
-                    avc.key = false;
-                }
+                avc.key = false;
             }
             return;
         }
@@ -885,10 +884,9 @@ impl NalDecode {
         }
         if let Some(id) = state.key.and_then(|key| key.id)
             && let Some(mut entry) = self.pictures.entry(id)
+            && let Some(avc) = entry.picture_mut().avc.as_mut()
         {
-            if let Some(avc) = entry.picture_mut().avc.as_mut() {
-                avc.key = false;
-            }
+            avc.key = false;
         }
         if let Some(choice) = state.choice {
             self.progress.skip = choice.key;

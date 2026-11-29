@@ -263,8 +263,6 @@ pub enum Status {
 }
 
 /// What the decoder is doing.
-// The packet is stepped in place; boxing it would allocate outside the pool.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum State {
     /// No packet is active.
