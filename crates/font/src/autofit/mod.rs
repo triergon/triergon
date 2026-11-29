@@ -109,12 +109,13 @@ impl Hinter {
     /// The 16.16 scales the writing system hints with: the scaler's, wrapped
     /// to 32 bits, as the CJK metrics keep them, or the latin metrics' with
     /// the vertical scale fitted to the x height.
-    fn scales(&self, scaler: Scaler) -> (i64, i64) {
-        match self {
+    fn scales(&self, scaler: Scaler) -> Scale {
+        let (x, y) = match self {
             Self::Latin(metrics) => (metrics.x_scale(), metrics.y_scale()),
             Self::Cjk(metrics) => (metrics.x_scale(), metrics.y_scale()),
             Self::Dummy | Self::Indic => (wrap(scaler.x_scale), wrap(scaler.y_scale)),
-        }
+        };
+        Scale { x, y }
     }
 
     /// Whether the style's metrics found its digits to share one advance:
@@ -436,23 +437,17 @@ impl GlyphLoad<'_> {
         scope: Scope,
         work: &mut WorkBudget,
     ) -> Result<(i64, i64)> {
-        let (x_scale, y_scale) = self.hinter.scales(self.scaler);
-        let pp2x = mul_fix(units.horizontal, x_scale);
+        let scale = self.hinter.scales(self.scaler);
+        let pp2x = mul_fix(units.horizontal, scale.x);
         if outline.is_empty() {
             return Ok((0, pp2x));
+        }
+        if matches!(self.hinter, Hinter::Latin(_) | Hinter::Cjk(_)) {
+            hints.reload(outline, scale, self.font.units_per_em(), work)?;
         }
         let metrics = match &self.hinter {
             Hinter::Latin(metrics) => metrics,
             Hinter::Cjk(metrics) => {
-                hints.reload(
-                    outline,
-                    Scale {
-                        x: x_scale,
-                        y: y_scale,
-                    },
-                    self.font.units_per_em(),
-                    work,
-                )?;
                 cjk::apply(hints, metrics, work)?;
                 hints.save(outline);
                 return Ok((0, pix_round(pp2x)));
@@ -461,23 +456,14 @@ impl GlyphLoad<'_> {
                 // The dummy writing system only scales the points.
                 if scope == Scope::Outline {
                     for p in outline.points_mut() {
-                        p.point.x = to_i32(mul_fix(i64::from(p.point.x), x_scale));
-                        p.point.y = to_i32(mul_fix(i64::from(p.point.y), y_scale));
+                        p.point.x = to_i32(mul_fix(i64::from(p.point.x), scale.x));
+                        p.point.y = to_i32(mul_fix(i64::from(p.point.y), scale.y));
                     }
                 }
                 return Ok((0, pix_round(pp2x)));
             }
             Hinter::Indic => return Err(Error::Unsupported("the Indic auto-hinter")),
         };
-        hints.reload(
-            outline,
-            Scale {
-                x: x_scale,
-                y: y_scale,
-            },
-            self.font.units_per_em(),
-            work,
-        )?;
         let info = latin::Glyph {
             coverage: self.globals.coverage.entry(self.glyph.0),
             adjustment: self.globals.adjustment(self.glyph),
@@ -524,7 +510,10 @@ impl GlyphLoad<'_> {
     /// phantom points, an advance of zero staying zero; and the vertical
     /// advance scaled by the writing system's vertical scale.
     fn advances(&self, units: Advances, (pp1x, pp2x): (i64, i64)) -> (i64, i64) {
-        let (x_scale, y_scale) = self.hinter.scales(self.scaler);
+        let Scale {
+            x: x_scale,
+            y: y_scale,
+        } = self.hinter.scales(self.scaler);
         let digits_same = self.hinter.digits_have_same_width();
         let digit = self.globals.coverage.entry(self.glyph.0).is_digit();
         let horizontal = if self.globals.fixed_pitch || (digit && digits_same) {
