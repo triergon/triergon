@@ -315,20 +315,14 @@ impl<'a, L: RegisterLayout> Engine<'a, L> {
     /// DecodeBypass.
     #[inline(always)]
     pub fn bypass(&mut self) -> u32 {
+        // Without headroom, compare the top ten bits before shifting.
         let range = Word::from(self.range);
-        let bin;
-        if L::HEADROOM {
-            self.value <<= 1;
-            let scaled = range << Self::OFFSET_SHIFT;
-            bin = self.value >= scaled;
-            self.value -= scaled & Word::from(bin).wrapping_neg();
-        } else {
-            // The top 10 bits are (ivlOffset << 1) | next bit.
-            let scaled = range << (Self::OFFSET_SHIFT - 1);
-            bin = self.value >= scaled;
-            self.value -= scaled & Word::from(bin).wrapping_neg();
-            self.value <<= 1;
-        }
+        let shift_after = u32::from(!L::HEADROOM);
+        self.value <<= u32::from(L::HEADROOM);
+        let scaled = range << (Self::OFFSET_SHIFT - shift_after);
+        let bin = self.value >= scaled;
+        self.value -= scaled & Word::from(bin).wrapping_neg();
+        self.value <<= shift_after;
         self.available -= 1;
         self.refill();
         u32::from(bin)
