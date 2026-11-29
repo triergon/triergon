@@ -5,6 +5,22 @@ fn num(raw: &str) -> Value {
 }
 
 #[test]
+fn required_members_keep_their_json_types() {
+    let doc = parse(
+        r#"{"text":"","texts":["b","a"],"mixed":["b",1],"int":9007199254740993,"float":1.0,"null":null}"#,
+    )
+    .unwrap();
+    assert_eq!(doc.text("text"), Ok(""));
+    assert_eq!(doc.list("texts").unwrap().len(), 2);
+    assert_eq!(doc.texts("texts").unwrap(), ["b", "a"]);
+    assert_eq!(doc.integer("int"), Ok(9_007_199_254_740_993));
+    assert_eq!(doc.field("null").unwrap_err(), "missing null");
+    assert_eq!(doc.text("absent").unwrap_err(), "missing absent");
+    assert_eq!(doc.texts("mixed").unwrap_err(), "mixed[1] must be a string");
+    assert!(doc.integer("float").is_err());
+}
+
+#[test]
 fn parses_nested_documents_in_order() {
     let v = parse(r#" {"b": [1, -2.5e3, true, null], "a": {"x": "y"}} "#).unwrap();
     let Value::Object(members) = &v else { panic!() };

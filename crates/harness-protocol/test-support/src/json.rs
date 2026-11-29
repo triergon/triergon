@@ -75,12 +75,55 @@ impl Number {
 impl Value {
     /// Member `key` of an object; `None` for other values or a missing key.
     /// A repeated key resolves to its last occurrence, as in Python.
-    /// Look up an object member by name.
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
             Value::Object(members) => members.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
+    }
+
+    /// Borrow a required object member. A missing or null member is an error.
+    pub fn field(&self, key: &str) -> Result<&Value, String> {
+        self.get(key)
+            .filter(|value| **value != Self::Null)
+            .ok_or_else(|| format!("missing {key}"))
+    }
+
+    /// Borrow a required string member, including an empty string.
+    pub fn text(&self, key: &str) -> Result<&str, String> {
+        self.field(key)?
+            .as_str()
+            .ok_or_else(|| format!("{key} must be a string"))
+    }
+
+    /// Borrow a required array member in document order.
+    pub fn list(&self, key: &str) -> Result<&[Value], String> {
+        self.field(key)?
+            .as_array()
+            .ok_or_else(|| format!("{key} must be an array"))
+    }
+
+    /// Read a required integer member without rounding it through a float.
+    pub fn integer(&self, key: &str) -> Result<i128, String> {
+        if let Self::Number(number) = self.field(key)?
+            && let Some(value) = number.as_i128()
+        {
+            return Ok(value);
+        }
+        Err(format!("{key} must fit a signed 128-bit integer"))
+    }
+
+    /// Borrow the elements of a required string array, rejecting any other type.
+    pub fn texts(&self, key: &str) -> Result<Vec<&str>, String> {
+        self.list(key)?
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                value
+                    .as_str()
+                    .ok_or_else(|| format!("{key}[{index}] must be a string"))
+            })
+            .collect()
     }
 
     /// Borrow the contents of a string value.
