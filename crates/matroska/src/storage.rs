@@ -53,12 +53,12 @@ impl SharedBytes {
             None => Err(Error::Invalid("empty byte span range")),
         }
     }
-    /// Capacity in bytes of the backing allocation this view keeps charged, which
-    /// can exceed its length; 0 for an empty value.
+    /// Capacity of the retained backing allocation, including for a zero-length
+    /// slice of it. A view with no backing allocation has capacity zero.
     pub fn retained_capacity(&self) -> usize {
         self.0.as_ref().map_or(0, Bytes::retained_capacity)
     }
-    /// Whether the storage is charged to `pool`; an empty value belongs to every pool.
+    /// Whether charged to `pool`. A view without backing storage belongs to any pool.
     pub fn belongs_to(&self, pool: &Budget) -> bool {
         self.0.as_ref().is_none_or(|bytes| bytes.belongs_to(pool))
     }
@@ -70,7 +70,7 @@ impl SharedBytes {
         // reservation, Arc counters and handle. Budget counts actual charges.
         size_of::<BudgetVec<u8>>() + 2 * size_of::<usize>() + size_of::<Bytes>()
     }
-    /// Whether both views lie in one backing allocation; two empty values do.
+    /// Whether they share an allocation. Two views without backing storage also match.
     pub fn shares_storage_with(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Some(a), Some(b)) => a.shares_storage_with(b),
