@@ -226,10 +226,7 @@ impl AacAdtsFrame {
 enum ParsePhase {
     Header,
     Extent(AacAdtsHeader),
-    Publish {
-        header: AacAdtsHeader,
-        crc: Option<u16>,
-    },
+    Publish(AacAdtsHeader),
 }
 
 /// The buffer is held until the frame is returned.
@@ -249,7 +246,7 @@ impl std::fmt::Debug for AacAdtsParser {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (header, failure) = match &self.state {
             ParseState::Parsing {
-                phase: ParsePhase::Extent(header) | ParsePhase::Publish { header, .. },
+                phase: ParsePhase::Extent(header) | ParsePhase::Publish(header),
                 ..
             } => (Some(*header), None),
             ParseState::Parsing { .. } | ParseState::Complete => (None, None),
@@ -346,22 +343,10 @@ impl AacAdtsParser {
                     if size < raw.len() {
                         return Err(Error::Invalid("trailing bytes after one ADTS frame"));
                     }
-                    let crc =
-                        (!h.protection_absent()).then(|| u16::from_be_bytes([raw[7], raw[8]]));
-                    *phase = ParsePhase::Publish { header: h, crc };
+                    *phase = ParsePhase::Publish(h);
                 }
-                ParsePhase::Publish { header, crc } => {
-                    let header_size = header
-                        .single_block_header_bytes()
-                        .ok_or(Error::Unsupported("ADTS block layout"))?;
-                    let payload = raw.slice(header_size..raw.len())?;
-                    let frame = AacAdtsFrame {
-                        payload,
-                        raw: raw.clone(),
-                        source: self.source,
-                        header,
-                        crc,
-                    };
+                ParsePhase::Publish(header) => {
+                    let frame = AacAdtsFrame::from_envelope(raw.clone(), self.source, header)?;
                     self.state = ParseState::Complete;
                     return Ok(BuildStep::Ready(frame));
                 }
