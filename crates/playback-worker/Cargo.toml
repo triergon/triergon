@@ -31,7 +31,7 @@ views = ["dep:triergon-subtitles"]
 
 [[bin]]
 name = "playback-views-worker"
-path = "../views-worker/src/bin/playback-views-worker/main.rs"
+path = "src/bin/playback-views-worker/main.rs"
 required-features = ["views"]
 
 [lints]
