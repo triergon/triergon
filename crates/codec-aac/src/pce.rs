@@ -33,6 +33,12 @@ pub(crate) struct PceElement {
     pub height: Height,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CouplingElement {
+    independent: bool,
+    tag: u8,
+}
+
 /// A syntax list with its count bounded by the width of the count field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct List<T, const N: usize> {
@@ -84,8 +90,7 @@ pub(crate) struct Pce {
     pub back: List<PceElement, 15>,
     pub lfe: List<u8, 3>,
     pub assoc: List<u8, 7>,
-    /// (is_ind_sw, tag)
-    pub cc: List<(bool, u8), 15>,
+    pub(crate) coupling: List<CouplingElement, 15>,
 }
 
 fn read_elements(br: &mut CachedBitReader<'_>, n: usize) -> List<PceElement, 15> {
@@ -124,9 +129,9 @@ pub(crate) fn parse_pce(br: &mut CachedBitReader<'_>, align_base: usize) -> Resu
     p.back = read_elements(br, nb);
     p.lfe = List::read(nl, || br.read(4) as u8);
     p.assoc = List::read(na, || br.read(4) as u8);
-    p.cc = List::read(nc, || {
-        let independent = br.bit();
-        (independent, br.read(4) as u8)
+    p.coupling = List::read(nc, || CouplingElement {
+        independent: br.bit(),
+        tag: br.read(4) as u8,
     });
     // byte_alignment()
     let rel = br.position() - align_base;
