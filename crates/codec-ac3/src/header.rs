@@ -308,12 +308,12 @@ pub(crate) fn check_crc(frame: &[u8], h: &FrameHeader) -> SyncframeCrc {
         Syntax::Ac3 => {
             let five8 = (words >> 1) + (words >> 3);
             SyncframeCrc {
-                crc1_ok: crc16(0, &frame[2..five8 * 2]) == 0,
-                crc2_ok: crc16(0, &frame[2..]) == 0,
+                crc1_ok: Crc16A52::of(&frame[2..five8 * 2]) == 0,
+                crc2_ok: Crc16A52::of(&frame[2..]) == 0,
             }
         }
         Syntax::Eac3 => {
-            let crc2_ok = crc16(0, &frame[2..]) == 0;
+            let crc2_ok = Crc16A52::of(&frame[2..]) == 0;
             SyncframeCrc {
                 crc1_ok: crc2_ok,
                 crc2_ok,
