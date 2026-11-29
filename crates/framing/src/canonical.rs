@@ -7,17 +7,17 @@
 
 use triergon_core::{BudgetVec, Error, Result};
 
-/// Replaces `out` with the concatenation of `parts`, charging their whole length
-/// before any byte is copied.
+/// Replaces `out` with the concatenation of `parts` after reserving its whole length.
+/// A refused reservation leaves the previous bytes in place.
 pub(crate) fn replace(out: &mut BudgetVec<u8>, parts: &[&[u8]]) -> Result<()> {
-    out.clear();
     let len = parts
         .iter()
         .try_fold(0usize, |len, part| len.checked_add(part.len()))
         .ok_or(Error::Overflow)?;
-    out.try_reserve_exact(len)?;
+    out.try_reserve_exact(len.saturating_sub(out.len()))?;
+    out.clear();
     for part in parts {
-        out.try_extend_from_slice(part)?;
+        out.extend_reserved(part)?;
     }
     Ok(())
 }

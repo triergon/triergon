@@ -132,6 +132,9 @@ that parse configurations or assemble decoder input. Comparison projections requ
 A refused HEVC picture store returns the picture and leaves the waiting pictures'
 latency counts intact for a retry.
 
+FLAC, Opus and Vorbis canonical configuration writers keep the previous output if
+the pool refuses the replacement.
+
 Byte capacity refusals report `Error::Limit`. Configured frame, packet,
 descriptor and segment counts report `Error::Policy`. The Annex B and
 length-prefixed NAL readers report their unit counts through `Error::Limit`,
