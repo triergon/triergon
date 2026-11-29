@@ -37,9 +37,13 @@ pub enum ProbeProgress {
     /// The format is known: call `finish`.
     Selected(Format),
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum ProbeState {
     Reading,
+    Waiting {
+        request: InputRequest,
+        reply: Option<SourceReply>,
+    },
     Selected(Format),
     Failed,
 }
@@ -53,8 +57,6 @@ pub struct Probe<S: Source> {
     source: SourceOwner<S>,
     prefix: [u8; MAXIMUM_CACHED_PREFIX_BYTES],
     used: usize,
-    request: Option<InputRequest>,
-    pending_reply: Option<SourceReply>,
     state: ProbeState,
     window: usize,
     cache: BudgetVec<CachedWindow>,
@@ -75,57 +77,50 @@ impl<S: Source> Probe<S> {
             source,
             prefix: [0; MAXIMUM_CACHED_PREFIX_BYTES],
             used: 0,
-            request: None,
-            pending_reply: None,
             state: ProbeState::Reading,
             window,
             cache: BudgetVec::new(pool),
         })
     }
-    /// Reads and checks the prefix within `w`. Fails with `Unsupported` when no
+    /// Reads and checks the prefix within `work`. Fails with `Unsupported` when no
     /// signature matches and with `Invalid` when both TS packet sizes match. A failure
     /// other than backpressure closes the source and is final.
-    pub fn advance(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<ProbeProgress> {
+    pub fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ProbeProgress> {
         if matches!(self.state, ProbeState::Failed) {
             return Err(Error::Closed);
         }
-        let result = self.advance_inner(w, c);
+        let result = self.advance_inner(work, cancel);
         if result.is_err() && !matches!(&result, Err(Error::Backpressure { .. })) {
             self.state = ProbeState::Failed;
             self.source.close();
         }
         result
     }
-    fn advance_inner(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<ProbeProgress> {
-        if c.load(Ordering::Relaxed) {
+    fn advance_inner(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ProbeProgress> {
+        if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         if let ProbeState::Selected(format) = self.state {
             return Ok(ProbeProgress::Selected(format));
         }
-        if w.remaining() == 0 {
+        if work.remaining() == 0 {
             return Ok(ProbeProgress::Yield);
         }
         let input = &mut self.input;
-        if let Some(r) = self.request.clone() {
-            // A transport reply has already consumed the producer operation.
-            // Keep its exact owner/request across retryable cache pressure.
-            if self.pending_reply.is_none() {
-                self.pending_reply = Some(self.source.poll(&r, w, c)?);
-            }
-            let reply = self
-                .pending_reply
-                .as_ref()
-                .ok_or(Error::Invalid("missing probe reply"))?;
-            if let SourceReply::Data(window) = reply
+        if let ProbeState::Waiting { request, reply } = &mut self.state {
+            // Retain the exact producer reply across retryable cache pressure.
+            let next = match reply {
+                Some(next) => next,
+                None => reply.insert(self.source.poll(request, work, cancel)?),
+            };
+            if let SourceReply::Data(window) = next
                 && !window.bytes().is_empty()
             {
-                if self.cache.len() >= MAXIMUM_REPLAY_REPLIES {
-                    return Err(Error::Limit {
-                        requested: self.cache.len() + 1,
-                        maximum: MAXIMUM_REPLAY_REPLIES,
-                    });
-                }
+                // Each new retained window supplies at least one byte of the bounded prefix.
                 self.cache
                     .try_push(CachedWindow {
                         offset: window.offset,
@@ -133,10 +128,11 @@ impl<S: Source> Probe<S> {
                     })
                     .map_err(|e| e.error)?;
             }
-            if reply.provide_to(input)? {
-                self.request = None;
+            if next.provide_to(input)? {
+                self.state = ProbeState::Reading;
+            } else {
+                *reply = None;
             }
-            self.pending_reply = None;
             return Ok(ProbeProgress::Yield);
         }
         // Only these boundaries can decide a new signature. A large ISO BMFF
@@ -166,13 +162,16 @@ impl<S: Source> Probe<S> {
         } else {
             self.prefix.len()
         };
-        match input.read_into(&mut self.prefix[self.used..end], w, c)? {
+        match input.read_into(&mut self.prefix[self.used..end], work, cancel)? {
             Step::Ready(n) => {
                 self.used += n;
                 Ok(ProbeProgress::Yield)
             }
             Step::NeedInput(r) => {
-                self.request = Some(r.clone());
+                self.state = ProbeState::Waiting {
+                    request: r.clone(),
+                    reply: None,
+                };
                 Ok(ProbeProgress::NeedInput(r))
             }
             Step::Yield => Ok(ProbeProgress::Yield),
@@ -196,7 +195,9 @@ impl<S: Source> Probe<S> {
     pub fn finish(mut self) -> Result<SelectedInput<ReplaySource<S>>> {
         let format = match self.state {
             ProbeState::Selected(format) => format,
-            ProbeState::Reading => return Err(Error::Invalid("format not selected")),
+            ProbeState::Reading | ProbeState::Waiting { .. } => {
+                return Err(Error::Invalid("format not selected"));
+            }
             ProbeState::Failed => return Err(Error::Closed),
         };
         let input = InputCursor::new(
@@ -220,7 +221,6 @@ impl<S: Source> Probe<S> {
 }
 // The cache also retains windows read beyond the decisive signature.
 const MAXIMUM_CACHED_PREFIX_BYTES: usize = CAPTURE_SIGNATURE_BYTES;
-const MAXIMUM_REPLAY_REPLIES: usize = MAXIMUM_CACHED_PREFIX_BYTES + 1;
 
 /// Prefix bytes needed to decide the aligned container signatures.
 pub const CONTAINER_SIGNATURE_BYTES: usize = M2ts192.prefix_len();
