@@ -865,7 +865,6 @@ impl SliceDecoder<'_> {
 
     // ------------------------------------------------------------------ MC
 
-    // Outlining the second-field scratch path adds 0.116510% instructions on progressive AVC.
     #[inline(never)]
     fn motion_compensate(&mut self, direct8: u8) -> Result<(), SliceError> {
         if let (Some(MbMotion { ref_idx, vectors }), false) =
@@ -972,58 +971,67 @@ impl SliceDecoder<'_> {
                 );
             }
         } else {
-            // A reference may be the first field of the current frame: predict into a scratch MB.
-            let mut pm = [PartMv::default(); 16];
-            for k in 0..n {
-                let (x, y, w, h) = parts[k];
-                pm[k] = self.part_motion(x, y, w, h)?;
-                for r in pm[k].refs.iter().flatten() {
-                    if Some(r.idx) != self.pic.first_field && self.refs.dpb[r.idx].buf.is_none() {
-                        return Err(SliceError::Invalid("reference picture missing"));
+            self.predict_from_first_field(&parts[..n], field_dbl)?;
+        }
+        Ok(())
+    }
+
+    /// Predict into scratch when the input can include the current frame's first field.
+    #[inline(never)]
+    fn predict_from_first_field(
+        &mut self,
+        parts: &[(i32, i32, i32, i32)],
+        field_dbl: bool,
+    ) -> Result<(), SliceError> {
+        let mut pm = [PartMv::default(); 16];
+        for (&(x, y, w, h), part) in parts.iter().zip(&mut pm) {
+            *part = self.part_motion(x, y, w, h)?;
+            for r in part.refs.iter().flatten() {
+                if Some(r.idx) != self.pic.first_field && self.refs.dpb[r.idx].buf.is_none() {
+                    return Err(SliceError::Invalid("reference picture missing"));
+                }
+            }
+        }
+        let g = self.geom;
+        let lctx = McCtx {
+            s: self.s,
+            g: MbGeom {
+                off_y: 0,
+                stride_y: 16,
+                off_c: 0,
+                stride_c: 8,
+                ..g
+            },
+            field_dbl,
+        };
+        let refs = self.refs;
+        let first_field = self.pic.first_field;
+        let cur_buf = &self.pic.buf;
+        for p in &pm[..parts.len()] {
+            mc_part(
+                &lctx,
+                |i| {
+                    if Some(i) == first_field {
+                        cur_buf
+                    } else {
+                        refs.samples(i)
                     }
-                }
-            }
-            let g = self.geom;
-            let lctx = McCtx {
-                s: self.s,
-                g: MbGeom {
-                    off_y: 0,
-                    stride_y: 16,
-                    off_c: 0,
-                    stride_c: 8,
-                    ..g
                 },
-                field_dbl,
-            };
-            let refs = self.refs;
-            let first_field = self.pic.first_field;
-            let cur_buf = &self.pic.buf;
-            for p in &pm[..n] {
-                mc_part(
-                    &lctx,
-                    |i| {
-                        if Some(i) == first_field {
-                            cur_buf
-                        } else {
-                            refs.samples(i)
-                        }
-                    },
-                    p,
-                    &mut *self.mb_out,
-                    &mut self.mc_tmp,
-                );
-            }
-            let (buf, out) = (&mut self.pic.buf, &*self.mb_out);
-            for yy in 0..16 {
-                let o = g.off_y + yy * g.stride_y;
-                buf.planes[0].data[o..o + 16].copy_from_slice(&out.y[yy * 16..yy * 16 + 16]);
-            }
-            if self.s.chroma {
-                for yy in 0..8 {
-                    let o = g.off_c + yy * g.stride_c;
-                    buf.planes[1].data[o..o + 8].copy_from_slice(&out.cb[yy * 8..yy * 8 + 8]);
-                    buf.planes[2].data[o..o + 8].copy_from_slice(&out.cr[yy * 8..yy * 8 + 8]);
-                }
+                p,
+                &mut *self.mb_out,
+                &mut self.mc_tmp,
+            );
+        }
+        let (buf, out) = (&mut self.pic.buf, &*self.mb_out);
+        for yy in 0..16 {
+            let o = g.off_y + yy * g.stride_y;
+            buf.planes[0].data[o..o + 16].copy_from_slice(&out.y[yy * 16..yy * 16 + 16]);
+        }
+        if self.s.chroma {
+            for yy in 0..8 {
+                let o = g.off_c + yy * g.stride_c;
+                buf.planes[1].data[o..o + 8].copy_from_slice(&out.cb[yy * 8..yy * 8 + 8]);
+                buf.planes[2].data[o..o + 8].copy_from_slice(&out.cr[yy * 8..yy * 8 + 8]);
             }
         }
         Ok(())
