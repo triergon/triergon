@@ -11,7 +11,7 @@
 )]
 
 pub mod compat;
-pub mod read;
+mod read;
 pub mod type2;
 
 /// What only a comparison of this crate with a reference build needs: which

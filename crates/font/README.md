@@ -49,9 +49,8 @@ let _drawn_advance = glyph_metrics.advance;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-For custom table readers, `read::u16_at` and `read::u32_at` read big-endian
-integers with bounds checks. Use `triergon_core::checked::bsearch` to query a
-sorted table by index.
+For custom table readers, `triergon_core::checked` provides bounded reads of
+big-endian integers and binary search by table index.
 
 ## Supported
 

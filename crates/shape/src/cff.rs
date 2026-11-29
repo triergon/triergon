@@ -14,8 +14,8 @@
 //! computes in `f64` and allows 513 operands, 10 nested calls and 200,000
 //! operations.
 
+use triergon_core::checked::{u16_at, u32_at};
 use triergon_core::{Error, Result, WorkBudget};
-use triergon_font::read::{u16_at, u32_at};
 use triergon_font::type2::{Opcode as Op, Operand, dict_integer, float_operand};
 use triergon_font::{CFF_STANDARD_ENCODING, CffIndex, Font, GlyphId, OutlineFormat};
 
