@@ -55,14 +55,21 @@ impl MatroskaAvcClock<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum ClockState {
+    FirstPicture,
+    Running,
+    Refused,
+}
+
 #[derive(Debug)]
 pub(super) struct DecodeClock {
     codec: Codec,
     pps: u8,
     reorder: usize,
     pts: [Option<i64>; 17],
-    started: bool,
-    valid: bool,
+    state: ClockState,
 }
 
 impl DecodeClock {
@@ -72,8 +79,7 @@ impl DecodeClock {
             pps,
             reorder: usize::from(reorder),
             pts: [None; 17],
-            started: false,
-            valid: true,
+            state: ClockState::FirstPicture,
         }
     }
 
@@ -84,27 +90,27 @@ impl DecodeClock {
         repeated_parameter_set: impl FnMut(&[u8]) -> Result<bool>,
         fallback_duration: impl FnOnce(u64) -> Option<u64>,
     ) -> Result<MatroskaPacketTiming> {
-        if !self.valid {
+        if self.state == ClockState::Refused {
             return Err(Error::Invalid(
                 "video demux clock cannot continue after an invalid sample",
             ));
         }
         let timing = source.packet.timing;
         if timing.frames != 1 {
-            self.valid = false;
+            self.state = ClockState::Refused;
             return Err(Error::Unsupported(
                 "video demux clock requires one frame per packet",
             ));
         }
         if let Err(error) = self.validate_picture(nals, repeated_parameter_set) {
-            self.valid = false;
+            self.state = ClockState::Refused;
             return Err(error);
         }
         let mut clock = MatroskaPacketTiming::demux(source)?;
         clock.duration_ns = clock
             .duration_ns
             .or_else(|| fallback_duration(timing.scale_ns.get()));
-        self.started = true;
+        self.state = ClockState::Running;
         clock.dts_ns = clock.pts_ns.and_then(|pts| self.push_pts(pts));
         Ok(clock)
     }
@@ -131,7 +137,10 @@ impl DecodeClock {
             else {
                 continue;
             };
-            if pps != self.pps || first == picture || (!self.started && !random_access) {
+            if pps != self.pps
+                || first == picture
+                || (self.state == ClockState::FirstPicture && !random_access)
+            {
                 return Err(Error::Unsupported(
                     "video demux clock needs one picture with the configured PPS and an initial random-access picture",
                 ));
