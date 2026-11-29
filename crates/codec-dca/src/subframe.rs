@@ -223,7 +223,14 @@ pub(crate) fn decode_subframe(
 ) -> Result<(), DecodeError> {
     read_side_information(br, hdr, side, p, slot0, band_counts)?;
     read_audio_arrays(br, hdr, side, p, buf, slot0, t0, lfe)?;
-    apply_joint(hdr, side, buf, slot0, t0, p.nssc * 8, band_counts);
+    apply_joint(
+        &hdr.joint_sources[..hdr.channels],
+        &side.joint_scale,
+        buf,
+        slot0,
+        HIST + t0..HIST + t0 + p.nssc * 8,
+        |slot| usize::from(band_counts[slot]),
+    );
     Ok(())
 }
 
@@ -333,8 +340,8 @@ fn read_side_information(
         br,
         &hdr.joint_sources[..channels],
         &mut side.joint_scale,
-        |ch| usize::from(hdr.coded_bands[ch]),
-        |src| usize::from(band_counts[src]),
+        slot0,
+        |slot| usize::from(band_counts[slot]),
     )?;
     // RANGE (dynamic range coefficient): parsed, not applied — FFmpeg, the reference,
     // does not apply it (synthetic `dynf` stream).
@@ -357,7 +364,7 @@ pub(crate) fn read_joint_information<const BANDS: usize, const X96: bool>(
     br: &mut BitReader<'_>,
     sources: &[u8],
     scales: &mut [[f32; BANDS]],
-    first: impl Fn(usize) -> usize,
+    slot0: usize,
     end: impl Fn(usize) -> usize,
 ) -> Result<(), DecodeError> {
     let mut selectors = [0u8; MAX_SET_CH];
@@ -371,7 +378,7 @@ pub(crate) fn read_joint_information<const BANDS: usize, const X96: bool>(
     }
     for (ch, (&source, &selector)) in sources.iter().zip(&selectors).enumerate() {
         if let Some(source) = source.checked_sub(1) {
-            for band in first(ch)..end(usize::from(source)) {
+            for band in end(slot0 + ch)..end(usize::from(source)) {
                 let index = if X96 && selector >= 5 {
                     br.read(6) as i32
                 } else {
@@ -516,21 +523,27 @@ fn read_audio_arrays(
 
 /// Reconstructs higher bands by scaling the source subbands (C.3.4).
 #[inline(always)]
-fn apply_joint(
-    hdr: &SetHeader,
-    side: &SideInfo,
+pub(crate) fn apply_joint<const BANDS: usize>(
+    sources: &[u8],
+    scales: &[[f32; BANDS]],
     buf: &mut SubBuf,
     slot0: usize,
-    t0: usize,
-    nsamp: usize,
-    band_counts: &[u8; 8],
+    samples: core::ops::Range<usize>,
+    end: impl Fn(usize) -> usize,
 ) {
-    let channels = hdr.channels;
-    for ch in 0..channels {
-        if hdr.joint_sources[ch] > 0 {
-            let src = hdr.joint_sources[ch] as usize - 1;
-            for n in hdr.coded_bands[ch] as usize..band_counts[src] as usize {
-                joint_copy(buf, src, slot0 + ch, n, side.joint_scale[ch][n], t0, nsamp);
+    for (ch, (&source, scales)) in sources.iter().zip(scales).enumerate() {
+        if source == 0 {
+            continue;
+        }
+        let src = usize::from(source - 1);
+        let dst = slot0 + ch;
+        for band in end(dst)..end(src) {
+            let (input, output) = buf.row_pair_mut(src, dst, band);
+            for (sample, &source) in output[samples.clone()]
+                .iter_mut()
+                .zip(&input[samples.clone()])
+            {
+                *sample = sat24(source * scales[band]);
             }
         }
     }
@@ -584,30 +597,5 @@ pub(crate) fn adpcm(row: &mut [f32], span: core::ops::Range<usize>, predictors: 
     for m in span {
         let p = c[0] * row[m - 1] + c[1] * row[m - 2] + c[2] * row[m - 3] + c[3] * row[m - 4];
         row[m] = sat24(row[m] + p);
-    }
-}
-
-/// Joint intensity (C.3.4): samples `t0 .. t0 + nsamp` of band `band` of slot `dst`
-/// become those of slot `src` scaled by `js`.
-#[inline(always)]
-pub(crate) fn joint_copy(
-    buf: &mut SubBuf,
-    src: usize,
-    dst: usize,
-    band: usize,
-    js: f32,
-    t0: usize,
-    nsamp: usize,
-) {
-    let samples = HIST + t0..HIST + t0 + nsamp;
-    if src == dst {
-        for sample in &mut buf.row_mut(dst, band)[samples] {
-            *sample = sat24(*sample * js);
-        }
-        return;
-    }
-    let (input, output) = buf.row_pair_mut(src, dst, band);
-    for (sample, &source) in output[samples.clone()].iter_mut().zip(&input[samples]) {
-        *sample = sat24(source * js);
     }
 }

@@ -6,7 +6,7 @@ use crate::bits::BitReader;
 use crate::books;
 use crate::header::read_quantizer_selectors;
 use crate::subframe::{
-    HIST, SubBuf, SubframeParams, adpcm, check_subsubframe_sync, joint_copy, read_indices,
+    HIST, SubBuf, SubframeParams, adpcm, apply_joint, check_subsubframe_sync, read_indices,
     read_joint_information, read_prediction, sat24,
 };
 use crate::tables::{SCALE_6BIT, STEP_LOSSLESS, STEP_LOSSY};
@@ -188,7 +188,14 @@ pub(crate) fn decode_subframe(
             }
         }
     }
-    apply_joint(h, side, buf, t0, nsamp);
+    apply_joint(
+        &h.joint_sources[..channels],
+        &side.joint_scale,
+        buf,
+        0,
+        HIST + t0..HIST + t0 + nsamp,
+        |slot| h.end_bands[slot],
+    );
     Ok(())
 }
 
@@ -253,8 +260,8 @@ fn read_side_information(
         br,
         &h.joint_sources[..channels],
         &mut side.joint_scale,
-        |ch| h.end_bands[ch],
-        |src| h.end_bands[src],
+        0,
+        |slot| h.end_bands[slot],
     )?;
     if p.crc_present {
         let _sicrc96 = br.read(16);
@@ -338,17 +345,4 @@ fn read_audio_arrays(
         return Err(DecodeError::Invalid("X96 audio data past frame end"));
     }
     Ok(())
-}
-
-#[inline(always)]
-fn apply_joint(h: &X96Header, side: &X96Side, buf: &mut SubBuf, t0: usize, nsamp: usize) {
-    let channels = h.channels;
-    for ch in 0..channels {
-        if h.joint_sources[ch] > 0 {
-            let src = h.joint_sources[ch] as usize - 1;
-            for n in h.end_bands[ch]..h.end_bands[src] {
-                joint_copy(buf, src, ch, n, side.joint_scale[ch][n], t0, nsamp);
-            }
-        }
-    }
 }
