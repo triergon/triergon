@@ -10,6 +10,61 @@ use crate::{files, process, sha256};
 use super::validation;
 
 const AUTHORS: &str = "harness/view-corpora";
+const PYTHON_FEATURES: &[&str] = &[
+    "bridge-access-units",
+    "bridge-av1-low-overhead",
+    "bridge-matroska-discovery",
+    "bridge-mp4-packets",
+    "carriage-trace",
+    "charset-packets",
+    "charset-streams",
+    "elementary-metadata-wire",
+    "facade-mpegts",
+    "facade-probe",
+    "hls-aac-clocks",
+    "hls-compact-push",
+    "hls-push-input",
+    "hls-segments",
+    "hls-unit-packets",
+    "isobmff-dts-entry-source",
+    "libass-rotations",
+    "matroska-audio-clocks",
+    "matroska-legacy-aac",
+    "media-probe",
+    "mov-pcm-packets",
+    "mp4-forward",
+    "mp4-source-clock",
+    "ogg-pages",
+    "ogg-tracks",
+    "playback-catalogue-replacement",
+    "playback-delivery",
+    "playback-mov-index",
+    "playback-mp4-seek",
+    "playback-probe",
+    "playback-source-view",
+    "playback-track-selection",
+    "playback-ts-open",
+    "quicktime-sound-description",
+    "renderer-context",
+    "text-extraction-oracle",
+    "ts-bounded-time",
+    "ts-bounded-time-oracle",
+    "ts-catalogue",
+    "ts-epoch-index-seek",
+    "ts-fault-facts",
+    "ts-observer-forms",
+    "ts-packet-fields",
+    "ts-packets",
+    "ts-pes-assembler",
+    "ts-psi-readers",
+    "ts-reader-container",
+    "ts-reader-views",
+    "ts-recovery-trace",
+    "ts-source-poll",
+    "tx3g-config-oracle",
+    "tx3g-configuration",
+    "vobsub-index",
+];
 const SCHEMA: &str = "triergon.views.pins.v1";
 const FOLDS: &[&str] = &[
     "expected",
@@ -38,10 +93,10 @@ enum Author {
 }
 
 impl Author {
-    fn for_feature(id: &str) -> Self {
+    fn for_feature(id: &str) -> Option<Self> {
         use crate::{framing_views, isobmff_views, matroska_views};
 
-        if framing_views::nal::IDS.contains(&id) {
+        Some(if framing_views::nal::IDS.contains(&id) {
             Self::Nal
         } else if framing_views::config::IDS.contains(&id) {
             Self::Configuration
@@ -60,9 +115,10 @@ impl Author {
                 "mov-run-recovery" => Self::BmffPackets,
                 "isobmff-seek" | "isobmff-open-index" => Self::BmffSuite,
                 "mov-track-seek" | "isobmff-source-seek" => Self::BmffSeek,
-                _ => Self::Python,
+                _ if PYTHON_FEATURES.contains(&id) => Self::Python,
+                _ => return None,
             }
-        }
+        })
     }
 
     fn rows(&self, root: &Path, id: &str) -> R<Value> {
@@ -159,7 +215,9 @@ fn python_rows(root: &Path, id: &str) -> R<Value> {
 }
 
 pub(super) fn read(root: &Path, id: &str, path: &Path) -> R<Value> {
-    apply_pins(id, path, Author::for_feature(id).rows(root, id)?)
+    let author =
+        Author::for_feature(id).ok_or_else(|| format!("{id}: no registered corpus author"))?;
+    apply_pins(id, path, author.rows(root, id)?)
 }
 
 /// Check the same expanded digest during fixture preparation without authoring the rows again.
@@ -228,16 +286,16 @@ pub(super) fn sources(root: &Path, pins: PathBuf) -> Vec<PathBuf> {
         root.join("xtask/src/harness/view_corpus.rs"),
         root.join("xtask/src/fixtures.rs"),
     ];
-    if matches!(author, Author::BmffSuite) {
+    if matches!(author, Some(Author::BmffSuite)) {
         sources.push(suite);
     }
-    if matches!(author, Author::BmffSeek) {
+    if matches!(author, Some(Author::BmffSeek)) {
         sources.extend(super::manifest::sources(
             root,
             &root.join("harness/features/isobmff-seek/corpus.json"),
         ));
     }
-    for name in author.inputs() {
+    for name in author.iter().flat_map(Author::inputs) {
         let path = root.join(name);
         if path.is_dir() {
             sources.extend(files::walk(&path, &|_| true));
@@ -324,6 +382,17 @@ pub(super) fn save(path: &Path, manifest: &Value) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unregistered_feature_reports_its_missing_author() {
+        let id = "unregistered-view";
+        let root = crate::root();
+        let result = read(&root, id, &root.join("unused-pins.json"));
+        assert_eq!(
+            result.unwrap_err(),
+            format!("{id}: no registered corpus author")
+        );
+    }
 
     #[test]
     fn case_authors_reproduce_the_committed_manifests() {
