@@ -260,14 +260,19 @@ impl SliceDecoder<'_> {
         if self.pic.mbaff && self.pic.mbs[self.cur].field {
             let f = *l.get((r >> 1) as usize)?;
             // An even index is the field of the current MB's parity, an odd one the other.
-            let field = (self.cur & 1) ^ (r & 1) as usize;
-            let par = Field::ALL[field].structure();
+            let current = Field::ALL[self.cur & 1];
+            let field = if r & 1 == 0 {
+                current
+            } else {
+                current.opposite()
+            };
+            let par = field.structure();
             let st = self.refs.dpb[f.idx];
             // A frame of a frame list is short-term or long-term in both fields.
             Some(RefPic {
                 idx: f.idx,
                 parity: par,
-                poc: st.poc[field],
+                poc: st.poc[field.index()],
                 long: f.long,
                 id: ref_id(st.uid, par),
             })
