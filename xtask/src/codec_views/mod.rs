@@ -11,6 +11,7 @@ mod video;
 
 use std::path::Path;
 
+pub(crate) use audio::manifest as audio_manifest;
 pub(crate) use bits::fetch_opus;
 pub(crate) use blocks::manifest as checksum_manifest;
 

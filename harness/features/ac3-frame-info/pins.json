@@ -1,0 +1,25 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "53175f545408b31fd0e312fa31fd8bc4dae92a554f9eeb6f7c35e7c11345d7ff",
+  "pins": {
+    "ac3-diatonis.ac3": {"expected": {"packets": 252, "bytes": 378, "digest": 9746510448575785998}},
+    "ac3-millers_crossing_4.0.ac3": {"expected": {"packets": 372, "bytes": 186, "digest": 12683291968757358332}},
+    "ac3-monsters_inc_2.0_192_small.ac3": {"expected": {"packets": 524, "bytes": 786, "digest": 14765242092111746309}},
+    "ac3-monsters_inc_5.1_448_small.ac3": {"expected": {"packets": 336, "bytes": 504, "digest": 17369899441956360407}},
+    "ac3-mp3ac325_a0.ac3": {"expected": {"packets": 30, "bytes": 45, "digest": 18152938683332280163}, "candidate_expected": {"packets": 30, "bytes": 45, "digest": 7778876096725321332}},
+    "ac3-mp3ac325_a1.ac3": {"expected": {"packets": 20, "bytes": 30, "digest": 8188389179182992358}},
+    "eac3-csi_miami_5.1_256_spx_small.eac3": {"expected": {"packets": 282, "bytes": 423, "digest": 16636326695873039158}},
+    "eac3-csi_miami_stereo_128_spx.eac3": {"expected": {"packets": 2604, "bytes": 3906, "digest": 7286453842755653708}},
+    "eac3-csi_miami_stereo_128_spx_small.eac3": {"expected": {"packets": 1952, "bytes": 2928, "digest": 12435463186158397952}},
+    "eac3-matrix2_commentary1_stereo_192_small.eac3": {"expected": {"packets": 520, "bytes": 780, "digest": 7023158341195105312}},
+    "eac3-serenity_english_5.1_1536_small.eac3": {"expected": {"packets": 582, "bytes": 873, "digest": 16172571632540160073}, "candidate_expected": {"packets": 582, "bytes": 873, "digest": 12806389343234641550}},
+    "eac3-the_great_wall_7.1.eac3": {"expected": {"packets": 942, "bytes": 471, "digest": 13534222535713822025}, "candidate_expected": {"packets": 942, "bytes": 471, "digest": 13816410417964276796}},
+    "ac3-monsters_inc_5.1_448_small.ac3-fate-samples": {"expected": {"packets": 336, "bytes": 504, "digest": 17369899441956360407}},
+    "ac3-monsters_inc_2.0_192_small.ac3-fate-samples": {"expected": {"packets": 524, "bytes": 786, "digest": 14765242092111746309}},
+    "ac3-millers_crossing_4.0.ac3-fate-samples": {"expected": {"packets": 372, "bytes": 186, "digest": 12683291968757358332}},
+    "eac3-the_great_wall_7.1.eac3-fate-samples": {"expected": {"packets": 942, "bytes": 471, "digest": 13534222535713822025}, "candidate_expected": {"packets": 942, "bytes": 471, "digest": 13816410417964276796}},
+    "eac3-csi_miami_5.1_256_spx_small.eac3-fate-samples": {"expected": {"packets": 282, "bytes": 423, "digest": 16636326695873039158}},
+    "eac3-csi_miami_stereo_128_spx.eac3-fate-samples": {"expected": {"packets": 2604, "bytes": 3906, "digest": 7286453842755653708}},
+    "eac3-serenity_english_5.1_1536_small.eac3-fate-samples": {"expected": {"packets": 582, "bytes": 873, "digest": 16172571632540160073}, "candidate_expected": {"packets": 582, "bytes": 873, "digest": 12806389343234641550}}
+  }
+}

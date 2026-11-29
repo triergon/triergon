@@ -84,6 +84,10 @@ impl<'a> Cases<'a> {
         }
         Ok(())
     }
+
+    pub(super) fn manifest(self) -> Value {
+        self.rows.manifest(".")
+    }
 }
 
 pub(super) fn string<'a>(row: &'a Value, field: &str) -> Result<&'a str, String> {
@@ -130,7 +134,7 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
 }
 
 pub(crate) fn manifest(root: &Path) -> Result<Value, String> {
-    Ok(cases(root, false)?.rows.manifest("."))
+    Ok(cases(root, false)?.manifest())
 }
 
 fn cases(root: &Path, write: bool) -> Result<Cases<'_>, String> {

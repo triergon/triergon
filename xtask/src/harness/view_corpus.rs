@@ -26,6 +26,7 @@ enum Author {
     Nal,
     Configuration,
     Checksum,
+    Audio,
     Streams,
     Matroska,
     BmffIndex,
@@ -51,6 +52,7 @@ impl Author {
         } else {
             match id {
                 "crc-values" => Self::Checksum,
+                "ac3-frame-info" | "codec-layouts" => Self::Audio,
                 "mov-run-recovery" => Self::BmffPackets,
                 "isobmff-seek" | "isobmff-open-index" => Self::BmffSuite,
                 "mov-track-seek" | "isobmff-source-seek" => Self::BmffSeek,
@@ -86,6 +88,7 @@ impl Author {
                     .join(draft)
             }
             Self::Checksum => return crate::codec_views::checksum_manifest(root),
+            Self::Audio => return crate::codec_views::audio_manifest(root, id),
             Self::Streams => return framing_views::stream_manifest(&paths, id),
             Self::Matroska => {
                 matroska_views::draft(root, &paths.out)?;
@@ -136,6 +139,13 @@ impl Author {
                 "harness/evidence/sets/codec-derived-streams.json",
                 "harness/evidence/sets/ogg-reader-inputs.json",
                 "harness/features/crc-values/authored",
+            ],
+            Self::Audio => &[
+                "xtask/src/codec_views/audio.rs",
+                "xtask/src/codec_views/blocks.rs",
+                "harness/codecs/correctness-manifest.json",
+                "harness/codecs/workloads.json",
+                "harness/evidence/sets/codec-layout-inputs.json",
             ],
             Self::Matroska => &[
                 "xtask/src/matroska_views",

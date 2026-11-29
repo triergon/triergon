@@ -79,6 +79,14 @@ pub(super) fn adts_fixtures(root: &Path, write: bool) -> Result<(), String> {
 }
 
 pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> Result<(), String> {
+    cases(root, id, write)?.finish(write)
+}
+
+pub(crate) fn manifest(root: &Path, id: &str) -> Result<Value, String> {
+    Ok(cases(root, id, false)?.manifest())
+}
+
+fn cases<'a>(root: &'a Path, id: &'a str, write: bool) -> Result<Cases<'a>, String> {
     let mut cases = Cases::new(root, id);
     let mut names = BTreeSet::new();
     let workloads = json::read(&root.join("harness/codecs/workloads.json"))?;
@@ -194,7 +202,7 @@ pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> Result<(), String>
             cases.pinned(&name, "authored", &path, &pin, "authored-synthetic", &[]);
         }
     }
-    cases.finish(write)
+    Ok(cases)
 }
 
 fn dolby_header(fscod: u8, frmsizecod: u8, acmod: u8, bsid: u8, lfe: bool) -> Vec<u8> {
