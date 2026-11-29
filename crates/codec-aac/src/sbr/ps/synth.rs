@@ -77,9 +77,41 @@ pub(super) struct Layout {
     pub(super) image_pars: [bool; MAX_PAR],
 }
 
-/// A split band as the tables give it: (QMF band, split Q, sub-band mask, parameter band,
-/// decorrelator frequency, image band).
-type LowBand = (u8, u8, u16, u8, f64, bool);
+type LowBandEntry = (u8, u8, u16, u8, f64, bool);
+
+/// A hybrid band within a split QMF band.
+#[derive(Clone, Copy)]
+struct LowBand {
+    qmf: u8,
+    split: u8,
+    mask: u16,
+    parameter: u8,
+    frequency: f64,
+    image: bool,
+}
+
+impl LowBand {
+    const fn new((qmf, split, mask, parameter, frequency, image): LowBandEntry) -> Self {
+        Self {
+            qmf,
+            split,
+            mask,
+            parameter,
+            frequency,
+            image,
+        }
+    }
+
+    const fn table<const N: usize>(entries: [LowBandEntry; N]) -> [Self; N] {
+        let mut result = [Self::new(entries[0]); N];
+        let mut i = 1;
+        while i < N {
+            result[i] = Self::new(entries[i]);
+            i += 1;
+        }
+        result
+    }
+}
 
 /// The decorrelator state line of each 20-band split band, in `LOW_20` order: QMF band 0's
 /// bands by increasing frequency (sub-bands 6, 7, 0, 1, 2+5, 3+4), then QMF bands 1 and 2
@@ -100,10 +132,12 @@ fn cis(x: f64) -> Cpx {
 /// the split bands' plus k - split: 32 + (k - 5) or 10 + (k - 3).
 fn layout(big: bool) -> Layout {
     use std::f64::consts::PI;
+    const LOW_20: [LowBand; t::LOW_20.len()] = LowBand::table(t::LOW_20);
+    const LOW_34: [LowBand; t::LOW_34.len()] = LowBand::table(t::LOW_34);
     let (low, qmf_par, split): (&[LowBand], &[(u8, u8)], usize) = if big {
-        (&t::LOW_34, &t::QMF_PAR_34, 5)
+        (&LOW_34, &t::QMF_PAR_34, 5)
     } else {
-        (&t::LOW_20, &t::QMF_PAR_20, 3)
+        (&LOW_20, &t::QMF_PAR_20, 3)
     };
     let all_pass = |f: f64, s: f64| Kind::AllPass {
         lead: cis(-PI * t::FRACT0 * f),
@@ -113,7 +147,15 @@ fn layout(big: bool) -> Layout {
     let mut bands = Vec::with_capacity(MAX_HYBRID);
     let mut taps = Vec::with_capacity(MAX_LOW);
     let mut image_pars = [false; MAX_PAR];
-    for (i, &(k, q, mask, par, f, image)) in low.iter().enumerate() {
+    for (i, &band) in low.iter().enumerate() {
+        let LowBand {
+            qmf: k,
+            split: q,
+            mask,
+            parameter: par,
+            frequency: f,
+            image,
+        } = band;
         let g = match (big, q) {
             (false, 8) => &t::PROTO_20_Q8,
             (false, _) => &t::PROTO_20_Q4,
@@ -139,7 +181,7 @@ fn layout(big: bool) -> Layout {
         image_pars[par as usize] |= image;
         let line = if big {
             // one sub-band per band: the sub-bands of the QMF bands below, then the index
-            low.iter().filter(|b| b.0 < k).count() + mask.trailing_zeros() as usize
+            low.iter().filter(|b| b.qmf < k).count() + mask.trailing_zeros() as usize
         } else {
             usize::from(LINES_20[i])
         };
