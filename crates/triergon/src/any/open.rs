@@ -220,6 +220,7 @@ impl ProbeBuffer {
     /// Search the full bounded prefix once. Buffer the first block on the stack
     /// so a short input needs only its actual length. A longer input takes one
     /// allocation and never has to charge both an old and a replacement window.
+    // A cold out-of-line probe adds seven instructions on QuickTime AAC access units.
     fn read_elementary(
         &mut self,
         source: &mut impl Read,
@@ -242,18 +243,9 @@ impl ProbeBuffer {
                 });
             }
             if self.prefix.bytes.is_empty() {
+                // A short first block can be classified without a full reservation.
                 if used < want {
-                    let bytes = &block[..used];
-                    let kind = extended(bytes);
-                    if kind.is_some() {
-                        if length.is_none() {
-                            self.prefix.allocate(used)?;
-                            self.prefix.bytes.extend_from_slice(bytes);
-                        } else {
-                            self.prefix.charge.resize_to(used)?;
-                        }
-                    }
-                    return Ok(kind);
+                    return self.identify_first_block(&block[..used], length);
                 }
                 self.prefix.allocate(self.maximum)?;
             }
@@ -261,18 +253,44 @@ impl ProbeBuffer {
             if used < want {
                 break;
             }
-            if end < hint {
-                // Read a seekable file directly into the reserved prefix.
-                self.prefix.bytes.resize(hint, 0);
-                let actual = end + fill(source, &mut self.prefix.bytes[end..])?;
-                self.prefix.bytes.truncate(actual);
-                if actual < hint {
-                    break;
-                }
+            if end < hint && self.read_to_length_hint(source, end, hint)? {
+                break;
             }
             used = 0;
         }
         Ok(extended(&self.prefix.bytes))
+    }
+
+    #[inline(always)]
+    fn identify_first_block(
+        &mut self,
+        bytes: &[u8],
+        length: Option<u64>,
+    ) -> Result<Option<SourceFormat>> {
+        let kind = extended(bytes);
+        if kind.is_some() {
+            if length.is_none() {
+                self.prefix.allocate(bytes.len())?;
+                self.prefix.bytes.extend_from_slice(bytes);
+            } else {
+                self.prefix.charge.resize_to(bytes.len())?;
+            }
+        }
+        Ok(kind)
+    }
+
+    // Read a seekable file directly into the reserved prefix. True at EOF.
+    #[inline(always)]
+    fn read_to_length_hint(
+        &mut self,
+        source: &mut impl Read,
+        end: usize,
+        hint: usize,
+    ) -> Result<bool> {
+        self.prefix.bytes.resize(hint, 0);
+        let actual = end + fill(source, &mut self.prefix.bytes[end..])?;
+        self.prefix.bytes.truncate(actual);
+        Ok(actual < hint)
     }
 }
 
