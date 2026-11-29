@@ -16,5 +16,8 @@ mod document;
 mod model;
 mod session;
 
-pub use model::*;
+pub use model::{
+    CallerClock, Discovery, DocumentInput, FormatFacts, Limits, Metadata, Operation, Packet,
+    Progress, ProgressKind, SideData, Snapshot, Source, Status, Stream,
+};
 pub use session::Session;

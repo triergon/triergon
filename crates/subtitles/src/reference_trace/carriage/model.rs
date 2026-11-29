@@ -7,7 +7,7 @@ use triergon_core::{BudgetVec, Bytes, SourceId};
 /// the sample's [`Timing`](crate::text::Timing); unknown and zero stay apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallerClock {
-    /// Time base numerator; not negative.
+    /// Time base numerator; positive.
     pub numerator: i32,
     /// Time base denominator; positive.
     pub denominator: i32,
@@ -19,36 +19,37 @@ pub struct CallerClock {
     pub duration: Option<i64>,
 }
 
-/// Bounds of one session input; a larger one is refused with
+/// Bounds of one session input. Excess bytes return
 /// [`Error::Limit`](triergon_core::Error::Limit).
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Bytes of a sample payload or a document.
-    pub payload_bytes: usize,
+    pub max_payload_bytes: usize,
     /// Bytes of a sample's codec configuration.
-    pub config_bytes: usize,
+    pub max_config_bytes: usize,
     /// Bytes of a sample's codec tag.
-    pub tag_bytes: usize,
+    pub max_tag_bytes: usize,
     /// Bytes of a sample's charset label or a document's file name.
-    pub label_bytes: usize,
+    pub max_label_bytes: usize,
     /// Bytes of a sample's block addition.
-    pub addition_bytes: usize,
-    /// Packets one input becomes.
-    pub packets: usize,
+    pub max_addition_bytes: usize,
+    /// Packets one input becomes. A sample needs room for one packet and
+    /// returns [`Error::Policy`](triergon_core::Error::Policy) otherwise.
+    pub max_packets: usize,
     /// Bytes of all packets together, and of a document's UTF-8 conversion.
-    pub total_packet_bytes: usize,
+    pub max_total_packet_bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            payload_bytes: 16 * 1024 * 1024,
-            config_bytes: 8 * 1024 * 1024,
-            tag_bytes: 8 * 1024 * 1024,
-            label_bytes: 8 * 1024 * 1024,
-            addition_bytes: 8 * 1024 * 1024,
-            packets: 4096,
-            total_packet_bytes: 32 * 1024 * 1024,
+            max_payload_bytes: 16 * 1024 * 1024,
+            max_config_bytes: 8 * 1024 * 1024,
+            max_tag_bytes: 8 * 1024 * 1024,
+            max_label_bytes: 8 * 1024 * 1024,
+            max_addition_bytes: 8 * 1024 * 1024,
+            max_packets: 4096,
+            max_total_packet_bytes: 32 * 1024 * 1024,
         }
     }
 }

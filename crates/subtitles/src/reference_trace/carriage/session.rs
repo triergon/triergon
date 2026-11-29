@@ -66,8 +66,8 @@ impl Job {
                     file_name,
                 },
             ) => {
-                let reading = bound(input.payload.len(), limits.payload_bytes)
-                    .and_then(|()| bound(file_name.len(), limits.label_bytes))
+                let reading = bound(input.payload.len(), limits.max_payload_bytes)
+                    .and_then(|()| bound(file_name.len(), limits.max_label_bytes))
                     .and_then(|()| {
                         Document::new(pool, limits, discovery, file_name.as_ref(), &input.payload)
                     });
@@ -129,17 +129,22 @@ fn bound(actual: usize, maximum: usize) -> Result<()> {
 /// Whether a sample fits the limits and its clock states its timing.
 fn check_sample(input: &Input, clock: CallerClock, limits: Limits) -> Result<()> {
     let length = |bytes: Option<&Bytes>| bytes.map_or(0, Bytes::len);
-    bound(input.payload.len(), limits.payload_bytes)?;
-    bound(length(input.codec_private.as_ref()), limits.config_bytes)?;
-    bound(length(input.codec_id.as_ref()), limits.tag_bytes)?;
-    bound(length(input.charset_label.as_ref()), limits.label_bytes)?;
+    bound(input.payload.len(), limits.max_payload_bytes)?;
+    bound(
+        length(input.codec_private.as_ref()),
+        limits.max_config_bytes,
+    )?;
+    bound(length(input.codec_id.as_ref()), limits.max_tag_bytes)?;
+    bound(length(input.charset_label.as_ref()), limits.max_label_bytes)?;
     bound(
         length(input.addition.as_ref().map(|addition| &addition.bytes)),
-        limits.addition_bytes,
+        limits.max_addition_bytes,
     )?;
     validate_clock(input, clock)?;
-    bound(1, limits.packets)?;
-    bound(input.payload.len(), limits.total_packet_bytes)
+    if limits.max_packets == 0 {
+        return Err(Error::Policy("carriage sample packet count"));
+    }
+    bound(input.payload.len(), limits.max_total_packet_bytes)
 }
 
 fn validate_clock(input: &Input, clock: CallerClock) -> Result<()> {

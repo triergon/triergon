@@ -357,22 +357,40 @@ fn cancellation_keeps_the_original_recoverable() {
     source(&session.recover_pending().unwrap(), &original);
 }
 #[test]
-fn bounded_payload_rejection_preserves_the_offered_owner() {
+fn bounded_input_rejection_preserves_the_offered_owner() {
     let pool = Budget::new(1 << 20).unwrap();
     let case = sample_case();
     let original = input(&pool, case);
-    let limits = Limits {
-        payload_bytes: case.payload.len() - 1,
-        ..Limits::default()
-    };
-    let mut offered = Some(original.clone());
-    let mut session = Session::new(&pool, limits);
-    assert!(matches!(
-        session.provide(&mut offered, operation(&pool, case)),
-        Err(Error::Limit { .. })
-    ));
-    source(offered.as_ref().unwrap(), &original);
+    let maximum = case.payload.len() - 1;
+    for (limits, failure) in [
+        (
+            Limits {
+                max_payload_bytes: maximum,
+                ..Limits::default()
+            },
+            Error::Limit {
+                requested: case.payload.len(),
+                maximum,
+            },
+        ),
+        (
+            Limits {
+                max_packets: 0,
+                ..Limits::default()
+            },
+            Error::Policy("carriage sample packet count"),
+        ),
+    ] {
+        let mut offered = Some(original.clone());
+        let mut session = Session::new(&pool, limits);
+        assert_eq!(
+            session.provide(&mut offered, operation(&pool, case)),
+            Err(failure)
+        );
+        source(offered.as_ref().unwrap(), &original);
+    }
 }
+
 #[test]
 fn busy_input_and_finished_input_preserve_the_callers_value() {
     let pool = Budget::new(1 << 20).unwrap();

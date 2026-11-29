@@ -114,7 +114,8 @@ text and the others keep theirs.
 
 **Comparison-only projections.** The non-default `reference-trace` feature adds
 `reference_trace`: the text `carriage` session that reproduces FFmpeg's demuxer
-packets.
+packets. Its `Limits` bounds use `max_*` names. A sample requires room for
+one packet and returns `Error::Policy` if `max_packets` is zero.
 
 ### Text
 
