@@ -58,8 +58,7 @@ impl SourceCursor {
 #[derive(Debug)]
 struct Cursor {
     cursor: SourceCursor,
-    head: Option<SourceRow>,
-    front: Option<iso::compat::mov::front::FrontSample>,
+    head: Option<PendingRow>,
 }
 #[derive(Debug)]
 struct PendingRow {
@@ -567,7 +566,6 @@ impl ProgressiveState {
                                 SourceCursor::Physical(index.into_cursor())
                             },
                             head: None,
-                            front: None,
                         },
                     };
                 }
@@ -632,6 +630,7 @@ impl ProgressiveState {
                 self.fill += 1;
                 return Ok(EngineStep::Yield);
             }
+            let mut front = None;
             let step = match &mut current.cursor {
                 SourceCursor::Physical(cursor) => cursor.poll(w)?,
                 SourceCursor::Front(cursor) => match cursor.poll(w, c)? {
@@ -640,7 +639,7 @@ impl ProgressiveState {
                     iso::CursorStatus::Ready => {
                         let head = cursor.take_sample()?;
                         let source = head.source().clone();
-                        current.front = Some(head);
+                        front = Some(head);
                         Next::Item(source)
                     }
                 },
@@ -653,9 +652,12 @@ impl ProgressiveState {
                     self.fill += 1;
                 }
                 Next::Item(sample) => {
-                    current.head = Some(SourceRow {
-                        track_id: current.cursor.index().track_id(),
-                        sample,
+                    current.head = Some(PendingRow {
+                        source: SourceRow {
+                            track_id: current.cursor.index().track_id(),
+                            sample,
+                        },
+                        front,
                     });
                     self.fill += 1;
                 }
@@ -669,7 +671,7 @@ impl ProgressiveState {
             let at = self.select;
             self.select += 1;
             if let Some(cursor) = self.cursors.as_slice()[at].as_ref()
-                && let Some(head) = cursor.head.as_ref()
+                && let Some(head) = cursor.head.as_ref().map(|row| &row.source)
             {
                 let expected = self.demux_next[usize::from(self.cursor_tracks[at])];
                 if head.sample.ordinal != expected {
@@ -685,7 +687,7 @@ impl ProgressiveState {
                     self.cursors.as_slice()[old]
                         .as_ref()
                         .and_then(|cursor| cursor.head.as_ref())
-                        .is_some_and(|r| head.physical_key() < r.physical_key())
+                        .is_some_and(|row| head.physical_key() < row.source.physical_key())
                 }) {
                     self.best = Some(at);
                 }
@@ -700,6 +702,7 @@ impl ProgressiveState {
                 .as_ref()
                 .and_then(|cursor| cursor.head.as_ref())
                 .ok_or(Error::Invalid("pending merge head"))?
+                .source
                 .sample;
             if let Media::Extent(extent) = &self.media
                 && (sample.range.start > extent.end
@@ -715,10 +718,7 @@ impl ProgressiveState {
             let cursor = self.cursors.as_mut_slice()[at]
                 .as_mut()
                 .ok_or(Error::Invalid("pending cursor"))?;
-            let row = PendingRow {
-                source: cursor.head.take().ok_or(Error::Invalid("merge head"))?,
-                front: cursor.front.take(),
-            };
+            let row = cursor.head.take().ok_or(Error::Invalid("merge head"))?;
             let track = usize::from(self.cursor_tracks[at]);
             let next = row
                 .source
@@ -731,11 +731,7 @@ impl ProgressiveState {
                     row.source.sample.range.start < last.source.sample.range.end
                 });
             if let Err(error) = self.rows.try_push(row) {
-                let cursor = self.cursors.as_mut_slice()[at]
-                    .as_mut()
-                    .ok_or(Error::Invalid("pending cursor"))?;
-                cursor.head = Some(error.value.source);
-                cursor.front = error.value.front;
+                cursor.head = Some(error.value);
                 self.best = Some(at);
                 return Err(error.error);
             }
