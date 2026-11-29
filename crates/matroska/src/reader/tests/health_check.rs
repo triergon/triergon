@@ -131,7 +131,9 @@ fn health_check_entry_cancel_precedes_metadata_failure_and_survives_flag_clear()
     assert!(matches!(
         r.stream
             .step_demux_mode(&mut work, &no_cancel(), None, false),
-        Err(Error::Policy("metadata"))
+        Err(Error::Limit { requested, maximum })
+            if requested == r.stream.limits.metadata_bytes + 1
+                && maximum == r.stream.limits.metadata_bytes
     ));
 }
 

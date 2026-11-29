@@ -173,11 +173,10 @@ impl Resolver {
                     let target = *target;
                     match stream.loaded.step(work, cancel)? {
                         ParseStep::Event(()) => {
-                            let left = stream
-                                .limits
-                                .metadata_bytes
-                                .checked_sub(stream.metadata_used)
-                                .ok_or(Error::Policy("metadata"))?;
+                            let left = crate::step::byte_allowance(
+                                stream.limits.metadata_bytes,
+                                stream.metadata_used,
+                            )?;
                             let maximum =
                                 leaf_allowance(&stream.limits, &stream.catalogue, target.id, left)?;
                             self.phase = if document(target.id) {

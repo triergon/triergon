@@ -149,11 +149,14 @@ fn structural_attachment_node_and_depth_limits_are_independent() {
             16 * 1024 * 1024,
             1023
         ),
-        Err(Error::Policy(_))
+        Err(Error::Limit {
+            requested: 1024,
+            maximum: 1023,
+        })
     ));
     assert!(matches!(
         Document::parse(ATTACHMENTS, payload.clone(), 2, 32, 16 * 1024 * 1024, 1024),
-        Err(Error::Policy(_))
+        Err(Error::Policy("metadata nodes"))
     ));
     assert!(matches!(
         Document::parse(
@@ -164,11 +167,13 @@ fn structural_attachment_node_and_depth_limits_are_independent() {
             16 * 1024 * 1024,
             1024
         ),
-        Err(Error::Policy(_))
+        Err(Error::Policy("metadata nesting"))
     ));
     assert!(matches!(
         Document::parse(ATTACHMENTS, payload.clone(), 4096, 32, 1024, 1024),
-        Err(Error::Policy(_))
+        Err(Error::Limit { requested, maximum: 1024 })
+            if requested == payload.len() + 8 * size_of::<Node>()
+                + size_of::<Document>() + 2 * size_of::<usize>()
     ));
     let mut c = Catalogue::new(&Budget::new(crate::Limits::default().live_storage_bytes).unwrap());
     let limits = crate::Limits::default();

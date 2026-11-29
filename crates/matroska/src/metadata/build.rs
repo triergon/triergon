@@ -315,7 +315,7 @@ impl DocumentJob {
         if !raw.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        u32::try_from(raw.len()).map_err(|_| Error::Policy("metadata offset space"))?;
+        u32::try_from(raw.len()).map_err(|_| Error::Overflow)?;
         let end = raw.len();
         Ok(Self {
             raw,
@@ -512,15 +512,13 @@ impl DocumentJob {
                                 n.checked_add(size_of::<Document>() + 2 * size_of::<usize>())
                             })
                             .ok_or(Error::Overflow)?;
-                        if lower > self.storage_limit {
-                            return Err(Error::Policy("metadata retained storage"));
-                        }
+                        crate::step::check_metadata_bytes(lower, self.storage_limit)?;
                         let mut replacement = BudgetVec::new(&self.pool);
                         replacement.try_reserve_exact(target)?;
-                        if self.retained_with_capacity(replacement.capacity())? > self.storage_limit
-                        {
-                            return Err(Error::Policy("metadata retained storage"));
-                        }
+                        crate::step::check_metadata_bytes(
+                            self.retained_with_capacity(replacement.capacity())?,
+                            self.storage_limit,
+                        )?;
                         self.growth = Some((replacement, 0));
                         *phase = Phase::NodeAppend;
                         continue 'document;
@@ -529,8 +527,8 @@ impl DocumentJob {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        self.pending_index = u16::try_from(self.nodes.len())
-                            .map_err(|_| Error::Policy("metadata index space"))?;
+                        self.pending_index =
+                            u16::try_from(self.nodes.len()).map_err(|_| Error::Overflow)?;
                         self.nodes
                             .try_push(self.pending)
                             .map_err(|error| error.error)?;
@@ -623,9 +621,10 @@ impl DocumentJob {
                                 .attachment_bytes
                                 .checked_add(payload.len())
                                 .ok_or(Error::Overflow)?;
-                            if self.attachment_bytes > self.attachment_limit {
-                                return Err(Error::Policy("attachment payload bytes"));
-                            }
+                            crate::step::check_metadata_bytes(
+                                self.attachment_bytes,
+                                self.attachment_limit,
+                            )?;
                         }
                         if utf8(id) || ascii(id) {
                             self.text = TextCheck::new(raw, self.pending_range.clone(), ascii(id))?;
@@ -856,14 +855,12 @@ impl DocumentJob {
                             .uid_count
                             .checked_mul(size_of::<u64>())
                             .ok_or(Error::Overflow)?;
-                        if self
-                            .retained_with_capacity(self.nodes.capacity())?
-                            .checked_add(workspace)
-                            .ok_or(Error::Overflow)?
-                            > self.storage_limit
-                        {
-                            return Err(Error::Policy("metadata validation storage"));
-                        }
+                        crate::step::check_metadata_bytes(
+                            self.retained_with_capacity(self.nodes.capacity())?
+                                .checked_add(workspace)
+                                .ok_or(Error::Overflow)?,
+                            self.storage_limit,
+                        )?;
                         self.uids.try_reserve_exact(self.uid_count)?;
                         // Start with the first populated UID namespace.
                         self.uid_kind = self.uid_kinds.trailing_zeros() as usize;
@@ -1099,14 +1096,13 @@ fn catalogue_growth(catalogue: &Catalogue, storage_limit: usize) -> Result<Optio
     let pointers = target
         .checked_mul(size_of::<SharedDocument>())
         .ok_or(Error::Overflow)?;
-    if catalogue
-        .retained
-        .checked_add(pointers)
-        .ok_or(Error::Overflow)?
-        > storage_limit
-    {
-        return Err(Error::Policy("metadata retained storage"));
-    }
+    crate::step::check_metadata_bytes(
+        catalogue
+            .retained
+            .checked_add(pointers)
+            .ok_or(Error::Overflow)?,
+        storage_limit,
+    )?;
     Ok(Some(target))
 }
 
@@ -1134,12 +1130,10 @@ impl CataloguePrepareJob {
         loop {
             check(cancel)?;
             if self.ready {
-                return Ok(ParseStep::Event(
-                    limits
-                        .metadata_storage_bytes
-                        .checked_sub(catalogue.retained_bytes())
-                        .ok_or(Error::Policy("metadata retained storage"))?,
-                ));
+                return Ok(ParseStep::Event(crate::step::byte_allowance(
+                    limits.metadata_storage_bytes,
+                    catalogue.retained_bytes(),
+                )?));
             }
             let copied = self.at == catalogue.documents.len();
             if let Some(replacement) = self.replacement.take_if(|_| copied) {
@@ -1321,9 +1315,7 @@ impl CatalogueJob {
                         .len()
                         .checked_sub(document.attachment_bytes)
                         .ok_or(Error::Overflow)?;
-                    if structural_bytes > self.structural_limit {
-                        return Err(Error::Policy("metadata"));
-                    }
+                    crate::step::check_metadata_bytes(structural_bytes, self.structural_limit)?;
                     let nodes = catalogue
                         .nodes
                         .checked_add(document.node_count())
@@ -1356,21 +1348,17 @@ impl CatalogueJob {
         }
     }
     fn start_document(&mut self, catalogue: &Catalogue) -> Result<()> {
-        let storage = self
-            .limits
-            .metadata_storage_bytes
-            .checked_sub(catalogue.retained_bytes())
-            .ok_or(Error::Policy("metadata retained storage"))?;
+        let storage = crate::step::byte_allowance(
+            self.limits.metadata_storage_bytes,
+            catalogue.retained_bytes(),
+        )?;
         let nodes = self
             .limits
             .metadata_nodes
             .checked_sub(catalogue.nodes)
             .ok_or(Error::Policy("metadata nodes"))?;
-        let attachments = self
-            .limits
-            .attachment_bytes
-            .checked_sub(catalogue.attachments)
-            .ok_or(Error::Policy("attachment payload bytes"))?;
+        let attachments =
+            crate::step::byte_allowance(self.limits.attachment_bytes, catalogue.attachments)?;
         self.job = Some(DocumentJob::new(
             self.kind,
             self.raw.clone(),

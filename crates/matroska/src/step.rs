@@ -124,6 +124,22 @@ pub(crate) fn byte_limit_error(requested: u64, maximum: usize) -> Error {
     }
 }
 
+/// Remaining bytes in a configured limit.
+#[inline(always)]
+pub(crate) fn byte_allowance(maximum: usize, requested: usize) -> Result<usize> {
+    maximum
+        .checked_sub(requested)
+        .ok_or_else(|| byte_limit_error(requested as u64, maximum))
+}
+
+#[inline(always)]
+pub(crate) fn check_metadata_bytes(requested: usize, maximum: usize) -> Result<()> {
+    if requested > maximum {
+        return Err(byte_limit_error(requested as u64, maximum));
+    }
+    Ok(())
+}
+
 /// Remaining source-read allowance after the requested bytes.
 #[inline(always)]
 pub(crate) fn scan_left(maximum: u64, requested: u64) -> Result<u64> {

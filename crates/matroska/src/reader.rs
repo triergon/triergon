@@ -130,7 +130,6 @@ struct Admission {
     catalogue: CataloguePrepareJob,
 }
 
-// Reporting byte counts at admission costs up to 0.132% more instructions on late-metadata views.
 /// The payload bytes a level-one leaf `id` may hold: the unused metadata allowance
 /// `left`, and for Attachments also the unused attachment payload allowance.
 #[inline(always)]
@@ -138,10 +137,8 @@ fn leaf_allowance(limits: &Limits, catalogue: &Catalogue, id: u64, left: usize) 
     if id != crate::metadata::ATTACHMENTS {
         return Ok(left);
     }
-    let attachments = limits
-        .attachment_bytes
-        .checked_sub(catalogue.attachment_bytes())
-        .ok_or(Error::Policy("attachment payload bytes"))?;
+    let attachments =
+        crate::step::byte_allowance(limits.attachment_bytes, catalogue.attachment_bytes())?;
     left.checked_add(attachments).ok_or(Error::Overflow)
 }
 // Exactly one transaction is live. A union keeps the maximum fixed workspace,
@@ -1006,9 +1003,7 @@ impl Stream {
             .metadata_used
             .checked_add(structural)
             .ok_or(Error::Overflow)?;
-        if total > self.limits.metadata_bytes {
-            return Err(Error::Policy("metadata"));
-        }
+        crate::step::check_metadata_bytes(total, self.limits.metadata_bytes)?;
         // Admission reserved the slot before reading the source. This final
         // transaction update cannot conceal another vector growth/allocation.
         self.loaded.push_precharged((header.start, header.id))?;
@@ -1033,11 +1028,7 @@ impl Stream {
         header: ElementHeader,
         data: SharedBytes,
     ) -> Result<()> {
-        let left = self
-            .limits
-            .metadata_bytes
-            .checked_sub(self.metadata_used)
-            .ok_or(Error::Policy("metadata"))?;
+        let left = crate::step::byte_allowance(self.limits.metadata_bytes, self.metadata_used)?;
         // Keep each large constructor tied to its selected destination arm,
         // avoiding a merged maximum-sized enum result in this path.
         match header.id {
@@ -1218,11 +1209,7 @@ impl Stream {
         // Limits are immutable; the remaining metadata allowance is therefore
         // constant across these pure transitions. Input errors also propagate
         // immediately, with no input-supply callback inside this exclusive call.
-        let left = self
-            .limits
-            .metadata_bytes
-            .checked_sub(self.metadata_used)
-            .ok_or(Error::Policy("metadata"))?;
+        let left = crate::step::byte_allowance(self.limits.metadata_bytes, self.metadata_used)?;
         let mut first = true;
         loop {
             if first {
