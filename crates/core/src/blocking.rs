@@ -22,7 +22,7 @@ static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
 /// The source identifier used by a format's single-source blocking opener.
 pub const SINGLE_SOURCE: SourceId = SourceId(1);
 
-type Reposition<S> = fn(&mut S, u64) -> std::io::Result<u64>;
+type Reposition<S> = fn(&mut S, u64) -> std::io::Result<()>;
 
 /// A reader fed from a blocking [`Read`] source, which is seeked on demand when it is
 /// also [`Seek`]. Windows are read into one allocation charged to the reader's pool and
@@ -47,7 +47,7 @@ pub struct Blocking<R, S> {
 /// random access. The source is left at its start.
 pub fn seekable_capabilities(source: &mut impl Seek) -> Result<SourceCapabilities> {
     let length = source.seek(SeekFrom::End(0))?;
-    source.rewind()?;
+    seek_exact(source, 0)?;
     Ok(SourceCapabilities {
         length: Some(length),
         random_access: true,
@@ -211,12 +211,15 @@ impl<R: ContainerReader, S: Read + Seek> Blocking<R, S> {
     /// Feed `reader` from a seekable source; the reader's capabilities should come from
     /// [`seekable_capabilities`].
     pub fn seekable(reader: R, source: S, pool: &Budget) -> Self {
-        Self::with(
-            reader,
-            source,
-            pool,
-            Some(|source, at| source.seek(SeekFrom::Start(at))),
-        )
+        Self::with(reader, source, pool, Some(seek_exact))
+    }
+}
+
+fn seek_exact(source: &mut impl Seek, offset: u64) -> std::io::Result<()> {
+    if source.seek(SeekFrom::Start(offset))? == offset {
+        Ok(())
+    } else {
+        Err(ErrorKind::InvalidData.into())
     }
 }
 
@@ -248,7 +251,7 @@ pub struct Feed<S> {
 impl<S: Read + Seek> Feed<S> {
     /// Feed from `source`, rewound to its start; larger responses are charged to `pool`.
     pub fn new(mut source: S, pool: &Budget) -> Result<Self> {
-        source.rewind()?;
+        seek_exact(&mut source, 0)?;
         Ok(Self {
             source,
             pool: pool.clone(),
@@ -297,7 +300,7 @@ impl<S: Read + Seek> Feed<S> {
     fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
         if self.position != Some(offset) {
             self.position = None;
-            self.source.seek(SeekFrom::Start(offset))?;
+            seek_exact(&mut self.source, offset)?;
         }
         read_retrying(&mut self.source, buffer)
     }
