@@ -431,7 +431,7 @@ impl RawAnnexBReader {
                     }
                 }
             }
-            // Holding the staged NAL locally with one writeback measured +1.33% on transport.
+            // Matching the optional stage directly adds 5 instructions on a protected DVB subtitle case.
             let pending = self
                 .pending
                 .as_mut()
