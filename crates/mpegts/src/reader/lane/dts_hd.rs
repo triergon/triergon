@@ -398,8 +398,7 @@ fn next_extension(
     })
 }
 
-// Outlining the shared validation loop adds 0.310% to grouped DTS-HD reads.
-#[inline(always)]
+#[inline(never)]
 fn check_extensions(
     crc: &mut Option<HeaderCrc>,
     end: &mut usize,
