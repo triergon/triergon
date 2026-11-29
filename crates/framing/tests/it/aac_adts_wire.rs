@@ -124,7 +124,7 @@ fn complete_known_frame_and_constructed_header_match_literal_bytes() {
     .unwrap();
     assert_eq!(out.bytes().as_ref(), expected);
     assert_eq!(out.payload_source(), source());
-    assert_eq!(out.payload_bytes().unwrap().as_ref(), [0x21, 0x10]);
+    assert_eq!(out.payload_bytes().as_ref(), [0x21, 0x10]);
     assert_eq!(out.constructed_header(), frame.header());
 }
 
@@ -355,7 +355,7 @@ fn reserve_and_freeze_retry_preserve_real_copied_output_and_zero_work() {
     else {
         panic!("completed copy must not repeat on freeze retry")
     };
-    assert_eq!(out.payload_bytes().unwrap().as_ref(), [0xa5; 64]);
+    assert_eq!(out.payload_bytes().as_ref(), [0xa5; 64]);
     drop(out);
     assert_eq!(pool.used(), baseline);
     let mut blocker = BudgetVec::<u8>::new(&pool);
@@ -372,7 +372,7 @@ fn reserve_and_freeze_retry_preserve_real_copied_output_and_zero_work() {
     else {
         panic!()
     };
-    assert_eq!(out.payload_bytes().unwrap().as_ref(), raw.as_ref());
+    assert_eq!(out.payload_bytes().as_ref(), raw.as_ref());
 }
 
 #[test]
@@ -544,7 +544,7 @@ fn retained_parser_payload_and_writer_output_drop_their_last_charge_across_threa
         1,
     )
     .unwrap();
-    let payload = output.payload_bytes().unwrap();
+    let payload = output.payload_bytes().clone();
     drop(output);
     assert!(pool.used() > baseline);
     std::thread::spawn(move || drop(payload)).join().unwrap();

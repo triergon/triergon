@@ -482,6 +482,7 @@ impl AacAdtsParameters {
 #[derive(Clone, Debug)]
 pub struct AacAdtsOutput {
     bytes: Bytes,
+    payload: Bytes,
     source: AacSource,
     header: AacAdtsHeader,
 }
@@ -499,11 +500,9 @@ impl AacAdtsOutput {
     pub const fn constructed_header(&self) -> AacAdtsHeader {
         self.header
     }
-    /// The payload within [`bytes`](Self::bytes), sharing its allocation. Never fails
-    /// for a writer's output, which always holds the seven header bytes.
-    // Keeping a second owned span when publishing raised the MP4 packet comparison total by 0.80%.
-    pub fn payload_bytes(&self) -> Result<Bytes> {
-        self.bytes.slice(7..self.bytes.len())
+    /// The payload after the seven-byte header, sharing the frame's allocation.
+    pub fn payload_bytes(&self) -> &Bytes {
+        &self.payload
     }
 }
 
@@ -671,9 +670,11 @@ impl AacAdtsWriter {
             return Ok(BuildStep::Yield);
         }
         let bytes = crate::freeze_whole(output)?;
+        let payload = bytes.slice(7..self.total)?;
         self.state = WriteState::Complete;
         Ok(BuildStep::Ready(AacAdtsOutput {
             bytes,
+            payload,
             source: self.source,
             header: AacAdtsHeader {
                 prefix: self.header,

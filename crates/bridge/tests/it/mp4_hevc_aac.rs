@@ -174,7 +174,7 @@ fn real_aac_mp4_adts_bridge_uses_source_asc_and_keeps_whole_raw_packet() {
         let original = job.into_source();
         assert_eq!(original.source.sample, sample);
         assert_eq!(original.source.payload.as_ref(), bytes.as_ref());
-        assert_eq!(o.payload_bytes().unwrap().as_ref(), bytes.as_ref());
+        assert_eq!(o.payload_bytes().as_ref(), bytes.as_ref());
         assert_eq!(o.constructed_header().coded_frequency_hz(), Some(core));
         assert_eq!(o.payload_source().offset, sample.range.start);
     }

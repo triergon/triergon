@@ -17,6 +17,8 @@ configuration and restart parameter-set and AAC program-element insertion. An
 AAC program element stays charged to the track's pool until the framer is dropped.
 If allocating that element during setup hits backpressure, release storage and
 resume the setup job with its parsed configuration.
+`AacAdtsOutput::payload_bytes` borrows the payload view. Clone the view to
+retain the shared frame allocation beyond the lifetime of the output.
 
 For copy-pressure accounting, `RawAccessUnit::nal_table_bytes` reports the
 charged NAL table capacity, and `RawAnnexBReader::live_storage` exposes the reader's
