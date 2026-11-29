@@ -750,13 +750,7 @@ impl PesAssembler {
                         {
                             return Err(Error::Unsupported("PES stream-id syntax"));
                         }
-                        if let Some(total) = prefix.declared_total() {
-                            if total > self.limits.pes_bytes {
-                                return Err(limit(total, self.limits.pes_bytes));
-                            }
-                            if total < HeaderTarget::OPTIONAL_PREFIX.bytes() {
-                                return Err(Error::Invalid("PES optional-header length"));
-                            }
+                        if let Some(total) = prefix.optional_header_total(self.limits.pes_bytes)? {
                             self.total = Some(total);
                         } else {
                             // H.222.0 §2.4.3.7 reserves this syntax for TS video.

@@ -28,6 +28,20 @@ impl<'a> PacketPrefix<'a> {
         let length = usize::from(self.packet_length());
         (length != 0).then_some(HeaderTarget::PACKET_PREFIX.bytes() + length)
     }
+
+    #[inline]
+    pub(crate) fn optional_header_total(self, maximum: usize) -> Result<Option<usize>> {
+        let total = self.declared_total();
+        if let Some(total) = total {
+            if total > maximum {
+                return Err(crate::limit(total, maximum));
+            }
+            if total < HeaderTarget::OPTIONAL_PREFIX.bytes() {
+                return Err(Error::Invalid("PES optional-header length"));
+            }
+        }
+        Ok(total)
+    }
 }
 
 /// The next complete grammar boundary in a staged PES header.
