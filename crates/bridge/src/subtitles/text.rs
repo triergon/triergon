@@ -59,24 +59,22 @@ impl TextSource {
         reason = "return exact charged producer output"
     )]
     pub fn from_output(output: Output) -> std::result::Result<Self, RejectedOutput> {
-        if !matches!(
-            output.event(),
-            Event::Mp4(triergon_playback::mp4::Mp4Event::Packet(_))
-                | Event::Matroska(triergon_matroska::Event::Packet(_))
-        ) {
-            return Err(RejectedOutput {
-                output,
-                error: Error::Invalid("text handoff requires complete source packet"),
-            });
-        }
-        // Taking the event and rebuilding refusals out of line raises subtitle counts by up to 0.83%.
+        let record = match output.event() {
+            Event::Mp4(triergon_playback::mp4::Mp4Event::Packet(packet)) => {
+                Record::Mp4(packet.clone())
+            }
+            Event::Matroska(triergon_matroska::Event::Packet(packet)) => {
+                Record::Matroska(packet.clone())
+            }
+            _ => {
+                return Err(RejectedOutput {
+                    output,
+                    error: Error::Invalid("text handoff requires complete source packet"),
+                });
+            }
+        };
         let source = output.source_id();
         let pool = output.pool().clone();
-        let record = match output.into_event() {
-            Event::Mp4(triergon_playback::mp4::Mp4Event::Packet(p)) => Record::Mp4(p),
-            Event::Matroska(triergon_matroska::Event::Packet(p)) => Record::Matroska(p),
-            _ => unreachable!(),
-        };
         Ok(Self {
             record,
             source,
