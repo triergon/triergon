@@ -89,6 +89,35 @@ impl Resolver {
             _ => None,
         }
     }
+    #[inline]
+    fn begin_range(
+        &mut self,
+        stream: &mut Stream,
+        target: Target,
+        maximum: Option<usize>,
+    ) -> Result<()> {
+        let range = match maximum {
+            None => RangeLeafJob::begin_header_only(
+                stream.envelope.range_input(),
+                target.position,
+                target.id,
+                stream.segment_end,
+            )?,
+            Some(maximum) => RangeLeafJob::begin(
+                stream.envelope.range_input(),
+                target.position,
+                target.id,
+                stream.segment_end,
+                maximum,
+            )?,
+        };
+        self.phase = Phase::Read {
+            range,
+            header_only: maximum.is_none(),
+        };
+        Ok(())
+    }
+
     /// One step of reading the targets; `None` once every target is read.
     pub(super) fn step(
         &mut self,
@@ -219,25 +248,7 @@ impl Resolver {
                         return Ok(Some(Step::Yield));
                     }
                     let (target, maximum) = (*target, *maximum);
-                    let range = match maximum {
-                        None => RangeLeafJob::begin_header_only(
-                            stream.envelope.range_input(),
-                            target.position,
-                            target.id,
-                            stream.segment_end,
-                        )?,
-                        Some(maximum) => RangeLeafJob::begin(
-                            stream.envelope.range_input(),
-                            target.position,
-                            target.id,
-                            stream.segment_end,
-                            maximum,
-                        )?,
-                    };
-                    self.phase = Phase::Read {
-                        range,
-                        header_only: maximum.is_none(),
-                    };
+                    self.begin_range(stream, target, maximum)?;
                 }
                 Phase::Read { range, header_only } => {
                     let remaining = crate::step::scan_left(stream.limits.scan_bytes, self.scanned)?;
