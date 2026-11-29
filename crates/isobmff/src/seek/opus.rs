@@ -45,14 +45,16 @@ pub(crate) struct OpusRecoverySeek<'a> {
 impl<'a> OpusRecoverySeek<'a> {
     pub(crate) fn new(
         pool: &Budget,
-        track: crate::compat::mov::cursor::DemuxTrack<'a>,
+        track_id: u32,
+        table: &'a SampleTable,
+        base: TimeBase,
         scope: RecoveryScope<'a>,
         sync: &Sample,
     ) -> Result<Box<Self>> {
         Ok(Box::new(Self {
-            track_id: track.track_id,
-            table: track.table,
-            base: track.media_base,
+            track_id,
+            table,
+            base,
             ordinal: sync.ordinal,
             ticks: sync
                 .dts_ticks

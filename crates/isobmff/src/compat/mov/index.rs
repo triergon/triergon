@@ -1298,9 +1298,12 @@ impl<'a> GlobalSeekJob<'a> {
                             if landing.selected.ordinal != edit.opus_occurrence(sample.ordinal)? {
                                 return Err(Error::Invalid("Opus seek occurrence order"));
                             }
+                            let track = setup.tracks.as_slice()[*at];
                             *step = TrackStep::OpusRecovery(OpusRecoverySeek::new(
                                 &setup.pool,
-                                setup.tracks.as_slice()[*at],
+                                track.track_id,
+                                track.table,
+                                track.media_base,
                                 edit.opus_roll_scope()?,
                                 sample,
                             )?);

@@ -766,7 +766,15 @@ fn opus_recovery<'a>(
     if best.ordinal != edit.opus_occurrence(sample.ordinal)? {
         return Err(Error::Invalid("Opus seek occurrence order"));
     }
-    OpusRecoverySeek::new(pool, best.slot.track, edit.opus_roll_scope()?, sample)
+    let track = best.slot.track;
+    OpusRecoverySeek::new(
+        pool,
+        track.track_id,
+        track.table,
+        track.media_base,
+        edit.opus_roll_scope()?,
+        sample,
+    )
 }
 
 /// The decode time a track's search looks for after applying the edit offset and
