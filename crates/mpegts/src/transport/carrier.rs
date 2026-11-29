@@ -791,10 +791,14 @@ mod tests {
         wire
     }
 
-    fn incremental(bytes: Bytes, offset: u64, quantum: u64) -> (TransportInspection, u64) {
+    fn incremental(
+        bytes: Bytes,
+        format: PacketFormat,
+        offset: u64,
+        quantum: u64,
+    ) -> (TransportInspection, u64) {
         let mut inspector =
-            TransportInspector::detached(bytes, PacketFormat::Ts188, offset, Some(SourceId(7)))
-                .unwrap();
+            TransportInspector::detached(bytes, format, offset, Some(SourceId(7))).unwrap();
         let mut spent = 0;
         loop {
             let mut work = WorkBudget::new(quantum);
@@ -932,9 +936,12 @@ mod tests {
                             );
                             assert_eq!(fast.pcr_range, Some(6..12));
                             for quantum in [1, 4, 9, 64, 4096] {
-                                let (TransportInspection::Accepted(slow), spent) =
-                                    incremental(bytes.clone(), offset, quantum)
-                                else {
+                                let (TransportInspection::Accepted(slow), spent) = incremental(
+                                    bytes.clone(),
+                                    PacketFormat::Ts188,
+                                    offset,
+                                    quantum,
+                                ) else {
                                     panic!("expected valid PCR carrier");
                                 };
                                 assert_eq!(work.spent(), spent);
@@ -961,7 +968,7 @@ mod tests {
             let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
             assert_fallback(&bytes, 188);
             assert!(matches!(
-                incremental(bytes, 188, 1).0,
+                incremental(bytes, PacketFormat::Ts188, 188, 1).0,
                 TransportInspection::Accepted(_)
             ));
         }
@@ -970,7 +977,9 @@ mod tests {
             wire[4] = length;
             let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
             assert_fallback(&bytes, 0);
-            let (TransportInspection::Rejected(rejected), _) = incremental(bytes, 0, 1) else {
+            let (TransportInspection::Rejected(rejected), _) =
+                incremental(bytes, PacketFormat::Ts188, 0, 1)
+            else {
                 panic!("short declared PCR accepted");
             };
             assert_eq!(rejected.error(), Error::Invalid("adaptation field length"));
@@ -986,7 +995,8 @@ mod tests {
                 }
                 let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
                 assert_fallback(&bytes, 188);
-                let (TransportInspection::Rejected(rejected), _) = incremental(bytes, 188, 1)
+                let (TransportInspection::Rejected(rejected), _) =
+                    incremental(bytes, PacketFormat::Ts188, 188, 1)
                 else {
                     panic!("malformed PCR carrier accepted");
                 };
@@ -1010,7 +1020,7 @@ mod tests {
         let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
         assert_fallback(&bytes, 0);
         assert!(matches!(
-            incremental(bytes, 0, 1).0,
+            incremental(bytes, PacketFormat::Ts188, 0, 1).0,
             TransportInspection::Rejected(_)
         ));
 
@@ -1037,6 +1047,25 @@ mod tests {
         }
     }
 
+    fn compare_plain_and_incremental(
+        bytes: Bytes,
+        format: PacketFormat,
+        offset: u64,
+    ) -> TransportPacket {
+        let mut work = WorkBudget::new(4096);
+        let fast = PlainCarrier::inspect(&bytes, format, offset, &mut work)
+            .unwrap()
+            .into_packet(bytes.clone(), format, offset, Some(SourceId(7)))
+            .unwrap();
+        let (TransportInspection::Accepted(slow), spent) = incremental(bytes, format, offset, 4096)
+        else {
+            panic!("expected a valid carrier");
+        };
+        assert_eq!(work.spent(), spent);
+        assert_same_packet(&fast, &slow);
+        fast
+    }
+
     #[test]
     fn plain_m2ts_keeps_prefix_and_pcr_ranges() {
         let pool = Budget::new(8192).unwrap();
@@ -1045,23 +1074,7 @@ mod tests {
         wire[..4].copy_from_slice(&[0x47, 0x10, 0x80, 0x01]);
         wire[4..].copy_from_slice(&pcr_carrier(90000, 15, 31, 0x40));
         let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
-        let source = Some(SourceId(7));
-        let offset = 192;
-        let mut fast_work = WorkBudget::new(4096);
-        let fast = PlainCarrier::inspect(&bytes, format, offset, &mut fast_work)
-            .unwrap()
-            .into_packet(bytes.clone(), format, offset, source)
-            .unwrap();
-        let mut slow_work = WorkBudget::new(4096);
-        let mut inspector = TransportInspector::detached(bytes, format, offset, source).unwrap();
-        let AssemblyStep::Output(TransportInspection::Accepted(slow)) = inspector
-            .poll(&mut slow_work, &AtomicBool::new(false))
-            .unwrap()
-        else {
-            panic!("expected a valid M2TS carrier");
-        };
-        assert_eq!(fast_work.spent(), slow_work.spent());
-        assert_same_packet(&fast, &slow);
+        compare_plain_and_incremental(bytes, format, 192);
     }
 
     #[test]
@@ -1071,38 +1084,12 @@ mod tests {
         wire[..6].copy_from_slice(&[0x47, 0x61, 0, 0x37, 100, 0xe0]);
         wire[105..].fill(0x42);
         let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
-        let source = Some(SourceId(7));
-        let mut fast_work = WorkBudget::new(4096);
-        let plain =
-            PlainCarrier::inspect(&bytes, PacketFormat::Ts188, 188, &mut fast_work).unwrap();
-        let fast = plain
-            .into_packet(bytes.clone(), PacketFormat::Ts188, 188, source)
-            .unwrap();
-        let mut slow_work = WorkBudget::new(4096);
-        let mut inspector =
-            TransportInspector::detached(bytes, PacketFormat::Ts188, 188, source).unwrap();
-        let AssemblyStep::Output(TransportInspection::Accepted(slow)) = inspector
-            .poll(&mut slow_work, &AtomicBool::new(false))
-            .unwrap()
-        else {
-            panic!("expected a valid padded carrier");
-        };
-        assert_eq!(fast_work.spent(), slow_work.spent());
-        assert_eq!(fast.pid, slow.pid);
-        assert_eq!(fast.payload_source_offset, slow.payload_source_offset);
-        assert_eq!(
-            fast.payload.unwrap().as_ref(),
-            slow.payload.unwrap().as_ref()
-        );
+        let fast = compare_plain_and_incremental(bytes, PacketFormat::Ts188, 188);
         let adaptation = fast.adaptation.unwrap();
         assert!(
             adaptation.discontinuity
                 && adaptation.random_access_indicator
                 && adaptation.elementary_priority
-        );
-        assert_eq!(
-            adaptation.source.as_ref(),
-            slow.adaptation.unwrap().source.as_ref()
         );
         wire[104] = 0;
         let malformed = Bytes::copy_from_slice(&pool, &wire).unwrap();
