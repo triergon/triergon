@@ -136,10 +136,7 @@ impl Decoder {
         // so the next frame continues as if the failed one were absent (FFmpeg's
         // behaviour; checked with the synthetic `bad_dsync5` stream).
         let packing = Packing::detect(au).ok_or(DecodeError::Invalid("no DTS core sync"))?;
-        let frame = match packing {
-            Packing::Be16 => au,
-            _ => pack::normalize(au, packing, &mut self.scratch)?,
-        };
+        let frame = pack::normalize(au, packing, &mut self.scratch)?;
         self.frames.decode_normalized(frame, out)
     }
 }
