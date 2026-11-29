@@ -283,6 +283,41 @@ fn failed_frame_is_dropped_without_disturbing_history() {
 }
 
 #[test]
+fn a_refused_configuration_change_preserves_signal_history() {
+    use triergon_codec_dca::compat::ffmpeg::Policy;
+
+    let stream = scenario("adpcm");
+    let frames = harness::split(&stream);
+    let mut bad = frames[5].to_vec();
+    // FILTS is bit 88 when the preceding header CRC is absent.
+    assert_eq!(bad[4] & 2, 0);
+    bad[11] ^= 0x80;
+    let offset = bad
+        .windows(2)
+        .rposition(|bytes| bytes == [0xff; 2])
+        .unwrap();
+    bad[offset + 1] ^= 1;
+
+    for policy in [Policy::Specification, Policy::Reference] {
+        let mut candidate = Decoder::new().with_policy(policy);
+        let mut control = Decoder::new().with_policy(policy);
+        let mut actual = AudioFrame::default();
+        let mut expected = AudioFrame::default();
+        for frame in &frames[..5] {
+            candidate.decode(frame, &mut actual).unwrap();
+            control.decode(frame, &mut expected).unwrap();
+        }
+        assert_eq!(
+            candidate.decode(&bad, &mut actual),
+            Err(DecodeError::Invalid("ABITS above 26"))
+        );
+        candidate.decode(frames[6], &mut actual).unwrap();
+        control.decode(frames[6], &mut expected).unwrap();
+        assert_eq!(actual.planes, expected.planes);
+    }
+}
+
+#[test]
 fn a_budget_too_small_for_the_frame_is_a_typed_error() {
     let bytes = scenario("basic");
     let frames = harness::split(&bytes);

@@ -19,6 +19,7 @@ impl Synthesis {
         core: &mut SubBuf,
         f: &CoreFrame<'_>,
         nslots: usize,
+        new_xch: Option<usize>,
         x96: Option<&mut X96Ready<'_>>,
     ) -> Result<(), Error> {
         let blocks = f.h.blocks;
@@ -32,15 +33,20 @@ impl Synthesis {
             self.lfe48.try_resize(n48, 0.0)?;
         }
 
-        if have_x96 != self.prev_x96 {
+        if f.config_changed || have_x96 != self.prev_x96 {
             for q in &mut self.qstate {
                 q.reset();
             }
             self.lfe2x.reset();
+        } else if let Some(slot) = new_xch {
+            self.qstate[slot].reset();
+        }
+        if f.config_changed || f.grows {
+            self.lfe_state.reset();
         }
         core.save_history(0..nslots, blocks);
         if let Some(x96) = x96 {
-            if !self.prev_x96 {
+            if f.config_changed || !self.prev_x96 {
                 x96.bank.reset();
             }
             x96.rows.save_history(0..f.set.nch, blocks);

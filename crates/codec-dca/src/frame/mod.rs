@@ -218,6 +218,9 @@ struct CoreFrame<'a> {
     nsubfs: usize,
     /// Subsubframe count of each subframe.
     sf_nssc: [usize; 16],
+    config: Config,
+    config_changed: bool,
+    grows: bool,
     /// The subband history of the previous frame continues.
     keep: bool,
     params: SubframeParams,
@@ -260,7 +263,6 @@ impl FrameDecoder {
             nslots += 1;
             xch = true;
         }
-        self.prev_xch = xch;
         let x96_pos = (f.h.extension_present && f.h.extension_type == ExtensionAudio::X96)
             .then(|| find_x96(f.data, core_end))
             .flatten();
@@ -286,6 +288,7 @@ impl FrameDecoder {
             &mut self.sub,
             &f,
             nslots,
+            (xch && !self.prev_xch).then_some(f.set.nch),
             x96.as_mut().map(|(ready, _)| ready),
         )?;
         synthesis::postprocess_subbands(
@@ -303,9 +306,18 @@ impl FrameDecoder {
             x96.map(|(ready, _)| ready),
             &plane_of,
         );
+        if f.config_changed {
+            self.max_blocks = 0;
+            self.x96.noise = x96::Noise::INITIAL;
+        }
+        if f.grows {
+            self.max_blocks = f.h.blocks;
+        }
         if let Some(noise) = next_noise {
             self.x96.noise = noise;
         }
+        self.prev = Some(f.config);
+        self.prev_xch = xch;
         if let Some(lp) = lfe_plane {
             self.synthesis
                 .synthesize_lfe(out, lp, &f, have_x96, self.policy);
@@ -368,20 +380,13 @@ impl FrameDecoder {
             perfect_reconstruction: h.perfect_reconstruction,
             rate: h.sample_rate,
         };
-        let same = self.prev == Some(cfg);
-        if !same {
-            self.reset();
-        }
+        let config_changed = self.prev != Some(cfg);
         // FFmpeg (reference) loses the ADPCM and LFE histories whenever a frame needs more
         // subband samples than any frame since the last reset (observed with the
         // `lfe_mixed` / `size_changes_adpcm` synthetic streams).
-        let grows = h.blocks > self.max_blocks && self.policy == Policy::Reference;
-        if grows {
-            self.max_blocks = h.blocks;
-            self.synthesis.lfe_state.reset();
-        }
-        let keep = same && h.predictor_history && !grows;
-        self.prev = Some(cfg);
+        let grows =
+            (config_changed || h.blocks > self.max_blocks) && self.policy == Policy::Reference;
+        let keep = !config_changed && h.predictor_history && !grows;
         self.sub.start_frame(0..set.nch, h.blocks, keep)?;
 
         let params = SubframeParams {
@@ -399,6 +404,9 @@ impl FrameDecoder {
             speakers,
             nsubfs,
             sf_nssc: [0; 16],
+            config: cfg,
+            config_changed,
+            grows,
             keep,
             params,
         };
@@ -471,18 +479,6 @@ impl FrameDecoder {
         }
         // History for the XCh slot follows the core's continuity rule.
         nsubs_all[set.nch] = xset.nsubs[0];
-        if !self.prev_xch {
-            // The Cs synthesis history starts fresh when XCh (re)appears.
-            self.synthesis.qstate[set.nch].reset();
-            if let Some(bank) = self
-                .x96
-                .rows
-                .as_mut()
-                .and_then(|x96| x96.bank.as_deref_mut())
-            {
-                bank.state[set.nch].reset();
-            }
-        }
         let xkeep = f.keep && self.prev_xch;
         self.sub
             .start_frame(set.nch..set.nch + 1, h.blocks, xkeep)?;
@@ -534,7 +530,11 @@ impl X96Decoder {
         });
         x96.rows
             .start_frame(0..set.nch, h.blocks, f.keep && previous)?;
-        let mut noise = self.noise;
+        let mut noise = if f.config_changed {
+            x96::Noise::INITIAL
+        } else {
+            self.noise
+        };
         let mut xt0 = 0;
         for &nssc in &f.sf_nssc[..f.nsubfs] {
             x96::decode_subframe(

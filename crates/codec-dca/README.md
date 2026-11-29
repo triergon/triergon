@@ -56,11 +56,12 @@ that are missing or skipped.
   `Invalid(&str)` the failed check, and `Budget(triergon_core::Error)` is a refused charge.
   Refused: AMODE 10–15, deficit samples (SHORT ≠ 31), XXCh inside the core frame, XCh with
   more than one channel. A DSYNC mismatch is `Invalid`.
-- A failed frame is dropped without touching any history, so the next frame continues
-  as if it were absent.
+- A failed frame leaves signal history intact, even if its header changes the
+  stream configuration. The next frame uses the last accepted frame’s history.
 - X96 with REVNO 0 or above 8 is ignored and the core is decoded at the core rate.
 - Not applied, as in FFmpeg: dynamic range (RANGE), dialog normalization. TIMES, AUX and
-  OCRC are skipped; PSC is read and ignored.
+  OCRC are skipped; PSC is read and ignored. Signalled header and side-information CRCs
+  are reported as unchecked.
 - Buffers are sized to the stream; there is no steady-state allocation. Subband sample
   rows, the X96 rows and 64-band filter bank, synthesis scratch, the normalization buffer
   of 14-bit and little-endian packings and the output frame are charged to the decoder's
@@ -88,8 +89,6 @@ It leaves zero-bit X96 bands silent.
   with PCM/2^23 as full scale (C.3.6 leaves the scale open).
 - Dequantized subband samples, ADPCM output, VQ samples, joint copies, decimated LFE and
   X96 residuals saturate to 24 bits.
-- ADPCM and LFE history is dropped when a frame needs more subband samples than any frame
-  since the last reset.
 
 ## Tables
 
