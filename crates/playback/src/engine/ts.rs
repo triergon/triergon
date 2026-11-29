@@ -24,25 +24,25 @@ use ts::compat::pes::{
 use ts::psi::DescriptorNamespace;
 use ts::transport::pid;
 #[derive(Debug)]
-#[repr(C)]
 struct Program {
+    id: NonZeroU16,
     tsid: Option<u16>,
     pcr_pid: Option<u16>,
-    id: NonZeroU16,
+    pes: DemuxClock,
+    source: DemuxClock,
 }
-
-// Two four-byte optional fields and the two-byte program number fill the same size on both widths.
-const _: () = assert!(size_of::<Option<Program>>() == 10);
 
 impl Program {
     fn new(id: u16) -> Result<Self> {
-        let id = NonZeroU16::new(id).ok_or(Error::Invalid(
-            "demux clock requires a nonzero program number",
-        ))?;
+        let pes = DemuxClock::new(id)?;
         Ok(Self {
+            id: NonZeroU16::new(id).ok_or(Error::Invalid(
+                "demux clock requires a nonzero program number",
+            ))?,
             tsid: None,
             pcr_pid: None,
-            id,
+            pes,
+            source: DemuxClock::new(id)?,
         })
     }
 }
@@ -169,8 +169,6 @@ impl Life {
 // Fields in the order the compiler chose for them, held by `repr(C)`.
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct TsEngine {
-    pub(super) source_pes_clock: Option<DemuxClock>,
-    pub(super) pes_clock: Option<DemuxClock>,
     pub(super) policy: SourceTimePolicy,
     pub(super) stream: TransportStream,
     pes_active: Option<TrackSlot>,
@@ -226,11 +224,7 @@ impl TsEngine {
         let TrackKey::Ts { program, pid: _ } = intent.track else {
             return Err(Error::Invalid("seek track format"));
         };
-        if !self
-            .program
-            .as_ref()
-            .is_some_and(|current| current.id.get() == program)
-        {
+        if Some(program) != self.program.as_ref().map(|state| state.id.get()) {
             return Err(Error::Invalid("seek source program"));
         }
         if matches!(self.policy, SourceTimePolicy::Unanchored)
@@ -246,7 +240,6 @@ impl TsEngine {
             program,
             self.namespace,
         )?;
-        self.source_pes_clock = Some(DemuxClock::new(program)?);
         self.program = Some(Program::new(program)?);
         self.pending = None;
         self.life = Life::Reading;
@@ -257,7 +250,6 @@ impl TsEngine {
         self.pes_active = None;
         self.pes_adopting = 0;
         self.pes_pending = None;
-        self.pes_clock = Some(DemuxClock::new(program)?);
         self.event_ordinal = 0;
         self.pes_updates_from = None;
         if matches!(self.entities, Entities::AtEnd(_)) {
@@ -274,13 +266,10 @@ impl TsEngine {
         stream: TransportStream,
     ) -> Result<Self> {
         let pool = input.budget().clone();
-        let selected_program = stream.selected_program();
-        let clock = || selected_program.map(DemuxClock::new).transpose();
-        let program = selected_program.map(Program::new).transpose()?;
+        let program = stream.selected_program().map(Program::new).transpose()?;
         Ok(Self {
             binding: Binding::Unbound,
             stream,
-            source_pes_clock: clock()?,
             input,
             format,
             program,
@@ -294,7 +283,6 @@ impl TsEngine {
             pes_active: None,
             pes_adopting: 0,
             pes_pending: None,
-            pes_clock: clock()?,
             event_ordinal: 0,
             suppressed_events: 0,
             pes_updates_from: None,
@@ -622,10 +610,11 @@ impl TsEngine {
         let packet = self.pes_pending.take_if(|packet| {
             clock = (|| {
                 // The PMT installs the projector before a PES can be delivered.
-                let projector = self
-                    .pes_clock
+                let projector = &mut self
+                    .program
                     .as_mut()
-                    .ok_or(Error::Invalid("PES packet before program discovery"))?;
+                    .ok_or(Error::Invalid("PES packet before program discovery"))?
+                    .pes;
                 let (pid, epochs, header) = match packet {
                     FeedPacket::Owned(packet) => {
                         (packet.pid, packet.source_epochs, packet.time_header())
@@ -831,7 +820,7 @@ impl TsEngine {
             if matches!(
                 self.pending,
                 Some(TraceEvent::ProgramMap { active: true, .. } | TraceEvent::Pat(_))
-            ) && self.adopt_table(feed_only)?
+            ) && self.adopt_table()?
             {
                 return T::project(storage, FeedStep::Yield);
             }
@@ -890,7 +879,7 @@ impl TsEngine {
     /// their observers, and the track facts. True while the PMT's next track
     /// still needs its observer, which leaves the event pending.
     #[cold]
-    fn adopt_table(&mut self, feed_only: bool) -> Result<bool> {
+    fn adopt_table(&mut self) -> Result<bool> {
         let Some(event) = self.pending.as_ref() else {
             return Ok(false);
         };
@@ -978,10 +967,6 @@ impl TsEngine {
                 let program = self.stream.selected_program().ok_or(Error::Invalid(
                     "demux clock requires a nonzero program number",
                 ))?;
-                if !feed_only {
-                    self.source_pes_clock = Some(DemuxClock::new(program)?);
-                }
-                self.pes_clock = Some(DemuxClock::new(program)?);
                 self.program = Some(Program::new(program)?);
             }
             self.program
@@ -1028,8 +1013,9 @@ impl TsEngine {
             // The demux clock charges its own work and may yield, which leaves the
             // source event pending. No demux time is copied into the source fields.
             let projector = self
-                .source_pes_clock
+                .program
                 .as_mut()
+                .map(|program| &mut program.source)
                 .ok_or(Error::Invalid("TS PES before program discovery"))?;
             demux_clock = projector.project(pes, w, c)?;
             if demux_clock.is_none() {
