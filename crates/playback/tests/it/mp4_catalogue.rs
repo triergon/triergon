@@ -262,6 +262,60 @@ fn fill(p: &mut Player<Transport>, count: usize) {
     }
     panic!("fixture queue did not fill");
 }
+
+#[test]
+fn seek_retires_the_fifo_only_after_the_seek_applies() {
+    let pool = Budget::new(4 << 20).unwrap();
+    let (mut player, _) = player(
+        &pool,
+        SourceId(8200),
+        &gold::CASES[0],
+        PlayerPolicy::default(),
+    );
+    let retained = first_packet(&mut player);
+    fill(&mut player, 2);
+    let track = retained.event().track().unwrap();
+    let target = Time::new(0, 1).unwrap();
+
+    assert!(
+        !player
+            .seek_and_select(
+                track,
+                target,
+                Selection::All,
+                &mut WorkBudget::new(0),
+                &off()
+            )
+            .unwrap()
+    );
+    assert_eq!(player.queued(), 2);
+    assert!(player.current(&retained));
+
+    assert!(
+        player
+            .seek_and_select(
+                track,
+                target,
+                Selection::All,
+                &mut WorkBudget::new(1),
+                &off()
+            )
+            .unwrap()
+    );
+    assert!(player.pop().is_none());
+    assert_eq!(player.queued(), 0);
+    assert!(!player.current(&retained));
+    assert!(matches!(
+        player
+            .advance_ready(&mut WorkBudget::new(1), &off())
+            .unwrap(),
+        Progress::Queued
+    ));
+    let boundary = player.pop().unwrap();
+    assert!(matches!(boundary.event(), Event::Seek(_)));
+    assert!(player.current(&boundary));
+}
+
 use crate::support::golds::catalogue_roots as root_facts;
 fn physical_fold(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325, |h, b| {

@@ -76,6 +76,39 @@ fn until_feed(p: &mut Pump<Observed, RetainingSink>) {
 }
 
 #[test]
+fn pump_charges_separate_turns_for_staging_producing_and_submitting() {
+    let (mut pump, _, calls) = pump();
+    for _ in 0..100_000 {
+        let mut work = WorkBudget::new(1);
+        assert_eq!(pump.step(&mut work, &off()).unwrap(), PumpStep::Yield);
+        if pump.player().queued() != 0 {
+            assert_eq!(work.remaining(), 0);
+            break;
+        }
+    }
+    assert_eq!(pump.player().queued(), 1);
+    assert!(pump.pending().is_none());
+    let polls = calls.lock().unwrap().len();
+
+    let mut work = WorkBudget::new(0);
+    assert_eq!(pump.step(&mut work, &off()).unwrap(), PumpStep::Yield);
+    assert!(pump.pending().is_none());
+
+    let mut work = WorkBudget::new(1);
+    assert_eq!(pump.step(&mut work, &off()).unwrap(), PumpStep::Produced);
+    assert_eq!(work.remaining(), 0);
+    assert!(pump.pending().is_some());
+    assert!(pump.sink().unwrap().accepted.is_empty());
+
+    let mut work = WorkBudget::new(1);
+    assert_eq!(pump.step(&mut work, &off()).unwrap(), PumpStep::Fed);
+    assert_eq!(work.remaining(), 0);
+    assert!(pump.pending().is_none());
+    assert_eq!(pump.sink().unwrap().accepted.len(), 1);
+    assert_eq!(calls.lock().unwrap().len(), polls);
+}
+
+#[test]
 fn pump_blocked_owner_stops_producer_and_is_retried_without_new_source_read() {
     let (mut p, _, calls) = pump();
     p.sink_mut().unwrap().block = true;
