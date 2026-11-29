@@ -36,51 +36,51 @@ impl LtpState {
         self.time.fill(0.0);
         self.spec.fill(0.0);
     }
-}
 
-pub(crate) fn apply(
-    l: &mut LtpState,
-    fb: &mut Filterbank,
-    cd: &mut ChannelData,
-    prev_shape: WindowShape,
-    cfg: &CoreCfg,
-) {
-    let info = cd.info;
-    let Some(ltp) = info.ltp[0] else {
-        return;
-    };
-    let coef = LTP_COEF[ltp.coef as usize];
-    let lag = ltp.lag as usize;
-    let n = if lag < 1024 { lag + 1024 } else { 2048 };
-    for i in 0..2048 {
-        l.time[i] = if i < n {
-            l.hist[i + 2048 - lag] * coef
-        } else {
-            0.0
+    pub(crate) fn apply(
+        &mut self,
+        fb: &mut Filterbank,
+        cd: &mut ChannelData,
+        prev_shape: WindowShape,
+        cfg: &CoreCfg,
+    ) {
+        let info = cd.info;
+        let Some(ltp) = info.ltp[0] else {
+            return;
         };
-    }
-    fb.mdct_windowed(
-        &l.time,
-        info.window_sequence,
-        info.window_shape,
-        prev_shape,
-        &mut l.spec,
-    );
-    if let Some(tns) = &cd.tns {
-        crate::ics::tns_filter::<false>(tns, &info, cfg, &mut l.spec);
-    }
-    for sfb in 0..info.max_sfb.min(MAX_LTP_LONG_SFB) {
-        if ltp.long_used[sfb] {
-            for k in info.swb[sfb] as usize..info.swb[sfb + 1] as usize {
-                cd.coef[k] += l.spec[k];
+        let coef = LTP_COEF[ltp.coef as usize];
+        let lag = ltp.lag as usize;
+        let n = if lag < 1024 { lag + 1024 } else { 2048 };
+        for i in 0..2048 {
+            self.time[i] = if i < n {
+                self.hist[i + 2048 - lag] * coef
+            } else {
+                0.0
+            };
+        }
+        fb.mdct_windowed(
+            &self.time,
+            info.window_sequence,
+            info.window_shape,
+            prev_shape,
+            &mut self.spec,
+        );
+        if let Some(tns) = &cd.tns {
+            crate::ics::tns_filter::<false>(tns, &info, cfg, &mut self.spec);
+        }
+        for sfb in 0..info.max_sfb.min(MAX_LTP_LONG_SFB) {
+            if ltp.long_used[sfb] {
+                for k in info.swb[sfb] as usize..info.swb[sfb + 1] as usize {
+                    cd.coef[k] += self.spec[k];
+                }
             }
         }
     }
-}
 
-/// Shift the history after the filterbank of the current frame.
-pub(crate) fn update(l: &mut LtpState, out: &[f32], overlap: &[f32]) {
-    l.hist.copy_within(1024..2048, 0);
-    l.hist[1024..2048].copy_from_slice(&out[..1024]);
-    l.hist[2048..3072].copy_from_slice(&overlap[..1024]);
+    /// Shift the history after the filterbank of the current frame.
+    pub(crate) fn update(&mut self, out: &[f32], overlap: &[f32]) {
+        self.hist.copy_within(1024..2048, 0);
+        self.hist[1024..2048].copy_from_slice(&out[..1024]);
+        self.hist[2048..3072].copy_from_slice(&overlap[..1024]);
+    }
 }

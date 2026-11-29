@@ -1145,7 +1145,7 @@ fn process_channel(
     channel: Channel,
 ) {
     if let Prediction::Ltp(l) = &mut st.prediction {
-        ltp::apply(l, fb, cd, st.prev_shape, cfg);
+        l.apply(fb, cd, st.prev_shape, cfg);
     }
     crate::cce::apply_spectral(cce, channel, cd, CouplingPoint::BeforeTns);
     apply_tns(cd, cfg);
@@ -1160,7 +1160,7 @@ fn process_channel(
         out,
     );
     if let Prediction::Ltp(l) = &mut st.prediction {
-        ltp::update(l, out, &st.overlap);
+        l.update(out, &st.overlap);
     }
     crate::cce::apply_time(cce, channel, &mut out[..1024]);
     st.prev_shape = info.window_shape;
