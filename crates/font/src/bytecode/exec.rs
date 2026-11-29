@@ -1108,9 +1108,7 @@ impl Machine<'_> {
             let origin = self.original(0, reference);
             let (dx, dy) = self.displacement(distance).unwrap_or_default();
             let at = Point::new(origin.x.wrapping_add(dx), origin.y.wrapping_add(dy));
-            let zone = self.zone_mut(1);
-            zone.original.as_mut_slice()[point] = at;
-            zone.current.as_mut_slice()[point] = at;
+            self.twilight.place(point, at);
         }
         self.move_relative(point, reference, distance, set_reference);
     }
@@ -1129,9 +1127,7 @@ impl Machine<'_> {
                 math::mul_div(distance, v.x, 0x4000),
                 math::mul_div(distance, v.y, 0x4000),
             );
-            let z = self.zone_mut(0);
-            z.original.as_mut_slice()[p] = at;
-            z.current.as_mut_slice()[p] = at;
+            self.twilight.place(p, at);
         }
         let current = self.coordinate(0, p);
         if round {
@@ -1178,9 +1174,7 @@ impl Machine<'_> {
                 o.x.wrapping_add(math::mul_div(cvt, f.x, 0x4000)),
                 o.y.wrapping_add(math::mul_div(cvt, f.y, 0x4000)),
             );
-            let z = self.zone_mut(1);
-            z.original.as_mut_slice()[p] = at;
-            z.current.as_mut_slice()[p] = at;
+            self.twilight.place(p, at);
         }
         // Observed: unlike MDRP, MIRP measures the original distance between
         // the scaled original positions (`original-distances-mirp`).

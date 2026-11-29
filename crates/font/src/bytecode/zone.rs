@@ -58,6 +58,12 @@ impl Zone {
         self.ends.clear();
     }
 
+    /// Places a twilight point before applying the instruction's move.
+    pub(super) fn place(&mut self, point: usize, at: Point) {
+        self.original.as_mut_slice()[point] = at;
+        self.current.as_mut_slice()[point] = at;
+    }
+
     /// Appends a point at `current` whose original position is `original`,
     /// and `units` in font units.
     pub(super) fn push(
