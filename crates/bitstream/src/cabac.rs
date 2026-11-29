@@ -235,20 +235,7 @@ impl<'a, L: RegisterLayout> Engine<'a, L> {
     fn load(&mut self) -> u64 {
         let at = self.next;
         self.next += 4;
-        if at + 4 <= self.data.len() {
-            u64::from(u32::from_be_bytes([
-                self.data[at],
-                self.data[at + 1],
-                self.data[at + 2],
-                self.data[at + 3],
-            ]))
-        } else {
-            let mut value = 0;
-            for k in 0..4 {
-                value = (value << 8) | u64::from(*self.data.get(at + k).unwrap_or(&0));
-            }
-            value
-        }
+        u64::from(load_be_word(self.data, at))
     }
 
     /// Appends 32 bits below the look-ahead, which must hold fewer than 23 bits.
@@ -275,22 +262,7 @@ impl<'a, L: RegisterLayout> Engine<'a, L> {
     #[cfg(not(target_pointer_width = "64"))]
     #[inline(always)]
     fn window(&self, at: usize) -> u32 {
-        let byte = at / 8;
-        let word = if byte + 4 <= self.data.len() {
-            u32::from_be_bytes([
-                self.data[byte],
-                self.data[byte + 1],
-                self.data[byte + 2],
-                self.data[byte + 3],
-            ])
-        } else {
-            let mut word = 0;
-            for k in 0..4 {
-                word = (word << 8) | u32::from(*self.data.get(byte + k).unwrap_or(&0));
-            }
-            word
-        };
-        word << (at % 8)
+        load_be_word(self.data, at / 8) << (at % 8)
     }
 
     /// Tops the look-ahead up to the register's capacity, below the offset.
@@ -499,6 +471,20 @@ impl<'a, L: RegisterLayout> Engine<'a, L> {
     #[must_use]
     pub fn data(&self) -> &'a [u8] {
         self.data
+    }
+}
+
+/// Four bytes starting at `at`, with zeros at and past the end.
+#[inline(always)]
+fn load_be_word(data: &[u8], at: usize) -> u32 {
+    if at + 4 <= data.len() {
+        u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
+    } else {
+        let mut word = 0;
+        for k in 0..4 {
+            word = (word << 8) | u32::from(*data.get(at + k).unwrap_or(&0));
+        }
+        word
     }
 }
 
