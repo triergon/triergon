@@ -10,6 +10,7 @@ use triergon_capture::{
     CaptureError, FrameRate, Orientation, PictureView, Plane, Session, SessionConfig, Sink,
     SinkError,
 };
+use triergon_harness_runner::records::{FNV_OFFSET, fnv};
 use triergon_harness_runner::{BenchLine, Boundary, Timer, failed};
 
 struct HashSink {
@@ -20,16 +21,13 @@ struct HashSink {
 impl HashSink {
     fn new() -> HashSink {
         HashSink {
-            hash: 0xcbf2_9ce4_8422_2325,
+            hash: FNV_OFFSET,
             bytes: 0,
         }
     }
 
     fn update(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.hash ^= b as u64;
-            self.hash = self.hash.wrapping_mul(0x0000_0100_0000_01B3);
-        }
+        self.hash = fnv(self.hash, bytes);
         self.bytes += bytes.len() as u64;
     }
 }
