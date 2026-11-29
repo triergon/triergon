@@ -4,6 +4,7 @@
 //! and bitstream restriction) need them, leaving the rest of each RBSP opaque.
 //! [`read_sps`], [`read_pps`] and [`read_slice_header`] serve any
 //! caller; `AvcPictures` compares pictures for access-unit boundaries.
+use super::prefix::AvcVuiTiming;
 use crate::nal::syntax::{SyntaxError, skip_avc_scaling_matrix};
 use crate::nal::{Codec, NalHeader, skip_vui_to_timing};
 use triergon_bitstream::{BitError, BitSource};
@@ -78,7 +79,7 @@ pub struct AvcSps {
     pub constraint_set3: bool,
     /// `level_idc`: ten times the level number, and 11 or 9 for level 1b.
     pub level_idc: u8,
-    chroma_array_type: u8,
+    pub(super) chroma_array_type: u8,
     /// `separate_colour_plane_flag`; `false` when it is absent.
     pub separate_colour_plane: bool,
     /// `log2_max_frame_num_minus4 + 4`, 4 to 16.
@@ -331,12 +332,38 @@ pub fn read_sps(
     payload: &[u8],
     reading: AvcReading,
     vui: bool,
-    mut cycle: impl FnMut(usize, i32),
+    cycle: impl FnMut(usize, i32),
 ) -> Result<AvcSps> {
-    let mut bits = Rbsp::new(payload, reading);
+    let mut bits = Rbsp::<false>::new(payload, reading);
+    let (mut sps, _, _) = sps_fields(&mut bits, cycle)?;
+    let frame_mbs_only = sps.frame_mbs_only;
+    if !vui {
+        return Ok(sps);
+    }
+    if !frame_mbs_only {
+        bits.flag()?; // mb_adaptive_frame_field_flag
+    }
+    bits.flag()?; // direct_8x8_inference_flag
+    if bits.flag()? {
+        for _ in 0..4 {
+            bits.unsigned(u32::MAX)?; // frame cropping offsets
+        }
+    }
+    if bits.flag()? {
+        sps.vui = read_vui(&mut bits)?;
+    }
+    Ok(sps)
+}
+
+/// Read the sequence syntax through the frame/field flag. The raster projection
+/// checks dimensions without saturation and leaves the remaining VUI to its caller.
+pub(super) fn sps_fields<const RASTER: bool>(
+    bits: &mut Rbsp<'_, RASTER>,
+    mut cycle: impl FnMut(usize, i32),
+) -> Result<(AvcSps, u32, u32)> {
     let profile_idc = bits.fixed(8)? as u8;
     let constraints = bits.fixed(8)?;
-    if constraints & 3 != 0 {
+    if !RASTER && constraints & 3 != 0 {
         return Err(Error::Invalid("AVC SPS reserved flags"));
     }
     let level_idc = bits.fixed(8)? as u8;
@@ -345,7 +372,7 @@ pub fn read_sps(
     let mut separate_colour_plane = false;
     if matches!(
         profile_idc,
-        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+        44 | 83 | 86 | 100 | 110 | 118 | 122 | 128 | 134 | 135 | 138 | 139 | 244
     ) {
         chroma_format_idc = bits.unsigned(3)?;
         separate_colour_plane = chroma_format_idc == 3 && bits.flag()?;
@@ -353,9 +380,11 @@ pub fn read_sps(
         bits.unsigned(6)?; // bit_depth_chroma_minus8
         bits.flag()?; // qpprime_y_zero_transform_bypass_flag
         skip_avc_scaling_matrix(&mut bits.0, chroma_format_idc).map_err(|error| match error {
-            SyntaxError::Bits(error) => rbsp_error(error),
+            SyntaxError::Bits(error) => rbsp_error::<RASTER>(error),
             SyntaxError::OutOfRange => Error::Invalid("AVC scaling list delta"),
         })?;
+    } else if RASTER && !matches!(profile_idc, 66 | 77 | 88) {
+        return Err(Error::Unsupported("AVC SPS profile for raster projection"));
     }
     let frame_num_bits = bits.unsigned(12)? as u8 + 4;
     let poc = match bits.unsigned(2)? {
@@ -381,10 +410,17 @@ pub fn read_sps(
     };
     let max_num_ref_frames = bits.unsigned(u32::MAX)?;
     let gaps_in_frame_num_allowed = bits.flag()?;
-    let width = bits.unsigned(u32::MAX)?.saturating_add(1);
-    let height_units = bits.unsigned(u32::MAX)?.saturating_add(1);
+    let plus_one = |value: u32| {
+        if RASTER {
+            value.checked_add(1).ok_or(Error::Overflow)
+        } else {
+            Ok(value.saturating_add(1))
+        }
+    };
+    let width = plus_one(bits.unsigned(u32::MAX)?)?;
+    let height_units = plus_one(bits.unsigned(u32::MAX)?)?;
     let frame_mbs_only = bits.flag()?;
-    let mut sps = AvcSps {
+    let sps = AvcSps {
         id,
         profile_idc,
         constraint_set3: constraints & 0x10 != 0,
@@ -403,59 +439,72 @@ pub fn read_sps(
         frame_mbs: width.saturating_mul(height_units.saturating_mul(2 - u32::from(frame_mbs_only))),
         vui: AvcVui::default(),
     };
-    if !vui {
-        return Ok(sps);
-    }
-    if !frame_mbs_only {
-        bits.flag()?; // mb_adaptive_frame_field_flag
-    }
-    bits.flag()?; // direct_8x8_inference_flag
-    if bits.flag()? {
-        for _ in 0..4 {
-            bits.unsigned(u32::MAX)?; // frame cropping offsets
-        }
-    }
-    if bits.flag()? {
-        sps.vui = read_vui(&mut bits)?;
-    }
-    Ok(sps)
+    Ok((sps, width, height_units))
 }
 
 /// The VUI's timing and bitstream restriction (E.1.1).
 fn read_vui(bits: &mut Rbsp<'_>) -> Result<AvcVui> {
-    let mut vui = AvcVui::default();
-    if skip_vui_to_timing(&mut bits.0, Codec::Avc).map_err(rbsp_error)? {
-        let num_units_in_tick = bits.fixed(32)?;
-        let time_scale = bits.fixed(32)?;
-        bits.flag()?; // fixed_frame_rate_flag
-        vui.timing =
-            (num_units_in_tick > 0 && time_scale > 0).then_some((num_units_in_tick, time_scale));
+    let timing = vui_timing(bits).map(|timing| {
+        timing.and_then(|timing| {
+            let AvcVuiTiming {
+                num_units_in_tick,
+                time_scale,
+                ..
+            } = timing;
+            (num_units_in_tick > 0 && time_scale > 0).then_some((num_units_in_tick, time_scale))
+        })
+    })?;
+    let restriction = vui_restriction(bits)?;
+    Ok(AvcVui {
+        timing,
+        max_num_reorder_frames: restriction.map(|(reorder, _)| reorder),
+        max_dec_frame_buffering: restriction.map(|(_, buffering)| buffering),
+    })
+}
+
+pub(super) fn vui_timing<const RASTER: bool>(
+    bits: &mut Rbsp<'_, RASTER>,
+) -> Result<Option<AvcVuiTiming>> {
+    if !skip_vui_to_timing(&mut bits.0, Codec::Avc).map_err(rbsp_error::<RASTER>)? {
+        return Ok(None);
     }
-    let nal_hrd = bits.flag()?;
-    if nal_hrd {
-        skip_hrd(bits)?;
-    }
-    let vcl_hrd = bits.flag()?;
-    if vcl_hrd {
-        skip_hrd(bits)?;
-    }
+    Ok(Some(AvcVuiTiming {
+        num_units_in_tick: bits.fixed(32)?,
+        time_scale: bits.fixed(32)?,
+        fixed_frame_rate_flag: bits.flag()?,
+    }))
+}
+
+pub(super) fn vui_restriction<const RASTER: bool>(
+    bits: &mut Rbsp<'_, RASTER>,
+) -> Result<Option<(u32, u32)>> {
+    let nal_hrd = hrd(bits)?;
+    let vcl_hrd = hrd(bits)?;
     if nal_hrd || vcl_hrd {
         bits.flag()?; // low_delay_hrd_flag
     }
     bits.flag()?; // pic_struct_present_flag
-    if bits.flag()? {
-        bits.flag()?; // motion_vectors_over_pic_boundaries_flag
-        for _ in 0..4 {
-            bits.unsigned(u32::MAX)?; // byte, bit and motion vector limits
-        }
-        vui.max_num_reorder_frames = Some(bits.unsigned(u32::MAX)?);
-        vui.max_dec_frame_buffering = Some(bits.unsigned(u32::MAX)?);
+    if !bits.flag()? {
+        return Ok(None);
     }
-    Ok(vui)
+    bits.flag()?; // motion_vectors_over_pic_boundaries_flag
+    for _ in 0..4 {
+        bits.unsigned(u32::MAX)?;
+    }
+    let maximum = if RASTER { 16 } else { u32::MAX };
+    let reorder = bits.unsigned(maximum)?;
+    let buffering = bits.unsigned(maximum)?;
+    if RASTER && reorder > buffering {
+        return Err(Error::Invalid("AVC reorder exceeds decoded picture buffer"));
+    }
+    Ok(Some((reorder, buffering)))
 }
 
 /// hrd_parameters( ) (E.1.2).
-fn skip_hrd(bits: &mut Rbsp<'_>) -> Result<()> {
+fn hrd<const RASTER: bool>(bits: &mut Rbsp<'_, RASTER>) -> Result<bool> {
+    if !bits.flag()? {
+        return Ok(false);
+    }
     let count = bits.unsigned(31)? + 1;
     bits.fixed(8)?; // bit_rate_scale, cpb_size_scale
     for _ in 0..count {
@@ -464,14 +513,14 @@ fn skip_hrd(bits: &mut Rbsp<'_>) -> Result<()> {
         bits.flag()?;
     }
     bits.fixed(20)?; // the four delay and length fields
-    Ok(())
+    Ok(true)
 }
 
 /// Reads a PPS payload (after the NAL header). Fails when the PPS is cut short, a field
 /// is out of range, or it has slice groups (flexible macroblock ordering, which is not
 /// read).
 pub fn read_pps(payload: &[u8], reading: AvcReading) -> Result<AvcPps> {
-    let mut bits = Rbsp::new(payload, reading);
+    let mut bits = Rbsp::<false>::new(payload, reading);
     let id = bits.unsigned(255)? as u8;
     let sps_id = bits.unsigned(31)? as u8;
     bits.flag()?; // entropy_coding_mode_flag
@@ -502,7 +551,7 @@ pub fn read_pps(payload: &[u8], reading: AvcReading) -> Result<AvcPps> {
 /// The `pic_parameter_set_id` of a slice payload (after the NAL header). Fails when the
 /// header is cut short or a field is out of range.
 pub fn slice_pps_id(payload: &[u8], reading: AvcReading) -> Result<u8> {
-    let mut bits = Rbsp::new(payload, reading);
+    let mut bits = Rbsp::<false>::new(payload, reading);
     bits.unsigned(u32::MAX)?; // first_mb_in_slice
     bits.unsigned(9)?; // slice_type
     Ok(bits.unsigned(255)? as u8)
@@ -520,7 +569,7 @@ pub fn read_slice_header(
     reading: AvcReading,
     depth: AvcSliceDepth,
 ) -> Result<AvcSliceHeader> {
-    let mut bits = Rbsp::new(payload, reading);
+    let mut bits = Rbsp::<false>::new(payload, reading);
     bits.unsigned(u32::MAX)?; // first_mb_in_slice
     let slice_type = (bits.unsigned(9)? % 5) as u8;
     let pps_id = bits.unsigned(255)? as u8;
@@ -666,46 +715,61 @@ fn read_marking(
 
 /// On-demand EBSP unescape. Syntax fields and their Exp-Golomb prefixes have
 /// finite bounds, independent of the length of the uninspected slice body.
-struct Rbsp<'a>(triergon_bitstream::Rbsp<'a>);
+pub(super) struct Rbsp<'a, const RASTER: bool = false>(pub(super) triergon_bitstream::Rbsp<'a>);
 
-fn rbsp_error(error: BitError) -> Error {
+fn rbsp_error<const RASTER: bool>(error: BitError) -> Error {
     match error {
         BitError::End => Error::Truncated,
         BitError::LongPrefix => Error::Invalid("AVC Exp-Golomb width"),
-        BitError::MissingPrevention => Error::Invalid("AVC missing emulation-prevention byte"),
-        BitError::InvalidPrevention => Error::Invalid("AVC emulation-prevention byte"),
+        BitError::MissingPrevention if !RASTER => {
+            Error::Invalid("AVC missing emulation-prevention byte")
+        }
+        BitError::MissingPrevention | BitError::InvalidPrevention => {
+            Error::Invalid("AVC emulation-prevention byte")
+        }
     }
 }
 
-impl<'a> Rbsp<'a> {
-    fn new(tail: &'a [u8], reading: AvcReading) -> Self {
+impl<'a, const RASTER: bool> Rbsp<'a, RASTER> {
+    pub(super) fn new(tail: &'a [u8], reading: AvcReading) -> Self {
         Self(match reading {
             AvcReading::Strict => triergon_bitstream::Rbsp::new(tail),
             AvcReading::Lenient => triergon_bitstream::Rbsp::lenient(tail),
         })
     }
 
-    fn flag(&mut self) -> Result<bool> {
-        self.0.flag().map_err(rbsp_error)
+    pub(super) fn flag(&mut self) -> Result<bool> {
+        self.0.flag().map_err(rbsp_error::<RASTER>)
     }
 
-    fn fixed(&mut self, width: u8) -> Result<u32> {
-        self.0.read(u32::from(width)).map_err(rbsp_error)
+    pub(super) fn fixed(&mut self, width: u8) -> Result<u32> {
+        self.0.read(u32::from(width)).map_err(rbsp_error::<RASTER>)
     }
 
     fn golomb(&mut self) -> Result<u64> {
-        self.0.exp_golomb(32).map_err(rbsp_error)
+        self.0.exp_golomb(32).map_err(rbsp_error::<RASTER>)
     }
 
-    fn unsigned(&mut self, maximum: u32) -> Result<u32> {
-        let value = self.golomb()?;
-        if value > u64::from(maximum) {
-            return Err(Error::Invalid("AVC Exp-Golomb field out of range"));
+    pub(super) fn unsigned(&mut self, maximum: u32) -> Result<u32> {
+        if RASTER {
+            let value = self.0.ue().map_err(rbsp_error::<RASTER>)?;
+            if value > maximum {
+                return Err(Error::Invalid("AVC RBSP field out of range"));
+            }
+            Ok(value)
+        } else {
+            let value = self.golomb()?;
+            if value > u64::from(maximum) {
+                return Err(Error::Invalid("AVC Exp-Golomb field out of range"));
+            }
+            Ok(value as u32)
         }
-        Ok(value as u32)
     }
 
     fn signed(&mut self) -> Result<i32> {
+        if RASTER {
+            return self.0.se().map_err(rbsp_error::<RASTER>);
+        }
         let code = self.golomb()?;
         let magnitude = code.div_ceil(2) as i64;
         let value = if code & 1 == 0 { -magnitude } else { magnitude };
@@ -1225,12 +1289,12 @@ mod tests {
             observe(&mut tracker, &unit),
             Err(Error::Invalid("AVC slice has no SPS"))
         );
-        let mut bits = Rbsp::new(&[0, 0, 3, 4], AvcReading::Strict);
+        let mut bits = Rbsp::<false>::new(&[0, 0, 3, 4], AvcReading::Strict);
         assert_eq!(
             bits.fixed(24),
             Err(Error::Invalid("AVC emulation-prevention byte"))
         );
-        let mut bits = Rbsp::new(&[0, 0, 3, 1], AvcReading::Strict);
+        let mut bits = Rbsp::<false>::new(&[0, 0, 3, 1], AvcReading::Strict);
         assert_eq!(bits.fixed(24).unwrap(), 1);
     }
 }
