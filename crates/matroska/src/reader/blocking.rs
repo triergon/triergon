@@ -255,7 +255,6 @@ impl<R: Read> BlockingReader<R> {
                 // Ordinary canonical refill as the reader asks. The seek engine
                 // can separately certify a whole core-owned input response,
                 // bounded by its active stop, parent/source and scan allowance.
-                // Existing pre-read exact-prefix pressure fallback is retained.
                 let discard = !header && self.reader.needs_discard_input();
                 let refill = match self.reader.header_refill_for_request(&request)? {
                     Some(plan) => Some(plan),

@@ -135,7 +135,7 @@ impl ElementReader {
         let (cluster, segment) = self.replay_block_context(header)?;
         Ok(self.replay_location_from_context(header, cluster_time, cluster, segment))
     }
-    /// Validate before mutating the slot's value. Earlier cloned locations
+    /// Validate before mutating the slot's value. Cloned locations
     /// remain independent; only this slot's scalar wire context changes.
     #[inline]
     pub(crate) fn refresh_block_replay_location(

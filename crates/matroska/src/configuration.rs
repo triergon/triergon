@@ -192,8 +192,8 @@ impl ConfigurationJob {
             webm_vp9_t35: false,
         }
     }
-    /// Only the Tracks builder calls this after preserving the previous Track
-    /// prefix. Sparse state slots for newly appended tracks mean initial state.
+    /// Retains CodecState for the unchanged track prefix. Appended tracks have
+    /// their initial state.
     pub(crate) fn inherit_states(mut self, previous: Option<&Configuration>) -> Self {
         self.states = previous.and_then(|configuration| configuration.states.clone());
         self
