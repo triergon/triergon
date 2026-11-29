@@ -232,10 +232,10 @@ impl<S: Source, T: Sink> Pump<S, T> {
         track: TrackKey,
         target: Time,
         selection: Selection,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
     ) -> Result<bool> {
-        if c.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) {
             self.stop();
             return Err(Error::Cancelled);
         }
@@ -244,7 +244,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
         }
         let Some(intent) = self
             .player
-            .apply_seek(track, target, selection, None, w, c)?
+            .apply_seek(track, target, selection, None, work, cancel)?
         else {
             return Ok(false);
         };
@@ -268,13 +268,13 @@ impl<S: Source, T: Sink> Pump<S, T> {
         &mut self,
         next: &mut Option<Mp4Catalogue<S>>,
         selection: Selection,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
     ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
-        self.commit_catalogue_change(next, CatalogueChange::Replace(selection), w, c)
+        self.commit_catalogue_change(next, CatalogueChange::Replace(selection), work, cancel)
     }
 
     /// Applies a source-clock seek that switches a progressive player to `next`, a
@@ -283,13 +283,18 @@ impl<S: Source, T: Sink> Pump<S, T> {
         &mut self,
         next: &mut Option<Mp4Catalogue<S>>,
         command: &Mp4SyncSeekCommand,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
     ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
-        self.commit_catalogue_change(next, CatalogueChange::ProgressiveSeek(command.seek()), w, c)
+        self.commit_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )
     }
 
     /// Applies a demux-clock seek that switches a progressive player to `next`, a
@@ -298,13 +303,18 @@ impl<S: Source, T: Sink> Pump<S, T> {
         &mut self,
         next: &mut Option<Mp4Catalogue<S>>,
         command: &Mp4DemuxSeekCommand,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
     ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
-        self.commit_catalogue_change(next, CatalogueChange::ProgressiveSeek(command.seek()), w, c)
+        self.commit_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )
     }
 
     fn commit_catalogue_change(
