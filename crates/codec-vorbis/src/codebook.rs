@@ -123,7 +123,8 @@ impl Codebook {
         let mut window = LsbWindow::new(r);
         for _ in 0..count {
             let Some(vector) = self
-                .limited_entry::<ZERO_EXTEND>(&mut window, &mut left)
+                .tree
+                .entry::<ZERO_EXTEND>(&mut window, &mut left)
                 .and_then(|entry| self.vector_of(entry))
             else {
                 return false;
@@ -136,31 +137,7 @@ impl Codebook {
     /// The next entry number, cut from `window`; `None` as for [`Codebook::scalar`].
     #[inline(always)]
     pub(crate) fn entry(&self, window: &mut LsbWindow<'_, '_>) -> Option<u32> {
-        self.limited_entry::<true>(window, &mut 0)
-    }
-
-    #[inline(always)]
-    fn limited_entry<const ZERO_EXTEND: bool>(
-        &self,
-        window: &mut LsbWindow<'_, '_>,
-        left: &mut usize,
-    ) -> Option<u32> {
-        let fast: &[u32] = &self.tree.fast;
-        let mask = fast.len() - 1;
-        let mut packed = fast[window.ahead() as usize & mask];
-        if packed == 0 || !window.holds(packed & 0xff) {
-            window.refill();
-            packed = fast[window.ahead() as usize & mask];
-            if packed == 0 {
-                packed = self.tree.long(window.ahead())?;
-            }
-        }
-        let length = packed & 0xff;
-        window.consume(length);
-        if !ZERO_EXTEND {
-            *left = left.checked_sub(length as usize)?;
-        }
-        Some(packed >> 8)
+        self.tree.entry::<true>(window, &mut 0)
     }
 }
 
@@ -447,18 +424,30 @@ impl Tree {
 
     #[inline(always)]
     fn decode(&self, r: &mut LsbReader<'_>) -> Option<u32> {
-        let packed = self.fast[r.peek(self.fast_bits) as usize & (self.fast.len() - 1)];
-        if packed == 0 {
-            return self.decode_long(r);
-        }
-        r.skip(packed & 0xff);
-        Some(packed >> 8)
+        self.entry::<true>(&mut LsbWindow::new(r), &mut 0)
     }
 
-    #[cold]
-    fn decode_long(&self, r: &mut LsbReader<'_>) -> Option<u32> {
-        let packed = self.long(r.peek(32))?;
-        r.skip(packed & 0xff);
+    #[inline(always)]
+    fn entry<const ZERO_EXTEND: bool>(
+        &self,
+        window: &mut LsbWindow<'_, '_>,
+        left: &mut usize,
+    ) -> Option<u32> {
+        let fast: &[u32] = &self.fast;
+        let mask = fast.len() - 1;
+        let mut packed = fast[window.ahead() as usize & mask];
+        if packed == 0 || !window.holds(packed & 0xff) {
+            window.refill();
+            packed = fast[window.ahead() as usize & mask];
+            if packed == 0 {
+                packed = self.long(window.ahead())?;
+            }
+        }
+        let length = packed & 0xff;
+        window.consume(length);
+        if !ZERO_EXTEND {
+            *left = left.checked_sub(length as usize)?;
+        }
         Some(packed >> 8)
     }
 
