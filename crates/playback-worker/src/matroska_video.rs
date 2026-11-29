@@ -12,12 +12,11 @@ use crate::runner::{Invocation, Result, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::matroska::{
     MatroskaAvcClock, MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
-    MatroskaFeedSetup, MatroskaHevcClock, MatroskaPacketTiming, MatroskaTrackFeed,
-    MatroskaVideoSeekGate,
+    MatroskaFeedSetup, MatroskaHevcClock, MatroskaPacketTiming, MatroskaVideoSeekGate,
 };
 use triergon_core::{
     Budget, Bytes, SourceId, Time, WorkBudget,
-    container::{MediaKind, TrackInfo},
+    container::{CodecId, MediaKind, TrackInfo},
 };
 use triergon_harness_protocol::digest::{fold, signed};
 use triergon_matroska::{Event as MkvEvent, Reader};
@@ -80,14 +79,9 @@ impl Work<()> {
     }
 }
 
-enum Feed {
-    Avc(MatroskaTrackFeed),
-    Hevc(MatroskaTrackFeed),
-}
-
-enum TimedFeed<'a> {
-    Avc(&'a MatroskaTrackFeed, MatroskaAvcClock<'a>),
-    Hevc(&'a MatroskaTrackFeed, MatroskaHevcClock<'a>),
+enum VideoClock<'a> {
+    Avc(MatroskaAvcClock<'a>),
+    Hevc(MatroskaHevcClock<'a>),
 }
 
 /// Discover, optionally seek, and fold one video session from the validated corpus.
@@ -213,32 +207,26 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work<()> {
             None
         }
     };
-    let feed = match configuration.tracks()[track].codec.as_str() {
-        "V_MPEG4/ISO/AVC" => {
-            let mut setup = MatroskaFeedSetup::new(pool, id, &configuration, track, AVC_AAC)
-                .expect("Matroska AVC feed setup");
-            Feed::Avc(ready(|work| setup.step(work, &cancel)).expect("Matroska AVC feed ready"))
-        }
-        "V_MPEGH/ISO/HEVC" => {
-            let mut setup = MatroskaFeedSetup::new(pool, id, &configuration, track, AVC_AAC)
-                .expect("Matroska HEVC feed setup");
-            Feed::Hevc(ready(|work| setup.step(work, &cancel)).expect("Matroska HEVC feed ready"))
-        }
+    let avc = match configuration.tracks()[track].codec() {
+        CodecId::H264 => true,
+        CodecId::Hevc => false,
         _ => panic!("unknown video codec"),
     };
-    let mut feed = match &feed {
-        Feed::Avc(feed) => TimedFeed::Avc(
-            feed,
+    let mut setup = MatroskaFeedSetup::new(pool, id, &configuration, track, AVC_AAC)
+        .expect("Matroska video feed setup");
+    let feed = ready(|work| setup.step(work, &cancel)).expect("Matroska video feed ready");
+    let mut clock = if avc {
+        VideoClock::Avc(
             feed.demux_avc_clock()
                 .expect("Matroska AVC clock configuration")
                 .expect("Matroska AVC feed supplies a clock"),
-        ),
-        Feed::Hevc(feed) => TimedFeed::Hevc(
-            feed,
+        )
+    } else {
+        VideoClock::Hevc(
             feed.demux_hevc_clock()
                 .expect("Matroska HEVC clock configuration")
                 .expect("Matroska HEVC feed supplies a clock"),
-        ),
+        )
     };
     let mut work = Work::default();
     let mut output = |event: &Output| {
@@ -252,30 +240,17 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work<()> {
         {
             return;
         }
-        let timing = match &mut feed {
-            TimedFeed::Avc(feed, clock) => {
-                let mut job = feed
-                    .packet(event)
-                    .expect("open Matroska AVC packet")
-                    .expect("Matroska AVC packet job for selected track");
-                clock
-                    .observe(
-                        &ready(|work| job.step(work, &cancel)).expect("Matroska AVC packet ready"),
-                    )
-                    .expect("Matroska AVC packet timing")
-            }
-            TimedFeed::Hevc(feed, clock) => {
-                let mut job = feed
-                    .packet(event)
-                    .expect("open Matroska HEVC packet")
-                    .expect("Matroska HEVC packet job for selected track");
-                clock
-                    .observe(
-                        &ready(|work| job.step(work, &cancel)).expect("Matroska HEVC packet ready"),
-                    )
-                    .expect("Matroska HEVC packet timing")
-            }
-        };
+        let mut job = feed
+            .packet(event)
+            .expect("open Matroska video packet")
+            .expect("Matroska video packet job for selected track");
+        let packet_view =
+            ready(|work| job.step(work, &cancel)).expect("Matroska video packet ready");
+        let timing = match &mut clock {
+            VideoClock::Avc(clock) => clock.observe(&packet_view),
+            VideoClock::Hevc(clock) => clock.observe(&packet_view),
+        }
+        .expect("Matroska video packet timing");
         work.matroska_packet(timing, packet.packet.data.as_ref());
     };
     if let Some(prefix) = prefix {
