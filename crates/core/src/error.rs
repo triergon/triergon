@@ -113,67 +113,45 @@ impl fmt::Display for Error {
     }
 }
 
-// Debug prints what a derive would print for `Backpressure` as a struct variant,
-// `Backpressure { requested, available }`, the text error traces carry: formatted
-// through a derived twin of the enum.
-// Direct formatting adds 55 instructions on the VobSub size refusal.
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Shown::from(*self).fmt(f)
-    }
-}
-
-/// [`Error`] as its `Debug` shows it.
-#[derive(Debug)]
-#[expect(dead_code, reason = "read only through the derived Debug")]
-enum Shown {
-    Invalid(&'static str),
-    Limit { requested: usize, maximum: usize },
-    Policy(&'static str),
-    Backpressure { requested: usize, available: usize },
-    Allocation,
-    Overflow,
-    Truncated,
-    Transport,
-    Cancelled,
-    StaleGeneration { expected: u64, received: u64 },
-    StaleRequest { expected: u64, received: u64 },
-    ForeignPool,
-    SourceMismatch,
-    Unsupported(&'static str),
-    Io(io::ErrorKind),
-    Closed,
-    Internal(&'static str),
-}
-
-impl From<Error> for Shown {
-    fn from(error: Error) -> Self {
-        match error {
-            Error::Invalid(reason) => Self::Invalid(reason),
-            Error::Limit { requested, maximum } => Self::Limit { requested, maximum },
-            Error::Policy(limit) => Self::Policy(limit),
-            Error::Backpressure(Backpressure {
+        match *self {
+            Self::Invalid(reason) => f.debug_tuple("Invalid").field(&reason).finish(),
+            Self::Limit { requested, maximum } => f
+                .debug_struct("Limit")
+                .field("requested", &requested)
+                .field("maximum", &maximum)
+                .finish(),
+            Self::Policy(name) => f.debug_tuple("Policy").field(&name).finish(),
+            Self::Backpressure(Backpressure {
                 requested,
                 available,
-            }) => Self::Backpressure {
-                requested,
-                available,
-            },
-            Error::Allocation => Self::Allocation,
-            Error::Overflow => Self::Overflow,
-            Error::Truncated => Self::Truncated,
-            Error::Transport => Self::Transport,
-            Error::Cancelled => Self::Cancelled,
-            Error::StaleGeneration { expected, received } => {
-                Self::StaleGeneration { expected, received }
-            }
-            Error::StaleRequest { expected, received } => Self::StaleRequest { expected, received },
-            Error::ForeignPool => Self::ForeignPool,
-            Error::SourceMismatch => Self::SourceMismatch,
-            Error::Unsupported(feature) => Self::Unsupported(feature),
-            Error::Io(kind) => Self::Io(kind),
-            Error::Closed => Self::Closed,
-            Error::Internal(detail) => Self::Internal(detail),
+            }) => f
+                .debug_struct("Backpressure")
+                .field("requested", &requested)
+                .field("available", &available)
+                .finish(),
+            Self::Allocation => f.write_str("Allocation"),
+            Self::Overflow => f.write_str("Overflow"),
+            Self::Truncated => f.write_str("Truncated"),
+            Self::Transport => f.write_str("Transport"),
+            Self::Cancelled => f.write_str("Cancelled"),
+            Self::StaleGeneration { expected, received } => f
+                .debug_struct("StaleGeneration")
+                .field("expected", &expected)
+                .field("received", &received)
+                .finish(),
+            Self::StaleRequest { expected, received } => f
+                .debug_struct("StaleRequest")
+                .field("expected", &expected)
+                .field("received", &received)
+                .finish(),
+            Self::ForeignPool => f.write_str("ForeignPool"),
+            Self::SourceMismatch => f.write_str("SourceMismatch"),
+            Self::Unsupported(feature) => f.debug_tuple("Unsupported").field(&feature).finish(),
+            Self::Io(kind) => f.debug_tuple("Io").field(&kind).finish(),
+            Self::Closed => f.write_str("Closed"),
+            Self::Internal(detail) => f.debug_tuple("Internal").field(&detail).finish(),
         }
     }
 }
