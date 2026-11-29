@@ -30,6 +30,15 @@ fn batch(
     .unwrap()
 }
 
+fn hidden_packet_source(pool: &Budget) -> SharedBytes {
+    let mut raw = Vec::with_capacity(2048);
+    raw.extend([0xa5; 32]);
+    raw.extend([0x81, 0xff, 0xfe, 0x80, b'V', b'P']);
+    raw.extend([0x5a; 64]);
+    let owner = Bytes::try_from_vec(pool, raw).unwrap();
+    SharedBytes::from_core(owner.slice(32..38).unwrap())
+}
+
 fn assert_owners_visible(job: &PacketBatchJob, pool: &Budget) {
     // Every live allocation in this fixture belongs to the operation. One byte
     // beyond current free storage is permanently impossible only if the graph
@@ -260,51 +269,6 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
         job.step(&mut WorkBudget::new(1000), &AtomicBool::new(false)),
         Err(Error::Invalid(_))
     ));
-}
-
-#[test]
-fn packet_batch_retries_pending_allocation_without_losing_either_lace() {
-    let pool = Budget::new(64 * 1024).unwrap();
-    let config = seed_configuration(&pool, &zlib_encoding(1));
-    let source = SharedBytes::copy_from_slice(&pool, &abc_laces(false)).unwrap();
-    let mut job = batch(source, true, 0, config, &pool);
-    let blocker = pool.reserve(pool.available()).unwrap();
-    let mut blocked = false;
-    for _ in 0..1000 {
-        match job
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => {
-                blocked = true;
-                break;
-            }
-            other => panic!("retained caller pressure: {other:?}"),
-        }
-    }
-    assert!(blocked);
-    drop(blocker);
-    let mut packets = Vec::new();
-    let mut finished = false;
-    for _ in 0..10_000 {
-        match job
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Event(value) => packets.push(value),
-            ParseStep::Finished => {
-                finished = true;
-                break;
-            }
-            other => panic!("resumed batch: {other:?}"),
-        }
-    }
-    assert!(finished);
-    assert_eq!(packets.len(), 2);
-    assert_eq!(packets[0].packet.data.as_ref(), b"abc");
-    assert_eq!(packets[1].packet.data.as_ref(), b"abc");
 }
 
 #[test]

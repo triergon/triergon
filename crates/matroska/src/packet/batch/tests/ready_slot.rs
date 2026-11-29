@@ -20,15 +20,9 @@ fn ready_slot_keeps_hidden_owner_and_exact_seven_units_until_synchronous_take() 
         let pool = Budget::new(128 * 1024).unwrap();
         let baseline = pool.used();
         let config = seed_configuration(&pool, &[]);
-        let mut raw = Vec::with_capacity(2048);
-        raw.extend([0xa5; 32]);
-        raw.extend([0x81, 0xff, 0xfe, 0x80, b'V', b'P']);
-        raw.extend([0x5a; 64]);
-        let owner = Bytes::try_from_vec(&pool, raw).unwrap();
-        let source = SharedBytes::from_core(owner.slice(32..38).unwrap());
+        let source = hidden_packet_source(&pool);
         let pointer = source[4..].as_ptr();
         let capacity = source.retained_capacity();
-        drop(owner);
         let mut job = batch(source, true, 5, config, &pool);
         let blocker = pool.reserve(pool.available()).unwrap();
         let used = pool.used();
