@@ -416,7 +416,7 @@ pub(crate) fn parse_ics(
     }
     parse_section_data(br, ch)?;
     parse_scalefactors(br, ch)?;
-    let mut pulse = [(0usize, 0i32); 4];
+    let mut pulse = [Pulse::default(); 4];
     let mut npulse = 0;
     if br.bit() {
         if ch.info.window_sequence == WindowSequence::EightShort {
@@ -433,7 +433,10 @@ pub(crate) fn parse_ics(
             if k >= 1024 {
                 return Err(DecodeError::Invalid("pulse offset"));
             }
-            *p = (k, br.read(4) as i32);
+            *p = Pulse {
+                bin: k,
+                amplitude: br.read(4) as i32,
+            };
         }
     }
     if br.bit() {
@@ -775,12 +778,19 @@ fn band_int(
     Ok(())
 }
 
+/// An increment to the magnitude of one quantised spectral coefficient.
+#[derive(Clone, Copy, Default)]
+struct Pulse {
+    bin: usize,
+    amplitude: i32,
+}
+
 /// The spectral data of one channel, decoded and inverse quantised into `ch.coef`;
 /// every coefficient no band codes is zero.
 fn decode_spectrum(
     br: &mut CachedBitReader<'_>,
     ch: &mut ChannelData,
-    pulse: &[(usize, i32)],
+    pulse: &[Pulse],
     random: &mut u32,
 ) -> Result<()> {
     // A copy of the reader that no other reference reaches, so that its state can stay in
@@ -798,7 +808,7 @@ fn decode_spectrum(
 fn decode_bands(
     br: &mut CachedBitReader<'_>,
     ch: &mut ChannelData,
-    pulse: &[(usize, i32)],
+    pulse: &[Pulse],
     random: &mut u32,
 ) -> Result<()> {
     let bk = books();
@@ -882,7 +892,11 @@ fn decode_bands(
         win += glen;
     }
     if need_int {
-        for &(k, amp) in pulse {
+        for &Pulse {
+            bin: k,
+            amplitude: amp,
+        } in pulse
+        {
             let q = &mut qbuf[k];
             if *q > 0 {
                 *q += amp;
