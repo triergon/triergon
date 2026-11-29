@@ -946,37 +946,44 @@ pub struct IncompleteVideo {
     pub(super) ended_by: Option<SourceEvent>,
 }
 
+// A generic type for both runs added five instructions to a tightly bounded DVB subtitle read.
+macro_rules! unframed_source_methods {
+    () => {
+        /// The retained track configuration at the start of the unframed run.
+        pub fn track_info(&self) -> &Track {
+            &self.data.track
+        }
+        /// Half-open byte range of the run in the track’s concatenated PES payload.
+        pub fn elementary_range(&self) -> Range<u64> {
+            self.data.range.clone()
+        }
+        /// Original PES payload bytes, including the bytes without a framing code.
+        pub fn bytes(&self) -> &Bytes {
+            &self.data.bytes
+        }
+        /// Intersections with original PES payloads, ordered by elementary byte offset.
+        pub fn sources(&self) -> &[PayloadSource] {
+            self.data.sources.as_slice()
+        }
+        /// The applicable PES anchor at the start of the run, with its original timestamp fields.
+        pub fn clock(&self) -> Option<&PacketClock> {
+            self.data.clock.as_ref()
+        }
+        /// The clock and configuration epochs in force for the run.
+        pub fn epochs(&self) -> SourceEpochs {
+            self.data.epochs
+        }
+        /// The source event that ended the run: a fault, a signalled discontinuity, a new
+        /// clock epoch, a table change or the first PES of another byte run. `None` for a run
+        /// that reached the logical end of the source.
+        pub fn ended_by(&self) -> Option<&SourceEvent> {
+            self.ended_by.as_ref()
+        }
+    };
+}
+
 impl IncompleteVideo {
-    /// The retained track configuration at the start of the unframed video run.
-    pub fn track_info(&self) -> &Track {
-        &self.data.track
-    }
-    /// Half-open byte range of the run in the track’s concatenated PES payload.
-    pub fn elementary_range(&self) -> Range<u64> {
-        self.data.range.clone()
-    }
-    /// Original AVC or HEVC PES payload bytes, including the invalid leading bytes.
-    pub fn bytes(&self) -> &Bytes {
-        &self.data.bytes
-    }
-    /// Intersections with original PES payloads, ordered by elementary byte offset.
-    pub fn sources(&self) -> &[PayloadSource] {
-        self.data.sources.as_slice()
-    }
-    /// The applicable PES anchor at the start of the run, when available.
-    pub fn clock(&self) -> Option<&PacketClock> {
-        self.data.clock.as_ref()
-    }
-    /// The clock and configuration epochs in force for the run.
-    pub fn epochs(&self) -> SourceEpochs {
-        self.data.epochs
-    }
-    /// The source event that ended the run: a fault, a signalled discontinuity, a new
-    /// clock epoch, a table change or the first PES of another byte run. `None` for a run
-    /// that reached the logical end of the source.
-    pub fn ended_by(&self) -> Option<&SourceEvent> {
-        self.ended_by.as_ref()
-    }
+    unframed_source_methods!();
 }
 
 /// A validated private PES whose payload has no AC-3 or E-AC-3 syncword. It is
@@ -994,35 +1001,8 @@ impl UnframedAudio {
     pub fn carriage(&self) -> PrivateAudioCarriage {
         self.carriage
     }
-    /// The source event that ended the PES's byte run, as for [`IncompleteVideo::ended_by`];
-    /// `None` at the logical end of the source.
-    pub fn ended_by(&self) -> Option<&SourceEvent> {
-        self.ended_by.as_ref()
-    }
-    /// Track configuration retained from the PMT that admitted the private PES.
-    pub fn track_info(&self) -> &Track {
-        &self.data.track
-    }
-    /// Half-open byte range in the track’s concatenated PES payload.
-    pub fn elementary_range(&self) -> Range<u64> {
-        self.data.range.clone()
-    }
-    /// Original private PES payload bytes, including the bytes without an audio syncword.
-    pub fn bytes(&self) -> &Bytes {
-        &self.data.bytes
-    }
-    /// The original PES and its contribution in track-relative elementary byte coordinates.
-    pub fn sources(&self) -> &[PayloadSource] {
-        self.data.sources.as_slice()
-    }
-    /// The applicable PES anchor, including the presence or absence of its timestamp fields.
-    pub fn clock(&self) -> Option<&PacketClock> {
-        self.data.clock.as_ref()
-    }
-    /// The clock and configuration epochs in force for the payload.
-    pub fn epochs(&self) -> SourceEpochs {
-        self.data.epochs
-    }
+
+    unframed_source_methods!();
 }
 
 /// Why a framed source unit appears outside the neutral packet stream.
