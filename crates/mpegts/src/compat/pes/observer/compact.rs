@@ -352,13 +352,6 @@ impl PayloadCursor {
         &mut self,
         mut retire: impl FnMut() -> triergon_core::Result<()>,
     ) -> triergon_core::Result<()> {
-        self.drain_inner(&mut retire)
-    }
-
-    fn drain_inner(
-        &mut self,
-        retire: &mut impl FnMut() -> triergon_core::Result<()>,
-    ) -> triergon_core::Result<()> {
         if self.remaining == 0 {
             return Ok(());
         }
