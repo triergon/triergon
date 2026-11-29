@@ -301,30 +301,25 @@ impl RateControl {
     /// real observation (or stays unknown). The bits and any underflow are debited
     /// either way.
     pub(crate) fn end(&mut self, bits: f64, texture_bits: Option<f64>, mean_q: f64) {
-        if let Some(texture_bits) = texture_bits {
-            let complexity = bits * mean_q;
-            // An I picture's coefficients cost what its side bits leave.
-            let modelled = match self.kind {
-                PictureType::Intra => texture_bits - self.side_i,
-                PictureType::Predicted => texture_bits,
-            };
-            let measured = modelled.max(1.0) * mean_q / self.activity;
-            let smooth =
-                |old: Option<f64>| Some(old.map_or(measured, |o| 0.5 * o + 0.5 * measured));
-            match self.kind {
-                PictureType::Intra => {
-                    self.x_i = complexity;
-                    self.alpha_i = smooth(self.alpha_i);
-                }
-                PictureType::Predicted => {
-                    self.x_p = complexity;
-                    self.alpha_p = smooth(self.alpha_p);
-                }
-            }
-        }
+        let activity = self.activity;
+        let learn = |modelled: f64, old: Option<f64>| {
+            let measured = modelled.max(1.0) * mean_q / activity;
+            Some(old.map_or(measured, |o| 0.5 * o + 0.5 * measured))
+        };
         match self.kind {
-            PictureType::Intra => self.intra_q = Some(mean_q),
+            PictureType::Intra => {
+                if let Some(texture_bits) = texture_bits {
+                    self.x_i = bits * mean_q;
+                    // An I picture's coefficients cost what its side bits leave.
+                    self.alpha_i = learn(texture_bits - self.side_i, self.alpha_i);
+                }
+                self.intra_q = Some(mean_q);
+            }
             PictureType::Predicted => {
+                if let Some(texture_bits) = texture_bits {
+                    self.x_p = bits * mean_q;
+                    self.alpha_p = learn(texture_bits, self.alpha_p);
+                }
                 self.intra_q = None;
                 self.left_p = self.left_p.saturating_sub(1);
             }

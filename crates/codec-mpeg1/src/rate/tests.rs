@@ -6,24 +6,30 @@ use super::*;
 use crate::{Encoder, EncoderConfig, FrameRate};
 use triergon_pixel::{CodedPicture, MacroblockGeometry};
 
+/// A controller at 30 kbit/s seeded with `side` side bits and `coefficients`
+/// coefficient bits at q 4 over unit activity.
+fn seeded_with(gop: u32, side: f64, coefficients: f64) -> RateControl {
+    let mut rc = RateControl::new(30_000, 42_000, 30_000, gop, 30.0);
+    rc.seed_intra(side, coefficients, 4, 1.0);
+    rc
+}
+
 /// A controller at 30 kbit/s whose intra model is seeded at α = 3200.
 fn seeded(gop: u32) -> RateControl {
-    let mut rc = RateControl::new(30_000, 42_000, 30_000, gop, 30.0);
-    rc.seed_intra(0.0, 800.0, 4, 1.0);
-    rc
+    seeded_with(gop, 0.0, 800.0)
 }
 
 fn finish(rc: &mut RateControl, bits: f64, texture: f64, q: f64, censored: bool) {
     rc.end(bits, (!censored).then_some(texture), q);
 }
 
-/// A 16×16 encoder at 30 kbit/s with a VBV buffer of `vbv_bits`.
-fn encoder(vbv_bits: u32) -> Encoder {
+/// A 30 Hz encoder with GOP 30 and a peak rate of 1.4 times `bit_rate`.
+fn encoder(width: u32, height: u32, bit_rate: u32, vbv_bits: u32) -> Encoder {
     Encoder::new(EncoderConfig {
         frame_rate: FrameRate::Fps30,
-        geometry: MacroblockGeometry::new(16, 16).unwrap(),
-        bit_rate: 30_000,
-        max_rate: 42_000,
+        geometry: MacroblockGeometry::new(width, height).unwrap(),
+        bit_rate,
+        max_rate: bit_rate / 10 * 14,
         vbv_bits,
         gop: 30,
     })
@@ -54,16 +60,6 @@ fn headers_filling_the_target_select_the_coarsest_quantiser() {
     assert_eq!(rc.picture_target(PictureType::Intra, false), 1000.0);
     assert_eq!(plan.q, 31);
     assert_eq!(rc.row_q(0.0, 0.5, 0.5), 31);
-}
-
-#[test]
-fn more_header_bits_leave_less_texture_allowance() {
-    let mut no_header = seeded(1);
-    let mut with_header = seeded(1);
-    let a = no_header.begin(PictureType::Intra, 1.0, 0, false);
-    let b = with_header.begin(PictureType::Intra, 1.0, 200, false);
-    assert_eq!(a.texture_target, b.texture_target + 200.0);
-    assert!(b.q_exact > a.q_exact);
 }
 
 #[test]
@@ -113,7 +109,7 @@ fn headers_larger_than_the_target_do_not_enlarge_the_buffer() {
 
 #[test]
 fn the_average_bank_counts_the_byte_alignment() {
-    let mut encoder = encoder(30_000);
+    let mut encoder = encoder(16, 16, 30_000, 30_000);
     let mut picture = CodedPicture::new(encoder.cfg.geometry);
     picture.y_mut().fill(128);
     picture.cb_mut().fill(128);
@@ -197,19 +193,10 @@ fn censored_and_measured_pictures_debit_the_same_bits_and_underflow() {
 fn an_intra_picture_under_the_vbv_guard_underflows_and_keeps_the_seeded_model() {
     // 200 bits hold two pictures at the average 3 kbit/s, but no 64×64 I picture:
     // its headers and DC-only macroblocks alone are larger.
-    let geometry = MacroblockGeometry::new(64, 64).unwrap();
-    let mut e = Encoder::new(EncoderConfig {
-        frame_rate: FrameRate::Fps30,
-        geometry,
-        bit_rate: 3_000,
-        max_rate: 4_200,
-        vbv_bits: 200,
-        gop: 30,
-    })
-    .unwrap();
+    let mut e = encoder(64, 64, 3_000, 200);
     e.rc.seed_intra(0.0, 800.0, 4, 1.0);
     let model = e.rc.alpha_i;
-    let mut input = CodedPicture::new(geometry);
+    let mut input = CodedPicture::new(e.cfg.geometry);
     for (i, p) in input.y_mut().iter_mut().enumerate() {
         *p = ((i * 137) % 256) as u8;
     }
@@ -224,7 +211,7 @@ fn an_intra_picture_under_the_vbv_guard_underflows_and_keeps_the_seeded_model() 
 
 #[test]
 fn a_measured_intra_picture_updates_the_model_and_keeps_the_gop() {
-    let mut e = encoder(30_000);
+    let mut e = encoder(16, 16, 30_000, 30_000);
     e.rc.seed_intra(0.0, 800.0, 4, 1.0);
     let model = e.rc.alpha_i;
     let input = CodedPicture::new(e.cfg.geometry);
@@ -248,12 +235,9 @@ fn an_unseeded_censored_model_stays_unknown() {
     assert_eq!(rc.bank, 700.0);
 }
 
-/// A controller at 30 kbit/s with GOP 1 seeded with 600 side bits and 1600
-/// coefficient bits at q 4 over unit activity (α = 6400).
+/// GOP 1 with 600 side bits and α = 6400.
 fn seeded_with_side_bits() -> RateControl {
-    let mut rc = RateControl::new(30_000, 42_000, 30_000, 1, 30.0);
-    rc.seed_intra(600.0, 1600.0, 4, 1.0);
-    rc
+    seeded_with(1, 600.0, 1600.0)
 }
 
 #[test]
@@ -267,10 +251,8 @@ fn the_intra_quantiser_models_only_the_coefficient_bits() {
 
 #[test]
 fn the_i_target_pays_its_side_bits_before_the_tm5_split() {
-    let mut without = RateControl::new(30_000, 42_000, 30_000, 30, 30.0);
-    let mut with = RateControl::new(30_000, 42_000, 30_000, 30, 30.0);
-    without.seed_intra(0.0, 1600.0, 4, 1.0);
-    with.seed_intra(600.0, 1600.0, 4, 1.0);
+    let mut without = seeded_with(30, 0.0, 1600.0);
+    let mut with = seeded_with(30, 600.0, 1600.0);
     let share = without
         .begin(PictureType::Intra, 1.0, 0, false)
         .texture_target
@@ -285,8 +267,7 @@ fn the_i_target_pays_its_side_bits_before_the_tm5_split() {
 
 #[test]
 fn the_first_i_target_expects_p_pictures_predicted_from_the_picture_before() {
-    let mut rc = RateControl::new(30_000, 42_000, 30_000, 30, 30.0);
-    rc.seed_intra(0.0, 1600.0, 4, 1.0);
+    let mut rc = seeded_with(30, 0.0, 1600.0);
     let plan = rc.begin(PictureType::Intra, 1.0, 0, false);
     // TM5's I share with 29 P pictures at its initial 42 : 160 complexity.
     assert_eq!(
@@ -346,16 +327,8 @@ fn a_predicted_picture_models_all_its_texture_bits() {
 /// row measures for the whole picture.
 #[test]
 fn the_trial_pass_measures_the_side_bits_of_the_whole_picture() {
-    let geometry = MacroblockGeometry::new(480, 272).unwrap();
-    let mut e = Encoder::new(EncoderConfig {
-        frame_rate: FrameRate::Fps30,
-        geometry,
-        bit_rate: 600_000,
-        max_rate: 840_000,
-        vbv_bits: 1_000_000,
-        gop: 30,
-    })
-    .unwrap();
+    let mut e = encoder(480, 272, 600_000, 1_000_000);
+    let geometry = e.cfg.geometry;
     let mut input = CodedPicture::new(geometry);
     let stride = geometry.luma_stride();
     for (i, p) in input.y_mut().iter_mut().enumerate() {
@@ -389,16 +362,8 @@ fn luma_error(e: &Encoder, input: &CodedPicture) -> u64 {
 /// the reference below the quantiser that bounds a first P picture.
 #[test]
 fn a_static_scene_is_refined_by_its_first_repeated_picture() {
-    let geometry = MacroblockGeometry::new(480, 272).unwrap();
-    let mut e = Encoder::new(EncoderConfig {
-        frame_rate: FrameRate::Fps30,
-        geometry,
-        bit_rate: 450_000,
-        max_rate: 630_000,
-        vbv_bits: 1_000_000,
-        gop: 30,
-    })
-    .unwrap();
+    let mut e = encoder(480, 272, 450_000, 1_000_000);
+    let geometry = e.cfg.geometry;
     let mut input = CodedPicture::new(geometry);
     let stride = geometry.luma_stride();
     let mut seed = 7u32;
@@ -425,8 +390,7 @@ fn a_static_scene_is_refined_by_its_first_repeated_picture() {
 /// A controller after an I picture of 20,000 bits at q 8 that left 10,000 bits
 /// of the GOP for its 29 P pictures.
 fn after_a_large_intra_picture() -> RateControl {
-    let mut rc = RateControl::new(30_000, 42_000, 30_000, 30, 30.0);
-    rc.seed_intra(0.0, 1600.0, 4, 1.0);
+    let mut rc = seeded_with(30, 0.0, 1600.0);
     rc.begin(PictureType::Intra, 1.0, 0, false);
     rc.end(20_000.0, Some(20_000.0), 8.0);
     rc

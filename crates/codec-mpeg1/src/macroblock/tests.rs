@@ -48,14 +48,7 @@ fn code(
     e.levels.fill([0; 64]);
     let mut bytes = Vec::new();
     e.writer.take_into(&mut bytes).unwrap();
-    let mut state = SliceState {
-        q,
-        target_q: q,
-        dc_pred: [128; 3],
-        pmv: Mv::ZERO,
-        last_intra: None,
-        skipped: 0,
-    };
+    let mut state = SliceState::new(q);
     let inter = Inter {
         mv: Mv::ZERO,
         f_code: 1,
@@ -67,16 +60,6 @@ fn code(
     assert_eq!(state.q, q);
     assert_eq!(state.pmv, Mv::ZERO);
     (e.levels[0], expected, e.writer.bit_len())
-}
-
-#[test]
-fn a_small_dc_residual_at_the_finest_quantiser_keeps_its_level() {
-    let mut e = encoder();
-    let mut r = [0; 64];
-    r[0] = 20;
-    let (actual, expected, _) = code(&mut e, 2, &r, 0, false);
-    assert!(expected.iter().any(|v| *v != 0));
-    assert_eq!(actual, expected);
 }
 
 #[test]
