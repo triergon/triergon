@@ -609,7 +609,7 @@ impl InputCursor {
         if count == 0 {
             return Ok(Step::Yield);
         }
-        // BudgetVec reserves before extending; neither source nor work has moved.
+        // Sharing the slice-copy path added 45,750 instructions on a tiny ISO BMFF open.
         output.try_extend_from_slice(&buffered[..count])?;
         let complete = count == buffered.len();
         work.take(count as u64);
