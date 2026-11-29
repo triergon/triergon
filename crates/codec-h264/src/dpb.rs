@@ -6,6 +6,7 @@ use crate::DecodeError;
 use crate::picture::{Field, FrameStore, RefPic, Structure, ref_id};
 use crate::ps::{PocType, Sps};
 use crate::slice::{ListModification, Mmco, SliceHeader, SliceType};
+use std::cmp::Reverse;
 use triergon_framing::picture_output::{Entry, Marking, View};
 
 /// A stored frame store and its marking, read for reference lists and marking.
@@ -249,16 +250,20 @@ fn frame_ref(dpb: &[View<'_, FrameStore>], idx: usize) -> RefPic {
     }
 }
 
-/// 8.2.4.2.5 alternating-parity field list from ordered frame entries.
-fn fields_from_frames(
+/// Append ordered frames or alternating fields (8.2.4.2.5).
+fn append_references(
     dpb: &[View<'_, FrameStore>],
-    frames: &[usize],
-    cur_par: Field,
+    frames: impl Iterator<Item = usize> + Clone,
+    field: Option<Field>,
     kind: Marking,
     out: &mut Vec<RefPic>,
 ) {
+    let Some(cur_par) = field else {
+        out.extend(frames.map(|i| frame_ref(dpb, i)));
+        return;
+    };
     let fields = |parity: Field| {
-        frames.iter().copied().filter_map(move |i| {
+        frames.clone().filter_map(move |i| {
             let frame = &dpb[i];
             (frame.store().has_field(parity) && frame.mark(parity.structure()) == kind)
                 .then(|| field_ref(dpb, i, parity))
@@ -284,100 +289,78 @@ pub(crate) fn init_ref_lists(
     st: SliceType,
     cur_poc: i32,
 ) -> [Vec<RefPic>; 2] {
-    let mut l0 = Vec::new();
-    let mut l1 = Vec::new();
     let is_b = st == SliceType::B;
     let field = nums.structure.field();
-    if field.is_none() {
-        let short: Vec<usize> = (0..dpb.len())
-            .filter(|&i| dpb[i].is_short_frame() && !dpb[i].non_existing_bframe(is_b))
-            .collect();
-        let mut long: Vec<usize> = (0..dpb.len()).filter(|&i| dpb[i].is_long_frame()).collect();
-        long.sort_by_key(|&i| dpb[i].store().long_term_frame_idx);
-        if !is_b {
-            let mut s = short.clone();
-            s.sort_by_key(|&i| -nums.pic_num(dpb[i].store(), Structure::Frame));
-            l0.extend(s.iter().map(|&i| frame_ref(dpb, i)));
-            l0.extend(long.iter().map(|&i| frame_ref(dpb, i)));
+    let marked = |picture: &View<'_, FrameStore>, marking: Marking| {
+        if field.is_some() {
+            Field::ALL.into_iter().any(|parity| {
+                picture.store().has_field(parity) && picture.mark(parity.structure()) == marking
+            })
         } else {
-            let frame_poc = |i: usize| dpb[i].store().frame_poc();
-            let mut before: Vec<usize> = short
-                .iter()
-                .copied()
-                .filter(|&i| frame_poc(i) < cur_poc)
-                .collect();
-            let mut after: Vec<usize> = short
-                .iter()
-                .copied()
-                .filter(|&i| frame_poc(i) > cur_poc)
-                .collect();
-            before.sort_by_key(|&i| -frame_poc(i));
-            after.sort_by_key(|&i| frame_poc(i));
-            l0.extend(
-                before
-                    .iter()
-                    .chain(after.iter())
-                    .map(|&i| frame_ref(dpb, i)),
-            );
-            l0.extend(long.iter().map(|&i| frame_ref(dpb, i)));
-            l1.extend(
-                after
-                    .iter()
-                    .chain(before.iter())
-                    .map(|&i| frame_ref(dpb, i)),
-            );
-            l1.extend(long.iter().map(|&i| frame_ref(dpb, i)));
+            picture.mark(Structure::Top) == marking && picture.mark(Structure::Bottom) == marking
         }
-    } else if let Some(cur_par) = field {
-        // Either decoded field is marked `kind`.
-        let any = |i: usize, kind: Marking| -> bool {
-            let d = &dpb[i];
-            Field::ALL
-                .into_iter()
-                .any(|par| d.store().has_field(par) && d.mark(par.structure()) == kind)
-        };
-        let short: Vec<usize> = (0..dpb.len())
-            .filter(|&i| any(i, Marking::ShortTerm) && !dpb[i].non_existing_bframe(is_b))
-            .collect();
-        let mut long: Vec<usize> = (0..dpb.len())
-            .filter(|&i| any(i, Marking::LongTerm))
-            .collect();
-        long.sort_by_key(|&i| dpb[i].store().long_term_frame_idx);
-        let entry_poc = |i: usize| -> i32 {
-            let d = &dpb[i];
-            let mut v = i32::MAX;
-            for par in Field::ALL {
-                if d.store().has_field(par) && d.mark(par.structure()) == Marking::ShortTerm {
-                    v = v.min(d.store().poc[par.index()]);
-                }
+    };
+    let short = dpb.iter().enumerate().filter_map(|(index, picture)| {
+        (marked(picture, Marking::ShortTerm) && !picture.non_existing_bframe(is_b)).then_some(index)
+    });
+    let mut long: Vec<_> = dpb
+        .iter()
+        .enumerate()
+        .filter_map(|(index, picture)| marked(picture, Marking::LongTerm).then_some(index))
+        .collect();
+    long.sort_by_key(|&index| dpb[index].store().long_term_frame_idx);
+
+    let mut l0 = Vec::new();
+    let mut l1 = Vec::new();
+    if is_b {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for index in short {
+            let picture = &dpb[index];
+            let poc = if field.is_some() {
+                Field::ALL
+                    .into_iter()
+                    .filter(|&parity| {
+                        picture.store().has_field(parity)
+                            && picture.mark(parity.structure()) == Marking::ShortTerm
+                    })
+                    .map(|parity| picture.store().poc[parity.index()])
+                    .min()
+                    .unwrap_or(i32::MAX)
+            } else {
+                picture.store().frame_poc()
+            };
+            if poc > cur_poc {
+                after.push((poc, index));
+            } else if poc < cur_poc || field.is_some() {
+                before.push((poc, index));
             }
-            v
-        };
-        if !is_b {
-            let mut s = short.clone();
-            s.sort_by_key(|&i| -nums.frame_num_wrap(dpb[i].store()));
-            fields_from_frames(dpb, &s, cur_par, Marking::ShortTerm, &mut l0);
-            fields_from_frames(dpb, &long, cur_par, Marking::LongTerm, &mut l0);
-        } else {
-            let mut before: Vec<usize> = short
-                .iter()
-                .copied()
-                .filter(|&i| entry_poc(i) <= cur_poc)
-                .collect();
-            let mut after: Vec<usize> = short
-                .iter()
-                .copied()
-                .filter(|&i| entry_poc(i) > cur_poc)
-                .collect();
-            before.sort_by_key(|&i| -entry_poc(i));
-            after.sort_by_key(|&i| entry_poc(i));
-            let f0: Vec<usize> = before.iter().chain(after.iter()).copied().collect();
-            let f1: Vec<usize> = after.iter().chain(before.iter()).copied().collect();
-            fields_from_frames(dpb, &f0, cur_par, Marking::ShortTerm, &mut l0);
-            fields_from_frames(dpb, &long, cur_par, Marking::LongTerm, &mut l0);
-            fields_from_frames(dpb, &f1, cur_par, Marking::ShortTerm, &mut l1);
-            fields_from_frames(dpb, &long, cur_par, Marking::LongTerm, &mut l1);
         }
+        before.sort_by_key(|&(poc, _)| Reverse(poc));
+        after.sort_by_key(|&(poc, _)| poc);
+        let before = before.iter().map(|&(_, index)| index);
+        let after = after.iter().map(|&(_, index)| index);
+        append_references(
+            dpb,
+            before.clone().chain(after.clone()),
+            field,
+            Marking::ShortTerm,
+            &mut l0,
+        );
+        append_references(dpb, after.chain(before), field, Marking::ShortTerm, &mut l1);
+    } else {
+        let mut short: Vec<_> = short.collect();
+        short.sort_by_key(|&index| Reverse(nums.frame_num_wrap(dpb[index].store())));
+        append_references(
+            dpb,
+            short.iter().copied(),
+            field,
+            Marking::ShortTerm,
+            &mut l0,
+        );
+    }
+    for list in [&mut l0, &mut l1].into_iter().take(1 + usize::from(is_b)) {
+        append_references(dpb, long.iter().copied(), field, Marking::LongTerm, list);
     }
     if is_b && l1.len() > 1 && l0 == l1 {
         l1.swap(0, 1);
