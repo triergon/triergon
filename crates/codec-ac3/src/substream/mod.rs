@@ -114,7 +114,7 @@ struct FrameConfig {
 
 const _: () = assert!(size_of::<Option<FrameConfig>>() == 4);
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct SpectralExtension {
     copy_start: usize,
@@ -128,7 +128,7 @@ struct SpectralExtension {
     signal_blend: [[f32; 18]; 5],
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Coupling {
     subbands: usize,
@@ -139,7 +139,7 @@ struct Coupling {
     end: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct BitAllocation {
     params: BaParams,
@@ -178,7 +178,7 @@ impl Aht {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct AudioFrameFields {
     aht_enabled: bool,
@@ -307,15 +307,7 @@ impl Substream {
             dialnorm: 0,
             downmix: DownmixCodes::default(),
             configuration: None,
-            audio_frame: AudioFrameFields {
-                aht_enabled: false,
-                block_switches: false,
-                dither_flags: false,
-                allocation_params: false,
-                fast_gain: false,
-                delta_allocation: false,
-                skip_fields: false,
-            },
+            audio_frame: AudioFrameFields::default(),
             snr_offsets: SnrOffsets::Frame,
             cplstre_blk: [false; 6],
             cplinu_blk: [false; 6],
@@ -336,17 +328,7 @@ impl Substream {
             dynrng: [1.0; 2],
             spxinu: false,
             chinspx: [false; 5],
-            spectral: SpectralExtension {
-                copy_start: 0,
-                begin_code: 0,
-                begin: 0,
-                end: 0,
-                bands: 0,
-                band_lengths: [0; 18],
-                coordinates: [[0.0; 18]; 5],
-                noise_blend: [[0.0; 18]; 5],
-                signal_blend: [[0.0; 18]; 5],
-            },
+            spectral: SpectralExtension::default(),
             spxbndstrc: [false; 18],
             cplinu: false,
             chincpl: [false; 5],
@@ -355,13 +337,7 @@ impl Substream {
             cplbegf: 0,
             cplendf: 0,
             cplbndstrc: [false; 18],
-            coupling: Coupling {
-                subbands: 0,
-                bands: 0,
-                coordinates: [[0; 18]; 5],
-                start: 0,
-                end: 0,
-            },
+            coupling: Coupling::default(),
             cpl_sb_band: [0; 18],
             phsflg: [false; 18],
             rematflg: [false; 4],
@@ -372,14 +348,7 @@ impl Substream {
             bap: [[0; 256]; NCH],
             ba_rerun: [BaRerun::Psd; NCH],
             ba_cache: Default::default(),
-            allocation: BitAllocation {
-                params: BaParams::default(),
-                coarse_offset: 0,
-                fine_offset: [0; NCH],
-                fast_gain: [0; NCH],
-                fast_leak: 0,
-                slow_leak: 0,
-            },
+            allocation: BitAllocation::default(),
             dba: [Dba::default(); NCH],
             aht_coef: [[[0.0; 256]; 6]; NCH],
             icoef: [[0; 256]; NCH],
