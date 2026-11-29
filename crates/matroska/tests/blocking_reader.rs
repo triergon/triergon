@@ -711,9 +711,7 @@ fn indexed_fixture_with_sparse_tail(sparse: bool) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "open gap: the typed blocking reader scans to Cues sequentially (262,506 of \
-            262,654 bytes here) instead of following the SeekHead; the retired legacy \
-            reader read under 32 KiB"]
+#[ignore = "CodecState reconstruction reaches a 256 KiB Void under the 32 KiB scan allowance"]
 fn cues_seek_skips_distant_data_with_a_small_scan_budget() {
     let bytes = indexed_fixture();
     let mut reader = BlockingReader::open(
