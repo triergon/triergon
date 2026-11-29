@@ -159,15 +159,17 @@ enum PreviousTransient {
 }
 
 /// Fields saved while reading a payload that can be refused.
-type SavedGrid = (
-    usize,
-    [usize; 6],
-    usize,
-    [usize; 3],
-    Transient,
-    [bool; 6],
-    bool,
-);
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct SavedGrid {
+    num_env: usize,
+    t_env: [usize; 6],
+    num_noise: usize,
+    t_q: [usize; 3],
+    transient: Transient,
+    freq_res: [bool; 6],
+    amp_res: bool,
+}
 
 /// Per-channel SBR data and state.
 /// Inverse filtering strength for a noise band.
@@ -296,30 +298,25 @@ impl Chan {
     }
 
     fn save_grid(&self) -> SavedGrid {
-        (
-            self.num_env,
-            self.t_env,
-            self.num_noise,
-            self.t_q,
-            self.l_a,
-            self.freq_res,
-            self.amp_res,
-        )
+        SavedGrid {
+            num_env: self.num_env,
+            t_env: self.t_env,
+            num_noise: self.num_noise,
+            t_q: self.t_q,
+            transient: self.l_a,
+            freq_res: self.freq_res,
+            amp_res: self.amp_res,
+        }
     }
 
-    fn restore_grid(
-        &mut self,
-        (num_env, t_env, num_noise, t_q, transient, freq_res, amp_res): SavedGrid,
-    ) {
-        (
-            self.num_env,
-            self.t_env,
-            self.num_noise,
-            self.t_q,
-            self.l_a,
-            self.freq_res,
-            self.amp_res,
-        ) = (num_env, t_env, num_noise, t_q, transient, freq_res, amp_res);
+    fn restore_grid(&mut self, grid: SavedGrid) {
+        self.num_env = grid.num_env;
+        self.t_env = grid.t_env;
+        self.num_noise = grid.num_noise;
+        self.t_q = grid.t_q;
+        self.l_a = grid.transient;
+        self.freq_res = grid.freq_res;
+        self.amp_res = grid.amp_res;
     }
 
     /// Dequantizes this channel's envelope and noise energies.
@@ -609,10 +606,7 @@ impl Sbr {
 
     fn parse_body(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<()> {
         let previous = match &self.channels {
-            Channels::Single { channel, .. } => [
-                channel.save_grid(),
-                (0, [0; 6], 0, [0; 3], Transient::None, [false; 6], false),
-            ],
+            Channels::Single { channel, .. } => [channel.save_grid(), SavedGrid::default()],
             Channels::Pair(pair) => pair.each_ref().map(Chan::save_grid),
         };
         let Some(running) = &self.running else {
@@ -638,7 +632,7 @@ impl Sbr {
         if let Ok(payload) = result {
             self.payload = payload;
             for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
-                channel.l_a_prev = if grid.4 as i32 == grid.0 as i32 {
+                channel.l_a_prev = if grid.transient as i32 == grid.num_env as i32 {
                     PreviousTransient::First
                 } else {
                     PreviousTransient::None
@@ -1627,15 +1621,12 @@ mod tests {
             tables,
             tables_changed: false,
         });
-        let grid = (
-            1,
-            [0, 19, 0, 0, 0, 0],
-            0,
-            [0; 3],
-            Transient::AfterFirst,
-            [false; 6],
-            false,
-        );
+        let grid = SavedGrid {
+            num_env: 1,
+            t_env: [0, 19, 0, 0, 0, 0],
+            transient: Transient::AfterFirst,
+            ..SavedGrid::default()
+        };
         sbr.channels.analysed_mut()[0].restore_grid(grid);
         let no_header = [0; 8]; // FIXFIX, one envelope, absolute deltas
         let new_header = [0x8b, 0x81, 0x04, 0, 0, 0, 0, 0]; // new start frequency
