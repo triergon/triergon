@@ -9,8 +9,8 @@ use triergon_core::{
 
 use super::header::{START_CODE, parse_header, parse_timed_header};
 use super::{
-    BodyCut, HEADER_MAX, HeaderBuffer, HeaderStage, HeaderTarget, Pes, PesHeader, PesSpan,
-    stream_id,
+    BackingAudit, BodyCut, HEADER_MAX, HeaderBuffer, HeaderStage, HeaderTarget, Pes, PesHeader,
+    PesSpan, stream_id,
 };
 
 #[derive(Debug)]
@@ -48,26 +48,17 @@ impl Payload {
 enum SpanGrowth {
     Credit(usize),
     // Count the retained backing before retrying a refused replacement.
-    Audit(SpanGrowthAudit),
+    Audit(BackingAudit),
     // A refused header-range replacement, including the pending backing.
     HeaderBlocked(usize),
 }
 
-// A refused span growth pins the source bytes and both table allocations.
-// Count whole backing allocations once, even when a window supplies many spans.
-#[derive(Debug)]
-struct SpanGrowthAudit {
-    minimum: usize,
-    span: usize,
-    prior: usize,
-}
-
-impl SpanGrowthAudit {
-    fn new(
+impl SpanGrowth {
+    fn for_body_growth(
         spans: &BudgetVec<PesSpan>,
         headers: &BudgetVec<SourceRange>,
         header_bytes: usize,
-    ) -> Result<Self> {
+    ) -> Result<BackingAudit> {
         let tables = spans
             .capacity()
             .checked_add(spans.len())
@@ -83,42 +74,7 @@ impl SpanGrowthAudit {
             .and_then(|n| n.checked_add(headers))
             .and_then(|n| n.checked_add(header_bytes))
             .ok_or(Error::Overflow)?;
-        Ok(Self {
-            minimum,
-            span: 0,
-            prior: 0,
-        })
-    }
-
-    fn step(
-        &mut self,
-        spans: &[PesSpan],
-        pending: &Bytes,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        // Treat the pending payload as the final span for deduplication.
-        while self.span <= spans.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(false);
-            }
-            let bytes = spans.get(self.span).map_or(pending, PesSpan::backing_bytes);
-            if self.prior == self.span {
-                self.minimum = self
-                    .minimum
-                    .checked_add(bytes.retained_storage_bytes())
-                    .ok_or(Error::Overflow)?;
-            } else if !bytes.shares_storage_with(spans[self.prior].backing_bytes()) {
-                self.prior += 1;
-                continue;
-            }
-            self.span += 1;
-            self.prior = 0;
-        }
-        Ok(true)
+        Ok(BackingAudit::new(minimum))
     }
 }
 
@@ -603,7 +559,9 @@ impl PesAssembler {
 
     pub(crate) fn blocked_growth_floor(&self) -> Option<usize> {
         match &self.span_growth {
-            SpanGrowth::Audit(audit) if audit.span > self.spans.len() => Some(audit.minimum),
+            SpanGrowth::Audit(audit) if audit.covers_pending(self.spans.len()) => {
+                Some(audit.minimum())
+            }
             SpanGrowth::HeaderBlocked(minimum) => Some(*minimum),
             _ => None,
         }
@@ -644,7 +602,7 @@ impl PesAssembler {
 
     #[cold]
     fn audit_span_growth(&mut self) -> Result<()> {
-        self.span_growth = SpanGrowth::Audit(SpanGrowthAudit::new(
+        self.span_growth = SpanGrowth::Audit(SpanGrowth::for_body_growth(
             &self.spans,
             &self.header_ranges,
             self.header.as_ref().map_or(0, PesHeader::retained_storage),
@@ -675,14 +633,14 @@ impl PesAssembler {
                     .payload
                     .as_ref()
                     .ok_or(Error::Internal("PES payload missing"))?;
-                if !audit.step(self.spans.as_slice(), pending.bytes()?, work, cancel)? {
+                if !audit.step(self.spans.as_slice(), Some(pending.bytes()?), work, cancel)? {
                     return Ok(false);
                 }
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                if audit.minimum > self.budget.limit() {
-                    return Err(limit(audit.minimum, self.budget.limit()));
+                if audit.minimum() > self.budget.limit() {
+                    return Err(limit(audit.minimum(), self.budget.limit()));
                 }
                 if work.remaining() == 0 {
                     return Ok(false);

@@ -15,7 +15,8 @@ pub(crate) use header::{
 };
 
 use crate::{SourceEpochs, SourceRange};
-use triergon_core::{BudgetVec, Bytes, Error, Result, Time};
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::{BudgetVec, Bytes, Error, Result, Time, WorkBudget};
 
 pub(crate) const HEADER_MAX: usize = 264; // 9 fixed bytes plus 8-bit optional-header length
 const INLINE_HEADER_BYTES: usize = 19; // Fixed header plus PTS and DTS.
@@ -134,6 +135,71 @@ impl PesSpan {
     /// The transport payload bytes this span aliases; the span is a subrange of them.
     pub fn backing_bytes(&self) -> &Bytes {
         &self.bytes
+    }
+}
+
+/// A cooperative scan of the unique charged backings retained by a PES.
+#[derive(Debug)]
+pub(crate) struct BackingAudit {
+    minimum: usize,
+    span: usize,
+    prior: usize,
+}
+
+impl BackingAudit {
+    pub(crate) fn new(minimum: usize) -> Self {
+        Self {
+            minimum,
+            span: 0,
+            prior: 0,
+        }
+    }
+
+    pub(crate) fn minimum(&self) -> usize {
+        self.minimum
+    }
+
+    pub(crate) fn covers_pending(&self, admitted_spans: usize) -> bool {
+        self.span > admitted_spans
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        spans: &[PesSpan],
+        pending: Option<&Bytes>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        // Count the pending payload after all admitted spans.
+        while let Some(bytes) = spans.get(self.span).map_or_else(
+            || {
+                if self.span == spans.len() {
+                    pending
+                } else {
+                    None
+                }
+            },
+            |span| Some(span.backing_bytes()),
+        ) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if !work.try_charge(1) {
+                return Ok(false);
+            }
+            if self.prior == self.span {
+                self.minimum = self
+                    .minimum
+                    .checked_add(bytes.retained_storage_bytes())
+                    .ok_or(Error::Overflow)?;
+            } else if !bytes.shares_storage_with(spans[self.prior].backing_bytes()) {
+                self.prior += 1;
+                continue;
+            }
+            self.span += 1;
+            self.prior = 0;
+        }
+        Ok(true)
     }
 }
 
