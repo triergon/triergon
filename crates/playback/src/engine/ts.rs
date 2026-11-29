@@ -779,31 +779,22 @@ impl TsEngine {
             {
                 return T::project(storage, FeedStep::Yield);
             }
-            // Selecting and taking a feed-only event with take_if raises gated progressive counts by 0.379%.
-            let event = self
-                .pending
-                .as_ref()
-                .ok_or(Error::Invalid("TS event missing"))?;
             // A feed consumes the payload carriers and the source facts its
             // observers need. The source parser still validates every carrier.
-            if feed_only
-                && !matches!(
-                    event,
-                    TraceEvent::ProgramMap { active: true, .. } | TraceEvent::Diagnostic(_)
-                )
-                && !(progressive
-                    && matches!(
+            if let Some(event) = self.pending.take_if(|event| {
+                feed_only
+                    && !matches!(
                         event,
-                        TraceEvent::Pat(_)
-                            | TraceEvent::Continuity { .. }
-                            | TraceEvent::Timeline { .. }
-                    ))
-            {
-                // Feed-only events are consumed here without passing through source-event delivery.
-                let event = self
-                    .pending
-                    .take()
-                    .ok_or(Error::Invalid("TS event missing"))?;
+                        TraceEvent::ProgramMap { active: true, .. } | TraceEvent::Diagnostic(_)
+                    )
+                    && !(progressive
+                        && matches!(
+                            event,
+                            TraceEvent::Pat(_)
+                                | TraceEvent::Continuity { .. }
+                                | TraceEvent::Timeline { .. }
+                        ))
+            }) {
                 let mut drained = true;
                 match event {
                     TraceEvent::Transport(packet) => {
