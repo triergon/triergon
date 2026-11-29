@@ -883,8 +883,14 @@ pub(super) struct AntiCollapse<'a> {
 /// tolerance).
 // Policy-selectable traversal with the de-emphasis tag adds 0.094% instructions on stereo CELT.
 pub(super) fn anti_collapse(p: &AntiCollapse<'_>, x: &mut [f32], frame: usize, mut seed: u32) {
+    let blocks = 1 << p.lm;
+    let full = ((1u16 << blocks) - 1) as u8;
     for c in 0..p.channels {
         for i in p.bands.clone() {
+            let mask = p.collapse[i][c];
+            if mask & full == full {
+                continue;
+            }
             let n0 = EBANDS[i + 1] - EBANDS[i];
             let n = n0 << p.lm;
             // Depth in 1/8 bits per bin.
@@ -904,19 +910,15 @@ pub(super) fn anti_collapse(p: &AntiCollapse<'_>, x: &mut [f32], frame: usize, m
             let r = r.min(thresh) * (1.0 / (n as f32).sqrt());
             let start = c * frame + (EBANDS[i] << p.lm);
             let band = &mut x[start..start + n];
-            let mut filled = false;
-            for k in 0..1 << p.lm {
-                if p.collapse[i][c] & (1 << k) == 0 {
+            for k in 0..blocks {
+                if mask & (1 << k) == 0 {
                     for j in 0..n0 {
                         seed = lcg(seed);
                         band[(j << p.lm) + k] = if seed & 0x8000 != 0 { r } else { -r };
                     }
-                    filled = true;
                 }
             }
-            if filled {
-                pvq::renormalise(band, 1.0);
-            }
+            pvq::renormalise(band, 1.0);
         }
     }
 }
