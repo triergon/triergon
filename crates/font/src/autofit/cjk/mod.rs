@@ -16,6 +16,7 @@ use super::hints::{Dimension, Width};
 use super::latin::{self, Stems};
 use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::STYLES;
+use crate::fixed::Scale;
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, pix_round, wrap};
 use crate::fixed_list::FixedList;
 use crate::outline::{Outline, OutlinePoint};
@@ -218,14 +219,12 @@ impl Metrics {
         }
     }
 
-    /// The 16.16 horizontal scale of the scaled metrics.
-    pub(super) fn x_scale(&self) -> i64 {
-        self.axis[Dimension::Horizontal.index()].scale
-    }
-
-    /// The 16.16 vertical scale of the scaled metrics.
-    pub(super) fn y_scale(&self) -> i64 {
-        self.axis[Dimension::Vertical.index()].scale
+    /// The scaled metrics' 16.16 factors.
+    pub(super) fn scales(&self) -> Scale {
+        Scale {
+            x: self.axis[Dimension::Horizontal.index()].scale,
+            y: self.axis[Dimension::Vertical.index()].scale,
+        }
     }
 
     pub(super) const fn digits_have_same_width(&self) -> bool {

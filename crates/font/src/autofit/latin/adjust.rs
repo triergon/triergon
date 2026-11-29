@@ -116,7 +116,7 @@ pub(super) fn prepare(
             accent_height_limit = match (small, capital) {
                 ((Some(top), Some(bottom)), _) => wrap(2 * (top.shoot.cur - bottom.shoot.cur)) / 3,
                 (_, (Some(top), Some(bottom))) => wrap(top.shoot.cur - bottom.shoot.cur) / 2,
-                _ => mul_fix(i64::from(metrics.units_per_em) * 4 / 10, metrics.y_scale()),
+                _ => mul_fix(i64::from(metrics.units_per_em) * 4 / 10, metrics.scales().y),
             };
         }
     }

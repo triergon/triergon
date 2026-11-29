@@ -110,12 +110,14 @@ impl Hinter {
     /// to 32 bits, as the CJK metrics keep them, or the latin metrics' with
     /// the vertical scale fitted to the x height.
     fn scales(&self, scaler: Scaler) -> Scale {
-        let (x, y) = match self {
-            Self::Latin(metrics) => (metrics.x_scale(), metrics.y_scale()),
-            Self::Cjk(metrics) => (metrics.x_scale(), metrics.y_scale()),
-            Self::Dummy | Self::Indic => (wrap(scaler.x_scale), wrap(scaler.y_scale)),
-        };
-        Scale { x, y }
+        match self {
+            Self::Latin(metrics) => metrics.scales(),
+            Self::Cjk(metrics) => metrics.scales(),
+            Self::Dummy | Self::Indic => Scale {
+                x: wrap(scaler.x_scale),
+                y: wrap(scaler.y_scale),
+            },
+        }
     }
 
     /// Whether the style's metrics found its digits to share one advance:
