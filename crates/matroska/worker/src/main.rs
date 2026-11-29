@@ -1,7 +1,10 @@
-//! Differential worker for matroska views.
+//! Comparison worker for Matroska views.
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), no_main)]
 
+#[cfg(test)]
+#[path = "../../tests/support/ebml.rs"]
+mod ebml_kit;
 mod extensions;
 mod metadata;
 mod side_data;
@@ -17,7 +20,7 @@ const OPERATIONS: &[(&str, Prepare)] = &[
     ("mkv-metadata-", metadata::operation),
 ];
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, allow(dead_code, reason = "the test harness supplies main"))]
 fn worker_main() -> std::process::ExitCode {
     serve(std::env::args_os(), OPERATIONS)
 }

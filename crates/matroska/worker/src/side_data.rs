@@ -91,6 +91,7 @@ impl<'a> Input<'a> {
                     self.pending = Some(event);
                     break;
                 }
+                Step::End(_) if !self.reader.tracks().is_empty() => return Ok(()),
                 Step::End(_) => return Err(Error::Truncated),
                 _ => (),
             }
@@ -236,12 +237,19 @@ fn side_data(
         .reader
         .configuration()
         .ok_or(Error::Invalid("missing configuration"))?;
-    let extensions = (0..configuration.tracks().len())
+    let mut extensions = (0..configuration.tracks().len())
         .map(|index| track_extensions(configuration, index, &input.cancel))
         .collect::<triergon_matroska::Result<Vec<_>>>()?;
     while let Some(event) = input.next()? {
-        let Event::Packet(packet) = event else {
-            continue;
+        let packet = match event {
+            Event::Configuration(configuration) => {
+                for track in extensions.len()..configuration.tracks().len() {
+                    extensions.push(track_extensions(&configuration, track, &input.cancel)?);
+                }
+                continue;
+            }
+            Event::Packet(packet) => packet,
+            _ => continue,
         };
         let track = packet.packet.track;
         rows.record(1, &[track as u64], &[])?;
@@ -378,5 +386,40 @@ pub(super) fn operation<'a>(
             })
         }
         _ => Err(format!("invalid {prefix} arguments")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ebml_kit::{cluster, element, mkv, simple, track};
+
+    const TRACKS: u64 = 0x1654_ae6b;
+
+    fn tracks(number: u64) -> Vec<u8> {
+        element(TRACKS, &track(number, 1, &[]))
+    }
+
+    #[test]
+    fn metadata_only_input_opens_with_its_tracks() {
+        let bytes = mkv(&tracks(1));
+        let mut input = Input::new(&bytes, false).unwrap();
+        input.open().unwrap();
+        assert_eq!(input.reader.tracks().len(), 1);
+        assert!(input.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn side_data_views_follow_tracks_added_after_opening() {
+        let media = |number| cluster(0, simple(number, 0, 0x80, &[number]));
+        let bytes = mkv(&[tracks(1), media(1), tracks(2), media(2)].concat());
+        let mut work = Totals::default();
+        let mut trace = Vec::new();
+        let mut rows = Rows {
+            work: &mut work,
+            trace: Some(&mut trace),
+        };
+        side_data(&bytes, BlockAdditionContainer::Matroska, &mut rows).unwrap();
+        assert_eq!(trace, b"1 0\n1 1\n");
     }
 }
