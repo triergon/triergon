@@ -190,6 +190,20 @@ impl<T: Copy + Default, const N: usize> Stack<T, N> {
         self.len
     }
 
+    /// Rotates the top `count` operands upward by `shift`.
+    pub(crate) fn roll(&mut self, count: i32, shift: i32) -> Result<()> {
+        if count < 2 {
+            return Ok(());
+        }
+        let start = self
+            .len
+            .checked_sub(count as usize)
+            .ok_or(Error::Invalid("charstring roll"))?;
+        let rotation = i64::from(shift).rem_euclid(i64::from(count)) as usize;
+        self.values[start..self.len].rotate_right(rotation);
+        Ok(())
+    }
+
     /// Replaces the top `count × (1 + regions)` operands with `count` values:
     /// each default `mix`ed with its `regions` deltas.
     pub(crate) fn blend(

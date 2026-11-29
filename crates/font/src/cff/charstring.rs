@@ -890,33 +890,8 @@ fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<
         Op::Roll => {
             let shift = stack.pop()?.rounded_integer();
             let count = stack.pop()?.rounded_integer();
-            roll(stack, count, shift)?;
+            stack.roll(count, shift)?;
         }
-    }
-    Ok(())
-}
-
-/// `roll`: rotates the top `count` operands upward by `shift`.
-fn roll<const N: usize>(stack: &mut Stack<Number, N>, count: i32, shift: i32) -> Result<()> {
-    let Ok(count) = usize::try_from(count) else {
-        return Ok(());
-    };
-    if count < 2 {
-        return Ok(());
-    }
-    let len = stack.len();
-    if count > len {
-        return Err(Error::Invalid("charstring roll"));
-    }
-    let mut values = [ZERO; CFF2_OPERANDS];
-    values[..count].copy_from_slice(&stack.as_slice()[len - count..]);
-    let rotation = (i64::from(shift).rem_euclid(count as i64)) as usize;
-    values[..count].rotate_right(rotation);
-    for _ in 0..count {
-        stack.pop()?;
-    }
-    for &v in &values[..count] {
-        stack.push(v)?;
     }
     Ok(())
 }
