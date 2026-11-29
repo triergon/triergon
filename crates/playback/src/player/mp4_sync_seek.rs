@@ -294,10 +294,7 @@ impl Mp4SyncSeekJob<'_> {
         }
         self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
         if self.scanned > self.request.maximum_scanned_rows {
-            return Err(Error::Limit {
-                requested: self.scanned,
-                maximum: self.request.maximum_scanned_rows,
-            });
+            return Err(Error::Policy("MP4 source seek scan row count"));
         }
         Ok(true)
     }

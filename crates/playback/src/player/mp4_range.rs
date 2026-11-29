@@ -303,7 +303,7 @@ pub struct Mp4RangeSeekJob<'a> {
 
 impl<'a> Mp4RangeSeekJob<'a> {
     /// Plans within `work`, and returns whether the plan is complete. A failure is
-    /// final; it is `Limit` when the seek would replay more samples than its limits
+    /// final; it is `Policy` when the seek would replay more samples than its limits
     /// allow.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         let result = self.poll_inner(work, cancel);
@@ -343,11 +343,7 @@ impl<'a> Mp4RangeSeekJob<'a> {
                             count.checked_add(anchor.occurrence).ok_or(Error::Overflow)
                         })?;
                         if skipped > maximum_skipped {
-                            return Err(Error::Limit {
-                                requested: usize::try_from(skipped).map_err(|_| Error::Overflow)?,
-                                maximum: usize::try_from(maximum_skipped)
-                                    .map_err(|_| Error::Overflow)?,
-                            });
+                            return Err(Error::Policy("MP4 seek replay occurrence count"));
                         }
                         (
                             seed.resume_checked_replay(plan.anchors())?,

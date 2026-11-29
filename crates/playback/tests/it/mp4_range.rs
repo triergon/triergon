@@ -868,10 +868,7 @@ fn range_media_projection_keeps_packets_and_both_seek_paths() {
                 timestamp: 26_880,
                 limits,
             }),
-            Err(C::Limit {
-                requested: 4,
-                maximum: 2,
-            })
+            Err(C::Policy("MP4 seek track count"))
         ));
     };
     require_source_track_limit(&player);

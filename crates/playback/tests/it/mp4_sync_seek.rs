@@ -214,12 +214,12 @@ fn indexed_mp4_seek_keeps_selected_subtitle_prefix_and_only_late_video() {
         .unwrap();
     assert!(matches!(
         limited.poll(&mut WorkBudget::new(3), &off()),
-        Err(C::Limit {
-            requested: 3,
-            maximum: 2
-        })
+        Err(C::Policy("MP4 source seek scan row count"))
     ));
-    assert!(matches!(limited.finish(), Err(C::Limit { .. })));
+    assert!(matches!(
+        limited.finish(),
+        Err(C::Policy("MP4 source seek scan row count"))
+    ));
     assert!(p.current(before.last().unwrap()));
     let mut job = p.prepare_mp4_sync_seek(request, selection).unwrap();
     bounded("MP4 plan", || job.poll(&mut WorkBudget::new(1), &off())).unwrap();

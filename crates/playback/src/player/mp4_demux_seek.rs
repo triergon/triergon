@@ -265,10 +265,7 @@ pub(super) fn demux_global_seek<'a>(
     let tracks = movie.tracks();
     let maximum = request.limits.index.packets.max_tracks.min(MAXIMUM_TRACKS);
     if tracks.len() > maximum {
-        return Err(Error::Limit {
-            requested: tracks.len(),
-            maximum,
-        });
+        return Err(Error::Policy("MP4 seek track count"));
     }
     let mut demux_tracks = BudgetVec::new(movie.pool());
     demux_tracks.try_reserve_exact(tracks.len())?;
@@ -402,11 +399,7 @@ impl Mp4DemuxSeekJob<'_> {
                 return Ok(None);
             }
             if scan.row as u64 >= request.limits.index.max_entries {
-                return Err(Error::Limit {
-                    requested: scan.row.saturating_add(1),
-                    maximum: usize::try_from(request.limits.index.max_entries)
-                        .map_err(|_| Error::Overflow)?,
-                });
+                return Err(Error::Policy("MP4 seek index row count"));
             }
             let row = rows.get(scan.row).ok_or(Error::Invalid(
                 "demux seek occurrence absent from playback plan",

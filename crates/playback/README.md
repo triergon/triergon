@@ -215,7 +215,9 @@ needs no Cues.
 
 **MP4.** Indexed packets share immutable track metadata. The track limit must
 be between one and `MAXIMUM_TRACKS`. The index returns `Error::Policy` when the
-movie exceeds its configured track or media-extent count. A complete sample in a
+movie exceeds its configured track or media-extent count. Seek jobs report
+configured track, index row, replay occurrence and scan row limits as
+`Error::Policy`. A complete sample in a
 shared input window can retain that window as its payload.
 When the movie declares its duration, the range player checks source ranges and
 packet projections before merging the tracks for delivery.
