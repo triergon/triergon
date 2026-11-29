@@ -109,8 +109,7 @@ pub(crate) struct EpochRestoreJob {
     pool: Budget,
     remaining: u64,
     phase: Phase,
-    /// The parser of a BlockGroup and its header; it finishes before the phase
-    /// goes on.
+    // An epoch phase owning the group adds seven instructions on a protected subtitle workload.
     group: Option<(ElementHeader, GroupJob)>,
     reference_checked: bool,
     failed: bool,

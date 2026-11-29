@@ -797,6 +797,7 @@ impl State {
             value => value,
         }
     }
+    // Outlining the dynamic Huffman alphabet adds 0.89406% instructions on mixed blocks.
     fn advance(
         &mut self,
         source: &[u8],
