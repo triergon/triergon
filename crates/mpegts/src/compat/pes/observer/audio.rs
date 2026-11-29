@@ -1,7 +1,7 @@
 //! Admission of finite private-audio PES in the compatible demux.
 use super::{DemuxObserver, DemuxScope};
+use crate::ParseLimits;
 use crate::pes::stream_id;
-use crate::{ParseLimits, checked_pid};
 use triergon_core::{Budget, Error, Result};
 
 pub use crate::psi::{PrivateAudioCarriage, PrivateAudioDescriptors};
@@ -47,13 +47,7 @@ impl DemuxObserver {
         limits: ParseLimits,
         observe: impl FnOnce() -> Result<PrivateAudioCarriage>,
     ) -> Result<Self> {
-        if scope.program == 0 {
-            return Err(Error::Invalid(
-                "PES observer requires a nonzero program number",
-            ));
-        }
-        checked_pid(scope.pid)?;
-        limits.validate()?;
+        scope.validate(limits)?;
         if scope.stream_type != carriage.stream_type() {
             return Err(Error::Invalid(
                 "selected private audio carriage disagrees with the PMT",
@@ -69,7 +63,7 @@ impl DemuxObserver {
                 "selected private audio carriage disagrees with the PMT",
             ));
         }
-        let mut observer = Self::admitted(scope, budget, limits)?;
+        let mut observer = Self::admitted(scope, budget, limits);
         observer.private_audio = Some(carriage);
         Ok(observer)
     }

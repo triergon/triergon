@@ -53,6 +53,18 @@ pub struct DemuxScope {
     pub epochs: SourceEpochs,
 }
 
+impl DemuxScope {
+    fn validate(self, limits: ParseLimits) -> Result<()> {
+        if self.program == 0 {
+            return Err(Error::Invalid(
+                "PES observer requires a nonzero program number",
+            ));
+        }
+        checked_pid(self.pid)?;
+        limits.validate().map(|_| ())
+    }
+}
+
 /// A carriage `DemuxObserver::new_registered` cuts: one PMT stream type with one PES
 /// stream ID. It names the PES carriage only; the payload is not parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,13 +509,7 @@ impl DemuxObserver {
         budget: Budget,
         limits: ParseLimits,
     ) -> Result<Self> {
-        if scope.program == 0 {
-            return Err(Error::Invalid(
-                "PES observer requires a nonzero program number",
-            ));
-        }
-        checked_pid(scope.pid)?;
-        limits.validate()?;
+        scope.validate(limits)?;
         let (stream_type, stream_id) = carriage.signature();
         if scope.stream_type != stream_type {
             return Err(Error::Invalid(
@@ -515,11 +521,11 @@ impl DemuxObserver {
                 "PES stream ID is unsupported for the registered carriage",
             ));
         }
-        Self::admitted(scope, budget, limits)
+        Ok(Self::admitted(scope, budget, limits))
     }
 
-    fn admitted(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Result<Self> {
-        Ok(Self {
+    fn admitted(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Self {
+        Self {
             scope,
             private_audio: None,
             demux_input: None,
@@ -550,7 +556,7 @@ impl DemuxObserver {
             growth: None,
             emission: None,
             fault: None,
-        })
+        }
     }
     /// Binds the observer to the cursor `context` was read from, once and before any carrier;
     /// every later push and poll then names that cursor ([`Self::push_with_input`],

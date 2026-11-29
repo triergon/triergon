@@ -4,7 +4,7 @@
 use super::{DemuxObserver, DemuxScope};
 use crate::pes::stream_id;
 use crate::psi::{DescriptorNamespace, Descriptors, descriptor_tag, stream_type};
-use crate::{ParseLimits, checked_pid, limit};
+use crate::{ParseLimits, limit};
 use triergon_core::{Budget, Error, Result};
 
 /// The PMT descriptor loops of a DVB subtitle stream.
@@ -23,13 +23,7 @@ fn preflight(
     source: DvbSubtitlesDescriptors<'_>,
     limits: ParseLimits,
 ) -> Result<()> {
-    if scope.program == 0 {
-        return Err(Error::Invalid(
-            "PES observer requires a nonzero program number",
-        ));
-    }
-    checked_pid(scope.pid)?;
-    limits.validate()?;
+    scope.validate(limits)?;
     if scope.stream_type != stream_type::PES_PRIVATE_DATA
         || scope.stream_id != stream_id::PRIVATE_STREAM_1
     {
@@ -101,7 +95,7 @@ impl DemuxObserver {
         limits: ParseLimits,
     ) -> Result<Self> {
         preflight(scope, namespace, descriptors, limits)?;
-        let mut observer = Self::admitted(scope, budget, limits)?;
+        let mut observer = Self::admitted(scope, budget, limits);
         observer.payload_format = super::PayloadFormat::Dvb;
         Ok(observer)
     }
