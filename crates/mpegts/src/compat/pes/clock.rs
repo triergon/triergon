@@ -90,6 +90,7 @@ fn initial_interval(reference: u64) -> ClockOrigin {
     }
 }
 
+// Requiring a concrete timestamp interval exceeds main by 11,475 instructions on the first H.264 subtitle source scan.
 fn representative(raw: Option<u64>, origin: Option<ClockOrigin>) -> Result<Option<i128>> {
     let Some(raw) = raw else {
         return Ok(None);
