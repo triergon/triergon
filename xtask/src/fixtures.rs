@@ -1,5 +1,6 @@
 //! Shared rows and fixture encoding for authored comparison corpora.
 
+pub(crate) mod font_probe;
 pub(crate) mod font_store;
 
 use std::collections::{BTreeMap, BTreeSet};

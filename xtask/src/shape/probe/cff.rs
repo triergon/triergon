@@ -294,23 +294,26 @@ impl Description {
         } else {
             (*b"CFF ", self.cff_table())
         };
-        sfnt(vec![
-            (*b"head", head(self.units_per_em)),
-            (*b"hhea", hhea(glyphs, self.units_per_em)),
-            (*b"maxp", maxp(glyphs)),
-            (*b"OS/2", os2(self.units_per_em)),
-            (
-                *b"hmtx",
-                self.glyphs
-                    .iter()
-                    .flat_map(|g| u16s(&[g.advance, 0]))
-                    .collect(),
-            ),
-            (*b"cmap", cmap()),
-            (*b"name", name()),
-            (*b"post", post()),
-            outlines,
-        ])
+        crate::fixtures::font_probe::sfnt(
+            *b"OTTO",
+            vec![
+                (*b"head", head(self.units_per_em)),
+                (*b"hhea", hhea(glyphs, self.units_per_em)),
+                (*b"maxp", maxp(glyphs)),
+                (*b"OS/2", os2(self.units_per_em)),
+                (
+                    *b"hmtx",
+                    self.glyphs
+                        .iter()
+                        .flat_map(|g| u16s(&[g.advance, 0]))
+                        .collect(),
+                ),
+                (*b"cmap", cmap()),
+                (*b"name", name()),
+                (*b"post", post()),
+                outlines,
+            ],
+        )
     }
 
     fn cid_keyed(&self) -> bool {
@@ -945,51 +948,6 @@ fn post() -> Vec<u8> {
     t.extend(u16s(&[(-100_i16) as u16, 50]));
     t.extend([0; 20]); // isFixedPitch, memory hints
     t
-}
-
-/// The font file: the table directory, then each table padded to four bytes,
-/// with every checksum and `head`'s checksum adjustment.
-fn sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
-    tables.sort_by_key(|t| t.0);
-    let count = tables.len();
-    let search = 1_usize << count.ilog2();
-    let mut out = b"OTTO".to_vec();
-    out.extend(u16s(&[
-        count as u16,
-        (16 * search) as u16,
-        count.ilog2() as u16,
-        (16 * (count - search)) as u16,
-    ]));
-    let mut offset = 12 + 16 * count;
-    let mut head_at = None;
-    for (tag, data) in &tables {
-        if tag == b"head" {
-            head_at = Some(offset);
-        }
-        out.extend(tag);
-        out.extend(checksum(data).to_be_bytes());
-        out.extend((offset as u32).to_be_bytes());
-        out.extend((data.len() as u32).to_be_bytes());
-        offset += data.len().next_multiple_of(4);
-    }
-    for (_, data) in &tables {
-        out.extend(data);
-        out.resize(out.len().next_multiple_of(4), 0);
-    }
-    if let Some(at) = head_at {
-        let adjustment = 0xB1B0_AFBA_u32.wrapping_sub(checksum(&out));
-        out[at + 8..at + 12].copy_from_slice(&adjustment.to_be_bytes());
-    }
-    out
-}
-
-/// The sum of the big-endian 32-bit words of `data`, zero padded.
-fn checksum(data: &[u8]) -> u32 {
-    data.chunks(4).fold(0_u32, |sum, chunk| {
-        let mut word = [0; 4];
-        word[..chunk.len()].copy_from_slice(chunk);
-        sum.wrapping_add(u32::from_be_bytes(word))
-    })
 }
 
 #[cfg(test)]

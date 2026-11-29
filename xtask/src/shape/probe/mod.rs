@@ -11,10 +11,9 @@
 mod cff;
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::Path;
 
-use crate::process::{Stop, run_text};
+use crate::fixtures::font_probe::{differences, options, run_dump};
 use cff::Description;
 
 pub(super) const ASSEMBLE_USAGE: &str = "usage: cargo xtask shape assemble DESCRIPTION OUTPUT
@@ -32,9 +31,6 @@ pub(super) const PROBE_USAGE: &str =
   probe's recorded .dump, which --record rewrites (record on 32-bit ARMv7); the
   candidate must match the reference. Fails on any difference.";
 
-/// The longest a worker may take to measure one probe face.
-const TIMEOUT: Duration = Duration::from_secs(60);
-
 pub(super) fn assemble_command(args: &[String]) -> Result<(), String> {
     let [description, output] = args else {
         return Err(ASSEMBLE_USAGE.into());
@@ -44,59 +40,8 @@ pub(super) fn assemble_command(args: &[String]) -> Result<(), String> {
     fs::write(output, font.build()).map_err(|e| format!("{output}: {e}"))
 }
 
-struct Options {
-    reference: String,
-    candidate: Option<String>,
-    record: bool,
-    output: PathBuf,
-    probes: Vec<PathBuf>,
-}
-
-fn options(root: &Path, args: &[String]) -> Result<Options, String> {
-    let mut o = Options {
-        reference: String::new(),
-        candidate: None,
-        record: false,
-        output: root.join("target/shape-probes"),
-        probes: Vec::new(),
-    };
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let mut value = || args.next().cloned().ok_or_else(|| PROBE_USAGE.to_owned());
-        match arg.as_str() {
-            "--reference" => o.reference = value()?,
-            "--candidate" => o.candidate = Some(value()?),
-            "--output" => o.output = PathBuf::from(value()?),
-            "--record" => o.record = true,
-            flag if flag.starts_with("--") => return Err(PROBE_USAGE.into()),
-            path => o.probes.extend(probe_files(Path::new(path))?),
-        }
-    }
-    if o.reference.is_empty() || o.probes.is_empty() {
-        return Err(PROBE_USAGE.into());
-    }
-    Ok(o)
-}
-
-/// A probe file, or the `.probe` files of a directory in name order.
-fn probe_files(path: &Path) -> Result<Vec<PathBuf>, String> {
-    if !path.is_dir() {
-        return Ok(vec![path.to_path_buf()]);
-    }
-    let entries = fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut files = Vec::new();
-    for entry in entries {
-        let file = entry.map_err(|e| e.to_string())?.path();
-        if file.extension().is_some_and(|e| e == "probe") {
-            files.push(file);
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
 pub(super) fn probe_command(root: &Path, args: &[String]) -> Result<(), String> {
-    let o = options(root, args)?;
+    let o = options(args, PROBE_USAGE, root.join("target/shape-probes"), None)?;
     fs::create_dir_all(&o.output).map_err(|e| format!("{}: {e}", o.output.display()))?;
     let mut failed = Vec::new();
     for probe in &o.probes {
@@ -153,40 +98,11 @@ fn dump(worker: &str, font: &Path) -> Result<String, String> {
         "extents-dump".to_owned(),
         font.display().to_string(),
     ];
-    match run_text(&argv, TIMEOUT) {
-        Ok(done) if done.code == 0 => Ok(done.stdout),
-        Ok(done) => Ok(format!(
-            "{}exit {} {}\n",
-            done.stdout,
-            done.code,
-            crate::fonts::probe::first_error(&done.stderr, font)
-        )),
-        Err(Stop::Timeout(_)) => Err(format!(
-            "{worker}: {} timed out after {TIMEOUT:?}",
-            font.display()
-        )),
-        Err(Stop::Fatal(message)) => Err(format!("{worker}: {message}")),
-    }
+    run_dump(worker, font, &argv)
 }
 
-/// The lines in which `actual` differs from `expected`.
 fn compare(expected_name: &str, expected: &str, actual: &str) -> Vec<String> {
-    let (a, b): (Vec<&str>, Vec<&str>) = (expected.lines().collect(), actual.lines().collect());
-    let width = expected_name.len();
-    let mut out = Vec::new();
-    for i in 0..a.len().max(b.len()) {
-        match (a.get(i), b.get(i)) {
-            (Some(x), Some(y)) if x == y => {}
-            (Some(x), Some(y)) => {
-                out.push(format!("{expected_name}: {x}"));
-                out.push(format!("{:width$}  {y}", "got"));
-            }
-            (Some(x), None) => out.push(format!("missing: {x}")),
-            (None, Some(y)) => out.push(format!("extra: {y}")),
-            (None, None) => {}
-        }
-    }
-    out
+    differences(expected_name, expected, actual, |_, _| None)
 }
 
 #[cfg(test)]

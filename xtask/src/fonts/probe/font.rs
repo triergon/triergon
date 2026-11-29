@@ -391,7 +391,7 @@ impl Description {
             }
             tables.push((*b"gasp", gasp));
         }
-        Ok(sfnt(tables))
+        Ok(crate::fixtures::font_probe::sfnt([0, 1, 0, 0], tables))
     }
 
     /// A glyph's points in font units, its components placed (rounded to
@@ -767,55 +767,6 @@ fn post((position, thickness): (i16, i16)) -> Vec<u8> {
     t
 }
 
-/// The font file: the table directory, then each table padded to four bytes,
-/// with every checksum and `head`'s checksum adjustment.
-fn sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
-    tables.sort_by_key(|t| t.0);
-    let count = tables.len();
-    let mut search = 1_usize;
-    let mut selector = 0_u16;
-    while search * 2 <= count {
-        search *= 2;
-        selector += 1;
-    }
-    let mut out = Vec::new();
-    out.extend(0x0001_0000_u32.to_be_bytes());
-    out.extend((count as u16).to_be_bytes());
-    out.extend(((16 * search) as u16).to_be_bytes());
-    out.extend(selector.to_be_bytes());
-    out.extend(((16 * (count - search)) as u16).to_be_bytes());
-    let mut offset = 12 + 16 * count;
-    let mut head_at = None;
-    for (tag, data) in &tables {
-        if tag == b"head" {
-            head_at = Some(offset);
-        }
-        out.extend(tag);
-        out.extend(checksum(data).to_be_bytes());
-        out.extend((offset as u32).to_be_bytes());
-        out.extend((data.len() as u32).to_be_bytes());
-        offset += data.len().next_multiple_of(4);
-    }
-    for (_, data) in &tables {
-        out.extend(data);
-        out.resize(out.len().next_multiple_of(4), 0);
-    }
-    if let Some(at) = head_at {
-        let adjustment = 0xB1B0_AFBA_u32.wrapping_sub(checksum(&out));
-        out[at + 8..at + 12].copy_from_slice(&adjustment.to_be_bytes());
-    }
-    out
-}
-
-/// The sum of the big-endian 32-bit words of `data`, zero padded.
-fn checksum(data: &[u8]) -> u32 {
-    data.chunks(4).fold(0_u32, |sum, chunk| {
-        let mut word = [0; 4];
-        word[..chunk.len()].copy_from_slice(chunk);
-        sum.wrapping_add(u32::from_be_bytes(word))
-    })
-}
-
 fn numbers<T: TryFrom<i32>>(args: &[&str]) -> Result<Vec<T>, String> {
     args.iter()
         .map(|a| number(a).and_then(|n| T::try_from(n).map_err(|_| format!("{a} is out of range"))))
@@ -978,7 +929,8 @@ fn component(text: &str) -> Result<Component, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Description, checksum};
+    use super::Description;
+    use crate::fixtures::font_probe::checksum;
 
     fn u16_at(data: &[u8], at: usize) -> u16 {
         u16::from_be_bytes([data[at], data[at + 1]])

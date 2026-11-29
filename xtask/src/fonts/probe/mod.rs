@@ -16,9 +16,8 @@ mod font;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use crate::process::{Stop, run_text};
+use crate::fixtures::font_probe::{differences, options, run_dump};
 use font::Description;
 
 pub(super) const ASSEMBLE_USAGE: &str =
@@ -42,9 +41,6 @@ pub(super) const PROBE_USAGE: &str =
   (record on 32-bit ARMv7); the candidate must match the reference. Fails on any
   difference. Probes that take parts of corpus fonts find them in --fonts
   (default .research/fonts/files).";
-
-/// The longest a worker may take to load one probe face.
-const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) fn assemble_command(root: &Path, args: &[String]) -> Result<(), String> {
     let (embed, args) = match args {
@@ -91,62 +87,13 @@ fn embedded(name: &str, font: &[u8]) -> Result<String, String> {
     Ok(out)
 }
 
-struct Options {
-    reference: String,
-    candidate: Option<String>,
-    record: bool,
-    output: PathBuf,
-    fonts: PathBuf,
-    probes: Vec<PathBuf>,
-}
-
-fn options(root: &Path, args: &[String]) -> Result<Options, String> {
-    let mut o = Options {
-        reference: String::new(),
-        candidate: None,
-        record: false,
-        output: root.join("target/probes"),
-        fonts: root.join(super::CORPUS_FILES),
-        probes: Vec::new(),
-    };
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let mut value = || args.next().cloned().ok_or_else(|| PROBE_USAGE.to_owned());
-        match arg.as_str() {
-            "--reference" => o.reference = value()?,
-            "--candidate" => o.candidate = Some(value()?),
-            "--output" => o.output = PathBuf::from(value()?),
-            "--fonts" => o.fonts = PathBuf::from(value()?),
-            "--record" => o.record = true,
-            flag if flag.starts_with("--") => return Err(PROBE_USAGE.into()),
-            path => o.probes.extend(probe_files(Path::new(path))?),
-        }
-    }
-    if o.reference.is_empty() || o.probes.is_empty() {
-        return Err(PROBE_USAGE.into());
-    }
-    Ok(o)
-}
-
-/// A probe file, or the `.probe` files of a directory in name order.
-fn probe_files(path: &Path) -> Result<Vec<PathBuf>, String> {
-    if !path.is_dir() {
-        return Ok(vec![path.to_path_buf()]);
-    }
-    let entries = fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut files = Vec::new();
-    for entry in entries {
-        let file = entry.map_err(|e| e.to_string())?.path();
-        if file.extension().is_some_and(|e| e == "probe") {
-            files.push(file);
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
 pub(super) fn probe_command(root: &Path, args: &[String]) -> Result<(), String> {
-    let o = options(root, args)?;
+    let o = options(
+        args,
+        PROBE_USAGE,
+        root.join("target/probes"),
+        Some(root.join(super::CORPUS_FILES)),
+    )?;
     fs::create_dir_all(&o.output).map_err(|e| format!("{}: {e}", o.output.display()))?;
     let mut failed = Vec::new();
     for probe in &o.probes {
@@ -157,7 +104,7 @@ pub(super) fn probe_command(root: &Path, args: &[String]) -> Result<(), String> 
         let text = fs::read_to_string(probe).map_err(|e| format!("{}: {e}", probe.display()))?;
         let mut description = Description::parse(&text).map_err(|e| format!("{name}: {e}"))?;
         description
-            .borrow_parts(&o.fonts)
+            .borrow_parts(o.fonts.as_deref().expect("font probe corpus"))
             .map_err(|e| format!("{name}: {e}"))?;
         let font_path = o.output.join(format!("{name}.ttf"));
         let font = description.build().map_err(|e| format!("{name}: {e}"))?;
@@ -243,17 +190,6 @@ fn dump(worker: &str, font: &Path, description: &Description) -> Result<String, 
     Ok(out)
 }
 
-/// The first line a worker wrote to `stderr`, with the path of the assembled
-/// `font` (under the run's output directory) given as its file name, so
-/// records compare wherever they were made.
-pub(crate) fn first_error(stderr: &str, font: &Path) -> String {
-    let line = stderr.lines().next().unwrap_or("").trim();
-    match font.file_name() {
-        Some(name) => line.replace(&font.display().to_string(), &name.to_string_lossy()),
-        None => line.to_owned(),
-    }
-}
-
 /// One worker run: `font-sized-dump FONT MODE HEIGHTS`, appended to `out`.
 fn load(
     worker: &str,
@@ -269,49 +205,16 @@ fn load(
         mode.to_owned(),
         heights.to_owned(),
     ];
-    match run_text(&argv, TIMEOUT) {
-        Ok(done) if done.code == 0 => out.push_str(&done.stdout),
-        Ok(done) => {
-            out.push_str(&done.stdout);
-            out.push_str(&format!(
-                "exit {} {}\n",
-                done.code,
-                first_error(&done.stderr, font)
-            ));
-        }
-        Err(Stop::Timeout(_)) => {
-            return Err(format!(
-                "{worker}: {} timed out after {TIMEOUT:?}",
-                font.display()
-            ));
-        }
-        Err(Stop::Fatal(message)) => return Err(format!("{worker}: {message}")),
-    }
+    out.push_str(&run_dump(worker, font, &argv)?);
     Ok(())
 }
 
 /// The lines in which `actual` differs from `expected`; for two records of
 /// the same kind, also the values that differ, by position.
 fn compare(expected_name: &str, expected: &str, actual: &str) -> Vec<String> {
-    let (a, b): (Vec<&str>, Vec<&str>) = (expected.lines().collect(), actual.lines().collect());
-    let width = expected_name.len();
-    let mut out = Vec::new();
-    for i in 0..a.len().max(b.len()) {
-        match (a.get(i), b.get(i)) {
-            (Some(x), Some(y)) if x == y => {}
-            (Some(x), Some(y)) => {
-                out.push(format!("{expected_name}: {x}"));
-                out.push(format!("{:width$}  {y}", "got"));
-                if x.split(' ').next() == y.split(' ').next() {
-                    out.push(format!("{:width$}  {}", "", value_differences(x, y)));
-                }
-            }
-            (Some(x), None) => out.push(format!("missing: {x}")),
-            (None, Some(y)) => out.push(format!("extra: {y}")),
-            (None, None) => {}
-        }
-    }
-    out
+    differences(expected_name, expected, actual, |a, b| {
+        (a.split(' ').next() == b.split(' ').next()).then(|| value_differences(a, b))
+    })
 }
 
 /// The positions and values where two dump lines differ, word by word.
