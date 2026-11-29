@@ -139,7 +139,9 @@ between spacings is invalid. `SelectedInput` replays the prefix before
 reading more.
 `probe::PlaybackProbe` also detects AVC and HEVC Annex B. It checks container
 signatures first, then scans the same retained prefix for raw video. Both
-handoffs replay the prefix and continue from the original source.
+handoffs replay the prefix and continue from the original source. Calling
+`finish` after a terminal probe failure or a successful handoff returns
+`Error::Closed`.
 
 ## Supported
 

@@ -349,7 +349,7 @@ impl<S: Source> PlaybackProbe<S> {
     pub fn finish(&mut self, raw_limits: RawAnnexBLimits) -> Result<PlaybackInput<S>> {
         let selection = self
             .driver
-            .detected()
+            .detected()?
             .ok_or(Error::Invalid("playback probe not ready"))?;
         match playback_kind(selection)? {
             PlaybackInputKind::Container(format) => {

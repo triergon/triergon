@@ -2,11 +2,12 @@ use crate::support::players::*;
 use crate::support::*;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error as C, InputCursor, SourceCapabilities, Step, WorkBudget};
+use triergon_framing::nal::RawAnnexBLimits;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
 use triergon_playback::{
     SourceOwner,
     mp4::{Mp4Open, OpenLimits},
-    probe::{Probe, ProbeProgress, SelectedInput},
+    probe::{PlaybackProbe, Probe, ProbeProgress, SelectedInput},
     *,
 };
 
@@ -170,6 +171,31 @@ fn cancelled_opener_and_probe_cannot_later_publish_ready() {
     ));
     assert!(probe.finish().is_err());
     assert_eq!(b.used(), Budget::control_storage_bytes());
+}
+
+#[test]
+fn combined_probe_finish_distinguishes_pending_and_closed() {
+    let pool = pool();
+    let (source, _, _) = observed(&pool, b"not a movie", 7, false);
+    let mut probe = PlaybackProbe::new(
+        &pool,
+        ID,
+        SourceCapabilities {
+            length: None,
+            random_access: false,
+        },
+        64,
+        source,
+        Default::default(),
+    )
+    .unwrap();
+    let limits = RawAnnexBLimits::default();
+    assert!(matches!(probe.finish(limits), Err(C::Invalid(_))));
+    assert!(matches!(
+        probe.advance(&mut WorkBudget::new(0), &AtomicBool::new(true)),
+        Err(C::Cancelled)
+    ));
+    assert!(matches!(probe.finish(limits), Err(C::Closed)));
 }
 
 /// The format a sequential `raw` of unknown length selects, and the bytes its

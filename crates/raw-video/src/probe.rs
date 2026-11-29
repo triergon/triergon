@@ -104,7 +104,8 @@ impl<S: Source> RawVideoProbe<S> {
     }
 
     /// Replays the prefix into the selected reader. Fails with `Invalid` before
-    /// detection. Allocation pressure leaves the prefix and source retryable.
+    /// detection and `Closed` after failure or handoff. Allocation pressure
+    /// leaves the prefix and source retryable.
     pub fn finish(&mut self) -> Result<RawVideoSource<ProbeReplay<S>>> {
         self.driver.finish_raw(self.reader_limits)
     }
@@ -333,15 +334,20 @@ impl<S: Source> SignatureProbe<S> {
             })
     }
 
-    /// The selected kind, once detection has succeeded.
-    pub fn detected(&self) -> Option<InputSignature> {
-        self.detected
+    /// The selected kind, once detection has succeeded. Fails with `Closed`
+    /// after failure or handoff.
+    pub fn detected(&self) -> Result<Option<InputSignature>> {
+        if self.source.is_none() {
+            return Err(Error::Closed);
+        }
+        Ok(self.detected)
     }
 
     /// Opens a detected container at offset zero, replaying the retained prefix.
-    /// Fails with `Invalid` before container detection or `Closed` after handoff.
+    /// Fails with `Invalid` before container detection or `Closed` after failure
+    /// or handoff.
     pub fn finish_container(&mut self) -> Result<(InputCursor, ProbeReplay<S>)> {
-        if !matches!(self.detected, Some(InputSignature::Container(_))) {
+        if !matches!(self.detected()?, Some(InputSignature::Container(_))) {
             return Err(Error::Invalid("container signature not detected"));
         }
         let input = InputCursor::new(
@@ -354,17 +360,15 @@ impl<S: Source> SignatureProbe<S> {
     }
 
     /// Opens the detected raw codec from offset zero. Fails with `Invalid` before
-    /// raw detection or `Closed` after handoff. Allocation pressure keeps the source.
+    /// raw detection or `Closed` after failure or handoff. Allocation pressure
+    /// keeps the source.
     pub fn finish_raw(
         &mut self,
         limits: RawAnnexBLimits,
     ) -> Result<RawVideoSource<ProbeReplay<S>>> {
-        let Some(InputSignature::RawVideo(codec)) = self.detected else {
+        let Some(InputSignature::RawVideo(codec)) = self.detected()? else {
             return Err(Error::Invalid("raw video probe not ready"));
         };
-        if self.source.is_none() {
-            return Err(Error::Closed);
-        }
         let reader = RawAnnexBReader::new(
             self.input.budget(),
             codec,
@@ -376,9 +380,6 @@ impl<S: Source> SignatureProbe<S> {
     }
 
     fn take_replay(&mut self) -> Result<ProbeReplay<S>> {
-        if self.source.is_none() {
-            return Err(Error::Closed);
-        }
         let prefix = std::mem::replace(&mut self.prefix, BudgetVec::new(self.input.budget()));
         let prefix = match prefix.freeze() {
             Ok(prefix) => prefix,
