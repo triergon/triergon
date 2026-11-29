@@ -502,25 +502,24 @@ impl<'a> EncodedStreamJob<'a> {
         }
         loop {
             self.check(input, work, cancel)?;
-            if let Some((_, walker)) = &mut self.pending_esds {
-                let outcome = walker.poll(work);
-                match outcome {
-                    Err(Error::Limit { requested, .. }) => {
-                        return Err(Error::Limit {
-                            requested: (self.limits.max_descriptors - self.descriptors_left)
-                                as usize
-                                + requested,
-                            maximum: self.limits.max_descriptors as usize,
-                        });
-                    }
-                    Err(error) => return Err(error),
-                    Ok(false) => return Ok(CursorStatus::Yield),
-                    Ok(true) => {}
+            let mut outcome = Ok(true);
+            let configuration = self.pending_esds.take_if(|(_, walker)| {
+                outcome = walker.poll(work);
+                outcome == Ok(true)
+            });
+            match outcome {
+                Err(Error::Limit { requested, .. }) => {
+                    return Err(Error::Limit {
+                        requested: (self.limits.max_descriptors - self.descriptors_left) as usize
+                            + requested,
+                        maximum: self.limits.max_descriptors as usize,
+                    });
                 }
-                // Polling through take_if adds 1,220 instructions across playback comparisons.
-                let (raw, walker) = self.pending_esds.take().ok_or(Error::Invalid(
-                    "encoded context view configuration pending invariant",
-                ))?;
+                Err(error) => return Err(error),
+                Ok(false) => return Ok(CursorStatus::Yield),
+                Ok(true) => {}
+            }
+            if let Some((raw, walker)) = configuration {
                 if walker.dsi.is_none() {
                     return Err(Error::Unsupported(
                         "encoded AAC decoder-specific config absent",
