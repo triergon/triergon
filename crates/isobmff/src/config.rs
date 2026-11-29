@@ -141,12 +141,11 @@ impl EsdsWalk {
                         continue;
                     }
                     self.rows = self.rows.checked_add(1).ok_or(Error::Overflow)?;
-                    if self.rows > self.limit {
-                        return Err(Error::Limit {
-                            requested: self.rows as usize,
-                            maximum: self.limit as usize,
-                        });
-                    }
+                    crate::require_count(
+                        u64::from(self.rows),
+                        u64::from(self.limit),
+                        "configuration descriptor count",
+                    )?;
                     let tag = self.byte()?;
                     // ISO/IEC 14496-14 §6.7.2 gives esds one ES descriptor.
                     if self.depth == 0
@@ -545,12 +544,11 @@ impl EsdsDescriptionWalk {
                 Next::Item(raw) => {
                     self.inspected_boxes =
                         self.inspected_boxes.checked_add(1).ok_or(Error::Overflow)?;
-                    if self.inspected_boxes > self.limits.max_child_boxes {
-                        return Err(Error::Limit {
-                            requested: self.inspected_boxes as usize,
-                            maximum: self.limits.max_child_boxes as usize,
-                        });
-                    }
+                    crate::require_count(
+                        u64::from(self.inspected_boxes),
+                        u64::from(self.limits.max_child_boxes),
+                        "configuration child box count",
+                    )?;
                     if nested {
                         self.wave_fields.inspect(&raw)?;
                     }
@@ -992,10 +990,7 @@ mod aac_entry_tests {
         .unwrap();
         assert!(matches!(
             job.poll(&mut WorkBudget::new(1024), &cancel),
-            Err(Error::Limit {
-                requested: 3,
-                maximum: 2
-            })
+            Err(Error::Policy("configuration descriptor count"))
         ));
     }
 
@@ -1038,10 +1033,7 @@ mod aac_entry_tests {
         let mut job = AacConfigurationJob::new(&entry, limits).unwrap();
         assert!(matches!(
             job.poll(&mut WorkBudget::new(1024), &AtomicBool::new(false)),
-            Err(Error::Limit {
-                requested: 5,
-                maximum: 4
-            })
+            Err(Error::Policy("configuration child box count"))
         ));
     }
 }

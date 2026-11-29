@@ -302,7 +302,7 @@ fn demux_cursor_bounds_and_source_occurrence_limits_fail_before_any_packet() {
                 ..PacketLimits::default()
             },
         ),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("packet source sample count"))
     ));
     let mut cursor = PacketCursor::new(
         &budget,
@@ -353,7 +353,7 @@ fn demux_cursor_bounds_and_source_occurrence_limits_fail_before_any_packet() {
                 cursor.take_occurrence().unwrap();
                 emitted += 1;
             }
-            Err(Error::Limit { .. }) => {
+            Err(Error::Policy("packet occurrence count")) => {
                 limited = true;
                 break;
             }

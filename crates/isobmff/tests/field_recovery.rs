@@ -257,7 +257,7 @@ fn recovery_demux_index_limit_is_sticky() {
             other => panic!("{other:?}"),
         }
     };
-    assert!(matches!(err, Error::Limit { .. }));
+    assert_eq!(err, Error::Policy("MOV index entry count"));
     assert_eq!(
         c.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)),
         Err(err)

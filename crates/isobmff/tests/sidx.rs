@@ -127,6 +127,6 @@ fn sidx_limits_and_range_overflow_are_explicit_without_partial_cursor_commit() {
                 ..Limits::default()
             }
         ),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("segment index references"))
     ));
 }

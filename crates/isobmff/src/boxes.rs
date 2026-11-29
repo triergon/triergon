@@ -4,7 +4,7 @@
 //! other; its extended type stays at the start of its payload.
 //!
 //! Specification: Adobe F4V 10.1 §1.3; Apple QuickTime File Format (atoms).
-use crate::{Limits, Next, fields, policy};
+use crate::{Limits, Next, fields, require_count};
 use std::ops::Range;
 use triergon_core::{Bytes, Error, Result, WorkBudget};
 
@@ -201,7 +201,7 @@ impl BoxChildren {
         &self.parent
     }
 
-    /// The next child, for one work unit. `Error::Limit` past `max_boxes` children and
+    /// The next child, for one work unit. `Error::Policy` past `max_boxes` children and
     /// `Error::Invalid` for a child crossing the parent's end; a failed poll leaves the
     /// walk where it was.
     pub fn poll(&mut self, work: &mut WorkBudget) -> Result<Next<BoxView>> {
@@ -212,7 +212,11 @@ impl BoxChildren {
             return Ok(Next::Yield);
         }
         let next_count = self.count.checked_add(1).ok_or(Error::Overflow)?;
-        policy(next_count, self.limits.max_boxes)?;
+        require_count(
+            next_count.into(),
+            self.limits.max_boxes.into(),
+            "child boxes",
+        )?;
         let start = self
             .parent
             .header

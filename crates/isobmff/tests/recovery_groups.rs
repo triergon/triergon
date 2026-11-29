@@ -535,9 +535,6 @@ fn recovery_work_yields_cancel_is_sticky_and_run_limit_is_cumulative() {
             },
             1
         ),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("recovery mapping runs"))
     ));
 }

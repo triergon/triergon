@@ -1157,13 +1157,17 @@ fn dts_core_description_refusals_and_limits_precede_publication() {
             .is_err()
         );
     }
-    for (tag, config, limits) in [
+    for (tag, config, limits, expected) in [
         (
             b"dtsc",
             ddts,
             ConfigurationLimits {
                 max_config_bytes: 19,
                 ..Default::default()
+            },
+            Error::Limit {
+                requested: 20,
+                maximum: 19,
             },
         ),
         (
@@ -1173,6 +1177,7 @@ fn dts_core_description_refusals_and_limits_precede_publication() {
                 max_descriptors: 2,
                 ..Default::default()
             },
+            Error::Policy("configuration descriptor count"),
         ),
         (
             b"mp4a",
@@ -1181,20 +1186,21 @@ fn dts_core_description_refusals_and_limits_precede_publication() {
                 max_child_boxes: 0,
                 ..Default::default()
             },
+            Error::Policy("child boxes"),
         ),
     ] {
         let source = Source::new(
             &dts_fixture(tag, 0, &config, 48_000, 512, 384, &[(2944, 0)]),
             b"soun",
         );
-        assert!(matches!(
-            check_dts_core_description(&source.table.descriptions()[0], limits),
-            Err(Error::Limit { .. })
-        ));
-        assert!(matches!(
-            range_config(&source, *b"isom", &mut source.input(), limits),
-            Err(Error::Limit { .. })
-        ));
+        assert_eq!(
+            check_dts_core_description(&source.table.descriptions()[0], limits).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            range_config(&source, *b"isom", &mut source.input(), limits).unwrap_err(),
+            expected
+        );
     }
 }
 

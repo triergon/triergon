@@ -317,10 +317,7 @@ fn descriptor_limit_bounds_actual_nested_records() {
     let mut j = EncodedStreamJob::new(&p.header, &p.table, &i, Some(*b"isom"), limits).unwrap();
     assert_eq!(
         complete(&mut j, &mut i, 1).unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("configuration descriptor count")
     );
 }
 #[test]

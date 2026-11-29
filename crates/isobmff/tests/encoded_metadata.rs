@@ -272,10 +272,7 @@ fn outer_and_nested_extensions_share_one_total_limit() {
     .unwrap();
     assert_eq!(
         finish(&mut job, &mut i, 1).unwrap_err(),
-        Error::Limit {
-            requested: 5,
-            maximum: 4
-        }
+        Error::Policy("configuration child box count")
     );
     assert_eq!(s.table.descriptions()[0].raw().payload()[8..10], [0, 1]);
 }

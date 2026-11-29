@@ -312,7 +312,7 @@ fn occurrence_and_cumulative_source_scan_limits_are_explicit() {
                 Ok(CursorStatus::Ready) => {
                     cursor.take_occurrence().unwrap();
                 }
-                Err(Error::Limit { .. }) => break,
+                Err(Error::Policy("edit occurrence count" | "edit source sample count")) => break,
                 value => panic!("unexpected limit result: {value:?}"),
             }
         }

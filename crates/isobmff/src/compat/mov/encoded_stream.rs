@@ -414,12 +414,11 @@ impl<'a> EncodedStreamJob<'a> {
     fn inspect_box(view: DescriptionView, inspected: &mut u32, maximum: u32) -> Result<()> {
         if view != DescriptionView::Regular {
             *inspected = inspected.checked_add(1).ok_or(Error::Overflow)?;
-            if *inspected > maximum {
-                return Err(Error::Limit {
-                    requested: *inspected as usize,
-                    maximum: maximum as usize,
-                });
-            }
+            crate::require_count(
+                u64::from(*inspected),
+                u64::from(maximum),
+                "configuration child box count",
+            )?;
         }
         Ok(())
     }
@@ -515,13 +514,6 @@ impl<'a> EncodedStreamJob<'a> {
                 outcome == Ok(true)
             });
             match outcome {
-                Err(Error::Limit { requested, .. }) => {
-                    return Err(Error::Limit {
-                        requested: (self.limits.max_descriptors - self.descriptors_left) as usize
-                            + requested,
-                        maximum: self.limits.max_descriptors as usize,
-                    });
-                }
                 Err(error) => return Err(error),
                 Ok(false) => return Ok(CursorStatus::Yield),
                 Ok(true) => {}

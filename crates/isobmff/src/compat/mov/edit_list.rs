@@ -17,7 +17,7 @@ use crate::{
 };
 use triergon_core::{Error, Result, Rounding, Time, TimeBase, WorkBudget};
 
-/// Limits of an [`EditCursor`]; passing one is `Error::Limit`.
+/// Limits of an [`EditCursor`]; passing one is `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct EditLimits {
     /// Packets the cursor may emit in all.
@@ -149,15 +149,6 @@ pub(crate) struct EmitStart<'a> {
     pub(crate) limits: EditLimits,
 }
 
-fn count_limit(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
-}
 impl<'a> EditCursor<'a> {
     /// A cursor over `table` under `edits`, with the track's media time base and
     /// the movie's `mvhd` time base. `Error::Unsupported` for an empty table, an
@@ -227,11 +218,28 @@ impl<'a> EditCursor<'a> {
         }
         result
     }
+    fn count_read(&mut self) -> Result<()> {
+        self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
+        crate::require_count(
+            self.scanned,
+            self.limits.max_scanned_samples,
+            "edit source sample count",
+        )
+    }
+
+    fn count_occurrence(&mut self) -> Result<()> {
+        self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
+        crate::require_count(
+            self.generated,
+            self.limits.max_occurrences,
+            "edit occurrence count",
+        )
+    }
+
     fn scan_sample(&mut self, work: &mut WorkBudget) -> Result<Next<Sample>> {
         let step = self.scan.poll(work)?;
         if let Next::Item(sample) = &step {
-            self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-            count_limit(self.scanned, self.limits.max_scanned_samples)?;
+            self.count_read()?;
             if sample.partial_sync
                 || (sample.duration_ticks == 0 && sample.ordinal != self.table.sample_count())
             {
@@ -418,8 +426,7 @@ impl<'a> EditCursor<'a> {
             }
             work.take(1);
             let sample = self.scan.skip()?;
-            self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-            count_limit(self.scanned, self.limits.max_scanned_samples)?;
+            self.count_read()?;
             if sample.ordinal < self.first {
                 continue;
             }
@@ -437,11 +444,9 @@ impl<'a> EditCursor<'a> {
             if sample.sync && end >= i128::from(ticks.end) {
                 return Err(Error::Invalid("edit skip target past its edit"));
             }
-            self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-            count_limit(self.generated, self.limits.max_occurrences)?;
+            self.count_occurrence()?;
             if let Next::Item(_) = self.duration_scan.poll(work)? {
-                self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-                count_limit(self.scanned, self.limits.max_scanned_samples)?;
+                self.count_read()?;
             }
         }
         Ok(true)
@@ -497,8 +502,7 @@ impl<'a> EditCursor<'a> {
                             return Err(Error::Unsupported("empty edit after the first"));
                         }
                         let mut endpoint = previous.clone();
-                        self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-                        count_limit(self.generated, self.limits.max_occurrences)?;
+                        self.count_occurrence()?;
                         endpoint.sequence = self.generated;
                         endpoint.edit_ordinal = self.next_edit;
                         endpoint.duration_basis = DurationBasis::TerminalEmptyEndpointObservation;
@@ -582,8 +586,7 @@ impl<'a> EditCursor<'a> {
                                 return Ok(CursorStatus::Yield);
                             }
                             self.scan.skip()?;
-                            self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-                            count_limit(self.scanned, self.limits.max_scanned_samples)?;
+                            self.count_read()?;
                         }
                         let source = match self.scan_sample(work)? {
                             Next::Yield => return Ok(CursorStatus::Yield),
@@ -610,8 +613,7 @@ impl<'a> EditCursor<'a> {
                             };
                         let demux = self.project(&source, active)?;
                         self.staged_empty_endpoint = false;
-                        self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-                        count_limit(self.generated, self.limits.max_occurrences)?;
+                        self.count_occurrence()?;
                         EditOccurrence {
                             sequence: self.generated,
                             edit_ordinal: self.next_edit,
@@ -630,8 +632,7 @@ impl<'a> EditCursor<'a> {
                             return Ok(CursorStatus::Yield);
                         }
                         Next::Item(delta) => {
-                            self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-                            count_limit(self.scanned, self.limits.max_scanned_samples)?;
+                            self.count_read()?;
                             Some(delta)
                         }
                         Next::End => None,

@@ -824,10 +824,7 @@ fn unresolved_rates_zero_duration_and_work_limits_are_not_approximated() {
     );
     assert!(matches!(
         MovieEditLocator::new(Some(&valid), clock, time(1, 2), 1),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("movie edit count"))
     ));
     for rate in [(0, 0), (-1, 0), (1, 16384)] {
         let edits = fixture::edits(&pool, &[(1000, 0, rate.0, rate.1)]);
@@ -851,9 +848,6 @@ fn unresolved_rates_zero_duration_and_work_limits_are_not_approximated() {
             clock.media_base,
             1
         ),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("composition source sample count"))
     ));
 }

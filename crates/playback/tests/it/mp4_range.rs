@@ -610,7 +610,7 @@ fn demux_range_cursor_checks_all_extents_and_replays_after_duration_scan() {
         Ok(false) => None,
         result => Some(result),
     });
-    assert!(matches!(refusal, Some(Err(C::Limit { maximum: 1, .. }))));
+    assert_eq!(refusal, Some(Err(C::Policy("packet source sample count"))));
     drop(limited);
     let mut job = Mp4RangeOpen::new(&opened.movie, None, PlanLimits::default()).unwrap();
     while !job.poll(&mut WorkBudget::new(4096), &off()).unwrap() {}
@@ -684,13 +684,7 @@ fn range_preflight_limits_occurrences_across_tracks() {
         Ok(false) => None,
         result => Some(result),
     });
-    assert_eq!(
-        result,
-        Some(Err(C::Limit {
-            requested: maximum + 1,
-            maximum
-        }))
-    );
+    assert_eq!(result, Some(Err(C::Policy("packet occurrence count"))));
     assert!(calls.lock().unwrap().is_empty());
 }
 
@@ -1651,10 +1645,10 @@ fn demux_range_seek_refusals_leave_the_current_player_untouched() {
     let mut job = player
         .prepare_mp4_demux_seek(&movie, request, Selection::All)
         .unwrap();
-    assert!(matches!(
+    assert_eq!(
         job.poll(&mut WorkBudget::new(10_000), &off()),
-        Err(C::Limit { .. })
-    ));
+        Err(C::Policy("MOV index entry count"))
+    );
     drop(job);
     assert!(player.current(&current));
     assert!(calls.lock().unwrap().is_empty());

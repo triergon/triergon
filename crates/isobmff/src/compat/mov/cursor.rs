@@ -805,15 +805,6 @@ impl FragmentEdit {
     }
 }
 
-fn count(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
-}
 impl<'a> PacketCursor<'a> {
     pub(crate) fn index_edit_offset(&self) -> i64 {
         self.slots.as_slice().first().map_or(0, Slot::seek_offset)
@@ -876,7 +867,11 @@ impl<'a> PacketCursor<'a> {
                 .checked_add(track.table.sample_count())
                 .ok_or(Error::Overflow)
         })?;
-        count(regular_samples, limits.max_source_samples)?;
+        crate::require_count(
+            regular_samples,
+            limits.max_source_samples,
+            "packet source sample count",
+        )?;
         let mut slots = BudgetVec::new(budget);
         slots.try_reserve_exact(tracks.len())?;
         for (index, track) in tracks.iter().enumerate() {
@@ -1236,12 +1231,16 @@ impl<'a> PacketCursor<'a> {
         let skipped = starts.iter().try_fold(0u64, |sum, p| {
             sum.checked_add(p.occurrence).ok_or(Error::Overflow)
         })?;
-        count(skipped, limits.max_occurrences)?;
+        crate::require_count(skipped, limits.max_occurrences, "packet occurrence count")?;
         for (i, start) in starts.iter().enumerate() {
             if starts[..i].iter().any(|p| p.track_id == start.track_id) {
                 return Err(Error::Invalid("duplicate resume track"));
             }
-            count(start.occurrence, limits.max_occurrences)?;
+            crate::require_count(
+                start.occurrence,
+                limits.max_occurrences,
+                "packet occurrence count",
+            )?;
             let slot = self
                 .slots
                 .as_mut_slice()
@@ -1477,19 +1476,29 @@ impl<'a> PacketCursor<'a> {
                 sum.checked_add(value(resume)).ok_or(Error::Overflow)
             })
         };
-        count(
+        crate::require_count(
             total(|resume| resume.slot.track.table.sample_count())?,
             limits.max_source_samples,
+            "packet source sample count",
         )?;
-        count(total(|resume| resume.occurrence)?, limits.max_occurrences)?;
+        crate::require_count(
+            total(|resume| resume.occurrence)?,
+            limits.max_occurrences,
+            "packet occurrence count",
+        )?;
         for resume in resumes {
-            count(resume.occurrence, limits.max_occurrences)?;
+            crate::require_count(
+                resume.occurrence,
+                limits.max_occurrences,
+                "packet occurrence count",
+            )?;
         }
         // A replay checks the extents again, failing at the first sample past the limit.
         let validated = total(|resume| resume.validated)?;
-        count(
+        crate::require_count(
             validated.min(limits.max_source_samples.saturating_add(1)),
             limits.max_source_samples,
+            "packet source sample count",
         )?;
         let mut slots = BudgetVec::new(budget);
         slots.try_reserve_exact(resumes.len())?;
@@ -1767,7 +1776,11 @@ impl<'a> PacketCursor<'a> {
                     self.validation.stepping = self.validation.stepping.saturating_sub(1);
                     let (ordinal, range) = (span.first, span.range);
                     self.validated = self.validated.checked_add(1).ok_or(Error::Overflow)?;
-                    count(self.validated, self.limits.max_source_samples)?;
+                    crate::require_count(
+                        self.validated,
+                        self.limits.max_source_samples,
+                        "packet source sample count",
+                    )?;
                     if ordinal <= self.previous_ordinal {
                         return Err(Error::Invalid("source ordinal order"));
                     }
@@ -1968,7 +1981,11 @@ impl<'a> PacketCursor<'a> {
                         return Ok(CursorStatus::Yield);
                     }
                     self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-                    count(self.generated, self.limits.max_occurrences)?;
+                    crate::require_count(
+                        self.generated,
+                        self.limits.max_occurrences,
+                        "packet occurrence count",
+                    )?;
                     if let Some(duration) = &mut self.checked_duration_us {
                         // Returning the head from fill costs 1.72% on a regular seek.
                         let row = slot
@@ -2056,7 +2073,11 @@ impl<'a> PacketCursor<'a> {
                             return Ok(CursorStatus::Yield);
                         }
                         self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-                        count(self.generated, self.limits.max_occurrences)?;
+                        crate::require_count(
+                            self.generated,
+                            self.limits.max_occurrences,
+                            "packet occurrence count",
+                        )?;
                         if self.recording_seek_checkpoints {
                             self.record_seek_checkpoint(best);
                         }

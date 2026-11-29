@@ -80,15 +80,6 @@ pub enum MoviePoint {
         requested_movie_time: Time,
     },
 }
-fn count_limit(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
-}
 
 /// Finds where a movie time falls on one track's timeline, walking its edit list one
 /// edit per work unit.
@@ -104,7 +95,7 @@ pub struct MovieEditLocator<'a> {
 }
 impl<'a> MovieEditLocator<'a> {
     /// A locator for the movie time `requested`; without `edits` the movie time is the
-    /// media time. Fails with `Error::Limit` for more edits than `max_edits` and
+    /// media time. Fails with `Error::Policy` for more edits than `max_edits` and
     /// `Error::Invalid` for a negative
     /// [`media_duration`](MovieSeekClocks::media_duration).
     pub fn new(
@@ -114,7 +105,11 @@ impl<'a> MovieEditLocator<'a> {
         max_edits: u32,
     ) -> Result<Self> {
         if let Some(edits) = edits {
-            count_limit(u64::from(edits.len()), u64::from(max_edits))?;
+            crate::require_count(
+                u64::from(edits.len()),
+                u64::from(max_edits),
+                "movie edit count",
+            )?;
         }
         let zero = Time::new(0, 1)?;
         if clocks.media_duration.is_some_and(|end| end < zero) {
@@ -351,7 +346,7 @@ impl<'a> SourceCompositionLookup<'a> {
                 Next::Item(sample) => sample,
             };
             let scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-            count_limit(scanned, self.maximum)?;
+            crate::require_count(scanned, self.maximum, "composition source sample count")?;
             if sample.ordinal == 0 || self.last_ordinal.is_some_and(|last| sample.ordinal <= last) {
                 return Err(Error::Invalid("composition source ordinal order"));
             }

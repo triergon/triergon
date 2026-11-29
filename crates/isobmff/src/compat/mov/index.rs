@@ -67,15 +67,6 @@ pub struct IndexEntry {
     /// The packet the entry was built from.
     pub occurrence: PacketOccurrence,
 }
-fn bound(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
-}
 #[derive(Debug, Clone, Copy)]
 struct RunCarry {
     flags: u32,
@@ -274,7 +265,7 @@ impl<'a> IndexCursor<'a> {
                     return Ok(CursorStatus::Yield);
                 }
                 let next = self.next.checked_add(1).ok_or(Error::Overflow)?;
-                bound(next, self.max_entries)?;
+                crate::require_count(next, self.max_entries, "MOV index entry count")?;
                 let ready = self.cursor.indexed_occurrence()?;
                 let occurrence = ready.packet;
                 let source_run = ready.source_run;
@@ -916,7 +907,7 @@ impl SeekCursor<'_> {
                         return Ok(CursorStatus::Yield);
                     }
                     let next = self.next.checked_add(1).ok_or(Error::Overflow)?;
-                    bound(next, self.maximum)?;
+                    crate::require_count(next, self.maximum, "MOV seek replay occurrence count")?;
                     let row = cursor.take_occurrence()?;
                     let ordinal = self.next;
                     self.next = next;
@@ -1394,7 +1385,11 @@ fn scanned(scanned: u64, landing: &SeekLanding, limits: SeekLimits) -> Result<u6
     let scanned = scanned
         .checked_add(landing.scanned_entries)
         .ok_or(Error::Overflow)?;
-    bound(scanned, limits.index.max_entries)?;
+    crate::require_count(
+        scanned,
+        limits.index.max_entries,
+        "MOV seek index entry count",
+    )?;
     Ok(scanned)
 }
 impl<'a> GlobalSeekSetup<'a> {

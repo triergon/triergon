@@ -339,7 +339,7 @@ fn demux_index_limit_and_cancellation_failures_are_sticky_without_storage_leak()
         }
     }
     let error = error.unwrap();
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("MOV index entry count"));
     assert_eq!(
         job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
         Err(error)

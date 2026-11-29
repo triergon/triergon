@@ -7,7 +7,7 @@
 use crate::{
     Limits,
     boxes::{BoxChildren, BoxView},
-    fields, policy,
+    fields, require_count,
 };
 use triergon_core::{Bytes, Error, Result, Time, TimeBase};
 
@@ -399,7 +399,7 @@ impl EditList {
         }
         let count = fields::u32_at(raw.payload(), 4)?;
         fields::exact_rows(raw.payload(), 8, count, if version == 0 { 12 } else { 20 })?;
-        policy(count, limits.max_records)?;
+        require_count(count.into(), limits.max_records.into(), "edit list entries")?;
         Ok(Self {
             raw,
             count,

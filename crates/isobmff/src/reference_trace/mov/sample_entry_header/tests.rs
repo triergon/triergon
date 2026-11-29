@@ -223,10 +223,7 @@ fn count_limit_stays_source_error_after_a_demux_rejection() {
             1
         )
         .unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("child boxes")
     );
 }
 #[test]

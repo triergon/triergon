@@ -2,7 +2,7 @@
 //! cursor keeps a copy of a track's packet state every 8192 packets, and at a few
 //! nearer points for short tracks and fragment starts; `RangeSeekJob` replays from
 //! the nearest one instead of from the first packet.
-use super::{PacketCursor, PacketOccurrence, Phase, Slot, count};
+use super::{PacketCursor, PacketOccurrence, Phase, Slot};
 use crate::{
     BuildStatus, CursorStatus,
     compat::mov::{
@@ -719,7 +719,7 @@ impl<'a> RangeSeekJob<'a> {
 
     /// A packet cursor that continues every track from its landing, and the
     /// reference track's landing. `Error::Invalid` before the seek is ready;
-    /// `Error::Limit` when the packets before the landings pass
+    /// `Error::Policy` when the packets before the landings pass
     /// [`SeekLimits::max_replayed_occurrences`].
     pub fn finish(self) -> Result<(PacketCursor<'a>, SeekLanding)> {
         let landing = match self.stage {
@@ -731,7 +731,11 @@ impl<'a> RangeSeekJob<'a> {
             RangeStage::Failed(error) => return Err(error),
             _ => return Err(Error::Invalid("checked range seek still pending")),
         };
-        count(self.skipped, self.maximum_skipped)?;
+        crate::require_count(
+            self.skipped,
+            self.maximum_skipped,
+            "range seek replay occurrence count",
+        )?;
         // The reference was searched first. Restore catalogue order before merging.
         let mut slots = self.slots;
         slots.as_mut_slice()[..=self.reference].rotate_left(1);

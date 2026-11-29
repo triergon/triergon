@@ -150,7 +150,7 @@ fn tfra_empty_truncated_reserved_and_zero_numbers_never_grant_recovery() {
                 ..Limits::default()
             }
         ),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("fragment random access entries"))
     ));
 }
 

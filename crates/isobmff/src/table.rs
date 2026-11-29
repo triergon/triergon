@@ -7,7 +7,7 @@ use crate::{
     boxes::{BoxChildren, BoxView},
     fields,
     movie::SampleDescription,
-    policy,
+    require_count,
     sample::SampleSpan,
 };
 use diagnostics::{RunCoverage, RunKind, SyncDiagnostic};
@@ -522,7 +522,7 @@ impl SampleTableBuilder {
         &self.raw
     }
     /// One bounded step. `Error::Invalid` for missing, duplicate or inconsistent tables,
-    /// `Error::Unsupported` for unknown versions or flags, `Error::Limit` past the limits.
+    /// `Error::Unsupported` for unknown versions or flags, `Error::Policy` past the count limits.
     pub fn poll(&mut self, work: &mut WorkBudget) -> Result<BuildStatus> {
         if let Stage::Failed(error) = self.stage {
             return Err(error);
@@ -565,7 +565,11 @@ impl SampleTableBuilder {
                             if self.description_count == 0 {
                                 return Err(Error::Invalid("empty sample descriptions"));
                             }
-                            policy(self.description_count, self.limits.max_descriptions)?;
+                            require_count(
+                                self.description_count.into(),
+                                self.limits.max_descriptions.into(),
+                                "sample descriptions",
+                            )?;
                             *children = Children::Entries {
                                 entries: stsd.children(8, self.limits)?,
                                 ctts,

@@ -38,7 +38,7 @@ pub use step::{BuildStatus, CursorStatus, Next};
 use triergon_core::{Error, Result};
 
 /// Count limits on what one parse may walk. Memory is bounded separately, by the shared
-/// [`Budget`](triergon_core::Budget); a count past its limit is [`Error::Limit`].
+/// [`Budget`](triergon_core::Budget); a count past its limit is [`Error::Policy`].
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Most children one [`BoxChildren`](boxes::BoxChildren) walk visits, and most boxes
@@ -60,12 +60,22 @@ impl Default for Limits {
     }
 }
 
-pub(crate) fn policy(count: u32, maximum: u32) -> Result<()> {
-    if count > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(count).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
+pub(crate) fn require_count(value: u64, maximum: u64, name: &'static str) -> Result<()> {
+    if value > maximum {
+        return Err(Error::Policy(name));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, require_count};
+
+    #[test]
+    fn counts_larger_than_addressable_memory_report_the_named_policy() {
+        assert_eq!(
+            require_count(u64::MAX, 1, "test sample count"),
+            Err(Error::Policy("test sample count"))
+        );
+    }
 }

@@ -8,7 +8,7 @@
 //! Specification: ISO/IEC 14496-12:2015 §§8.9.2–8.9.4 and 10.1 cover group
 //! mapping, fragment-local description indexes and the signed recovery distance.
 //! The opt-in version-2 layout reads a default length before the default index.
-use crate::{BuildStatus, boxes::BoxView, fields};
+use crate::{BuildStatus, boxes::BoxView, fields, require_count};
 use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
@@ -43,7 +43,7 @@ pub enum RecoverySyntax {
     /// description index in version 2.
     Versions0To2,
 }
-/// Bounds on recovery groups; exceeding one fails with `Error::Limit`.
+/// Bounds on recovery groups; exceeding one fails with `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct RecoveryLimits {
     /// Most entries in an `sgpd` box; 65,535 by default.
@@ -58,15 +58,6 @@ impl Default for RecoveryLimits {
             max_runs: 1_000_000,
         }
     }
-}
-fn limit(value: u32, maximum: u32) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
 }
 /// One recovery description entry: a signed distance.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,7 +91,7 @@ impl RecoveryDescriptions {
     /// Parses an `sgpd` box. Fails with `Error::Unsupported` for nonzero flags, a
     /// version `syntax` does not accept or a grouping type other than `roll` and
     /// `prol`, `Error::Invalid` for another box or trailing bytes, `Error::Truncated`
-    /// when the entries do not fit, and `Error::Limit` for more entries than
+    /// when the entries do not fit, and `Error::Policy` for more entries than
     /// `limits.max_descriptions`.
     pub fn parse(raw: BoxView, syntax: RecoverySyntax, limits: RecoveryLimits) -> Result<Self> {
         if raw.header().kind != *b"sgpd" {
@@ -134,7 +125,11 @@ impl RecoveryDescriptions {
         };
         let count = fields::u32_at(body, count_at)?;
         let records = count_at.checked_add(4).ok_or(Error::Overflow)?;
-        limit(count, limits.max_descriptions)?;
+        require_count(
+            count.into(),
+            limits.max_descriptions.into(),
+            "recovery descriptions",
+        )?;
         if length != 0 {
             fields::exact_rows(
                 body,
@@ -353,7 +348,7 @@ pub struct RecoveryMappings {
 impl RecoveryMappings {
     /// Parses an `sbgp` box. Fails with `Error::Unsupported` for a version above 1,
     /// nonzero flags or a grouping type other than `roll` and `prol`, `Error::Invalid`
-    /// for another box or runs that do not fill the box exactly, and `Error::Limit`
+    /// for another box or runs that do not fill the box exactly, and `Error::Policy`
     /// for more runs than `limits.max_runs`.
     pub fn parse(raw: BoxView, limits: RecoveryLimits) -> Result<Self> {
         if raw.header().kind != *b"sbgp" {
@@ -374,7 +369,11 @@ impl RecoveryMappings {
         let count = fields::u32_at(body, count_at)?;
         let records = count_at.checked_add(4).ok_or(Error::Overflow)?;
         fields::exact_rows(body, records, count, 8)?;
-        limit(count, limits.max_runs)?;
+        require_count(
+            count.into(),
+            limits.max_runs.into(),
+            "recovery mapping runs",
+        )?;
         Ok(Self {
             raw,
             kind,
@@ -485,7 +484,11 @@ impl RecoveryScope<'_> {
             if descriptions.kind != self.kind {
                 return Err(Error::Invalid("recovery grouping kind mismatch"));
             }
-            limit(descriptions.count, limits.max_descriptions)?;
+            require_count(
+                descriptions.count.into(),
+                limits.max_descriptions.into(),
+                "recovery descriptions",
+            )?;
         }
         if let Some(track) = self.track_descriptions {
             if track.count >= 0x10000 {
@@ -502,7 +505,11 @@ impl RecoveryScope<'_> {
             if mapping.kind != self.kind {
                 return Err(Error::Invalid("recovery grouping kind mismatch"));
             }
-            limit(mapping.count, limits.max_runs)?;
+            require_count(
+                mapping.count.into(),
+                limits.max_runs.into(),
+                "recovery mapping runs",
+            )?;
             if mapping.parameter.is_some_and(|value| value != 0) {
                 return Err(Error::Unsupported("recovery grouping parameter semantics"));
             }
@@ -649,7 +656,7 @@ impl<'a> RecoveryLookup<'a> {
     /// when the sample is outside the scope, the scope's first ordinal is zero, its
     /// boxes have another grouping type, fragment descriptions are given outside a
     /// fragment or the track's entries or default index are out of range; with
-    /// `Error::Unsupported` for a nonzero grouping parameter; and with `Error::Limit`
+    /// `Error::Unsupported` for a nonzero grouping parameter; and with `Error::Policy`
     /// past `limits`.
     pub fn new(scope: RecoveryScope<'a>, ordinal: u64, limits: RecoveryLimits) -> Result<Self> {
         scope.validate(limits)?;

@@ -6,7 +6,7 @@
 //!
 //! Specification: Adobe F4V 10.1 §§2.7.6, 2.8 and ISO/IEC 14496-12:2015
 //! §§8.6.1.3 and 8.7.3.3 (signed `ctts` and compact sample sizes).
-use crate::{Limits, boxes::BoxView, fields, policy};
+use crate::{Limits, boxes::BoxView, fields, require_count};
 use triergon_core::{BudgetVec, Error, Result};
 
 /// A composition table with its full-box version and flags checked.
@@ -46,7 +46,7 @@ impl Words {
     fn rows(raw: BoxView, version: u8, stride: usize, limits: Limits) -> Result<Self> {
         let count = fields::u32_at(raw.payload(), 4)?;
         fields::exact_rows(raw.payload(), 8, count, stride)?;
-        policy(count, limits.max_records)?;
+        require_count(count.into(), limits.max_records.into(), "table rows")?;
         Ok(Self {
             raw,
             count,
@@ -56,11 +56,11 @@ impl Words {
         })
     }
     /// A copy of a table of two-word rows with `row` appended, in storage of its own
-    /// charged to the table's budget, at the table's place in the file. `Error::Limit`
+    /// charged to the table's budget, at the table's place in the file. `Error::Policy`
     /// when the copy has more rows than `limits` admits.
     pub(crate) fn with_row(&self, row: [u32; 2], limits: Limits) -> Result<Self> {
         let count = self.count.checked_add(1).ok_or(Error::Overflow)?;
-        policy(count, limits.max_records)?;
+        require_count(count.into(), limits.max_records.into(), "table rows")?;
         let (head, rows) = self
             .raw
             .payload()

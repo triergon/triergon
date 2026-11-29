@@ -8,7 +8,7 @@
 use crate::{
     Access, BuildStatus, CompositionOffset, Limits, Next, Sample,
     boxes::{BoxChildren, BoxView},
-    fields, policy,
+    fields, require_count,
     sample::SampleSpan,
 };
 use std::borrow::Borrow;
@@ -202,7 +202,11 @@ impl Run {
             .ok_or(Error::Overflow)?;
         fields::exact_rows(b, at, count, stride)?;
         if stride != 0 {
-            policy(count, limits.max_records)?;
+            require_count(
+                count.into(),
+                limits.max_records.into(),
+                "samples per fragment run",
+            )?;
         }
         Ok(Self {
             raw,
@@ -543,12 +547,12 @@ impl FragmentBuilder {
                                 self.header = Some(Tfhd::parse(&raw)?);
                             }
                             b"trun" => {
-                                policy(
-                                    u32::try_from(self.runs.len())
-                                        .map_err(|_| Error::Overflow)?
+                                require_count(
+                                    (self.runs.len() as u64)
                                         .checked_add(1)
                                         .ok_or(Error::Overflow)?,
-                                    self.limits.max_records,
+                                    self.limits.max_records.into(),
+                                    "runs per fragment",
                                 )?;
                                 self.pending = Some(IndexedRun {
                                     wire: Run::parse(raw, self.limits)?,

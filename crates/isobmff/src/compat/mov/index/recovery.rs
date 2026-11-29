@@ -1,6 +1,6 @@
 //! Recovery for an unedited regular track after complete-source range validation fails.
 
-use super::{Context, IndexEntry, SeekLanding, SeekLimits, SeekPlan, bound};
+use super::{Context, IndexEntry, SeekLanding, SeekLimits, SeekPlan};
 use crate::{
     BuildStatus, CursorStatus, Next, Sample,
     compat::mov::{
@@ -279,7 +279,7 @@ impl<'a> RecoverySeek<'a> {
             // Locate the index key by its clock and sync table. An address that
             // overflows in one chunk cannot carry into the next chunk's base.
             let (ordinal, dts, sync) = self.scan.skip_seek_fields()?;
-            bound(ordinal, self.maximum)?;
+            crate::require_count(ordinal, self.maximum, "MOV seek replay occurrence count")?;
             if i64::try_from(dts).is_err() {
                 return Err(self.damage);
             }
@@ -346,7 +346,11 @@ impl RecoveryReplay<'_> {
             Next::Yield => Ok(CursorStatus::Yield),
             Next::End => Ok(CursorStatus::End),
             Next::Item(sample) => {
-                bound(next.checked_add(1).ok_or(Error::Overflow)?, maximum)?;
+                crate::require_count(
+                    next.checked_add(1).ok_or(Error::Overflow)?,
+                    maximum,
+                    "MOV seek replay occurrence count",
+                )?;
                 *ready = Some(self.checked_occurrence(sample)?);
                 Ok(CursorStatus::Ready)
             }
