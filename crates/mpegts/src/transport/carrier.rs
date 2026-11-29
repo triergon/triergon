@@ -534,7 +534,7 @@ impl TransportInspector {
                 let source = self
                     .bytes
                     .as_ref()
-                    .ok_or(Error::Invalid("carrier owner missing"))?;
+                    .ok_or(Error::Internal("carrier owner missing"))?;
                 let stuffing = &source.as_ref()[start..start + count];
                 let invalid = (stuffing != &STUFFING.0[..count])
                     .then(|| stuffing.iter().position(|&byte| byte != 0xff))
@@ -559,7 +559,7 @@ impl TransportInspector {
             let source = self
                 .bytes
                 .as_ref()
-                .ok_or(Error::Invalid("carrier owner missing"))?;
+                .ok_or(Error::Internal("carrier owner missing"))?;
             let data = &source.as_ref()[self.format.prefix_bytes()..];
             let action: Result<()> = (|| {
                 match field {
@@ -693,7 +693,7 @@ impl TransportInspector {
         let source = self
             .bytes
             .take()
-            .ok_or(Error::Invalid("carrier already delivered"))?;
+            .ok_or(Error::Internal("carrier already delivered"))?;
         if let Some(error) = self.error {
             // Checked encoding is not an accepted source clock on a rejected
             // carrier. Keep original clock bytes, never expose a validated value.

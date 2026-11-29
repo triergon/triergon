@@ -65,11 +65,11 @@ impl DemuxObserver {
         let pending = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+            .ok_or(Error::Internal("PES observer input missing"))?;
         let payload = pending
             .payload
             .as_ref()
-            .ok_or(Error::Invalid("PES observer payload missing"))?;
+            .ok_or(Error::Internal("PES observer payload missing"))?;
         let bytes = &payload[pending.position..];
         let Some((header, declared)) = parse_timed_header(bytes, self.limits.pes_bytes, work)
         else {
@@ -108,7 +108,7 @@ impl DemuxObserver {
         self.header = Some(header);
         self.pending
             .as_mut()
-            .ok_or(Error::Invalid("PES observer input missing"))?
+            .ok_or(Error::Internal("PES observer input missing"))?
             .position += used;
         Ok(true)
     }
@@ -175,11 +175,11 @@ impl DemuxObserver {
         let pending = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+            .ok_or(Error::Internal("PES observer input missing"))?;
         let payload = pending
             .payload
             .as_ref()
-            .ok_or(Error::Invalid("PES observer payload missing"))?;
+            .ok_or(Error::Internal("PES observer payload missing"))?;
         if pending.position == payload.len() {
             self.pending = None;
             return Ok(true);
@@ -205,11 +205,11 @@ impl DemuxObserver {
         let pending = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+            .ok_or(Error::Internal("PES observer input missing"))?;
         let payload = pending
             .payload
             .as_ref()
-            .ok_or(Error::Invalid("PES observer payload missing"))?
+            .ok_or(Error::Internal("PES observer payload missing"))?
             .as_ref();
         let count = (self.raw_header.target.bytes() - self.raw_header.used)
             .min(payload.len() - pending.position)
@@ -228,7 +228,7 @@ impl DemuxObserver {
         work.take(count as u64 - 1);
         self.pending
             .as_mut()
-            .ok_or(Error::Invalid("PES observer input missing"))?
+            .ok_or(Error::Internal("PES observer input missing"))?
             .position += count;
         Ok(true)
     }

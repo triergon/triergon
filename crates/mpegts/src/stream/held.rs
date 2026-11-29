@@ -1,12 +1,12 @@
 //! The stages of the carrier in hand.
 use super::event::{FaultKind, TraceEvent, TraceFault};
+use super::propagate_source_error;
 use super::tables::{PsiTable, PsiWork};
 use super::{Route, TransportStream};
 use crate::AssemblyStep;
 use crate::pes::{Pes, PesAssembler};
 use crate::psi::POINTER_FIELD;
 use crate::psi::Section;
-use crate::retryable;
 use crate::transport::{ContinuityOutcome, TransportPacket};
 use crate::transport::{SCRAMBLED_PAYLOAD, TRANSPORT_ERROR_INDICATOR};
 use std::sync::atomic::AtomicBool;
@@ -58,7 +58,7 @@ impl TransportStream {
             return Ok(Counted::Yield);
         }
         let Some(held) = self.held.as_mut() else {
-            return Err(Error::Invalid("TS packet missing"));
+            return Err(Error::Internal("TS packet missing"));
         };
         let packet = &held.packet;
         let outcome = match self.route {
@@ -66,7 +66,7 @@ impl TransportStream {
             Route::Pmt => Some(
                 self.pmt
                     .as_mut()
-                    .ok_or(Error::Invalid("PMT route missing"))?
+                    .ok_or(Error::Internal("PMT route missing"))?
                     .continuity
                     .observe(packet)?,
             ),
@@ -78,7 +78,7 @@ impl TransportStream {
             Route::Clock => Some(
                 self.clock_continuity
                     .as_mut()
-                    .ok_or(Error::Invalid("PCR continuity missing"))?
+                    .ok_or(Error::Internal("PCR continuity missing"))?
                     .observe(packet)?,
             ),
             Route::Ignore => None,
@@ -162,7 +162,7 @@ impl TransportStream {
 
     pub(super) fn feed<const FEED: bool>(&mut self, work: &mut WorkBudget) -> Result<()> {
         let Some(held) = self.held.as_mut() else {
-            return Err(Error::Invalid("TS packet missing"));
+            return Err(Error::Internal("TS packet missing"));
         };
         let packet = &mut held.packet;
         if packet.payload.is_none() {
@@ -183,7 +183,9 @@ impl TransportStream {
             }
         };
         let payload = &mut packet.payload;
-        let bytes = payload.take().ok_or(Error::Invalid("TS payload missing"))?;
+        let bytes = payload
+            .take()
+            .ok_or(Error::Internal("TS payload missing"))?;
         let assembler = &mut self.routes.as_mut_slice()[index].assembler;
         let bytes = if !pusi && self.feed_omissions.is_none() {
             let Some(bytes) = assembler.retain_body_carrier(
@@ -225,12 +227,12 @@ impl TransportStream {
         let held = self
             .held
             .as_mut()
-            .ok_or(Error::Invalid("TS packet missing"))?;
+            .ok_or(Error::Internal("TS packet missing"))?;
         let packet = &mut held.packet;
         let payload = packet
             .payload
             .as_ref()
-            .ok_or(Error::Invalid("TS payload missing"))?;
+            .ok_or(Error::Internal("TS payload missing"))?;
         let pid = packet.pid;
         let table = if self.route == Route::Pat {
             PsiTable::Pat
@@ -275,11 +277,13 @@ impl TransportStream {
             &mut self
                 .pmt
                 .as_mut()
-                .ok_or(Error::Invalid("PMT route missing"))?
+                .ok_or(Error::Internal("PMT route missing"))?
                 .assembler
         };
         let pushed = assembler.push(
-            payload.take().ok_or(Error::Invalid("TS payload missing"))?,
+            payload
+                .take()
+                .ok_or(Error::Internal("TS payload missing"))?,
             pusi,
             entity,
             offset,
@@ -381,7 +385,7 @@ impl TransportStream {
             let pmt = self
                 .pmt
                 .as_mut()
-                .ok_or(Error::Invalid("PMT route missing"))?;
+                .ok_or(Error::Internal("PMT route missing"))?;
             (&mut pmt.assembler, PsiTable::Pmt)
         };
         let result = assembler.poll(work, cancel).map(|step| match step {
@@ -402,7 +406,7 @@ impl TransportStream {
                 Ok(None)
             }
             Ok(false) => Ok(None),
-            Err(error) if retryable(error) => Err(error),
+            Err(error) if propagate_source_error(error) => Err(error),
             Err(error) => Ok(Some(self.discard_faulted_route(error))),
         }
     }

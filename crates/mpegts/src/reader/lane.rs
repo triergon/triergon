@@ -598,7 +598,7 @@ impl Lane {
     }
     pub(super) fn set_reader_storage(&mut self, bytes: usize) -> Result<()> {
         let Some(incomplete) = &mut self.incomplete else {
-            return Err(Error::Truncated);
+            return Err(Error::Internal("missing MPEG-TS fragment at storage audit"));
         };
         incomplete.reader_storage = Some(bytes);
         Ok(())
@@ -711,7 +711,7 @@ impl Lane {
             return Ok(Prepared::Ignored);
         }
         if self.input.is_some() {
-            return Err(Error::Invalid("MPEG-TS PES mailbox occupied"));
+            return Err(Error::Internal("MPEG-TS PES mailbox occupied"));
         }
         match &self.framer {
             Some(Framer::Bytes(ByteFramer::DtsHd(reader))) => reader.check_pes(pes)?,
@@ -982,7 +982,7 @@ impl Lane {
                 }
                 Step::NeedInput(request) => {
                     if request.offset != self.supplied {
-                        return Err(Error::Invalid("MPEG-TS elementary input offset"));
+                        return Err(Error::Internal("MPEG-TS elementary input offset"));
                     }
                     if let Some(input) = &mut self.input {
                         // Retiring a consumed prefix leaves the current PES at
@@ -1014,7 +1014,7 @@ impl Lane {
                             let length = payload.len();
                             let count = (length - input.offset).min(request.maximum);
                             if count == 0 {
-                                return Err(Error::Invalid("empty MPEG-TS payload span"));
+                                return Err(Error::Internal("empty MPEG-TS payload span"));
                             }
                             let end = self
                                 .supplied
@@ -1059,7 +1059,9 @@ impl Lane {
                         }
                     } else if draining {
                         if self.eof {
-                            return Err(Error::Invalid("MPEG-TS framer requested input after EOF"));
+                            return Err(Error::Internal(
+                                "MPEG-TS framer requested input after EOF",
+                            ));
                         }
                         if !work.try_charge(1) {
                             return Ok(LaneStep::Yield);

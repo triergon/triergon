@@ -139,13 +139,13 @@ impl PatCollector {
             if let Some(build) = self.building.as_mut() {
                 let version = self.versions[build.slot]
                     .as_ref()
-                    .ok_or(Error::Invalid("PAT build lost version"))?;
+                    .ok_or(Error::Internal("PAT build lost version"))?;
                 if build.number > u16::from(version.header.last_section_number) {
                     let header = version.header;
                     let build = self
                         .building
                         .take()
-                        .ok_or(Error::Invalid("PAT build missing"))?;
+                        .ok_or(Error::Internal("PAT build missing"))?;
                     match self.active {
                         Some(old) if old != build.slot => self.versions[old] = None,
                         _ => {}
@@ -275,7 +275,7 @@ impl PatCollector {
             let section = self
                 .input
                 .take()
-                .ok_or(Error::Invalid("PAT input missing"))?;
+                .ok_or(Error::Internal("PAT input missing"))?;
             version
                 .sections
                 .try_push(section)

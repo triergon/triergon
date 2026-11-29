@@ -9,7 +9,7 @@ impl TransportStream {
         let packet = &self
             .held
             .as_ref()
-            .ok_or(Error::Invalid("TS packet missing"))?
+            .ok_or(Error::Internal("TS packet missing"))?
             .packet;
         if self.pcr_pid != Some(packet.pid) {
             return Ok(None);

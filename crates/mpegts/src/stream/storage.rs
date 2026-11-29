@@ -54,10 +54,10 @@ impl TransportStorageCursor {
         stream: &'a TransportStream,
         blocked: Option<usize>,
     ) -> Result<Option<StorageItem<'a>>> {
-        const CHANGED: Error = Error::Invalid("MPEG-TS transport storage changed during scan");
+        const CHANGED: Error = Error::Internal("MPEG-TS transport storage changed during scan");
         let routes = stream.routes.as_slice();
         let blocked_assembler = || -> Result<&'a PesAssembler> {
-            let index = blocked.ok_or(Error::Invalid("PES storage audit outside drain"))?;
+            let index = blocked.ok_or(Error::Internal("PES storage audit outside drain"))?;
             Ok(&routes.get(index).ok_or(CHANGED)?.assembler)
         };
         let pat_version = |version: usize| {
@@ -67,7 +67,7 @@ impl TransportStorageCursor {
                 .get(version)
                 .copied()
                 .flatten()
-                .ok_or(Error::Invalid("PAT storage audit version"))
+                .ok_or(Error::Internal("PAT storage audit version"))
         };
         let item = match *self {
             Self::BlockedSpan(index) => {

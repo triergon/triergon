@@ -251,13 +251,13 @@ impl SectionAssembler {
             let builder = self
                 .buffer
                 .as_mut()
-                .ok_or(Error::Invalid("PSI builder missing"))?;
+                .ok_or(Error::Internal("PSI builder missing"))?;
             let length = builder.len();
             if self.target == Some(length) {
                 let builder = self
                     .buffer
                     .take()
-                    .ok_or(Error::Invalid("PSI builder missing"))?;
+                    .ok_or(Error::Internal("PSI builder missing"))?;
                 let source = match builder.freeze() {
                     Ok(source) => source,
                     Err(rejected) => {

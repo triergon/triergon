@@ -220,7 +220,7 @@ impl PacketCompletion {
                 ));
             }
             _ => {
-                return Err(Error::Invalid(
+                return Err(Error::Internal(
                     "packet completion reserved transport work exhausted",
                 ));
             }
@@ -292,7 +292,7 @@ impl PacketCompletion {
             let body = actual
                 .payload
                 .as_ref()
-                .ok_or(Error::Invalid("packet completion PMT payload missing"))?;
+                .ok_or(Error::Internal("packet completion PMT payload missing"))?;
             if actual.payload_unit_start && body.as_ref().starts_with(&START_CODE_PREFIX) {
                 return Err(Error::Unsupported(
                     "packet completion PES start on declared PMT PID",
@@ -332,7 +332,7 @@ impl PacketCompletion {
                     }
                     AssemblyStep::NeedPayload => break,
                     _ => {
-                        return Err(Error::Invalid(
+                        return Err(Error::Internal(
                             "packet completion reserved PMT work exhausted",
                         ));
                     }
@@ -754,14 +754,14 @@ impl PacketCompletion {
         let end = self
             .physical_end
             .as_ref()
-            .ok_or(Error::Invalid("packet completion lost End"))?;
+            .ok_or(Error::Internal("packet completion lost End"))?;
         let confirmation = NoMediaConfirmation {
             source: end.location.source,
             source_bytes: end.location.offset,
             physical_carriers: self.carriers.len(),
             source_finished: self
                 .source_finished
-                .ok_or(Error::Invalid("packet completion lost Finished"))?,
+                .ok_or(Error::Internal("packet completion lost Finished"))?,
         };
         self.confirmation = Some(confirmation);
         Ok(Some(confirmation))

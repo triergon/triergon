@@ -34,7 +34,7 @@ impl Payload {
         match &self.bytes {
             Some(bytes) => Ok(bytes),
             // Owning bytes through the final span's commit measured +0.689% on M2TS seeks.
-            None => crate::refuse(Error::Invalid(CONSUMED_PAYLOAD)),
+            None => crate::refuse(Error::Internal(CONSUMED_PAYLOAD)),
         }
     }
 
@@ -456,7 +456,7 @@ impl PesAssembler {
     ) -> Result<AssemblyStep<Pes>> {
         Ok(match self.poll_source::<true>(work, cancel)? {
             AssemblyStep::Output(Some(pes)) => AssemblyStep::Output(pes),
-            AssemblyStep::Output(None) => return Err(Error::Invalid("missing source PES")),
+            AssemblyStep::Output(None) => return Err(Error::Internal("missing source PES")),
             AssemblyStep::Yield => AssemblyStep::Yield,
             AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
             AssemblyStep::Finished => AssemblyStep::Finished,
@@ -527,7 +527,7 @@ impl PesAssembler {
         let pending = self
             .payload
             .as_mut()
-            .ok_or(Error::Invalid("PES payload missing"))?;
+            .ok_or(Error::Internal("PES payload missing"))?;
         let bytes = &pending.bytes()?.as_ref()[pending.position..];
         let Some((header, total)) = parse_timed_header(bytes, self.limits.pes_bytes, work) else {
             return Ok(false);
@@ -615,7 +615,7 @@ impl PesAssembler {
         debug_assert!(self.spans.is_empty());
         let pending = self
             .pending_backing()
-            .ok_or(Error::Invalid("PES payload missing"))?;
+            .ok_or(Error::Internal("PES payload missing"))?;
         let minimum = Budget::control_storage_bytes()
             .checked_add(self.table_storage()?)
             .and_then(|bytes| bytes.checked_add(additional))
@@ -660,7 +660,7 @@ impl PesAssembler {
                 let pending = self
                     .payload
                     .as_ref()
-                    .ok_or(Error::Invalid("PES payload missing"))?;
+                    .ok_or(Error::Internal("PES payload missing"))?;
                 if !audit.step(self.spans.as_slice(), pending.bytes()?, work, cancel)? {
                     return Ok(false);
                 }
@@ -848,7 +848,7 @@ impl PesAssembler {
                 let pending = self
                     .payload
                     .as_mut()
-                    .ok_or(Error::Invalid("PES payload missing"))?;
+                    .ok_or(Error::Internal("PES payload missing"))?;
                 let grant = work.remaining();
                 if grant == 0 {
                     return Ok(AssemblyStep::Yield);
@@ -939,7 +939,7 @@ impl PesAssembler {
                     .spans
                     .as_mut_slice()
                     .last_mut()
-                    .ok_or(Error::Invalid("missing PES span"))?;
+                    .ok_or(Error::Internal("missing PES span"))?;
                 span.source.bytes += count;
             } else {
                 let pending = self.payload.as_mut().expect("pending PES span");

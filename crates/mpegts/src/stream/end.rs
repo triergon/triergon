@@ -1,9 +1,9 @@
 //! Entity ends, logical EOF, discontinuities and trace identity.
 use super::event::{CompactTraceEvent, FaultKind, TraceEvent};
+use super::propagate_source_error;
 use super::{DiscontinuityFlag, PcrSamples};
 use super::{PsiRoute, TransportStream};
 use crate::AssemblyStep;
-use crate::retryable;
 use crate::stream::entity::{ObservedTrace, TraceOrigin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use triergon_core::{BudgetVec, Error, InputCursor, Result, Step, WorkBudget};
@@ -226,7 +226,7 @@ impl TransportStream {
                     let pid = state.pid;
                     match state.assembler.poll(work, cancel) {
                         Ok(AssemblyStep::Yield) => return Ok(Step::Yield),
-                        Err(error) if retryable(error) => return Err(error),
+                        Err(error) if propagate_source_error(error) => return Err(error),
                         Err(error) => {
                             state.assembler.discard();
                             self.eof_route += 1;
@@ -261,7 +261,7 @@ impl TransportStream {
                 }
                 Ok(AssemblyStep::Output(None)) => self.omit_feed_events(1)?,
                 Ok(AssemblyStep::Yield) => return Ok(Step::Yield),
-                Err(error) if retryable(error) => return Err(error),
+                Err(error) if propagate_source_error(error) => return Err(error),
                 Err(error) => {
                     assembler.discard(route.epochs);
                     self.eof_route += 1;

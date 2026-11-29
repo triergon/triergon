@@ -202,7 +202,7 @@ impl Incomplete {
         let size =
             usize::try_from(self.range.end - self.range.start).map_err(|_| Error::Overflow)?;
         if self.covered != size {
-            return Err(Error::Invalid("MPEG-TS fragment source extent"));
+            return Err(Error::Internal("MPEG-TS fragment source extent"));
         }
         // The EOF audit counted all remaining reader owners, without any
         // caller-only reservations. Add the complete publication peak here.

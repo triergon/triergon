@@ -82,9 +82,9 @@ impl DemuxObserver {
         let growth = self
             .growth
             .as_mut()
-            .ok_or(Error::Invalid("pending PES buffer growth missing"))?;
+            .ok_or(Error::Internal("pending PES buffer growth missing"))?;
         if growth.arena != arena {
-            return Err(Error::Invalid("invalid PES buffer growth stage"));
+            return Err(Error::Internal("invalid PES buffer growth stage"));
         }
         let paid = work.take(growth.remaining);
         growth.remaining -= paid;
@@ -108,7 +108,7 @@ impl DemuxObserver {
         let pending = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+            .ok_or(Error::Internal("PES observer input missing"))?;
         let local_position = if let Some(context) = &self.demux_input {
             context.position(
                 self.scope.entity,
@@ -221,8 +221,8 @@ impl DemuxObserver {
         }
         let emission = self
             .emission
-            .ok_or(Error::Invalid("pending PES emission missing"))?;
-        let origin = self.origin.ok_or(Error::Invalid(
+            .ok_or(Error::Internal("pending PES emission missing"))?;
+        let origin = self.origin.ok_or(Error::Internal(
             "PES emission is missing its source position",
         ))?;
         let header = if emission.continue_without_header {
@@ -230,7 +230,7 @@ impl DemuxObserver {
         } else {
             self.header.take()
         }
-        .ok_or(Error::Invalid("PES emission is missing its source header"))?;
+        .ok_or(Error::Internal("PES emission is missing its source header"))?;
         let span_count = self.span_count();
         let packet = CompactDemuxPacket {
             program: self.scope.program,

@@ -191,7 +191,7 @@ pub(crate) fn prepare_range(
         ranges
             .as_slice()
             .last()
-            .ok_or(Error::Invalid("missing source extent"))?
+            .ok_or(Error::Internal("missing source extent"))?
             .bytes
             .checked_add(range.bytes)
             .ok_or(Error::Overflow)?;
@@ -214,7 +214,7 @@ pub(crate) fn commit_range(
         let last = ranges
             .as_mut_slice()
             .last_mut()
-            .ok_or(Error::Invalid("missing source extent"))?;
+            .ok_or(Error::Internal("missing source extent"))?;
         last.bytes = last.bytes.checked_add(range.bytes).ok_or(Error::Overflow)?;
         Ok(())
     } else {

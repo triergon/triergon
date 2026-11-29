@@ -5,7 +5,7 @@ use crate::reader::{SourceEvent, SourceEventView};
 use crate::stream::TraceEvent;
 
 /// The reader's owners are not the ones the suspended audit was walking.
-const CHANGED: Error = Error::Invalid("MPEG-TS storage audit changed during scan");
+const CHANGED: Error = Error::Internal("MPEG-TS storage audit changed during scan");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StorageCursor {
@@ -97,7 +97,7 @@ impl StorageCursor {
                 };
                 let blocked = stream
                     .assembling_route()
-                    .ok_or(Error::Invalid("PES storage audit outside drain"))?;
+                    .ok_or(Error::Internal("PES storage audit outside drain"))?;
                 let item = next.step(stream, Some(blocked))?;
                 *self = if next == TransportStorageCursor::End {
                     Self::Map
@@ -217,7 +217,7 @@ impl StorageCursor {
                             .as_ref()
                             .is_none_or(|map| !map.shares_storage_with(&lane.track.source))
                     {
-                        return Err(Error::Invalid("MPEG-TS storage audit before lane drain"));
+                        return Err(Error::Internal("MPEG-TS storage audit before lane drain"));
                     }
                     *self = if lane.framer.is_some() {
                         Self::Framer(index)
@@ -468,7 +468,7 @@ impl StorageScan {
                 SourceEventView::Other(TraceEvent::Finished)
             )
         {
-            return Err(Error::Invalid("MPEG-TS fragment audit before source EOF"));
+            return Err(Error::Internal("MPEG-TS fragment audit before source EOF"));
         }
         let total = Budget::control_storage_bytes()
             .checked_add(finished.allocation_bytes()?)

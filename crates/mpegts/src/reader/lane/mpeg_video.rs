@@ -73,7 +73,10 @@ impl Reader {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        let piece = pieces.as_slice().last().ok_or(Error::Truncated)?;
+        let piece = pieces
+            .as_slice()
+            .last()
+            .ok_or(Error::Internal("MPEG-TS video lane has no PES"))?;
         let pes = piece.source.pes();
         if !stream_id::VIDEO.contains(&pes.header.stream_id)
             || pes.header.declared_packet_length == 0
@@ -200,7 +203,7 @@ impl Reader {
             self.output = Output::Copying(buffer);
         }
         let Output::Copying(buffer) = &mut self.output else {
-            return Err(Error::Truncated);
+            return Err(Error::Internal("MPEG-TS video copy buffer"));
         };
         while let Some(span) = pes.spans().get(self.bytes.span) {
             if cancel.load(Ordering::Relaxed) {
@@ -219,7 +222,7 @@ impl Reader {
             return Ok(None);
         }
         let Output::Copying(buffer) = std::mem::take(&mut self.output) else {
-            return Err(Error::Truncated);
+            return Err(Error::Internal("MPEG-TS video copy buffer"));
         };
         match buffer.freeze() {
             Ok(bytes) => Ok(Some(bytes)),

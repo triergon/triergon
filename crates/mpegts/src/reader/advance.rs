@@ -365,7 +365,9 @@ impl Reader {
                 stream: Stream::Open(stream),
             } = &mut self.run.transport
             else {
-                return Err(Error::Invalid("MPEG-TS reader closed"));
+                return Err(Error::Internal(
+                    "MPEG-TS source polling without an open transport",
+                ));
             };
             let mut observed = false;
             let result = stream.poll_observing::<OBSERVING>(input, work, cancel, |event| {
@@ -878,7 +880,7 @@ impl Reader {
         let (epochs, pending_header) = self
             .stream()
             .and_then(|transport| transport.route_state(index, stream.pid))
-            .ok_or(Error::Invalid("MPEG-TS track route missing"))?;
+            .ok_or(Error::Internal("MPEG-TS track route missing"))?;
         let unlabelled_dts_core =
             self.session
                 .limits
@@ -1114,7 +1116,7 @@ impl Reader {
             tsid: self
                 .run
                 .tsid
-                .ok_or(Error::Invalid("MPEG-TS PES before PAT"))?,
+                .ok_or(Error::Internal("MPEG-TS PES before PAT"))?,
             program: track.program(),
             pcr_pid: track.program_map().pcr_pid,
             epoch: pes.epochs.clock,
@@ -1288,7 +1290,9 @@ impl Reader {
             stream: Stream::Open(stream),
         } = &mut self.run.transport
         else {
-            return Err(Error::Invalid("MPEG-TS reader closed"));
+            return Err(Error::Internal(
+                "MPEG-TS entity ended without an open transport",
+            ));
         };
         if let super::Ending::Continues(next) = self.run.ending {
             let Some(end) = stream.media_entity_end(input, work, cancel)? else {

@@ -191,7 +191,7 @@ impl Reader {
                 let group = self
                     .group
                     .as_mut()
-                    .ok_or(Error::Invalid("sealed E-AC-3 group"))?;
+                    .ok_or(Error::Internal("sealed E-AC-3 group"))?;
                 if self.direct_carriage {
                     group.validate_complete()?;
                 }
@@ -298,7 +298,7 @@ impl Reader {
                         let frame = self
                             .pending
                             .take()
-                            .ok_or(Error::Invalid("E-AC-3 primary"))?;
+                            .ok_or(Error::Internal("E-AC-3 primary"))?;
                         self.group = Some(Group::new(frame));
                         self.converter_sync = ConverterSync::Unchecked;
                     }
@@ -419,8 +419,8 @@ impl Group {
         maximum_bytes: usize,
     ) -> Result<()> {
         let frame = pending.as_ref().ok_or(match member {
-            Member::Primary => Error::Truncated,
-            Member::Dependent(_) => Error::Invalid("staged E-AC-3 dependent"),
+            Member::Primary => Error::Internal("staged E-AC-3 primary"),
+            Member::Dependent(_) => Error::Internal("staged E-AC-3 dependent"),
         })?;
         let first = self.first.header;
         let facts = frame.facts();
@@ -491,7 +491,9 @@ impl Group {
             dependents.try_reserve_exact(1)?;
             self.dependents.insert(dependents)
         };
-        let frame = pending.take().ok_or(Error::Truncated)?;
+        let frame = pending
+            .take()
+            .ok_or(Error::Internal("staged E-AC-3 frame"))?;
         dependents
             .try_push(DependentSyncframe {
                 facts,
@@ -546,7 +548,7 @@ impl Group {
             self.joined = Some(joined);
         }
         let Some((dependents, joined)) = self.dependents.as_mut().zip(self.joined.as_mut()) else {
-            return Err(Error::Truncated);
+            return Err(Error::Internal("E-AC-3 group copy storage"));
         };
         while self.frame_index <= dependents.len() {
             if cancel.load(Ordering::Relaxed) {
@@ -558,7 +560,7 @@ impl Group {
                 &mut dependents.as_mut_slice()[self.frame_index - 1].pending_bytes
             };
             let Some(bytes) = source.as_ref() else {
-                return Err(Error::Truncated);
+                return Err(Error::Internal("E-AC-3 group source frame"));
             };
             let count = work.take((bytes.len() - self.copied).min(4096) as u64) as usize;
             if count == 0 {
@@ -592,12 +594,12 @@ impl Group {
         )?;
         let charge = pool.reserve(metadata)?;
         let Some(joined) = self.joined.take() else {
-            return Err(Error::Truncated);
+            return Err(Error::Internal("E-AC-3 group output buffer"));
         };
         match joined.freeze() {
             Ok(bytes) => {
                 let Some(frames) = self.dependents.take() else {
-                    return Err(Error::Truncated);
+                    return Err(Error::Internal("E-AC-3 group source table"));
                 };
                 Ok(Some(Ac3AccessUnit {
                     first: self.first,

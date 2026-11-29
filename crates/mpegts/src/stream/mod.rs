@@ -28,6 +28,11 @@ use crate::{PacketFormat, ParseLimits, SourceEpochs};
 use std::sync::atomic::AtomicUsize;
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation};
 
+/// Parser defects and retryable resource refusals propagate to the caller.
+fn propagate_source_error(error: Error) -> bool {
+    crate::retryable(error) || matches!(error, Error::Internal(_))
+}
+
 #[derive(Debug)]
 struct PsiRoute {
     pid: u16,

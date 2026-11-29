@@ -804,7 +804,7 @@ impl DemuxObserver {
             if self
                 .pending
                 .as_ref()
-                .ok_or(Error::Invalid("PES observer input missing"))?
+                .ok_or(Error::Internal("PES observer input missing"))?
                 .step
                 < CarrierStep::Started
             {

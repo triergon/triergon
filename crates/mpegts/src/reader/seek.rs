@@ -576,7 +576,7 @@ impl Reader {
             }
             Phase::Deliver(_) | Phase::Retained { .. } => {
                 // Returning seek refusals inline measured +0.41% with index observation inlined.
-                crate::refuse(Error::Invalid(PROBE_AFTER_LANDING))
+                crate::refuse(Error::Internal(PROBE_AFTER_LANDING))
             }
         }
     }
@@ -860,7 +860,7 @@ impl Reader {
                     ..
                 }) = delivered
                 else {
-                    return Err(Error::Invalid("MPEG-TS seek delivery"));
+                    return Err(Error::Internal("MPEG-TS seek delivery"));
                 };
                 return Ok(Step::Ready(Event::Packet(packet)));
             }
@@ -1055,7 +1055,7 @@ impl Reader {
                 // Delivery and retained output return before the reader steps, and the
                 // reader's own steps carry no seek receipt.
                 // Returning seek refusals inline measured +0.41% with index observation inlined.
-                _ => return crate::refuse(Error::Invalid("MPEG-TS reader step during seek")),
+                _ => return crate::refuse(Error::Internal("MPEG-TS reader step during seek")),
             }
         }
     }

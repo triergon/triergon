@@ -14,7 +14,7 @@ impl DemuxObserver {
         let pending = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+            .ok_or(Error::Internal("PES observer input missing"))?;
         let has_payload = pending
             .payload
             .as_ref()
@@ -37,7 +37,7 @@ impl DemuxObserver {
             self.previous_counter = Some(counter);
             self.pending
                 .as_mut()
-                .ok_or(Error::Invalid("PES observer input missing"))?
+                .ok_or(Error::Internal("PES observer input missing"))?
                 .step = CarrierStep::Counted;
         }
         if !has_payload {
@@ -47,7 +47,7 @@ impl DemuxObserver {
         let start = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?
+            .ok_or(Error::Internal("PES observer input missing"))?
             .carrier
             .payload_unit_start;
         if start && self.active {
@@ -64,7 +64,7 @@ impl DemuxObserver {
         }
         self.pending
             .as_mut()
-            .ok_or(Error::Invalid("PES observer input missing"))?
+            .ok_or(Error::Internal("PES observer input missing"))?
             .step = CarrierStep::Started;
         Ok(true)
     }
@@ -98,7 +98,7 @@ impl DemuxObserver {
         let pending = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+            .ok_or(Error::Internal("PES observer input missing"))?;
         if pending.step == CarrierStep::Drained {
             self.pending = None;
             return Ok(true);
@@ -106,7 +106,7 @@ impl DemuxObserver {
         let payload = pending
             .payload
             .as_ref()
-            .ok_or(Error::Invalid("PES observer payload missing"))?;
+            .ok_or(Error::Internal("PES observer payload missing"))?;
         let available = payload.len() - pending.position;
         if available == 0 {
             self.pending = None;
@@ -115,7 +115,7 @@ impl DemuxObserver {
         let remaining = self
             .body_limit
             .map(|limit| {
-                limit.checked_sub(self.payload_len()).ok_or(Error::Invalid(
+                limit.checked_sub(self.payload_len()).ok_or(Error::Internal(
                     "PES buffer already exceeds the declared payload length",
                 ))
             })
@@ -147,17 +147,17 @@ impl DemuxObserver {
         let pending = self
             .pending
             .as_mut()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+            .ok_or(Error::Internal("PES observer input missing"))?;
         let payload = pending
             .payload
             .as_ref()
-            .ok_or(Error::Invalid("PES observer payload missing"))?;
+            .ok_or(Error::Internal("PES observer payload missing"))?;
         let start = pending.position;
         let end = start.checked_add(count).ok_or(Error::Overflow)?;
         payload
             .as_ref()
             .get(start..end)
-            .ok_or(Error::Invalid("byte span range"))?;
+            .ok_or(Error::Internal("byte span range"))?;
         let source = SourceRange {
             entity: self.scope.entity,
             offset: pending
@@ -189,7 +189,7 @@ impl DemuxObserver {
             pending
                 .payload
                 .take()
-                .ok_or(Error::Invalid("PES observer payload missing"))?
+                .ok_or(Error::Internal("PES observer payload missing"))?
                 .into_slice(start..end)?
         } else {
             payload.slice(start..end)?

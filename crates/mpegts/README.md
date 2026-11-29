@@ -461,6 +461,9 @@ This shares the original charged storage even after reset.
 
 ## Errors
 
+An `Internal` error identifies an inconsistent parser state. Source syntax
+faults retain their input error classes.
+
 - **Assemblers.** The standalone section and PES assemblers keep a fault sticky until
   `discard`.
 - **Backpressure and limits.** A rejected push returns the original bytes.

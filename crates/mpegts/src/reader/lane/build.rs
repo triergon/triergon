@@ -173,7 +173,7 @@ impl Build {
             self.copied += count;
         }
         if buffer.len() != size {
-            return Err(Error::Invalid("MPEG-TS AU source extent"));
+            return Err(Error::Internal("MPEG-TS AU source extent"));
         }
         if !work.try_charge(1) {
             return Ok(false);
@@ -221,7 +221,7 @@ impl Lane {
         cancel: &AtomicBool,
     ) -> Result<LaneStep> {
         let Some(build) = self.build.as_mut() else {
-            return Err(Error::Invalid(
+            return Err(Error::Internal(
                 "MPEG-TS access unit published without a build",
             ));
         };
@@ -254,7 +254,7 @@ impl Lane {
         }
         let (epochs, byte_run, pes_offset) = build
             .picture_origin
-            .ok_or(Error::Invalid("MPEG-TS AU has no source extent"))?;
+            .ok_or(Error::Internal("MPEG-TS AU has no source extent"))?;
         let anchor = build.picture_anchor.map(|index| &pieces[index]);
         let (ticks, time) = if scan
             && has_vcl
@@ -294,7 +294,7 @@ impl Lane {
         cancel: &AtomicBool,
     ) -> Result<LaneStep> {
         let Some(build) = self.build.as_mut() else {
-            return Err(Error::Invalid(
+            return Err(Error::Internal(
                 "MPEG-TS access unit published without a build",
             ));
         };
@@ -386,7 +386,7 @@ impl Lane {
             .unit
             .sources()
             .first()
-            .ok_or(Error::Invalid("MPEG-TS AU has no source extent"))?
+            .ok_or(Error::Internal("MPEG-TS AU has no source extent"))?
             .pes
             .pes()
             .epochs;

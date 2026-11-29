@@ -259,7 +259,7 @@ impl TransportFramer {
             let start = self
                 .start
                 .take()
-                .ok_or(Error::Invalid("missing packet start"))?;
+                .ok_or(Error::Internal("missing packet start"))?;
             if !cancel.load(Ordering::Relaxed)
                 && let Some(carrier) = PlainCarrier::inspect(&source, self.format, start, work)
             {
@@ -283,7 +283,7 @@ impl TransportFramer {
                 self.inspection = None;
                 Err(error)
             }
-            _ => Err(Error::Invalid("carrier inspection state")),
+            _ => Err(Error::Internal("carrier inspection state")),
         }
     }
     fn inspect(&mut self, source: Bytes, start: u64) -> Result<&mut TransportInspector> {
@@ -388,7 +388,7 @@ impl TransportFramer {
         let width = carriers * TS188_BYTES;
         // Claiming the three buffered spans directly adds 66,902 instructions to SCTE-20.
         let Step::Ready(bytes) = input.read_span(width, work, cancel)? else {
-            return Err(Error::Invalid("validated payload run lost buffered span"));
+            return Err(Error::Internal("validated payload run lost buffered span"));
         };
         debug_assert_eq!(bytes.len(), width);
         self.next = Some(input.position());
@@ -442,7 +442,7 @@ impl TransportFramer {
         };
         // Claiming the three buffered spans directly adds 66,902 instructions to SCTE-20.
         let Step::Ready(bytes) = input.read_span(count * stride, work, cancel)? else {
-            return Err(Error::Invalid("validated null run lost buffered span"));
+            return Err(Error::Internal("validated null run lost buffered span"));
         };
         self.next = Some(input.position());
         self.last_packet_offset = Some(input.position() - stride as u64);
@@ -585,7 +585,7 @@ impl TransportFramer {
                         Ok(source) => {
                             if !matches!(input.read_discard(missing, work, cancel)?, Step::Ready(read) if read == missing)
                             {
-                                return Err(Error::Invalid("buffered carrier extent changed"));
+                                return Err(Error::Internal("buffered carrier extent changed"));
                             }
                             if tight_copy {
                                 work.take(2); // The carry reserve and freeze work.

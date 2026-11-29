@@ -31,7 +31,7 @@ impl Reader {
         let piece = pieces
             .as_slice()
             .last()
-            .ok_or(Error::Invalid("pending DVB subtitle PES"))?;
+            .ok_or(Error::Internal("pending DVB subtitle PES"))?;
         let pes = piece.source.pes();
         let envelope = if let Some(envelope) = &mut self.pending {
             envelope
@@ -90,7 +90,7 @@ impl Cursor {
             .as_ref();
         let available = span.len() - self.bytes.offset;
         if available == 0 {
-            return Err(Error::Invalid("empty DVB subtitle PES span"));
+            return Err(Error::Internal("empty DVB subtitle PES span"));
         }
         let count = work.take(count.min(available).min(4096) as u64) as usize;
         let start = self.bytes.offset;

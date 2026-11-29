@@ -124,7 +124,7 @@ impl TransportStream {
                 let source = packet
                     .source
                     .as_ref()
-                    .ok_or(Error::Invalid("missing continuation source"))?;
+                    .ok_or(Error::Internal("missing continuation source"))?;
                 continuity.record_plain_continuation(source.as_ref(), counter);
             }
         }

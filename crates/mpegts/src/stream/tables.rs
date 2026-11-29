@@ -1,5 +1,6 @@
 //! Program tables and the routes they bind.
 use super::event::{FaultKind, TraceEvent, TraceFault};
+use super::propagate_source_error;
 use super::{DiscontinuityFlag, PcrSamples};
 use super::{PesRoute, PsiRoute, Route, TransportStream};
 use crate::SourceEpochs;
@@ -7,7 +8,6 @@ use crate::pes::PesAssembler;
 use crate::psi::{
     PatReader, PatSection, PatTable, PmtReader, ProgramMap, Section, TableStep, stream_type,
 };
-use crate::retryable;
 use crate::transport::{Continuity, pid};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{BudgetVec, Bytes, Error, Result, WorkBudget};
@@ -300,7 +300,7 @@ impl TransportStream {
                     self.psi = PsiWork::Table(job);
                     Ok(None)
                 }
-                Some(Err(error)) if retryable(error) => {
+                Some(Err(error)) if propagate_source_error(error) => {
                     self.psi = PsiWork::Table(job);
                     Err(error)
                 }
@@ -320,7 +320,7 @@ impl TransportStream {
                 Ok(Some(TraceEvent::Pat(table)))
             }
             Ok(TableStep::Yield | TableStep::Done) => Ok(None),
-            Err(error) if retryable(error) => Err(error),
+            Err(error) if propagate_source_error(error) => Err(error),
             Err(error) => {
                 self.collector.discard();
                 Ok(Some(self.diagnostic(FaultKind::Program, Some(0), error)))
@@ -351,7 +351,7 @@ impl TransportStream {
         };
         match job {
             Ok(job) => self.psi = PsiWork::Table(job),
-            Err(error) if retryable(error) => {
+            Err(error) if propagate_source_error(error) => {
                 self.psi = PsiWork::Section { section, table };
                 return Err(error);
             }

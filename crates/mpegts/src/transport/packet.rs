@@ -201,6 +201,6 @@ pub fn parse_transport(
         crate::AssemblyStep::Output(crate::transport::TransportInspection::Rejected(rejected)) => {
             Err(rejected.error())
         }
-        _ => Err(Error::Invalid("detached transport inspection incomplete")),
+        _ => Err(Error::Internal("detached transport inspection incomplete")),
     }
 }

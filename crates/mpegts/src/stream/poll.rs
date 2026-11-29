@@ -335,7 +335,7 @@ impl TransportStream {
         let held = self
             .held
             .take()
-            .ok_or(Error::Invalid("TS packet missing"))?;
+            .ok_or(Error::Internal("TS packet missing"))?;
         Ok(held.packet)
     }
 
@@ -420,7 +420,7 @@ impl TransportStream {
                             let held = self
                                 .held
                                 .as_ref()
-                                .ok_or(Error::Invalid("TS packet missing"))?;
+                                .ok_or(Error::Internal("TS packet missing"))?;
                             let packet = &held.packet;
                             match outcome {
                                 Some(ContinuityOutcome::First | ContinuityOutcome::Continuous)
@@ -453,7 +453,7 @@ impl TransportStream {
                             let pid = self
                                 .held
                                 .as_ref()
-                                .ok_or(Error::Invalid("TS packet missing"))?
+                                .ok_or(Error::Internal("TS packet missing"))?
                                 .packet
                                 .pid;
                             if !matches!(
@@ -484,7 +484,7 @@ impl TransportStream {
                         self.held = None;
                     }
                     // A refused carrier is published only by a feed poll.
-                    Stage::Refused => return Err(Error::Invalid("TS packet stage")),
+                    Stage::Refused => return Err(Error::Internal("TS packet stage")),
                 }
                 continue;
             }
