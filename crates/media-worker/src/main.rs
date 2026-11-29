@@ -112,19 +112,17 @@ fn trims(track: &Track, p: &triergon_matroska::Packet, first: bool) -> Result<(u
     } else {
         0
     };
-    let mut end = 0;
-    if p.discard_padding_ns < 0 {
-        start = start
-            .checked_add(sample_count(
-                p.discard_padding_ns.unsigned_abs(),
-                track.sample_rate,
-            )?)
-            .ok_or("sample trim overflow")?;
+    let padding = p.discard_padding_ns;
+    if padding == 0 {
+        return Ok((start, 0));
     }
-    if p.discard_padding_ns > 0 {
-        end = sample_count(p.discard_padding_ns as u64, track.sample_rate)?;
+    let samples = sample_count(padding.unsigned_abs(), track.sample_rate)?;
+    if padding < 0 {
+        start = start.checked_add(samples).ok_or("sample trim overflow")?;
+        Ok((start, 0))
+    } else {
+        Ok((start, samples))
     }
-    Ok((start, end))
 }
 
 /// A reader that returns at most `maximum` bytes per call.
