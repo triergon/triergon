@@ -15,8 +15,7 @@ use super::{
 
 #[derive(Debug)]
 struct Payload {
-    // A final span can take the backing before this input slot is drained.
-    bytes: Option<Bytes>,
+    bytes: Bytes,
     pusi: bool,
     started: bool,
     body_span: bool,
@@ -25,22 +24,9 @@ struct Payload {
     offset: u64,
 }
 
-/// A payload slot read after its last span took the bytes.
-const CONSUMED_PAYLOAD: &str = "PES payload consumed";
-
 impl Payload {
-    fn bytes(&self) -> Result<&Bytes> {
-        match &self.bytes {
-            Some(bytes) => Ok(bytes),
-            // Owning bytes through the final span's commit measured +0.689% on M2TS seeks.
-            None => crate::refuse(Error::Internal(CONSUMED_PAYLOAD)),
-        }
-    }
-
     fn remaining(&self) -> usize {
-        self.bytes
-            .as_ref()
-            .map_or(0, |bytes| bytes.len() - self.position)
+        self.bytes.len() - self.position
     }
 }
 
@@ -240,7 +226,7 @@ impl PesAssembler {
         }
         self.next_chunk += 1;
         self.payload = Some(Payload {
-            bytes: Some(bytes),
+            bytes,
             pusi,
             started: false,
             body_span: false,
@@ -498,7 +484,7 @@ impl PesAssembler {
             .payload
             .as_mut()
             .ok_or(Error::Internal("PES payload missing"))?;
-        let bytes = &pending.bytes()?.as_ref()[pending.position..];
+        let bytes = &pending.bytes.as_ref()[pending.position..];
         let Some((header, total)) = parse_timed_header(bytes, self.limits.pes_bytes, work) else {
             return Ok(false);
         };
@@ -554,7 +540,7 @@ impl PesAssembler {
     }
 
     pub(crate) fn pending_backing(&self) -> Option<&Bytes> {
-        self.payload.as_ref()?.bytes.as_ref()
+        self.payload.as_ref().map(|payload| &payload.bytes)
     }
 
     pub(crate) fn blocked_growth_floor(&self) -> Option<usize> {
@@ -633,7 +619,7 @@ impl PesAssembler {
                     .payload
                     .as_ref()
                     .ok_or(Error::Internal("PES payload missing"))?;
-                if !audit.step(self.spans.as_slice(), Some(pending.bytes()?), work, cancel)? {
+                if !audit.step(self.spans.as_slice(), Some(&pending.bytes), work, cancel)? {
                     return Ok(false);
                 }
                 if cancel.load(Ordering::Relaxed) {
@@ -861,7 +847,7 @@ impl PesAssembler {
                 }
                 work.take(count as u64 - prepaid);
                 write.commit()?;
-                let bytes = &pending.bytes()?.as_ref()[pending.position..pending.position + count];
+                let bytes = &pending.bytes.as_ref()[pending.position..pending.position + count];
                 self.raw_header.append(bytes);
                 self.seen += count;
                 pending.position += count;
@@ -914,29 +900,42 @@ impl PesAssembler {
                     .ok_or(Error::Internal("missing PES span"))?;
                 span.source.bytes += count;
             } else {
-                let pending = self.payload.as_mut().expect("pending PES span");
-                let physical = pending
-                    .offset
-                    .checked_add(pending.position as u64)
-                    .ok_or(Error::Overflow)?;
-                let bytes = if count == available {
-                    pending.bytes.take().expect("pending PES span")
+                let pending = self.payload.as_ref().expect("pending PES span");
+                let Payload {
+                    position,
+                    entity,
+                    offset,
+                    pusi,
+                    ..
+                } = *pending;
+                let physical = offset.checked_add(position as u64).ok_or(Error::Overflow)?;
+                let final_bytes = count == available;
+                let bytes = if final_bytes {
+                    self.payload.take().expect("pending PES span").bytes
                 } else {
-                    pending.bytes()?.clone()
+                    pending.bytes.clone()
                 };
-                // The charged table amortises ordinary growth. A rejected
-                // append keeps the input position and byte grant for retry.
+                // Retire the payload only when the final move is committed.
+                // A refused append restores the input slot and its byte grant.
                 if let Err(rejected) = self.spans.try_push(PesSpan {
                     bytes,
-                    start: pending.position,
+                    start: position,
                     source: SourceRange {
-                        entity: pending.entity,
+                        entity,
                         offset: physical,
                         bytes: count,
                     },
                 }) {
-                    if count == available {
-                        pending.bytes = Some(rejected.value.bytes);
+                    if final_bytes {
+                        self.payload = Some(Payload {
+                            bytes: rejected.value.bytes,
+                            pusi,
+                            started: true,
+                            body_span: false,
+                            position,
+                            entity,
+                            offset,
+                        });
                     }
                     if matches!(rejected.error, Error::Backpressure { .. }) {
                         self.audit_span_growth()?;
@@ -948,9 +947,10 @@ impl PesAssembler {
             work.take(count as u64);
             self.payload_len += count;
             self.seen += count;
-            let pending = self.payload.as_mut().expect("pending PES body");
-            pending.body_span = true;
-            pending.position += count;
+            if let Some(pending) = self.payload.as_mut() {
+                pending.body_span = true;
+                pending.position += count;
+            }
         }
     }
 }
