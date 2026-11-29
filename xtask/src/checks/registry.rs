@@ -348,7 +348,11 @@ fn contract_errors(root: &Path, id: &str, contract: &Value) -> Vec<String> {
         Ok((manifest, _)) => manifest,
         Err(error) => return vec![format!("its listed cases need its manifest: {error}")],
     };
-    let rows = array(&manifest, "cases");
+    listed_case_errors(contract, &manifest)
+}
+
+pub(crate) fn listed_case_errors(contract: &Value, manifest: &Value) -> Vec<String> {
+    let rows = array(manifest, "cases");
     let row = |case: &str| rows.iter().find(|row| text(row, "id") == Some(case));
     // The targets the feature runs on: those it requires, else the gate's.
     let required: Vec<&str> = array(contract, "required_targets")
@@ -362,7 +366,7 @@ fn contract_errors(root: &Path, id: &str, contract: &Value) -> Vec<String> {
     };
     let mut errors = BTreeSet::new();
     for target in targets {
-        let listed = match registry::read(contract, &manifest, target) {
+        let listed = match registry::read(contract, manifest, target) {
             Ok(listed) => listed,
             Err(error) => {
                 errors.insert(error);

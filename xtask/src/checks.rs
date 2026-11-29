@@ -13,6 +13,8 @@ use crate::process::git;
 mod api;
 mod registry;
 
+pub(crate) use registry::listed_case_errors;
+
 /// Every relative link target in a tracked-style Markdown file must exist.
 pub fn links(root: &Path) -> Vec<String> {
     let mut errors = Vec::new();

@@ -62,17 +62,42 @@ impl Rows {
         json::write(path, &self.manifest(directory))
     }
 
-    pub fn verify(&self, manifest: &Value) -> Result<bool, String> {
+    pub fn verify(&self, manifest: &Value, contract: &Value) -> Result<bool, String> {
         let cases = manifest
             .get("cases")
             .and_then(Value::as_array)
             .ok_or("missing cases")?;
-        Ok(self.0.len() == cases.len()
-            && self.0.iter().zip(cases).all(|(made, pinned)| {
-                ["id", "profile", "file", "sha256", "rights", "arguments"]
-                    .into_iter()
-                    .all(|key| made.get(key) == pinned.get(key))
-            }))
+        if self.0.len() != cases.len()
+            || !self.0.iter().zip(cases).all(|(made, listed)| {
+                let (Value::Object(authored), Value::Object(recorded)) = (made, listed) else {
+                    return false;
+                };
+                authored
+                    .iter()
+                    .all(|(key, value)| listed.get(key) == Some(value))
+                    && recorded.iter().all(|(key, _)| {
+                        made.get(key).is_some()
+                            || matches!(
+                                key.as_str(),
+                                "expected"
+                                    | "candidate_expected"
+                                    | "expected_by_target"
+                                    | "candidate_expected_by_target"
+                                    | "expected_time_outputs"
+                                    | "expected_memory_outputs"
+                                    | "decode_md5"
+                            )
+                    })
+            })
+        {
+            return Ok(false);
+        }
+        crate::harness::manifest::validate_required(contract, manifest)?;
+        let errors = crate::checks::listed_case_errors(contract, manifest);
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        Ok(true)
     }
 }
 
@@ -211,4 +236,30 @@ pub fn required_pins(
         }
     }
     Ok(pins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_requires_matching_rows_and_comparison_pins() {
+        let contract = json::parse(r#"{"worker_operation":"test-"}"#).unwrap();
+        let authored = json::parse(r#"{"id":"one","required":true}"#).unwrap();
+        let rows = Rows(vec![authored]);
+        let listed = json::parse(r#"{"cases":[{"id":"one","required":false}]}"#).unwrap();
+        assert!(!rows.verify(&listed, &contract).unwrap());
+
+        let unpinned = json::parse(r#"{"cases":[{"id":"one","required":true}]}"#).unwrap();
+        assert_eq!(
+            rows.verify(&unpinned, &contract).unwrap_err(),
+            "one: missing expected fold"
+        );
+
+        let pinned = json::parse(
+            r#"{"cases":[{"id":"one","required":true,"expected":{"packets":1,"bytes":0,"digest":1}}]}"#,
+        )
+        .unwrap();
+        assert!(rows.verify(&pinned, &contract).unwrap());
+    }
 }

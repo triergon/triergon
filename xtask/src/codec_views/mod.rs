@@ -53,7 +53,8 @@ fn finish(root: &Path, id: &str, directory: &str, rows: Rows, draft: bool) -> Re
     if listed.get("directory").and_then(Value::as_str) != Some(directory) {
         return Err(format!("{}: corpus directory changed", path.display()));
     }
-    if !rows.verify(&listed)? {
+    let contract = crate::json::read(&path.with_file_name("contract.json"))?;
+    if !rows.verify(&listed, &contract)? {
         return Err(format!("{}: generated cases changed", path.display()));
     }
     Ok(())

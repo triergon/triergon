@@ -453,7 +453,8 @@ pub(super) fn fixtures(root: &Path) -> Result<()> {
     for (id, generated) in IDS.into_iter().zip(corpus.cases) {
         let path = root.join(format!("harness/features/{id}/corpus.json"));
         let (listed, _) = manifest::read(root, &path)?;
-        if !generated.verify(&listed)? {
+        let contract = json::read(&path.with_file_name("contract.json"))?;
+        if !generated.verify(&listed, &contract)? {
             return Err(format!(
                 "{} differs from the fixture recipe",
                 path.display()
