@@ -194,7 +194,7 @@ pub fn ifo_palette(ifo: &[u8]) -> Option<[u32; 16]> {
 pub struct Limits {
     /// Largest subpicture unit, in bytes, including what reassembly buffers.
     pub max_unit: usize,
-    /// Largest decoded area, in pixels.
+    /// Largest decoded area, in pixels. A larger area gives `Error::Policy`.
     pub max_pixels: usize,
 }
 
@@ -921,10 +921,7 @@ impl Pass<'_, '_> {
         }
         let pixels = width * height;
         if pixels > self.limits.max_pixels {
-            return Err(Halt::Failed(Error::Limit {
-                requested: pixels,
-                maximum: self.limits.max_pixels,
-            }));
+            return Err(Halt::Failed(Error::Policy("DVD subtitle pixel count")));
         }
         if !self.pay(pixels) {
             return Err(Halt::Yield);

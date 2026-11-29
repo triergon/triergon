@@ -715,10 +715,7 @@ fn work_is_charged_and_an_exhausted_budget_consumes_nothing() {
     let mut small = Decoder::new(&budget, settings(), limits);
     assert!(matches!(
         small.decode(&a, &mut WorkBudget::new(u64::MAX)),
-        Err(Error::Limit {
-            requested: 96,
-            maximum: 95
-        })
+        Err(Error::Policy("DVD subtitle pixel count"))
     ));
 }
 
@@ -962,10 +959,7 @@ fn an_area_over_its_pixel_limit_keeps_the_colours_and_the_buffered_unit() {
         max_pixels: 16 * 6,
         ..Limits::default()
     };
-    let over = Error::Limit {
-        requested: 100 * 100,
-        maximum: 16 * 6,
-    };
+    let over = Error::Policy("DVD subtitle pixel count");
     let wide = Cmd::AreaAt(0, 99, 0, 99);
     // The refused unit's colours, set before its area, do not carry over.
     let (refusal, presented) = refusal_changes_nothing(

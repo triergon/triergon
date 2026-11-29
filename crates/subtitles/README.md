@@ -51,8 +51,9 @@ return the subtitle FFmpeg's decoder returns for it, if any:
 `compat::teletext::Decoder::decode`. The DVB and DVD receivers charge their work
 before doing it and return `Status::Yield` when the budget runs out. Call
 `resume` to continue the retained packet with its accumulated work credit, or
-`abandon` to discard it before submitting a new packet. DVB reports pool
-pressure as `Status::NeedOutput`. Once the pool has room, use
+`abandon` to discard it before submitting a new packet. A DVD bitmap above
+its configured pixel count gives `Error::Policy`. DVB reports pool pressure
+as `Status::NeedOutput`. Once the pool has room, use
 `has_kept_packet()` to decide whether to resume or submit the packet again.
 DVB and teletext accept `PacketClock` and round its presentation timestamp
 to microseconds before decoding. A teletext call needs
