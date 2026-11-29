@@ -200,9 +200,7 @@ impl PacketCompletion {
             ));
         }
         if self.carriers.len() >= self.limits.source_spans {
-            return Err(Error::Unsupported(
-                "packet completion physical-carrier limit",
-            ));
+            return Err(Error::Policy("packet completion physical-carrier limit"));
         }
         let mut inspector = TransportInspector::new(
             packet.source.clone(),
@@ -423,7 +421,7 @@ impl PacketCompletion {
         }
         self.literal_section(section, context)?;
         if self.pat_facts >= self.limits.source_spans {
-            return Err(Error::Unsupported("packet completion PAT-fact limit"));
+            return Err(Error::Policy("packet completion PAT-fact limit"));
         }
         let mut reader = PatReader::new(section, &self.budget, self.limits)?;
         let TableStep::Output(decoded) = reader.poll(work, cancel)? else {
@@ -449,7 +447,7 @@ impl PacketCompletion {
                 route.association = association;
             } else {
                 if self.routes.len() >= self.limits.programs {
-                    return Err(Error::Unsupported("packet completion PMT-route limit"));
+                    return Err(Error::Policy("packet completion PMT-route limit"));
                 }
                 self.routes
                     .try_push(ControlRoute {
@@ -506,7 +504,7 @@ impl PacketCompletion {
                     }
                 }
                 if self.diagnostics >= self.limits.source_spans {
-                    return Err(Error::Unsupported("packet completion diagnostic limit"));
+                    return Err(Error::Policy("packet completion diagnostic limit"));
                 }
                 if fault.kind != FaultKind::Psi && fault.kind != FaultKind::Continuity {
                     self.block_empty(Error::Unsupported(

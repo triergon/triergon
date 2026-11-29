@@ -971,3 +971,18 @@ fn caller_alias_keeps_full_charge_after_view_and_source_drop() {
     drop(held);
     assert_eq!(b.used(), baseline);
 }
+
+#[test]
+fn a_configured_completion_carrier_bound_is_a_policy() {
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let mut run = source(BASIC, &budget);
+    let limits = ParseLimits {
+        source_spans: 1,
+        ..ParseLimits::default()
+    };
+    let mut view = PacketCompletion::new(budget, limits, 1).unwrap();
+    assert_eq!(
+        all(&mut view, &mut run),
+        Err(Error::Policy("packet completion physical-carrier limit"))
+    );
+}

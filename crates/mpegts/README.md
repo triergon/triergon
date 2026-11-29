@@ -323,7 +323,8 @@ and never reconstructing source clocks or validated PES:
   an adaptation overrun, an invalid PES start code or an overlong PES header.
 - `PacketCompletion` confirms that an input held only control traffic: PAT, PMT,
   null and no-payload carriers (`NoMediaConfirmation`: the entity, its length, its
-  carrier count and the source context at its end).
+  carrier count and the source context at its end). Configured counts of carriers,
+  PAT facts, PMT routes and diagnostics return `Policy` at their bounds.
 - `compat::annex_b::ContinuityReader` and `compat::opaque_video::OpaqueRecovery`
   report unframed video runs through continuity changes or a replayed fault.
 
