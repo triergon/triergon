@@ -318,19 +318,32 @@ fn bounded_ticks(pts: Option<SourceTimestamp>, pcr: Option<u64>) -> Result<Optio
 #[cfg(test)]
 mod tests {
     use super::bounded_ticks;
-    use triergon_mpegts::clock::{SourceTimeStatus, SourceTimestamp};
+    use triergon_mpegts::clock::{
+        ClockKey, SourceClockAnchor, SourceClockSample, SourceTimePolicy, source_timestamp,
+    };
 
     #[test]
     fn pcr_projection_applies_the_difference_before_adding_to_source_ticks() {
-        let pts = SourceTimestamp {
-            raw33: Some(7),
-            ticks90: Some(i128::MAX),
-            exact: None,
-            status: SourceTimeStatus::Anchored,
+        let key = ClockKey {
+            tsid: 1,
+            program: 1,
+            pcr_pid: 256,
+            epoch: 0,
         };
-        assert_eq!(bounded_ticks(Some(pts), Some(0)), Ok(Some(i128::MAX)));
+        let raw = (1 << 33) - 1;
+        let pts = source_timestamp(
+            Some(raw),
+            key,
+            SourceTimePolicy::Bounded(SourceClockAnchor {
+                key,
+                sample: SourceClockSample::Pts90(i128::MAX),
+                maximum_distance27: 0,
+            }),
+        )
+        .unwrap();
+        assert_eq!(bounded_ticks(Some(pts), Some(raw)), Ok(Some(i128::MAX)));
         assert_eq!(
-            bounded_ticks(Some(pts), Some(10)),
+            bounded_ticks(Some(pts), Some(raw + 1)),
             Err(triergon_core::Error::Overflow)
         );
     }
