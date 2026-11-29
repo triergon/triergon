@@ -553,7 +553,7 @@ enum Phase {
 /// swap occurs. A complete frame is emitted only after its declared envelope is
 /// present; later input failure cannot invalidate earlier owned outputs.
 pub struct Ac3FrameReader {
-    // Typed input measured +0.17% with one cursor borrow and +1.41% with repeated borrows.
+    // A typed input with one cursor borrow and preserved layout adds 113,024 instructions on a transport E-AC-3 workload.
     cursor: InputCursor,
     selection: Ac3StreamSelection,
     limits: Ac3FrameLimits,
