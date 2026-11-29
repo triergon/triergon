@@ -316,10 +316,9 @@ impl RawVideoConfigTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RawVideoSource;
+    use crate::fixture_source;
     use std::sync::atomic::AtomicBool;
-    use triergon_core::{SourceCapabilities, Step, WorkBudget, source::ByteSource};
-    use triergon_framing::nal::{RawAnnexBLimits, RawAnnexBReader};
+    use triergon_core::{Step, WorkBudget};
 
     const SOURCE: SourceId = SourceId(77);
     static NO: AtomicBool = AtomicBool::new(false);
@@ -415,20 +414,7 @@ mod tests {
     }
 
     fn read_annex_b(pool: &Budget, codec: Codec, input: &[u8]) -> Vec<RawAccessUnit> {
-        let bytes = Bytes::copy_from_slice(pool, input).unwrap();
-        let reader = RawAnnexBReader::new(
-            pool,
-            codec,
-            SOURCE,
-            SourceCapabilities {
-                length: Some(input.len() as u64),
-                random_access: false,
-            },
-            RawAnnexBLimits::default(),
-        )
-        .unwrap();
-        let source = ByteSource::new(SOURCE, bytes, input.len().max(1)).unwrap();
-        let mut source = RawVideoSource::new(reader, source);
+        let mut source = fixture_source(pool, codec, SOURCE, input, input.len().max(1));
         let mut out = Vec::new();
         for _ in 0..8192 {
             match source.poll(&mut WorkBudget::new(128), &NO).unwrap() {

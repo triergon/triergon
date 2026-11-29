@@ -221,31 +221,15 @@ impl<S: Source> Active<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use triergon_core::source::ByteSource;
-    use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId};
-    use triergon_framing::nal::{Codec, RawAnnexBLimits, RawAnnexBReader};
+    use crate::fixture_source;
+    use triergon_core::{Budget, SourceId};
+    use triergon_framing::nal::Codec;
 
     #[test]
     fn configuration_pressure_retains_pending_packet_and_submission_clock() {
         let pool = Budget::new(1 << 20).unwrap();
         let bytes = include_bytes!("../../playback/tests/fixtures/raw-video/avc-short.h264");
-        let input = || {
-            let id = SourceId(22);
-            let reader = RawAnnexBReader::new(
-                &pool,
-                Codec::Avc,
-                id,
-                SourceCapabilities {
-                    length: Some(bytes.len() as u64),
-                    random_access: false,
-                },
-                RawAnnexBLimits::default(),
-            )
-            .unwrap();
-            let source =
-                ByteSource::new(id, Bytes::copy_from_slice(&pool, bytes).unwrap(), 512).unwrap();
-            RawVideoSource::new(reader, source)
-        };
+        let input = || fixture_source(&pool, Codec::Avc, SourceId(22), bytes, 512);
         let cancel = AtomicBool::new(false);
         let mut raw = input();
         let unit = loop {

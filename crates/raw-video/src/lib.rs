@@ -129,3 +129,22 @@ fn poll_source<S: Source>(
         }
     }
 }
+
+#[cfg(test)]
+fn fixture_source(
+    pool: &triergon_core::Budget,
+    codec: triergon_framing::nal::Codec,
+    id: triergon_core::SourceId,
+    input: &[u8],
+    window: usize,
+) -> RawVideoSource<triergon_core::source::ByteSource> {
+    use triergon_core::{Bytes, SourceCapabilities, source::ByteSource};
+    use triergon_framing::nal::RawAnnexBLimits;
+    let caps = SourceCapabilities {
+        length: Some(input.len() as u64),
+        random_access: false,
+    };
+    let reader = RawAnnexBReader::new(pool, codec, id, caps, RawAnnexBLimits::default()).unwrap();
+    let bytes = Bytes::copy_from_slice(pool, input).unwrap();
+    RawVideoSource::new(reader, ByteSource::new(id, bytes, window).unwrap())
+}
