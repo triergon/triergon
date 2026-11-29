@@ -30,19 +30,26 @@ struct Run {
 fn source(data: &[u8], budget: &Budget) -> Run {
     source_in_format(data, budget, PacketFormat::Ts188)
 }
-fn source_in_format(data: &[u8], budget: &Budget, format: PacketFormat) -> Run {
-    let mut input = InputCursor::new(
+fn new_source(
+    budget: &Budget,
+    format: PacketFormat,
+    length: Option<u64>,
+) -> (TransportStream, InputCursor) {
+    let input = InputCursor::new(
         budget,
         SourceId(1),
         SourceCapabilities {
-            length: None,
+            length,
             random_access: false,
         },
         4096,
     )
     .unwrap();
-    let mut stream =
-        TransportStream::new(budget.clone(), format, ParseLimits::default(), 1).unwrap();
+    let stream = TransportStream::new(budget.clone(), format, ParseLimits::default(), 1).unwrap();
+    (stream, input)
+}
+fn source_in_format(data: &[u8], budget: &Budget, format: PacketFormat) -> Run {
+    let (mut stream, mut input) = new_source(budget, format, None);
     let cancel = AtomicBool::new(false);
     let mut ordinal = 0;
     let mut items = Vec::new();
@@ -584,48 +591,41 @@ fn actual_nonempty_source_pes_requires_real_scoped_observer() {
     assert!(v.empty_refusal().is_some());
     assert!(finish(&mut v, &mut run.input).is_err());
 }
-#[test]
-fn unknown_pes_pid_does_not_select_empty_fallback() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/unknown-pid-pes-after-pat-control.ts"
-    ));
+macro_rules! completion_fixture {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../../../tests/data/packet-completion-v1/",
+            $name
+        ))
+    };
+}
+
+fn assert_unconfirmed_after_end(data: &[u8]) {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let mut v = view(&b);
     all(&mut v, &mut run).unwrap();
     assert!(finish(&mut v, &mut run.input).is_err());
+}
+
+#[test]
+fn unknown_pes_pid_does_not_select_empty_fallback() {
+    let data = completion_fixture!("unknown-pid-pes-after-pat-control.ts");
+    assert_unconfirmed_after_end(data);
 }
 #[test]
 fn unknown_continuation_without_pusi_is_still_uncertainty() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/unknown-pid-continuation-after-control.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
+    let data = completion_fixture!("unknown-pid-continuation-after-control.ts");
+    assert_unconfirmed_after_end(data);
 }
 #[test]
 fn later_media_after_inactive_pat_is_not_dropped_as_control() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/inactive-pat-then-unrouted-pes.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
+    let data = completion_fixture!("inactive-pat-then-unrouted-pes.ts");
+    assert_unconfirmed_after_end(data);
 }
 #[test]
 fn pes_signature_on_control_pid_is_an_explicit_refusal() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/pes-on-declared-pmt-pid.ts"
-    ));
+    let data = completion_fixture!("pes-on-declared-pmt-pid.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let mut v = view(&b);
@@ -634,10 +634,7 @@ fn pes_signature_on_control_pid_is_an_explicit_refusal() {
 }
 #[test]
 fn pmt_continuation_requires_its_actual_start() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/unanchored-pmt-control.ts"
-    ));
+    let data = completion_fixture!("unanchored-pmt-control.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let mut v = view(&b);
@@ -645,34 +642,17 @@ fn pmt_continuation_requires_its_actual_start() {
 }
 #[test]
 fn incomplete_pmt_control_section_is_not_complete_empty() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/pmt-control-truncated-section.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
+    let data = completion_fixture!("pmt-control-truncated-section.ts");
+    assert_unconfirmed_after_end(data);
 }
 #[test]
 fn physical_truncated_tail_is_not_eof_coverage() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/physical-truncated-tail.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
+    let data = completion_fixture!("physical-truncated-tail.ts");
+    assert_unconfirmed_after_end(data);
 }
 #[test]
 fn rejected_unreadable_transport_is_not_control_only() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/tei-rejected-control.ts"
-    ));
+    let data = completion_fixture!("tei-rejected-control.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let mut v = view(&b);
@@ -810,23 +790,7 @@ fn waiting_for_source_tail(
     budget: &Budget,
     length: Option<u64>,
 ) -> (PacketCompletion, TransportStream, InputCursor, InputRequest) {
-    let mut input = InputCursor::new(
-        budget,
-        SourceId(1),
-        SourceCapabilities {
-            length,
-            random_access: false,
-        },
-        4096,
-    )
-    .unwrap();
-    let mut stream = TransportStream::new(
-        budget.clone(),
-        PacketFormat::Ts188,
-        ParseLimits::default(),
-        1,
-    )
-    .unwrap();
+    let (mut stream, mut input) = new_source(budget, PacketFormat::Ts188, length);
     let mut completion = view(budget);
     let cancel = AtomicBool::new(false);
     let mut ordinal = 0;

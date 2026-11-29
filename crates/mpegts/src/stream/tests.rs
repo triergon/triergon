@@ -36,6 +36,19 @@ fn context(ordinal: u64, epochs: SourceEpochs) -> SourceContext {
     }
 }
 
+fn input_cursor(pool: &Budget, length: Option<u64>) -> InputCursor {
+    InputCursor::new(
+        pool,
+        SOURCE,
+        SourceCapabilities {
+            length,
+            random_access: false,
+        },
+        WINDOW,
+    )
+    .unwrap()
+}
+
 fn provide(input: &mut InputCursor, bytes: &[u8]) {
     let request = input.request();
     let bytes = Bytes::copy_from_slice(input.budget(), bytes).unwrap();
@@ -49,16 +62,7 @@ fn provide(input: &mut InputCursor, bytes: &[u8]) {
 #[test]
 fn idle_psi_preserves_cancellation_and_zero_work_fault_delivery() {
     let pool = Budget::new(8192).unwrap();
-    let mut input = InputCursor::new(
-        &pool,
-        SOURCE,
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        WINDOW,
-    )
-    .unwrap();
+    let mut input = input_cursor(&pool, None);
     let mut stream =
         TransportStream::new(pool, PacketFormat::Ts188, ParseLimits::default(), 1).unwrap();
     assert!(!stream.collector.has_pending());
@@ -123,16 +127,7 @@ fn repeated_tables_preserve_section_bytes_and_source_positions() {
     .concat();
     for grant in [1, 4096] {
         let pool = Budget::new(64 * 1024).unwrap();
-        let mut input = InputCursor::new(
-            &pool,
-            SOURCE,
-            SourceCapabilities {
-                length: None,
-                random_access: false,
-            },
-            WINDOW,
-        )
-        .unwrap();
+        let mut input = input_cursor(&pool, None);
         provide(&mut input, &wire);
         let mut stream =
             TransportStream::new(pool, PacketFormat::Ts188, ParseLimits::default(), 1).unwrap();
@@ -177,16 +172,7 @@ fn output_modes_preserve_null_carriers_faults_and_cancelled_partial_input() {
             }
             wire.extend_from_slice(&packet);
         }
-        let mut input = InputCursor::new(
-            &pool,
-            SOURCE,
-            SourceCapabilities {
-                length: Some(wire.len() as u64),
-                random_access: false,
-            },
-            WINDOW,
-        )
-        .unwrap();
+        let mut input = input_cursor(&pool, Some(wire.len() as u64));
         let mut stream =
             TransportStream::new(pool.clone(), PacketFormat::Ts188, ParseLimits::default(), 1)
                 .unwrap();
@@ -315,16 +301,7 @@ impl PayloadFeed {
         stream.program = 1;
         stream.pcr_pid = Some(PID);
         let epochs = stream.source_epochs();
-        let mut input = InputCursor::new(
-            &pool,
-            SOURCE,
-            SourceCapabilities {
-                length: None,
-                random_access: false,
-            },
-            WINDOW,
-        )
-        .unwrap();
+        let mut input = input_cursor(&pool, None);
         provide(&mut input, bytes);
         let cancel = AtomicBool::new(false);
         let mut work = WorkBudget::new(4096);
