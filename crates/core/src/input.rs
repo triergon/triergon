@@ -344,7 +344,7 @@ impl InputCursor {
         &bytes[self.consumed..]
     }
     fn validate_window(&self, offset: u64, length: usize, maximum: usize) -> Result<()> {
-        // A complete read clears either representation, including its consumed count.
+        // A consumed window clears its length and consumed count.
         if offset != self.position
             || self.inline_len != 0
             || self.window.is_some()
@@ -383,8 +383,6 @@ impl InputCursor {
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.validate_provision(window)?;
         self.window = (!window.bytes.is_empty()).then(|| window.bytes.clone());
-        self.inline_len = 0;
-        self.consumed = 0;
         Ok(())
     }
     /// [`provide`](Self::provide) for a window the caller gives away, which
@@ -392,8 +390,6 @@ impl InputCursor {
     pub fn provide_owned(&mut self, window: InputWindow) -> Result<()> {
         self.validate_provision(&window)?;
         self.window = (!window.bytes.is_empty()).then_some(window.bytes);
-        self.inline_len = 0;
-        self.consumed = 0;
         Ok(())
     }
     /// [`provide`](Self::provide) for at most [`INLINE_CAPACITY`](Self::INLINE_CAPACITY)
