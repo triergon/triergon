@@ -204,13 +204,7 @@ impl CaptionExtractor {
         charge(work, packet.data.len())?;
         match &mut self.decode {
             Decode::Mpeg2(decode) => decode.push(packet.data, packet.pts, &mut self.output),
-            Decode::Nal(decode) => decode.push(
-                packet.data,
-                packet.pts,
-                packet.dts,
-                packet.duration,
-                &mut self.output,
-            ),
+            Decode::Nal(decode) => decode.push(packet, &mut self.output),
         }
     }
 

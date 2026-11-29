@@ -75,7 +75,7 @@
 //! the first intra picture or the recovery point (as stored, so 0 after
 //! operation 5: `h264-mmco5-start-ts`), are dropped with their captions.
 
-use super::{AvcHeld, Held, NalDecode, Tables, collect};
+use super::{Avc, AvcHeld, Decode, Held, collect};
 use crate::cc::extraction::queue::FrameQueue;
 use crate::cc::video::avc::{self, Sps};
 use triergon_framing::avc::{AvcPocSyntax, AvcSliceHeader, AvcSps};
@@ -468,7 +468,7 @@ impl AvcState {
     }
 }
 
-impl NalDecode {
+impl Decode<Avc> {
     /// Decodes an H.264 picture; returns whether its packet is in an untimed
     /// run.
     pub(super) fn avc_picture(
@@ -478,34 +478,29 @@ impl NalDecode {
         mut held: Held,
         out: &mut FrameQueue,
     ) -> bool {
-        let Tables::Avc(tables) = &self.tables else {
-            return false;
-        };
-        let Some(sps) = tables.sps(slice.sps_id) else {
+        let Some(sps) = self.codec.tables.sps(slice.sps_id) else {
             return false;
         };
         let fields = sps.fields;
-        let (order, gap, parity) = self.progress.avc.order_count(&slice, sps);
+        let (order, gap, parity) = self.codec.output.order_count(&slice, sps);
         if self.avc_second_field(&slice, order, parity, &mut held, out) {
             return false;
         }
-        self.progress.avc.configure(&fields);
+        self.codec.output.configure(&fields);
         if slice.idr || slice.header.mmco5 {
             self.avc_output_waiting(out);
-            self.progress.avc.recent.clear();
+            self.codec.output.recent.clear();
         }
         self.avc_count(&slice.header);
         let (displaced, far) =
             self.avc_reorder_depth(&slice.header, &fields, gap, order, &held, out);
         let stored = self.pictures.len();
         let untimed = self
-            .progress
-            .avc
+            .codec
+            .output
             .start_hold(&slice, order, displaced, gap, stored);
-        let Some(avc) = held.avc.as_mut() else {
-            return false;
-        };
-        let (first_key, unrecovered) = self.avc_recovery(&slice, recovery, &fields, order, avc);
+        let (first_key, unrecovered) =
+            self.avc_recovery(&slice, recovery, &fields, order, &mut held.fields);
         self.avc_store(
             &slice,
             parity,
@@ -531,7 +526,7 @@ impl NalDecode {
         held: &mut Held,
         out: &mut FrameQueue,
     ) -> bool {
-        let Some(first) = self.progress.avc.first_field.take() else {
+        let Some(first) = self.codec.output.first_field.take() else {
             return false;
         };
         if let Some(parity) = parity
@@ -576,7 +571,7 @@ impl NalDecode {
     fn avc_output_waiting(&mut self, out: &mut FrameQueue) {
         while self.pictures.bump(collect(&mut self.leaving)) {}
         self.emit_avc(out);
-        let state = &mut self.progress.avc;
+        let state = &mut self.codec.output;
         state.late.restart();
         state.floor = None;
     }
@@ -585,7 +580,7 @@ impl NalDecode {
     /// picture or its end.
     #[inline(always)]
     fn avc_count(&mut self, header: &AvcSliceHeader) {
-        let state = &mut self.progress.avc;
+        let state = &mut self.codec.output;
         state.decoded = state.decoded.saturating_add(1);
         if state.b_window == BWindow::Open {
             if header.bipredictive() && state.decoded <= START_WINDOW + 1 {
@@ -611,7 +606,7 @@ impl NalDecode {
         held: &Held,
         out: &mut FrameQueue,
     ) -> (u32, bool) {
-        let state = &mut self.progress.avc;
+        let state = &mut self.codec.output;
         let displaced = state.recent.above(order);
         // Far below the last pictures decoded: the pictures waiting leave
         // first, it does not raise the depth, and no floor drops it (observed
@@ -641,7 +636,7 @@ impl NalDecode {
             // A stated depth of 0 becomes 1.
             state.depth = state.depth.max(1);
         }
-        if let Some(shown) = &mut self.progress.shown {
+        if let Some(shown) = &mut self.codec.shown {
             shown.picture(held.pts, header.bipredictive().then_some(displaced > 0));
         }
         (displaced, far)
@@ -662,7 +657,7 @@ impl NalDecode {
         held: &mut AvcHeld,
     ) -> (bool, bool) {
         let header = &slice.header;
-        let state = &mut self.progress.avc;
+        let state = &mut self.codec.output;
         if slice.idr {
             state.recovery = Recovery::Complete;
         }
@@ -695,7 +690,7 @@ impl NalDecode {
         if state.deferred && !deferring {
             self.resolve_recovery();
         }
-        let state = &mut self.progress.avc;
+        let state = &mut self.codec.output;
         let mut unrecovered = false;
         let recovered = state.recovery == Recovery::Complete;
         if !recovered
@@ -716,7 +711,7 @@ impl NalDecode {
                 }
             }
         }
-        let state = &mut self.progress.avc;
+        let state = &mut self.codec.output;
         if (state.recovery != Recovery::Complete || unrecovered) && (key || first_key) {
             held.key = true;
         }
@@ -741,9 +736,7 @@ impl NalDecode {
                 state.recovery = Recovery::Complete;
                 state.floor = Some(state.floor.map_or(order, |old| old.min(order)));
                 for mut entry in self.pictures.entries_mut() {
-                    if let Some(avc) = entry.picture_mut().avc.as_mut() {
-                        avc.recovered = true;
-                    }
+                    entry.picture_mut().fields.recovered = true;
                 }
             } else {
                 // After the first intra picture it recovers itself and the
@@ -751,10 +744,8 @@ impl NalDecode {
                 // count above the intra picture.
                 state.recovered_from = Some(order);
                 for mut entry in self.pictures.entries_mut() {
-                    if entry.poc() >= order
-                        && let Some(avc) = entry.picture_mut().avc.as_mut()
-                    {
-                        avc.recovered = true;
+                    if entry.poc() >= order {
+                        entry.picture_mut().fields.recovered = true;
                     }
                 }
             }
@@ -782,18 +773,16 @@ impl NalDecode {
         mut held: Held,
         out: &mut FrameQueue,
     ) {
-        let state = &self.progress.avc;
+        let state = &self.codec.output;
         if !far && state.stated.is_some() && slice.reference && state.decoded <= START_WINDOW + 1 {
             let depth = state.depth as usize;
             self.pictures
                 .bump_while_waiting_more_than(depth, collect(&mut self.leaving));
             self.emit_avc(out);
         }
-        let state = &self.progress.avc;
-        if let Some(avc) = held.avc.as_mut() {
-            avc.recovered = state.recovery == Recovery::Complete && !unrecovered
-                || state.recovered_from.is_some_and(|from| order >= from);
-        }
+        let state = &self.codec.output;
+        held.fields.recovered = state.recovery == Recovery::Complete && !unrecovered
+            || state.recovered_from.is_some_and(|from| order >= from);
         let new = NewPicture {
             poc: order,
             output: true,
@@ -805,11 +794,11 @@ impl NalDecode {
         let Ok(id) = self.pictures.store(new, held) else {
             return;
         };
-        if first_key && let Some(key) = &mut self.progress.avc.key {
+        if first_key && let Some(key) = &mut self.codec.output.key {
             key.id = Some(id);
         }
         if let Some(parity) = parity {
-            self.progress.avc.first_field = Some(FirstField {
+            self.codec.output.first_field = Some(FirstField {
                 id,
                 frame_num: slice.header.frame_num,
                 parity,
@@ -824,7 +813,7 @@ impl NalDecode {
     // Inlining recovery into picture admission costs up to 0.0445% more instructions.
     #[inline(never)]
     pub(super) fn resolve_recovery(&mut self) {
-        let state = &mut self.progress.avc;
+        let state = &mut self.codec.output;
         state.deferred = false;
         let depth = state.recovery_depth();
         if state.key.map_or(0, |key| key.above) < depth.max(1) {
@@ -835,9 +824,8 @@ impl NalDecode {
             return;
         }
         for mut entry in self.pictures.entries_mut() {
-            if let Some(avc) = entry.picture_mut().avc.as_mut()
-                && avc.above > depth
-            {
+            let avc = &mut entry.picture_mut().fields;
+            if avc.above > depth {
                 avc.recovered = true;
             }
         }
@@ -847,7 +835,7 @@ impl NalDecode {
     /// The stream recovers by the pictures above the first intra picture;
     /// at depth 0 the intra picture is dropped unless it is kept.
     fn recover_above_key(&mut self) {
-        let state = &mut self.progress.avc;
+        let state = &mut self.codec.output;
         if !state.key_recovers() {
             // A non-reference intra picture recovers the stream only when it
             // is kept at depth 0; otherwise the next intra picture is the
@@ -857,9 +845,8 @@ impl NalDecode {
             state.floor = None;
             if let Some(id) = id
                 && let Some(mut entry) = self.pictures.entry(id)
-                && let Some(avc) = entry.picture_mut().avc.as_mut()
             {
-                avc.key = false;
+                entry.picture_mut().fields.key = false;
             }
             return;
         }
@@ -878,18 +865,17 @@ impl NalDecode {
 
     /// Drops the first intra picture unless it is kept.
     fn drop_key(&mut self) {
-        let state = &self.progress.avc;
+        let state = &self.codec.output;
         if state.key.is_some_and(|key| key.kept) {
             return;
         }
         if let Some(id) = state.key.and_then(|key| key.id)
             && let Some(mut entry) = self.pictures.entry(id)
-            && let Some(avc) = entry.picture_mut().avc.as_mut()
         {
-            avc.key = false;
+            entry.picture_mut().fields.key = false;
         }
         if let Some(choice) = state.choice {
-            self.progress.skip = choice.key;
+            self.codec.skip = choice.key;
         }
     }
 
@@ -897,25 +883,23 @@ impl NalDecode {
     // Inlining the three start choices costs up to 0.031% more instructions.
     #[inline(never)]
     pub(super) fn choose_start(&mut self) {
-        let Some(choice) = self.progress.avc.choice else {
+        let Some(choice) = self.codec.output.choice else {
             return;
         };
-        if self.progress.avc.b_window == BWindow::Seen {
-            let from = self.progress.avc.recovered_from;
+        if self.codec.output.b_window == BWindow::Seen {
+            let from = self.codec.output.recovered_from;
             for mut entry in self.pictures.entries_mut() {
                 let poc = entry.poc();
-                if let Some(avc) = entry.picture_mut().avc.as_mut()
-                    && avc.above == 1
-                    && from.is_none_or(|from| poc < from)
-                {
+                let avc = &mut entry.picture_mut().fields;
+                if avc.above == 1 && from.is_none_or(|from| poc < from) {
                     avc.recovered = false;
                 }
             }
-            self.progress.skip = choice.above;
+            self.codec.skip = choice.above;
         } else {
             self.drop_key();
         }
-        self.progress.avc.choice = None;
+        self.codec.output.choice = None;
     }
 
     /// Outputs H.264 pictures while more wait than the reorder depth: none
@@ -923,7 +907,7 @@ impl NalDecode {
     /// least one waits in the start window and, without a bitstream
     /// restriction, after a B picture.
     fn bump_avc(&mut self, out: &mut FrameQueue) {
-        let state = &self.progress.avc;
+        let state = &self.codec.output;
         // Pictures leave by frames: none while a first field waits for its
         // second (`h264-fields-packed-ts`).
         if state.first_field.is_some() || state.holds && !state.early.ended {
@@ -931,7 +915,7 @@ impl NalDecode {
         }
         let index = state.decoded.saturating_sub(1);
         let mut depth = state.depth as usize;
-        let analysing = self.progress.shown.is_some_and(|shown| shown.waits());
+        let analysing = self.codec.shown.is_some_and(|shown| shown.waits());
         if index < START_WINDOW || state.b_seen && state.stated.is_none() || analysing {
             depth = depth.max(1);
         }
@@ -947,10 +931,8 @@ impl NalDecode {
         while at < self.leaving.len() {
             let (poc, held) = self.leaving[at];
             at += 1;
-            let state = &mut self.progress.avc;
-            let Some(avc) = held.avc else {
-                continue;
-            };
+            let state = &mut self.codec.output;
+            let avc = held.fields;
             if !avc.recovered && !avc.key {
                 continue;
             }
@@ -964,7 +946,7 @@ impl NalDecode {
             if avc.key {
                 state.recovery = Recovery::Complete;
             }
-            if let Some(shown) = &mut self.progress.shown {
+            if let Some(shown) = &mut self.codec.shown {
                 shown.output();
             }
             self.output(held, out);

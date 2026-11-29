@@ -31,7 +31,7 @@
 //! reference picture sets naming pictures by their order count LSBs can keep
 //! any number.
 
-use super::{Held, NalDecode, collect};
+use super::{Decode, Held, Hevc, collect};
 use crate::cc::extraction::queue::FrameQueue;
 use crate::cc::video::hevc::{self, Reference};
 use triergon_framing::hevc as kinds;
@@ -62,16 +62,16 @@ pub(super) struct HevcState {
     pub(super) changed_sps: u16,
 }
 
-impl NalDecode {
+impl Decode<Hevc> {
     pub(super) fn hevc_picture(
         &mut self,
         slice: hevc::Slice,
         sps: hevc::SpsFields,
         after_end: bool,
-        held: Held,
+        held: Held<()>,
         out: &mut FrameQueue,
     ) {
-        let state = &mut self.progress.hevc;
+        let state = &mut self.codec.output;
         let kind = slice.nal_type;
         let irap = kinds::is_irap(kind);
         // An IRAP picture activating another SPS, or one whose content
@@ -90,10 +90,10 @@ impl NalDecode {
         }
         if !state.started && !irap || kinds::is_rasl(kind) && state.no_rasl_output {
             // Not decoded: its bytes go to the next picture decoded.
-            self.progress.pending = Some(held.start);
+            self.codec.pending = Some(held.start);
             return;
         }
-        self.progress.pending = None;
+        self.codec.pending = None;
         let first = !state.started;
         state.started = true;
         state.after_end = false;
@@ -121,7 +121,7 @@ impl NalDecode {
             self.pictures.mark_unused();
         } else {
             let max_lsb = 1i64 << sps.log2_max_lsb;
-            let references = self.references.as_slice();
+            let references = self.codec.references.as_slice();
             self.pictures.retain_references(|stored, _| {
                 references.iter().any(|&reference| match reference {
                     Reference::Delta(delta) => {
