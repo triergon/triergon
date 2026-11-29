@@ -101,53 +101,49 @@ impl Scalefactors {
     ) -> bool {
         let (slen, table) = lsf_slen(u32::from(g.scalefac_compress), intensity_right);
         g.preflag = table == 2;
-        let (shape, mut slots) = lsf_slots(g);
-        for (&count, slen) in LSF_GROUP_SIZES[table][shape].iter().zip(slen) {
-            for slot in slots.by_ref().take(usize::from(count)) {
-                self.set(slot, read(reader, slen));
-            }
-        }
+        self.fill_lsf(g.window, table, slen, |width| read(reader, width));
         g.scalefac_compress & 1 == 1
     }
 
     /// The position that disables intensity coding in each band, when transmitted.
     pub(super) fn lsf_intensity_limits(g: &GranuleChannel) -> Scalefactors {
         let (widths, table) = lsf_slen(u32::from(g.scalefac_compress), true);
-        let (shape, mut slots) = lsf_slots(g);
         let mut limits = Scalefactors {
             long: [u8::MAX; 22],
             short: [[u8::MAX; 3]; 13],
         };
-        for (&count, width) in LSF_GROUP_SIZES[table][shape].iter().zip(widths) {
-            for slot in slots.by_ref().take(usize::from(count)) {
-                // An omitted field has position zero and does not signal the reserved code.
-                if width != 0 {
-                    limits.set(slot, (1 << width) - 1);
-                }
+        limits.fill_lsf(g.window, table, widths, |width| {
+            // Omitting a field also omits its reserved code.
+            if width == 0 {
+                u8::MAX
+            } else {
+                (1 << width) - 1
             }
-        }
+        });
         limits
     }
 
-    fn set(&mut self, slot: Slot, value: u8) {
-        match slot {
-            Slot::Long(band) => self.long[band] = value,
-            Slot::Short(band, window) => self.short[band][window] = value,
+    fn fill_lsf(
+        &mut self,
+        window: Window,
+        table: usize,
+        widths: [u32; 4],
+        mut value: impl FnMut(u32) -> u8,
+    ) {
+        let (shape, long, short) = match window {
+            Window::Short { mixed: false, .. } => (1, 0..0, 0..12),
+            Window::Short { mixed: true, .. } => (2, 0..6, 3..12),
+            _ => (0, 0..21, 0..0),
+        };
+        let mut slots = self.long[long]
+            .iter_mut()
+            .chain(self.short[short].as_flattened_mut());
+        for (&count, width) in LSF_GROUP_SIZES[table][shape].iter().zip(widths) {
+            for slot in slots.by_ref().take(usize::from(count)) {
+                *slot = value(width);
+            }
         }
     }
-}
-
-fn lsf_slots(g: &GranuleChannel) -> (usize, impl Iterator<Item = Slot> + use<>) {
-    let (shape, long, short) = match g.window {
-        Window::Short { mixed: false, .. } => (1, 0..0, 0..12),
-        Window::Short { mixed: true, .. } => (2, 0..6, 3..12),
-        _ => (0, 0..21, 0..0),
-    };
-    (
-        shape,
-        long.map(Slot::Long)
-            .chain(short.flat_map(|band| (0..3).map(move |window| Slot::Short(band, window)))),
-    )
 }
 
 /// The four `slen` widths and the `nr_of_sfb` table of a `scalefac_compress` value
@@ -178,13 +174,6 @@ fn lsf_slen(compress: u32, intensity_right: bool) -> ([u32; 4], usize) {
             }
         }
     }
-}
-
-/// Where one scalefactor of the low-sampling-frequency scheme goes.
-#[derive(Clone, Copy)]
-enum Slot {
-    Long(usize),
-    Short(usize, usize),
 }
 
 fn read(reader: &mut CachedBitReader<'_>, bits: u32) -> u8 {
