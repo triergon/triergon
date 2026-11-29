@@ -338,44 +338,21 @@ fn grouped<const DIGITS: usize>(
 #[inline]
 fn gaq_mantissa(br: &mut BitReader<'_>, hebap: usize, m: u32, gain_log: u8) -> f32 {
     let idx = hebap - 8;
-    match gain_log {
-        0 => {
-            let x = br.read_signed(m) as f32 * EXP_SCALE[(m - 1) as usize];
-            x + frac16(GAQ_A1[idx] as u16) * x
-        }
-        1 => {
-            let sb = m - 1;
-            let s = br.read_signed(sb);
-            if s == -(1 << (sb - 1)) {
-                let lb = m - 1;
-                let x = br.read_signed(lb) as f32 * EXP_SCALE[(lb - 1) as usize];
-                let b = if x >= 0.0 {
-                    frac16(GAQ_B2_POS)
-                } else {
-                    frac16(GAQ_B2_NEG[idx])
-                };
-                x + frac16(GAQ_A2[idx]) * x + b
-            } else {
-                s as f32 * EXP_SCALE[(sb - 1) as usize] * 0.5
-            }
-        }
-        _ => {
-            let sb = m - 2;
-            let s = br.read_signed(sb);
-            if s == -(1 << (sb - 1)) {
-                let lb = m;
-                let x = br.read_signed(lb) as f32 * EXP_SCALE[(lb - 1) as usize];
-                let b = if x >= 0.0 {
-                    frac16(GAQ_B4_POS)
-                } else {
-                    frac16(GAQ_B4_NEG[idx])
-                };
-                x + frac16(GAQ_A4[idx]) * x + b
-            } else {
-                s as f32 * EXP_SCALE[(sb - 1) as usize] * 0.25
-            }
-        }
+    if gain_log == 0 {
+        let x = br.read_signed(m) as f32 * EXP_SCALE[(m - 1) as usize];
+        return x + frac16(GAQ_A1[idx] as u16) * x;
     }
+    let (short, long, atten, a, positive, negative) = if gain_log == 1 {
+        (m - 1, m - 1, 0.5, GAQ_A2[idx], GAQ_B2_POS, GAQ_B2_NEG[idx])
+    } else {
+        (m - 2, m, 0.25, GAQ_A4[idx], GAQ_B4_POS, GAQ_B4_NEG[idx])
+    };
+    let s = br.read_signed(short);
+    if s != -(1 << (short - 1)) {
+        return s as f32 * EXP_SCALE[(short - 1) as usize] * atten;
+    }
+    let x = br.read_signed(long) as f32 * EXP_SCALE[(long - 1) as usize];
+    x + frac16(a) * x + frac16(if x >= 0.0 { positive } else { negative })
 }
 
 #[cfg(test)]
