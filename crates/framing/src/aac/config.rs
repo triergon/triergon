@@ -665,6 +665,22 @@ impl AacAscParser {
         }
         result
     }
+
+    // Returning an option from the inner walk added 292 instructions to the surround AAC case.
+    /// Returns the configuration or yields. The caller retires this parser on output.
+    pub(super) fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<AacAudioSpecificConfig>> {
+        let step = self.step(work, cancel)?;
+        debug_assert!(!matches!(step, BuildStep::Complete));
+        Ok(if let BuildStep::Ready(config) = step {
+            Some(config)
+        } else {
+            None
+        })
+    }
 }
 
 impl Walk {

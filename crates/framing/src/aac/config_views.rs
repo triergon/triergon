@@ -267,27 +267,6 @@ impl AacAscScopeParser {
             },
         })
     }
-    /// The outcome of one step of an extent's parser, `None` until it has one. A
-    /// refusal of the record's content is an outcome; other errors are returned.
-    fn outcome(
-        step: Result<BuildStep<AacAudioSpecificConfig>>,
-    ) -> Result<Option<AacAscScopeOutcome>> {
-        match step {
-            Ok(BuildStep::Yield) => Ok(None),
-            Ok(BuildStep::Ready(o)) => Ok(Some(AacAscScopeOutcome::Parsed(o))),
-            // An option-valued inner poll raised configuration comparisons by 0.002% and playback by 0.066%.
-            Ok(BuildStep::Complete) => Err(Error::Invalid("missing ASC scope output")),
-            Err(e)
-                if matches!(
-                    e,
-                    Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated
-                ) =>
-            {
-                Ok(Some(AacAscScopeOutcome::Refused(e)))
-            }
-            Err(e) => Err(e),
-        }
-    }
     /// An error of an extent's parser: backpressure becomes a limit when the pool
     /// could never hold the record, both parses and the request together.
     fn refusal(&self, error: Error) -> Error {
@@ -376,11 +355,15 @@ impl AacAscScopeParser {
                 Some(Extent::Parsed(_)) | None => physical,
             };
             if let Extent::Parsing(parser) = extent {
-                match Self::outcome(parser.step(work, cancel)) {
-                    Ok(Some(outcome)) => *extent = Extent::Parsed(Some(outcome)),
+                let outcome = match parser.poll(work, cancel) {
+                    Ok(Some(configuration)) => AacAscScopeOutcome::Parsed(configuration),
                     Ok(None) => return Ok(BuildStep::Yield),
-                    Err(e) => return Err(self.refusal(e)),
-                }
+                    Err(error @ (Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated)) => {
+                        AacAscScopeOutcome::Refused(error)
+                    }
+                    Err(error) => return Err(self.refusal(error)),
+                };
+                *extent = Extent::Parsed(Some(outcome));
                 continue;
             }
             if !work.try_charge(1) {
