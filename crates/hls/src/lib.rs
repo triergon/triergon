@@ -35,6 +35,17 @@ enum Life {
     Failed(triergon_core::Error),
 }
 
+impl Life {
+    #[inline]
+    fn require_open(self, closed: &'static str) -> triergon_core::Result<()> {
+        match self {
+            Self::Open => Ok(()),
+            Self::Ending => Err(triergon_core::Error::Invalid(closed)),
+            Self::Failed(error) => Err(error),
+        }
+    }
+}
+
 /// Progress of a source reader, with output `T` and completion payload `E`.
 #[derive(Debug)]
 pub enum ReaderStep<T, E = ()> {
