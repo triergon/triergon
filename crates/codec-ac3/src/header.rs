@@ -5,7 +5,6 @@ use triergon_bitstream::BitReader;
 use triergon_bitstream::crc::Crc16A52;
 
 /// Bit position immediately after the leading header fields of each syntax.
-pub(crate) const AC3_BSI: usize = 51;
 pub(crate) const EAC3_BSI: usize = 45;
 
 /// Nominal bit rates in kbit/s per frmsizecod/2 (A/52:2018 Table 5.18).
@@ -119,8 +118,35 @@ impl AudioCodingMode {
     }
 }
 
-pub(crate) fn ac3_dialnorm(bsi_prefix: [u8; 2], mode: AudioCodingMode) -> u8 {
-    ((u16::from_be_bytes(bsi_prefix) >> (10 - mode.lfe_bit())) & 31) as u8
+/// AC-3 channel fields of the BSI prefix, interpreted once with the header.
+#[derive(Clone, Copy)]
+pub(crate) struct Ac3Prefix {
+    pub(crate) center_mix: Option<u8>,
+    pub(crate) surround_mix: Option<u8>,
+    pub(crate) dialnorm: u8,
+    pub(crate) end_bit: u8,
+}
+
+impl Ac3Prefix {
+    fn read(word: u16, mode: AudioCodingMode) -> Self {
+        let center = mode.has_center_mix();
+        let lfe = mode.lfe_bit();
+        Self {
+            center_mix: center.then_some((word >> 11) as u8 & 3),
+            surround_mix: mode
+                .has_surround()
+                .then_some((word >> (11 - 2 * u32::from(center))) as u8 & 3),
+            dialnorm: (word >> (10 - lfe)) as u8 & 31,
+            end_bit: (48 + lfe + 6) as u8,
+        }
+    }
+}
+
+/// BSI leading fields cached with a decoder's syncframe header.
+#[derive(Clone, Copy)]
+pub(crate) enum BsiPrefix {
+    Ac3(Ac3Prefix),
+    Eac3(Option<Eac3Prefix>),
 }
 
 /// Which syntax a syncframe uses.
@@ -196,6 +222,11 @@ impl FrameHeader {
 
 /// Parse the header of the syncframe at the start of `data` (at least 8 bytes needed).
 pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
+    syncframe_header(data).map(|(header, _)| header)
+}
+
+#[inline]
+pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), DecodeError> {
     if data.is_empty() {
         return Err(DecodeError::Empty);
     }
@@ -218,20 +249,24 @@ pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
         let words = ac3_frame_words(fscod, frmsizecod).ok_or(DecodeError::Invalid("frmsizecod"))?;
         let acmod = data[6] >> 5;
         let w = u16::from_be_bytes([data[6], data[7]]);
-        let lfeon = (w >> (15 - AudioCodingMode::from_bits(acmod).lfe_bit())) & 1 != 0;
-        return Ok(FrameHeader {
-            syntax: Syntax::Ac3,
-            bsid,
-            frame_bytes: words * 2,
-            sample_rate: SAMPLE_RATES[fscod as usize] >> ac3_rate_shift(bsid),
-            fscod,
-            num_blocks: 6,
-            acmod,
-            lfeon,
-            stream_type: StreamType::Independent,
-            substream_id: 0,
-            frmsizecod,
-        });
+        let mode = AudioCodingMode::from_bits(acmod);
+        let lfeon = (w >> (15 - mode.lfe_bit())) & 1 != 0;
+        return Ok((
+            FrameHeader {
+                syntax: Syntax::Ac3,
+                bsid,
+                frame_bytes: words * 2,
+                sample_rate: SAMPLE_RATES[fscod as usize] >> ac3_rate_shift(bsid),
+                fscod,
+                num_blocks: 6,
+                acmod,
+                lfeon,
+                stream_type: StreamType::Independent,
+                substream_id: 0,
+                frmsizecod,
+            },
+            BsiPrefix::Ac3(Ac3Prefix::read(w, mode)),
+        ));
     }
     if bsid > 16 {
         return Err(DecodeError::Unsupported(Feature::BitstreamId(bsid)));
@@ -256,19 +291,22 @@ pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
     if frame_bytes < 8 {
         return Err(DecodeError::Invalid("frmsiz too small"));
     }
-    Ok(FrameHeader {
-        syntax: Syntax::Eac3,
-        bsid,
-        frame_bytes,
-        sample_rate,
-        fscod,
-        num_blocks,
-        acmod,
-        lfeon,
-        stream_type,
-        substream_id,
-        frmsizecod: 0,
-    })
+    Ok((
+        FrameHeader {
+            syntax: Syntax::Eac3,
+            bsid,
+            frame_bytes,
+            sample_rate,
+            fscod,
+            num_blocks,
+            acmod,
+            lfeon,
+            stream_type,
+            substream_id,
+            frmsizecod: 0,
+        },
+        BsiPrefix::Eac3(None),
+    ))
 }
 
 /// Split the leading access unit off `data`: one AC-3 syncframe, or one E-AC-3

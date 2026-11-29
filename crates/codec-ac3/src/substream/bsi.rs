@@ -6,32 +6,31 @@ use super::{
     Substream,
 };
 use crate::error::DecodeError;
-use crate::header::{AudioCodingMode, Eac3Prefix, FrameHeader, StreamType, read_eac3_prefix};
+use crate::header::{
+    Ac3Prefix, AudioCodingMode, Eac3Prefix, FrameHeader, StreamType, read_eac3_prefix,
+};
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
 use crate::trace::Trace;
 use triergon_bitstream::BitReader;
 
 impl Substream {
-    pub(super) fn parse_bsi_ac3(&mut self, br: &mut BitReader<'_>, header: &FrameHeader) {
+    pub(super) fn parse_bsi_ac3(
+        &mut self,
+        br: &mut BitReader<'_>,
+        header: &FrameHeader,
+        prefix: Ac3Prefix,
+    ) {
         let mode = header.audio_coding_mode();
-        let mut dm = DownmixCodes::default();
-        if mode.has_center_mix() {
-            dm.cmixlev = Some(br.read(2) as u8);
-        }
-        if mode.has_surround() {
-            dm.surmixlev = Some(br.read(2) as u8);
-        }
-        if mode == AudioCodingMode::Stereo {
-            br.skip(2); // dsurmod
-        }
-        br.skip(1); // lfeon, already in the header
-        let dialnorm = br.read(5) as u8;
+        let mut dm = DownmixCodes {
+            cmixlev: prefix.center_mix,
+            surmixlev: prefix.surround_mix,
+            ..DownmixCodes::default()
+        };
         // Each program may carry compr, langcod and production information.
-        skip_present::<8>(br);
-        skip_present::<8>(br);
-        skip_present::<7>(br);
-        if mode == AudioCodingMode::DualMono {
-            br.skip(5); // dialnorm2
+        for program in 0..=u8::from(mode == AudioCodingMode::DualMono) {
+            if program != 0 {
+                br.skip(5); // dialnorm2
+            }
             skip_present::<8>(br);
             skip_present::<8>(br);
             skip_present::<7>(br);
@@ -57,7 +56,7 @@ impl Substream {
         self.stream_type = StreamType::Independent;
         let shift = crate::header::ac3_rate_shift(header.bsid);
         self.set_config(header, usize::from(header.fscod), shift);
-        self.dialnorm = dialnorm;
+        self.dialnorm = prefix.dialnorm;
         self.downmix = dm;
     }
 

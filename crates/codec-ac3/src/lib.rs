@@ -37,7 +37,7 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, CrcPolicy, Error, Sp
 use compat::ffmpeg::Policy;
 use downmix::downmix_info;
 use header::AudioCodingMode;
-use header::{Eac3Prefix, SyncframeCrc, check_crc, peek_eac3_prefix};
+use header::{BsiPrefix, SyncframeCrc, check_crc, peek_eac3_prefix, syncframe_header};
 use substream::{BlockFailure, BlockSink, LFE, NCH, PlaneMap, Substream};
 use triergon_codec::SampleFormat;
 use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
@@ -132,7 +132,7 @@ pub struct FrameInfo {
 struct SyncframeRef {
     offset: usize,
     header: FrameHeader,
-    prefix: Option<Eac3Prefix>,
+    prefix: BsiPrefix,
 }
 
 /// Independent substream 0 and the dependent substreams that extend it: at most one
@@ -333,10 +333,13 @@ impl Decoder {
             };
             // The CRC words of a frame cut short are missing, so under `Reject` the frame
             // is refused as unverifiable rather than concealed.
-            if first.syntax == Syntax::Eac3 || self.opts.crc == CrcPolicy::Reject {
+            let BsiPrefix::Ac3(prefix) = program.frames[0].prefix else {
+                return Err(truncated);
+            };
+            if self.opts.crc == CrcPolicy::Reject {
                 return Err(truncated);
             }
-            let dialnorm = header::ac3_dialnorm([au[6], au[7]], first.audio_coding_mode());
+            let dialnorm = prefix.dialnorm;
             return self.conceal_truncated(&first, layout, rate, truncated, dialnorm, out);
         }
 
@@ -473,7 +476,7 @@ impl Decoder {
     /// The syncframes of program 0 that `au` starts with: independent substream 0 and
     /// the dependent substreams that follow it, up to the next independent substream.
     fn program(&self, au: &[u8]) -> Result<Program, DecodeError> {
-        let first = parse_header(au)?;
+        let (first, prefix) = syncframe_header(au)?;
         if first.syntax == Syntax::Ac3 && first.bsid > 8 && self.opts.compat != Policy::Reference {
             return Err(DecodeError::Unsupported(Feature::BitstreamId(first.bsid)));
         }
@@ -484,7 +487,7 @@ impl Decoder {
             frames: [SyncframeRef {
                 offset: 0,
                 header: first,
-                prefix: None,
+                prefix,
             }; MAX_PROGRAM_FRAMES],
             len: 1,
             sample_rate: first.sample_rate,
@@ -514,7 +517,7 @@ impl Decoder {
                 program.frames[program.len] = SyncframeRef {
                     offset: off,
                     header: h,
-                    prefix: None,
+                    prefix: BsiPrefix::Eac3(None),
                 };
                 program.len += 1;
             }
@@ -630,7 +633,10 @@ const CHANMAP_SPEAKERS: [&[Speaker]; 15] = [
 fn coded_speakers(f: &SyncframeRef) -> Result<[Option<Speaker>; NCH], DecodeError> {
     let h = &f.header;
     let mut speakers = [None; NCH];
-    let chanmap = f.prefix.and_then(|prefix| prefix.channel_map);
+    let chanmap = match f.prefix {
+        BsiPrefix::Eac3(Some(prefix)) => prefix.channel_map,
+        _ => None,
+    };
     if let Some(map) = chanmap {
         let nf = h.audio_coding_mode().speakers().len();
         let mut n = 0;
@@ -674,7 +680,7 @@ fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayou
         }
         if f.header.stream_type == StreamType::Dependent {
             let frame = &au[f.offset..f.offset + f.header.frame_bytes];
-            f.prefix = Some(peek_eac3_prefix(frame, &f.header));
+            f.prefix = BsiPrefix::Eac3(Some(peek_eac3_prefix(frame, &f.header)));
         }
         coded[i] = coded_speakers(f)?;
         for speaker in coded[i].iter().flatten() {
