@@ -39,7 +39,7 @@ use downmix::downmix_info;
 use header::AudioCodingMode;
 use header::{Eac3Prefix, check_crc, peek_eac3_prefix};
 use quant::{GROUP_TABLES, GroupTables};
-use substream::{BlockSink, LFE, NCH, PlaneMap, Substream};
+use substream::{BlockFailure, BlockSink, LFE, NCH, PlaneMap, Substream};
 use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
 
 /// Maximum number of output channels (A/52 Annex E 3.8.2: at most 16 per program).
@@ -426,16 +426,20 @@ impl Decoder {
                 info.downmix_codes = sub.downmix;
             }
             info.substreams += 1;
-            if let Err((blk, e)) = r {
+            if let Err(BlockFailure {
+                blocks_written,
+                reason,
+            }) = r
+            {
                 if !sub.reference_compat
-                    && matches!(e, DecodeError::Unsupported(Feature::EnhancedCoupling))
+                    && matches!(reason, DecodeError::Unsupported(Feature::EnhancedCoupling))
                 {
-                    return Err(e);
+                    return Err(reason);
                 }
-                info.report_repeat(e);
+                info.report_repeat(reason);
                 let repeat_from = (self.last_layout == Some((info.layout, info.dual_mono)))
                     .then_some(&*self.last_block);
-                repeat_blocks(out, &map, blk..h.num_blocks, repeat_from);
+                repeat_blocks(out, &map, blocks_written..h.num_blocks, repeat_from);
             }
         }
         Ok(())

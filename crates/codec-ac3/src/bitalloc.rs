@@ -1,6 +1,7 @@
 //! Parametric bit allocation, A/52:2018 7.2 (and Annex E 3.4.3 for hebap).
 //! Integer arithmetic exactly as specified.
 
+use crate::error::DecodeError;
 use crate::spec_tables::{BAPTAB, BNDSZ, BNDTAB, HEBAPTAB, HTH_0, HTH_1, HTH_2, LATAB, MASKTAB};
 use crate::tables::{DBPBTAB, FASTDEC, FLOORTAB, SLOWDEC, SLOWGAIN};
 
@@ -109,15 +110,7 @@ fn calc_lowcomp(a: i32, b0: i32, b1: i32, bin: usize) -> i32 {
 }
 
 /// 7.2.2.2 / 7.2.2.3: exponent mapping into PSD and PSD integration.
-pub(crate) fn stage_psd(
-    exps: &[u8; 256],
-    start: usize,
-    end: usize,
-    c: &mut BaCache,
-) -> Result<(), &'static str> {
-    if start >= end || end > 253 {
-        return Err("bit allocation range");
-    }
+pub(crate) fn stage_psd(exps: &[u8; 256], start: usize, end: usize, c: &mut BaCache) {
     for bin in start..end {
         c.psd[bin] = 3072 - ((exps[bin] as i32) << 7);
     }
@@ -138,11 +131,10 @@ pub(crate) fn stage_psd(
             break;
         }
     }
-    Ok(())
 }
 
 /// 7.2.2.4 - 7.2.2.6: excitation function, masking curve, delta bit allocation.
-pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), &'static str> {
+pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), DecodeError> {
     let (start, end) = (p.start, p.end);
     let bndpsd = &c.bndpsd;
     // Reduced-rate AC-3 (bsid 9/10): each band spans 1/2 or 1/4 of the frequency range, so the
@@ -236,7 +228,9 @@ pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), &'st
             };
             let len = p.dba.len[seg] as usize;
             if band + len > 50 {
-                return Err("delta bit allocation band out of range");
+                return Err(DecodeError::Invalid(
+                    "delta bit allocation band out of range",
+                ));
             }
             for m in &mut mask[band..band + len] {
                 *m += delta;

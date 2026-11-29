@@ -1,7 +1,8 @@
 //! Exponent strategies, channel bandwidths and grouped exponents (5.4.3, 7.1).
 
-use super::{CPL, E, LFE, Substream, bad};
+use super::{CPL, LFE, Substream};
 use crate::bitalloc::BaRerun;
+use crate::error::DecodeError;
 use crate::tables::spx_band_start;
 use triergon_bitstream::BitReader;
 
@@ -13,7 +14,7 @@ impl Substream {
         br: &mut BitReader<'_>,
         blk: usize,
         cplinu: bool,
-    ) -> Result<(), E> {
+    ) -> Result<(), DecodeError> {
         let nfch = self.nfchans;
         let eac3 = self.eac3;
         if !eac3 {
@@ -35,7 +36,7 @@ impl Substream {
                 .channels(false)
                 .any(|ch| self.expstr[ch][0] == ExpStrategy::Reuse)
         {
-            return Err(bad("exponent reuse in block 0"));
+            return Err(DecodeError::Invalid("exponent reuse in block 0"));
         }
         // Channel bandwidth codes.
         for ch in 0..nfch {
@@ -47,7 +48,7 @@ impl Substream {
                 } else {
                     let chbwcod = br.read(6) as usize;
                     if chbwcod > 60 {
-                        return Err(bad("chbwcod > 60"));
+                        return Err(DecodeError::Invalid("chbwcod > 60"));
                     }
                     self.endmant[ch] = (chbwcod + 12) * 3 + 37;
                 }
@@ -65,7 +66,7 @@ impl Substream {
         blk: usize,
         cplinu: bool,
         new_cpl_strategy: bool,
-    ) -> Result<(), E> {
+    ) -> Result<(), DecodeError> {
         let nfch = self.nfchans;
         let eac3 = self.eac3;
         if cplinu && self.expstr[CPL][blk] != ExpStrategy::Reuse {
@@ -83,7 +84,7 @@ impl Substream {
             && self.expstr[CPL][blk] == ExpStrategy::Reuse
             && blk == 0
         {
-            return Err(bad("coupling exponents missing"));
+            return Err(DecodeError::Invalid("coupling exponents missing"));
         }
         for ch in 0..nfch {
             let strategy = self.expstr[ch][blk];
@@ -154,22 +155,22 @@ fn decode_exponents(
     first: usize,
     ngrps: usize,
     gs: usize,
-) -> Result<(), E> {
+) -> Result<(), DecodeError> {
     let mut prev = absexp as i32;
     let mut pos = first;
     if pos + ngrps * 3 * gs > 256 {
-        return Err(bad("exponent range"));
+        return Err(DecodeError::Invalid("exponent range"));
     }
     for _ in 0..ngrps {
         let gexp = br.read(7) as usize;
         if gexp > 124 {
-            return Err(bad("grouped exponent > 124"));
+            return Err(DecodeError::Invalid("grouped exponent > 124"));
         }
         let d = [gexp / 25, (gexp % 25) / 5, gexp % 5];
         for &m in &d {
             prev += m as i32 - 2;
             if !(0..=24).contains(&prev) {
-                return Err(bad("exponent out of range"));
+                return Err(DecodeError::Invalid("exponent out of range"));
             }
             let v = prev as u8;
             match gs {

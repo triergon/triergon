@@ -1,8 +1,9 @@
 //! One audio block (5.3.3, Annex E 2.3.3): block switch and dither flags, dynamic
 //! range, rematrixing and the sequence of side-information sections up to the mantissas.
 
-use super::{E, NoiseMode, Substream};
+use super::{NoiseMode, Substream};
 use crate::bitalloc::BaRerun;
+use crate::error::DecodeError;
 use crate::header::AudioCodingMode;
 use crate::noise::Rng;
 use crate::quant::GroupTables;
@@ -20,7 +21,7 @@ impl Substream {
         noise: NoiseMode,
         groups: &GroupTables,
         trace: &mut Trace,
-    ) -> Result<(), E> {
+    ) -> Result<(), DecodeError> {
         self.parse_block_switch_and_dither(br, trace);
         self.parse_dynrng(br);
 

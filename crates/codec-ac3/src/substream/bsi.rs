@@ -1,9 +1,8 @@
 //! Bit stream information (5.3.2, Annex E 2.3.1) and the E-AC-3 audio frame element
 //! (Annex E 2.3.2).
 
-use super::{
-    Aht, CPL, DownmixCodes, E, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets, Substream, bad,
-};
+use super::{Aht, CPL, DownmixCodes, ExpStrategy, FrameConfig, LFE, NCH, SnrOffsets, Substream};
+use crate::error::DecodeError;
 use crate::header::{AudioCodingMode, Eac3Prefix, FrameHeader, StreamType, read_eac3_prefix};
 use crate::tables::{DEF_SPX_BNDSTRC, FRM_EXPSTR};
 use crate::trace::Trace;
@@ -234,7 +233,7 @@ impl Substream {
         br: &mut BitReader<'_>,
         frame_words: usize,
         trace: &mut Trace,
-    ) -> Result<(), E> {
+    ) -> Result<(), DecodeError> {
         let nblk = self.num_blocks;
         let nfch = self.nfchans;
         let (expstre, ahte) = if nblk == 6 {
@@ -247,7 +246,7 @@ impl Substream {
             0 => SnrOffsets::Frame,
             1 => SnrOffsets::Block,
             2 => SnrOffsets::Channel,
-            _ => return Err(bad("reserved snroffststr")),
+            _ => return Err(DecodeError::Invalid("reserved snroffststr")),
         };
         if let Some(t) = trace.cur() {
             t.transproce_bit = Some(br.position());

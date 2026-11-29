@@ -27,11 +27,9 @@ pub(crate) const CPL: usize = 5;
 pub(crate) const LFE: usize = 6;
 pub(crate) const NCH: usize = 7;
 
-type E = DecodeError;
-
-#[inline]
-fn bad(what: &'static str) -> E {
-    DecodeError::Invalid(what)
+pub(crate) struct BlockFailure {
+    pub(crate) blocks_written: usize,
+    pub(crate) reason: DecodeError,
 }
 
 /// Noise behaviour (diagnostic switch; normal decoding uses `Normal`).
@@ -426,7 +424,7 @@ impl Substream {
         sink: &mut BlockSink<'_>,
         trace: &mut Trace,
         mixed_transform_pending: &mut bool,
-    ) -> Result<(), (usize, E)> {
+    ) -> Result<(), BlockFailure> {
         let frame_bytes = header.frame_bytes;
         let eac3 = header.syntax == Syntax::Eac3;
         self.features = FrameFeatures::default();
@@ -452,7 +450,10 @@ impl Substream {
         }
         if eac3 {
             self.parse_audfrm(&mut br, frame_bytes / 2, trace)
-                .map_err(|e| (0, e))?;
+                .map_err(|reason| BlockFailure {
+                    blocks_written: 0,
+                    reason,
+                })?;
         }
         // Delta bit allocation and dynamic range do not persist across syncframes.
         for (d, rerun) in self.dba.iter_mut().zip(self.ba_rerun.iter_mut()) {
@@ -465,13 +466,19 @@ impl Substream {
         let frame_bits = frame_bytes * 8;
         for blk in 0..self.num_blocks {
             self.parse_block(&mut br, blk, rng, noise, groups, trace)
-                .map_err(|e| (blk, e))?;
+                .map_err(|reason| BlockFailure {
+                    blocks_written: blk,
+                    reason,
+                })?;
             if br.position() > frame_bits {
                 // FFmpeg 9.0.2 keeps decoding with zero bits past the frame end; A/52 7.10
                 // leaves error handling to the implementation.
                 self.features.overrun = true;
                 if !self.reference_compat {
-                    return Err((blk, bad("audio block overruns syncframe")));
+                    return Err(BlockFailure {
+                        blocks_written: blk,
+                        reason: DecodeError::Invalid("audio block overruns syncframe"),
+                    });
                 }
             }
             self.reconstruct(rng, noise);

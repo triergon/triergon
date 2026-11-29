@@ -1,6 +1,6 @@
 //! Coupling and spectral extension side information (5.4.3, Annex E 2.3.3).
 
-use super::{E, Substream, bad};
+use super::Substream;
 use crate::error::{DecodeError, Feature};
 use crate::header::AudioCodingMode;
 use crate::quant::EXP_SCALE;
@@ -16,7 +16,7 @@ impl Substream {
         br: &mut BitReader<'_>,
         blk: usize,
         trace: &mut Trace,
-    ) -> Result<bool, E> {
+    ) -> Result<bool, DecodeError> {
         let eac3 = self.eac3;
         let cplstre = if eac3 {
             self.cplstre_blk[blk]
@@ -40,7 +40,7 @@ impl Substream {
                 self.phsflginu = false;
             }
         } else if !eac3 && blk == 0 {
-            return Err(bad("coupling strategy missing in block 0"));
+            return Err(DecodeError::Invalid("coupling strategy missing in block 0"));
         }
         Ok(new_cpl_strategy)
     }
@@ -103,7 +103,7 @@ impl Substream {
         }
     }
 
-    pub(super) fn parse_spx_strategy(&mut self, br: &mut BitReader<'_>) -> Result<(), E> {
+    pub(super) fn parse_spx_strategy(&mut self, br: &mut BitReader<'_>) -> Result<(), DecodeError> {
         self.spxinu = br.bit();
         if !self.spxinu {
             self.chinspx = [false; 5];
@@ -133,10 +133,10 @@ impl Substream {
             spxendf * 2 + 3
         };
         if self.spectral.begin >= self.spectral.end {
-            return Err(bad("spx begin >= end"));
+            return Err(DecodeError::Invalid("spx begin >= end"));
         }
         if self.spectral.copy_start >= self.spectral.begin {
-            return Err(bad("spx copy start >= begin"));
+            return Err(DecodeError::Invalid("spx copy start >= begin"));
         }
         if br.bit() {
             for bnd in self.spectral.begin + 1..self.spectral.end {
@@ -197,7 +197,7 @@ impl Substream {
         }
     }
 
-    fn parse_cpl_strategy(&mut self, br: &mut BitReader<'_>) -> Result<(), E> {
+    fn parse_cpl_strategy(&mut self, br: &mut BitReader<'_>) -> Result<(), DecodeError> {
         let eac3 = self.eac3;
         if eac3 && br.bit() {
             self.features.ecpl = true;
@@ -233,12 +233,12 @@ impl Substream {
         }
         let ncplsubnd = 3 + self.cplendf - self.cplbegf;
         if ncplsubnd < 1 {
-            return Err(bad("coupling end before begin"));
+            return Err(DecodeError::Invalid("coupling end before begin"));
         }
         let ncplsubnd = ncplsubnd as usize;
         let begf = self.cplbegf as usize;
         if begf + ncplsubnd > 18 {
-            return Err(bad("coupling range"));
+            return Err(DecodeError::Invalid("coupling range"));
         }
         self.coupling.subbands = ncplsubnd;
         let read_strc = if eac3 { br.bit() } else { true };

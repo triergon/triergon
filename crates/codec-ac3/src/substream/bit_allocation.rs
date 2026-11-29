@@ -1,7 +1,8 @@
 //! Bit allocation side information (5.4.3) and the per-channel allocation run (7.2).
 
-use super::{Aht, CPL, E, LFE, NCH, SnrOffsets, Substream, bad};
+use super::{Aht, CPL, LFE, NCH, SnrOffsets, Substream};
 use crate::bitalloc::{self, BaParams, BaRerun, MaskParams};
+use crate::error::DecodeError;
 use crate::header::StreamType;
 use crate::tables::FASTGAIN;
 use crate::trace::{BlockTrace, Trace};
@@ -38,7 +39,7 @@ impl Substream {
         blk: usize,
         cplinu: bool,
         new_cpl_strategy: bool,
-    ) -> Result<BaRerun, E> {
+    ) -> Result<BaRerun, DecodeError> {
         let eac3 = self.eac3;
         let mut rerun_all = BaRerun::Nothing;
         if !eac3 || self.audio_frame.allocation_params {
@@ -52,7 +53,9 @@ impl Substream {
                 };
                 rerun_all = rerun_all.max(BaRerun::Mask);
             } else if blk == 0 && !eac3 {
-                return Err(bad("bit allocation info missing in block 0"));
+                return Err(DecodeError::Invalid(
+                    "bit allocation info missing in block 0",
+                ));
             }
         } else {
             let def = BaParams {
@@ -80,7 +83,7 @@ impl Substream {
                 self.allocation.slow_leak = br.read(3) as u8;
                 self.ba_rerun[CPL] = self.ba_rerun[CPL].max(BaRerun::Mask);
             } else if !eac3 && new_cpl_strategy && blk == 0 {
-                return Err(bad("coupling leak info missing"));
+                return Err(DecodeError::Invalid("coupling leak info missing"));
             }
         }
         Ok(rerun_all)
@@ -94,7 +97,7 @@ impl Substream {
         blk: usize,
         cplinu: bool,
         mut rerun_all: BaRerun,
-    ) -> Result<BaRerun, E> {
+    ) -> Result<BaRerun, DecodeError> {
         let nfch = self.nfchans;
         let eac3 = self.eac3;
         if !eac3 {
@@ -114,7 +117,7 @@ impl Substream {
                 }
                 rerun_all = rerun_all.max(BaRerun::Mask);
             } else if blk == 0 {
-                return Err(bad("SNR offsets missing in block 0"));
+                return Err(DecodeError::Invalid("SNR offsets missing in block 0"));
             }
         } else {
             if self.snr_offsets == SnrOffsets::Frame {
@@ -184,7 +187,7 @@ impl Substream {
         blk: usize,
         cplinu: bool,
         trace: &mut Trace,
-    ) -> Result<bool, E> {
+    ) -> Result<bool, DecodeError> {
         let nfch = self.nfchans;
         let eac3 = self.eac3;
         if let Some(t) = trace.cur() {
@@ -225,13 +228,13 @@ impl Substream {
                     }
                 }
                 DeltaMode::None => self.dba[ch].active = false,
-                DeltaMode::Reserved => return Err(bad("reserved deltbae")),
+                DeltaMode::Reserved => return Err(DecodeError::Invalid("reserved deltbae")),
             }
         }
         Ok(true)
     }
 
-    pub(super) fn run_bit_allocation(&mut self, cplinu: bool) -> Result<(), E> {
+    pub(super) fn run_bit_allocation(&mut self, cplinu: bool) -> Result<(), DecodeError> {
         let all_zero_snr = self.allocation.coarse_offset == 0
             && self
                 .channels(cplinu)
@@ -250,7 +253,7 @@ impl Substream {
             if start >= end || end > 253 {
                 // E.g. reused exponents that were never transmitted (corrupt stream).
                 self.ba_rerun[ch] = BaRerun::Psd;
-                return Err(bad("bit allocation range"));
+                return Err(DecodeError::Invalid("bit allocation range"));
             }
             if all_zero_snr {
                 self.bap[ch][start..end].fill(0);
@@ -260,7 +263,7 @@ impl Substream {
             }
             let cache = &mut self.ba_cache[ch];
             if level >= BaRerun::Psd {
-                bitalloc::stage_psd(&self.exps[ch], start, end, cache).map_err(bad)?;
+                bitalloc::stage_psd(&self.exps[ch], start, end, cache);
             }
             if level >= BaRerun::Mask {
                 let p = MaskParams {
@@ -274,7 +277,7 @@ impl Substream {
                         .then_some((self.allocation.fast_leak, self.allocation.slow_leak)),
                     dba: &self.dba[ch],
                 };
-                bitalloc::stage_mask(&p, cache).map_err(bad)?;
+                bitalloc::stage_mask(&p, cache)?;
             }
             let snroffset = ((((self.allocation.coarse_offset as i32) - 15) << 4)
                 + self.allocation.fine_offset[ch] as i32)
