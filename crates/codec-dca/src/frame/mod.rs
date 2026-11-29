@@ -252,8 +252,7 @@ impl FrameDecoder {
         let core_end = optional_info(&mut br, &f);
 
         // Core-embedded extensions (clause 6).
-        if f.h.extension_present
-            && f.h.extension_type == ExtensionAudio::Xxch
+        if f.h.extension_type == ExtensionAudio::Xxch
             && aligned_syncs(f.data, core_end, XXCH_SYNC, 4)
                 .next()
                 .is_some()
@@ -266,15 +265,14 @@ impl FrameDecoder {
         }
         let mut nslots = f.set.channels;
         let mut xch = false;
-        if f.h.extension_present
-            && f.h.extension_type == ExtensionAudio::Xch
+        if f.h.extension_type == ExtensionAudio::Xch
             && let Some(pos) = find_xch(f.data, core_end)
         {
             self.decode_xch(&f, pos, &mut band_counts)?;
             nslots += 1;
             xch = true;
         }
-        let x96_pos = (f.h.extension_present && f.h.extension_type == ExtensionAudio::X96)
+        let x96_pos = (f.h.extension_type == ExtensionAudio::X96)
             .then(|| find_x96(f.data, core_end))
             .flatten();
         let x96 = match x96_pos {
@@ -339,18 +337,16 @@ impl FrameDecoder {
         if f.h.crc_present {
             concealment.insert(Concealment::CHECKSUM_UNVERIFIED);
         }
-        if f.h.extension_present {
-            match f.h.extension_type {
-                ExtensionAudio::Xch if !xch => concealment.insert(Concealment::EXTENSION_MISSING),
-                ExtensionAudio::X96 if !have_x96 => concealment.insert(if x96_pos.is_some() {
-                    Concealment::EXTENSION_SKIPPED
-                } else {
-                    Concealment::EXTENSION_MISSING
-                }),
-                ExtensionAudio::Xxch => concealment.insert(Concealment::EXTENSION_MISSING),
-                ExtensionAudio::Other => concealment.insert(Concealment::EXTENSION_SKIPPED),
-                _ => {}
-            }
+        match f.h.extension_type {
+            ExtensionAudio::Xch if !xch => concealment.insert(Concealment::EXTENSION_MISSING),
+            ExtensionAudio::X96 if !have_x96 => concealment.insert(if x96_pos.is_some() {
+                Concealment::EXTENSION_SKIPPED
+            } else {
+                Concealment::EXTENSION_MISSING
+            }),
+            ExtensionAudio::Xxch => concealment.insert(Concealment::EXTENSION_MISSING),
+            ExtensionAudio::Other => concealment.insert(Concealment::EXTENSION_SKIPPED),
+            _ => {}
         }
         Ok(concealment)
     }

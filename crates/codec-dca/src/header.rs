@@ -74,8 +74,9 @@ pub(crate) enum ExtensionAudio {
     Xch = 0,
     X96 = 2,
     Xxch = 6,
-    #[default]
     Other,
+    #[default]
+    Absent,
 }
 
 impl ExtensionAudio {
@@ -105,7 +106,6 @@ pub(crate) struct FrameHeader {
     pub timestamp_present: bool,
     pub auxiliary_data_present: bool,
     pub extension_type: ExtensionAudio,
-    pub extension_present: bool,
     pub sync_each_subsubframe: bool,
     pub lfe_mode: LfeInterpolation,
     pub predictor_history: bool,
@@ -137,8 +137,10 @@ impl FrameHeader {
         h.timestamp_present = br.bit();
         h.auxiliary_data_present = br.bit();
         let _hdcd = br.bit();
-        h.extension_type = ExtensionAudio::from_bits(br.read(3) as u8);
-        h.extension_present = br.bit();
+        let extension = ExtensionAudio::from_bits(br.read(3) as u8);
+        if br.bit() {
+            h.extension_type = extension;
+        }
         h.sync_each_subsubframe = br.bit();
         h.lfe_mode = LfeInterpolation::from_bits(br.read(2) as u8);
         h.predictor_history = br.bit();
