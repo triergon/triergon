@@ -1,6 +1,6 @@
-//! Isolated semantic view. No C layout/FFI.
+//! The fixed field order of the DTS header comparison.
 use std::io::{self, Write};
-use triergon_framing::dts::{DtsCoreField as F, DtsCoreHeader, DtsInspection};
+use triergon_framing::dts::{DtsCoreField as F, DtsCoreHeader, DtsInspection, DtsPackedHeader};
 
 pub const NAMES: [&str; 24] = [
     "normal_frame",
@@ -64,6 +64,17 @@ pub fn from_inspection(i: &DtsInspection) -> Option<[u32; 24]> {
     if !i.syntax_complete() {
         return None;
     }
+    read_fields(|field| i.field(field).value())
+}
+
+pub fn from_packed(header: &DtsPackedHeader) -> Option<[u32; 24]> {
+    if !header.syntax_complete() {
+        return None;
+    }
+    read_fields(|field| header.value(field))
+}
+
+fn read_fields(mut value: impl FnMut(F) -> Option<u32>) -> Option<[u32; 24]> {
     let fields = [
         F::Normal,
         F::Short,
@@ -92,7 +103,7 @@ pub fn from_inspection(i: &DtsInspection) -> Option<[u32; 24]> {
     ];
     let mut out = [0_u32; 24];
     for (at, field) in fields.into_iter().enumerate() {
-        out[at] = i.field(field).value()?;
+        out[at] = value(field)?;
     }
     for at in [1, 3, 4] {
         out[at] = out[at].checked_add(1)?;

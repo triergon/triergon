@@ -7,6 +7,8 @@ use triergon_framing::{
     nal::{NalReader, NalUnit},
 };
 
+pub(super) mod dts24;
+
 pub(super) trait Chunked {
     type Item;
 

@@ -1,6 +1,5 @@
 //! Original primary-bit-authored controls for the isolated observer projection.
-#[path = "../../examples/support/dts24.rs"]
-mod dts24;
+use crate::support::dts24;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, SourceId, Step, WorkBudget};
 use triergon_framing::dts::{

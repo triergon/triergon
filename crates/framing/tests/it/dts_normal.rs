@@ -1,4 +1,5 @@
 //! Original bit-authored source oracles; no native output predicts acceptance.
+use crate::support::dts24;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceFailure, SourceId,
@@ -12,8 +13,6 @@ use triergon_framing::dts::{
     DtsNormalSourceReader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob, DtsPacking as P,
     DtsSourceIdentity, FieldObservation,
 };
-#[path = "../../examples/support/dts_bits24.rs"]
-mod dts_bits24;
 
 const SOURCE: SourceId = SourceId(1416);
 const PACKINGS: [P; 4] = [
@@ -598,21 +597,21 @@ fn full24_projection_matches_frozen_source_domains_and_stays_null_when_incomplet
     let expected = [
         1, 32, 1, 32, 96, 2, 8, 15, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 7, 0, 0, 0, 0, 0,
     ];
-    assert_eq!(dts_bits24::fields(&h), Some(expected));
+    assert_eq!(dts24::from_packed(&h), Some(expected));
     let mut serialized = Vec::new();
-    dts_bits24::write(&mut serialized, Some(expected)).unwrap();
+    dts24::write(&mut serialized, Some(expected)).unwrap();
     assert_eq!(
         String::from_utf8(serialized).unwrap().matches(':').count(),
         24
     );
     for available in 0..120 {
         assert_eq!(
-            dts_bits24::fields(&dts::inspect_header_bits(&source, available).unwrap()),
+            dts24::from_packed(&dts::inspect_header_bits(&source, available).unwrap()),
             None
         );
     }
     let mut serialized = Vec::new();
-    dts_bits24::write(&mut serialized, None).unwrap();
+    dts24::write(&mut serialized, None).unwrap();
     assert_eq!(serialized, b"null");
 }
 
