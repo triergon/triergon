@@ -1,7 +1,7 @@
 //! Preparation: one subtitle track's packets in demux order, read through the
 //! Triergon container readers before any timed interval.
 //!
-//! The input is read in bounded windows, from a file or from memory, and only
+//! The file is read in bounded windows, and only
 //! the selected track's packets are kept, so preparation holds little more
 //! than those packets. Matroska and ISO BMFF go through [`AnyReader`], MPEG-TS
 //! and M2TS through [`ts`].
@@ -49,21 +49,6 @@ pub trait Input {
     fn length(&self) -> u64;
     /// Fill `buffer` from `offset`, or as much of it as the input holds.
     fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<usize>;
-}
-
-impl<T: AsRef<[u8]> + ?Sized> Input for &T {
-    fn length(&self) -> u64 {
-        self.as_ref().len() as u64
-    }
-    fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<usize> {
-        let tail = self
-            .as_ref()
-            .get(usize::try_from(offset)?..)
-            .unwrap_or_default();
-        let n = tail.len().min(buffer.len());
-        buffer[..n].copy_from_slice(&tail[..n]);
-        Ok(n)
-    }
 }
 
 impl Input for File {
