@@ -304,46 +304,42 @@ fn read_vectors(
         return Ok(vectors);
     }
     let unpack = |multiplicand: u32| multiplicand as f32 * delta + minimum;
-    match lookup {
-        LookupType::Lattice => {
-            // The unpacked lattice values, and entry `e`'s digits in base `count`
-            // (least significant first) stepped like an odometer.
-            let count = lookup_values as usize;
-            let mut values = BudgetVec::try_filled(budget, 0f32, count)?;
-            for value in values.iter_mut() {
-                *value = unpack(r.read(value_bits));
-            }
-            let mut digits = BudgetVec::try_filled(budget, 0usize, dimensions)?;
-            for vector in vectors.chunks_exact_mut(dimensions) {
-                let mut last = 0.0;
-                for (value, &digit) in vector.iter_mut().zip(digits.iter()) {
-                    *value = values[digit] + last;
-                    if sequence {
-                        last = *value;
-                    }
+    if lookup == LookupType::Lattice {
+        // Lattice digits advance in base `count`, least significant first.
+        let count = lookup_values as usize;
+        let mut values = BudgetVec::try_filled(budget, 0f32, count)?;
+        for value in values.iter_mut() {
+            *value = unpack(r.read(value_bits));
+        }
+        let mut digits = BudgetVec::try_filled(budget, 0usize, dimensions)?;
+        for vector in vectors.chunks_exact_mut(dimensions) {
+            fill_vector(vector, digits.iter().map(|&digit| values[digit]), sequence);
+            for digit in digits.iter_mut() {
+                *digit += 1;
+                if *digit < count {
+                    break;
                 }
-                for digit in digits.iter_mut() {
-                    *digit += 1;
-                    if *digit < count {
-                        break;
-                    }
-                    *digit = 0;
-                }
+                *digit = 0;
             }
         }
-        _ => {
-            for vector in vectors.chunks_exact_mut(dimensions) {
-                let mut last = 0.0;
-                for value in vector {
-                    *value = unpack(r.read(value_bits)) + last;
-                    if sequence {
-                        last = *value;
-                    }
-                }
-            }
+    } else {
+        for vector in vectors.chunks_exact_mut(dimensions) {
+            let values = core::iter::repeat_with(|| unpack(r.read(value_bits)));
+            fill_vector(vector, values, sequence);
         }
     }
     Ok(vectors)
+}
+
+/// Expands a VQ vector, accumulating its values when sequence coding is set.
+fn fill_vector(vector: &mut [f32], values: impl Iterator<Item = f32>, sequence: bool) {
+    let mut last = 0.0;
+    for (slot, value) in vector.iter_mut().zip(values) {
+        *slot = value + last;
+        if sequence {
+            last = *slot;
+        }
+    }
 }
 
 /// The Huffman decision tree of one codebook as lookup tables.
