@@ -2,7 +2,9 @@ use super::feed::PAYLOAD_RUN_WORK;
 use super::tables::PsiWork;
 use super::*;
 use crate::AssemblyStep;
-use crate::compat::pes::{DemuxObserver, ReadyContinuation, SourceContext};
+use crate::compat::pes::{
+    DemuxObserver, FeedObserver, FeedPacket, ReadyContinuation, SourceContext,
+};
 use crate::compat::pes::{DemuxScope, DemuxSpan, RegisteredCarriage};
 use crate::pes::stream_id;
 use crate::psi::POINTER_FIELD;
@@ -280,7 +282,7 @@ fn output_modes_preserve_null_carriers_faults_and_cancelled_partial_input() {
 struct PayloadFeed {
     stream: TransportStream,
     input: InputCursor,
-    observer: DemuxObserver,
+    observer: FeedObserver,
 }
 
 impl PayloadFeed {
@@ -330,7 +332,7 @@ impl PayloadFeed {
             assembler.poll_source::<()>(&mut work, &cancel).unwrap(),
             AssemblyStep::NeedPayload
         ));
-        let mut observer = DemuxObserver::new_registered(
+        let observer = DemuxObserver::new_registered(
             DemuxScope {
                 program: 1,
                 pid: PID,
@@ -344,22 +346,16 @@ impl PayloadFeed {
             limits,
         )
         .unwrap();
-        if compact {
-            observer.enable_compact_payloads().unwrap();
-        }
-        observer.push(start, context(0, epochs)).unwrap();
-        let needs_payload = if compact {
-            matches!(
-                observer.poll_compact_payload(&mut work, &cancel).unwrap(),
-                AssemblyStep::NeedPayload
-            )
+        let mut observer = if compact {
+            observer.into_compact().unwrap().into_feed()
         } else {
-            matches!(
-                observer.poll(&mut work, &cancel).unwrap(),
-                AssemblyStep::NeedPayload
-            )
+            observer.into_feed()
         };
-        assert!(needs_payload);
+        observer.push(start, context(0, epochs)).unwrap();
+        assert!(matches!(
+            observer.poll(None, &mut work, &cancel).unwrap(),
+            AssemblyStep::NeedPayload
+        ));
         stream
             .routes
             .try_push(PesRoute {
@@ -412,18 +408,27 @@ impl PayloadFeed {
             .unwrap()
     }
 
-    fn finish<T>(
-        &mut self,
-        poll: impl FnOnce(&mut DemuxObserver, &mut WorkBudget, &AtomicBool) -> Result<AssemblyStep<T>>,
-    ) -> T {
+    fn finish(&mut self) -> FeedPacket {
         self.observer.end_of_source().unwrap();
-        let step = poll(
-            &mut self.observer,
-            &mut WorkBudget::new(4096),
-            &AtomicBool::new(false),
-        );
+        let step = self
+            .observer
+            .poll(None, &mut WorkBudget::new(4096), &AtomicBool::new(false));
         let AssemblyStep::Output(packet) = step.unwrap() else {
             panic!("expected the final PES");
+        };
+        packet
+    }
+
+    fn finish_native(&mut self) -> crate::compat::pes::DemuxPacket {
+        let FeedPacket::Owned(packet) = self.finish() else {
+            panic!("expected owned PES output");
+        };
+        packet
+    }
+
+    fn finish_compact(&mut self) -> crate::compat::pes::CompactDemuxPacket {
+        let FeedPacket::Compact(packet) = self.finish() else {
+            panic!("expected compact PES output");
         };
         packet
     }
@@ -439,23 +444,12 @@ fn mixed_payload_polling_rejects_before_work_or_state_changes() {
         let used = feed.input.budget().used();
         let mut work = WorkBudget::new(1000);
         for bound in [false, true] {
-            let error = if compact {
-                if bound {
-                    feed.observer
-                        .poll_with_input(&feed.input, &mut work, &cancel)
-                } else {
-                    feed.observer.poll(&mut work, &cancel)
-                }
-                .unwrap_err()
-            } else {
-                if bound {
-                    feed.observer
-                        .poll_compact_payload_with_input(&feed.input, &mut work, &cancel)
-                } else {
-                    feed.observer.poll_compact_payload(&mut work, &cancel)
-                }
-                .unwrap_err()
-            };
+            let input = bound.then_some(&feed.input);
+            let error = feed
+                .observer
+                .state
+                .poll_payload_bound(&mut work, &cancel, input, !compact)
+                .unwrap_err();
             assert_eq!(error, Error::Invalid("PES payload polling representation"));
             assert_eq!(work.remaining(), 1000);
             assert_eq!(feed.input.budget().used(), used);
@@ -463,12 +457,9 @@ fn mixed_payload_polling_rejects_before_work_or_state_changes() {
         }
         assert!(feed.try_run(&mut work, &cancel).unwrap());
         if compact {
-            assert_eq!(
-                feed.finish(DemuxObserver::poll_compact_payload).spans.len(),
-                3
-            );
+            assert_eq!(feed.finish_compact().spans.len(), 3);
         } else {
-            assert_eq!(feed.finish(DemuxObserver::poll).spans.len(), 3);
+            assert_eq!(feed.finish_native().spans.len(), 3);
         }
     }
 }
@@ -490,8 +481,8 @@ fn compact_run_keeps_owned_records_work_and_charges_without_carrier_handles() {
     assert_eq!(owned.stream.feed_omissions, compact.stream.feed_omissions);
     assert_eq!(owned.input.position(), compact.input.position());
     assert_eq!(owned.input.budget().used(), compact.input.budget().used());
-    let ordinary = owned.finish(DemuxObserver::poll);
-    let packet = compact.finish(DemuxObserver::poll_compact_payload);
+    let ordinary = owned.finish_native();
+    let packet = compact.finish_compact();
     assert_eq!(ordinary.spans.len(), 3);
     assert_eq!(packet.spans.retained_handles(), 2);
     assert_eq!(ordinary.payload_len, packet.payload_len);
@@ -737,8 +728,8 @@ fn payload_run_preserves_work_boundary_and_span_provenance() {
     assert_eq!(batched.input.position(), single.input.position());
     assert_eq!(batched.input.budget().used(), before);
 
-    let ordinary = single.finish(DemuxObserver::poll);
-    let run = batched.finish(DemuxObserver::poll);
+    let ordinary = single.finish_native();
+    let run = batched.finish_native();
     assert_eq!(run.payload_len, ordinary.payload_len);
     assert_eq!(run.spans.len(), 3);
     assert_eq!(run.spans.len(), ordinary.spans.len());
@@ -807,8 +798,8 @@ fn compact_growth_matches_owned_admission_work_and_every_carrier() {
     }
     assert_eq!(owned.input.budget().used(), compact.input.budget().used());
     assert_eq!(owned.stream.feed_omissions, compact.stream.feed_omissions);
-    let owned = owned.finish(DemuxObserver::poll);
-    let compact = compact.finish(DemuxObserver::poll_compact_payload);
+    let owned = owned.finish_native();
+    let compact = compact.finish_compact();
     assert_eq!(owned.payload_len, compact.payload_len);
     assert_eq!(owned.spans.len(), compact.spans.len());
     assert_eq!(owned.spans.capacity(), compact.spans.capacity());
@@ -836,7 +827,7 @@ fn payload_run_pays_for_full_arena_growth_and_keeps_span_provenance() {
             .push(packet, context(ordinal, serial.stream.source_epochs()))
             .unwrap();
         assert!(matches!(
-            serial.observer.poll(&mut work, &cancel).unwrap(),
+            serial.observer.poll(None, &mut work, &cancel).unwrap(),
             AssemblyStep::NeedPayload
         ));
     }
@@ -850,8 +841,8 @@ fn payload_run_pays_for_full_arena_growth_and_keeps_span_provenance() {
     assert_eq!(batched.input.position(), serial.input.position());
     assert_eq!(batched.input.budget().used(), serial.input.budget().used());
 
-    let serial = serial.finish(DemuxObserver::poll);
-    let batched = batched.finish(DemuxObserver::poll);
+    let serial = serial.finish_native();
+    let batched = batched.finish_native();
     assert_eq!(batched.payload_len, serial.payload_len);
     for packet in [&serial, &batched] {
         let header = packet.time_header().unwrap();
@@ -961,7 +952,7 @@ fn payload_run_storage_remains_charged_until_the_retained_packet_drops() {
     let mut work = WorkBudget::new(2 * PAYLOAD_RUN_WORK + 1);
     assert!(feed.try_run(&mut work, &AtomicBool::new(false)).unwrap());
     assert_eq!(work.remaining(), 1);
-    let packet = feed.finish(DemuxObserver::poll);
+    let packet = feed.finish_native();
     drop(feed);
     assert_eq!(packet.spans.len(), 3);
     assert_eq!(

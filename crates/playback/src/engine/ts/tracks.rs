@@ -7,7 +7,7 @@ use crate::engine::ts::{Delivery, TsEngine};
 use triergon_core::{BudgetVec, Error};
 use triergon_mpegts::{self as ts};
 use ts::compat::pes::{
-    DemuxObserver, DemuxScope, DvbSubtitlesDescriptors, PrivateAudioCarriage,
+    DemuxObserver, DemuxScope, DvbSubtitlesDescriptors, FeedObserver, PrivateAudioCarriage,
     PrivateAudioDescriptors, RegisteredCarriage,
 };
 use ts::pes::stream_id;
@@ -21,7 +21,7 @@ pub(crate) enum TrackUpdate {
 #[derive(Debug)]
 pub(crate) struct PesTrack {
     pub(crate) selection: PidSelection,
-    pub(crate) observer: Option<DemuxObserver>,
+    pub(crate) observer: Option<FeedObserver>,
     pub(crate) update: Option<TrackUpdate>,
 }
 
@@ -120,7 +120,7 @@ impl TsEngine {
         spec: PidSelection,
         map: &ProgramMap,
         configuration_epoch: u64,
-    ) -> Result<(DemuxObserver, Carriage)> {
+    ) -> Result<(FeedObserver, Carriage)> {
         let mismatch = Error::Unsupported("selected PES carriage disagrees with the active PMT");
         let stream = map
             .streams
@@ -176,7 +176,7 @@ impl TsEngine {
             fixed => fixed,
         };
         let pool = self.input.budget().clone();
-        let mut observer = match carriage {
+        let observer = match carriage {
             Carriage::Registered(carriage) => {
                 if stream.stream_type != carriage.stream_type() {
                     return Err(mismatch);
@@ -206,9 +206,16 @@ impl TsEngine {
             ),
             Carriage::AudioFromPmt => Err(mismatch),
         }?;
-        if self.delivery == Delivery::Progressive && matches!(carriage, Carriage::Registered(_)) {
-            observer.enable_compact_payloads()?;
-        }
-        Ok((observer, carriage))
+        let feed = if self.delivery == Delivery::Progressive
+            && matches!(carriage, Carriage::Registered(_))
+        {
+            observer
+                .into_compact()
+                .map_err(|refused| refused.error)?
+                .into_feed()
+        } else {
+            observer.into_feed()
+        };
+        Ok((feed, carriage))
     }
 }

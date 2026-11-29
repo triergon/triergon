@@ -707,21 +707,7 @@ impl TsEngine {
                 break;
             };
             if let Some(observer) = track.observer.as_mut() {
-                let result = if observer.uses_compact_payloads() {
-                    let step = if self.binding.is_bound() {
-                        observer.poll_compact_payload_with_input(&self.input, w, c)
-                    } else {
-                        observer.poll_compact_payload(w, c)
-                    };
-                    step.map(|step| step.map(FeedPacket::Compact))
-                } else {
-                    let step = if self.binding.is_bound() {
-                        observer.poll_with_input(&self.input, w, c)
-                    } else {
-                        observer.poll(w, c)
-                    };
-                    step.map(|step| step.map(FeedPacket::Owned))
-                };
+                let result = observer.poll(self.binding.is_bound().then_some(&self.input), w, c);
                 match result {
                     Ok(ts::AssemblyStep::Output(packet)) => {
                         self.pes_pending = Some(packet);
@@ -902,7 +888,10 @@ impl TsEngine {
                     .pes_tracks
                     .index(e.pid)
                     .and_then(|i| self.pes_tracks.as_slice()[i].observer.as_ref());
-                let kind = selected_track_kind(e, observer);
+                let kind = observer.map_or_else(
+                    || selected_track_kind(e, None),
+                    |observer| observer.track_kind(e),
+                );
                 self.facts
                     .try_push(TrackFact {
                         key: TrackKey::Ts {

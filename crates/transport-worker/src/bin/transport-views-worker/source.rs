@@ -608,7 +608,7 @@ fn source_packet(pes: &Pes, request: &Request, output: &mut Output<'_, '_>) -> R
 }
 
 struct Observer {
-    demux: DemuxObserver,
+    demux: triergon_mpegts::compat::pes::FeedObserver,
     form: ObserverForm,
     position_base: u64,
     carriers: BTreeMap<(u64, u64), (usize, u64, SourceContext)>,
@@ -694,12 +694,19 @@ impl Observer {
         if let Some(context) = context {
             demux.bind_input(context, input)?;
         }
-        if form == ObserverForm::Compact {
-            match demux.enable_compact_payloads() {
-                Err(Error::Unsupported(_)) if request.scope_refusal => return Ok(None),
-                result => result?,
+        let demux = if form == ObserverForm::Compact {
+            match demux.into_compact() {
+                Ok(observer) => observer.into_feed(),
+                Err(refused)
+                    if request.scope_refusal && matches!(refused.error, Error::Unsupported(_)) =>
+                {
+                    return Ok(None);
+                }
+                Err(refused) => return Err(refused.error),
             }
-        }
+        } else {
+            demux.into_feed()
+        };
         Ok(Some(Self {
             demux,
             form,
@@ -755,39 +762,25 @@ impl Observer {
     ) -> Result<(), Stop> {
         loop {
             let work = &mut WorkBudget::new(GRANT);
-            if self.form == ObserverForm::Compact {
-                match self
-                    .demux
-                    .poll_compact_payload_with_input(input, work, &CANCEL)?
-                {
-                    AssemblyStep::Output(packet) => {
-                        compact_packet(packet, self, request, clock, output)?;
-                    }
-                    AssemblyStep::Yield => {}
-                    AssemblyStep::NeedPayload | AssemblyStep::Finished => return Ok(()),
+            let bound = (self.form != ObserverForm::Unregistered).then_some(input);
+            match self.demux.poll(bound, work, &CANCEL)? {
+                AssemblyStep::Output(triergon_mpegts::compat::pes::FeedPacket::Compact(packet)) => {
+                    compact_packet(packet, self, request, clock, output)?;
                 }
-            } else {
-                let step = if self.form == ObserverForm::InputBound {
-                    self.demux.poll_with_input(input, work, &CANCEL)
-                } else {
-                    self.demux.poll(work, &CANCEL)
-                }?;
-                match step {
-                    AssemblyStep::Output(packet) => {
-                        for span in packet.spans.as_slice() {
-                            self.check_span(
-                                request,
-                                span.source,
-                                span.transport,
-                                span.context,
-                                span.as_ref(),
-                            )?;
-                        }
-                        owned_packet(&packet, self.position_base, clock, output)?;
+                AssemblyStep::Output(triergon_mpegts::compat::pes::FeedPacket::Owned(packet)) => {
+                    for span in packet.spans.as_slice() {
+                        self.check_span(
+                            request,
+                            span.source,
+                            span.transport,
+                            span.context,
+                            span.as_ref(),
+                        )?;
                     }
-                    AssemblyStep::Yield => {}
-                    AssemblyStep::NeedPayload | AssemblyStep::Finished => return Ok(()),
+                    owned_packet(&packet, self.position_base, clock, output)?;
                 }
+                AssemblyStep::Yield => {}
+                AssemblyStep::NeedPayload | AssemblyStep::Finished => return Ok(()),
             }
         }
     }

@@ -298,7 +298,10 @@ records its clocks, source positions and packet digest.
 `compat::pes::DemuxObserver` cuts the transport packets of one selected PID
 (`DemuxScope`: program, PID, stream type and stream ID) into the packets FFmpeg's
 demuxer emits, beside the strict source view. A `DemuxPacket` may be partial and
-says why it ended. Carriages: `RegisteredCarriage` (AVC, HEVC, AAC ADTS and LATM),
+says why it ended. Convert a fresh registered observer with
+`into_compact()` to poll `CompactDemuxPacket` carrier runs. A feed that
+admits either representation uses `FeedObserver` and receives `FeedPacket`.
+Carriages: `RegisteredCarriage` (AVC, HEVC, AAC ADTS and LATM),
 `PrivateAudioCarriage` (AC-3, E-AC-3; `is_signalled_by_dvb_descriptor` tells the PES
 private data entries a DVB AC-3 or enhanced AC-3 descriptor signals) and
 `DvbSubtitlesDescriptors`. `PesCutter`

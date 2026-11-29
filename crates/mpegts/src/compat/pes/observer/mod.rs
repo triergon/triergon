@@ -20,6 +20,7 @@ const DEFAULT_PACKET_CAP: usize = 204_800;
 mod audio;
 mod body;
 mod compact;
+mod delivery;
 mod dvb;
 mod emit;
 mod header;
@@ -28,6 +29,7 @@ mod pes_list;
 mod ready;
 pub use audio::{PrivateAudioCarriage, PrivateAudioDescriptors};
 pub use compact::{CompactPayload, DemuxSpanView, DemuxSpanViews, PayloadCursor};
+pub use delivery::{CompactDemuxObserver, FeedObserver};
 pub use dvb::DvbSubtitlesDescriptors;
 pub(crate) use pes_list::ListGrowth;
 use pes_list::PesList;
@@ -644,8 +646,8 @@ impl DemuxObserver {
     /// is drained, `Yield` when `work` is spent, or `Finished` after logical EOF.
     ///
     /// Fails with `Invalid` when the observer is bound to an input (use
-    /// [`poll_with_input`](Self::poll_with_input)) or delivers compact payloads, with `Unsupported`
-    /// for a context outside the demuxer contract this observer reproduces, with `Limit` beyond
+    /// [`poll_with_input`](Self::poll_with_input)), with `Unsupported` for a context outside the
+    /// demuxer contract this observer reproduces, with `Limit` beyond
     /// its limits, and with `Cancelled` when `cancel` is set. Any error other than `Backpressure`,
     /// `Allocation` or `Cancelled` is returned by every later poll.
     pub fn poll(
@@ -696,9 +698,7 @@ impl DemuxObserver {
     pub fn reuse_header_ranges(&mut self, ranges: BudgetVec<SourceRange>) {
         self.output_header.reuse(ranges);
     }
-    /// Select compact payload delivery on a fresh, inactive observer. Ordinary
-    /// polling remains the default; compact delivery uses the explicit methods below.
-    pub fn enable_compact_payloads(&mut self) -> Result<()> {
+    fn select_compact_payloads(&mut self) -> Result<()> {
         if self.active
             || self.last_input.is_some()
             || self.ended
@@ -718,33 +718,7 @@ impl DemuxObserver {
         Ok(())
     }
 
-    /// Whether delivery uses the explicit compact polling methods.
-    pub fn uses_compact_payloads(&self) -> bool {
-        self.payload_format == PayloadFormat::Compact
-    }
-
-    /// Poll after selecting compact delivery, with the ordinary work and
-    /// cancellation boundaries. A mismatched polling mode leaves state intact.
-    pub fn poll_compact_payload(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
-        self.poll_payload_bound(work, cancel, None, true)
-    }
-    /// Return the next compact packet or progress step within the supplied work grant.
-    /// Uses the compact polling mode and requires the bound source cursor. Mode or
-    /// cursor mismatches are refused before assembly advances.
-    pub fn poll_compact_payload_with_input(
-        &mut self,
-        input: &triergon_core::InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
-        self.poll_payload_bound(work, cancel, Some(input), true)
-    }
-
-    fn poll_payload_bound(
+    pub(crate) fn poll_payload_bound(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -960,7 +934,7 @@ mod tests {
                     let pool = Budget::new(8192).unwrap();
                     let (mut observer, context) = body_observer(&pool);
                     if compact {
-                        observer.enable_compact_payloads().unwrap();
+                        observer.select_compact_payloads().unwrap();
                     }
                     let mut packet = body_carrier(&pool, 178, 564, 0);
                     let prefix = if format == crate::PacketFormat::M2ts192 {

@@ -4,7 +4,7 @@ use super::observer::{
     CompactDemuxPacket, CompactPayload, DemuxPacket, DemuxPayloadKind, DemuxSpan, PES_CORRUPT,
     PrivateAudioCarriage, RegisteredCarriage,
 };
-use super::{DemuxObserver, ReadyContinuation, SourceContext};
+use super::{FeedObserver, ReadyContinuation, SourceContext};
 use crate::pes::PesHeader;
 use crate::stream::feed::{PAYLOAD_RUN_WORK, matches_payload_header};
 use crate::stream::{FeedCarrier, FeedPayloadRun};
@@ -150,9 +150,9 @@ pub enum Carriage {
 impl FeedCarrier<'_> {
     /// Transfer the payload when the observer can append it without allocation.
     /// An unhandled carrier remains available for ordinary delivery.
-    pub fn append_ready_continuation(
+    pub fn append_ready_continuation<P>(
         self,
-        observer: &mut DemuxObserver,
+        observer: &mut FeedObserver<P>,
         context: SourceContext,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -161,9 +161,9 @@ impl FeedCarrier<'_> {
             FramedCarrier::Packet(packet) => {
                 observer.append_ready_continuation(packet, context, work, cancel)
             }
-            FramedCarrier::Plain(packet) => {
-                observer.append_plain_continuation(packet, context, work, cancel)
-            }
+            FramedCarrier::Plain(packet) => observer
+                .state
+                .append_plain_continuation(packet, context, work, cancel),
         }
     }
 }
@@ -172,9 +172,9 @@ impl FeedPayloadRun<'_> {
     /// Accept a run of at least two carriers, up to the caller's event limit.
     /// False leaves input, work, observer and source state ready for the
     /// ordinary carrier path.
-    pub fn append_ready(
+    pub fn append_ready<P>(
         self,
-        observer: &mut DemuxObserver,
+        observer: &mut FeedObserver<P>,
         context: SourceContext,
         maximum: usize,
         work: &mut WorkBudget,
@@ -190,7 +190,9 @@ impl FeedPayloadRun<'_> {
             offset: self.input.position(),
         };
         let (slots, growth) =
-            observer.payload_run_capacity(carrier, self.pid, self.counter, start, context);
+            observer
+                .state
+                .payload_run_capacity(carrier, self.pid, self.counter, start, context);
         let growth_work = growth.as_ref().map_or(0, |plan| plan.remaining);
         let work_limit = work
             .remaining()
@@ -235,7 +237,7 @@ impl FeedPayloadRun<'_> {
             return Err(Error::Cancelled);
         }
         let replacement = if let Some(growth) = growth {
-            let Some(replacement) = observer.prepare_payload_run_growth(&growth) else {
+            let Some(replacement) = observer.state.prepare_payload_run_growth(&growth) else {
                 return Ok(false);
             };
             Some(replacement)
@@ -251,9 +253,16 @@ impl FeedPayloadRun<'_> {
         let charged = work
             .try_charge(growth_work + (PAYLOAD_RUN_WORK - TS188_BYTES as u64) * carriers as u64);
         debug_assert!(charged);
-        observer.append_payload_run(bytes, start, context, self.counter, replacement, |last| {
-            self.continuity.record_payload_run(self.counter, last);
-        })?;
+        observer.state.append_payload_run(
+            bytes,
+            start,
+            context,
+            self.counter,
+            replacement,
+            |last| {
+                self.continuity.record_payload_run(self.counter, last);
+            },
+        )?;
         self.assembler
             .record_body_carriers(carriers, carriers * PLAIN_PAYLOAD_BYTES);
         *self.omissions = omissions;

@@ -53,10 +53,11 @@ pub use fault::{
 };
 pub use feed::{Carriage, FeedPacket, PesFacts, PesInput, SpentLists};
 pub use observer::{
-    CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver, DemuxPacket,
-    DemuxPayloadKind, DemuxScope, DemuxSpan, DemuxSpanView, DemuxSpanViews,
-    DvbSubtitlesDescriptors, PayloadCursor, PrivateAudioCarriage, PrivateAudioDescriptors,
-    ReadyContinuation, RegisteredCarriage, SourceContext, selected_track_kind,
+    CompactDemuxObserver, CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver,
+    DemuxPacket, DemuxPayloadKind, DemuxScope, DemuxSpan, DemuxSpanView, DemuxSpanViews,
+    DvbSubtitlesDescriptors, FeedObserver, PayloadCursor, PrivateAudioCarriage,
+    PrivateAudioDescriptors, ReadyContinuation, RegisteredCarriage, SourceContext,
+    selected_track_kind,
 };
 
 pub use crate::transport::PcrPolicy;
