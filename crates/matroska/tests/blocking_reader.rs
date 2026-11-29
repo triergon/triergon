@@ -191,16 +191,21 @@ fn restored_header_is_bounded_by_the_decoded_packet_limit() {
 
 #[test]
 fn cyclic_seek_heads_are_bounded_and_cannot_fabricate_missing_tracks() {
-    let entry = element(
-        0x4dbb,
-        &[element(0x53ab, &[0x11, 0x4d, 0x9b, 0x74]), uint(0x53ac, 0)].concat(),
-    );
-    let body = [element(0x114d9b74, &entry), cluster(0, block(0, true))].concat();
-    let document = mkv(&body);
-    assert!(matches!(
-        BlockingReader::open(Cursor::new(document).into(), Limits::default()),
-        Err(Error::Invalid("missing Tracks"))
-    ));
+    for (seek_id, reason) in [
+        (&[0x11, 0x4d, 0x9b, 0x74][..], "missing Tracks"),
+        (&[0, 0x11, 0x4d, 0x9b, 0x74], "SeekID width"),
+    ] {
+        let entry = element(
+            0x4dbb,
+            &[element(0x53ab, seek_id), uint(0x53ac, 0)].concat(),
+        );
+        let body = [element(0x114d9b74, &entry), cluster(0, block(0, true))].concat();
+        let document = mkv(&body);
+        assert_eq!(
+            BlockingReader::open(Cursor::new(document).into(), Limits::default()).unwrap_err(),
+            Error::Invalid(reason),
+        );
+    }
 }
 
 #[test]
@@ -1299,8 +1304,12 @@ fn sequential_short_reads_restore_private_and_laced_packets_without_a_second_par
 
 #[test]
 fn seekable_adapter_resolves_late_catalogue_and_matches_preroll_receipt_and_replayed_packets() {
-    let target =
-        |id, position| element(0x4dbb, &[uint(0x53ab, id), uint(0x53ac, position)].concat());
+    let target = |id: u32, position| {
+        element(
+            0x4dbb,
+            &[element(0x53ab, &id.to_be_bytes()), uint(0x53ac, position)].concat(),
+        )
+    };
     let make_head = |cues, chapters| {
         element(
             0x114d9b74,

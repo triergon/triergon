@@ -175,7 +175,10 @@ impl SeekHeadJob {
                     ChildStep::Child(child) => match child.id {
                         // A repeated SeekID or SeekPosition is passed over (RFC 8794 §12).
                         SEEK_ID if identifier.is_none() => {
-                            *identifier = Some(ebml::uint(&self.source[child.payload])?);
+                            let bytes = (&self.source[child.payload])
+                                .try_into()
+                                .map_err(|_| Error::Invalid("SeekID width"))?;
+                            *identifier = Some(u64::from(u32::from_be_bytes(bytes)));
                         }
                         SEEK_POSITION if position.is_none() => {
                             *position = Some(ebml::uint(&self.source[child.payload])?);

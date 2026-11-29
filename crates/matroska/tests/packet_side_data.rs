@@ -602,7 +602,11 @@ fn epoch_fixture(indexed: bool, forged: u8) -> Vec<u8> {
             0x114d9b74,
             &e(
                 0x4dbb,
-                &[u(0x53ab, 0x1c53bb6b), u(0x53ac, position)].concat(),
+                &[
+                    e(0x53ab, &0x1c53bb6b_u32.to_be_bytes()),
+                    u(0x53ac, position),
+                ]
+                .concat(),
             ),
         )
     };
@@ -922,7 +926,11 @@ fn initial_epoch_fixture(video_state: bool, false_zero: bool) -> (Vec<u8>, usize
             0x114d9b74,
             &e(
                 0x4dbb,
-                &[u(0x53ab, 0x1c53bb6b), u(0x53ac, position)].concat(),
+                &[
+                    e(0x53ab, &0x1c53bb6b_u32.to_be_bytes()),
+                    u(0x53ac, position),
+                ]
+                .concat(),
             ),
         )
     };
