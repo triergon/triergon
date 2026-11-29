@@ -73,8 +73,12 @@ impl FrameDecoder {
                 }
             }
         }
-        // Zero padding to a byte, then the CRC-16 of everything before it.
-        reader.align(8);
+        // Section 9.3 requires zero bits before the byte-aligned CRC.
+        let bit = reader.position();
+        let padding = bit.next_multiple_of(8) - bit;
+        if padding != 0 && reader.read(padding as u32) != 0 {
+            return Err(DecodeError::Invalid("nonzero frame footer padding"));
+        }
         let frame_bytes = au
             .get(..reader.position() / 8 + 2)
             .ok_or(DecodeError::Invalid("frame without its CRC-16"))?;

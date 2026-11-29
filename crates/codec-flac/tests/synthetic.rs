@@ -103,6 +103,26 @@ fn headerless_flac_obeys_the_format_maximum_block_size() {
 }
 
 #[test]
+fn nonzero_footer_padding_is_invalid_even_with_a_valid_crc() {
+    let constant = |padding| {
+        frame(4, 0, 2, &|b| {
+            subframe_header(b, 0);
+            b.put(5, 12).put(padding, 4);
+        })
+    };
+    let mut decoder = decoder(1, 12).with_crc_policy(CrcPolicy::Reject);
+    let mut out = decoder.integer_frame();
+    decoder.decode_integer(&constant(0), &mut out).unwrap();
+    assert_eq!(out.plane(0), &[5; 4]);
+
+    assert_eq!(
+        decoder.decode_integer(&constant(1), &mut out),
+        Err(DecodeError::Invalid("nonzero frame footer padding"))
+    );
+    assert_eq!(out.samples_per_channel(), 0);
+}
+
+#[test]
 fn fixed_predictors_of_every_order() {
     let residual = [3, -1, 4, -1, 5, -9, 2, 6, 0, 1, -2, 1];
     for order in 0..=4usize {
