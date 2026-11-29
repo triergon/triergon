@@ -243,33 +243,26 @@ fn read_replay<S: Source>(
     }
 }
 
-// Passing an optional writer through the shared fold adds 0.0051% across playback views.
 fn record(verdict: u64, width: u64, replay: Option<Replay>, trace: bool) -> Result<Totals> {
+    let present = replay.is_some();
+    let mut fields = [verdict, width, u64::from(present), 0];
+    let hash: &[u8] = replay.as_ref().map_or(&[][..], |(size, hash)| {
+        fields[3] = *size;
+        hash.as_slice()
+    });
+    let fields = &fields[..3 + usize::from(present)];
     let mut digest = 0;
-    for word in [3, verdict, width, u64::from(replay.is_some())] {
+    fold(&mut digest, 3);
+    for &word in fields {
         fold(&mut digest, word);
     }
-    let bytes = if let Some((size, hash)) = replay {
-        fold(&mut digest, size);
-        fold_bytes(&mut digest, &hash);
-        if trace {
-            write_row(
-                &mut io::stdout().lock(),
-                3,
-                &[verdict, width, 1, size],
-                &hash,
-            )?;
-        }
-        16
-    } else {
-        if trace {
-            write_row(&mut io::stdout().lock(), 3, &[verdict, width, 0], &[])?;
-        }
-        0
-    };
+    fold_bytes(&mut digest, hash);
+    if trace {
+        write_row(&mut io::stdout().lock(), 3, fields, hash)?;
+    }
     Ok(Totals {
         packets: 1,
-        bytes,
+        bytes: hash.len() as u64,
         digest,
         refusal: None,
     })
