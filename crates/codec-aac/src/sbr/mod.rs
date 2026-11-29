@@ -190,6 +190,13 @@ pub(crate) struct Chan {
 }
 
 impl Chan {
+    #[cfg(test)]
+    fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [s_index_prev, num_env, t_env, num_noise, t_q, env_q, q_orig, prev_t_env_last, g_hist, q_hist, index_noise, index_sine, kx_prev, m_prev, alpha, l_a, bw_prev, noise_q, e_orig, l_a_prev, freq_res, df_noise, amp_res, df_env, env_prev_res, add_harmonic_flag, add_harmonic, invf, invf_prev], [xl, y_prev, xh, y]);
+        self.analysis.assert_same_state(&fresh.analysis);
+        self.synthesis.assert_same_state(&fresh.synthesis);
+    }
+
     /// The analysis, synthesis and high-band state of a coded channel.
     fn new(budget: &Budget) -> Result<Chan> {
         Ok(Chan {
@@ -334,6 +341,7 @@ impl Channels {
 }
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Running {
     header: Header,
     tables: FreqTables,
@@ -367,6 +375,37 @@ pub(crate) struct Sbr {
 }
 
 impl Sbr {
+    #[cfg(test)]
+    pub(crate) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [fs, running, payload, policy, ps], [x]);
+        #[cfg(feature = "reference-trace")]
+        assert_eq!(self.ps_input, fresh.ps_input);
+        match (&self.channels, &fresh.channels) {
+            (Channels::Pair(chans), Channels::Pair(fresh)) => {
+                for (channel, fresh) in chans.iter().zip(fresh) {
+                    channel.assert_same_state(fresh);
+                }
+            }
+            (
+                Channels::Single {
+                    channel,
+                    right,
+                    stereo,
+                },
+                Channels::Single {
+                    channel: fresh,
+                    right: fresh_right,
+                    stereo: fresh_stereo,
+                },
+            ) => {
+                channel.assert_same_state(fresh);
+                right.assert_same_state(fresh_right);
+                stereo.assert_same_state(fresh_stereo);
+            }
+            _ => panic!("renewal changed the channel element kind"),
+        }
+    }
+
     /// SBR state of a channel pair (`pair`) or of a single channel element, which holds
     /// what Parametric Stereo needs instead of a second analysed channel.
     pub(crate) fn new(core_rate: u32, pair: bool, budget: &Budget) -> Result<Sbr> {
@@ -1603,8 +1642,7 @@ mod tests {
             }
             s.x[2][5].re = 3.0;
             s.renew();
-            let without_pools = crate::decoder::tests::without_pools;
-            assert_eq!(without_pools(&s), without_pools(&fresh()), "pair {pair}");
+            s.assert_same_state(&fresh());
         }
     }
 

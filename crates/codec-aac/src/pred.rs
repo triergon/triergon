@@ -10,6 +10,7 @@ const ALPHA: f32 = 0.90625;
 const A: f32 = 0.953125;
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq))]
 struct P {
     r0: f32,
     r1: f32,
@@ -34,6 +35,11 @@ pub(crate) struct PredState {
 }
 
 impl PredState {
+    #[cfg(test)]
+    pub(crate) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [], [s]);
+    }
+
     pub(crate) fn new(budget: &Budget) -> Result<PredState, Error> {
         Ok(PredState {
             s: BudgetVec::try_filled(budget, RESET, 1024)?,

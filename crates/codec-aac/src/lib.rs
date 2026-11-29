@@ -10,6 +10,17 @@
     clippy::unwrap_used,
     clippy::expect_used
 )]
+#[cfg(test)]
+macro_rules! assert_state_fields {
+    ($actual:ident, $expected:ident; [$($plain:ident),*], [$($charged:ident),*]) => {
+        $(assert_eq!($actual.$plain, $expected.$plain, stringify!($plain));)*
+        $(
+            assert_eq!(&$actual.$charged[..], &$expected.$charged[..], stringify!($charged));
+            assert_eq!($actual.$charged.capacity(), $expected.$charged.capacity());
+        )*
+    };
+}
+
 pub mod adts;
 mod cce;
 pub mod compat;

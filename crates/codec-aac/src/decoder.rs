@@ -129,6 +129,17 @@ pub(crate) struct ChannelState {
 }
 
 impl ChannelState {
+    #[cfg(test)]
+    fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [overlap, prev_shape], []);
+        match (&self.prediction, &fresh.prediction) {
+            (Prediction::None, Prediction::None) => {}
+            (Prediction::Main(state), Prediction::Main(fresh)) => state.assert_same_state(fresh),
+            (Prediction::Ltp(state), Prediction::Ltp(fresh)) => state.assert_same_state(fresh),
+            _ => panic!("renewal changed the channel prediction kind"),
+        }
+    }
+
     fn new(budget: &Budget, aot: ObjectType) -> Result<ChannelState> {
         Ok(ChannelState {
             overlap: [0.0; 1024],
@@ -217,6 +228,26 @@ pub(crate) struct ElementState {
 }
 
 impl ElementState {
+    #[cfg(test)]
+    fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [kind, tag, out, decoded, bs_tag], []);
+        for (channel, fresh) in self.ch.iter().zip(&fresh.ch) {
+            channel.assert_same_state(fresh);
+        }
+        for (data, fresh) in self.cd.iter().zip(&fresh.cd) {
+            assert_eq!(***data, ***fresh);
+            assert_eq!(data.charged_bytes(), fresh.charged_bytes());
+        }
+        match (&self.sbr, &fresh.sbr) {
+            (Some(sbr), Some(fresh)) => {
+                sbr.assert_same_state(fresh);
+                assert_eq!(sbr.charged_bytes(), fresh.charged_bytes());
+            }
+            (None, None) => {}
+            _ => panic!("renewal changed whether the element supports SBR"),
+        }
+    }
+
     fn new(budget: &Budget, aot: ObjectType, kind: ElementId, tag: u8) -> Result<ElementState> {
         Ok(ElementState {
             kind,
@@ -1519,7 +1550,7 @@ fn is_libfaac_signature(t: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::cce::CceState;
 
@@ -1562,20 +1593,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// `value`'s `Debug` text without the counters of the pools it is charged to.
-    pub(crate) fn without_pools(value: &impl core::fmt::Debug) -> String {
-        let text = format!("{value:?}");
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find("Budget(") {
-            out.push_str(&rest[..at]);
-            let end = rest[at..].find("})").map_or(rest.len(), |e| at + e + 2);
-            rest = &rest[end..];
-        }
-        out.push_str(rest);
-        out
-    }
-
     /// The bytes `make` leaves charged to a fresh pool while its result lives.
     fn charge_of<T>(make: impl FnOnce(&Budget) -> Result<T>) -> usize {
         let budget = Budget::new(1 << 30).unwrap();
@@ -1603,11 +1620,7 @@ pub(crate) mod tests {
                 (e.decoded, e.bs_tag) = (DecodedChannels::Both, 9);
                 e.cd[0].global_gain = 120;
                 e.renew();
-                assert_eq!(
-                    without_pools(&e),
-                    without_pools(&fresh()),
-                    "{aot:?} {kind:?}"
-                );
+                e.assert_same_state(&fresh());
             }
         }
     }

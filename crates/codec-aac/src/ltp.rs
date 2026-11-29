@@ -18,6 +18,11 @@ pub(crate) struct LtpState {
 }
 
 impl LtpState {
+    #[cfg(test)]
+    pub(crate) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [], [hist, time, spec]);
+    }
+
     pub(crate) fn new(budget: &Budget) -> Result<LtpState, Error> {
         Ok(LtpState {
             hist: BudgetVec::try_filled(budget, 0.0, 3072)?,

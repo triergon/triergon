@@ -6,6 +6,7 @@ use crate::error::{DecodeError, Result};
 
 /// A band table: at most 65 QMF subband edges (`compute` refuses kx + M > 64).
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct Bands {
     len: usize,
     v: [usize; 65],
@@ -56,6 +57,7 @@ impl std::ops::Deref for Bands {
 
 /// The band tables of one SBR header, at the output rate.
 #[derive(Clone, Default, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct FreqTables {
     pub kx: usize,
     pub m: usize,

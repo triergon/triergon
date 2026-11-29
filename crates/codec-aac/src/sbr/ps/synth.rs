@@ -193,6 +193,7 @@ pub(super) fn layouts() -> &'static [Layout; 2] {
 /// Per-slot mixing matrices of one frame, per parameter band: h11, h12, h21, h22 real parts,
 /// then imaginary parts; `image` holds the imaginary parts for the image bands.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct SlotMatrix {
     pub(super) re: [f32; 4],
     pub(super) im: [f32; 4],
@@ -209,6 +210,7 @@ pub(super) struct SlotMatrix {
 /// the new layout inherits the old layout's state from the same line. All bands write
 /// their inputs for the delays to read. Only all-pass bands write the section state.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Line {
     /// The last `INPUTS` inputs, oldest first.
     input: [Cpx; INPUTS],
@@ -243,6 +245,11 @@ pub(super) struct Synth {
 }
 
 impl Synth {
+    #[cfg(test)]
+    pub(super) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [history, duck, complex], [lines, low, gain, matrix]);
+    }
+
     pub(super) fn new(budget: &Budget) -> Result<Synth> {
         Ok(Synth {
             history: [[Cpx::default(); AHEAD]; MAX_SPLIT],

@@ -108,6 +108,7 @@ type MatrixTable = [[[[[f32; 4]; 8]; 31]; 2]; 2];
 type Matrix = [[f32; 4]; MAX_PAR];
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct MatrixParts<T> {
     re: T,
     im: T,
@@ -126,6 +127,7 @@ enum Bands {
 
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
+#[cfg_attr(test, derive(PartialEq))]
 enum IidGrid {
     Coarse,
     Fine,
@@ -133,6 +135,7 @@ enum IidGrid {
 
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
+#[cfg_attr(test, derive(PartialEq))]
 enum Mixing {
     A,
     B,
@@ -180,6 +183,7 @@ impl Mode {
 
 /// The last header's flags and modes (`None`: parameter disabled).
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Header {
     iid: Option<Mode>,
     icc: Option<Mode>,
@@ -206,6 +210,7 @@ impl Header {
 
 /// The parameters of the last PS frame read without error, on the configuration it runs.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Frame {
     envelopes: usize,
     last_slot: [u8; MAX_ENV],
@@ -401,6 +406,7 @@ fn to_config<T: Index>(src: &[T], nb: usize, bands: Bands, out: &mut [T; MAX_PAR
 }
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct Ps {
     header: Header,
     running: Running,
@@ -443,6 +449,12 @@ pub(crate) struct Stereo {
 }
 
 impl Stereo {
+    #[cfg(test)]
+    pub(super) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [], [right]);
+        self.synth.assert_same_state(&fresh.synth);
+    }
+
     pub(crate) fn new(budget: &Budget) -> Result<Stereo> {
         Ok(Stereo {
             synth: Synth::new(budget)?,

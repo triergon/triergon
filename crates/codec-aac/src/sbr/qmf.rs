@@ -126,6 +126,12 @@ impl Modulation {
 }
 
 impl Analysis {
+    #[cfg(test)]
+    pub(super) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [pos], [x]);
+        assert!(core::ptr::eq(self.t, fresh.t));
+    }
+
     /// An analysis bank for one coded channel.
     pub(crate) fn new(budget: &Budget) -> Result<Analysis, Error> {
         Ok(Analysis {
@@ -181,6 +187,12 @@ impl Analysis {
 }
 
 impl Synthesis {
+    #[cfg(test)]
+    pub(super) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [pos, a, b, c, d], [v]);
+        assert!(core::ptr::eq(self.t, fresh.t));
+    }
+
     pub(crate) fn new(budget: &Budget) -> Result<Synthesis, Error> {
         Ok(Synthesis {
             v: BudgetVec::try_filled(budget, 0.0, 2560)?,
