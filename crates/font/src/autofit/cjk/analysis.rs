@@ -6,7 +6,7 @@
 use super::super::hints::{Dimension, EdgeId, GlyphHints, SegmentId};
 use super::super::latin::{self, add_to_edge, edge_properties, start_edge};
 use super::{Axis, BlueFlags, Metrics};
-use crate::fixed::wrap32::{abs, div_fix, mul_fix};
+use crate::fixed::wrap32::abs;
 use crate::work::{charge, charge_pairs};
 use triergon_core::{Result, WorkBudget};
 
@@ -40,17 +40,14 @@ fn link_segments(
     units_per_em: u16,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    let scale = match dim {
-        Dimension::Horizontal => hints.x_scale,
-        Dimension::Vertical => hints.y_scale,
-    };
+    let scale = hints.scales.along(dim);
     let axis = &mut hints.axis[dim.index()];
     let major_dir = axis.major_dir;
     let mut segments = axis.segments.view_mut();
     let count = segments.len();
     charge_pairs(work, count, 2, count)?;
     let len_threshold = latin::constant(units_per_em, 8);
-    let dist_threshold = div_fix(64 * 3, scale);
+    let dist_threshold = scale.units(64 * 3);
     for i in (0..count).map(SegmentId) {
         if segments[i].dir != major_dir {
             continue;
@@ -159,13 +156,10 @@ fn compute_edges(
     cjk: &Axis,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    let scale = match dim {
-        Dimension::Horizontal => hints.x_scale,
-        Dimension::Vertical => hints.y_scale,
-    };
+    let scale = hints.scales.along(dim);
     let threshold = cjk.stems.edge_distance_threshold;
-    let edge_distance_threshold = if mul_fix(threshold, scale) > 64 / 4 {
-        div_fix(64 / 4, scale)
+    let edge_distance_threshold = if scale.pixels(threshold) > 64 / 4 {
+        scale.units(64 / 4)
     } else {
         threshold
     };
@@ -232,7 +226,9 @@ pub(super) fn compute_blue_edges(
 ) -> Result<()> {
     let cjk = &metrics.axis[dim.index()];
     let scale = cjk.scale;
-    let best_dist0 = mul_fix(i64::from(metrics.units_per_em / 40), scale).min(64 / 2);
+    let best_dist0 = scale
+        .pixels(i64::from(metrics.units_per_em / 40))
+        .min(64 / 2);
     let axis = &mut hints.axis[dim.index()];
     let major_dir = axis.major_dir;
     charge(work, axis.edges.len() * (cjk.blues.len() + 1))?;
@@ -253,7 +249,7 @@ pub(super) fn compute_blue_edges(
             } else {
                 zone.reference
             };
-            let dist = mul_fix(abs(fpos - compare.org), scale);
+            let dist = scale.pixels(abs(fpos - compare.org));
             if dist < best_dist {
                 best_dist = dist;
                 best = Some(compare.fit);
@@ -268,7 +264,7 @@ pub(super) fn compute_blue_edges(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{Dimension, Direction, GlyphHints, Segment};
+    use super::super::super::hints::{Dimension, Direction, GlyphHints, HintScale, Segment};
     use super::link_segments;
     use triergon_core::{Budget, WorkBudget};
 
@@ -278,7 +274,7 @@ mod tests {
         let budget = Budget::new(1 << 20).unwrap();
         let mut hints = GlyphHints::new(&budget);
         let dim = Dimension::Horizontal;
-        hints.x_scale = 0x1_0000;
+        hints.scales.x = HintScale::from_bits(0x1_0000);
         let axis = &mut hints.axis[dim.index()];
         axis.major_dir = Direction::Up;
         for &(dir, pos, min_coord, max_coord) in segments {

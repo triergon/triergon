@@ -29,9 +29,9 @@ mod tables;
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::fixed::wrap32::{mul_fix, pix_ceil, pix_round, to_i32, wrap};
+use crate::fixed::wrap32::{pix_ceil, pix_round, to_i32, wrap};
 use crate::sized::linear_advance;
-use hints::GlyphHints;
+use hints::{GlyphHints, HintScales};
 use latin::Scope;
 use style::{Coverage, WritingSystem};
 use tables::{ADJUSTMENTS, STYLES};
@@ -47,9 +47,17 @@ use triergon_core::{Budget, BudgetVec, Charged, Error, Result, WorkBudget};
 /// integer-ppem scales of TrueType hinting), and its pixels per em.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Scaler {
-    pub(crate) x_scale: i64,
-    pub(crate) y_scale: i64,
-    pub(crate) ppem: u16,
+    scales: HintScales,
+    ppem: u16,
+}
+
+impl Scaler {
+    pub(crate) const fn new(x: i64, y: i64, ppem: u16) -> Self {
+        Self {
+            scales: HintScales::new(x, y),
+            ppem,
+        }
+    }
 }
 
 /// The auto-hinter's state for one face. Storage is charged to the face's
@@ -109,14 +117,11 @@ impl Hinter {
     /// The 16.16 scales the writing system hints with: the scaler's, wrapped
     /// to 32 bits, as the CJK metrics keep them, or the latin metrics' with
     /// the vertical scale fitted to the x height.
-    fn scales(&self, scaler: Scaler) -> Scale {
+    fn scales(&self, scaler: Scaler) -> HintScales {
         match self {
             Self::Latin(metrics) => metrics.scales(),
             Self::Cjk(metrics) => metrics.scales(),
-            Self::Dummy | Self::Indic => Scale {
-                x: wrap(scaler.x_scale),
-                y: wrap(scaler.y_scale),
-            },
+            Self::Dummy | Self::Indic => scaler.scales,
         }
     }
 
@@ -280,10 +285,9 @@ impl Autofit {
             Some(Some(metrics)) => Some(metrics),
             _ => None,
         };
-        let (x_scale, y_scale) = (scaler.x_scale, scaler.y_scale);
         Ok(match metrics {
-            Some(StyleMetrics::Latin(metrics)) => Hinter::Latin(metrics.scaled(x_scale, y_scale)),
-            Some(StyleMetrics::Cjk(metrics)) => Hinter::Cjk(metrics.scaled(x_scale, y_scale)),
+            Some(StyleMetrics::Latin(metrics)) => Hinter::Latin(metrics.scaled(scaler.scales)),
+            Some(StyleMetrics::Cjk(metrics)) => Hinter::Cjk(metrics.scaled(scaler.scales)),
             None => Hinter::Dummy,
         })
     }
@@ -360,7 +364,7 @@ impl Autofit {
             vertical_advance: to_i32(vertical),
             // The linear advance is unhinted: scaled by the size's scale, as
             // after any load.
-            linear_vertical_advance: linear_advance(units.vertical_units, scaler.y_scale),
+            linear_vertical_advance: linear_advance(units.vertical_units, scaler.scales.y.bits()),
             bearing_x: to_i32(left),
             bearing_y: to_i32(top),
             width: to_i32(right - left),
@@ -387,7 +391,7 @@ impl Autofit {
         let load = self.glyph_load(font, glyph, scaler, Scope::Advance, work)?;
         if !matches!(load.hinter, Hinter::Latin(_)) {
             let units = font.unscaled_advances(glyph, work)?;
-            let pp2x = mul_fix(units.horizontal, scaler.x_scale);
+            let pp2x = scaler.scales.x.pixels(units.horizontal);
             return Ok(load.advances(units, (0, pix_round(pp2x))));
         }
         self.with_scratch(|scratch| {
@@ -440,7 +444,7 @@ impl GlyphLoad<'_> {
         work: &mut WorkBudget,
     ) -> Result<(i64, i64)> {
         let scale = self.hinter.scales(self.scaler);
-        let pp2x = mul_fix(units.horizontal, scale.x);
+        let pp2x = scale.x.pixels(units.horizontal);
         if outline.is_empty() {
             return Ok((0, pp2x));
         }
@@ -458,8 +462,8 @@ impl GlyphLoad<'_> {
                 // The dummy writing system only scales the points.
                 if scope == Scope::Outline {
                     for p in outline.points_mut() {
-                        p.point.x = to_i32(mul_fix(i64::from(p.point.x), scale.x));
-                        p.point.y = to_i32(mul_fix(i64::from(p.point.y), scale.y));
+                        p.point.x = to_i32(scale.x.pixels(i64::from(p.point.x)));
+                        p.point.y = to_i32(scale.y.pixels(i64::from(p.point.y)));
                     }
                 }
                 return Ok((0, pix_round(pp2x)));
@@ -512,20 +516,17 @@ impl GlyphLoad<'_> {
     /// phantom points, an advance of zero staying zero; and the vertical
     /// advance scaled by the writing system's vertical scale.
     fn advances(&self, units: Advances, (pp1x, pp2x): (i64, i64)) -> (i64, i64) {
-        let Scale {
-            x: x_scale,
-            y: y_scale,
-        } = self.hinter.scales(self.scaler);
+        let HintScales { x, y } = self.hinter.scales(self.scaler);
         let digits_same = self.hinter.digits_have_same_width();
         let digit = self.globals.coverage.entry(self.glyph.0).is_digit();
         let horizontal = if self.globals.fixed_pitch || (digit && digits_same) {
-            mul_fix(units.horizontal, x_scale)
+            x.pixels(units.horizontal)
         } else if units.horizontal != 0 {
             pp2x - pp1x
         } else {
             0
         };
-        let vertical = mul_fix(units.vertical, y_scale);
+        let vertical = y.pixels(units.vertical);
         (pix_round(horizontal), pix_round(vertical))
     }
 }

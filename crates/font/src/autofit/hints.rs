@@ -9,8 +9,7 @@
 //! positions wrap in 32 bits (see [`crate::fixed::wrap32`]).
 
 use crate::Orientation;
-use crate::fixed::Scale;
-use crate::fixed::wrap32::{abs, div_fix, mul_fix, pix_round, to_i32, wrap};
+use crate::fixed::wrap32::{abs, div_fix, mul_div, mul_fix, pix_round, to_i32, wrap};
 use crate::fixed_list::FixedList;
 use crate::outline::{Outline, PointKind};
 use crate::work::charge;
@@ -157,11 +156,11 @@ impl Width {
     };
 
     /// Scales a blue zone and rounds its reference when its overshoot fits.
-    pub(super) fn scale_blue(&mut self, shoot: &mut Self, scale: i64) -> Option<i64> {
-        self.cur = mul_fix(self.org, scale);
-        shoot.cur = mul_fix(shoot.org, scale);
+    pub(super) fn scale_blue(&mut self, shoot: &mut Self, scale: HintScale) -> Option<i64> {
+        self.cur = scale.pixels(self.org);
+        shoot.cur = scale.pixels(shoot.org);
         shoot.fit = shoot.cur;
-        let distance = mul_fix(self.org - shoot.org, scale);
+        let distance = scale.pixels(self.org - shoot.org);
         let overshoot = (-48..=48).contains(&distance).then_some(distance);
         self.fit = overshoot.map_or(self.cur, |_| pix_round(self.cur));
         overshoot
@@ -491,23 +490,62 @@ impl PixelDelta {
     }
 }
 
-/// The 16.16 scale from a font-unit delta to a 26.6 pixel delta.
+/// A signed 16.16 ratio for scaling and interpolation.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct EdgeScale(i64);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HintScale(i32);
 
-impl EdgeScale {
-    #[inline]
-    fn between(first: &Edge, last: &Edge) -> Self {
-        Self(div_fix(
-            last.pos - first.pos,
-            i64::from(last.fpos) - i64::from(first.fpos),
-        ))
+impl HintScale {
+    pub(super) const ZERO: Self = Self(0);
+
+    pub(super) const fn from_bits(bits: i64) -> Self {
+        Self(bits as i32)
     }
 
-    #[inline]
-    fn apply(self, font_units: i64) -> PixelDelta {
-        PixelDelta(mul_fix(font_units, self.0) as i32)
+    pub(super) const fn bits(self) -> i64 {
+        self.0 as i64
+    }
+
+    fn ratio(numerator: i64, denominator: i64) -> Self {
+        Self::from_bits(div_fix(numerator, denominator))
+    }
+
+    pub(super) fn units(self, scaled: i64) -> i64 {
+        div_fix(scaled, self.bits())
+    }
+
+    pub(super) const fn pixels(self, units: i64) -> i64 {
+        mul_fix(units, self.bits())
+    }
+
+    pub(super) fn adjusted(self, fitted: i64, original: i64) -> Self {
+        Self::from_bits(mul_div(self.bits(), fitted, original))
+    }
+
+    pub(super) const fn difference(self, previous: Self) -> Self {
+        Self(self.0.wrapping_sub(previous.0))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct HintScales {
+    pub(super) x: HintScale,
+    pub(super) y: HintScale,
+}
+
+impl HintScales {
+    pub(super) const fn new(x: i64, y: i64) -> Self {
+        Self {
+            x: HintScale::from_bits(x),
+            y: HintScale::from_bits(y),
+        }
+    }
+
+    pub(super) const fn along(self, dimension: Dimension) -> HintScale {
+        match dimension {
+            Dimension::Horizontal => self.x,
+            Dimension::Vertical => self.y,
+        }
     }
 }
 
@@ -523,7 +561,7 @@ pub(super) struct Edge {
     pub(super) flags: EdgeFlags,
     pub(super) dir: Direction,
     /// The scale to the next edge, computed when first needed.
-    pub(super) scale: EdgeScale,
+    pub(super) scale: HintScale,
     /// The fitted position of the blue zone edge it aligns to.
     pub(super) blue_edge: Option<i64>,
     pub(super) link: Option<EdgeId>,
@@ -584,8 +622,7 @@ impl AxisHints {
 /// The hints of one glyph.
 #[derive(Debug)]
 pub(super) struct GlyphHints {
-    pub(super) x_scale: i64,
-    pub(super) y_scale: i64,
+    pub(super) scales: HintScales,
     pub(super) points: BudgetVec<Point>,
     /// The first point of each contour.
     pub(super) contours: BudgetVec<usize>,
@@ -701,8 +738,7 @@ impl GlyphHints {
     /// Empty hints at a zero scale, their storage charged to `budget`.
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
-            x_scale: 0,
-            y_scale: 0,
+            scales: HintScales::default(),
             points: BudgetVec::new(budget),
             contours: BudgetVec::new(budget),
             y_minima: BudgetVec::new(budget),
@@ -722,12 +758,11 @@ impl GlyphHints {
     pub(super) fn reload(
         &mut self,
         outline: &Outline,
-        scale: Scale,
+        scale: HintScales,
         units_per_em: u16,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        self.x_scale = scale.x;
-        self.y_scale = scale.y;
+        self.scales = scale;
         let source = outline.points();
         let ends = outline.contour_ends();
         let count = ends.last().map_or(0, |&end| end as usize).min(source.len());
@@ -770,8 +805,8 @@ impl GlyphHints {
                     PointKind::Quadratic => PointFlags::CONIC,
                     PointKind::Cubic => PointFlags::CUBIC,
                 };
-                let ox = wrap(mul_fix(x, scale.x));
-                let oy = wrap(mul_fix(y, scale.y));
+                let ox = scale.x.pixels(x);
+                let oy = scale.y.pixels(y);
                 let point = Point {
                     flags,
                     in_dir: Direction::None,
@@ -882,12 +917,13 @@ impl GlyphHints {
                         // after it.
                         let after = after.clamp(EdgeId(1), EdgeId(edges.len() - 1));
                         let (next, before) = (edges[after], &mut edges[EdgeId(after.0 - 1)]);
-                        if before.scale.0 == 0 {
-                            before.scale = EdgeScale::between(before, &next);
+                        if before.scale == HintScale::ZERO {
+                            before.scale = HintScale::ratio(
+                                next.pos - before.pos,
+                                i64::from(next.fpos) - i64::from(before.fpos),
+                            );
                         }
-                        before
-                            .scale
-                            .apply(u - i64::from(before.fpos))
+                        PixelDelta::from_bits(before.scale.pixels(u - i64::from(before.fpos)))
                             .apply_to(before.pos)
                     }
                 }
@@ -1032,7 +1068,7 @@ fn interpolate(points: &mut [Point], p1: usize, p2: usize, ref1: usize, ref2: us
     let scale = if u1 == u2 || v1 == v2 {
         None
     } else {
-        Some(div_fix(u2 - u1, v2 - v1))
+        Some(HintScale::ratio(u2 - u1, v2 - v1))
     };
     for p in &mut points[p1..=p2] {
         let u = p.v;
@@ -1043,7 +1079,7 @@ fn interpolate(points: &mut [Point], p1: usize, p2: usize, ref1: usize, ref2: us
         } else {
             match scale {
                 None => u1,
-                Some(scale) => u1 + mul_fix(u - v1, scale),
+                Some(scale) => u1 + scale.pixels(u - v1),
             }
         });
     }
@@ -1153,10 +1189,7 @@ mod tests {
         hints
             .reload(
                 &outline,
-                crate::fixed::Scale {
-                    x: 0x2_0000,
-                    y: 0x1_0000,
-                },
+                super::HintScales::new(0x2_0000, 0x1_0000),
                 2048,
                 &mut work,
             )

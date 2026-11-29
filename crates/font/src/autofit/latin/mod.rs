@@ -18,11 +18,10 @@ pub(super) use analysis::{add_to_edge, compute_segments, edge_properties, start_
 pub(super) use fit::{Glyph, Scope, apply};
 
 use super::Face;
-use super::hints::{Dimension, GlyphHints, Width, sort_and_quantize_widths};
+use super::hints::{Dimension, GlyphHints, HintScale, HintScales, Width, sort_and_quantize_widths};
 use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::{SCRIPTS, STYLES};
-use crate::fixed::Scale;
-use crate::fixed::wrap32::{self, abs, mul_div, mul_fix, wrap};
+use crate::fixed::wrap32::{self, abs, wrap};
 use crate::fixed_list::FixedList;
 use crate::outline::{Outline, OutlinePoint, PointKind};
 use triergon_core::{Result, WorkBudget};
@@ -95,7 +94,7 @@ impl Stems {
         {
             // The analysis runs in font units; the hints' scales stay zero.
             let mut hints = GlyphHints::new(face.budget);
-            hints.reload(outline, Scale { x: 0, y: 0 }, units_per_em, work)?;
+            hints.reload(outline, HintScales::default(), units_per_em, work)?;
             for dim in Dimension::BOTH {
                 compute_segments(&mut hints, dim, units_per_em, work)?;
                 analysis::link_segments(&mut hints, dim, units_per_em, &[], work)?;
@@ -161,7 +160,7 @@ struct Blue {
 /// the blue zones.
 #[derive(Clone, Copy, Debug)]
 struct Axis {
-    scale: i64,
+    scale: HintScale,
     stems: Stems,
     /// The standard stem width at the current scale.
     standard_scaled: i64,
@@ -172,7 +171,7 @@ struct Axis {
 
 impl Axis {
     const EMPTY: Self = Self {
-        scale: 0,
+        scale: HintScale::ZERO,
         stems: Stems::EMPTY,
         standard_scaled: 0,
         extra_light: false,
@@ -348,12 +347,12 @@ impl Metrics {
         Ok(true)
     }
 
-    /// The metrics at 16.16 scales `x_scale` and `y_scale` (font units to
+    /// The metrics at the given 16.16 scales (font units to
     /// 26.6 pixels), each wrapped to 32 bits.
-    pub(super) fn scaled(&self, x_scale: i64, y_scale: i64) -> Self {
+    pub(super) fn scaled(&self, scales: HintScales) -> Self {
         let mut scaled = self.clone();
-        scaled.scale_dim(Dimension::Horizontal, wrap(x_scale));
-        scaled.scale_dim(Dimension::Vertical, wrap(y_scale));
+        scaled.scale_dim(Dimension::Horizontal, scales.x);
+        scaled.scale_dim(Dimension::Vertical, scales.y);
         scaled
     }
 
@@ -364,7 +363,7 @@ impl Metrics {
     /// active, with its reference rounded and its overshoot at 0, 1/2 or 1
     /// pixel from it. A sub-top zone overlapping another active zone is
     /// inactive.
-    fn scale_dim(&mut self, dim: Dimension, mut scale: i64) {
+    fn scale_dim(&mut self, dim: Dimension, mut scale: HintScale) {
         let vertical = &self.axis[Dimension::Vertical.index()];
         if dim == Dimension::Vertical
             && let Some(x_height) = vertical
@@ -373,10 +372,10 @@ impl Metrics {
                 .iter()
                 .find(|b| b.flags.intersects(BlueFlags::ADJUSTMENT))
         {
-            let scaled = mul_fix(x_height.shoot.org, scale);
+            let scaled = scale.pixels(x_height.shoot.org);
             let fitted = wrap((scaled + 40) & !63);
             if scaled != fitted {
-                let new_scale = mul_div(scale, fitted, scaled);
+                let new_scale = scale.adjusted(fitted, scaled);
                 let max_height = vertical
                     .blues
                     .as_slice()
@@ -384,7 +383,7 @@ impl Metrics {
                     .fold(i64::from(self.units_per_em), |height, b| {
                         height.max(b.ascender).max(wrap(-b.descender))
                     });
-                let distance = mul_fix(max_height, new_scale - scale);
+                let distance = new_scale.difference(scale).pixels(max_height);
                 if -128 < distance && distance < 128 {
                     scale = new_scale;
                 }
@@ -392,7 +391,7 @@ impl Metrics {
         }
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
-        axis.standard_scaled = mul_fix(axis.stems.standard, scale);
+        axis.standard_scaled = scale.pixels(axis.stems.standard);
         axis.extra_light = axis.standard_scaled < 32 + 8;
         if dim == Dimension::Horizontal {
             return;
@@ -433,8 +432,8 @@ impl Metrics {
     }
 
     /// The scaled metrics' 16.16 factors.
-    pub(super) fn scales(&self) -> Scale {
-        Scale {
+    pub(super) fn scales(&self) -> HintScales {
+        HintScales {
             x: self.axis[Dimension::Horizontal.index()].scale,
             y: self.axis[Dimension::Vertical.index()].scale,
         }

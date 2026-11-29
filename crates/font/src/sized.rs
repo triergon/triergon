@@ -537,11 +537,11 @@ impl<'f> SizedFont<'f> {
 
     /// The auto-hinter's scaler for the size: its scales and pixels per em.
     const fn scaler(&self) -> crate::autofit::Scaler {
-        crate::autofit::Scaler {
-            x_scale: self.metrics.x_scale,
-            y_scale: self.metrics.y_scale,
-            ppem: self.metrics.x_ppem,
-        }
+        crate::autofit::Scaler::new(
+            self.metrics.x_scale,
+            self.metrics.y_scale,
+            self.metrics.x_ppem,
+        )
     }
 
     /// The `glyf` metrics of a glyph that hinted loading runs the programs of,

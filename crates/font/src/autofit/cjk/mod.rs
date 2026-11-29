@@ -12,12 +12,11 @@ mod fit;
 pub(super) use fit::apply;
 
 use super::Face;
-use super::hints::{Dimension, Width};
+use super::hints::{Dimension, HintScale, HintScales, Width};
 use super::latin::{self, Stems};
 use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::STYLES;
-use crate::fixed::Scale;
-use crate::fixed::wrap32::{abs, div_fix, mul_fix, pix_round, wrap};
+use crate::fixed::wrap32::{abs, pix_round, wrap};
 use crate::fixed_list::FixedList;
 use crate::outline::{Outline, OutlinePoint};
 use triergon_core::{Result, WorkBudget};
@@ -50,14 +49,14 @@ struct Blue {
 /// stay in font units: this writing system never scales them.
 #[derive(Clone, Copy, Debug)]
 struct Axis {
-    scale: i64,
+    scale: HintScale,
     stems: Stems,
     blues: FixedList<Blue, MAX_BLUES>,
 }
 
 impl Axis {
     const EMPTY: Self = Self {
-        scale: 0,
+        scale: HintScale::ZERO,
         stems: Stems::EMPTY,
         blues: FixedList::new(Blue {
             reference: Width::ZERO,
@@ -174,13 +173,13 @@ impl Metrics {
         Ok(())
     }
 
-    /// The metrics at 16.16 scales `x_scale` and `y_scale` (font units to
+    /// The metrics at the given 16.16 scales (font units to
     /// 26.6 pixels), each wrapped to 32 bits, which this writing system
     /// hints with unadjusted.
-    pub(super) fn scaled(&self, x_scale: i64, y_scale: i64) -> Self {
+    pub(super) fn scaled(&self, scales: HintScales) -> Self {
         let mut scaled = self.clone();
-        scaled.scale_dim(Dimension::Horizontal, wrap(x_scale));
-        scaled.scale_dim(Dimension::Vertical, wrap(y_scale));
+        scaled.scale_dim(Dimension::Horizontal, scales.x);
+        scaled.scale_dim(Dimension::Vertical, scales.y);
         scaled
     }
 
@@ -191,14 +190,14 @@ impl Metrics {
     /// FreeType skips the scaling when the scale is the one it last scaled
     /// the style's metrics to, which only matters for a scale of zero
     /// before any other.
-    fn scale_dim(&mut self, dim: Dimension, scale: i64) {
+    fn scale_dim(&mut self, dim: Dimension, scale: HintScale) {
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
         for zone in axis.blues.as_mut_slice() {
             zone.flags.remove(BlueFlags::ACTIVE);
             if zone.reference.scale_blue(&mut zone.shoot, scale).is_some() {
-                let delta1 = wrap(div_fix(zone.reference.fit, scale) - zone.shoot.org);
-                let mut delta2 = mul_fix(abs(delta1), scale);
+                let delta1 = wrap(scale.units(zone.reference.fit) - zone.shoot.org);
+                let mut delta2 = scale.pixels(abs(delta1));
                 delta2 = if delta2 < 32 { 0 } else { pix_round(delta2) };
                 if delta1 < 0 {
                     delta2 = wrap(-delta2);
@@ -210,8 +209,8 @@ impl Metrics {
     }
 
     /// The scaled metrics' 16.16 factors.
-    pub(super) fn scales(&self) -> Scale {
-        Scale {
+    pub(super) fn scales(&self) -> HintScales {
+        HintScales {
             x: self.axis[Dimension::Horizontal.index()].scale,
             y: self.axis[Dimension::Vertical.index()].scale,
         }
@@ -250,7 +249,7 @@ fn extremum(points: &[OutlinePoint], ends: &[u32], horizontal: bool, top: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::super::hints::Dimension;
+    use super::super::hints::{Dimension, HintScales};
     use super::{Axis, Blue, BlueFlags, Metrics, extremum};
     use crate::outline::{OutlinePoint, Point, PointKind};
 
@@ -301,7 +300,7 @@ mod tests {
             digits_have_same_width: false,
         };
         // 0.8 26.6 units per font unit (12.5 pixels per em at 1000).
-        let scaled = metrics.scaled(0xCCCC, 0xCCCC);
+        let scaled = metrics.scaled(HintScales::new(0xCCCC, 0xCCCC));
         let zones = scaled.axis[Dimension::Vertical.index()].blues.as_slice();
         // 830 units are 664 26.6 units: the reference rounds to 640. That
         // is 800 units at this scale, 20 under the overshoot, 16 26.6
@@ -315,7 +314,7 @@ mod tests {
         assert_eq!((zones[1].reference.fit, zones[1].shoot.fit), (-64, 0));
         // At 1.6 26.6 units per font unit the bottom zone is a pixel tall
         // and inactive, keeping its scaled positions.
-        let scaled = metrics.scaled(0x1_9999, 0x1_9999);
+        let scaled = metrics.scaled(HintScales::new(0x1_9999, 0x1_9999));
         let zones = scaled.axis[Dimension::Vertical.index()].blues.as_slice();
         assert!(!zones[1].flags.intersects(BlueFlags::ACTIVE));
         assert_eq!((zones[1].reference.fit, zones[1].shoot.fit), (-128, -64));

@@ -5,11 +5,11 @@
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point,
-    PointFlags, Segment, SegmentId, SegmentSliceMut,
+    AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, HintScale,
+    Point, PointFlags, Segment, SegmentId, SegmentSliceMut,
 };
 use super::{Axis, BlueFlags, Metrics, constant};
-use crate::fixed::wrap32::{abs, div_fix, mul_fix, wrap};
+use crate::fixed::wrap32::{abs, wrap};
 use crate::work::{charge, charge_pairs};
 use triergon_core::{Result, WorkBudget};
 
@@ -393,19 +393,17 @@ pub(super) fn compute_edges(
     top_to_bottom: bool,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    let scale = match dim {
-        Dimension::Horizontal => hints.x_scale,
-        Dimension::Vertical => hints.y_scale,
-    };
+    let scale = hints.scales.along(dim);
     let top_to_bottom = dim == Dimension::Vertical && top_to_bottom;
     let segment_length_threshold = match dim {
-        Dimension::Horizontal => div_fix(64, hints.y_scale),
+        Dimension::Horizontal => hints.scales.y.units(64),
         Dimension::Vertical => 0,
     };
-    let segment_width_threshold = div_fix(32, scale);
-    let edge_distance_threshold = div_fix(
-        mul_fix(latin.stems.edge_distance_threshold, scale).min(64 / 4),
-        scale,
+    let segment_width_threshold = scale.units(32);
+    let edge_distance_threshold = scale.units(
+        scale
+            .pixels(latin.stems.edge_distance_threshold)
+            .min(64 / 4),
     );
     let axis = &mut hints.axis[dim.index()];
     axis.edges.clear();
@@ -540,12 +538,12 @@ pub(in super::super) fn edge_properties(
 pub(in super::super) fn start_edge(
     axis: &mut AxisHints,
     s: SegmentId,
-    scale: i64,
+    scale: HintScale,
     top_to_bottom: bool,
 ) -> Result<()> {
     let segment = axis.segments[s];
     let at = axis.new_edge(segment.pos, segment.dir, top_to_bottom)?;
-    let opos = mul_fix(i64::from(segment.pos), scale);
+    let opos = scale.pixels(i64::from(segment.pos));
     axis.edges[at] = Edge {
         fpos: segment.pos,
         opos,
@@ -603,7 +601,9 @@ pub(super) fn compute_blue_edges(
         if edge.flags.contains(EdgeFlags::NO_BLUE) {
             continue;
         }
-        let mut best_dist = mul_fix(i64::from(metrics.units_per_em / 40), scale).min(64 / 2);
+        let mut best_dist = scale
+            .pixels(i64::from(metrics.units_per_em / 40))
+            .min(64 / 2);
         let mut best: Option<(i64, bool)> = None;
         let fpos = i64::from(edge.fpos);
         for zone in latin.blues.as_slice() {
@@ -618,7 +618,7 @@ pub(super) fn compute_blue_edges(
             if !(top != major || neutral) {
                 continue;
             }
-            let dist = mul_fix(abs(fpos - zone.reference.org), scale);
+            let dist = scale.pixels(abs(fpos - zone.reference.org));
             if dist < best_dist {
                 best_dist = dist;
                 best = Some((zone.reference.fit, neutral));
@@ -627,7 +627,7 @@ pub(super) fn compute_blue_edges(
             if edge.flags.contains(EdgeFlags::ROUND) && dist != 0 && !neutral {
                 let under = fpos < zone.reference.org;
                 if top != under {
-                    let dist = mul_fix(abs(fpos - zone.shoot.org), scale);
+                    let dist = scale.pixels(abs(fpos - zone.shoot.org));
                     if dist < best_dist {
                         best_dist = dist;
                         best = Some((zone.shoot.fit, neutral));
