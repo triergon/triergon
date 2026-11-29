@@ -38,7 +38,7 @@ use triergon_playback::{Delivery, Event, Output};
 pub use video_clock::MatroskaAvcClock;
 pub use video_seek::MatroskaVideoSeekGate;
 // The demux clock and track binding the subtitle half reads Matroska packets with.
-pub(crate) use probe_clock::{DemuxPacketTiming, PacketClock, ProbeTimeline, Timeline};
+pub(crate) use probe_clock::{PacketClock, ProbeTimeline, Timeline};
 use superseded_aac::superseded_aac_lc_parameters;
 use superseded_aac::superseded_aac_lc_track_parameters;
 use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits, AccessUnitsSetup};

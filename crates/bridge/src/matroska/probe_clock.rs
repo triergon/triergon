@@ -15,16 +15,6 @@ pub struct MatroskaPacketTiming {
     pub duration_ns: Option<u64>,
 }
 
-impl From<DemuxPacketTiming> for MatroskaPacketTiming {
-    fn from(timing: DemuxPacketTiming) -> Self {
-        Self {
-            pts_ns: timing.pts,
-            dts_ns: timing.dts,
-            duration_ns: timing.duration_ns,
-        }
-    }
-}
-
 /// Retain scalar timing rows for the caller's selected packets of one feed
 /// during discovery. The feed's `push` observes a packet.
 #[derive(Debug)]
@@ -50,7 +40,7 @@ impl<'feed, F> MatroskaClockProbe<'feed, F> {
     /// Allocation pressure leaves both the ordinal and the clock unchanged.
     pub(super) fn push_timing(
         &mut self,
-        project: impl FnOnce(&F) -> Result<DemuxPacketTiming>,
+        project: impl FnOnce(&F) -> Result<MatroskaPacketTiming>,
     ) -> Result<usize> {
         let ordinal = self.rows.len();
         super::check_limit(
@@ -87,7 +77,7 @@ impl<'feed, F> MatroskaClockPrefix<'feed, F> {
             .as_slice()
             .get(ordinal)
             .ok_or(Error::Invalid(missing))?;
-        Ok(self.0.timeline.resolve(ordinal, *row)?.into())
+        self.0.timeline.resolve(ordinal, *row)
     }
 
     /// Continue the same clock after the caller replays the prefix.
@@ -110,33 +100,26 @@ pub struct MatroskaClock<'feed, F> {
 impl<F> MatroskaClock<'_, F> {
     pub(super) fn advance(
         &mut self,
-        project: impl FnOnce(&F) -> Result<DemuxPacketTiming>,
+        project: impl FnOnce(&F) -> Result<MatroskaPacketTiming>,
     ) -> Result<MatroskaPacketTiming> {
         let timing = project(self.feed)?;
         let mut next = self.timeline;
         let row = next.push(timing)?;
         let result = next.resolve(row)?;
         self.timeline = next;
-        Ok(result.into())
+        Ok(result)
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct DemuxPacketTiming {
-    pub pts: Option<i64>,
-    pub dts: Option<i64>,
-    pub duration_ns: Option<u64>,
-}
-
-impl DemuxPacketTiming {
+impl MatroskaPacketTiming {
     pub(crate) fn demux(packet: &Packet) -> Result<Self> {
         let timing = triergon_matroska::compat::clock::packet_timing(packet.packet.timing)?;
         Ok(Self {
-            pts: timing
+            pts_ns: timing
                 .pts
                 .map(triergon_matroska::timing::ExactTime::rounded_ns)
                 .transpose()?,
-            dts: None,
+            dts_ns: None,
             duration_ns: timing
                 .duration
                 .map(triergon_matroska::timing::ExactTime::rounded_duration_ns)
@@ -171,7 +154,7 @@ pub(crate) struct PacketClock {
 }
 
 impl PacketClock {
-    fn resolve(self, shift: Option<i128>) -> Result<DemuxPacketTiming> {
+    fn resolve(self, shift: Option<i128>) -> Result<MatroskaPacketTiming> {
         let pts = match self.stamp {
             None => None,
             Some(Stamp::Absolute(value)) => Some(value),
@@ -184,9 +167,9 @@ impl PacketClock {
         .map(i64::try_from)
         .transpose()
         .map_err(|_| Error::Overflow)?;
-        Ok(DemuxPacketTiming {
-            pts,
-            dts: pts,
+        Ok(MatroskaPacketTiming {
+            pts_ns: pts,
+            dts_ns: pts,
             duration_ns: self.duration_ns,
         })
     }
@@ -200,8 +183,8 @@ pub(crate) struct Timeline {
 }
 
 impl Timeline {
-    pub(crate) fn push(&mut self, timing: DemuxPacketTiming) -> Result<PacketClock> {
-        let stamp = if let Some(pts) = timing.pts {
+    pub(crate) fn push(&mut self, timing: MatroskaPacketTiming) -> Result<PacketClock> {
+        let stamp = if let Some(pts) = timing.pts_ns {
             let pts = i128::from(pts);
             if self.shift.is_none() {
                 self.shift = Some(pts.checked_sub(self.next).ok_or(Error::Overflow)?);
@@ -229,7 +212,7 @@ impl Timeline {
         })
     }
 
-    pub(crate) fn resolve(self, clock: PacketClock) -> Result<DemuxPacketTiming> {
+    pub(crate) fn resolve(self, clock: PacketClock) -> Result<MatroskaPacketTiming> {
         clock.resolve(self.shift)
     }
 }
@@ -266,7 +249,11 @@ pub(crate) struct ProbeTimeline {
 }
 
 impl ProbeTimeline {
-    pub(crate) fn push(&mut self, count: usize, timing: DemuxPacketTiming) -> Result<PacketClock> {
+    pub(crate) fn push(
+        &mut self,
+        count: usize,
+        timing: MatroskaPacketTiming,
+    ) -> Result<PacketClock> {
         if !self.seen_duration {
             if let Some(duration_ns) = timing.duration_ns {
                 self.seen_duration = true;
@@ -299,14 +286,14 @@ impl ProbeTimeline {
                     self.fill = Some(fill);
                 }
             } else if self.leading == count
-                && timing.pts.is_none_or(|pts| {
+                && timing.pts_ns.is_none_or(|pts| {
                     self.timeline
                         .shift
                         .is_none_or(|anchor| anchor == i128::from(pts))
                 })
             {
                 self.leading += 1;
-                if self.timeline.shift.is_none() && timing.pts.is_none() {
+                if self.timeline.shift.is_none() && timing.pts_ns.is_none() {
                     self.untimed += 1;
                 }
             }
@@ -314,7 +301,11 @@ impl ProbeTimeline {
         self.timeline.push(timing)
     }
 
-    pub(crate) fn resolve(self, index: usize, original: PacketClock) -> Result<DemuxPacketTiming> {
+    pub(crate) fn resolve(
+        self,
+        index: usize,
+        original: PacketClock,
+    ) -> Result<MatroskaPacketTiming> {
         let clock = match self.fill.filter(|fill| index < fill.packets) {
             Some(fill) => fill.clock(index)?,
             None => original,

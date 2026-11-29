@@ -2,8 +2,8 @@
 use super::{
     FeedCodec, MatroskaFeedPacket, MatroskaFeedPayload, MatroskaTrackFeed, check_limit,
     probe_clock::{
-        DemuxPacketTiming, MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe,
-        MatroskaPacketTiming, syncframe_duration_ns,
+        MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe, MatroskaPacketTiming,
+        syncframe_duration_ns,
     },
 };
 use triergon_core::{Budget, Error, Result};
@@ -26,7 +26,7 @@ impl MatroskaTrackFeed {
         MatroskaClockProbe::new(self, budget, maximum_packets).map(Some)
     }
 
-    fn aac_timing(&self, packet: &MatroskaFeedPacket<'_>) -> Result<DemuxPacketTiming> {
+    fn aac_timing(&self, packet: &MatroskaFeedPacket<'_>) -> Result<MatroskaPacketTiming> {
         let (
             FeedCodec::Aac {
                 params,
@@ -48,7 +48,7 @@ impl MatroskaTrackFeed {
             raw.len().checked_add(7).ok_or(Error::Overflow)?,
             self.limits.aac_output_bytes,
         )?;
-        let mut timing = DemuxPacketTiming::demux(packet.source)?;
+        let mut timing = MatroskaPacketTiming::demux(packet.source)?;
         if timing.duration_ns.is_none() && *infer_duration {
             // Indexed AAC-LC cores admitted by this feed have 1024 samples.
             let rate = aac::indexed_frequency(params.frequency_index)

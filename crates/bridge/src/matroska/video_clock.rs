@@ -100,22 +100,13 @@ impl DecodeClock {
             self.valid = false;
             return Err(error);
         }
-        let exact = triergon_matroska::compat::clock::packet_timing(timing)?;
-        let pts_ns = exact
-            .pts
-            .map(triergon_matroska::timing::ExactTime::rounded_ns)
-            .transpose()?;
-        let duration_ns = match exact.duration {
-            Some(duration) => Some(duration.rounded_duration_ns()?),
-            None => fallback_duration(timing.scale_ns.get()),
-        };
+        let mut clock = MatroskaPacketTiming::demux(source)?;
+        clock.duration_ns = clock
+            .duration_ns
+            .or_else(|| fallback_duration(timing.scale_ns.get()));
         self.started = true;
-        let dts_ns = pts_ns.and_then(|pts| self.push_pts(pts));
-        Ok(MatroskaPacketTiming {
-            pts_ns,
-            dts_ns,
-            duration_ns,
-        })
+        clock.dts_ns = clock.pts_ns.and_then(|pts| self.push_pts(pts));
+        Ok(clock)
     }
 
     fn validate_picture<'a>(

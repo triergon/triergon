@@ -4,7 +4,7 @@ use super::{
     check_limit, dolby_final_syncframe, syncframe_duration_ns,
 };
 use crate::matroska::probe_clock::{
-    DemuxPacketTiming, MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe, MatroskaPacketTiming,
+    MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe, MatroskaPacketTiming,
 };
 use triergon_core::{Budget, Error, Result};
 use triergon_framing::ac3::Ac3Family;
@@ -27,7 +27,7 @@ impl MatroskaHevcDolbyFeed {
         MatroskaClockProbe::new(self, budget, maximum_packets).map(Some)
     }
 
-    fn dolby_timing(&self, packet: &MatroskaHevcDolbyPacket<'_>) -> Result<DemuxPacketTiming> {
+    fn dolby_timing(&self, packet: &MatroskaHevcDolbyPacket<'_>) -> Result<MatroskaPacketTiming> {
         let (FeedCodec::Dolby(codec), MatroskaHevcDolbyPayload::Dolby { family, raw }) =
             (&self.codec, &packet.payload)
         else {
@@ -43,7 +43,7 @@ impl MatroskaHevcDolbyFeed {
         self.dolby_source_timing(packet.source)
     }
 
-    fn dolby_source_timing(&self, packet: &Packet) -> Result<DemuxPacketTiming> {
+    fn dolby_source_timing(&self, packet: &Packet) -> Result<MatroskaPacketTiming> {
         let FeedCodec::Dolby(codec) = &self.codec else {
             return Err(Error::Invalid(
                 "Dolby demux clock requires an AC-3 or E-AC-3 packet",
@@ -56,7 +56,7 @@ impl MatroskaHevcDolbyFeed {
         }
         let raw = packet.packet.data.as_ref();
         check_limit(raw.len(), self.limits.dolby_packet.maximum_packet_bytes)?;
-        let mut timing = DemuxPacketTiming::demux(packet)?;
+        let mut timing = MatroskaPacketTiming::demux(packet)?;
         if timing.duration_ns.is_none() {
             let scale = packet.packet.timing.scale_ns.get();
             timing.duration_ns = match dolby_final_syncframe(codec.family(), raw) {

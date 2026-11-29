@@ -2,7 +2,7 @@
 //! receivers, on the Matroska demux clock.
 mod probe;
 
-use crate::matroska::{Association, DemuxPacketTiming};
+use crate::matroska::{Association, MatroskaPacketTiming};
 use crate::subtitles::{
     bitmap::{BitmapInput, BitmapScope},
     ts::dvb::{DvbQueueAction, microseconds},
@@ -311,7 +311,7 @@ impl MatroskaBitmapTrack {
             packet,
             output.delivery(),
             sequence,
-            DemuxPacketTiming::demux(packet)?,
+            MatroskaPacketTiming::demux(packet)?,
         )
         .map(Some)
     }
@@ -348,7 +348,7 @@ impl MatroskaBitmapTrack {
         packet: &Packet,
         delivery: Delivery,
         sequence: u64,
-        timing: DemuxPacketTiming,
+        timing: MatroskaPacketTiming,
     ) -> Result<BitmapInput<MatroskaBitmapSource>> {
         let raw = match packet.packet.data.shared_bytes()? {
             Some(raw) => raw,
@@ -359,8 +359,8 @@ impl MatroskaBitmapTrack {
             sequence,
             raw,
             clock: Clock {
-                pts: timing.pts,
-                dts: timing.dts,
+                pts: timing.pts_ns,
+                dts: timing.dts_ns,
                 timebase: TimeBase::NANOSECONDS,
             },
             duration: timing

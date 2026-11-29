@@ -1,6 +1,6 @@
 //! The bitmap subtitle clock for an explicitly buffered stream-probe prefix.
 use super::{MatroskaBitmapSource, MatroskaBitmapTrack, MatroskaDvbPacket};
-use crate::matroska::{DemuxPacketTiming, PacketClock, ProbeTimeline, Timeline};
+use crate::matroska::{MatroskaPacketTiming, PacketClock, ProbeTimeline, Timeline};
 use crate::subtitles::bitmap::BitmapInput;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{BudgetVec, Error, Result, WorkBudget};
@@ -59,7 +59,7 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
             }
             if let Some(packet) = self.track.selected_packet(output)? {
                 let mut next = self.clock;
-                let clock = next.push(self.rows.len(), DemuxPacketTiming::demux(packet)?)?;
+                let clock = next.push(self.rows.len(), MatroskaPacketTiming::demux(packet)?)?;
                 self.rows
                     .try_push(Row {
                         output: self.cursor,
@@ -155,7 +155,7 @@ impl MatroskaBitmapLiveClock<'_> {
             return Ok(None);
         };
         let mut next = self.timeline;
-        let clock = next.push(DemuxPacketTiming::demux(packet)?)?;
+        let clock = next.push(MatroskaPacketTiming::demux(packet)?)?;
         let clock = next.resolve(clock)?;
         Ok(Some((
             self.track
