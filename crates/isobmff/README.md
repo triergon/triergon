@@ -317,9 +317,9 @@ metadata. `DemuxMovie::into_source` releases those plans and returns the movie.
   `FragmentContext::decode_origin` has unknown DTS/CTS, not zero.
   `CompositionOffset` keeps version, raw bits and the signed reading separate;
   an absent offset differs from an explicit zero.
-  Compatibility packet occurrences report how their decode clock and duration
-  were derived. A fragment clock continued from a predecessor names the sample
-  and duration it used.
+  Compatibility packet occurrences report their decode clock and duration
+  origins through `PredecessorClock` and `DurationBasis`. A fragment clock
+  continued from a predecessor names the sample and duration it used.
 - **Table policies.** A sample's times come from the `stts` and `ctts` runs that
   cover it. The default bounded-prefix policy matches the MOV reference's reading
   of a nonempty table with surplus timing runs. The reader stops at the last sample,
@@ -358,7 +358,9 @@ metadata. `DemuxMovie::into_source` releases those plans and returns the movie.
   the composition shift, the largest amount by which a considered composition
   time precedes its decode time. The index times use signed 64-bit values, so a
   decode time from 2^63 on (an unsigned version-1 `tfdt`) compares as negative.
-  Global seeks validate every media range before publishing a plan.
+  `IndexEntry` reports the MOV index flag bits in their signed and unsigned
+  forms and the distance from the last key entry. Global seeks validate every
+  media range before publishing a plan.
   `SeekLanding::scanned_entries` reports the index entries accounted for by the
   seek. The global seek applies its entry limit across the selected tracks.
   For an unedited regular track admitted by `SeekJob`, the sample-size,

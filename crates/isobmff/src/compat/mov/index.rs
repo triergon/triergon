@@ -23,7 +23,7 @@ use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, TimeBase, WorkBu
 
 mod plain_scan;
 
-/// Limits of an [`IndexCursor`]; passing one is `Error::Limit`.
+/// Limits of an [`IndexCursor`]. Exceeding a configured count is `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct IndexLimits {
     /// Limits of the packet cursor the index reads.
@@ -468,7 +468,7 @@ impl<'a> IndexCursor<'a> {
     }
 }
 
-/// Limits of a seek; passing one is `Error::Limit`.
+/// Limits of a seek. Exceeding a configured count is `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct SeekLimits {
     /// Limits of each track's index; `max_entries` also bounds the entries a global
@@ -1379,8 +1379,7 @@ impl<'a> GlobalSeekJob<'a> {
         })
     }
 }
-/// `scanned` with the entries `landing`'s seek read added; `Error::Limit` past the index
-/// limit.
+/// Adds the entries read for `landing`, within the global index entry limit.
 fn scanned(scanned: u64, landing: &SeekLanding, limits: SeekLimits) -> Result<u64> {
     let scanned = scanned
         .checked_add(landing.scanned_entries)
