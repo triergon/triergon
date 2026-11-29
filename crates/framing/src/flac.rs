@@ -91,38 +91,47 @@ pub fn metadata_blocks(
     let mut rest = bytes
         .strip_prefix(MARKER)
         .ok_or(Error::Invalid("FLAC marker"))?;
-    let mut done = false;
     Ok(core::iter::from_fn(move || {
-        if done || rest.is_empty() {
+        if rest.is_empty() {
             return None;
         }
-        let Some(header) = rest.get(..4) else {
-            done = true;
-            return Some(Err(Error::Truncated));
-        };
-        let length = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
-        let Some(body) = rest.get(4..4 + length) else {
-            done = true;
-            return Some(Err(Error::Truncated));
-        };
-        let block = FlacMetadataBlock {
+        Some(
+            read_metadata_block(std::mem::take(&mut rest)).map(|(block, remaining)| {
+                if !block.last {
+                    rest = remaining;
+                }
+                block
+            }),
+        )
+    }))
+}
+
+fn read_metadata_block(bytes: &[u8]) -> Result<(FlacMetadataBlock<'_>, &[u8])> {
+    let (header, rest) = bytes.split_first_chunk::<4>().ok_or(Error::Truncated)?;
+    let length = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+    let (body, remaining) = rest.split_at_checked(length).ok_or(Error::Truncated)?;
+    Ok((
+        FlacMetadataBlock {
             kind: header[0] & 0x7f,
             last: header[0] & 0x80 != 0,
             body,
-        };
-        rest = &rest[4 + length..];
-        done = block.last;
-        Some(Ok(block))
-    }))
+        },
+        remaining,
+    ))
 }
 
 /// The STREAMINFO of a canonical configuration: its first metadata block. Fails when
 /// `configuration` does not start with the `fLaC` marker, or its first metadata block
 /// is missing, incomplete, not STREAMINFO or one [`FlacStreamInfo::parse`] refuses.
 pub fn stream_info(configuration: &[u8]) -> Result<FlacStreamInfo> {
-    let first = metadata_blocks(configuration)?
-        .next()
-        .ok_or(Error::Truncated)??;
+    let blocks = configuration
+        .strip_prefix(MARKER)
+        .ok_or(Error::Invalid("FLAC marker"))?;
+    stream_info_blocks(blocks)
+}
+
+fn stream_info_blocks(blocks: &[u8]) -> Result<FlacStreamInfo> {
+    let (first, _) = read_metadata_block(blocks)?;
     if first.kind != STREAMINFO {
         return Err(Error::Invalid(
             "FLAC first metadata block is not STREAMINFO",
@@ -166,6 +175,7 @@ fn ogg_native(packet: &[u8]) -> Result<&[u8]> {
 ///
 /// Fails when the first metadata block is not a complete STREAMINFO, the `dfLa` or Ogg
 /// mapping version is not supported, or the budget of `out` refuses the bytes.
+/// An error leaves the previous configuration in `out`.
 pub fn canonical_configuration(configuration: &[u8], out: &mut BudgetVec<u8>) -> Result<()> {
     if configuration.is_empty() {
         out.clear();
@@ -178,9 +188,9 @@ pub fn canonical_configuration(configuration: &[u8], out: &mut BudgetVec<u8>) ->
     if configuration.starts_with(b"\x7fFLAC") {
         return replace(out, &[ogg_native(configuration)?]);
     }
-    replace(out, &[MARKER, dfla_blocks(configuration)?])?;
-    stream_info(out)?;
-    Ok(())
+    let blocks = dfla_blocks(configuration)?;
+    stream_info_blocks(blocks)?;
+    replace(out, &[MARKER, blocks])
 }
 
 /// How the block sizes of a stream vary.
@@ -356,6 +366,19 @@ impl FlacFrameHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_dfla_leaves_the_previous_configuration() {
+        let pool = triergon_core::Budget::new(1024).unwrap();
+        let mut output = BudgetVec::new(&pool);
+        output.try_extend_from_slice(b"previous").unwrap();
+        let empty_first_block = [0, 0, 0, 0, 0x80, 0, 0, 0];
+        assert_eq!(
+            canonical_configuration(&empty_first_block, &mut output),
+            Err(Error::Truncated)
+        );
+        assert_eq!(&*output, b"previous");
+    }
 
     fn streaminfo() -> [u8; 34] {
         let mut b = [0u8; 34];

@@ -133,7 +133,8 @@ A refused HEVC picture store returns the picture and leaves the waiting pictures
 latency counts intact for a retry.
 
 FLAC, Opus and Vorbis canonical configuration writers keep the previous output if
-the pool refuses the replacement.
+the pool refuses the replacement. The FLAC writer also keeps the previous output
+if the configuration's first metadata block is not a valid STREAMINFO block.
 
 Byte capacity refusals report `Error::Limit`. Configured NAL, OBU, frame,
 packet, descriptor and segment counts report `Error::Policy`.
