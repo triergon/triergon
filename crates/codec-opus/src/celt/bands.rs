@@ -640,33 +640,20 @@ impl Bands<'_, '_> {
                     delta = (delta + ((half as i32) << BITRES >> (5 - depth.scale()))).min(0);
                 }
             }
-            let mut mbits = ((b - delta) / 2).min(b).max(0);
-            let mut sbits = b - mbits;
             self.remaining_bits -= split.used;
             let (first, second) = x.split_at_mut(half);
             let (low_first, low_second) = match lowband {
                 Some(lowband) => (Some(&lowband[..half]), Some(&lowband[half..])),
                 None => (None, None),
             };
-            let shift = blocks >> 1;
-            let rebalance = self.remaining_bits;
-            let mut cm;
-            if mbits >= sbits {
-                cm = self.partition(first, mbits, low_first, first_shape);
-                let rebalance = mbits - (rebalance - self.remaining_bits);
-                if rebalance > 3 << BITRES && split.itheta != 0 {
-                    sbits += rebalance - (3 << BITRES);
-                }
-                cm |= self.partition(second, sbits, low_second, second_shape) << shift;
-            } else {
-                cm = self.partition(second, sbits, low_second, second_shape) << shift;
-                let rebalance = sbits - (rebalance - self.remaining_bits);
-                if rebalance > 3 << BITRES && split.itheta != 16384 {
-                    mbits += rebalance - (3 << BITRES);
-                }
-                cm |= self.partition(first, mbits, low_first, first_shape);
-            }
-            return cm;
+            let [lo, hi] = self.decode_split(
+                b,
+                delta,
+                split.itheta,
+                |state, bits| state.partition(first, bits, low_first, first_shape),
+                |state, bits| state.partition(second, bits, low_second, second_shape),
+            );
+            return lo | hi << (blocks >> 1);
         }
 
         // A single codebook.
@@ -779,28 +766,16 @@ impl Bands<'_, '_> {
                 *r = mid + side;
             }
         } else {
-            let mut mbits = ((b - split.delta) / 2).min(b).max(0);
-            let mut sbits = b - mbits;
             self.remaining_bits -= split.used;
-            let rebalance = self.remaining_bits;
-            // The mid keeps unit gain: it is the folding source of later bands.
-            if mbits >= sbits {
-                let mut c = self.band(x, mbits, lowband, Some(lowband_out), shape);
-                let rebalance = mbits - (rebalance - self.remaining_bits);
-                if rebalance > 3 << BITRES && split.itheta != 0 {
-                    sbits += rebalance - (3 << BITRES);
-                }
-                c |= self.band(y, sbits, None, None, side);
-                cm = c;
-            } else {
-                let mut c = self.band(y, sbits, None, None, side);
-                let rebalance = sbits - (rebalance - self.remaining_bits);
-                if rebalance > 3 << BITRES && split.itheta != 16384 {
-                    mbits += rebalance - (3 << BITRES);
-                }
-                c |= self.band(x, mbits, lowband, Some(lowband_out), shape);
-                cm = c;
-            }
+            // The mid keeps unit gain so later bands can fold from it.
+            let [mid, side] = self.decode_split(
+                b,
+                split.delta,
+                split.itheta,
+                |state, bits| state.band(x, bits, lowband, Some(lowband_out), shape),
+                |state, bits| state.band(y, bits, None, None, side),
+            );
+            cm = mid | side;
             merge(x, y, split.mid);
         }
         if split.invert {
@@ -809,6 +784,37 @@ impl Bands<'_, '_> {
             }
         }
         cm
+    }
+
+    /// Decode the larger partition first and give its unused bits to the other.
+    #[inline]
+    fn decode_split(
+        &mut self,
+        bits: i32,
+        delta: i32,
+        angle: i32,
+        first: impl FnOnce(&mut Self, i32) -> u32,
+        second: impl FnOnce(&mut Self, i32) -> u32,
+    ) -> [u32; 2] {
+        let lo = ((bits - delta) / 2).min(bits).max(0);
+        let hi = bits - lo;
+        let before = self.remaining_bits;
+        let spare = |remaining: i32, budget: i32, terminal: i32| {
+            if angle == terminal {
+                0
+            } else {
+                (budget - (before - remaining) - (3 << BITRES)).max(0)
+            }
+        };
+        if lo >= hi {
+            let a = first(self, lo);
+            let b = second(self, hi + spare(self.remaining_bits, lo, 0));
+            [a, b]
+        } else {
+            let b = second(self, hi);
+            let a = first(self, lo + spare(self.remaining_bits, hi, 16384));
+            [a, b]
+        }
     }
 }
 
