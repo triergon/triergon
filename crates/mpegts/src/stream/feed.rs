@@ -46,7 +46,7 @@ impl TransportFeed {
 
     /// Read a sequential TS188 input for a progressive feed: continuation carriers of a PES
     /// are offered to the feed once their continuity is checked
-    /// ([`Self::poll_feed_carriers`]); PAT, PMT, continuity breaks, clock transitions and
+    /// ([`Self::poll_feed_with_payload_runs`]); PAT, PMT, continuity breaks, clock transitions and
     /// faults are published as events. Limits and program selection follow
     /// [`TransportStream::new_single_program_segment`].
     pub fn progressive(
@@ -123,37 +123,7 @@ impl TransportFeed {
         )
     }
 
-    /// Like poll_feed, with compact carriers for ordinary progressive TS188
-    /// continuations. Emit and errors retain the full transport event.
-    pub fn poll_feed_carriers(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        consume: &mut impl FnMut(
-            FeedCarrier<'_>,
-            u64,
-            SourceEpochs,
-            &mut WorkBudget,
-        ) -> Result<FeedContinuation>,
-    ) -> Result<Step<TraceEvent>> {
-        // These modes offer no payload runs; a declined run would fall back to its carriers.
-        let mut single = |item: FeedItem<'_>, omitted, epochs, work: &mut WorkBudget| {
-            let FeedItem::Carrier(carrier) = item else {
-                return Ok(FeedContinuation::Emit);
-            };
-            consume(carrier, omitted, epochs, work)
-        };
-        if self.0.feed_validated_carriers {
-            self.0
-                .poll_feed_inner::<true, false>(input, work, cancel, &mut single)
-        } else {
-            self.0
-                .poll_feed_inner::<false, false>(input, work, cancel, &mut single)
-        }
-    }
-
-    /// Like [`Self::poll_feed_carriers`], with shared-window runs of complete TS188 carriers
+    /// Offer compact carriers and shared-window runs of complete TS188 carriers
     /// on progressive feeds. Accept a run with
     /// [`FeedPayloadRun::append_ready`](crate::stream::FeedPayloadRun::append_ready). The
     /// callback’s [`FeedContinuation`] applies to ordinary carriers. Invalid input and
