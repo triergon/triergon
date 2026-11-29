@@ -189,6 +189,16 @@ enum Phase {
     Done(SourceLocation),
 }
 
+#[derive(Debug)]
+enum SourceEnd {
+    Open,
+    Physical(MediaEntityEnd),
+    Confirmed {
+        end: MediaEntityEnd,
+        finished: SourceContext,
+    },
+}
+
 /// Replays one TS188 entity on a fresh sequential cursor and reports the unframed run the
 /// demuxer cuts across a named source fault ([`RecoveredOpaque`]).
 ///
@@ -211,8 +221,7 @@ pub struct OpaqueRecovery {
     ordinal: u64,
     diagnostic: Option<(TraceFault, SourceContext)>,
     fault_count: usize,
-    end: Option<MediaEntityEnd>,
-    finished: Option<SourceContext>,
+    end: SourceEnd,
     observations: BudgetVec<RecoveredPes>,
     bytes: usize,
     zeros: u8,
@@ -260,8 +269,7 @@ impl OpaqueRecovery {
             ordinal: 0,
             diagnostic: None,
             fault_count: 0,
-            end: None,
-            finished: None,
+            end: SourceEnd::Open,
             bytes: 0,
             zeros: 0,
         })
@@ -380,10 +388,14 @@ impl OpaqueRecovery {
                             });
                         }
                         AssemblyStep::Yield => return Ok(Step::Yield),
-                        AssemblyStep::NeedPayload if self.finished.is_none() => {
+                        AssemblyStep::NeedPayload
+                            if !matches!(self.end, SourceEnd::Confirmed { .. }) =>
+                        {
                             self.phase = Phase::Read;
                         }
-                        AssemblyStep::Finished if self.finished.is_some() => {
+                        AssemblyStep::Finished
+                            if matches!(self.end, SourceEnd::Confirmed { .. }) =>
+                        {
                             self.phase = Phase::Publish;
                         }
                         _ => return Err(Error::Invalid("opaque observer and source end disagree")),
@@ -410,20 +422,16 @@ impl OpaqueRecovery {
                     let Some(end) = self.source.media_entity_end(input, work, cancel)? else {
                         return Ok(Step::Yield);
                     };
-                    self.end = Some(end);
+                    self.end = SourceEnd::Physical(end);
                     self.phase = Phase::SealTail;
                 }
                 Phase::SealTail => {
+                    let SourceEnd::Physical(end) = &self.end else {
+                        return Err(Error::Internal("opaque source End missing"));
+                    };
                     if let Some(observer) = self.observer.as_mut()
                         && observer.awaiting_terminal_completion()
-                        && !observer.seal_terminal_end(
-                            self.end
-                                .as_ref()
-                                .ok_or(Error::Invalid("opaque source End missing"))?,
-                            input,
-                            work,
-                            cancel,
-                        )?
+                        && !observer.seal_terminal_end(end, input, work, cancel)?
                     {
                         return Ok(Step::Yield);
                     }
@@ -450,7 +458,15 @@ impl OpaqueRecovery {
                         return Err(Error::Unsupported("opaque final carrier is unconfirmed"));
                     }
                     observer.end_of_source()?;
-                    self.finished = Some(*context);
+                    let SourceEnd::Physical(end) =
+                        std::mem::replace(&mut self.end, SourceEnd::Open)
+                    else {
+                        return Err(Error::Internal("opaque source End missing"));
+                    };
+                    self.end = SourceEnd::Confirmed {
+                        end,
+                        finished: *context,
+                    };
                     self.phase = Phase::Drain;
                 }
                 Phase::Publish => {
@@ -504,7 +520,7 @@ impl OpaqueRecovery {
             }
             TraceEvent::Diagnostic(fault) => self.route_fault(fault, context, input)?,
             TraceEvent::Finished => {
-                if self.end.is_none() || self.diagnostic.is_none() {
+                if !matches!(self.end, SourceEnd::Physical(_)) || self.diagnostic.is_none() {
                     return Err(Error::Unsupported("opaque source Finished without proof"));
                 }
                 return Ok(Phase::Finish(context));
@@ -656,14 +672,15 @@ impl OpaqueRecovery {
                 "opaque recovery has unproved byte boundaries",
             ));
         }
-        let end = self
-            .end
-            .take()
-            .ok_or(Error::Invalid("opaque source End missing"))?;
+        let SourceEnd::Confirmed { end, finished } =
+            std::mem::replace(&mut self.end, SourceEnd::Open)
+        else {
+            return Err(Error::Internal("opaque source completion missing"));
+        };
         match input.read_discard(1, &mut WorkBudget::new(0), cancel) {
             Ok(Step::End(actual)) if actual == end.location() => {}
             Err(Error::Cancelled) => {
-                self.end = Some(end);
+                self.end = SourceEnd::Confirmed { end, finished };
                 return Err(Error::Cancelled);
             }
             Err(error) => return Err(error),
@@ -672,10 +689,7 @@ impl OpaqueRecovery {
         let (fault, diagnostic) = self
             .diagnostic
             .take()
-            .ok_or(Error::Invalid("opaque recovery diagnostic missing"))?;
-        let finished = self
-            .finished
-            .ok_or(Error::Invalid("opaque source Finished missing"))?;
+            .ok_or(Error::Internal("opaque recovery diagnostic missing"))?;
         self.phase = Phase::Done(end.location());
         Ok(RecoveredOpaque {
             fault,
@@ -698,7 +712,7 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OpaqueRecovery, RecoveryTrigger};
+    use super::{OpaqueRecovery, RecoveryTrigger, SourceEnd};
     use crate::ParseLimits;
     use crate::psi::DescriptorNamespace;
     use crate::stream::{FaultKind, TraceFault};
@@ -760,8 +774,7 @@ mod tests {
                     assert_eq!(next.offset, raw.len() as u64);
                     input.finish(source, next.token).unwrap();
                 }
-                Step::Yield if proof.finished.is_some() => {
-                    assert!(proof.end.is_some());
+                Step::Yield if matches!(proof.end, SourceEnd::Confirmed { .. }) => {
                     input
                         .fail(source, input.token(), SourceFailure::Transport)
                         .unwrap();
