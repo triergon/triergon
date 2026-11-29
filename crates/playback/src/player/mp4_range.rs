@@ -207,12 +207,12 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
             request.timestamp,
             request.limits,
         )?;
-        let (checked, global, replay_seed) = if let Some(checked) = checked {
+        let plan = if let Some(checked) = checked {
             let checked = match opus_audio {
                 Some(audio) => checked.with_opus_recovery(audio)?,
                 None => checked,
             };
-            (Some(checked), None, None)
+            SeekPlan::Checked(checked)
         } else {
             let global =
                 demux_global_seek(self.movie, self.edits, request, self.media_tracks_only)?;
@@ -220,7 +220,11 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
                 Some(audio) => global.with_opus_recovery(audio)?,
                 None => global,
             };
-            (None, Some(global), Some(self.cursor.fork_checked_replay()?))
+            SeekPlan::Global {
+                job: global,
+                seed: self.cursor.fork_checked_replay()?,
+                maximum_skipped: request.limits.max_replayed_occurrences,
+            }
         };
         Ok(Mp4RangeSeekJob {
             scope: SeekScope {
@@ -230,12 +234,7 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
                 video: request.video,
                 target: Time::from_ticks(i128::from(request.timestamp), base)?,
             },
-            checked,
-            global,
-            replay: None,
-            replay_seed,
-            maximum_skipped: request.limits.max_replayed_occurrences,
-            failure: None,
+            plan,
         })
     }
 
@@ -305,17 +304,30 @@ struct SeekScope {
     target: Time,
 }
 
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the active seek is stepped inline"
+)]
+enum SeekPlan<'a> {
+    Checked(RangeSeekJob<'a>),
+    Global {
+        job: GlobalSeekJob<'a>,
+        seed: PacketCursor<'a>,
+        maximum_skipped: u64,
+    },
+    Replay {
+        cursor: PacketCursor<'a>,
+        landing: SeekLanding,
+    },
+    Failed(Error),
+}
+
 /// Plans a range seek from the checked tables, within work budgets.
 #[derive(Debug)]
 pub struct Mp4RangeSeekJob<'a> {
     scope: SeekScope,
-    // Putting these jobs in one phase increases the MP4 seek and delivery view total by 0.00079%.
-    checked: Option<RangeSeekJob<'a>>,
-    global: Option<GlobalSeekJob<'a>>,
-    replay: Option<(PacketCursor<'a>, SeekLanding)>,
-    replay_seed: Option<PacketCursor<'a>>,
-    maximum_skipped: u64,
-    failure: Option<Error>,
+    plan: SeekPlan<'a>,
 }
 
 impl<'a> Mp4RangeSeekJob<'a> {
@@ -323,73 +335,71 @@ impl<'a> Mp4RangeSeekJob<'a> {
     /// final; it is `Limit` when the seek would replay more samples than its limits
     /// allow.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
         let result = self.poll_inner(work, cancel);
         if let Err(error) = result {
-            self.failure = Some(error);
+            self.plan = SeekPlan::Failed(error);
         }
         result
     }
 
     fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        if let Some(checked) = &mut self.checked {
-            if checked.poll(work, cancel)? == BuildStatus::Yield || !work.try_charge(1) {
+        loop {
+            let progress = match &mut self.plan {
+                SeekPlan::Checked(job) => job.poll(work, cancel)?,
+                SeekPlan::Global { job, .. } => job.poll(work, cancel)?,
+                SeekPlan::Replay { cursor, .. } => {
+                    return match cursor.poll(work, cancel)? {
+                        CursorStatus::Ready => Ok(true),
+                        CursorStatus::Yield => Ok(false),
+                        CursorStatus::End => Err(Error::Invalid("MP4 range seek landed at end")),
+                    };
+                }
+                SeekPlan::Failed(error) => return Err(*error),
+            };
+            if progress == BuildStatus::Yield || !work.try_charge(1) {
                 return Ok(false);
             }
-            self.replay = Some(
-                self.checked
-                    .take()
-                    .ok_or(Error::Invalid("polled checked seek"))?
-                    .finish()?,
-            );
-        }
-        if let Some(global) = &mut self.global {
-            if global.poll(work, cancel)? == BuildStatus::Yield || !work.try_charge(1) {
-                return Ok(false);
-            }
-            let plan = self
-                .global
-                .take()
-                .ok_or(Error::Invalid("polled global seek"))?
-                .finish()?;
-            let skipped = plan.anchors().iter().try_fold(0u64, |count, anchor| {
-                count.checked_add(anchor.occurrence).ok_or(Error::Overflow)
-            })?;
-            if skipped > self.maximum_skipped {
-                return Err(Error::Limit {
-                    requested: usize::try_from(skipped).map_err(|_| Error::Overflow)?,
-                    maximum: usize::try_from(self.maximum_skipped).map_err(|_| Error::Overflow)?,
-                });
-            }
-            let cursor = self
-                .replay_seed
-                .take()
-                .ok_or(Error::Invalid("MP4 range replay seed missing"))?
-                .resume_checked_replay(plan.anchors())?;
-            self.replay = Some((cursor, plan.landing().clone()));
-        }
-        let (cursor, _) = self
-            .replay
-            .as_mut()
-            .ok_or(Error::Invalid("MP4 range replay missing"))?;
-        match cursor.poll(work, cancel)? {
-            CursorStatus::Ready => Ok(true),
-            CursorStatus::Yield => Ok(false),
-            CursorStatus::End => Err(Error::Invalid("MP4 range seek landed at end")),
+            let (cursor, landing) =
+                match std::mem::replace(&mut self.plan, SeekPlan::Failed(Error::Closed)) {
+                    SeekPlan::Checked(job) => job.finish()?,
+                    SeekPlan::Global {
+                        job,
+                        seed,
+                        maximum_skipped,
+                    } => {
+                        let plan = job.finish()?;
+                        let skipped = plan.anchors().iter().try_fold(0u64, |count, anchor| {
+                            count.checked_add(anchor.occurrence).ok_or(Error::Overflow)
+                        })?;
+                        if skipped > maximum_skipped {
+                            return Err(Error::Limit {
+                                requested: usize::try_from(skipped).map_err(|_| Error::Overflow)?,
+                                maximum: usize::try_from(maximum_skipped)
+                                    .map_err(|_| Error::Overflow)?,
+                            });
+                        }
+                        (
+                            seed.resume_checked_replay(plan.anchors())?,
+                            plan.landing().clone(),
+                        )
+                    }
+                    plan => {
+                        self.plan = plan;
+                        continue;
+                    }
+                };
+            self.plan = SeekPlan::Replay { cursor, landing };
         }
     }
 
     /// The planned seek. Fails with the job's failure, or with `Invalid` before the plan
     /// is complete.
     pub fn finish(self) -> Result<Mp4RangeSeek<'a>> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let (cursor, landing) = self
-            .replay
-            .ok_or(Error::Invalid("MP4 range seek still pending"))?;
+        let (cursor, landing) = match self.plan {
+            SeekPlan::Replay { cursor, landing } => (cursor, landing),
+            SeekPlan::Failed(error) => return Err(error),
+            _ => return Err(Error::Invalid("MP4 range seek still pending")),
+        };
         let offset = cursor
             .occurrence()
             .ok_or(Error::Invalid("MP4 range seek still pending"))?
