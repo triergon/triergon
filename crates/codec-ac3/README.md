@@ -3,8 +3,8 @@
 AC-3 and E-AC-3 decoder written from ATSC A/52:2018 (main body, Annex D alternate bit
 stream information, Annex E), on [triergon-codec](../codec/README.md) and
 [triergon-bitstream](../bitstream/README.md). It decodes one access unit at a time to
-planar `f32` in FFmpeg's native channel order and exports FFmpeg-compatible downmix
-metadata. It does not downmix or resample.
+planar `f32` in native channel order and exports stereo downmix metadata. Downmixing
+and resampling belong to the caller.
 
 ## Usage
 
@@ -46,7 +46,7 @@ holds the reason for the first substituted block.
 
 | Area | Coverage |
 |---|---|
-| AC-3 | bsid 0–8 incl. Annex D alternate syntax; bsid 9/10 at half/quarter sample rate |
+| AC-3 | bsid 0–8 including Annex D alternate syntax; the reference policy accepts bsid 9/10 at half/quarter sample rate |
 | E-AC-3 | bsid 11–16; independent substream 0 with dependent substreams (up to 16 channels); 1/2/3/6-block frames |
 | Channels | acmod 1/0 to 3/2 with and without LFE, dual mono 1+1 |
 | Rates | 32, 44.1, 48 kHz, and the bsid 9/10 rates down to 8 kHz |
@@ -64,13 +64,11 @@ Further independent programs are skipped.
 - Planes follow the triergon-codec [channel order](../codec/README.md#channel-order); 7.1
   is FL FR FC LFE BL BR SL SR.
 - Refused with `Unsupported(Feature)`: bsid > 16, reserved fscod2 and stream type 3, and
-  (with `Policy::Reference`) E-AC-3 reduced sample rates. Enhanced coupling conceals the
-  frame and reports `Feature::EnhancedCoupling` in `FrameInfo::concealed`; FFmpeg does
-  the same.
+  E-AC-3 reduced sample rates under `Policy::Reference`.
 - Mono and dual-mono E-AC-3 frames decode without coupling after a channel-mode change.
 - Concealment (A/52 7.10 block repeat): a damaged block repeats the previous block for
-  the rest of the frame; under `CrcPolicy::Report` a truncated AC-3 frame outputs six
-  copies of the last block; a truncated E-AC-3 frame outputs nothing.
+  the rest of the frame. With CRC reporting or checking disabled, a truncated AC-3
+  frame outputs six copies of the last block. A truncated E-AC-3 frame outputs nothing.
 - `CrcPolicy::Reject` refuses syncframes whose CRC fails with `DecodeError::CrcMismatch`,
   and a truncated AC-3 frame, whose CRC words are missing, with `DecodeError::Truncated`;
   `CrcPolicy::Report`, the default, decodes them and reports the failure.
@@ -109,7 +107,8 @@ for compatible playback and comparisons.
   at half and quarter rate respectively, with the decay and hearing threshold
   indices adjusted for the rate shift.
 - Downmix levels come from the last syncframe, using main-body levels for AC-3.
-- Unsupported enhanced coupling uses block-repeat concealment.
+- Enhanced coupling uses block-repeat concealment with `Feature::EnhancedCoupling`
+  in `FrameInfo::concealed`.
 
 In specification mode, each full-bandwidth channel uses the block’s dither
 flag for zero-bit mantissas. Coupled channels dither independently after
