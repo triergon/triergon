@@ -345,6 +345,9 @@ fn gate_inputs(root: &Path, prepared: bool) -> R<(BTreeMap<String, String>, usiz
                 let hash = match tree.resolve(input)? {
                     (_, Some(hash)) => hash,
                     (_, None) if input.path.is_file() => tree.hash(input.path.clone())?,
+                    (_, None) if prepared && input.path.with_file_name("pins.json").is_file() => {
+                        crate::harness::manifest::read(root, &input.path)?.1
+                    }
                     (_, None) if !prepared => {
                         unknown.insert(relative);
                         continue;
