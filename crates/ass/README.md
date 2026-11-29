@@ -198,6 +198,7 @@ selective style overrides), in the frame and storage size and margins of its
 - **Shaping.** Scripts per character, runs of one face, script and style,
   FriBidi levels per run (or per paragraph for `\fe-1`), and OpenType shaping of
   each run with libass's font functions and features through `triergon-shape`.
+  Adding a new vertical font description charges work for each entry it shifts.
 - **Layout.** Outlines at 256 pixels with libass's synthetic bold and oblique and
   its underline and strike-out lines, scaled to the glyph's size; letter spacing;
   wrapping, whitespace trimming and line metrics; karaoke; the visual order of

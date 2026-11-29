@@ -266,7 +266,7 @@ impl VerticalFonts {
     }
 
     /// The number of the description of `family`, `weight` and `slant`.
-    fn id(&mut self, family: &[u8], weight: u32, slant: u32) -> Result<u32> {
+    fn id(&mut self, family: &[u8], weight: u32, slant: u32, work: &mut WorkBudget) -> Result<u32> {
         let names = self.names.as_slice();
         let found = self.fonts.as_slice().binary_search_by(|f| {
             let (start, len) = f.name;
@@ -276,6 +276,7 @@ impl VerticalFonts {
             Ok(i) => return Ok(self.fonts.as_slice()[i].id),
             Err(at) => at,
         };
+        charge(work, self.fonts.len() - at)?;
         let id = u32::try_from(self.fonts.len()).map_err(|_| Error::Overflow)?;
         let name = (self.names.len(), family.len());
         self.names.try_reserve(family.len())?;
@@ -623,15 +624,21 @@ impl Shaper {
         // The run's glyphs share the size their outlines load at, and the
         // face reads them through the charmap it has selected.
         let sized = libass::at_size(&face_font.font, pixels_26_6(text.style(first).size))?;
-        let mut metrics = SizedMetrics::with_charmap(sized, face_font.charmap(), work)?;
-        let rotations;
-        if desc.vertical {
+        let rotations = if desc.vertical {
             let id = self
                 .vertical_fonts
-                .id(desc.family, desc.weight, desc.slant)?;
+                .id(desc.family, desc.weight, desc.slant, work)?;
             let size = text.style(first).size.to_bits();
-            rotations = FaceRotations::new(&self.rotations, (id, face_font.uid, size));
-            metrics = metrics.rotating(&rotations);
+            Some(FaceRotations::new(
+                &self.rotations,
+                (id, face_font.uid, size),
+            ))
+        } else {
+            None
+        };
+        let mut metrics = SizedMetrics::with_charmap(sized, face_font.charmap(), work)?;
+        if let Some(rotations) = &rotations {
+            metrics = metrics.rotating(rotations);
         }
         let shaper_face = Face::new(&face_font.font);
         let key = PlanKey {
@@ -888,11 +895,32 @@ mod tests {
     }
 
     #[test]
+    fn vertical_font_insertion_charges_each_shifted_description() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut fonts = VerticalFonts::new(&budget);
+        let mut work = triergon_core::WorkBudget::new(0);
+        assert_eq!(fonts.id(b"Z", 400, 0, &mut work), Ok(0));
+        assert_eq!(
+            fonts.id(b"A", 400, 0, &mut work),
+            Err(triergon_core::Error::Policy("ass work"))
+        );
+        assert_eq!(fonts.names.as_slice(), b"Z");
+        assert_eq!(fonts.id(b"Z", 400, 0, &mut work), Ok(0));
+        let mut work = triergon_core::WorkBudget::new(1);
+        assert_eq!(fonts.id(b"A", 400, 0, &mut work), Ok(1));
+        assert_eq!(work.spent(), 1);
+    }
+
+    #[test]
     fn a_refused_font_description_leaves_no_name() {
         let family = b"face";
         let budget = Budget::new(Budget::control_storage_bytes() + family.len()).unwrap();
         let mut fonts = VerticalFonts::new(&budget);
-        assert!(fonts.id(family, 400, 0).is_err());
+        assert!(
+            fonts
+                .id(family, 400, 0, &mut triergon_core::WorkBudget::new(0))
+                .is_err()
+        );
         assert!(fonts.names.capacity() >= family.len());
         assert!(fonts.names.is_empty());
         assert!(fonts.fonts.is_empty());
