@@ -257,55 +257,43 @@ impl<'a> SliceDecoder<'a> {
         let p = &*self.pic;
         let sy = p.buf.planes[0].stride;
         let sc = p.buf.planes[1].stride;
-        if p.mbaff {
+        // The MB's column, its first luma row in its own frame or field, its first luma and
+        // chroma rows in the frame buffer, the row step (2 in a field) and its field.
+        let (mbx, y_pic, row_y, row_c, step, field_parity) = if p.mbaff {
             let (mbx, py) = p.w.split(addr / 2);
             let bot = addr & 1;
             if p.mbs[addr].field {
-                MbGeom {
-                    mbx,
-                    y_pic: py * 16,
-                    off_y: (py * 32 + bot) * sy + mbx * 16,
-                    stride_y: sy * 2,
-                    off_c: (py * 16 + bot) * sc + mbx * 8,
-                    stride_c: sc * 2,
-                    field_parity: Field::ALL[bot].structure(),
-                }
+                let parity = Field::ALL[bot].structure();
+                (mbx, py * 16, py * 32 + bot, py * 16 + bot, 2, parity)
             } else {
-                MbGeom {
-                    mbx,
-                    y_pic: py * 32 + bot * 16,
-                    off_y: (py * 32 + bot * 16) * sy + mbx * 16,
-                    stride_y: sy,
-                    off_c: (py * 16 + bot * 8) * sc + mbx * 8,
-                    stride_c: sc,
-                    field_parity: Structure::Frame,
-                }
+                let y = py * 32 + bot * 16;
+                (mbx, y, y, py * 16 + bot * 8, 1, Structure::Frame)
             }
         } else {
             let (mbx, mby) = p.w.split(addr);
-            let field = p.structure.field();
-            if let Some(field) = field {
-                let par = field.index();
-                MbGeom {
-                    mbx,
-                    y_pic: mby * 16,
-                    off_y: (mby * 32 + par) * sy + mbx * 16,
-                    stride_y: sy * 2,
-                    off_c: (mby * 16 + par) * sc + mbx * 8,
-                    stride_c: sc * 2,
-                    field_parity: p.structure,
+            match p.structure.field() {
+                Some(f) => {
+                    let par = f.index();
+                    (
+                        mbx,
+                        mby * 16,
+                        mby * 32 + par,
+                        mby * 16 + par,
+                        2,
+                        p.structure,
+                    )
                 }
-            } else {
-                MbGeom {
-                    mbx,
-                    y_pic: mby * 16,
-                    off_y: mby * 16 * sy + mbx * 16,
-                    stride_y: sy,
-                    off_c: mby * 8 * sc + mbx * 8,
-                    stride_c: sc,
-                    field_parity: Structure::Frame,
-                }
+                None => (mbx, mby * 16, mby * 16, mby * 8, 1, Structure::Frame),
             }
+        };
+        MbGeom {
+            mbx,
+            y_pic,
+            off_y: row_y * sy + mbx * 16,
+            stride_y: sy * step,
+            off_c: row_c * sc + mbx * 8,
+            stride_c: sc * step,
+            field_parity,
         }
     }
 
