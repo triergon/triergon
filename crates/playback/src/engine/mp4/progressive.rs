@@ -82,7 +82,7 @@ enum TrafWork {
     Admit { track: usize, cursor: Cursor },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Phase {
     Drain,
     TerminalDrain,
@@ -91,7 +91,7 @@ enum Phase {
     Merge,
     PrepareReplay,
     CopySource,
-    SortSource,
+    SortSource(SampleSort),
     Admit,
     /// The source ended after its last root.
     Finished,
@@ -189,7 +189,6 @@ pub(crate) struct ProgressiveState {
     cursor_tracks: [u8; MAXIMUM_FRAGMENTS_PER_BATCH],
     blocked_in_extent: bool,
     needs_reorder: bool,
-    sort: Option<SampleSort>,
     rows: BudgetVec<PendingRow>,
     row: usize,
 }
@@ -236,7 +235,6 @@ impl ProgressiveState {
             cursor_tracks: [0; MAXIMUM_FRAGMENTS_PER_BATCH],
             blocked_in_extent: false,
             needs_reorder: false,
-            sort: None,
             rows: BudgetVec::new(&plan.pool),
             row: 0,
         })
@@ -261,7 +259,16 @@ impl ProgressiveState {
             Phase::Merge => self.merge(engine, w, c),
             Phase::PrepareReplay => self.prepare_replay(engine),
             Phase::CopySource => self.copy_source(engine, w),
-            Phase::SortSource => self.sort_source(engine, w),
+            Phase::SortSource(ref mut sort) => {
+                if sort.poll(
+                    engine.plan.source_rows.as_mut_slice(),
+                    SourceRow::physical_key,
+                    w,
+                ) {
+                    self.phase = Phase::Admit;
+                }
+                Ok(EngineStep::Yield)
+            }
             Phase::Admit => self.admit(engine, w),
             Phase::Finished => Ok(EngineStep::End),
             Phase::HoldSource => self.hold_source(engine),
@@ -767,30 +774,7 @@ impl ProgressiveState {
             }
         } else {
             self.row = 0;
-            self.sort = Some(SampleSort::new(engine.plan.source_rows.len()));
-            self.phase = Phase::SortSource;
-        }
-        Ok(EngineStep::Yield)
-    }
-
-    /// Sorts the demux replay's source rows into physical order in budgeted steps.
-    #[inline(always)]
-    fn sort_source(
-        &mut self,
-        engine: &mut Continuation<'_>,
-        w: &mut WorkBudget,
-    ) -> Result<EngineStep> {
-        let sort = self
-            .sort
-            .as_mut()
-            .ok_or(Error::Invalid("media order sort missing"))?;
-        if sort.poll(
-            engine.plan.source_rows.as_mut_slice(),
-            SourceRow::physical_key,
-            w,
-        ) {
-            self.sort = None;
-            self.phase = Phase::Admit;
+            self.phase = Phase::SortSource(SampleSort::new(engine.plan.source_rows.len()));
         }
         Ok(EngineStep::Yield)
     }
