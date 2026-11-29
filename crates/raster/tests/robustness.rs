@@ -84,6 +84,30 @@ fn bitmaps_beyond_libass_s_bound_are_refused() {
     }
 }
 
+#[test]
+fn rasterising_reports_the_bitmap_pool_limit() {
+    use triergon_core::{Budget, Error, WorkBudget};
+    use triergon_raster::{Outline, Raster, Shape, Vector};
+
+    let budget = Budget::new(16 << 10).unwrap();
+    let mut raster = Raster::new(&budget, Limits::default());
+    let square = |edge| {
+        let mut outline = Outline::new(&budget);
+        outline
+            .push_rect(Vector::new(0, 0), Vector::new(edge * 64, edge * 64))
+            .unwrap();
+        Shape::from_outlines(outline, Outline::new(&budget))
+    };
+    assert!(matches!(
+        raster.rasterize(&square(1024), &mut WorkBudget::new(WORK)),
+        Err(Error::Limit { requested, .. }) if requested >= 1024 * 1024
+    ));
+    assert!(matches!(
+        raster.rasterize(&square(65536), &mut WorkBudget::new(WORK)),
+        Ok(None)
+    ));
+}
+
 /// A 1×1 bitmap blurred with a variance of 5·10⁵ pixels² would need planes of
 /// about 6000 × 6000 samples, beyond a 4 MiB bitmap limit: it is refused before
 /// anything that size is allocated or worked on.

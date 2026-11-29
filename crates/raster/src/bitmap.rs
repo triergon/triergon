@@ -35,6 +35,10 @@ impl Bitmap {
     /// budget's errors.
     pub fn new(budget: &Budget, width: usize, height: usize, limits: &Limits) -> Result<Self> {
         let stride = Self::stride_within(width, height, limits)?;
+        Self::with_stride(budget, width, height, stride)
+    }
+
+    fn with_stride(budget: &Budget, width: usize, height: usize, stride: usize) -> Result<Self> {
         let mut data = BudgetVec::new(budget);
         data.try_resize(stride * height, 0)?;
         Ok(Self {
@@ -72,11 +76,12 @@ impl Bitmap {
         height: usize,
         limits: &Limits,
     ) -> Result<Option<Self>> {
-        match Self::new(budget, width, height, limits) {
-            Ok(bitmap) => Ok(Some(bitmap)),
-            Err(Error::Limit { .. }) => Ok(None),
-            Err(error) => Err(error),
-        }
+        let stride = match Self::stride_within(width, height, limits) {
+            Ok(stride) => stride,
+            Err(Error::Limit { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Self::with_stride(budget, width, height, stride).map(Some)
     }
 
     /// The width in pixels.

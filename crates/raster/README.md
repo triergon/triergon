@@ -140,7 +140,8 @@ budget limits what libass draws). Running out of work or exceeding a limit is
 `Error::Policy`. A bitmap beyond libass's bound is not drawn, and a blur whose
 intermediate planes would pass it leaves the bitmap unblurred, as in libass.
 Shifting a bitmap without coverage updates only its origin. A refused stroke
-clears its destination shape.
+clears its destination shape. Rasterising a valid bitmap reports the budget's
+allocation errors when the pool runs out.
 
 Outline coordinates stay within ±(2²⁸ − 1); conversions and transforms that leave
 the range are `Error::Invalid`, and the glyph pipeline drops such outlines as
