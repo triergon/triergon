@@ -4,6 +4,9 @@
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), no_main)]
 mod catalogue;
+#[cfg(test)]
+#[path = "../../matroska/tests/support/ebml.rs"]
+mod ebml_kit;
 use std::{
     fmt::Write as _,
     io::{self, Cursor, Read},
@@ -25,13 +28,20 @@ use triergon_matroska::{BlockingReader as Demuxer, Limits, Track, compat::clock:
 type Error = Box<dyn std::error::Error>;
 type Outcome = Result<(), Error>;
 
+fn worker_limits() -> Limits {
+    Limits {
+        tracks: u64::BITS as usize,
+        ..Limits::default()
+    }
+}
+
 /// A reader whose packets share their input windows (`SharedBounded`); the library
 /// default is `OwnedExact`.
 fn open_shared<R: Read>(source: R) -> triergon_matroska::Result<Demuxer<R>> {
     Demuxer::open(
         BlockingSource::stream(source)
             .with_payload_ownership(triergon_matroska::PayloadOwnership::SharedBounded),
-        Limits::default(),
+        worker_limits(),
     )
 }
 
@@ -40,7 +50,7 @@ fn open_shared<R: Read>(source: R) -> triergon_matroska::Result<Demuxer<R>> {
 fn open_owned(
     data: Vec<u8>,
 ) -> triergon_matroska::Result<Demuxer<Cursor<triergon_core::OwnedInputBytes>>> {
-    let limits = Limits::default();
+    let limits = worker_limits();
     let pool = triergon_core::Budget::new(limits.live_storage_bytes)?;
     let source =
         triergon_core::OwnedInputBytes::try_from_vec(&pool, data).map_err(|error| error.error)?;
@@ -229,6 +239,14 @@ fn trace_colour_source<R: Read>(d: Demuxer<R>) -> Outcome {
     Ok(())
 }
 
+// Both openers bound the track index to the bitmap.
+fn first_packet(seen: &mut u64, track: usize) -> bool {
+    let bit = 1 << track;
+    let first = *seen & bit == 0;
+    *seen |= bit;
+    first
+}
+
 /// The demux trace: tracks, then every packet in the reference's clock with its
 /// sample trims and payload, under `view`. `initial_trim` applies CodecDelay to each
 /// track's first packet.
@@ -288,7 +306,7 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
     out.push_str("],\"packets\":[");
     let cancel = AtomicBool::new(false);
     let mut first = true;
-    let mut seen = vec![false; d.tracks().len()];
+    let mut seen = 0;
     while let Some(p) = d.next_packet(&cancel)? {
         if view == View::Codec && !decoder_packet(&d.tracks()[p.track], &p) {
             continue;
@@ -299,8 +317,8 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
         }
         first = false;
         let track = &d.tracks()[p.track];
-        let (start_trim, end_trim) = trims(track, &p, initial_trim && !seen[p.track])?;
-        seen[p.track] = true;
+        let initial = initial_trim && first_packet(&mut seen, p.track);
+        let (start_trim, end_trim) = trims(track, &p, initial)?;
         write!(
             out,
             "{{\"track\":{},\"pts_ns\":{},\"dts_ns\":null,\"duration_ns\":{},\"key\":{},\"trim_start_samples\":{},\"trim_end_samples\":{},\"payload\":{}}}",
@@ -389,7 +407,7 @@ fn run(
                 }
             }
         }
-        let mut seen = vec![false; d.tracks().len()];
+        let mut seen = 0;
         while let Some(p) = d.next_packet(&cancel)? {
             if view == View::Codec && !decoder_packet(&d.tracks()[p.track], &p) {
                 continue;
@@ -398,9 +416,8 @@ fn run(
             bytes += p.data.len() as u64;
             fold_bytes(&mut digest, &p.data);
             let time = packet_timing(p.timing)?;
-            let (trim_start, trim_end) =
-                trims(&d.tracks()[p.track], &p, initial_trim && !seen[p.track])?;
-            seen[p.track] = true;
+            let initial = initial_trim && first_packet(&mut seen, p.track);
+            let (trim_start, trim_end) = trims(&d.tracks()[p.track], &p, initial)?;
             for value in [
                 p.track as u64,
                 time.pts
@@ -422,8 +439,6 @@ fn run(
         if view == View::Catalogue {
             catalogue::CatalogueView::new(&d)?.output(None, &mut digest)?;
         }
-        // Release the bookkeeping before the reader hands the input back.
-        drop(seen);
         *data = d
             .into_inner()
             .into_inner()
@@ -681,6 +696,23 @@ fn seek(data: Vec<u8>, words: &[String]) -> Outcome {
 #[cfg(test)]
 mod checksum_tests {
     use super::*;
+
+    #[test]
+    fn worker_reads_packets_on_a_track_added_after_the_first_cluster() {
+        use crate::ebml_kit::{cluster, element, mkv, simple, track};
+
+        let tracks = |number| element(0x1654_ae6b, &track(number, Track::AUDIO, &[]));
+        let media = |number| cluster(u64::from(number), simple(number, 0, 0x80, &[number]));
+        let mut input = mkv(&[tracks(1), media(1), tracks(2), media(2), media(2)].concat());
+        let reader = open_owned(input.clone()).unwrap();
+        assert_eq!(reader.tracks().len(), 1);
+        let (packets, bytes, _) = run(&mut input, 1, None, View::Plain).unwrap();
+        assert_eq!((packets, bytes), (3, 3));
+        trace(reader, true, View::Plain).unwrap();
+        let mut seen = 0;
+        assert!(first_packet(&mut seen, worker_limits().tracks - 1));
+        assert!(!first_packet(&mut seen, worker_limits().tracks - 1));
+    }
 
     #[test]
     fn polynomial_fold_is_identical_to_ordered_byte_recurrence() {
