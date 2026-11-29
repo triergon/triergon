@@ -108,8 +108,8 @@ as `Error::Truncated`.
 
 ## Behaviour and limits
 
-`Limits::default()`: packets of up to 16 MiB gathered across pages, 16 MiB of headers per
-track (cover art in a comment header), a 16 MiB queued-payload threshold during
+`Limits::default()`: packets of up to 16 MiB in one or several pages, 16 MiB of
+headers per track (cover art in a comment header), a 16 MiB queued-payload threshold during
 blocking open, 64 logical streams per link, 1024 tracks, and
 two maximum pages (`page::MAX_PAGE`, 65,307 bytes) of skipped bytes in a row, four per
 seek probe and two for the end scan, in a 64 MiB pool. Charged to the budget: gathered

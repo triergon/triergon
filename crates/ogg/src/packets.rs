@@ -92,6 +92,14 @@ impl Assembler {
         let mut lost = gap || (!header.continued() && (self.in_progress() || self.broken));
         lost |= skips_first && !self.broken && !fresh;
 
+        if header.body_len() > self.max_packet {
+            for (range, complete) in header.pieces(page).skip(usize::from(header.continued())) {
+                if complete {
+                    self.check(range.len())?;
+                }
+            }
+        }
+
         let count = header.pieces(page).count();
         let mut first_complete = false;
         let mut next_partial = None;
@@ -243,5 +251,25 @@ mod tests {
             })
         ));
         assert!(assembler.in_progress());
+    }
+
+    #[test]
+    fn a_complete_packet_on_one_page_obeys_the_packet_limit() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut assembler = Assembler::new(&budget, 300);
+        let mut page = Vec::new();
+        write_page(0, 5, 1, 0, &[255, 46], &[1; 301], &mut page);
+        let header = PageHeader::parse(&page).unwrap();
+        let bytes = Bytes::copy_from_slice(&budget, &page).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            assembler.push(&header, &bytes, &mut out),
+            Err(Error::Limit {
+                requested: 301,
+                maximum: 300,
+            })
+        );
+        assert!(out.is_empty());
+        assert_eq!(assembler.next_sequence, None);
     }
 }
