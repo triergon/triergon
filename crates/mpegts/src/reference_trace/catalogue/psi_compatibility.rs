@@ -8,7 +8,7 @@ use crate::psi::{
     Descriptors, PatReader, PmtReader, Section, SectionAssembler, SectionHeader, TableStep,
 };
 use crate::stream::{FaultKind, TraceFault};
-use crate::transport::{CarrierHeader, TransportPacket};
+use crate::transport::{CarrierHeader, TransportPacket, pid};
 
 /// A PSI table the demuxer accepts and the source view refuses or defers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -659,7 +659,7 @@ impl Catalogue {
         let policy = PsiCompatibility::CurrentPatSectionBeforeWholeTable;
         s.require(policy)?;
         let h = common_header(section, 0, &self.budget)?;
-        if section.pid() != 0 || !h.current_next || h.last_section_number == 0 {
+        if section.pid() != pid::PAT || !h.current_next || h.last_section_number == 0 {
             return Err(Error::Invalid(
                 "PSI compatibility requires actual incomplete current PAT section",
             ));
@@ -989,7 +989,7 @@ impl Catalogue {
         if raw.len() < 12 || raw[5] & 1 == 0 || section.crc_remainder() != Some(0) {
             return Ok(());
         }
-        let is_pat = section.pid() == 0 && raw[0] == fields::PAT_TABLE_ID;
+        let is_pat = section.pid() == pid::PAT && raw[0] == fields::PAT_TABLE_ID;
         // A repeated complete, byte-identical PAT may have no second
         // Strict PatTable event. Only the explicit selected view uses
         // the previously validated complete table as that proof. A

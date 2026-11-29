@@ -3,6 +3,7 @@
 //! scoped [`DemuxObserver`](super::DemuxObserver) and rules the confirmation out.
 use crate::compat::pes::observer::SourceContext;
 use crate::pes::START_CODE_PREFIX;
+use crate::psi::fields::{PAT_TABLE_ID, PMT_TABLE_ID};
 use crate::psi::{PatReader, Section, SectionAssembler, TableStep};
 use crate::stream::entity::{ObservedTrace, TraceOrigin};
 use crate::stream::{FaultKind, MediaEntityEnd, TraceEvent};
@@ -322,7 +323,7 @@ impl PacketCompletion {
                         let raw = section.bytes().as_ref();
                         if section.crc_remainder() != Some(0)
                             || raw.len() < 12
-                            || raw[0] != 2
+                            || raw[0] != PMT_TABLE_ID
                             || u16::from_be_bytes([raw[3], raw[4]]) != route.program
                         {
                             return Err(Error::Unsupported(
@@ -414,8 +415,8 @@ impl PacketCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        if section.pid() != 0
-            || section.bytes().as_ref().first() != Some(&0)
+        if section.pid() != pid::PAT
+            || section.bytes().as_ref().first() != Some(&PAT_TABLE_ID)
             || section.crc_remainder() != Some(0)
         {
             return Ok(());
