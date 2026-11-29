@@ -706,7 +706,11 @@ impl Font {
     /// Unicode one (any Unicode- or ISO-platform subtable, Windows (3, 1),
     /// or the charmap built from glyph names).
     pub fn unicode_charmap(&self) -> Option<Charmap<'_>> {
-        cmap::unicode_charmap(self.charmaps()).and_then(|index| self.charmap(index))
+        let (priority, charmap) = self
+            .charmaps()
+            .map(|charmap| (charmap.unicode_priority(), charmap))
+            .max_by_key(|&(priority, _)| priority)?;
+        (priority != 0).then_some(charmap)
     }
 
     /// Every (left, right) pair the `kern` table lists, in table order, possibly

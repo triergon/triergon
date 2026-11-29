@@ -12,7 +12,7 @@ mod matching;
 
 pub use matching::{FaceInfo, Request, select};
 
-use crate::cmap::{self, Charmap};
+use crate::cmap::Charmap;
 use crate::fixed::mul_fix;
 use crate::name::Platform;
 use crate::outline::Outline;
@@ -110,28 +110,34 @@ pub fn harfbuzz_scale(sized: &SizedFont<'_>) -> (i32, i32) {
 /// Symbol (3, 0). A face without Windows charmaps keeps
 /// [`Font::unicode_charmap`]. Without one of those, it is the first charmap.
 pub fn text_charmap_index(font: &Font) -> Option<usize> {
-    text_charmap_among(font.charmaps())
+    text_charmap_among(font.charmaps()).map(|(index, _)| index)
 }
 
 /// The charmap at [`text_charmap_index`].
 pub fn text_charmap(font: &Font) -> Option<Charmap<'_>> {
-    text_charmap_index(font).and_then(|index| font.charmap(index))
+    text_charmap_among(font.charmaps()).map(|(_, charmap)| charmap)
 }
 
 /// [`text_charmap_index`] over a face's charmaps in their order.
 pub(crate) fn text_charmap_among<'f>(
-    charmaps: impl Iterator<Item = Charmap<'f>> + Clone,
-) -> Option<usize> {
-    let windows = |encoding: Option<u16>| {
-        charmaps.clone().position(|c| {
-            c.platform() == Platform::Windows && encoding.is_none_or(|e| c.encoding_id() == e)
-        })
-    };
-    windows(Some(10))
-        .or_else(|| windows(Some(1)))
-        .or_else(|| windows(None))
-        .or_else(|| cmap::unicode_charmap(charmaps.clone()))
-        .or_else(|| charmaps.clone().next().map(|_| 0))
+    charmaps: impl Iterator<Item = Charmap<'f>>,
+) -> Option<(usize, Charmap<'f>)> {
+    let mut best = None;
+    let mut priority = 0;
+    for (index, charmap) in charmaps.enumerate() {
+        let rank = match (charmap.platform(), charmap.encoding_id()) {
+            (Platform::Windows, 10) => return Some((index, charmap)),
+            (Platform::Windows, 1) => 4,
+            (Platform::Windows, _) => 3,
+            _ => charmap.unicode_priority(),
+        };
+        // Equal Windows ranks keep the first; equal Unicode ranks keep the last.
+        if best.is_none() || rank > priority || (rank == priority && matches!(rank, 1 | 2)) {
+            best = Some((index, charmap));
+            priority = rank;
+        }
+    }
+    best
 }
 
 /// `charmap`, one of `font`'s, read as libass reads text through it.

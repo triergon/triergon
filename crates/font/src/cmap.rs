@@ -568,37 +568,6 @@ fn records(bytes: &[u8], budget: &Budget, work: &mut WorkBudget) -> Result<Budge
     Ok(list)
 }
 
-/// The index of the charmap Unicode text is read through
-/// ([`Font::unicode_charmap`](crate::Font::unicode_charmap)): the last
-/// full-Unicode charmap, else the last Unicode one (every Unicode- and
-/// ISO-platform subtable, Windows 1 and 10, and the charmap built from glyph
-/// names).
-// A one-pass priority scan adds up to 0.144823% on the render workloads.
-pub(crate) fn unicode_charmap<'f>(
-    charmaps: impl Iterator<Item = Charmap<'f>> + Clone,
-) -> Option<usize> {
-    let full = |c: &Charmap<'_>| match (c.platform(), c.encoding_id()) {
-        (Platform::Windows, 10) | (Platform::Unicode, 4) => true,
-        (Platform::Unicode, 6) => c.kind() == CharmapKind::Subtable(CmapFormat::ManyToOne),
-        _ => false,
-    };
-    let unicode = |c: &Charmap<'_>| match c.platform() {
-        Platform::Unicode | Platform::Iso => true,
-        Platform::Windows => matches!(c.encoding_id(), 1 | 10),
-        _ => false,
-    };
-    // Formats 14 and 15, which are not listed, never count.
-    let last = |test: &dyn Fn(&Charmap<'_>) -> bool| {
-        charmaps
-            .clone()
-            .enumerate()
-            .filter(|(_, c)| test(c))
-            .last()
-            .map(|(i, _)| i)
-    };
-    last(&full).or_else(|| last(&unicode))
-}
-
 impl Subtable {
     fn table<'a>(&self, data: &'a [u8]) -> &'a [u8] {
         // A missing validated span has no entries to look up.
@@ -742,6 +711,21 @@ impl<'f> Charmap<'f> {
             Source::Table(subtable) => CharmapKind::Subtable(subtable.format),
             Source::Names(_) => CharmapKind::GlyphNames,
             Source::Encoding(_) => CharmapKind::CffEncoding,
+        }
+    }
+
+    /// Priority among the selectable Unicode charmaps. Formats 14 and 15
+    /// supply variation sequences separately.
+    pub(crate) fn unicode_priority(&self) -> u8 {
+        match (self.platform(), self.encoding_id()) {
+            (Platform::Windows, 10) | (Platform::Unicode, 4) => 2,
+            (Platform::Unicode, 6)
+                if self.kind() == CharmapKind::Subtable(CmapFormat::ManyToOne) =>
+            {
+                2
+            }
+            (Platform::Unicode | Platform::Iso, _) | (Platform::Windows, 1) => 1,
+            _ => 0,
         }
     }
 
@@ -1927,8 +1911,9 @@ mod tests {
                 })
                 .collect()
         };
-        let chosen =
-            |records: &[(u16, u16, CmapFormat)]| text_charmap(charmaps(records).into_iter());
+        let chosen = |records: &[(u16, u16, CmapFormat)]| {
+            text_charmap(charmaps(records).into_iter()).map(|(index, _)| index)
+        };
         // (3, 10) anywhere, then the first (3, 1), then the first other Windows one.
         let windows = [
             (0, 3, SegmentDelta),
@@ -1980,8 +1965,8 @@ mod tests {
             Charmap::new(&[], 10, Source::Names(&map), 0),
             Charmap::new(&[], 10, Source::Encoding(&encoding), 0),
         ]);
-        assert_eq!(text_charmap(built.iter().copied()), Some(1));
+        assert_eq!(text_charmap(built.iter().copied()).map(|(i, _)| i), Some(1));
         built.remove(1);
-        assert_eq!(text_charmap(built.iter().copied()), Some(0));
+        assert_eq!(text_charmap(built.iter().copied()).map(|(i, _)| i), Some(0));
     }
 }
