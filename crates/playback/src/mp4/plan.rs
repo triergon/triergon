@@ -21,7 +21,7 @@ use triergon_isobmff::{
     boxes::BoxView,
     compat::mov::{
         clock::{MediaClock, SourceTimeBase},
-        edits::FragmentAacTrimJob,
+        edits::{EncodedEditPlan, FragmentAacTrimJob},
         packets::{DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, StreamView},
     },
     config::{ConfigurationLimits, EntryConfiguration, codec_id},
@@ -32,6 +32,35 @@ use triergon_isobmff::{
 fn push<T>(v: &mut BudgetVec<T>, x: T) -> Result<()> {
     v.try_push(x).map_err(|e| e.error)
 }
+fn demux_track<'a>(
+    movie: &Movie,
+    track: &'a super::open::MovieTrack,
+    media_base: TimeBase,
+) -> Result<DemuxTrack<'a>> {
+    Ok(DemuxTrack {
+        track_id: track.header().track_id,
+        table: track.table(),
+        fragments: track.fragments(),
+        media_base,
+        edits: track
+            .edits()
+            .map(|edits| Ok::<_, Error>((edits, movie.header().time_base()?)))
+            .transpose()?,
+    })
+}
+
+fn retain_edits(
+    pool: &Budget,
+    plans: &[Option<EncodedEditPlan>],
+) -> Result<BudgetVec<Option<EncodedEditPlan>>> {
+    let mut retained = BudgetVec::new(pool);
+    retained.try_reserve_exact(plans.len())?;
+    for plan in plans {
+        push(&mut retained, plan.clone())?;
+    }
+    Ok(retained)
+}
+
 /// Which packets a plan delivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlanView {
@@ -245,7 +274,7 @@ pub struct PreparedMp4 {
     pub(crate) tracks: BudgetVec<PlanTrack>,
     pub(crate) media: BudgetVec<Range<u64>>,
     pub(crate) media_cache: BudgetVec<CachedMedia>,
-    pub(crate) encoded_edits: Option<BudgetVec<Option<iso::compat::mov::edits::EncodedEditPlan>>>,
+    pub(crate) encoded_edits: Option<BudgetVec<Option<EncodedEditPlan>>>,
     pub(crate) pool: Budget,
     pub(crate) source: triergon_core::SourceId,
     pub(crate) opening_generation: u64,
@@ -424,7 +453,7 @@ enum IndexPhase {
 
 enum EditPlanning<'a> {
     Reading(Box<iso::compat::mov::edits::DemuxEditsJob<'a>>),
-    Resolved(&'a [Option<iso::compat::mov::edits::EncodedEditPlan>]),
+    Resolved(&'a [Option<EncodedEditPlan>]),
 }
 
 enum Cursors<'a> {
@@ -524,7 +553,7 @@ impl<'a> Mp4IndexJob<'a> {
     }
     pub(crate) fn for_forward_encoded_edits(
         movie: &'a Movie,
-        plans: &'a [Option<iso::compat::mov::edits::EncodedEditPlan>],
+        plans: &'a [Option<EncodedEditPlan>],
         limits: PlanLimits,
     ) -> Result<Self> {
         if plans.len() != movie.tracks().len() {
@@ -552,7 +581,7 @@ impl<'a> Mp4IndexJob<'a> {
     /// [`compat::mov::index_encoded_range`](crate::compat::mov::index_encoded_range).
     pub(crate) fn encoded_range(
         movie: &'a Movie,
-        plans: &'a [Option<iso::compat::mov::edits::EncodedEditPlan>],
+        plans: &'a [Option<EncodedEditPlan>],
         limits: PlanLimits,
     ) -> Result<Self> {
         if movie.recovery()
@@ -567,7 +596,7 @@ impl<'a> Mp4IndexJob<'a> {
 
     pub(crate) fn for_range(
         movie: &'a Movie,
-        plans: Option<&'a [Option<iso::compat::mov::edits::EncodedEditPlan>]>,
+        plans: Option<&'a [Option<EncodedEditPlan>]>,
         limits: PlanLimits,
         media_tracks_only: bool,
     ) -> Result<Self> {
@@ -605,7 +634,7 @@ impl<'a> Mp4IndexJob<'a> {
         view: PlanView,
         limits: PlanLimits,
         demux_front: bool,
-        encoded_edits: Option<&'a [Option<iso::compat::mov::edits::EncodedEditPlan>]>,
+        encoded_edits: Option<&'a [Option<EncodedEditPlan>]>,
         range_duration: Option<RangeDuration>,
     ) -> Result<Self> {
         if movie.recovery() && view == PlanView::Source {
@@ -667,19 +696,7 @@ impl<'a> Mp4IndexJob<'a> {
                     SourceTrack::new(t.header().track_id, Some(t.table()), t.fragments())?,
                 )?;
             }
-            push(
-                &mut demux_tracks,
-                DemuxTrack {
-                    track_id: t.header().track_id,
-                    table: t.table(),
-                    fragments: t.fragments(),
-                    media_base,
-                    edits: t
-                        .edits()
-                        .map(|e| Ok::<_, Error>((e, movie.header().time_base()?)))
-                        .transpose()?,
-                },
-            )?;
+            push(&mut demux_tracks, demux_track(movie, t, media_base)?)?;
         }
         let interleave_limits = PhysicalInterleaveLimits {
             max_tracks: limits.tracks,
@@ -808,16 +825,9 @@ impl<'a> Mp4IndexJob<'a> {
         } else {
             None
         };
-        let encoded_edits = if let Some(plans) = encoded_edits {
-            let mut retained = BudgetVec::new(b);
-            retained.try_reserve_exact(plans.len())?;
-            for plan in plans {
-                push(&mut retained, plan.clone())?;
-            }
-            Some(retained)
-        } else {
-            None
-        };
+        let encoded_edits = encoded_edits
+            .map(|plans| retain_edits(b, plans))
+            .transpose()?;
         let empty_duration = if demux_front
             && let [track] = movie.tracks()
             && track.edits().is_none()
@@ -927,26 +937,10 @@ impl<'a> Mp4IndexJob<'a> {
             let mut tracks = BudgetVec::new(b);
             tracks.try_reserve_exact(movie.tracks().len())?;
             for t in movie.tracks() {
-                push(
-                    &mut tracks,
-                    DemuxTrack {
-                        track_id: t.header().track_id,
-                        table: t.table(),
-                        fragments: t.fragments(),
-                        media_base: t.header().time_base()?,
-                        edits: t
-                            .edits()
-                            .map(|e| Ok::<_, Error>((e, movie.header().time_base()?)))
-                            .transpose()?,
-                    },
-                )?;
+                push(&mut tracks, demux_track(movie, t, t.header().time_base()?)?)?;
             }
             let p = &mut self.plan;
-            let mut retained = BudgetVec::new(b);
-            retained.try_reserve_exact(plans.len())?;
-            for plan in plans {
-                push(&mut retained, plan.clone())?;
-            }
+            let retained = retain_edits(b, plans)?;
             let Cursors::Demux { packets, .. } = &mut self.cursors else {
                 return Err(Error::Internal("encoded edit cursor choice"));
             };
