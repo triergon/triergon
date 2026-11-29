@@ -36,6 +36,8 @@ impl<T: Copy> CopyVec<T> {
     }
     /// Drops every element and the allocation (and its charge), keeping only
     /// the pool: the same state as a new arena, without another pool handle.
+    // Keep arena teardown outside the cue traversal loop.
+    #[inline(never)]
     pub(crate) fn reset(&mut self) {
         self.cancel_pending();
         self.data = BudgetVec::new(self.data.budget());

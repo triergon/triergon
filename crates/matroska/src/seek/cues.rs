@@ -152,7 +152,6 @@ impl CuesJob {
                     }
                     ChildStep::Child(child) => {
                         if child.id == CUE_POINT {
-                            self.positions.reset();
                             self.ticks = None;
                             self.phase = Phase::Point(ChildCursor::new(child.payload));
                         }
