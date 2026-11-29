@@ -59,6 +59,24 @@ fn layer_iii_positive_pair_matches_known_pcm() {
 }
 
 #[test]
+fn a_big_value_pair_cannot_borrow_bits_past_its_granule() {
+    let mut au = one_pair(0);
+    au[6] = 0x08; // part2_3_length is one bit.
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    let report = AudioDecoder::decode(&mut decoder, &au, &mut out).unwrap();
+    assert_eq!(report.concealment, Concealment::DATA_MISSING);
+    assert_eq!(out.samples_per_channel, 576);
+    assert!(out.planes[0].iter().all(|&sample| sample == 0.0));
+
+    let mut reference =
+        Decoder::new().with_policy(triergon_codec_mp3::compat::ffmpeg::Policy::Reference);
+    let report = AudioDecoder::decode(&mut reference, &au, &mut out).unwrap();
+    assert!(report.concealment.is_clean());
+    assert!(out.planes[0].iter().any(|&sample| sample != 0.0));
+}
+
+#[test]
 fn reservoir_supplies_main_data_until_reset() {
     let mut decoder = Decoder::new();
     let mut out = AudioFrame::default();

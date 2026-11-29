@@ -72,6 +72,9 @@ Not supported: free-format frames (bit rate index 0), refused as
   decodes normally. A frame whose side information FFmpeg refuses (`big_values` above
   288, block type 0 with window switching) is `DecodeError::Invalid` but its main
   data still joins the reservoir.
+  Under the specification policy, scalefactors and big-value pairs that cross the
+  granule's declared bit extent are discarded. The decoder uses an empty spectrum
+  for the affected channel and reports `Concealment::DATA_MISSING`.
 - A frame cut short decodes as if the missing bytes were zero; bytes after a frame are
   ignored. The reserved emphasis value is accepted. Layer I allocation 15 is
   refused under the specification policy. The reference policy reads it as 16 bits. The mixed-block flag of a start or stop block gives

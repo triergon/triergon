@@ -145,6 +145,7 @@ impl Layer3 {
             main: &self.reservoir.bytes[range],
             missing,
             position: 0,
+            part_exhausted: false,
             bands,
             lsf,
         };
@@ -178,7 +179,7 @@ impl Layer3 {
             }
         }
         let mut concealment = Concealment::default();
-        if missing != 0 {
+        if missing != 0 || main.part_exhausted {
             concealment.insert(Concealment::DATA_MISSING);
         }
         if main.position.saturating_sub(missing) > main.main.len() * 8 {
@@ -197,6 +198,7 @@ struct MainData<'a> {
     /// Start of the next part (scalefactors and Huffman data) in the main data, in bits
     /// from its true start.
     position: usize,
+    part_exhausted: bool,
     bands: &'static Bands,
     lsf: bool,
 }
@@ -222,7 +224,13 @@ impl MainData<'_> {
                 continue;
             }
             let intensity_right = ch == 1 && joint.is_some_and(|j| j.intensity.is_some());
-            let scale = self.read_channel(channel, g, reuse[ch], intensity_right);
+            let scale = self.read_channel(
+                channel,
+                g,
+                reuse[ch],
+                intensity_right,
+                policy == crate::compat::ffmpeg::Policy::Specification,
+            );
             if let (Some(joint), Some(scale)) = (joint.as_mut(), scale.filter(|_| intensity_right))
             {
                 joint.intensity = Some(Intensity::Lsf { scale });
@@ -251,11 +259,13 @@ impl MainData<'_> {
         g: &mut GranuleChannel,
         reuse: [bool; 4],
         intensity_right: bool,
+        strict: bool,
     ) -> Option<bool> {
         let start = self.position - self.missing;
         self.position += g.part2_3_length;
         let end = self.position - self.missing;
         let mut reader = CachedBitReader::at(self.main, start);
+        let saved = channel.scalefactors;
         let scale = if self.lsf {
             Some(
                 channel
@@ -266,7 +276,15 @@ impl MainData<'_> {
             channel.scalefactors.read_mpeg1(&mut reader, g, reuse);
             None
         };
-        let lines = huffman::read_spectrum(&mut reader, end, g, self.bands, &mut channel.xr);
+        let Some(lines) =
+            huffman::read_spectrum(&mut reader, end, g, self.bands, &mut channel.xr, strict)
+        else {
+            channel.scalefactors = saved;
+            channel.xr.fill(0.0);
+            channel.lines = 0;
+            self.part_exhausted = true;
+            return None;
+        };
         channel.lines = lines;
         requantize::requantize(&mut channel.xr, lines, g, &channel.scalefactors, self.bands);
         scale

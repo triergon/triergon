@@ -177,7 +177,8 @@ static CODEBOOKS: LazyLock<Codebooks> = LazyLock::new(|| Codebooks {
 
 /// Decode the Huffman-coded spectrum of one granule and channel, which ends at bit
 /// `end`, into `out` as `sign(is) |is|^(4/3)`, the first half of requantization.
-/// Returns the number of lines that may be nonzero; the rest are 0.
+/// Returns the number of lines that may be nonzero. The rest are zero.
+/// In specification mode, returns None when scalefactors or big values exceed that extent.
 ///
 /// A count1 quadruple that runs past `end` is dropped (ISO/IEC 11172-3 2.4.3.4.4 ends
 /// the region at `part2_3_length`).
@@ -187,10 +188,11 @@ pub(crate) fn read_spectrum(
     g: &GranuleChannel,
     bands: &Bands,
     out: &mut [f32; 576],
-) -> usize {
+    strict: bool,
+) -> Option<usize> {
     // A local copy keeps the reader's state in registers through the loops.
     let mut reader = *bits;
-    let lines = read_lines(&mut reader, end, g, bands, out);
+    let lines = read_lines(&mut reader, end, g, bands, out, strict);
     *bits = reader;
     lines
 }
@@ -202,7 +204,8 @@ fn read_lines(
     g: &GranuleChannel,
     bands: &Bands,
     out: &mut [f32; 576],
-) -> usize {
+    strict: bool,
+) -> Option<usize> {
     let books = &*CODEBOOKS;
     let pow = &**POW_4_3;
     let mut line = 0;
@@ -214,6 +217,9 @@ fn read_lines(
             continue;
         };
         read_pairs(reader, &books.pairs[table], linbits, pow, region);
+    }
+    if strict && reader.position() > end {
+        return None;
     }
     let quads = &books.quads[usize::from(g.count1_table_b)];
     while line + 4 <= out.len() && reader.position() < end {
@@ -231,7 +237,7 @@ fn read_lines(
         line += 4;
     }
     out[line..].fill(0.0);
-    line
+    Some(line)
 }
 
 /// The pairs of one big-value region, coded with `lookup` and `linbits`. Kept out of
@@ -373,7 +379,7 @@ mod tests {
         let mut reader = CachedBitReader::new(&writer.bytes);
         let mut out = [7.0; 576];
         let bands = Bands::for_rate(44_100).unwrap();
-        let lines = read_spectrum(&mut reader, end, &g, bands, &mut out);
+        let lines = read_spectrum(&mut reader, end, &g, bands, &mut out, true).unwrap();
         assert_eq!(&out[..3], &[-1.0, (16f64.powf(4.0 / 3.0)) as f32, 0.0]);
         assert_eq!(lines, 2);
         assert!(out[2..].iter().all(|&v| v == 0.0));
