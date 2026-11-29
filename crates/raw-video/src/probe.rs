@@ -37,17 +37,20 @@ impl Default for RawVideoProbeLimits {
     }
 }
 
-/// One step of a [`RawVideoProbe`].
+/// A probe's next input request or selection.
 // Returning core Step raises gated raw reads by 2.71% with backpressure and 2.92% without.
 #[derive(Debug)]
-pub enum RawVideoProbeStep {
-    /// The source is pending on this request: advance again once it can reply.
+pub enum ProbeStep<T> {
+    /// The source is pending on this request.
     NeedInput(InputRequest),
-    /// The work budget ran out: advance again with more work.
+    /// Continue detection with more work.
     Yield,
-    /// The prefix identifies this codec: call `finish`.
-    Detected(Codec),
+    /// The retained prefix identifies this input.
+    Detected(T),
 }
+
+/// One step of a [`RawVideoProbe`].
+pub type RawVideoProbeStep = ProbeStep<Codec>;
 
 /// Selects one codec from ordered parameter sets and a compatible slice
 /// prefix. The actual read prefix is replayed to the selected raw reader.
@@ -122,15 +125,7 @@ pub enum InputSignature {
 }
 
 /// One step of a [`SignatureProbe`].
-#[derive(Debug)]
-pub enum SignatureStep {
-    /// The source is pending on this request.
-    NeedInput(InputRequest),
-    /// Continue detection with more work.
-    Yield,
-    /// The retained prefix identifies this input.
-    Detected(InputSignature),
-}
+pub type SignatureStep = ProbeStep<InputSignature>;
 
 /// Detects raw Annex B and optionally container signatures over the same retained input.
 /// The source continues through a replay of every byte consumed by detection.

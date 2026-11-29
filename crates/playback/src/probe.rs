@@ -14,7 +14,7 @@ use triergon_core::{
 };
 use triergon_framing::nal::{Codec, RawAnnexBLimits};
 use triergon_raw_video::{
-    InputSignature, ProbeReplay, RawVideoProbeLimits, RawVideoSource, SignatureProbe,
+    InputSignature, ProbeReplay, ProbeStep, RawVideoProbeLimits, RawVideoSource, SignatureProbe,
     SignatureStep, detect_container_signature,
 };
 
@@ -278,15 +278,7 @@ pub enum PlaybackInputKind {
 }
 
 /// One step of a [`PlaybackProbe`].
-#[derive(Debug)]
-pub enum PlaybackProbeStep {
-    /// The source is pending on this request: advance again once it can reply.
-    NeedInput(InputRequest),
-    /// The work budget ran out: advance again with more work.
-    Yield,
-    /// The input kind is known: call `finish`.
-    Detected(PlaybackInputKind),
-}
+pub type PlaybackProbeStep = ProbeStep<PlaybackInputKind>;
 
 /// The selected input. It replays the probed prefix, then reads on from the source.
 #[expect(
