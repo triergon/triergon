@@ -390,7 +390,7 @@ impl TransportFaultRecovery {
                 value: fault,
             });
         }
-        self.pending = Some(TransportFaultJob::new_rejected::<false>(
+        self.pending = Some(TransportFaultJob::new_rejected(
             fault,
             context,
             &self.inner,
@@ -627,13 +627,11 @@ impl TransportFaultJob {
         })
     }
     /// The job for a carrier the source view rejected only for its PCR or OPCR field.
-    // `COMPARED` selects nothing: it gives the comparison-only view its own instantiation.
-    // One shared with it measured +0.28% on the rejected-clock workloads.
     #[expect(
         clippy::result_large_err,
         reason = "return the original charged diagnostic inline"
     )]
-    fn new_rejected<const COMPARED: bool>(
+    fn new_rejected(
         fault: TraceFault,
         input: SourceContext,
         inner: &DemuxObserver,
@@ -1117,7 +1115,7 @@ impl TransportFaultJob {
         input: SourceContext,
         inner: &DemuxObserver,
     ) -> std::result::Result<Self, Refused<TraceFault>> {
-        Self::new_rejected::<true>(fault, input, inner)
+        Self::new_rejected(fault, input, inner)
     }
     /// The rejected carrier the job holds, when it was staged from a rejection.
     pub(crate) fn rejection(&self) -> Option<&crate::transport::RejectedTransport> {
