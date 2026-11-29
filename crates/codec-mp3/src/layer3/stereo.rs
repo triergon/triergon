@@ -108,7 +108,7 @@ impl JointStereo {
         if let Window::Short { mixed, .. } = right_info.window {
             stereo.short(right_sf, bands, mixed);
         } else {
-            stereo.long(right_sf, bands, 0..576);
+            stereo.long(right_sf, bands, 576);
         }
     }
 }
@@ -122,89 +122,70 @@ struct Stereo<'a> {
 }
 
 impl Stereo<'_> {
-    /// Lines `range` of long bands, intensity coded from the first band at or above line
-    /// `bound`. Bands beyond the last scalefactor take the position of band 20.
-    fn long(&mut self, sf: &Scalefactors, bands: &Bands, range: Range<usize>) {
-        let bound = self.limits.map_or_else(
-            || last_nonzero(self.right, range.clone()),
-            |limits| {
-                (0..22)
-                    .rev()
-                    .find_map(|band| {
-                        let index = band.min(20);
-                        let mut lines = bands.long_band(band);
-                        if lines.start >= range.end || sf.long[index] == limits.long[index] {
-                            return None;
-                        }
-                        lines.end = lines.end.min(range.end);
-                        let bound = last_nonzero(self.right, lines);
-                        (bound != 0).then_some(bound)
-                    })
-                    .unwrap_or(0)
-            },
-        );
-        let first = (0..22)
-            .find(|&b| usize::from(bands.long[b]) >= bound)
-            .unwrap_or(22);
-        let start = usize::from(bands.long[first]).max(range.start);
-        self.plain(range.start..start.min(range.end));
-        for b in first..22 {
-            let lines = bands.long_band(b);
-            if lines.start >= range.end {
-                break;
+    fn long(&mut self, sf: &Scalefactors, bands: &Bands, last_line: usize) {
+        let end = bands
+            .long
+            .partition_point(|&line| usize::from(line) < last_line);
+        let limits = self.limits;
+        self.apply_bands((0..end).map(|band| {
+            let position = band.min(20);
+            IntensityBand {
+                lines: bands.long_band(band),
+                position: sf.long[position],
+                reserved: limits.map_or(u8::MAX, |limits| limits.long[position]),
             }
-            let index = b.min(20);
-            self.band(
-                lines,
-                sf.long[index],
-                self.limits.map_or(u8::MAX, |limits| limits.long[index]),
-            );
-        }
+        }));
     }
 
-    /// A short (or mixed) block: each window is intensity coded above its own last
-    /// nonzero band. A mixed block's long part is intensity coded only when the whole
-    /// short part of the right channel is zero.
+    /// A mixed block's long part is intensity coded only when all short windows are zero.
     fn short(&mut self, sf: &Scalefactors, bands: &Bands, mixed: bool) {
-        let first_short = if mixed {
+        let first = if mixed {
             bands.first_mixed_short_band()
         } else {
             0
         };
+        let limits = self.limits;
         let mut short_part_zero = true;
-        for w in 0..3 {
-            let first = (first_short..13)
-                .rev()
-                .find(|&b| {
-                    let index = b.min(11);
-                    let allowed = self
-                        .limits
-                        .is_none_or(|limits| sf.short[index][w] != limits.short[index][w]);
-                    allowed && last_nonzero(self.right, bands.short_window(b, w)) > 0
-                })
-                .map_or(first_short, |b| {
-                    short_part_zero = false;
-                    b + 1
-                });
-            for b in first_short..first {
-                self.plain(bands.short_window(b, w));
-            }
-            for b in first..13 {
-                let index = b.min(11);
-                self.band(
-                    bands.short_window(b, w),
-                    sf.short[index][w],
-                    self.limits.map_or(u8::MAX, |limits| limits.short[index][w]),
-                );
-            }
+        for window in 0..3 {
+            short_part_zero &= self.apply_bands((first..13).map(|band| {
+                let position = band.min(11);
+                IntensityBand {
+                    lines: bands.short_window(band, window),
+                    position: sf.short[position][window],
+                    reserved: limits.map_or(u8::MAX, |limits| limits.short[position][window]),
+                }
+            }));
         }
         if mixed {
             if short_part_zero {
-                self.long(sf, bands, 0..MIXED_LONG_LINES);
+                self.long(sf, bands, MIXED_LONG_LINES);
             } else {
                 self.plain(0..MIXED_LONG_LINES);
             }
         }
+    }
+
+    /// Applies intensity above the last nonzero band of one window.
+    /// Returns true when there is no such nonzero band.
+    fn apply_bands(
+        &mut self,
+        bands: impl DoubleEndedIterator<Item = IntensityBand> + ExactSizeIterator + Clone,
+    ) -> bool {
+        let first = bands
+            .clone()
+            .rposition(|band| {
+                band.position != band.reserved
+                    && self.right[band.lines].iter().any(|&line| line != 0.0)
+            })
+            .map_or(0, |last| last + 1);
+        for (number, band) in bands.enumerate() {
+            if number < first {
+                self.plain(band.lines);
+            } else {
+                self.band(band.lines, band.position, band.reserved);
+            }
+        }
+        first == 0
     }
 
     /// One band at intensity position `position`.
@@ -244,13 +225,10 @@ fn mid_side(left: &mut [f32; 576], right: &mut [f32; 576], lines: Range<usize>) 
     }
 }
 
-/// One past the last nonzero line of `lines`, as a line number; 0 when all are zero.
-fn last_nonzero(values: &[f32; 576], lines: Range<usize>) -> usize {
-    let start = lines.start;
-    values[lines]
-        .iter()
-        .rposition(|&v| v != 0.0)
-        .map_or(0, |p| start + p + 1)
+struct IntensityBand {
+    lines: Range<usize>,
+    position: u8,
+    reserved: u8,
 }
 
 #[cfg(test)]
