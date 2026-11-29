@@ -180,13 +180,13 @@ pub struct Reader {
     limits: Limits,
     syntax: Syntax,
     timestamp_width: TimestampFieldWidth,
-    /// The document as the parser reads it: the input, or its conversion.
+    /// The parser's source, then the bytes publication's cue ranges point into.
     source: Bytes,
     phase: Phase,
     entries: Entries,
-    /// The bytes cue ranges point into: SubRip text, or the source for WebVTT.
-    // Carrying text in the output phase adds 4.14% instructions on a refused UTF-16 WebVTT document.
-    text: Option<Bytes>,
+    /// The source before SubRip cue text is assembled.
+    #[cfg(feature = "reference-trace")]
+    parsed_source: Option<Bytes>,
     /// A converted document's line ends ([`Reader::line_ends`]).
     #[cfg(feature = "reference-trace")]
     line_ends: Option<BudgetVec<(usize, usize)>>,
@@ -231,7 +231,8 @@ impl Reader {
                 entries: BudgetVec::new(pool),
                 maximum: limits.max_cues,
             },
-            text: None,
+            #[cfg(feature = "reference-trace")]
+            parsed_source: None,
             #[cfg(feature = "reference-trace")]
             line_ends: None,
         })
@@ -241,7 +242,7 @@ impl Reader {
     /// conversion.
     #[cfg(feature = "reference-trace")]
     pub(crate) fn source(&self) -> &Bytes {
-        &self.source
+        self.parsed_source.as_ref().unwrap_or(&self.source)
     }
 
     /// For a document converted from UTF-16, the offset after each LF in the
@@ -302,7 +303,12 @@ impl Reader {
                         self.phase = Phase::Finished;
                         continue;
                     }
-                    self.text = Some(parser.finish()?);
+                    let text = parser.finish()?;
+                    #[cfg(feature = "reference-trace")]
+                    {
+                        self.parsed_source = Some(self.source.clone());
+                    }
+                    self.source = text;
                     self.phase = Phase::Sort { paid: 0 };
                 }
                 Phase::WebVtt(blocks) => {
@@ -326,8 +332,11 @@ impl Reader {
                             },
                         }
                     }
-                    self.text = Some(self.source.clone());
-                    self.phase = Phase::Sort { paid: 0 };
+                    self.phase = if self.entries.entries.is_empty() {
+                        Phase::Finished
+                    } else {
+                        Phase::Sort { paid: 0 }
+                    };
                 }
                 Phase::Sort { paid } => {
                     let entries = self.entries.entries.as_mut_slice();
@@ -354,7 +363,7 @@ impl Reader {
                         self.phase = Phase::Finished;
                         continue;
                     };
-                    let text = self.text.as_ref().ok_or(Error::Invalid("cue text"))?;
+                    let text = &self.source;
                     let before = next.checked_sub(1).map(|before| &entries[before]);
                     let repeat = before.filter(|before| before.may_repeat(entry));
                     let cost = 1 + repeat.map_or(0, |_| entry.text.len() as u64);
