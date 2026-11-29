@@ -7,7 +7,7 @@
 //! `docs/provenance.md`).
 
 use crate::autofit::Autofit;
-use crate::bytecode::{Bytecode, GlyphPoints, Hinter, Phantoms, Programs, Tables};
+use crate::bytecode::{Bytecode, GlyphPoints, Hinter, Phantoms, Programs, Push, Tables};
 use crate::fixed::{Scale, div_fix, mul_div, mul_fix, pix_ceil, pix_floor, pix_round, wrap32};
 use crate::glyf::{self, Glyf};
 use crate::name::NameRecord;
@@ -249,36 +249,24 @@ fn is_tricky(name: NameRecord<'_>) -> bool {
 /// mode, where hinting never changes an advance.
 fn keeps_compatibility(program: &[u8]) -> bool {
     let mut i = 0;
-    let mut last: Option<i32> = None;
+    let mut last = None;
     while let Some(&op) = program.get(i) {
-        let pushed = |count: usize, words: bool, at: usize| {
-            let size = if words { 2 } else { 1 };
-            let end = at + count * size;
-            let bytes = program.get(at..end)?;
-            let top = bytes.len().checked_sub(size).map(|t| {
-                if words {
-                    i32::from(i16::from_be_bytes([bytes[t], bytes[t + 1]]))
-                } else {
-                    i32::from(bytes[t])
-                }
-            });
-            Some((end, top))
-        };
-        let step = match op {
-            0x40 | 0x41 => program
-                .get(i + 1)
-                .and_then(|&n| pushed(usize::from(n), op == 0x41, i + 2)),
-            0xB0..=0xB7 => pushed(usize::from(op - 0xAF), false, i + 1),
-            0xB8..=0xBF => pushed(usize::from(op - 0xB7), true, i + 1),
-            0x8E if !matches!(last, Some(1 | 2)) => return false,
-            _ => Some((i + 1, None)),
-        };
-        let Some((next, top)) = step else {
-            // A push running off the end: the program stops there.
-            return true;
-        };
-        last = top;
-        i = next;
+        if op == 0x8E && !matches!(last, Some(1 | 2)) {
+            return false;
+        }
+        if Push::matches(op) {
+            let Some((push, mut values)) =
+                Push::read(program, i, op).and_then(|push| Some((push, push.values(program)?)))
+            else {
+                // A short push ends the program.
+                break;
+            };
+            last = values.next_back();
+            i = push.end();
+        } else {
+            last = None;
+            i += 1;
+        }
     }
     true
 }
@@ -327,7 +315,8 @@ impl<'f> SizedFont<'f> {
     ///   loaded in font units, given a style by the characters the face's
     ///   Unicode charmap maps to it, hinted by the style's latin writing
     ///   system (stems and blue zones, both dimensions, but not horizontally
-    ///   in an italic face) or left unhinted by the dummy one, and moved by
+    ///   in an italic face) or the CJK writing system, or left unhinted by
+    ///   the dummy one, and moved by
     ///   its hinted left side bearing; its advance runs between its hinted
     ///   phantom points (the scaled advance in a fixed-pitch face and for
     ///   digits of one width), its vertical advance is scaled by the style's
@@ -341,8 +330,8 @@ impl<'f> SizedFont<'f> {
     ///
     /// # Errors
     ///
-    /// For [`Load::Default`], `Unsupported` for glyphs of the auto-hinter's
-    /// CJK and Indic styles and where [`Self::default_advance`] is;
+    /// For [`Load::Default`], `Unsupported` for glyphs with points of an
+    /// Indic style and where [`Self::default_advance`] is;
     /// `Invalid` for a face whose font or control value program stops on an
     /// error; `Policy` when `work` runs out; otherwise those of
     /// [`Self::outline_into`].
@@ -479,8 +468,8 @@ impl<'f> SizedFont<'f> {
     /// The advance of the default load, as [`Self::load`] with
     /// [`Load::Default`] gives it: the unhinted advance rounded to a whole
     /// pixel, or for an auto-hinted face, the auto-hinter's; at zero pixels
-    /// per em, the unscaled advance. Glyphs of the auto-hinter's CJK
-    /// and Indic styles have their advances, though not their outlines.
+    /// per em, the unscaled advance. The auto-hinter supplies advances
+    /// for Indic glyphs as well.
     ///
     /// It loads within the face's [`Limits`](crate::Limits), and reads no
     /// points where the advance does not depend on them.

@@ -23,6 +23,54 @@ use exec::{Functions, GraphicsState, Instructions, Machine, Program, Size};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use zone::{ON_CURVE, Zone};
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Push {
+    pub(crate) count: usize,
+    start: usize,
+    width: usize,
+}
+
+impl Push {
+    /// Whether the opcode is a variable or fixed length byte or word push.
+    pub(crate) const fn matches(op: u8) -> bool {
+        matches!(op, 0x40 | 0x41 | 0xB0..=0xBF)
+    }
+
+    /// Reads the operands' count, width and position without reading the values.
+    pub(crate) fn read(code: &[u8], at: usize, op: u8) -> Option<Self> {
+        let (count, width, start) = match op {
+            0x40 | 0x41 => (*code.get(at + 1)?, 1 + usize::from(op == 0x41), at + 2),
+            0xB0..=0xB7 => (op - 0xAF, 1, at + 1),
+            0xB8..=0xBF => (op - 0xB7, 2, at + 1),
+            _ => return None,
+        };
+        Some(Self {
+            count: usize::from(count),
+            start,
+            width,
+        })
+    }
+
+    pub(crate) fn end(self) -> usize {
+        self.start + self.count * self.width
+    }
+
+    /// The pushed values, or `None` when the operand data is incomplete.
+    pub(crate) fn values(self, code: &[u8]) -> Option<impl DoubleEndedIterator<Item = i32> + '_> {
+        Some(
+            code.get(self.start..self.end())?
+                .chunks_exact(self.width)
+                .map(move |value| {
+                    if self.width == 2 {
+                        i32::from(i16::from_be_bytes([value[0], value[1]]))
+                    } else {
+                        i32::from(value[0])
+                    }
+                }),
+        )
+    }
+}
+
 /// The programs of a face: `fpgm` and `prep`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Programs<'a> {

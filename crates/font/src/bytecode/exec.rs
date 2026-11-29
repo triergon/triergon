@@ -4,6 +4,7 @@
 //! and as the reference runs it in backward compatibility mode (observed
 //! rules, each naming its probe under harness/fonts/probes).
 
+use super::Push;
 use super::math::{self, Round, Vector};
 use super::zone::{ON_CURVE, TOUCHED_X, TOUCHED_Y, Zone};
 use crate::fixed;
@@ -453,28 +454,12 @@ impl Machine<'_> {
     }
 
     fn push(&mut self, code: &[u8], ip: usize) -> Run<usize> {
-        let op = code[ip];
-        let (count, words, data) = match op {
-            0x40 | 0x41 => (
-                usize::from(*code.get(ip + 1).ok_or(Stop::Program)?),
-                op == 0x41,
-                ip + 2,
-            ),
-            0xB0..=0xB7 => (usize::from(op - 0xAF), false, ip + 1),
-            _ => (usize::from(op - 0xB7), true, ip + 1),
-        };
-        self.charge(count)?;
-        let size = if words { 2 } else { 1 };
-        let bytes = code.get(data..data + count * size).ok_or(Stop::Program)?;
-        for chunk in bytes.chunks_exact(size) {
-            let v = if words {
-                i32::from(i16::from_be_bytes([chunk[0], chunk[1]]))
-            } else {
-                i32::from(chunk[0])
-            };
+        let push = Push::read(code, ip, code[ip]).ok_or(Stop::Program)?;
+        self.charge(push.count)?;
+        for v in push.values(code).ok_or(Stop::Program)? {
             self.push_value(v)?;
         }
-        Ok(data + count * size)
+        Ok(push.end())
     }
 
     fn push_value(&mut self, v: i32) -> Run {
@@ -1683,14 +1668,10 @@ fn skip(code: &[u8], mut ip: usize, end: usize, target: Skip) -> Option<usize> {
     let mut nesting = 0_u32;
     while ip < end {
         let op = code[ip];
-        ip = match op {
-            0x40 | 0x41 => {
-                let n = usize::from(*code.get(ip + 1)?);
-                ip + 2 + n * if op == 0x41 { 2 } else { 1 }
-            }
-            0xB0..=0xB7 => ip + 1 + usize::from(op - 0xAF),
-            0xB8..=0xBF => ip + 1 + 2 * usize::from(op - 0xB7),
-            _ => ip + 1,
+        ip = if Push::matches(op) {
+            Push::read(code, ip, op)?.end()
+        } else {
+            ip + 1
         };
         match (op, target) {
             (0x58, Skip::ElseOrEif | Skip::Eif) => nesting += 1,
