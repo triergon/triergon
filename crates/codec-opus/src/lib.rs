@@ -312,8 +312,8 @@ impl Decoder {
             let layout = PacketLayout::parse(rest, index + 1 < streams)
                 .map_err(|error| DecodeError::Invalid(error.message()))?;
             let packet = layout.packet(rest);
-            let len = stream.check(&packet, stage)?;
             let duration = packet.frames().len() * packet.toc.duration.samples();
+            let len = stream.check(&packet, stage, duration)?;
             let extent = if aligned.is_some() {
                 next_held = next_held.max(duration + stream.pending() - len);
                 duration

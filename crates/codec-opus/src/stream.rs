@@ -162,9 +162,11 @@ impl StreamDecoder {
         &self,
         packet: &Packet<'_>,
         stage: &mut StagedPacket,
+        duration: usize,
     ) -> Result<usize, DecodeError> {
         let toc = packet.toc;
-        if let Some(silk) = SilkConfig::of(toc) {
+        let silk = SilkConfig::of(toc);
+        if let Some(silk) = silk {
             debug_assert!(packet.frames().len() * silk.pulses_len() <= stage.pulses.len());
             let frames = packet.frames().zip(&mut stage.frames);
             for ((data, staged), pulses) in
@@ -179,21 +181,14 @@ impl StreamDecoder {
                 };
             }
         }
-        Ok(self.output_len(packet))
-    }
-
-    /// The samples per channel decoding `packet` writes: its duration, plus those the
-    /// SILK resampler releases when SILK stops or changes rate, less those it holds back
-    /// when SILK starts. All frames of a packet share the mode and rate, so only the
-    /// first can stop or start SILK.
-    fn output_len(&self, packet: &Packet<'_>) -> usize {
-        let silk = SilkConfig::of(packet.toc);
-        let duration = packet.frames().len() * packet.toc.duration.samples();
-        if silk.map(SilkConfig::rate) == self.silk_running.as_ref().map(|s| s.rate) {
-            duration
-        } else {
-            duration + self.pending() - silk.map_or(0, SilkConfig::start_latency)
-        }
+        // Only the first frame can change rate and release or hold back samples.
+        Ok(
+            if silk.map(SilkConfig::rate) == self.silk_running.as_ref().map(|s| s.rate) {
+                duration
+            } else {
+                duration + self.pending() - silk.map_or(0, SilkConfig::start_latency)
+            },
+        )
     }
 
     /// The samples [`StreamDecoder::flush`] releases.
