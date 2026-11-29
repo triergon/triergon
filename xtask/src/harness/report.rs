@@ -21,6 +21,7 @@ use super::reuse;
 use super::timing::{Operation, Pairs, Work, benchmark};
 use super::validation::{self, selected_operation};
 use super::worker;
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -113,10 +114,6 @@ fn measure_pinned(
             ("invalidated_measurement", result),
         ])),
     }
-}
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 fn entity_input_failure(

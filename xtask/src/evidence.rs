@@ -24,6 +24,7 @@ use crate::harness::bounds::{CaseBounds, case_bounds};
 use crate::harness::measured::{Measured, Source};
 use crate::harness::policy::Policy;
 use crate::harness::reuse;
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -370,10 +371,6 @@ fn pack_zstd(files: &[(String, PathBuf)], file: File, name: &str) -> Result<(), 
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
-}
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 /// How long the archive keeps a set, which follows from where it lives.

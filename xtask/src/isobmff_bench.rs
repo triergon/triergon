@@ -1176,46 +1176,55 @@ pub(crate) fn passed(value: &Value) -> bool {
 }
 
 fn summary(rows: &[Value], selection: &[usize], options: &Options, unchanged: bool) -> Value {
-    let parity_completed = rows.iter().filter(|r| r.get("match").is_some()).count();
-    let parity_matches = rows
-        .iter()
-        .filter(|r| r.get("match") == Some(&Value::Bool(true)))
-        .count();
+    suite_summary(
+        rows,
+        selection,
+        options,
+        unchanged,
+        SuiteKind::OpenIndex,
+        (PARITY_CHECKS, TIMABLE_OUTPUTS, EXPLICIT_REFUSALS),
+    )
+}
+
+pub(crate) fn suite_summary(
+    rows: &[Value],
+    selection: &[usize],
+    options: &Options,
+    unchanged: bool,
+    kind: SuiteKind,
+    (all_cases, outputs, refusals): (usize, usize, usize),
+) -> Value {
+    let matched = |r: &&Value| r.get("match") == Some(&Value::Bool(true));
+    let completed = rows.iter().filter(|r| r.get("match").is_some()).count();
+    let parity_matches = rows.iter().filter(matched).count();
     let refusal_matches = rows
         .iter()
-        .filter(|r| {
-            r.get("match") == Some(&Value::Bool(true))
-                && r.get("outcome").and_then(Value::as_str) == Some("refusal")
-        })
+        .filter(|r| matched(r) && r.get("outcome").and_then(Value::as_str) == Some("refusal"))
         .count();
-    let time = selection
-        .iter()
-        .filter(|&&i| rows[i].get("timing").is_some_and(passed))
-        .count();
-    let memory = selection
-        .iter()
-        .filter(|&&i| rows[i].get("memory").is_some_and(passed))
-        .count();
-    let collected = |kind: &str| {
+    let passes = |mode: &str| {
         selection
             .iter()
-            .filter(|&&i| rows[i].get(kind).is_some_and(|v| *v != Value::Null))
+            .filter(|&&i| rows[i].get(mode).is_some_and(passed))
             .count()
     };
-    let collection_complete = parity_completed == PARITY_CHECKS
+    let collected = |mode: &str| {
+        selection
+            .iter()
+            .filter(|&&i| rows[i].get(mode).is_some_and(|v| *v != Value::Null))
+            .count()
+    };
+    let collection_complete = completed == all_cases
         && (!options.benchmark || collected("timing") == selection.len())
         && (!options.memory || collected("memory") == selection.len());
-    let parity_complete = rows.len() == PARITY_CHECKS && parity_matches == PARITY_CHECKS;
+    let parity_complete = rows.len() == all_cases && parity_matches == all_cases;
+    let (time, memory) = (passes("timing"), passes("memory"));
     let all_requested = parity_complete
         && unchanged
         && (!options.benchmark || time == selection.len())
         && (!options.memory || memory == selection.len());
-    Value::object([
+    let mut fields = vec![
         ("parity_matches", Value::int(parity_matches as i128)),
-        (
-            "parity_checks_completed",
-            Value::int(parity_completed as i128),
-        ),
+        ("parity_checks_completed", Value::int(completed as i128)),
         ("collection_complete", Value::Bool(collection_complete)),
         ("parity_complete", Value::Bool(parity_complete)),
         (
@@ -1223,26 +1232,33 @@ fn summary(rows: &[Value], selection: &[usize], options: &Options, unchanged: bo
             Value::int((parity_matches - refusal_matches) as i128),
         ),
         ("refusal_matches", Value::int(refusal_matches as i128)),
-        ("timable_outputs", Value::int(TIMABLE_OUTPUTS as i128)),
-        ("explicit_refusals", Value::int(EXPLICIT_REFUSALS as i128)),
-        (
-            "selected_output_labels",
-            Value::int(selection.len() as i128),
-        ),
-        (
-            "selected_physical_operations",
-            Value::int(
-                selection
-                    .iter()
-                    .filter(|&&index| rows[index].get("alias_of") == Some(&Value::Null))
-                    .count() as i128,
+        ("timable_outputs", Value::int(outputs as i128)),
+        ("explicit_refusals", Value::int(refusals as i128)),
+    ];
+    if kind == SuiteKind::OpenIndex {
+        fields.extend([
+            (
+                "selected_output_labels",
+                Value::int(selection.len() as i128),
             ),
-        ),
+            (
+                "selected_physical_operations",
+                Value::int(
+                    selection
+                        .iter()
+                        .filter(|&&index| rows[index].get("alias_of") == Some(&Value::Null))
+                        .count() as i128,
+                ),
+            ),
+        ]);
+    }
+    fields.extend([
         ("timing_passes", Value::int(time as i128)),
         ("memory_passes", Value::int(memory as i128)),
         ("source_and_workers_unchanged", Value::Bool(unchanged)),
         ("all_requested_checks_pass", Value::Bool(all_requested)),
-    ])
+    ]);
+    Value::object(fields)
 }
 
 fn checkpoint(
@@ -1632,7 +1648,7 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
         )?;
     }
     unchanged &= build.unchanged(root)?;
-    let mut summary = checkpoint(
+    let summary = checkpoint(
         &options.output,
         &base,
         &rows,
@@ -1640,11 +1656,31 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
         options,
         unchanged,
     )?;
+    finish_collection(
+        root,
+        options,
+        build,
+        &suite.contract,
+        &base,
+        &rows,
+        (summary, unchanged),
+    )
+}
+
+pub(crate) fn finish_collection(
+    root: &Path,
+    options: &Options,
+    build: &Build,
+    contract: &Value,
+    base: &Value,
+    rows: &[Value],
+    (mut summary, unchanged): (Value, bool),
+) -> R<i32> {
     let observations = rows.iter().map(|row| report_case(&options.output, row));
     let errors = (!unchanged).then(|| Err("source or worker changed during collection".to_owned()));
     let verdict = acceptance::acceptance_iter(
         root,
-        &suite.contract,
+        contract,
         observations.chain(errors),
         &build.identity,
         &report::gate_target()?,
@@ -1659,7 +1695,7 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
             .cloned()
             .unwrap_or(Value::Bool(false)),
     );
-    final_report(&options.output, &base, &rows, &summary, &verdict)?;
+    final_report(&options.output, base, rows, &summary, &verdict)?;
     println!("{}", json::canonical(&summary));
     println!("report: {}", options.output.join("report.json").display());
     let ok = if options.require_acceptance {

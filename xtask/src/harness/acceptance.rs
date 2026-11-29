@@ -12,12 +12,9 @@ use super::diff::equal;
 use super::gate_build;
 use super::policy::Policy;
 use crate::json::Value;
+use crate::json::string_field as s;
 
 pub const LINUX_CPU_KEY: &str = "__linux_cpu__";
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
 
 fn int(value: Option<&Value>) -> Option<i128> {
     match value? {

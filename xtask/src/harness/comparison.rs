@@ -3,6 +3,7 @@
 //! a general fix and fails closed when anything it was reviewed against changes.
 
 use crate::json::Value;
+use crate::json::string_field as s;
 
 pub(crate) const BASE_WORK_FIELDS: [&str; 3] = ["packets", "bytes", "digest"];
 
@@ -154,10 +155,6 @@ pub(crate) fn parity_work_valid(proof: &Value, fields: &[String]) -> bool {
             .and_then(|v| work_summary(v, fields).ok())
             .is_some_and(|work| super::diff::equal(&work, &expected))
     })
-}
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 /// The rule that applies to `case`, if any.

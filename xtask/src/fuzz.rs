@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::harness::diff::{equal, python_str_len};
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::sha256;
@@ -19,10 +20,6 @@ type R<T> = Result<T, String>;
 
 const MAX_JSON_DEPTH: usize = 256;
 const MAX_JSON_NODES: usize = 1_000_000;
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
 
 fn py_int(value: Option<&Value>) -> Option<i128> {
     crate::harness::linux::py_int(value)

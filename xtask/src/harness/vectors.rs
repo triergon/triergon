@@ -19,13 +19,10 @@ use super::report::{
     PrefixFeature, case_arguments, expected_for, gate_target, resolved_case_arguments,
 };
 use super::timing::{Operation, Pairs, Work, benchmark};
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 
 type R<T> = Result<T, String>;
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
 
 fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
     match (a, b) {

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::diff::equal;
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -145,10 +146,6 @@ const KERNEL_RUNTIME_FILES: [&str; 3] = [
 
 type R<T> = Result<T, String>;
 type Members = Vec<(String, Value)>;
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
 
 /// A Python `int` (not a bool, not a float).
 pub fn py_int(value: Option<&Value>) -> Option<i128> {

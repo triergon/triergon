@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::json::Value;
+use crate::json::string_field as text;
 
 /// What a listed difference is. Each form is one list of the registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -136,10 +137,6 @@ pub(super) fn rendered_class(detail: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 /// The field `key` of `entry` when it is one nonempty line.

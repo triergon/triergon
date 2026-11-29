@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::harness::worker::Finished;
-use crate::harness::{acceptance, comparison, provenance, report, reuse};
+use crate::harness::{comparison, provenance, report, reuse};
 use crate::isobmff_bench::{
     self as bench, Build, Case, ITERATIONS, Options, REFERENCE, SuiteKind, WORK_CONTRACT, field,
     integer, number, strings, text,
@@ -503,53 +503,6 @@ pub fn main(root: &Path, args: &[String]) -> R<i32> {
     }
 }
 
-fn summary(rows: &[Value], timed: &[usize], options: &Options, unchanged: bool) -> Value {
-    let matched = |r: &&Value| r.get("match") == Some(&Value::Bool(true));
-    let completed = rows.iter().filter(|r| r.get("match").is_some()).count();
-    let parity_matches = rows.iter().filter(matched).count();
-    let refusal_matches = rows
-        .iter()
-        .filter(|r| matched(r) && r.get("outcome").and_then(Value::as_str) == Some("refusal"))
-        .count();
-    let passes = |kind: &str| {
-        timed
-            .iter()
-            .filter(|&&i| rows[i].get(kind).is_some_and(bench::passed))
-            .count()
-    };
-    let collected = |kind: &str| {
-        timed
-            .iter()
-            .filter(|&&i| rows[i].get(kind).is_some_and(|v| *v != Value::Null))
-            .count()
-    };
-    let collection_complete = completed == CASES
-        && (!options.benchmark || collected("timing") == timed.len())
-        && (!options.memory || collected("memory") == timed.len());
-    let parity_complete = rows.len() == CASES && parity_matches == CASES;
-    let all_requested = parity_complete
-        && unchanged
-        && (!options.benchmark || passes("timing") == timed.len())
-        && (!options.memory || passes("memory") == timed.len());
-    Value::object([
-        ("parity_matches", Value::int(parity_matches as i128)),
-        ("parity_checks_completed", Value::int(completed as i128)),
-        ("collection_complete", Value::Bool(collection_complete)),
-        ("parity_complete", Value::Bool(parity_complete)),
-        (
-            "output_matches",
-            Value::int((parity_matches - refusal_matches) as i128),
-        ),
-        ("refusal_matches", Value::int(refusal_matches as i128)),
-        ("timable_outputs", Value::int(timed.len() as i128)),
-        ("explicit_refusals", Value::int(REFUSALS as i128)),
-        ("timing_passes", Value::int(passes("timing") as i128)),
-        ("memory_passes", Value::int(passes("memory") as i128)),
-        ("source_and_workers_unchanged", Value::Bool(unchanged)),
-        ("all_requested_checks_pass", Value::Bool(all_requested)),
-    ])
-}
-
 fn checkpoint(
     output: &Path,
     base: &Value,
@@ -558,7 +511,19 @@ fn checkpoint(
     options: &Options,
     unchanged: bool,
 ) -> R<Value> {
-    bench::write_partial(output, base, rows, summary(rows, timed, options, unchanged))
+    bench::write_partial(
+        output,
+        base,
+        rows,
+        bench::suite_summary(
+            rows,
+            timed,
+            options,
+            unchanged,
+            SuiteKind::Seek,
+            (CASES, timed.len(), REFUSALS),
+        ),
+    )
 }
 
 /// Compare every case, then time and measure every successful one as requested.
@@ -639,37 +604,16 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
         }
     }
     unchanged &= build.unchanged(root)?;
-    let mut summary = checkpoint(&options.output, &base, &rows, &timed, options, unchanged)?;
-    let observations = rows
-        .iter()
-        .map(|row| bench::report_case(&options.output, row));
-    let errors = (!unchanged).then(|| Err("source or worker changed during collection".to_owned()));
-    let verdict = acceptance::acceptance_iter(
+    let summary = checkpoint(&options.output, &base, &rows, &timed, options, unchanged)?;
+    bench::finish_collection(
         root,
+        options,
+        build,
         &suite.contract,
-        observations.chain(errors),
-        &build.identity,
-        &report::gate_target()?,
-        &[],
-        &[],
-    );
-    field(
-        &mut summary,
-        "qualified",
-        verdict
-            .get("slice_accepted")
-            .cloned()
-            .unwrap_or(Value::Bool(false)),
-    );
-    bench::final_report(&options.output, &base, &rows, &summary, &verdict)?;
-    println!("{}", json::canonical(&summary));
-    println!("report: {}", options.output.join("report.json").display());
-    let ok = if options.require_acceptance {
-        verdict.get("slice_accepted")
-    } else {
-        summary.get("all_requested_checks_pass")
-    } == Some(&Value::Bool(true));
-    Ok(i32::from(!ok))
+        &base,
+        &rows,
+        (summary, unchanged),
+    )
 }
 
 #[cfg(test)]

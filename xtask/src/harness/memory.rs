@@ -17,8 +17,11 @@ use super::acceptance::active_cpu;
 use super::diff::equal;
 use super::linux::{self, py_int};
 pub use super::timing::Pairs;
-use super::timing::{EARLY_STOP_RULE, Operation, competing_builds, cpu_snapshot, lock};
+use super::timing::{
+    EARLY_STOP_RULE, Operation, competing_builds, cpu_snapshot, interval_value, lock,
+};
 use super::worker::{self, Finished};
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::stats;
@@ -234,10 +237,6 @@ fn selected_retries_valid(
                         .is_some_and(|row| foreign_update(row, observer_sha256, selection))
             })
     })
-}
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 fn obj(pairs: Vec<(&str, Value)>) -> Value {
@@ -1063,6 +1062,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
         }
     }
     let linked = Value::Object(linked);
+    let linked_hashes = linux::linked_hashes(&linked);
     let status = if errors.is_empty() {
         "qualified-selected-workers"
     } else {
@@ -1075,8 +1075,8 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
         ("probe_rss", rss),
         ("allocator_imports", Value::Object(symbols)),
         ("allocator_import_details", Value::Object(details)),
-        ("linked_library_hashes", linux::linked_hashes(&linked)),
         ("linked_libraries", linked),
+        ("linked_library_hashes", linked_hashes),
         ("observer_exports_raw", exports),
         ("binding_environment", binding),
         ("platform", Value::str("Linux")),
@@ -1089,11 +1089,6 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
         ("attempted_kernel_calibration", Value::Array(kernel_records)),
     ];
     fields.extend(identities);
-    // Keep the collector's field order: linked_libraries before its hashes.
-    let order = |k: &str| fields.iter().position(|(f, _)| *f == k);
-    if let (Some(a), Some(b)) = (order("linked_library_hashes"), order("linked_libraries")) {
-        fields.swap(a, b);
-    }
     obj(fields)
 }
 
@@ -1311,21 +1306,17 @@ fn evaluate_selected(
             rss.push(growth);
         }
     }
+    let as_f64 = |values: &[(i128, i128)]| -> Vec<(f64, f64)> {
+        values.iter().map(|&(a, b)| (a as f64, b as f64)).collect()
+    };
     let interval = |values: &[(i128, i128)], nonnegative: bool| -> R<Value> {
-        let pairs: Vec<(f64, f64)> = values.iter().map(|&(a, b)| (a as f64, b as f64)).collect();
+        let pairs = as_f64(values);
         let i = if nonnegative {
             stats::nonnegative_ratio_interval(&pairs, seed, 4000)?
         } else {
             stats::ratio_interval(&pairs, seed, 4000)?
         };
-        Ok(Value::object([
-            ("median", Value::float(i.median)),
-            ("lower_95", Value::float(i.lower_95)),
-            ("upper_95", Value::float(i.upper_95)),
-        ]))
-    };
-    let as_f64 = |values: &[(i128, i128)]| -> Vec<(f64, f64)> {
-        values.iter().map(|&(a, b)| (a as f64, b as f64)).collect()
+        Ok(interval_value(&i))
     };
     let (heap_ratios, total_ratios) = (as_f64(&heaps), as_f64(&totals));
     let first_stop = (1..=heap_ratios.len().min(total_ratios.len()))
@@ -1468,10 +1459,6 @@ fn settled(
         stats::order_interval(heaps, stats::EARLY_BOUND).ok()?,
         stats::order_interval(totals, stats::EARLY_BOUND).ok()?,
     ))
-}
-
-fn interval_value(interval: &stats::Interval) -> Value {
-    super::timing::interval_value(interval)
 }
 
 /// Every observation reports complete work; with `expected`, the same as it in

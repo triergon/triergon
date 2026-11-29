@@ -20,6 +20,7 @@ use std::path::Path;
 
 use crate::harness::measured::Measured;
 use crate::harness::registry::Form;
+use crate::json::string_field as text;
 use crate::json::{self, Value};
 
 /// Which results each status row shows, relative to the repository root.
@@ -77,10 +78,6 @@ struct Rows<'a> {
 
 /// The evidence index's sets by name.
 type Index<'a> = BTreeMap<&'a str, &'a Value>;
-
-fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
 
 fn strings<'a>(value: &'a Value, key: &str) -> Option<Vec<&'a str>> {
     value
