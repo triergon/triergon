@@ -48,6 +48,25 @@ fn packed_byte_planes_keep_the_charge_and_return_after_the_last_plane_drops() {
 }
 
 #[test]
+fn cropping_checks_the_backing_samples() {
+    let budget = Budget::new(4096).unwrap();
+    let mut frame = Frame::packed(&budget, 4, 4, [0u8, 128, 128]).unwrap();
+    frame.planes[0].data.truncate(15);
+    let pool = Arc::new(FramePool::default());
+    let frame = FrameRef::U8(SharedFrame::new(frame, &pool));
+    let info = PictureInfo {
+        bit_depth: 8,
+        pts: None,
+        sar: None,
+        colour: ColourDescription::default(),
+        field_coded: false,
+    };
+    assert!(Picture::from_frame(frame.clone(), [2, 2, 2, 2], info, 0).is_none());
+    let picture = Picture::from_frame(frame, [0, 0, 2, 2], info, 0).unwrap();
+    assert!(matches!(picture.planes[0].row(1), Row::U8([0, 0])));
+}
+
+#[test]
 fn padded_word_planes_survive_a_dropped_pool() {
     let budget = Budget::new(4096).unwrap();
     let idle = budget.used();

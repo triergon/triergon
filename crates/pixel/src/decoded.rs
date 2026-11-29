@@ -187,7 +187,7 @@ pub struct Picture {
 
 impl Picture {
     /// Share a frame cropped to `[left, top, width, height]` in luma samples.
-    /// Returns `None` if a visible plane would extend outside its coded storage.
+    /// Returns `None` if a visible plane exceeds its coded geometry or backing samples.
     #[inline]
     pub fn from_frame(
         frame: FrameRef,
@@ -201,6 +201,11 @@ impl Picture {
                     && w <= plane.width - x
                     && y <= plane.height
                     && h <= plane.height - y
+                    && x + w <= plane.stride
+                    && (y + h.saturating_sub(1))
+                        .checked_mul(plane.stride)
+                        .and_then(|row| row.checked_add(if h == 0 { x } else { x + w }))
+                        .is_some_and(|end| end <= plane.data.len())
             })
         }
         let chroma = [x / 2, y / 2, width / 2, height / 2];

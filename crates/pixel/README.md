@@ -83,10 +83,11 @@ assert_eq!((placed.width, placed.height, placed.x, placed.y), (1920, 1080, 0, 0)
 **Decoded storage.** `Frame::packed` uses tightly packed rows and
 `Frame::try_new` pads the stride of each `FramePlane` to 32 samples.
 `SharedFrame` retains either byte or word storage through `FrameRef`.
-`Picture::from_frame` validates the crop, and each `PlaneRef` keeps its
-frame alive independently. Decoders sharing a pool use the same coded
-geometry and row layout for each kind of sample. The optional `reference-trace`
-feature exposes picture order counts for comparison.
+`Picture::from_frame` checks the crop against the coded geometry and
+available backing samples. Each `PlaneRef` keeps its frame alive independently.
+Decoders sharing a pool use the same coded geometry and row layout for each
+kind of sample. The optional `reference-trace` feature exposes picture order
+counts for comparison.
 
 **Macroblock geometry.** `MacroblockGeometry::new` accepts non-zero even sizes that fit the 12-bit MPEG-1
 size fields (at most 4094) and refuses others with `Error::Geometry`. The coded size
