@@ -15,7 +15,7 @@ use triergon_raster::{
 };
 
 use super::CacheLimits;
-use super::cache::{Cache, CacheKey, Found, Kept, sizes};
+use super::cache::{COUNTS, Cache, CacheKey, Found, Kept};
 use super::outlines::{KeptOutline, Outlines};
 use super::placement::{GlyphDrawing, PlacedRun, Placer, Runs};
 use crate::{Colours, Karaoke, charge};
@@ -323,7 +323,7 @@ impl Painter {
                 ..
             } = Composite::new(&mut self.raster, &placed.effects, frame, bitmaps, work)?;
             let composite = [fill, border, shadow];
-            let size = sizes::composite(drawn.len(), composite.iter().flatten().map(pixels).sum());
+            let size = COUNTS.composite(drawn.len(), composite.iter().flatten().map(pixels).sum());
             let key = RunKey::taking(effects, &mut self.glyphs)?;
             self.composites.insert(key, composite, size)?
         };
@@ -446,7 +446,7 @@ impl Bitmaps {
                 .segments()
                 .len()
                 .saturating_add(second.segments().len());
-            let size = sizes::bitmap(pixels(&bitmap), points, segments);
+            let size = COUNTS.bitmap(pixels(&bitmap), points, segments);
             let kept = KeptBitmap {
                 bitmap,
                 _drawn_from: drawn_from.cloned(),
