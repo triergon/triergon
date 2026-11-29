@@ -5,7 +5,7 @@
 
 use triergon_core::{Error, Result};
 
-use crate::{Margins, Script};
+use crate::{Margins, Script, VAlign};
 
 /// A size in whole pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -233,14 +233,15 @@ impl Canvas {
     pub(super) fn place(&self, script: &Script) -> Geometry<'_> {
         let info = script.info();
         let play_res = info.play_res();
-        let layout_res = self.layout_res(play_res, info.layout_res());
+        let script_layout = info.layout_res();
+        let layout_res = self.layout_res(play_res, script_layout);
         // The PAR correction: a pixel aspect is derived from the content's
         // aspect and the layout resolution's whenever the script names a
         // layout resolution, or none is set and the storage size is known.
         let (cw, ch) = self.content;
         let par = match self.pixel_aspect() {
-            Some(par) if info.layout_res().is_none() => par,
-            _ if cw != 0 && ch != 0 && (info.layout_res().is_some() || self.storage.is_some()) => {
+            Some(par) if script_layout.is_none() => par,
+            _ if cw != 0 && ch != 0 && (script_layout.is_some() || self.storage.is_some()) => {
                 let dar = f64::from(cw) / f64::from(ch);
                 let sar = f64::from(layout_res.0) / f64::from(layout_res.1);
                 dar / sar
@@ -362,29 +363,16 @@ impl Geometry<'_> {
             + f64::from(self.canvas.settings.margins.top)
     }
 
-    pub(super) fn y_mid(&self, y: f64, explicit: bool) -> f64 {
-        if self.margin_mode(explicit) {
-            y * self.canvas.fit.1 / self.res().1
-                + (f64::from(self.canvas.height) - self.canvas.fit.1) * 0.5
-        } else {
-            self.y_pos(y)
+    pub(super) fn y_aligned(&self, y: f64, explicit: bool, alignment: VAlign) -> f64 {
+        if !self.margin_mode(explicit) {
+            return self.y_pos(y);
         }
-    }
-
-    pub(super) fn y_top(&self, y: f64, explicit: bool) -> f64 {
-        if self.margin_mode(explicit) {
-            y * self.canvas.fit.1 / self.res().1
-        } else {
-            self.y_pos(y)
-        }
-    }
-
-    pub(super) fn y_sub(&self, y: f64, explicit: bool) -> f64 {
-        if self.margin_mode(explicit) {
-            y * self.canvas.fit.1 / self.res().1
-                + (f64::from(self.canvas.height) - self.canvas.fit.1)
-        } else {
-            self.y_pos(y)
+        let y = y * self.canvas.fit.1 / self.res().1;
+        let spare = f64::from(self.canvas.height) - self.canvas.fit.1;
+        match alignment {
+            VAlign::Top => y,
+            VAlign::Middle => y + spare * 0.5,
+            VAlign::Bottom | VAlign::TopAndMiddle => y + spare,
         }
     }
 

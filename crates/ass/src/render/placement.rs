@@ -244,15 +244,18 @@ fn position(
     let first_asc = lines.lines[0].asc;
     match state.scroll.and_then(|s| s.band.map(|band| (s, band))) {
         Some((s, (y0, _))) if s.direction == ScrollDirection::TopToBottom => {
-            y = geometry.y_mid(f64::from(y0) + s.shift, explicit) - bbox.y_max;
+            y = geometry.y_aligned(f64::from(y0) + s.shift, explicit, VAlign::Middle) - bbox.y_max;
         }
         Some((s, (_, y1))) if s.direction == ScrollDirection::BottomToTop => {
-            y = geometry.y_mid(f64::from(y1) - s.shift, explicit) - bbox.y_min;
+            y = geometry.y_aligned(f64::from(y1) - s.shift, explicit, VAlign::Middle) - bbox.y_min;
         }
         _ if !positioned => match state.alignment.vertical {
-            VAlign::Top => y = geometry.y_top(f64::from(margins.vertical), explicit) + first_asc,
+            VAlign::Top => {
+                y = geometry.y_aligned(f64::from(margins.vertical), explicit, VAlign::Top)
+                    + first_asc
+            }
             VAlign::Middle => {
-                let scr_y = geometry.y_mid(f64::from(play_y) / 2.0, explicit);
+                let scr_y = geometry.y_aligned(f64::from(play_y) / 2.0, explicit, VAlign::Middle);
                 y = scr_y - (bbox.y_max + bbox.y_min) / 2.0;
             }
             VAlign::Bottom | VAlign::TopAndMiddle => {
@@ -261,9 +264,12 @@ fn position(
                 } else {
                     geometry.canvas.settings.line_position
                 };
-                let bottom =
-                    geometry.y_sub(f64::from(play_y.wrapping_sub(margins.vertical)), explicit);
-                let top = geometry.y_top(0.0, explicit);
+                let bottom = geometry.y_aligned(
+                    f64::from(play_y.wrapping_sub(margins.vertical)),
+                    explicit,
+                    VAlign::Bottom,
+                );
+                let top = geometry.y_aligned(0.0, explicit, VAlign::Top);
                 y = bottom + (top - bottom) * line_pos / 100.0;
                 y -= lines.height;
                 y += first_asc;
