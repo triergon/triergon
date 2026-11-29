@@ -123,13 +123,48 @@ impl Default for Header {
     }
 }
 
+/// Boundary after which a transient affects the high band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(i32)]
+enum Transient {
+    #[default]
+    None = -1,
+    AfterFirst = 1,
+    AfterSecond = 2,
+    AfterThird = 3,
+    AfterFourth = 4,
+    AfterFifth = 5,
+}
+
+impl Transient {
+    fn from_border(border: usize) -> Self {
+        match border {
+            1 => Self::AfterFirst,
+            2 => Self::AfterSecond,
+            3 => Self::AfterThird,
+            4 => Self::AfterFourth,
+            5 => Self::AfterFifth,
+            _ => Self::None,
+        }
+    }
+}
+
+/// A transient at the previous frame's last border starts the current one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(i32)]
+enum PreviousTransient {
+    #[default]
+    None = -1,
+    First = 0,
+}
+
 /// Fields saved while reading a payload that can be refused.
 type SavedGrid = (
     usize,
     [usize; 6],
     usize,
     [usize; 3],
-    Option<u8>,
+    Transient,
     [bool; 6],
     bool,
 );
@@ -169,14 +204,13 @@ pub(crate) struct Chan {
     m_prev: usize,
     /// Scratch: the prediction coefficients of this frame's source bands, by band.
     alpha: [(Cpx, Cpx); 32],
-    // An Option<u8> envelope and a boolean border add 0.097% instructions on HE-AAC stereo.
-    /// transient envelope index l_A (-1 = none)
-    l_a: i32,
+    /// Transient border l_A of the current frame.
+    l_a: Transient,
     bw_prev: [f32; 5],
     noise_q: [[i32; 5]; 3],
     e_orig: [[f32; 49]; 5],
-    /// l_A of the previous frame expressed relative to the current frame (0 or -1)
-    l_a_prev: i32,
+    /// The previous transient border expressed relative to the current frame.
+    l_a_prev: PreviousTransient,
     freq_res: [bool; 6],
     df_noise: [bool; 2],
     amp_res: bool,
@@ -205,7 +239,7 @@ impl Chan {
             freq_res: [false; 6],
             num_noise: 0,
             t_q: [0; 3],
-            l_a: -1,
+            l_a: Transient::None,
             amp_res: false,
             df_env: [false; 5],
             df_noise: [false; 2],
@@ -221,7 +255,7 @@ impl Chan {
             e_orig: [[0.0; 49]; 5],
             q_orig: [[0.0; 5]; 2],
             prev_t_env_last: NUM_TIME_SLOTS,
-            l_a_prev: -1,
+            l_a_prev: PreviousTransient::None,
             analysis: qmf::Analysis::new(budget)?,
             synthesis: qmf::Synthesis::new(budget)?,
             xl: BudgetVec::try_filled(budget, [Cpx::default(); XL_LEN], 32)?,
@@ -244,7 +278,7 @@ impl Chan {
             self.t_env,
             self.num_noise,
             self.t_q,
-            u8::try_from(self.l_a).ok(),
+            self.l_a,
             self.freq_res,
             self.amp_res,
         )
@@ -262,15 +296,7 @@ impl Chan {
             self.l_a,
             self.freq_res,
             self.amp_res,
-        ) = (
-            num_env,
-            t_env,
-            num_noise,
-            t_q,
-            transient.map_or(-1, i32::from),
-            freq_res,
-            amp_res,
-        );
+        ) = (num_env, t_env, num_noise, t_q, transient, freq_res, amp_res);
     }
 
     fn reset_signal(&mut self) {
@@ -279,7 +305,7 @@ impl Chan {
         self.xl.fill([Cpx::default(); XL_LEN]);
         self.y_prev.fill([Cpx::default(); 64]);
         self.prev_t_env_last = NUM_TIME_SLOTS;
-        self.l_a_prev = -1;
+        self.l_a_prev = PreviousTransient::None;
         self.kx_prev = 32;
         self.m_prev = 0;
         self.env_q = [[0; 49]; 6];
@@ -299,7 +325,7 @@ impl Chan {
         self.freq_res = [false; 6];
         self.num_noise = 0;
         self.t_q = [0; 3];
-        self.l_a = -1;
+        self.l_a = Transient::None;
         self.amp_res = false;
         self.df_env = [false; 5];
         self.df_noise = [false; 2];
@@ -533,7 +559,7 @@ impl Sbr {
         let previous = match &self.channels {
             Channels::Single { channel, .. } => [
                 channel.save_grid(),
-                (0, [0; 6], 0, [0; 3], None, [false; 6], false),
+                (0, [0; 6], 0, [0; 3], Transient::None, [false; 6], false),
             ],
             Channels::Pair(pair) => pair.each_ref().map(Chan::save_grid),
         };
@@ -560,7 +586,11 @@ impl Sbr {
         if let Ok(payload) = result {
             self.payload = payload;
             for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
-                channel.l_a_prev = if grid.4 == Some(grid.0 as u8) { 0 } else { -1 };
+                channel.l_a_prev = if grid.4 as i32 == grid.0 as i32 {
+                    PreviousTransient::First
+                } else {
+                    PreviousTransient::None
+                };
             }
         } else {
             for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
@@ -1009,13 +1039,13 @@ fn parse_grid(br: &mut CachedBitReader<'_>, channel: &mut Chan) -> Result<()> {
         channel.t_q[2] = channel.t_env[num_env];
     }
     let transient = match class {
-        FrameClass::VarFix if pointer > 1 => Some((pointer - 1) as u8),
+        FrameClass::VarFix if pointer > 1 => Transient::from_border(pointer - 1),
         FrameClass::FixVar | FrameClass::VarVar if pointer > 0 => {
-            Some((num_env + 1 - pointer) as u8)
+            Transient::from_border(num_env + 1 - pointer)
         }
-        _ => None,
+        _ => Transient::None,
     };
-    channel.l_a = transient.map_or(-1, i32::from);
+    channel.l_a = transient;
     // FIXFIX with a single envelope uses 1.5 dB resolution regardless of bs_amp_res
     channel.amp_res = !(class == FrameClass::FixFix && num_env == 1);
     Ok(())
@@ -1346,8 +1376,10 @@ fn map_envelopes(
             let mid = (ft.high[i] + ft.high[i + 1]) >> 1;
             // a sinusoid starts at the transient envelope, or continues from the last
             // envelope of the previous frame (4.6.18.7.2)
-            s_idx[e][mid - kx] =
-                c.add_harmonic[i] && (c.l_a < 0 || e as i32 >= c.l_a || c.s_index_prev[mid - kx]);
+            s_idx[e][mid - kx] = c.add_harmonic[i]
+                && (c.l_a == Transient::None
+                    || e as i32 >= c.l_a as i32
+                    || c.s_index_prev[mid - kx]);
         }
         for i in 0..n {
             let any = (table[i]..table[i + 1]).any(|mm| s_idx[e][mm - kx]);
@@ -1420,7 +1452,7 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     // the last retained limiter boundary.
     let adjusted_bands = ft.lim[ft.limiter_bands()] - kx;
     for e in 0..ne {
-        let delta = !(e as i32 == c.l_a || e as i32 == c.l_a_prev);
+        let delta = !(e as i32 == c.l_a as i32 || e as i32 == c.l_a_prev as i32);
         for mm in 0..adjusted_bands {
             let eo = e_orig_m[e][mm];
             let q = q_m[e][mm];
@@ -1500,7 +1532,7 @@ fn assemble_high_bands(
     let mut gf = [0f32; 64];
     let mut qf = [0f32; 64];
     for e in 0..ne {
-        let transient = e as i32 == c.l_a || e as i32 == c.l_a_prev;
+        let transient = e as i32 == c.l_a as i32 || e as i32 == c.l_a_prev as i32;
         for i in 2 * c.t_env[e]..2 * c.t_env[e + 1] {
             let xh_t = i + T_HFADJ;
             if h_sl > 0 && !transient {
@@ -1583,7 +1615,7 @@ mod tests {
             [0, 19, 0, 0, 0, 0],
             0,
             [0; 3],
-            Some(1),
+            Transient::AfterFirst,
             [false; 6],
             false,
         );
@@ -1602,7 +1634,10 @@ mod tests {
                 Err(DecodeError::Invalid(_))
             ));
             assert_eq!(sbr.channels.analysed_mut()[0].save_grid(), grid);
-            assert_eq!(sbr.channels.analysed_mut()[0].l_a_prev, -1);
+            assert_eq!(
+                sbr.channels.analysed_mut()[0].l_a_prev,
+                PreviousTransient::None
+            );
             let running = sbr.running.as_ref().unwrap();
             assert_eq!(running.header, previous);
             assert_eq!((running.tables.kx, running.tables.m), expected_bands);
@@ -1636,7 +1671,7 @@ mod tests {
                 Payload::Independent
             };
             for c in s.channels.analysed_mut() {
-                (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, 1, 9, 3);
+                (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, Transient::AfterFirst, 9, 3);
                 c.g_hist[1][3] = 1.0;
                 c.xl[0][0].re = 2.0;
             }
