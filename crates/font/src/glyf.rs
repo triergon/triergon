@@ -326,8 +326,7 @@ impl Glyf {
                 return Ok(metrics);
             }
         }
-        let len = usize::from(r.u16()?);
-        program(r.take(len)?)?;
+        program(glyph_program(&mut r)?)?;
         Ok(metrics)
     }
 
@@ -428,8 +427,7 @@ impl Glyf {
                     // The last component says whether the composite has a
                     // program.
                     let instructions = if c.flags & WE_HAVE_INSTRUCTIONS != 0 {
-                        let len = usize::from(r.u16()?);
-                        r.take(len)?
+                        glyph_program(r)?
                     } else {
                         &[]
                     };
@@ -532,6 +530,11 @@ fn component(r: &mut Reader<'_>) -> Result<Component> {
     })
 }
 
+fn glyph_program<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
+    let len = usize::from(r.u16()?);
+    r.take(len)
+}
+
 /// Appends a simple glyph's contours, recording their font-unit points with
 /// `hint`, then runs its program with `hint`; `metrics` are the glyph's.
 fn simple<H: Hint>(
@@ -553,13 +556,8 @@ fn simple<H: Hint>(
         count = end + 1;
     }
     charge(work, count)?;
-    let len = usize::from(r.u16()?);
-    let instructions = if H::ACTIVE {
-        r.take(len)?
-    } else {
-        r.skip(len)?;
-        &[]
-    };
+    let program = glyph_program(r)?;
+    let instructions = if H::ACTIVE { program } else { &[] };
     // First pass: the flags, to find where the x and y coordinates start.
     let flags_at = *r;
     let mut flags = Flags::new(r, count);
