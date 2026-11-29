@@ -40,8 +40,9 @@ read leaves the reader at the start of that code. A decoder validating a whole
 partition can use [`RiceReader::rice_in_partition`] and call [`RiceReader::past_end`]
 once before accepting any of its values.
 
-[`LsbReader`] reads LSB-first bits, as Vorbis I packs them, and also yields zeros past
-the end ([`LsbReader::overrun`]). [`LsbWindow`] lends its next 32 bits to a run of short
+[`LsbReader`] reads LSB-first fields, as Vorbis I packs them. A read of an
+incomplete field returns zero and sets [`LsbReader::overrun`].
+[`LsbWindow`] lends its next 32 bits to a run of short
 reads, such as consecutive codewords, which then cost a shift and a mask each.
 Position and remaining-bit counts saturate at `usize::MAX`.
 

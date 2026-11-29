@@ -114,7 +114,7 @@ impl<'a> LsbReader<'a> {
         }
         let low = u64::from(self.read(32));
         let high = u64::from(self.read(width - 32));
-        low | (high << 32)
+        if self.overrun { 0 } else { low | (high << 32) }
     }
 
     /// True once a read went past the end of the slice.
@@ -206,7 +206,11 @@ impl<'r, 'a> LsbWindow<'r, 'a> {
         }
         let value = u64::from(self.ahead()) & ((1 << width) - 1);
         self.consume(width);
-        value as u32
+        if self.used <= self.reader.bits {
+            value as u32
+        } else {
+            0
+        }
     }
 }
 
@@ -242,6 +246,20 @@ mod tests {
         assert!(!r.overrun());
         assert_eq!(r.read(8), 0);
         assert!(r.overrun());
+    }
+
+    #[test]
+    fn incomplete_fields_return_zero_through_all_read_paths() {
+        let mut reader = LsbReader::new(&[0xff; 5]);
+        assert_eq!(reader.read_u64(41), 0);
+        assert!(reader.overrun());
+
+        let mut reader = LsbReader::new(&[0xff; 5]);
+        let mut window = LsbWindow::new(&mut reader);
+        assert_eq!(window.read(30), (1 << 30) - 1);
+        assert_eq!(window.read(11), 0);
+        drop(window);
+        assert!(reader.overrun());
     }
 
     #[test]
