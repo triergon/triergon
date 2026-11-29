@@ -10,7 +10,7 @@ use crate::engine::ts::feed::{FeedStep, TsStepProjection};
 use crate::engine::ts::tracks::{PesTrack, PesTracks, TrackUpdate};
 use crate::event::TsEvent;
 use crate::{MAXIMUM_TRACKS, Result, SeekIntent, TrackKey};
-use std::sync::atomic::AtomicBool;
+use std::{num::NonZeroU16, sync::atomic::AtomicBool};
 use triergon_core::source::SourceReply;
 use triergon_core::{BudgetVec, Error, InputCursor, Step, WorkBudget};
 use triergon_mpegts::stream::{FeedContinuation, FeedItem, TraceEvent, TransportStream};
@@ -23,7 +23,29 @@ use ts::compat::pes::{
 };
 use ts::psi::DescriptorNamespace;
 use ts::transport::pid;
-const UNDISCOVERED_PROGRAM: u16 = 0;
+#[derive(Debug)]
+#[repr(C)]
+struct Program {
+    tsid: Option<u16>,
+    pcr_pid: Option<u16>,
+    id: NonZeroU16,
+}
+
+// Two four-byte optional fields and the two-byte program number fill the same size on both widths.
+const _: () = assert!(size_of::<Option<Program>>() == 10);
+
+impl Program {
+    fn new(id: u16) -> Result<Self> {
+        let id = NonZeroU16::new(id).ok_or(Error::Invalid(
+            "demux clock requires a nonzero program number",
+        ))?;
+        Ok(Self {
+            tsid: None,
+            pcr_pid: None,
+            id,
+        })
+    }
+}
 
 // One extra slot denotes the end of a bounded track scan.
 const _: () = {
@@ -164,9 +186,7 @@ pub struct TsEngine {
     pes_adopting: u8,
     pub(super) event_ordinal: u64,
     pub(super) suppressed_events: u64,
-    pub(super) tsid: Option<u16>,
-    pub(super) pcr_pid: Option<u16>,
-    pub(super) program: u16,
+    program: Option<Program>,
     pub(super) format: ts::PacketFormat,
     pub(super) life: Life,
     pub(super) namespace: DescriptorNamespace,
@@ -179,6 +199,13 @@ const _: () = assert!(size_of::<TsEngine>() <= 5_440);
 const _: () = assert!(size_of::<TsEngine>() <= 4_104);
 
 impl TsEngine {
+    fn program_id(&self) -> Result<u16> {
+        self.program
+            .as_ref()
+            .map(|program| program.id.get())
+            .ok_or(Error::Internal("TS program is undiscovered"))
+    }
+
     pub(super) fn start_draining(&mut self) {
         self.life = Life::Draining(Completion::Pending);
     }
@@ -199,7 +226,11 @@ impl TsEngine {
         let TrackKey::Ts { program, pid: _ } = intent.track else {
             return Err(Error::Invalid("seek track format"));
         };
-        if program != self.program {
+        if !self
+            .program
+            .as_ref()
+            .is_some_and(|current| current.id.get() == program)
+        {
             return Err(Error::Invalid("seek source program"));
         }
         if matches!(self.policy, SourceTimePolicy::Unanchored)
@@ -212,12 +243,11 @@ impl TsEngine {
             self.input.budget().clone(),
             self.format,
             self.limits,
-            self.program,
+            program,
             self.namespace,
         )?;
-        self.source_pes_clock = Some(DemuxClock::new(self.program)?);
-        self.tsid = None;
-        self.pcr_pid = None;
+        self.source_pes_clock = Some(DemuxClock::new(program)?);
+        self.program = Some(Program::new(program)?);
         self.pending = None;
         self.life = Life::Reading;
         for track in self.pes_tracks.as_mut_slice() {
@@ -227,7 +257,7 @@ impl TsEngine {
         self.pes_active = None;
         self.pes_adopting = 0;
         self.pes_pending = None;
-        self.pes_clock = Some(DemuxClock::new(self.program)?);
+        self.pes_clock = Some(DemuxClock::new(program)?);
         self.event_ordinal = 0;
         self.pes_updates_from = None;
         if matches!(self.entities, Entities::AtEnd(_)) {
@@ -246,7 +276,7 @@ impl TsEngine {
         let pool = input.budget().clone();
         let selected_program = stream.selected_program();
         let clock = || selected_program.map(DemuxClock::new).transpose();
-        let program = selected_program.unwrap_or(UNDISCOVERED_PROGRAM);
+        let program = selected_program.map(Program::new).transpose()?;
         Ok(Self {
             binding: Binding::Unbound,
             stream,
@@ -257,8 +287,6 @@ impl TsEngine {
             limits,
             policy,
             namespace,
-            tsid: None,
-            pcr_pid: None,
             facts: BudgetVec::new(&pool),
             pending: None,
             life: Life::Reading,
@@ -633,7 +661,7 @@ impl TsEngine {
             TrackUpdate::Configuration(configuration) => FeedStep::Configuration(configuration),
             TrackUpdate::Refusal(error) => FeedStep::Refusal {
                 track: TrackKey::Ts {
-                    program: self.program,
+                    program: self.program.as_ref()?.id.get(),
                     pid,
                 },
                 error,
@@ -661,7 +689,12 @@ impl TsEngine {
             }
             return T::project(storage, FeedStep::Yield);
         }
-        if self.delivery.discovers_tracks() && self.pcr_pid.is_none() {
+        if self.delivery.discovers_tracks()
+            && self
+                .program
+                .as_ref()
+                .is_none_or(|program| program.pcr_pid.is_none())
+        {
             return Err(Error::Invalid("TS segment ended without an active PMT"));
         }
         self.stream.end_of_source()?;
@@ -826,7 +859,7 @@ impl TsEngine {
                             drained = self.offer_transport(index, packet, context, w, c)?;
                         }
                     }
-                    TraceEvent::Pes(_) if self.program == UNDISCOVERED_PROGRAM => {
+                    TraceEvent::Pes(_) if self.program.is_none() => {
                         return Err(Error::Invalid("TS PES before program discovery"));
                     }
                     TraceEvent::Finished => self.life.finish(),
@@ -867,6 +900,7 @@ impl TsEngine {
             configuration_epoch,
         } = event
         {
+            let program = self.program_id()?;
             if map.streams.len() > MAXIMUM_TRACKS {
                 return Err(Error::Limit {
                     requested: map.streams.len(),
@@ -894,7 +928,7 @@ impl TsEngine {
                             || track.selection.carriage == Carriage::AudioFromPmt)
                             .then_some(TrackUpdate::Configuration(AdmittedCarriage {
                                 track: TrackKey::Ts {
-                                    program: self.program,
+                                    program,
                                     pid: track.pid(),
                                 },
                                 configuration_epoch: *configuration_epoch,
@@ -920,7 +954,7 @@ impl TsEngine {
                 self.facts
                     .try_push(TrackFact {
                         key: TrackKey::Ts {
-                            program: self.program,
+                            program,
                             pid: e.pid,
                         },
                         kind,
@@ -934,10 +968,13 @@ impl TsEngine {
                 .iter()
                 .position(|track| track.update.is_some())
                 .map(TrackSlot::at);
-            self.pcr_pid = Some(map.pcr_pid);
+            self.program
+                .as_mut()
+                .ok_or(Error::Internal("active PMT program"))?
+                .pcr_pid = Some(map.pcr_pid);
         }
         if let TraceEvent::Pat(table) = event {
-            if self.program == UNDISCOVERED_PROGRAM {
+            if self.program.is_none() {
                 let program = self.stream.selected_program().ok_or(Error::Invalid(
                     "demux clock requires a nonzero program number",
                 ))?;
@@ -945,9 +982,12 @@ impl TsEngine {
                     self.source_pes_clock = Some(DemuxClock::new(program)?);
                 }
                 self.pes_clock = Some(DemuxClock::new(program)?);
-                self.program = program;
+                self.program = Some(Program::new(program)?);
             }
-            self.tsid = Some(table.header.extension);
+            self.program
+                .as_mut()
+                .ok_or(Error::Internal("PAT program"))?
+                .tsid = Some(table.header.extension);
         }
         Ok(false)
     }
@@ -966,18 +1006,17 @@ impl TsEngine {
             .pending
             .as_ref()
             .ok_or(Error::Invalid("TS event missing"))?;
-        let key = match (self.tsid, self.pcr_pid) {
-            (Some(tsid), Some(pcr_pid)) => Some(ClockKey {
-                tsid,
-                program: self.program,
-                pcr_pid,
+        let key = self.program.as_ref().and_then(|program| {
+            Some(ClockKey {
+                tsid: program.tsid?,
+                program: program.id.get(),
+                pcr_pid: program.pcr_pid?,
                 epoch: match event {
                     TraceEvent::Pes(p) => p.epochs.clock,
                     _ => self.stream.source_epochs().clock,
                 },
-            }),
-            _ => None,
-        };
+            })
+        });
         let mut source_pts = None;
         let mut source_dts = None;
         let mut demux_clock = None;

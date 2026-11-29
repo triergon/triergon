@@ -129,7 +129,7 @@ impl TsEngine {
             .find(|entry| entry.pid == spec.pid)
             .ok_or(mismatch)?;
         let mut scope = DemuxScope {
-            program: self.program,
+            program: self.program_id()?,
             pid: spec.pid,
             stream_type: stream.stream_type,
             stream_id: stream_id::PRIVATE_STREAM_1,
