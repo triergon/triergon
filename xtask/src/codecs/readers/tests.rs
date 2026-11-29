@@ -519,3 +519,25 @@ fn ffmpeg_packets_before_the_reader_landing_are_counted_not_compared() {
     let mut short = reference_of(vec![packet(100, 5), packet(300, 7)]);
     assert_eq!(before_landing(&ours, &mut short), [(0, 1)]);
 }
+
+#[test]
+fn compact_difference_pins_check_counts_and_the_order_of_attribution() {
+    let first = "time";
+    let second = "size";
+    let digest = "0".repeat(64);
+    let mut observation = Value::object([
+        ("difference_sha256", Value::str(&digest)),
+        ("difference_count", Value::int(2)),
+        (
+            "attribution_sha256",
+            Value::str(attribution_sha256([first, second])),
+        ),
+    ]);
+    let pin = DifferencePin::read(&observation, "example").unwrap();
+    assert!(pin.matches(&digest, 2));
+    assert!(!pin.matches(&digest, 1));
+    assert!(pin.matches_attribution(&[Some(first.into()), Some(second.into())]));
+    assert!(!pin.matches_attribution(&[Some(second.into()), Some(first.into())]));
+    crate::harness::validation::put(&mut observation, "difference_count", Value::int(0)).unwrap();
+    assert!(DifferencePin::read(&observation, "example").is_err());
+}

@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::readers::{
-    COLUMNS, DIFFERENCES_SCHEMA, Key, Pair, align, differences_text, list_sha256,
+    Attribution, COLUMNS, DIFFERENCES_SCHEMA, Difference, DifferencePin, Key, Pair, align,
+    attribute_differences, difference_fields, differences_text, list_sha256,
 };
 use crate::json::{self, Value};
 use crate::process::{Stop, run_text};
@@ -232,8 +233,7 @@ struct Reviewed {
     name: String,
     sha256: String,
     dispositions: Vec<String>,
-    difference_sha256: String,
-    attributed: Vec<String>,
+    pin: DifferencePin,
 }
 
 /// `rules.json` and `differences.json`.
@@ -369,31 +369,7 @@ impl Rules {
             {
                 return Err(format!("{name}: unknown disposition {id}"));
             }
-            let mut plain = Vec::new();
-            let mut attributed = Vec::new();
-            for row in item
-                .get("differences")
-                .and_then(Value::as_array)
-                .ok_or_else(|| format!("{name}: no differences"))?
-            {
-                let cells = row
-                    .as_array()
-                    .filter(|c| c.len() == COLUMNS.len())
-                    .ok_or_else(|| format!("{name}: a difference is not {COLUMNS:?}"))?;
-                plain.push(Value::Array(cells[..COLUMNS.len() - 1].to_vec()));
-                attributed.push(
-                    cells[COLUMNS.len() - 1]
-                        .as_str()
-                        .ok_or_else(|| format!("{name}: a difference without disposition"))?
-                        .to_owned(),
-                );
-            }
-            let difference_sha256 = field("difference_sha256")?;
-            if list_sha256(&plain) != difference_sha256 {
-                return Err(format!(
-                    "{name}: the differences do not hash to difference_sha256"
-                ));
-            }
+            let pin = DifferencePin::read(item, &name)?;
             if reviewed.iter().any(|r: &Reviewed| r.name == name) {
                 return Err(format!("{name} is reviewed twice"));
             }
@@ -401,8 +377,7 @@ impl Rules {
                 name,
                 sha256: field("sha256")?,
                 dispositions: listed,
-                difference_sha256,
-                attributed,
+                pin,
             });
         }
         Ok(Rules {
@@ -663,34 +638,6 @@ fn parse_candidate(stdout: &str, bases: &[(i128, Ratio)]) -> Result<(Reading, Va
         at += 1;
     }
     Ok((reading, receipt))
-}
-
-/// One difference between the two readings.
-#[derive(Clone, Debug, PartialEq)]
-struct Difference {
-    stream: Option<i128>,
-    candidate: Option<usize>,
-    reference: Option<usize>,
-    field: &'static str,
-    ours: Value,
-    theirs: Value,
-}
-
-fn optional(value: Option<usize>) -> Value {
-    value.map_or(Value::Null, |v| Value::int(v as i128))
-}
-
-impl Difference {
-    fn row(&self) -> Value {
-        Value::Array(vec![
-            self.stream.map_or(Value::Null, Value::int),
-            optional(self.candidate),
-            optional(self.reference),
-            Value::str(self.field),
-            self.ours.clone(),
-            self.theirs.clone(),
-        ])
-    }
 }
 
 /// Both readings, aligned per track.
@@ -996,11 +943,9 @@ fn attribute(
     found: &[Difference],
     dispositions: &[&Disposition],
     seek: Option<i128>,
-) -> (Vec<Option<String>>, usize, usize) {
-    let mut each = Vec::with_capacity(found.len());
-    let (mut none, mut several) = (0, 0);
-    for d in found {
-        let covering: Vec<&str> = dispositions
+) -> Attribution {
+    attribute_differences(found, |d| {
+        dispositions
             .iter()
             .filter(|disposition| {
                 disposition
@@ -1009,31 +954,8 @@ fn attribute(
                     .any(|scope| comparison.covers(scope, d, found, seek))
             })
             .map(|disposition| disposition.id.as_str())
-            .collect();
-        match covering.as_slice() {
-            [one] => each.push(Some((*one).to_owned())),
-            [] => {
-                none += 1;
-                each.push(None);
-            }
-            _ => {
-                several += 1;
-                each.push(None);
-            }
-        }
-    }
-    (each, none, several)
-}
-
-fn field_counts(found: &[Difference]) -> Value {
-    let mut counts: Vec<(&str, i128)> = Vec::new();
-    for d in found {
-        match counts.iter_mut().find(|(k, _)| *k == d.field) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((d.field, 1)),
-        }
-    }
-    Value::object(counts.into_iter().map(|(k, n)| (k, Value::int(n))))
+            .collect()
+    })
 }
 
 /// A case's row fields, status and review proposal.
@@ -1048,7 +970,7 @@ fn grade(rules: &Rules, comparison: &Comparison<'_>, found: &[Difference], case:
     let digest = list_sha256(&rows);
     let mut fields = vec![
         ("differences".to_owned(), Value::int(found.len() as i128)),
-        ("difference_fields".to_owned(), field_counts(found)),
+        ("difference_fields".to_owned(), difference_fields(found)),
         (
             "first_differences".to_owned(),
             Value::Array(rows.iter().take(SHOWN).cloned().collect()),
@@ -1074,7 +996,7 @@ fn grade(rules: &Rules, comparison: &Comparison<'_>, found: &[Difference], case:
         .iter()
         .filter(|d| reviewed.is_none_or(|r| r.dispositions.contains(&d.id)))
         .collect();
-    let (mut proposed, _, _) = attribute(comparison, found, &considered, seek);
+    let mut proposed = attribute(comparison, found, &considered, seek).each;
     // A difference several scopes cover is proposed under the one disposition among
     // those the other differences need.
     let needed: Vec<&Disposition> = considered
@@ -1083,7 +1005,7 @@ fn grade(rules: &Rules, comparison: &Comparison<'_>, found: &[Difference], case:
         .filter(|d| proposed.iter().flatten().any(|id| *id == d.id))
         .collect();
     if !needed.is_empty() && proposed.iter().any(Option::is_none) {
-        let (narrowed, _, _) = attribute(comparison, found, &needed, seek);
+        let narrowed = attribute(comparison, found, &needed, seek).each;
         for (each, narrowed) in proposed.iter_mut().zip(narrowed) {
             if each.is_none() {
                 *each = narrowed;
@@ -1118,10 +1040,10 @@ fn grade(rules: &Rules, comparison: &Comparison<'_>, found: &[Difference], case:
         Some(reviewed) if reviewed.sha256 != case.sha256 => {
             problems.push("reviewed for another input".to_owned());
         }
-        Some(reviewed) if reviewed.difference_sha256 != digest => {
+        Some(reviewed) if !reviewed.pin.matches(&digest, rows.len()) => {
             fields.push((
                 "reviewed_difference_sha256".into(),
-                Value::str(reviewed.difference_sha256.as_str()),
+                Value::str(reviewed.pin.difference_sha256.as_str()),
             ));
             problems.push("the differences are not the reviewed ones".to_owned());
         }
@@ -1131,7 +1053,11 @@ fn grade(rules: &Rules, comparison: &Comparison<'_>, found: &[Difference], case:
                 .iter()
                 .filter(|d| reviewed.dispositions.contains(&d.id))
                 .collect();
-            let (each, none, several) = attribute(comparison, found, &listed, seek);
+            let Attribution {
+                each,
+                unattributed: none,
+                ambiguous: several,
+            } = attribute(comparison, found, &listed, seek);
             if none > 0 {
                 problems.push(format!(
                     "{none} differences in no listed disposition's scope"
@@ -1147,12 +1073,7 @@ fn grade(rules: &Rules, comparison: &Comparison<'_>, found: &[Difference], case:
                     problems.push(format!("{id} covers none of the differences"));
                 }
             }
-            if none + several == 0
-                && each
-                    .iter()
-                    .zip(&reviewed.attributed)
-                    .any(|(found, reviewed)| found.as_deref() != Some(reviewed.as_str()))
-            {
+            if none + several == 0 && !reviewed.pin.matches_attribution(&each) {
                 problems.push("a difference is attributed other than reviewed".to_owned());
             }
             fields.push((

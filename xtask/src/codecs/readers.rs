@@ -267,9 +267,7 @@ struct Reviewed {
     name: String,
     view: View,
     dispositions: Vec<String>,
-    difference_sha256: String,
-    /// Each difference with the disposition it was reviewed under.
-    attributed: Vec<String>,
+    pin: DifferencePin,
 }
 
 /// `harness/codecs/reader-rules.json` and `harness/codecs/reader-differences.json`.
@@ -358,6 +356,77 @@ fn scope(value: &Value, id: &str) -> Result<Scope, String> {
 /// The canonical text a difference list is hashed by: its rows without dispositions.
 pub(super) fn list_sha256(rows: &[Value]) -> String {
     sha256::hex(json::canonical(&Value::Array(rows.to_vec())).as_bytes())
+}
+
+/// Pins the ordered difference rows and the ordered dispositions chosen for them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DifferencePin {
+    count: usize,
+    pub(super) difference_sha256: String,
+    attribution_sha256: String,
+}
+
+impl DifferencePin {
+    pub(super) fn read(item: &Value, name: &str) -> Result<Self, String> {
+        use crate::harness::validation::hash;
+
+        let digest = hash(item, "difference_sha256")?.to_owned();
+        if let Some(rows) = item.get("differences") {
+            if item.get("difference_count").is_some() || item.get("attribution_sha256").is_some() {
+                return Err(format!("{name}: use one form of reviewed differences"));
+            }
+            let rows = rows
+                .as_array()
+                .ok_or_else(|| format!("{name}: invalid differences"))?;
+            let mut plain = Vec::new();
+            let mut attributed = Vec::new();
+            for row in rows {
+                let cells = row
+                    .as_array()
+                    .filter(|c| c.len() == COLUMNS.len())
+                    .ok_or_else(|| format!("{name}: a difference is not {COLUMNS:?}"))?;
+                plain.push(Value::Array(cells[..COLUMNS.len() - 1].to_vec()));
+                attributed.push(
+                    cells[COLUMNS.len() - 1]
+                        .as_str()
+                        .ok_or_else(|| format!("{name}: a difference without disposition"))?,
+                );
+            }
+            if list_sha256(&plain) != digest {
+                return Err(format!(
+                    "{name}: the differences do not hash to difference_sha256"
+                ));
+            }
+            return Ok(Self {
+                count: rows.len(),
+                difference_sha256: digest,
+                attribution_sha256: attribution_sha256(attributed),
+            });
+        }
+        let count = item
+            .get("difference_count")
+            .and_then(python::int)
+            .and_then(|count| usize::try_from(count).ok())
+            .filter(|count| *count != 0)
+            .ok_or_else(|| format!("{name}: invalid difference count"))?;
+        Ok(Self {
+            count,
+            difference_sha256: digest,
+            attribution_sha256: hash(item, "attribution_sha256")?.to_owned(),
+        })
+    }
+
+    pub(super) fn matches(&self, digest: &str, count: usize) -> bool {
+        self.count == count && self.difference_sha256 == digest
+    }
+
+    pub(super) fn matches_attribution(&self, found: &[Option<String>]) -> bool {
+        self.attribution_sha256 == attribution_sha256(found.iter().flatten())
+    }
+}
+
+fn attribution_sha256(data: impl IntoIterator<Item = impl Into<String>>) -> String {
+    sha256::hex(json::canonical(&Value::strings(data)).as_bytes())
 }
 
 impl Rules {
@@ -475,39 +544,13 @@ impl Rules {
             {
                 return Err(format!("{name}: unknown disposition {id}"));
             }
-            let rows = item
-                .get("differences")
-                .and_then(Value::as_array)
-                .ok_or_else(|| format!("{name}: no differences"))?;
-            let mut plain = Vec::new();
-            let mut attributed = Vec::new();
-            for row in rows {
-                let cells = row
-                    .as_array()
-                    .filter(|c| c.len() == COLUMNS.len())
-                    .ok_or_else(|| format!("{name}: a difference is not {COLUMNS:?}"))?;
-                plain.push(Value::Array(cells[..COLUMNS.len() - 1].to_vec()));
-                attributed.push(
-                    cells[COLUMNS.len() - 1]
-                        .as_str()
-                        .ok_or_else(|| format!("{name}: a difference without disposition"))?
-                        .to_owned(),
-                );
-            }
-            let difference_sha256 = field("difference_sha256")?;
-            if list_sha256(&plain) != difference_sha256 {
-                return Err(format!(
-                    "{name} ({}): the differences do not hash to difference_sha256",
-                    view.name()
-                ));
-            }
+            let pin = DifferencePin::read(item, &name)?;
             reviewed.push(Reviewed {
                 sha256: sha,
                 name,
                 view,
                 dispositions: listed,
-                difference_sha256,
-                attributed,
+                pin,
             });
         }
         Ok(Rules {
@@ -1257,13 +1300,13 @@ pub(super) fn align(a: &[Key], b: &[Key], apart: bool) -> Vec<Pair> {
 
 /// One difference between the two readings.
 #[derive(Clone, Debug, PartialEq)]
-struct Difference {
-    stream: Option<i128>,
-    candidate: Option<usize>,
-    reference: Option<usize>,
-    field: &'static str,
-    ours: Value,
-    theirs: Value,
+pub(super) struct Difference {
+    pub(super) stream: Option<i128>,
+    pub(super) candidate: Option<usize>,
+    pub(super) reference: Option<usize>,
+    pub(super) field: &'static str,
+    pub(super) ours: Value,
+    pub(super) theirs: Value,
 }
 
 fn optional<T: Into<i128>>(value: Option<T>) -> Value {
@@ -1271,7 +1314,7 @@ fn optional<T: Into<i128>>(value: Option<T>) -> Value {
 }
 
 impl Difference {
-    fn row(&self) -> Value {
+    pub(super) fn row(&self) -> Value {
         Value::Array(vec![
             optional(self.stream),
             optional(self.candidate.map(|c| c as i128)),
@@ -1613,11 +1656,11 @@ impl<'a> Comparison<'a> {
 }
 
 /// The result of attributing one view's unexplained differences.
-struct Attribution {
+pub(super) struct Attribution {
     /// The disposition of each difference that exactly one listed scope covers.
-    each: Vec<Option<String>>,
-    unattributed: usize,
-    ambiguous: usize,
+    pub(super) each: Vec<Option<String>>,
+    pub(super) unattributed: usize,
+    pub(super) ambiguous: usize,
 }
 
 fn attribute(
@@ -1626,13 +1669,8 @@ fn attribute(
     found: &[Difference],
     dispositions: &[&Disposition],
 ) -> Attribution {
-    let mut result = Attribution {
-        each: Vec::with_capacity(found.len()),
-        unattributed: 0,
-        ambiguous: 0,
-    };
-    for d in found {
-        let covering: Vec<&str> = dispositions
+    attribute_differences(found, |d| {
+        dispositions
             .iter()
             .filter(|disposition| {
                 disposition
@@ -1641,8 +1679,21 @@ fn attribute(
                     .any(|scope| comparison.covers(scope, view, d, found))
             })
             .map(|disposition| disposition.id.as_str())
-            .collect();
-        match covering.as_slice() {
+            .collect()
+    })
+}
+
+pub(super) fn attribute_differences<'a>(
+    found: &[Difference],
+    covering: impl Fn(&Difference) -> Vec<&'a str>,
+) -> Attribution {
+    let mut result = Attribution {
+        each: Vec::with_capacity(found.len()),
+        unattributed: 0,
+        ambiguous: 0,
+    };
+    for d in found {
+        match covering(d).as_slice() {
             [one] => result.each.push(Some((*one).to_owned())),
             [] => {
                 result.unattributed += 1;
@@ -1657,7 +1708,7 @@ fn attribute(
     result
 }
 
-fn field_counts(found: &[Difference]) -> Value {
+pub(super) fn difference_fields(found: &[Difference]) -> Value {
     let mut counts: Vec<(&str, i128)> = Vec::new();
     for d in found {
         match counts.iter_mut().find(|(k, _)| *k == d.field) {
@@ -1689,7 +1740,7 @@ fn grade_view(
     let digest = list_sha256(&rows);
     let mut row = vec![
         ("differences".to_owned(), Value::int(found.len() as i128)),
-        ("difference_fields".to_owned(), field_counts(found)),
+        ("difference_fields".to_owned(), difference_fields(found)),
         (
             "first_differences".to_owned(),
             Value::Array(rows.iter().take(SHOWN).cloned().collect()),
@@ -1735,7 +1786,7 @@ fn grade_view(
         .iter()
         .filter(|d| {
             reviewed
-                .filter(|r| r.difference_sha256 == digest)
+                .filter(|r| r.pin.matches(&digest, rows.len()))
                 .is_none_or(|r| r.dispositions.contains(&d.id))
         })
         .collect();
@@ -1768,10 +1819,10 @@ fn grade_view(
     let mut problems = Vec::new();
     match reviewed {
         None => problems.push("no reviewed differences".to_owned()),
-        Some(reviewed) if reviewed.difference_sha256 != digest => {
+        Some(reviewed) if !reviewed.pin.matches(&digest, rows.len()) => {
             row.push((
                 "reviewed_difference_sha256".into(),
-                Value::str(reviewed.difference_sha256.as_str()),
+                Value::str(reviewed.pin.difference_sha256.as_str()),
             ));
             problems.push("the differences are not the reviewed ones".to_owned());
         }
@@ -1799,12 +1850,8 @@ fn grade_view(
                     problems.push(format!("{id} covers none of the differences"));
                 }
             }
-            if attribution
-                .each
-                .iter()
-                .zip(&reviewed.attributed)
-                .any(|(found, reviewed)| found.as_deref() != Some(reviewed.as_str()))
-                && attribution.unattributed + attribution.ambiguous == 0
+            if attribution.unattributed + attribution.ambiguous == 0
+                && !reviewed.pin.matches_attribution(&attribution.each)
             {
                 problems.push("a difference is attributed other than reviewed".to_owned());
             }

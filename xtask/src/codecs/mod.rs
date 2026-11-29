@@ -64,7 +64,7 @@ pub const USAGE: &str = "usage: cargo xtask codecs <command>
           [--seeks S.json] [--views-worker W] [--only SUBSTR,...]
                  compare every packet the container readers emit, and Ogg's compat view,
                  with ffprobe by harness/codecs/reader-rules.json and the reviewed
-                 difference lists of reader-differences.json, and the packets after
+                 difference digests of reader-differences.json, and the packets after
                  each seek case of S.json; appends one row per case and writes
                  the observed lists to OUT.differences.json. Push, sequential Ogg
                  and elementary seek lanes use --views-worker. Reviewed seek
@@ -72,7 +72,7 @@ pub const USAGE: &str = "usage: cargo xtask codecs <command>
   isobmff-reader --ffprobe FP --codec-worker W --out OUT.jsonl [--only SUBSTR,...]
                  compare every packet the neutral ISO BMFF reader emits, read through and
                  after a seek, with ffprobe by harness/features/isobmff-reader/rules.json and
-                 the reviewed difference lists of its differences.json; appends one row per
+                 the reviewed difference digests of its differences.json; appends one row per
                  case, writes the observed lists to OUT.differences.json and fails on a
                  failing case
   time --candidate W [--candidate-for OPERATION=W2 ...] --reference W --workloads F

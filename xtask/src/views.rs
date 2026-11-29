@@ -23,7 +23,7 @@ authors:
   matroska   fixtures | draft DIR
   play       seek WORKER OUTPUT | seek --record WORKER [--cases ID...]
   playback   probes
-  subtitle   corpus | charset-tables ARGS | extraction DIR
+  subtitle   corpus | charset-tables ARGS | charset-differences CANDIDATE REFERENCE OUT | extraction DIR
   transport  catalogue-packets | source-signatures";
 
 #[derive(Clone, Copy)]
@@ -144,6 +144,13 @@ fn author(root: &Path, family: Family, name: &str, args: &[String]) -> R<()> {
         (Family::Playback, "probes", []) => playback_views::author(root),
         (Family::Subtitle, "corpus", []) => subtitle_views::prepare(root),
         (Family::Subtitle, "charset-tables", args) => subtitle_views::charset(root, args),
+        (Family::Subtitle, "charset-differences", [candidate, reference, out]) => {
+            crate::process::run(
+                std::process::Command::new(crate::python::interpreter())
+                    .arg(root.join("harness/subtitles/charset_differences.py"))
+                    .args([candidate, reference, out]),
+            )
+        }
         (Family::Subtitle, "extraction", [output]) => subtitle_views::extraction(root, output),
         (Family::Transport, "source-signatures", []) => transport_views::author_signatures(root),
         (Family::Transport, "catalogue-packets", []) => {
