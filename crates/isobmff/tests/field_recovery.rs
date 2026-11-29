@@ -51,6 +51,7 @@ fn zero_scale_stays_zero_and_source_clock_cannot_be_constructed() {
     assert!(!h.source_clock_valid());
     assert!(h.source().time_base().is_err());
     assert_eq!(h.demux_projection_base().unwrap().denominator(), 1);
+    #[cfg(feature = "reference-trace")]
     assert_eq!(
         h.source_clock_error(),
         Some(Error::Invalid("zero media/movie timescale"))
@@ -270,6 +271,7 @@ fn source_scale_one_is_not_diagnosed_as_demux_fallback() {
         &p,
     );
     assert!(h.source_clock_valid());
+    #[cfg(feature = "reference-trace")]
     assert!(h.source_clock_error().is_none());
     assert_eq!(h.source().timescale, 1);
 }

@@ -76,7 +76,7 @@ fn roll_prol_versions_signed_extremes_and_variable_entries_preserve_wire_bits() 
                 wire::descriptions(&pool, kind, version, length, 1, &[i16::MIN, -2, 0, 3], 4096);
             let table = RecoveryDescriptions::parse(
                 raw.clone(),
-                Syntax::Mpeg2026Draft,
+                Syntax::Versions0To2,
                 RecoveryLimits::default(),
             )
             .unwrap();
@@ -231,13 +231,13 @@ fn absent_maps_resolve_explicitly_tagged_track_fragment_and_inherited_defaults()
     let pool = Budget::new(65536).unwrap();
     let track = RecoveryDescriptions::parse(
         wire::descriptions(&pool, Kind::Prol, 2, 2, 1, &[-2], 0),
-        Syntax::Mpeg2026Draft,
+        Syntax::Versions0To2,
         RecoveryLimits::default(),
     )
     .unwrap();
     let local = RecoveryDescriptions::parse(
         wire::descriptions(&pool, Kind::Prol, 2, 2, 0x10001, &[-4], 256),
-        Syntax::Mpeg2026Draft,
+        Syntax::Versions0To2,
         RecoveryLimits::default(),
     )
     .unwrap();
@@ -270,7 +270,7 @@ fn absent_maps_resolve_explicitly_tagged_track_fragment_and_inherited_defaults()
     for default in [0, 0x10000] {
         let none = RecoveryDescriptions::parse(
             wire::descriptions(&pool, Kind::Prol, 2, 2, default, &[-4], 256),
-            Syntax::Mpeg2026Draft,
+            Syntax::Versions0To2,
             RecoveryLimits::default(),
         )
         .unwrap();
@@ -337,7 +337,7 @@ fn explicit_zero_empty_and_absent_maps_remain_distinct_without_default_guessing(
     assert_eq!(empty_map.mapping_origin, Mapping::Absent);
     let defaulted = RecoveryDescriptions::parse(
         wire::descriptions(&pool, Kind::Roll, 2, 2, 1, &[-2], 0),
-        Syntax::Mpeg2026Draft,
+        Syntax::Versions0To2,
         RecoveryLimits::default(),
     )
     .unwrap();
@@ -386,7 +386,7 @@ fn unknown_recovery_syntax_lengths_parameters_and_dangling_indexes_are_not_repai
     assert!(matches!(
         RecoveryDescriptions::parse(
             wire::boxed(&pool, b"sgpd", &unknown, 0),
-            Syntax::Mpeg2026Draft,
+            Syntax::Versions0To2,
             RecoveryLimits::default()
         ),
         Err(Error::Unsupported(_))
@@ -396,7 +396,7 @@ fn unknown_recovery_syntax_lengths_parameters_and_dangling_indexes_are_not_repai
     assert!(matches!(
         RecoveryDescriptions::parse(
             wire::boxed(&pool, b"sgpd", &flags, 0),
-            Syntax::Mpeg2026Draft,
+            Syntax::Versions0To2,
             RecoveryLimits::default()
         ),
         Err(Error::Unsupported(_))

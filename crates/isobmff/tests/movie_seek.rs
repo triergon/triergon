@@ -721,7 +721,7 @@ fn inherited_fragment_prol_drives_cross_fragment_preroll_in_original_decode_orde
         ];
         let description = RecoveryDescriptions::parse(
             wire::descriptions(&pool, RecoveryKind::Prol, 2, 2, 1, &[-2], 0),
-            RecoverySyntax::Mpeg2026Draft,
+            RecoverySyntax::Versions0To2,
             RecoveryLimits::default(),
         )
         .unwrap();

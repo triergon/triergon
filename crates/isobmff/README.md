@@ -187,7 +187,7 @@ of all tracks in file order through `PhysicalSampleCursor`.
 | Encoded tracks | `compat::mov::encoded::EncodedStreamJob`, `compat::mov::edits::EncodedEditJob`; `compat::mov::edits::DemuxEditsJob` plans every edited audio and video track of a movie once and the movie keeps the plans |
 
 Description recovery's read-window setting and modeled initial EOF are available
-with `reference-trace`.
+with `reference-trace`, along with the zero-timescale source clock diagnostic.
 
 `SampleReader::new_with_shared_window` returns a view of a complete sample in an
 existing shared input window and retains the window's budget charge; samples split
@@ -372,8 +372,8 @@ Specification basis:
   14496-12:2008/FDAmd2 §8.8.7.1 (moof-relative base).
 - ISO/IEC 14496-12:2015 §§8.7.3.3, 8.8.8, 8.9.2–8.9.4 and 10.1
   (`stz2`, signed version-1 `trun` offsets, fragment-local group indexes
-  and `roll`/`prol`). The opt-in version-2 `sgpd` layout reads both the
-  default entry length and the default description index.
+  and `roll`/`prol`). `RecoverySyntax::Versions0To2` also reads the
+  version-2 `sgpd` layout with a default entry length before the default description index.
 - ETSI TS 102 366 Annex F (AC-3/E-AC-3 in ISO media).
 
 Fixture hashes and provenance are in `tests/fixtures/PROVENANCE.json`;

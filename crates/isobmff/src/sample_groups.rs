@@ -41,7 +41,7 @@ pub enum RecoverySyntax {
     Versions0And1,
     /// Versions 0 to 2, reading the default entry length before the default
     /// description index in version 2.
-    Mpeg2026Draft,
+    Versions0To2,
 }
 /// Bounds on recovery groups; exceeding one fails with `Error::Limit`.
 #[derive(Clone, Copy, Debug)]
@@ -111,7 +111,7 @@ impl RecoveryDescriptions {
         if flags != 0 || version > 2 {
             return Err(Error::Unsupported("recovery description version/flags"));
         }
-        if version == 2 && syntax != RecoverySyntax::Mpeg2026Draft {
+        if version == 2 && syntax != RecoverySyntax::Versions0To2 {
             return Err(Error::Unsupported(
                 "sgpd version 2 needs the 2026 draft syntax",
             ));

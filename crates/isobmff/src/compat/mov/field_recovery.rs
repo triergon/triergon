@@ -47,6 +47,7 @@ impl RecoveryTrackHeader {
     }
     /// The `Error::Invalid` strict parsing returns for a zero timescale; `None` when the
     /// timescale is nonzero.
+    #[cfg(feature = "reference-trace")]
     pub fn source_clock_error(&self) -> Option<Error> {
         (!self.source_clock_valid()).then_some(Error::Invalid("zero media/movie timescale"))
     }
