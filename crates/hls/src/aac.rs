@@ -218,7 +218,7 @@ impl HlsAac {
             return Err(Error::Unsupported("HLS AAC needs selected ADTS carriage"));
         }
         if config.track.program == 0
-            || config.track.pid >= pid::NULL
+            || !(1..pid::NULL).contains(&config.track.pid)
             || !(PREFIX_BYTES + 1..=MAXIMUM_ADTS_BYTES).contains(&maximum_frame_bytes)
         {
             return Err(Error::Invalid("HLS AAC track or frame limit"));
@@ -520,6 +520,22 @@ const TIMESTAMP: &str = "HLS AAC PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elementary_payload_cannot_bind_reserved_pid() {
+        let pool = Budget::new(16 << 10).unwrap();
+        for pid in [pid::PAT, pid::NULL] {
+            let config = AdmittedCarriage {
+                track: ProgramTrack::new(1, pid),
+                configuration_epoch: 0,
+                carriage: Carriage::Registered(RegisteredCarriage::AacAdts),
+            };
+            assert!(matches!(
+                HlsAac::new(&pool, config, MAXIMUM_ADTS_BYTES),
+                Err(Error::Invalid("HLS AAC track or frame limit"))
+            ));
+        }
+    }
     use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_core::SourceId;
     use triergon_mpegts::compat::pes::DemuxPayloadKind;

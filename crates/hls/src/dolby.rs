@@ -67,7 +67,7 @@ impl HlsDolby {
                 ));
             }
         };
-        if config.track.program == 0 || config.track.pid >= pid::NULL {
+        if config.track.program == 0 || !(1..pid::NULL).contains(&config.track.pid) {
             return Err(Error::Invalid("HLS Dolby track"));
         }
         let reader = Ac3FrameReader::new(
@@ -271,6 +271,22 @@ const TIMESTAMP: &str = "HLS Dolby PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elementary_payload_cannot_bind_reserved_pid() {
+        let pool = Budget::new(16 << 10).unwrap();
+        for pid in [pid::PAT, pid::NULL] {
+            let config = AdmittedCarriage {
+                track: ProgramTrack::new(1, pid),
+                configuration_epoch: 0,
+                carriage: Carriage::PrivateAudio(PrivateAudioCarriage::PrivateType81Ac3),
+            };
+            assert!(matches!(
+                HlsDolby::new(&pool, config),
+                Err(Error::Invalid("HLS Dolby track"))
+            ));
+        }
+    }
     use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_mpegts::compat::pes::DemuxPayloadKind;
     use triergon_mpegts::pes::stream_id;
