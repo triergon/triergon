@@ -108,14 +108,6 @@ impl Budget {
         })
     }
     fn claim(&self, bytes: usize) -> Result<()> {
-        // Deferring the size check to the refusal added 238,366 instructions on AVC captions.
-        let maximum = self.limit() - CONTROL_BYTES;
-        if bytes > maximum {
-            return Err(Error::Limit {
-                requested: bytes,
-                maximum,
-            });
-        }
         if bytes == 0 {
             return Ok(());
         }
@@ -123,6 +115,13 @@ impl Budget {
         loop {
             let available = self.limit() - used;
             if bytes > available {
+                let maximum = self.limit() - CONTROL_BYTES;
+                if bytes > maximum {
+                    return Err(Error::Limit {
+                        requested: bytes,
+                        maximum,
+                    });
+                }
                 return Err(Error::Backpressure(Backpressure {
                     requested: bytes,
                     available,
