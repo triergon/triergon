@@ -325,6 +325,9 @@ impl RecoveryDescriptionLookup<'_> {
     /// The entry, once [`poll`](Self::poll) has returned `Ready`; `Error::Invalid`
     /// before that, or the error a poll returned.
     pub fn finish(mut self) -> Result<RecoveryDescription> {
+        self.take_entry()
+    }
+    fn take_entry(&mut self) -> Result<RecoveryDescription> {
         if let Some(error) = self.failed {
             return Err(error);
         }
@@ -612,12 +615,23 @@ fn default_mapping(scope: RecoveryScope<'_>) -> Result<(RecoveryMappingOrigin, O
     Ok((RecoveryMappingOrigin::Absent, None))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Runs,
-    Select,
-    Description,
-    Ready,
+#[derive(Debug)]
+#[repr(u8)]
+enum Phase<'a> {
+    Runs {
+        mapping: &'a RecoveryMappings,
+        row: u32,
+        covered: u64,
+        index: Option<u32>,
+    },
+    Select(Option<u32>),
+    Description {
+        lookup: RecoveryDescriptionLookup<'a>,
+        index: Option<u32>,
+        origin: RecoveryMappingOrigin,
+        definition: RecoveryDefinitionOrigin,
+    },
+    Ready(Option<RecoverySelection>),
 }
 /// Finds the recovery group entry for one sample of a [`RecoveryScope`]: it reads the
 /// scope's `sbgp` runs, one per work unit, then the entry they or a default index name.
@@ -625,12 +639,7 @@ enum Phase {
 pub struct RecoveryLookup<'a> {
     scope: RecoveryScope<'a>,
     relative: u64,
-    row: u32,
-    total: u64,
-    raw_index: Option<u32>,
-    phase: Phase,
-    description: Option<RecoveryDescriptionLookup<'a>>,
-    selection: Option<RecoverySelection>,
+    phase: Phase<'a>,
     failed: Option<Error>,
 }
 impl<'a> RecoveryLookup<'a> {
@@ -650,16 +659,15 @@ impl<'a> RecoveryLookup<'a> {
             relative: ordinal
                 .checked_sub(scope.first_ordinal)
                 .ok_or(Error::Overflow)?,
-            row: 0,
-            total: 0,
-            raw_index: None,
-            phase: if scope.mappings.is_some() {
-                Phase::Runs
-            } else {
-                Phase::Select
+            phase: match scope.mappings {
+                Some(mapping) => Phase::Runs {
+                    mapping,
+                    row: 0,
+                    covered: 0,
+                    index: None,
+                },
+                None => Phase::Select(None),
             },
-            description: None,
-            selection: None,
             failed: None,
         })
     }
@@ -683,41 +691,41 @@ impl<'a> RecoveryLookup<'a> {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            match self.phase {
-                Phase::Runs => {
-                    let mappings = self
-                        .scope
-                        .mappings
-                        .ok_or(Error::Invalid("missing recovery mapping"))?;
-                    if self.row == mappings.count {
-                        self.phase = Phase::Select;
+            match &mut self.phase {
+                Phase::Runs {
+                    mapping,
+                    row,
+                    covered,
+                    index,
+                } => {
+                    if *row == mapping.count {
+                        self.phase = Phase::Select(*index);
                         continue;
                     }
                     if !work.try_charge(1) {
                         return Ok(BuildStatus::Yield);
                     }
-                    let (count, index) = mappings.run(self.row)?;
-                    let end = self
-                        .total
+                    let (count, raw) = mapping.run(*row)?;
+                    let end = covered
                         .checked_add(u64::from(count))
                         .ok_or(Error::Overflow)?;
                     if end > self.scope.sample_count {
                         return Err(Error::Invalid("recovery map exceeds scope"));
                     }
-                    if count != 0 && index != 0 {
-                        definition(self.scope, index)?;
+                    if count != 0 && raw != 0 {
+                        definition(self.scope, raw)?;
                     }
-                    if self.relative >= self.total && self.relative < end {
-                        self.raw_index = Some(index);
+                    if self.relative >= *covered && self.relative < end {
+                        *index = Some(raw);
                     }
-                    self.row = self.row.checked_add(1).ok_or(Error::Overflow)?;
-                    self.total = end;
+                    *row = row.checked_add(1).ok_or(Error::Overflow)?;
+                    *covered = end;
                 }
-                Phase::Select => {
+                Phase::Select(index) => {
                     if !work.try_charge(1) {
                         return Ok(BuildStatus::Yield);
                     }
-                    let (origin, selected) = if let Some(raw) = self.raw_index {
+                    let (origin, selected) = if let Some(raw) = *index {
                         if raw == 0 {
                             if default_mapping(self.scope)?.1.is_some() {
                                 return Err(Error::Unsupported(
@@ -731,41 +739,40 @@ impl<'a> RecoveryLookup<'a> {
                     } else {
                         default_mapping(self.scope)?
                     };
-                    let mut selection = RecoverySelection::absent(self.scope.kind);
-                    selection.raw_mapping_index = self.raw_index;
-                    selection.mapping_origin = origin;
-                    if let Some(raw) = selected {
-                        let (table, index, definition_origin) = definition(self.scope, raw)?;
-                        self.description = Some(table.locate(index)?);
-                        selection.definition_origin = Some(definition_origin);
-                        self.phase = Phase::Description;
+                    self.phase = if let Some(raw) = selected {
+                        let (table, ordinal, definition) = definition(self.scope, raw)?;
+                        Phase::Description {
+                            lookup: table.locate(ordinal)?,
+                            index: *index,
+                            origin,
+                            definition,
+                        }
                     } else {
-                        self.phase = Phase::Ready;
-                    }
-                    self.selection = Some(selection);
+                        Phase::Ready(Some(RecoverySelection {
+                            raw_mapping_index: *index,
+                            mapping_origin: origin,
+                            ..RecoverySelection::absent(self.scope.kind)
+                        }))
+                    };
                 }
-                Phase::Description => {
-                    if self
-                        .description
-                        .as_mut()
-                        .ok_or(Error::Invalid("missing recovery entry lookup"))?
-                        .poll(work, cancel)?
-                        == BuildStatus::Yield
-                    {
+                Phase::Description {
+                    lookup,
+                    index,
+                    origin,
+                    definition,
+                } => {
+                    if lookup.poll(work, cancel)? == BuildStatus::Yield {
                         return Ok(BuildStatus::Yield);
                     }
-                    let entry = self
-                        .description
-                        .take()
-                        .ok_or(Error::Invalid("missing recovery entry lookup"))?
-                        .finish()?;
-                    self.selection
-                        .as_mut()
-                        .ok_or(Error::Invalid("missing recovery selection"))?
-                        .description = Some(entry);
-                    self.phase = Phase::Ready;
+                    self.phase = Phase::Ready(Some(RecoverySelection {
+                        kind: self.scope.kind,
+                        raw_mapping_index: *index,
+                        mapping_origin: *origin,
+                        definition_origin: Some(*definition),
+                        description: Some(lookup.take_entry()?),
+                    }));
                 }
-                Phase::Ready => return Ok(BuildStatus::Ready),
+                Phase::Ready(_) => return Ok(BuildStatus::Ready),
             }
         }
     }
@@ -778,10 +785,10 @@ impl<'a> RecoveryLookup<'a> {
         if let Some(error) = self.failed {
             return Err(error);
         }
-        if self.phase != Phase::Ready {
+        let Phase::Ready(selection) = &mut self.phase else {
             return Err(Error::Invalid("recovery association not ready"));
-        }
-        self.selection
+        };
+        selection
             .take()
             .ok_or(Error::Invalid("missing recovery selection"))
     }
