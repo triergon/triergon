@@ -254,22 +254,8 @@ struct Scope {
     reference: Relation,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Disposition {
-    id: String,
-    /// The disposition covers a difference any of its scopes covers.
-    scopes: Vec<Scope>,
-}
-
-/// The reviewed differences of one case and view.
-#[derive(Clone, Debug, PartialEq)]
-struct Reviewed {
-    sha256: String,
-    name: String,
-    view: View,
-    dispositions: Vec<String>,
-    pin: DifferencePin,
-}
+type Disposition = NamedDisposition<Scope>;
+type Reviewed = ReviewedCase<View>;
 
 /// `harness/codecs/reader-rules.json` and `harness/codecs/reader-differences.json`.
 #[derive(Clone, Debug, PartialEq)]
@@ -279,7 +265,7 @@ pub struct Rules {
     reviewed: Vec<Reviewed>,
 }
 
-fn text_list(value: Option<&Value>) -> Option<Vec<String>> {
+pub(super) fn text_list(value: Option<&Value>) -> Option<Vec<String>> {
     value?
         .as_array()?
         .iter()
@@ -322,20 +308,7 @@ fn scope(value: &Value, id: &str) -> Result<Scope, String> {
         .iter()
         .map(|v| View::parse(v).ok_or_else(|| format!("{id}: unknown view {v}")))
         .collect::<Result<Vec<_>, String>>()?;
-    let fields = text_list(value.get("fields"))
-        .filter(|f| !f.is_empty())
-        .ok_or_else(|| format!("{id}: scope.fields"))?;
-    if let Some(field) = fields
-        .iter()
-        .find(|f| field_index(f).is_none() && !OTHER.contains(&f.as_str()))
-    {
-        return Err(format!("{id}: unknown field {field}"));
-    }
-    let packets = value
-        .get("packets")
-        .and_then(Value::as_str)
-        .and_then(Packets::parse)
-        .ok_or_else(|| format!("{id}: scope.packets"))?;
+    let (fields, packets) = scope_fields(value, id, &FIELDS, &OTHER, Packets::parse)?;
     let reference = match value.get("reference").and_then(Value::as_str) {
         None | Some("any") => Relation::Any,
         Some("absent") => Relation::ReferenceAbsent,
@@ -352,6 +325,136 @@ fn scope(value: &Value, id: &str) -> Result<Scope, String> {
         packets,
         reference,
     })
+}
+
+/// A named disposition covers a difference that matches any of its scopes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct NamedDisposition<Scope> {
+    pub id: String,
+    pub scopes: Vec<Scope>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ReviewedCase<View> {
+    pub name: String,
+    pub sha256: String,
+    pub view: View,
+    pub dispositions: Vec<String>,
+    pub pin: DifferencePin,
+}
+
+pub(super) fn load_rules<T>(
+    rules: &Path,
+    differences: &Path,
+    parse: impl FnOnce(&Value, &Value) -> Result<T, String>,
+) -> Result<T, String> {
+    parse(&json::read(rules)?, &json::read(differences)?)
+        .map_err(|error| format!("{} / {}: {error}", rules.display(), differences.display()))
+}
+
+pub(super) fn disposition_list<Scope>(
+    document: &Value,
+    scopes: impl Fn(&Value, &str) -> Result<Vec<Scope>, String>,
+    unique: bool,
+) -> Result<Vec<NamedDisposition<Scope>>, String> {
+    let mut dispositions = Vec::<NamedDisposition<Scope>>::new();
+    for item in document
+        .get("dispositions")
+        .and_then(Value::as_array)
+        .ok_or("no dispositions")?
+    {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("disposition id")?;
+        if item
+            .get("reason")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            return Err(format!("disposition {id} has no reason"));
+        }
+        let scopes = scopes(item, id)?;
+        if unique && dispositions.iter().any(|disposition| disposition.id == id) {
+            return Err(format!("disposition {id} is listed twice"));
+        }
+        dispositions.push(NamedDisposition {
+            id: id.to_owned(),
+            scopes,
+        });
+    }
+    Ok(dispositions)
+}
+
+pub(super) fn review_list<Scope, View>(
+    differences: &Value,
+    dispositions: &[NamedDisposition<Scope>],
+    view: impl Fn(&Value) -> Result<View, String>,
+    unique: bool,
+) -> Result<Vec<ReviewedCase<View>>, String> {
+    if differences.get("schema").and_then(Value::as_str) != Some(DIFFERENCES_SCHEMA) {
+        return Err(format!("differences schema is not {DIFFERENCES_SCHEMA}"));
+    }
+    let mut reviewed = Vec::<ReviewedCase<View>>::new();
+    for item in differences
+        .get("cases")
+        .and_then(Value::as_array)
+        .ok_or("no reviewed cases")?
+    {
+        let name = review_text(item, "name")?;
+        let view = view(item)?;
+        let listed = text_list(item.get("dispositions"))
+            .filter(|entries| !entries.is_empty())
+            .ok_or_else(|| format!("{name}: no dispositions"))?;
+        if let Some(id) = listed
+            .iter()
+            .find(|id| !dispositions.iter().any(|known| known.id == **id))
+        {
+            return Err(format!("{name}: unknown disposition {id}"));
+        }
+        let pin = DifferencePin::read(item, name)?;
+        if unique && reviewed.iter().any(|case| case.name == name) {
+            return Err(format!("{name} is reviewed twice"));
+        }
+        reviewed.push(ReviewedCase {
+            name: name.to_owned(),
+            sha256: review_text(item, "sha256")?.to_owned(),
+            view,
+            dispositions: listed,
+            pin,
+        });
+    }
+    Ok(reviewed)
+}
+
+fn review_text<'a>(item: &'a Value, key: &str) -> Result<&'a str, String> {
+    item.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("reviewed case without {key}"))
+}
+
+pub(super) fn scope_fields<Packets>(
+    value: &Value,
+    id: &str,
+    fields: &[&str],
+    other: &[&str],
+    parse_packets: impl Fn(&str) -> Option<Packets>,
+) -> Result<(Vec<String>, Packets), String> {
+    let selected = text_list(value.get("fields"))
+        .filter(|f| !f.is_empty())
+        .ok_or_else(|| format!("{id}: scope.fields"))?;
+    if let Some(field) = selected
+        .iter()
+        .find(|f| !fields.contains(&f.as_str()) && !other.contains(&f.as_str()))
+    {
+        return Err(format!("{id}: unknown field {field}"));
+    }
+    let packets = value
+        .get("packets")
+        .and_then(Value::as_str)
+        .and_then(parse_packets)
+        .ok_or_else(|| format!("{id}: scope.packets"))?;
+    Ok((selected, packets))
 }
 
 /// The canonical text a difference list is hashed by: its rows without dispositions.
@@ -407,8 +510,7 @@ impl Rules {
     pub fn load(root: &Path) -> Result<Rules, String> {
         let rules = root.join(RULES);
         let differences = root.join(DIFFERENCES);
-        Rules::parse(&json::read(&rules)?, &json::read(&differences)?)
-            .map_err(|e| format!("{} / {}: {e}", rules.display(), differences.display()))
+        load_rules(&rules, &differences, Self::parse)
     }
 
     fn parse(document: &Value, differences: &Value) -> Result<Rules, String> {
@@ -463,70 +565,29 @@ impl Rules {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut dispositions = Vec::new();
-        for item in document
-            .get("dispositions")
-            .and_then(Value::as_array)
-            .ok_or("no dispositions")?
-        {
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or("disposition id")?;
-            if item
-                .get("reason")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            {
-                return Err(format!("disposition {id} has no reason"));
-            }
-            if item
-                .get("clause")
-                .and_then(Value::as_str)
-                .is_none_or(|clause| clause.trim().is_empty() || clause.contains('\n'))
-            {
-                return Err(format!("disposition {id} needs a one-line clause"));
-            }
-            dispositions.push(Disposition {
-                id: id.to_owned(),
-                scopes: scopes(item.get("scope"), id)?,
-            });
-        }
-        if differences.get("schema").and_then(Value::as_str) != Some(DIFFERENCES_SCHEMA) {
-            return Err(format!("differences schema is not {DIFFERENCES_SCHEMA}"));
-        }
-        let mut reviewed = Vec::new();
-        for item in differences
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("no reviewed cases")?
-        {
-            let field = |key: &str| {
-                item.get(key)
+        let dispositions = disposition_list(
+            document,
+            |item, id| {
+                if item
+                    .get("clause")
                     .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("reviewed case without {key}"))
-            };
-            let (sha, name) = (field("sha256")?, field("name")?);
-            let view = View::parse(&field("view")?).ok_or("reviewed case with unknown view")?;
-            let listed = text_list(item.get("dispositions"))
-                .filter(|d| !d.is_empty())
-                .ok_or_else(|| format!("{name}: no dispositions"))?;
-            if let Some(id) = listed
-                .iter()
-                .find(|d| !dispositions.iter().any(|known| known.id == **d))
-            {
-                return Err(format!("{name}: unknown disposition {id}"));
-            }
-            let pin = DifferencePin::read(item, &name)?;
-            reviewed.push(Reviewed {
-                sha256: sha,
-                name,
-                view,
-                dispositions: listed,
-                pin,
-            });
-        }
+                    .is_none_or(|clause| clause.trim().is_empty() || clause.contains('\n'))
+                {
+                    return Err(format!("disposition {id} needs a one-line clause"));
+                }
+                scopes(item.get("scope"), id)
+            },
+            false,
+        )?;
+        let reviewed = review_list(
+            differences,
+            &dispositions,
+            |item| {
+                View::parse(review_text(item, "view")?)
+                    .ok_or("reviewed case with unknown view".into())
+            },
+            false,
+        )?;
         Ok(Rules {
             formats,
             dispositions,
@@ -746,7 +807,7 @@ impl SeekCase {
 /// One packet's compared fields, `None` where absent.
 type Fields = [Option<i128>; 7];
 /// A time base as numerator and denominator.
-type Ratio = (i128, i128);
+pub(super) type Ratio = (i128, i128);
 
 const SIZE: usize = 0;
 const POSITION: usize = 1;
@@ -797,7 +858,7 @@ struct Reference {
     stderr: String,
 }
 
-fn entry<T>(streams: &mut Vec<(i128, Vec<T>)>, index: i128) -> &mut Vec<T> {
+pub(super) fn entry<T>(streams: &mut Vec<(i128, Vec<T>)>, index: i128) -> &mut Vec<T> {
     if let Some(at) = streams.iter().position(|(i, _)| *i == index) {
         return &mut streams[at].1;
     }
@@ -805,20 +866,20 @@ fn entry<T>(streams: &mut Vec<(i128, Vec<T>)>, index: i128) -> &mut Vec<T> {
     &mut streams.last_mut().expect("pushed").1
 }
 
-fn packets_of<T>(streams: &[(i128, Vec<T>)], index: i128) -> &[T] {
+pub(super) fn packets_of<T>(streams: &[(i128, Vec<T>)], index: i128) -> &[T] {
     streams
         .iter()
         .find(|(s, _)| *s == index)
         .map_or(&[], |(_, p)| p)
 }
 
-fn int(value: Option<&Value>) -> Option<i128> {
+pub(super) fn int(value: Option<&Value>) -> Option<i128> {
     value
         .filter(|v| !matches!(v, Value::Null))
         .and_then(python::int)
 }
 
-fn ratio(text: &str) -> Option<Ratio> {
+pub(super) fn ratio(text: &str) -> Option<Ratio> {
     let (n, d) = text.split_once('/')?;
     Some((n.parse().ok()?, d.parse().ok()?)).filter(|&(n, d)| n > 0 && d > 0)
 }

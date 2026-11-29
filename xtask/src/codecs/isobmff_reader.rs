@@ -21,8 +21,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::readers::{
-    Attribution, COLUMNS, DIFFERENCES_SCHEMA, Difference, DifferencePin, Key, ObservedDifferences,
-    Pair, align, attribute_differences, differences_text,
+    Attribution, COLUMNS, DIFFERENCES_SCHEMA, Difference, Key, NamedDisposition,
+    ObservedDifferences, Pair, Ratio, ReviewedCase, align, attribute_differences, differences_text,
+    disposition_list, entry, int, load_rules, packets_of as stream_packets, ratio, review_list,
+    scope_fields, text_list,
 };
 use crate::json::{self, Value};
 use crate::process::{Stop, run_text};
@@ -219,20 +221,8 @@ struct Scope {
     seeks: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Disposition {
-    id: String,
-    scopes: Vec<Scope>,
-}
-
-/// The reviewed differences of one case.
-#[derive(Clone, Debug, PartialEq)]
-struct Reviewed {
-    name: String,
-    sha256: String,
-    dispositions: Vec<String>,
-    pin: DifferencePin,
-}
+type Disposition = NamedDisposition<Scope>;
+type Reviewed = ReviewedCase<()>;
 
 /// `rules.json` and `differences.json`.
 #[derive(Clone, Debug, PartialEq)]
@@ -243,29 +233,8 @@ pub struct Rules {
     reviewed: Vec<Reviewed>,
 }
 
-fn text_list(value: Option<&Value>) -> Option<Vec<String>> {
-    value?
-        .as_array()?
-        .iter()
-        .map(|v| v.as_str().map(str::to_owned))
-        .collect()
-}
-
 fn scope(value: &Value, id: &str) -> Result<Scope, String> {
-    let fields = text_list(value.get("fields"))
-        .filter(|f| !f.is_empty())
-        .ok_or_else(|| format!("{id}: scope.fields"))?;
-    if let Some(field) = fields
-        .iter()
-        .find(|f| field_index(f).is_none() && !OTHER.contains(&f.as_str()))
-    {
-        return Err(format!("{id}: unknown field {field}"));
-    }
-    let packets = value
-        .get("packets")
-        .and_then(Value::as_str)
-        .and_then(Packets::parse)
-        .ok_or_else(|| format!("{id}: scope.packets"))?;
+    let (fields, packets) = scope_fields(value, id, &FIELDS, &OTHER, Packets::parse)?;
     let reference = match (value.get("reference"), value.get("candidate")) {
         (_, Some(texts)) => Relation::Candidate(
             text_list(Some(texts))
@@ -295,8 +264,7 @@ impl Rules {
     pub fn load(root: &Path) -> Result<Rules, String> {
         let rules = root.join(FEATURE).join("rules.json");
         let differences = root.join(FEATURE).join("differences.json");
-        Rules::parse(&json::read(&rules)?, &json::read(&differences)?)
-            .map_err(|e| format!("{} / {}: {e}", rules.display(), differences.display()))
+        load_rules(&rules, &differences, Self::parse)
     }
 
     fn parse(document: &Value, differences: &Value) -> Result<Rules, String> {
@@ -310,74 +278,17 @@ impl Rules {
             .iter()
             .map(|f| field_index(f).ok_or_else(|| format!("compare: unknown field {f}")))
             .collect::<Result<Vec<_>, String>>()?;
-        let mut dispositions = Vec::new();
-        for item in document
-            .get("dispositions")
-            .and_then(Value::as_array)
-            .ok_or("no dispositions")?
-        {
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or("disposition id")?;
-            if item
-                .get("reason")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            {
-                return Err(format!("disposition {id} has no reason"));
-            }
-            let scopes = match item.get("scope") {
-                Some(Value::Array(items)) if !items.is_empty() => items
-                    .iter()
-                    .map(|s| scope(s, id))
-                    .collect::<Result<Vec<_>, String>>()?,
-                _ => return Err(format!("disposition {id} has no scope")),
-            };
-            if dispositions.iter().any(|d: &Disposition| d.id == id) {
-                return Err(format!("disposition {id} is listed twice"));
-            }
-            dispositions.push(Disposition {
-                id: id.to_owned(),
-                scopes,
-            });
-        }
-        if differences.get("schema").and_then(Value::as_str) != Some(DIFFERENCES_SCHEMA) {
-            return Err(format!("differences schema is not {DIFFERENCES_SCHEMA}"));
-        }
-        let mut reviewed = Vec::new();
-        for item in differences
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("no reviewed cases")?
-        {
-            let field = |key: &str| {
-                item.get(key)
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("reviewed case without {key}"))
-            };
-            let name = field("name")?;
-            let listed = text_list(item.get("dispositions"))
-                .filter(|d| !d.is_empty())
-                .ok_or_else(|| format!("{name}: no dispositions"))?;
-            if let Some(id) = listed
-                .iter()
-                .find(|d| !dispositions.iter().any(|known| known.id == **d))
-            {
-                return Err(format!("{name}: unknown disposition {id}"));
-            }
-            let pin = DifferencePin::read(item, &name)?;
-            if reviewed.iter().any(|r: &Reviewed| r.name == name) {
-                return Err(format!("{name} is reviewed twice"));
-            }
-            reviewed.push(Reviewed {
-                name,
-                sha256: field("sha256")?,
-                dispositions: listed,
-                pin,
-            });
-        }
+        let dispositions = disposition_list(
+            document,
+            |item, id| match item.get("scope") {
+                Some(Value::Array(items)) if !items.is_empty() => {
+                    items.iter().map(|item| scope(item, id)).collect()
+                }
+                _ => Err(format!("disposition {id} has no scope")),
+            },
+            true,
+        )?;
+        let reviewed = review_list(differences, &dispositions, |_| Ok(()), true)?;
         Ok(Rules {
             ffprobe_options,
             compare,
@@ -385,12 +296,6 @@ impl Rules {
             reviewed,
         })
     }
-}
-
-fn int(value: Option<&Value>) -> Option<i128> {
-    value
-        .filter(|v| !matches!(v, Value::Null))
-        .and_then(python::int)
 }
 
 /// One packet's fields, `Null` where absent; times in FFmpeg's stream time base.
@@ -406,26 +311,11 @@ struct Reading {
 }
 
 fn packets_of(reading: &Reading, track: i128) -> &[(usize, Fields)] {
-    reading
-        .streams
-        .iter()
-        .find(|(t, _)| *t == track)
-        .map_or(&[], |(_, p)| p)
+    stream_packets(&reading.streams, track)
 }
 
 fn push(reading: &mut Reading, track: i128, at: usize, fields: Fields) {
-    match reading.streams.iter_mut().find(|(t, _)| *t == track) {
-        Some((_, packets)) => packets.push((at, fields)),
-        None => reading.streams.push((track, vec![(at, fields)])),
-    }
-}
-
-/// A time base as numerator and denominator.
-type Ratio = (i128, i128);
-
-fn ratio(text: &str) -> Option<Ratio> {
-    let (n, d) = text.split_once('/')?;
-    Some((n.parse().ok()?, d.parse().ok()?)).filter(|&(n, d)| n > 0 && d > 0)
+    entry(&mut reading.streams, track).push((at, fields));
 }
 
 /// `ticks` of base `from` in base `to`: an integer where exact, else the fraction.
