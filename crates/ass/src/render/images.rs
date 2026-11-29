@@ -48,12 +48,14 @@ impl Change {
         if previous.len() != current.len() {
             return Self::Content;
         }
-        previous
-            .iter()
-            .zip(current)
-            .map(|(a, b)| a.compare(b))
-            .max()
-            .unwrap_or(Self::None)
+        let mut change = Self::None;
+        for (a, b) in previous.iter().zip(current) {
+            change = change.max(a.compare(b));
+            if change == Self::Content {
+                break;
+            }
+        }
+        change
     }
 }
 
