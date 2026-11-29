@@ -118,7 +118,7 @@ impl Reader {
         if self.incomplete {
             return await_logical_end(self.input.input(), work, cancel);
         }
-        let validation = if let Some(validation) = &mut self.validation {
+        let mut validation = if let Some(validation) = self.validation.take() {
             validation
         } else {
             let size = self.pes_bytes;
@@ -131,29 +131,29 @@ impl Reader {
                 Step::End(end) => return Ok(Step::End(end)),
                 Step::Backpressure(never) => match never {},
             };
-            self.validation.insert(Validation {
+            Validation {
                 offset: frame.header.frame_bytes,
                 frame,
                 remaining: self.extensions,
                 crc: None,
-            })
+            }
         };
         match validation.check(self.input.maximum(), work, cancel) {
-            Ok(false) => return Ok(Step::Yield),
+            Ok(false) => {
+                self.validation = Some(validation);
+                return Ok(Step::Yield);
+            }
             Err(Error::Truncated) => {
-                self.validation = None;
                 self.incomplete = true;
                 return await_logical_end(self.input.input(), work, cancel);
             }
-            result => {
-                result?;
+            Err(error) => {
+                self.validation = Some(validation);
+                return Err(error);
             }
+            Ok(true) => (),
         }
-        let frame = self
-            .validation
-            .take()
-            .ok_or(Error::Invalid("validated DTS-HD PES"))?
-            .frame;
+        let frame = validation.frame;
         Ok(Step::Ready(DtsAudioFrame {
             core_bytes: frame.header.frame_bytes,
             bytes: frame.bytes,
@@ -319,7 +319,7 @@ impl ExtensionReader {
             })
         };
         let bytes = batch.frame.bytes.as_ref();
-        let pending = if let Some(pending) = &mut batch.current {
+        let mut pending = if let Some(pending) = batch.current.take() {
             pending
         } else {
             if cancel.load(Ordering::Relaxed) {
@@ -329,7 +329,7 @@ impl ExtensionReader {
                 return Ok(Step::Yield);
             }
             match next_extension(bytes, batch.cursor, self.input.maximum(), self.extensions) {
-                Ok(pending) => batch.current.insert(pending),
+                Ok(pending) => pending,
                 Err(Error::Truncated) => {
                     self.batch = None;
                     self.incomplete = true;
@@ -339,23 +339,25 @@ impl ExtensionReader {
             }
         };
         match pending.check(bytes, self.input.maximum(), work, cancel) {
-            Ok(false) => return Ok(Step::Yield),
+            Ok(false) => {
+                batch.current = Some(pending);
+                return Ok(Step::Yield);
+            }
             Err(Error::Truncated) => {
                 self.batch = None;
                 self.incomplete = true;
                 return await_logical_end(self.input.input(), work, cancel);
             }
-            result => {
-                result?;
+            Err(error) => {
+                batch.current = Some(pending);
+                return Err(error);
             }
+            Ok(true) => (),
         }
         if self.extensions.count_ones() > 1 && pending.end != bytes.len() {
+            batch.current = Some(pending);
             return Err(Error::Invalid("DTS-HD PES access unit extent"));
         }
-        let pending = batch
-            .current
-            .take()
-            .ok_or(Error::Invalid("validated extension header"))?;
         self.duration = pending.duration.or(self.duration);
         let unit = DtsExtensionFrame {
             bytes: batch.frame.bytes.slice(batch.cursor..pending.end)?,
