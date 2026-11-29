@@ -777,23 +777,23 @@ impl<S: Source> Player<S> {
         if work.remaining() == 0 {
             return Ok(false);
         }
-        if next.is_none() {
-            return Err(Error::Invalid("next source owner missing"));
-        }
-        if !work.try_charge(1) {
-            return Ok(false);
-        }
-        self.engine
+        let source = next
+            .take()
+            .ok_or(Error::Invalid("next source owner missing"))?;
+        work.try_charge(1);
+        let result = self
+            .engine
             .as_mut()
-            .ok_or(Error::Closed)?
-            .continue_entity(id, caps, discontinuity)?;
+            .ok_or(Error::Closed)
+            .and_then(|engine| engine.continue_entity(id, caps, discontinuity));
+        if let Err(error) = result {
+            *next = Some(source);
+            return Err(error);
+        }
         if let Some(mut old) = self.source.take() {
             old.close();
         }
-        self.source = Some(SourceOwner::new(
-            next.take()
-                .ok_or(Error::Invalid("next source owner missing"))?,
-        ));
+        self.source = Some(SourceOwner::new(source));
         self.request = None;
         Ok(true)
     }
