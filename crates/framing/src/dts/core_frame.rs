@@ -390,10 +390,6 @@ enum Frame {
         buffer: BudgetVec<u8>,
         step: BodyStep,
     },
-    Ready {
-        header: DtsCoreHeader,
-        bytes: Bytes,
-    },
     /// The extension's size prefix was checked. Skip these remaining bytes.
     ExtensionBody(usize),
     /// The source ended after the last frame.
@@ -408,8 +404,10 @@ enum BodyStep {
         source: CopySource,
         copied: usize,
     },
-    /// The frame's bytes are complete.
-    Freeze,
+    /// Charge completion after the last byte is copied.
+    Complete,
+    /// Freeze the completed bytes and return the frame.
+    Publish,
 }
 
 enum CopySource {
@@ -628,7 +626,7 @@ impl DtsCoreFrameReader {
                             .checked_sub(buffer.len())
                             .ok_or(Error::Overflow)?;
                         if remaining == 0 {
-                            *step = BodyStep::Freeze;
+                            *step = BodyStep::Complete;
                             continue;
                         }
                         match self.input.cursor()?.read_span(
@@ -650,25 +648,18 @@ impl DtsCoreFrameReader {
                             Step::End(_) => return Err(Error::Truncated),
                         }
                     }
-                    BodyStep::Freeze => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                    BodyStep::Complete => {
+                        work.take(1);
+                        *step = BodyStep::Publish;
+                    }
+                    BodyStep::Publish => {
+                        work.take(1);
                         let header = *header;
                         let bytes = freeze_whole(buffer)?;
-                        self.frame = Frame::Ready { header, bytes };
+                        self.frame = Frame::Header(HeaderPart::Sync);
+                        return self.publish(header, bytes);
                     }
                 },
-                // Publishing in the freeze arm raised the core-frame comparison total by 0.53%.
-                Frame::Ready { header, bytes } => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    let header = *header;
-                    let bytes = bytes.clone();
-                    self.frame = Frame::Header(HeaderPart::Sync);
-                    return self.publish(header, bytes);
-                }
                 Frame::ExtensionBody(remaining) => {
                     match self.input.cursor()?.read_discard(
                         (*remaining).min(MAXIMUM_COPY),
@@ -801,10 +792,7 @@ impl DtsCoreFrameReader {
         })
     }
     fn publish(&mut self, header: DtsCoreHeader, bytes: Bytes) -> Result<Step<DtsCoreFrame>> {
-        // Making this extent check debug-only raised the core-frame comparison total by 0.09%.
-        if bytes.len() != header.frame_bytes {
-            return Err(Error::Invalid("DTS output/envelope size disagreement"));
-        }
+        debug_assert_eq!(bytes.len(), header.frame_bytes);
         let facts = DtsCoreFrameFacts {
             source: self.input.source(),
             generation: self.input.generation(),
