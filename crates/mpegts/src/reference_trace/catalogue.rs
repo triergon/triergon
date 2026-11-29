@@ -883,27 +883,12 @@ impl Catalogue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stream::TransportStream;
+    use crate::stream::test_source::new_source;
     use triergon_core::{InputWindow, SourceCapabilities, Step};
     fn fixture(budget: &Budget) -> (PatTable, MediaEntityEnd, InputCursor) {
         let data = include_bytes!("../../tests/data/ts188-basic.ts");
-        let mut input = InputCursor::new(
-            budget,
-            SourceId(1),
-            SourceCapabilities {
-                length: Some(data.len() as u64),
-                random_access: false,
-            },
-            4096,
-        )
-        .unwrap();
-        let mut demux = TransportStream::new(
-            budget.clone(),
-            PacketFormat::Ts188,
-            ParseLimits::default(),
-            1,
-        )
-        .unwrap();
+        let (mut demux, mut input) =
+            new_source(budget, PacketFormat::Ts188, Some(data.len() as u64));
         let cancel = AtomicBool::new(false);
         let mut pat = None;
         for _ in 0..10000 {
@@ -946,6 +931,14 @@ mod tests {
         }
         panic!("bounded fixture parser did not finish")
     }
+    fn observe(view: &mut Catalogue, pat: PatTable) -> Result<bool> {
+        view.observe(
+            &TraceEvent::Pat(pat),
+            &mut WorkBudget::new(4096),
+            &AtomicBool::new(false),
+        )
+    }
+
     #[test]
     fn empty_work_is_retryable_without_mutation() {
         let b = Budget::new(1024 * 1024).unwrap();
@@ -990,14 +983,7 @@ mod tests {
         let (pat, _, _) = fixture(&b);
         let mut view =
             Catalogue::new(Budget::new(1024 * 1024).unwrap(), ParseLimits::default(), 1).unwrap();
-        assert_eq!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            ),
-            Err(Error::ForeignPool)
-        );
+        assert_eq!(observe(&mut view, pat), Err(Error::ForeignPool));
         assert!(view.evidence().is_empty());
     }
     #[test]
@@ -1006,14 +992,7 @@ mod tests {
         let (mut pat, _, _) = fixture(&b);
         pat.programs.as_mut_slice()[0].pid += 1;
         let mut view = Catalogue::new(b, ParseLimits::default(), 1).unwrap();
-        assert!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            )
-            .is_err()
-        );
+        assert!(observe(&mut view, pat).is_err());
         assert!(view.fault().is_some());
         assert!(view.programs().is_empty());
     }
@@ -1023,14 +1002,7 @@ mod tests {
         let (mut pat, end, input) = fixture(&b);
         pat.source_ranges.as_mut_slice()[0].range.offset = end.location().offset + 1;
         let mut view = Catalogue::new(b, ParseLimits::default(), 1).unwrap();
-        assert!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            )
-            .unwrap()
-        );
+        assert!(observe(&mut view, pat).unwrap());
         assert!(view.finish(&end, &input).is_err());
         assert!(!view.is_ended());
     }
@@ -1049,14 +1021,7 @@ mod tests {
         )
         .unwrap();
         let mut view = Catalogue::new(b, ParseLimits::default(), 1).unwrap();
-        assert!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            )
-            .unwrap()
-        );
+        assert!(observe(&mut view, pat).unwrap());
         assert!(view.finish(&end, &input).is_err());
         assert!(!view.is_ended());
     }
@@ -1067,14 +1032,7 @@ mod tests {
         let before = b.used();
         let held = b.reserve(b.available() - 16).unwrap();
         let mut view = Catalogue::new(b.clone(), ParseLimits::default(), 1).unwrap();
-        assert!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            )
-            .is_err()
-        );
+        assert!(observe(&mut view, pat).is_err());
         assert!(view.fault().is_some());
         drop(view);
         drop(held);
