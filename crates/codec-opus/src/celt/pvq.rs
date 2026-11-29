@@ -124,17 +124,16 @@ fn decode_pulses(rc: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) -> i32 {
 /// One pass of the spreading rotation over pairs `stride` apart, forwards then backwards.
 fn rotate_pairs(x: &mut [f32], stride: usize, c: f32, s: f32) {
     let len = x.len();
-    for i in 0..len - stride {
+    let mut rotate = |i: usize| {
         let (x1, x2) = (x[i], x[i + stride]);
         x[i + stride] = c * x2 + s * x1;
         x[i] = c * x1 - s * x2;
+    };
+    for i in 0..len - stride {
+        rotate(i);
     }
-    if len > 2 * stride {
-        for i in (0..len - 2 * stride).rev() {
-            let (x1, x2) = (x[i], x[i + stride]);
-            x[i + stride] = c * x2 + s * x1;
-            x[i] = c * x1 - s * x2;
-        }
+    for i in (0..len.saturating_sub(2 * stride)).rev() {
+        rotate(i);
     }
 }
 
