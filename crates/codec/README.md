@@ -9,6 +9,9 @@ budgets, and [triergon-pixel](../pixel/README.md), whose picture views (`Picture
 `Plane`, `Colour`) it re-exports. It contains no decoder; sessions and workers drive the
 nine decoders only through these traits.
 
+`VideoCodec` is the AVC/HEVC identity that the framing readers use. Both
+`AudioCodec` and `VideoCodec` convert directly to a container's `CodecId`.
+
 Use `AudioCodec::try_from` or `VideoCodec::try_from` to select an available
 software codec from a container's `CodecId`. Unknown or unsupported IDs
 return `Error::Unsupported`.

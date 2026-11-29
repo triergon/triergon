@@ -1,4 +1,4 @@
-use triergon_core::{Error, Result};
+use triergon_core::{Error, Result, container::CodecId};
 
 /// The coding standard of a NAL unit stream, which fixes its header layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,12 +10,36 @@ pub enum Codec {
 }
 
 impl Codec {
+    /// H.264 / AVC, as named by the decoder selection API.
+    pub const H264: Self = Self::Avc;
+
     /// Bytes of the fixed NAL unit header: 1 for H.264, 2 for H.265. A NAL unit
     /// is at least this long.
     pub const fn minimum_header_bytes(self) -> usize {
         match self {
             Self::Avc => 1,
             Self::Hevc => 2,
+        }
+    }
+}
+
+impl From<Codec> for CodecId {
+    fn from(codec: Codec) -> Self {
+        match codec {
+            Codec::Avc => Self::H264,
+            Codec::Hevc => Self::Hevc,
+        }
+    }
+}
+
+impl TryFrom<CodecId> for Codec {
+    type Error = Error;
+
+    fn try_from(codec: CodecId) -> Result<Self> {
+        match codec {
+            CodecId::H264 => Ok(Self::Avc),
+            CodecId::Hevc => Ok(Self::Hevc),
+            _ => Err(Error::Unsupported("track codec")),
         }
     }
 }

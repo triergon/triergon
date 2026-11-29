@@ -9,6 +9,7 @@ use crate::{
     pmt::select_pid,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::container::CodecId;
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Budget, BudgetVec, Error, InputCursor, Result, WorkBudget};
 use triergon_mpegts::psi::{ElementaryStream, ProgramMap, stream_type};
@@ -253,14 +254,8 @@ pub struct HlsSegmentReader<S: Source> {
     inner: SegmentReader<S, AvcTsAccessUnit, HlsAacFrame>,
 }
 
-/// The video codec of a media segment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HlsVideoCodec {
-    /// H.264, stream type 0x1b.
-    Avc,
-    /// H.265, stream type 0x24.
-    Hevc,
-}
+/// The AVC or HEVC coding standard of a media segment.
+pub use triergon_framing::nal::Codec as HlsVideoCodec;
 
 /// The audio codec of a media segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +266,16 @@ pub enum HlsAudioCodec {
     Ac3,
     /// E-AC-3.
     Eac3,
+}
+
+impl From<HlsAudioCodec> for CodecId {
+    fn from(codec: HlsAudioCodec) -> Self {
+        match codec {
+            HlsAudioCodec::Aac => Self::Aac,
+            HlsAudioCodec::Ac3 => Self::Ac3,
+            HlsAudioCodec::Eac3 => Self::Eac3,
+        }
+    }
 }
 
 /// The negotiated codecs for one independent segment. A supplied audio codec

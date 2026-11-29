@@ -27,7 +27,7 @@ mod isobmff_packets;
 pub mod packets;
 
 use std::io::Write;
-use triergon::framing::{compat::nal::AccessUnitSplitter, nal::Codec};
+use triergon::framing::compat::nal::AccessUnitSplitter;
 use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open};
 use triergon_codec::{AudioDecoder, AudioFrame, Decoded, VideoDecoder};
 use triergon_harness_protocol::interleaved::InterleavedDigest;
@@ -96,11 +96,7 @@ fn video(codec: VideoCodec, data: &[u8], out: &mut Output) {
     };
     let mut scaler = Scaler::default();
     let mut rgba = vec![0_u8; Canvas::default().bytes()];
-    let annex_b = match codec {
-        VideoCodec::H264 => Codec::Avc,
-        VideoCodec::Hevc => Codec::Hevc,
-    };
-    for (ordinal, unit) in AccessUnitSplitter::new(annex_b, data).enumerate() {
+    for (ordinal, unit) in AccessUnitSplitter::new(codec, data).enumerate() {
         if let Err(error) = decoder.send(unit, Some(ordinal as i64)) {
             eprintln!("decode error: {}", error.0);
         }
