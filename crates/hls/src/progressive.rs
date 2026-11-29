@@ -53,14 +53,47 @@ pub enum TsProgressiveUnit {
 pub type TsProgressiveStep = crate::ReaderStep<TsProgressiveUnit>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Read,
+enum Turn {
+    Transport,
     Video,
     Audio,
-    DrainVideo,
-    DrainAudio,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drain {
+    Video,
+    Audio,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the live source and cursor stay inline"
+)]
+enum Phase<S: Source> {
+    Live {
+        transport: Transport<S, true>,
+        turn: Turn,
+    },
+    Drain(Drain),
     End,
     Failed,
+}
+
+impl<S: Source> Phase<S> {
+    fn position(&self) -> (Option<Turn>, Option<Drain>) {
+        match self {
+            Self::Live { turn, .. } => (Some(*turn), None),
+            Self::Drain(drain) => (None, Some(*drain)),
+            Self::End | Self::Failed => (None, None),
+        }
+    }
+
+    fn set_turn(&mut self, next: Turn) {
+        if let Self::Live { turn, .. } = self {
+            *turn = next;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,10 +161,8 @@ enum NextAudioTime {
 /// The input starts at byte zero and clocks stay on the source timeline.
 #[derive(Debug)]
 pub struct TsProgressiveReader<S: Source> {
-    // Carrying the transport in a reading phase with a separate turn raises gated progressive counts by 0.369%.
-    transport: Option<Transport<S, true>>,
     limits: TsProgressiveLimits,
-    phase: Phase,
+    phase: Phase<S>,
     pat: Option<PatBinding>,
     lanes: Option<ProgramLanes>,
     saw_video: bool,
@@ -160,12 +191,11 @@ impl<S: Source> TsProgressiveReader<S> {
             return Err(Error::Invalid("progressive TS requires a sequential body"));
         }
         Ok(Self {
-            transport: Some(Transport::new(
-                ProgressiveFeed::new(input, limits.transport)?,
-                source,
-            )),
+            phase: Phase::Live {
+                transport: Transport::new(ProgressiveFeed::new(input, limits.transport)?, source),
+                turn: Turn::Transport,
+            },
             limits,
-            phase: Phase::Read,
             pat: None,
             lanes: None,
             saw_video: false,
@@ -177,7 +207,10 @@ impl<S: Source> TsProgressiveReader<S> {
     /// Supply a reply for the outstanding request. Alternatively the injected
     /// source can supply it when advanced. Stale replies leave the reader live.
     pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        let result = self.transport.as_mut().ok_or(Error::Closed)?.provide(reply);
+        let Phase::Live { transport, .. } = &mut self.phase else {
+            return Err(Error::Closed);
+        };
+        let result = transport.provide(reply);
         if matches!(
             result,
             Err(Error::Transport | Error::Truncated | Error::Cancelled)
@@ -200,11 +233,11 @@ impl<S: Source> TsProgressiveReader<S> {
                 return Err(Error::Cancelled);
             }
             let remaining = work.remaining();
-            let phase = self.phase;
+            let position = self.phase.position();
             match self.step(work, cancel) {
                 Ok(TsProgressiveStep::Yield)
                     if work.remaining() != 0
-                        && (work.remaining() < remaining || self.phase != phase) =>
+                        && (work.remaining() < remaining || self.phase.position() != position) =>
                 {
                     continue;
                 }
@@ -223,7 +256,17 @@ impl<S: Source> TsProgressiveReader<S> {
         match error {
             Error::Backpressure(pressure) => Ok(TsProgressiveStep::Backpressure(pressure)),
             // A refused track while reading is terminal.
-            Error::Allocation if self.phase != Phase::Read => Err(Error::Allocation),
+            Error::Allocation
+                if !matches!(
+                    self.phase,
+                    Phase::Live {
+                        turn: Turn::Transport,
+                        ..
+                    }
+                ) =>
+            {
+                Err(Error::Allocation)
+            }
             error => {
                 self.fail();
                 Err(error)
@@ -232,29 +275,32 @@ impl<S: Source> TsProgressiveReader<S> {
     }
 
     fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TsProgressiveStep> {
-        match self.phase {
-            Phase::Read => {
-                let transport = self.transport.as_mut().ok_or(Error::Closed)?;
-                match transport.poll(work, cancel, self.limits.transport.pes_bytes)? {
-                    TransportStep::Event => {
-                        let event = transport
-                            .pending
-                            .take()
-                            .ok_or(Error::Invalid("missing TS feed event"))?;
-                        self.on_event(event)?;
-                    }
-                    TransportStep::NeedInput => {
-                        let request = transport
-                            .request
-                            .clone()
-                            .ok_or(Error::Invalid("missing TS input request"))?;
-                        return Ok(TsProgressiveStep::NeedInput(request));
-                    }
-                    TransportStep::End => self.end_transport()?,
-                    TransportStep::Yield => {}
+        match &mut self.phase {
+            Phase::Live {
+                transport,
+                turn: Turn::Transport,
+            } => match transport.poll(work, cancel, self.limits.transport.pes_bytes)? {
+                TransportStep::Event => {
+                    let event = transport
+                        .pending
+                        .take()
+                        .ok_or(Error::Invalid("missing TS feed event"))?;
+                    self.on_event(event)?;
                 }
+                TransportStep::NeedInput => {
+                    let request = transport
+                        .request
+                        .clone()
+                        .ok_or(Error::Invalid("missing TS input request"))?;
+                    return Ok(TsProgressiveStep::NeedInput(request));
+                }
+                TransportStep::End => self.end_transport()?,
+                TransportStep::Yield => {}
+            },
+            Phase::Live {
+                turn: Turn::Video, ..
             }
-            Phase::Video | Phase::DrainVideo => {
+            | Phase::Drain(Drain::Video) => {
                 let video = self
                     .lanes
                     .as_mut()
@@ -269,16 +315,20 @@ impl<S: Source> TsProgressiveReader<S> {
                         return Ok(TsProgressiveStep::Ready(TsProgressiveUnit::Video(unit)));
                     }
                     AssemblyStep::Yield => {}
-                    AssemblyStep::NeedPayload if self.phase == Phase::Video => {
+                    AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
                         let lists = video.take_spent();
                         self.reuse_pes_lists(|tracks| tracks.video, lists);
-                        self.phase = Phase::Read;
                     }
-                    AssemblyStep::Finished if self.phase == Phase::DrainVideo => self.end_video(),
+                    AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
+                        self.end_video()
+                    }
                     _ => return Err(Error::Invalid("unexpected progressive AVC state")),
                 }
             }
-            Phase::Audio | Phase::DrainAudio => {
+            Phase::Live {
+                turn: Turn::Audio, ..
+            }
+            | Phase::Drain(Drain::Audio) => {
                 let audio = self
                     .lanes
                     .as_mut()
@@ -297,12 +347,11 @@ impl<S: Source> TsProgressiveReader<S> {
                         }));
                     }
                     AssemblyStep::Yield => {}
-                    AssemblyStep::NeedPayload if self.phase == Phase::Audio => {
+                    AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
                         let lists = audio.take_spent();
                         self.reuse_pes_lists(|tracks| tracks.audio, lists);
-                        self.phase = Phase::Read;
                     }
-                    AssemblyStep::Finished if self.phase == Phase::DrainAudio => {
+                    AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
                         return self.end_audio();
                     }
                     _ => return Err(Error::Invalid("unexpected progressive AAC state")),
@@ -346,13 +395,10 @@ impl<S: Source> TsProgressiveReader<S> {
         if config.configuration_epoch != lanes.tracks.epoch {
             return Err(Error::Invalid("progressive TS configuration epoch"));
         }
-        let pool = self
-            .transport
-            .as_ref()
-            .ok_or(Error::Closed)?
-            .engine
-            .input()
-            .budget();
+        let Phase::Live { transport, .. } = &self.phase else {
+            return Err(Error::Closed);
+        };
+        let pool = transport.engine.input().budget();
         if lanes.tracks.is_video(config.track) {
             lanes.video = Some(AvcTsReader::with_startup(
                 pool,
@@ -418,7 +464,7 @@ impl<S: Source> TsProgressiveReader<S> {
             if !video.push(mailbox, clock)? {
                 return Err(Error::Invalid("progressive AVC mailbox is busy"));
             }
-            self.phase = Phase::Video;
+            self.phase.set_turn(Turn::Video);
         } else if lanes.tracks.is_audio(track) {
             let audio = lanes
                 .audio
@@ -427,7 +473,7 @@ impl<S: Source> TsProgressiveReader<S> {
             if !audio.push(mailbox, clock)? {
                 return Err(Error::Invalid("progressive AAC mailbox is busy"));
             }
-            self.phase = Phase::Audio;
+            self.phase.set_turn(Turn::Audio);
         }
         Ok(())
     }
@@ -517,8 +563,9 @@ impl<S: Source> TsProgressiveReader<S> {
     /// The observer of a track allocates nothing for its next PES when it gets
     /// back the lists of the one a reader has just consumed.
     fn reuse_pes_lists(&mut self, pid: impl Fn(&Tracks) -> u16, lists: SpentLists) {
-        if let (Some(transport), Some(lanes)) = (self.transport.as_mut(), self.lanes.as_ref()) {
+        if let (Phase::Live { transport, turn }, Some(lanes)) = (&mut self.phase, &self.lanes) {
             transport.engine.reuse_pes_lists(pid(&lanes.tracks), lists);
+            *turn = Turn::Transport;
         }
     }
 
@@ -534,11 +581,10 @@ impl<S: Source> TsProgressiveReader<S> {
     /// Retires the transport at the source's end and starts draining both readers.
     #[cold]
     fn end_transport(&mut self) -> Result<()> {
-        self.transport = None;
+        self.phase = Phase::Drain(Drain::Video);
         let lanes = self.lanes.as_mut().ok_or(Error::Truncated)?;
         lanes.video.as_mut().ok_or(Error::Truncated)?.finish();
         lanes.audio.as_mut().ok_or(Error::Truncated)?.finish();
-        self.phase = Phase::DrainVideo;
         Ok(())
     }
 
@@ -548,7 +594,7 @@ impl<S: Source> TsProgressiveReader<S> {
         if let Some(lanes) = &mut self.lanes {
             lanes.video = None;
         }
-        self.phase = Phase::DrainAudio;
+        self.phase = Phase::Drain(Drain::Audio);
     }
 
     /// Retires the drained audio reader, which ends a complete feed.
@@ -568,7 +614,6 @@ impl<S: Source> TsProgressiveReader<S> {
     #[cold]
     fn fail(&mut self) {
         self.phase = Phase::Failed;
-        self.transport = None;
         if let Some(lanes) = &mut self.lanes {
             lanes.video = None;
             lanes.audio = None;
