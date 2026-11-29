@@ -8,7 +8,7 @@ mod catalogue;
 #[path = "../../matroska/tests/support/ebml.rs"]
 mod ebml_kit;
 use std::{
-    fmt::Write as _,
+    fmt::{self, Display, Write as _},
     io::{self, Cursor, Read},
     process::ExitCode,
     sync::atomic::AtomicBool,
@@ -139,6 +139,17 @@ impl<R: Read> Read for Short<R> {
     }
 }
 
+struct JsonScalar<T>(Option<T>);
+
+impl<T: Display> Display for JsonScalar<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(value) => value.fmt(f),
+            None => f.write_str("null"),
+        }
+    }
+}
+
 /// An exact time as a JSON rational, or `null`.
 fn exact(value: Option<ExactTime>) -> String {
     value.map_or("null".into(), |t| {
@@ -216,7 +227,7 @@ fn trace_colour_source<R: Read>(d: Demuxer<R>) -> Outcome {
                 if i != 0 {
                     out.push(',');
                 }
-                out.push_str(&v.map_or("null".into(), |n| n.to_string()));
+                write!(out, "{}", JsonScalar(*v))?;
             }
             out.push_str("],\"mastering\":");
             if let Some(m) = c.mastering {
@@ -326,16 +337,13 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
             out,
             "{{\"track\":{},\"pts_ns\":{},\"dts_ns\":null,\"duration_ns\":{},\"key\":{},\"trim_start_samples\":{},\"trim_end_samples\":{},\"payload\":{}}}",
             p.track,
-            clock
-                .pts
-                .map(ExactTime::rounded_ns)
-                .transpose()?
-                .map_or("null".into(), |v| v.to_string()),
-            clock
-                .duration
-                .map(ExactTime::rounded_duration_ns)
-                .transpose()?
-                .map_or("null".into(), |v| v.to_string()),
+            JsonScalar(clock.pts.map(ExactTime::rounded_ns).transpose()?),
+            JsonScalar(
+                clock
+                    .duration
+                    .map(ExactTime::rounded_duration_ns)
+                    .transpose()?
+            ),
             p.keyframe,
             start_trim,
             end_trim,
@@ -682,7 +690,7 @@ fn seek(data: Vec<u8>, words: &[String]) -> Outcome {
         "{{\"actual_ns\":{},\"track\":{},\"pts_ns\":{},\"key\":{},\"payload\":{}}}",
         receipt.actual_ns,
         p.track,
-        p.pts_ns.map_or("null".into(), |v| v.to_string()),
+        JsonScalar(p.pts_ns),
         p.keyframe,
         quoted(&hex(&p.data))
     );

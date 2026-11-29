@@ -1,7 +1,7 @@
 //! The segment metadata as source facts (`catalogue-source`) and as the reference's
 //! catalogue of global, track, chapter and attachment dictionaries (`catalogue-`
 //! views). Only the folds of the catalogue run inside timed work.
-use crate::Error;
+use crate::{Error, JsonScalar};
 use std::{borrow::Cow, fmt::Write as _, io::Read, sync::atomic::AtomicBool};
 use triergon_harness_protocol::{
     digest::{fold, fold_bytes},
@@ -29,7 +29,7 @@ fn document(out: &mut String, d: &Document) -> Result<(), Error> {
         out,
         "{{\"kind\":{},\"source_offset\":{},\"raw\":{},\"nodes\":[",
         d.kind(),
-        d.source_offset().map_or("null".into(), |v| v.to_string()),
+        JsonScalar(d.source_offset()),
         quoted(&hex(d.raw()))
     )?;
     for (i, e) in d.elements().enumerate() {
@@ -43,24 +43,15 @@ fn document(out: &mut String, d: &Document) -> Result<(), Error> {
             e.id(),
             range.start,
             range.end,
-            e.parent()
-                .map_or("null".into(), |v| v.ordinal().to_string()),
+            JsonScalar(e.parent().map(Element::ordinal)),
             e.subtree_end(),
-            if e.is_unsigned() {
-                e.uint().map_or_else(|_| "null".into(), |n| n.to_string())
-            } else {
-                "null".into()
-            },
+            JsonScalar(e.is_unsigned().then(|| e.uint().ok()).flatten()),
             if e.is_text() {
                 e.text().map_or_else(|_| "null".into(), quoted)
             } else {
                 "null".into()
             },
-            if e.id() == DATE_UTC {
-                e.sint().map_or_else(|_| "null".into(), |n| n.to_string())
-            } else {
-                "null".into()
-            },
+            JsonScalar((e.id() == DATE_UTC).then(|| e.sint().ok()).flatten()),
             if e.id() == DURATION {
                 e.float().map_or_else(
                     |_| "null".into(),
@@ -92,7 +83,6 @@ pub fn source<R: Read>(mut d: Demuxer<R>) -> Result<(), Error> {
         if i != 0 {
             out.push(',');
         }
-        let optional = |v: Option<bool>| v.map_or("null".into(), |v| v.to_string());
         write!(
             out,
             "{{\"raw_track\":{},\"number\":{},\"uid\":{},\"name\":{},\"legacy_language\":{},\"bcp47\":{},\"effective_language\":{},\"flags\":[{},{},{},{},{},{},{},{},{}]}}",
@@ -107,11 +97,11 @@ pub fn source<R: Read>(mut d: Demuxer<R>) -> Result<(), Error> {
             t.default,
             t.forced,
             t.lacing,
-            optional(t.hearing_impaired),
-            optional(t.visual_impaired),
-            optional(t.text_descriptions),
-            optional(t.original),
-            optional(t.commentary)
+            JsonScalar(t.hearing_impaired),
+            JsonScalar(t.visual_impaired),
+            JsonScalar(t.text_descriptions),
+            JsonScalar(t.original),
+            JsonScalar(t.commentary)
         )?;
     }
     out.push_str("]}");
