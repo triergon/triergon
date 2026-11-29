@@ -154,11 +154,6 @@ impl Fft {
         Ok(Fft { len, stages, order })
     }
 
-    /// The input index each slot of the in-place buffer starts from.
-    fn order(&self) -> &[u32] {
-        &self.order
-    }
-
     /// Transform the planes `re` and `im`, already filled in [`Fft::order`].
     #[cfg(test)]
     fn transform(&self, re: &mut [f32], im: &mut [f32]) {
@@ -179,12 +174,6 @@ impl Fft {
             run_stage(re, im, first);
         }
         self.transform_after_first(re, im);
-    }
-
-    /// Whether the innermost stage is radix 4, which [`leaf4`] computes as the caller
-    /// fills the planes.
-    fn leaf_is_radix4(&self) -> bool {
-        matches!(self.stages.first(), Some(Stage::Four(_)))
     }
 
     /// Every stage after the innermost one.
@@ -518,7 +507,7 @@ impl Imdct {
             }
             Ok((re, im))
         };
-        let pre = twiddles(1.0, &mut fft.order().iter().map(|&j| j as usize))?;
+        let pre = twiddles(1.0, &mut fft.order.iter().map(|&j| j as usize))?;
         Ok(Imdct {
             dct4: Dct4 {
                 len: n,
@@ -564,11 +553,6 @@ impl Imdct {
 }
 
 impl Dct4 {
-    /// The DCT-IV of size `K = N / 2`:
-    /// `w[m] = scale * sum_k x[k] cos(π/K (m + 1/2)(k + 1/2))`.
-    ///
-    /// # Panics
-    /// If `x` or `w` is shorter than `K`.
     fn run(&mut self, x: &[f32], w: &mut [f32]) {
         let k = self.len / 2;
         // FFT input j is x[2j] + i x[K - 1 - 2j]: the first value of pair j and the
@@ -586,10 +570,10 @@ impl Dct4 {
         };
         let (re, im) = (&mut self.re[..half], &mut self.im[..half]);
         let (pre_re, pre_im) = (&self.pre.0[..half], &self.pre.1[..half]);
-        let order = &self.fft.order()[..half];
+        let order = &self.fft.order[..half];
         // Pre-twiddle straight into the FFT's digit-reversed order, computing the
         // innermost radix-4 stage on each four points before they are stored.
-        if self.fft.leaf_is_radix4() {
+        if matches!(self.fft.stages.first(), Some(Stage::Four(_))) {
             let slots = re.as_chunks_mut::<4>().0.iter_mut();
             let slots = slots.zip(im.as_chunks_mut::<4>().0.iter_mut());
             let twiddles = pre_re.as_chunks::<4>().0.iter();
@@ -688,8 +672,8 @@ mod tests {
             let fft = Fft::new(len, &budget()).unwrap();
             let input: Vec<(f32, f32)> =
                 (0..len).map(|_| (lcg(&mut seed), lcg(&mut seed))).collect();
-            let mut re: Vec<f32> = fft.order().iter().map(|&j| input[j as usize].0).collect();
-            let mut im: Vec<f32> = fft.order().iter().map(|&j| input[j as usize].1).collect();
+            let mut re: Vec<f32> = fft.order.iter().map(|&j| input[j as usize].0).collect();
+            let mut im: Vec<f32> = fft.order.iter().map(|&j| input[j as usize].1).collect();
             fft.transform(&mut re, &mut im);
             for (k, got) in re.iter().zip(&im).enumerate() {
                 let (mut want_re, mut want_im) = (0f64, 0f64);
