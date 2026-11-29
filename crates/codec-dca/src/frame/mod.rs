@@ -89,19 +89,7 @@ struct X96Rows {
 struct X96Ready<'a> {
     rows: &'a mut SubBuf,
     bank: &'a mut X96Bank,
-}
-
-impl X96Rows {
-    fn ready(&mut self, budget: &Budget) -> Result<X96Ready<'_>, Error> {
-        let bank = match &mut self.bank {
-            Some(bank) => bank,
-            slot => slot.insert(X96Bank::new(budget)?),
-        };
-        Ok(X96Ready {
-            rows: &mut self.rows,
-            bank,
-        })
-    }
+    noise: x96::Noise,
 }
 
 #[derive(Debug)]
@@ -114,6 +102,20 @@ struct X96Decoder {
 struct X96Frame<'a> {
     rows: &'a mut X96Rows,
     noise: x96::Noise,
+}
+
+impl<'a> X96Frame<'a> {
+    fn ready(self, budget: &Budget) -> Result<X96Ready<'a>, Error> {
+        let bank = match &mut self.rows.bank {
+            Some(bank) => bank,
+            slot => slot.insert(X96Bank::new(budget)?),
+        };
+        Ok(X96Ready {
+            rows: &mut self.rows.rows,
+            bank,
+            noise: self.noise,
+        })
+    }
 }
 
 /// Frame decoding state apart from the normalization buffer.
@@ -282,36 +284,23 @@ impl FrameDecoder {
         let have_x96 = x96.is_some();
         // Charge all output and synthesis storage before committing any more history.
         let planes = self.synthesis.output_layout(out, &f, xch, have_x96)?;
-        let mut x96 = x96
-            .map(|frame| {
-                frame
-                    .rows
-                    .ready(&self.budget)
-                    .map(|ready| (ready, frame.noise))
-            })
-            .transpose()?;
+        let mut x96 = x96.map(|frame| frame.ready(&self.budget)).transpose()?;
         self.synthesis.prepare_synthesis(
             &mut self.sub,
             &f,
             nslots,
             (xch && f.previous_extension != DecodedExtension::Xch).then_some(f.set.channels),
-            x96.as_mut().map(|(ready, _)| ready),
+            x96.as_mut(),
         )?;
         synthesis::postprocess_subbands(
             &mut self.sub,
             &f,
             xch,
-            x96.as_mut().map(|(ready, _)| &mut *ready.rows),
+            x96.as_mut().map(|ready| &mut *ready.rows),
         );
-        let next_noise = x96.as_ref().map(|(_, noise)| *noise);
-        self.synthesis.synthesize(
-            &self.sub,
-            out,
-            &f,
-            nslots,
-            x96.map(|(ready, _)| ready),
-            &planes.channels,
-        );
+        let next_noise = x96.as_ref().map(|ready| ready.noise);
+        self.synthesis
+            .synthesize(&self.sub, out, &f, nslots, x96, &planes.channels);
         if let Some(noise) = next_noise {
             self.x96.noise = noise;
         } else if f.config_changed {
