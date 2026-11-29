@@ -92,28 +92,23 @@ impl Assembler {
         let mut lost = gap || (!header.continued() && (self.in_progress() || self.broken));
         lost |= skips_first && !self.broken && !fresh;
 
-        if header.body_len() > self.max_packet {
-            for (range, complete) in header.pieces(page).skip(usize::from(header.continued())) {
-                if complete {
-                    self.check(range.len())?;
-                }
-            }
-        }
-
-        let count = header.pieces(page).count();
+        let check_complete = header.body_len() > self.max_packet;
         let mut first_complete = false;
         let mut next_partial = None;
         for (index, (range, complete)) in header.pieces(page).enumerate() {
             if index == 0 {
                 first_complete = complete;
+                if header.continued() {
+                    continue;
+                }
             }
-            if !complete && !(index == 0 && (continues || skips_first)) {
-                // The last piece starts a packet that continues on the next page.
-                debug_assert_eq!(index + 1, count);
+            if !complete {
                 self.check(range.len())?;
                 let mut gathered = BudgetVec::new(self.partial.budget());
                 gathered.try_extend_from_slice(&page[body + range.start..body + range.end])?;
                 next_partial = Some(gathered);
+            } else if check_complete {
+                self.check(range.len())?;
             }
         }
         let mut pieces = header.pieces(page);
