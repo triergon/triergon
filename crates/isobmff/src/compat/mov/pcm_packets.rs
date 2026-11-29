@@ -7,7 +7,6 @@ use crate::{
     Access, CursorStatus, Limits, Next, Sample,
     boxes::{BoxChildren, BoxView},
     compat::mov::{clocks::MediaClock, view::StreamView},
-    fields,
     movie::TrackHeader,
     quicktime::PcmEncoding,
     table::{
@@ -109,23 +108,10 @@ impl PcmStream {
             ));
         }
         let clock = MediaClock::from_source(header.time_base()?)?;
-        let b = header.raw_mdhd.payload();
-        let language_at = match fields::full(b)?.0 {
-            0 => 20,
-            1 => 32,
-            _ => return Err(Error::Unsupported("PCM mdhd version")),
-        };
-        let packed = fields::u16_at(b, language_at)?;
-        let mut language = [0; 3];
-        for (i, item) in language.iter_mut().enumerate() {
-            let word = (packed >> (10 - 5 * i)) & 31;
-            if !(1..=26).contains(&word) || packed & 0x8000 != 0 {
-                return Err(Error::Unsupported(
-                    "PCM media language other than a packed ISO code",
-                ));
-            }
-            *item = u8::try_from(word).map_err(|_| Error::Overflow)? + 0x60;
-        }
+        let packed = header.language_word("PCM mdhd version")?;
+        let language = crate::movie::packed_language(packed).ok_or(Error::Unsupported(
+            "PCM media language other than a packed ISO code",
+        ))?;
         let handler_name = header.iso_handler_name(
             "PCM handler with nonzero predefined or reserved fields",
             "PCM handler name terminator",

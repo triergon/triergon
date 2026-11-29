@@ -8,8 +8,7 @@ use crate::{
     Access, BuildStatus, Next, Sample,
     boxes::{BoxHeader, BoxView},
     config::{ConfigurationLimits, EntryConfiguration, codec_id},
-    fields,
-    movie::{EditList, MovieHeader, SampleDescription, TrackHeader},
+    movie::{EditList, MovieHeader, SampleDescription, TrackHeader, packed_language},
     table::SampleTable,
 };
 use forward::Forward;
@@ -37,28 +36,6 @@ pub fn media_kind(handler: &[u8; 4]) -> MediaKind {
         b"meta" | b"hint" | b"tmcd" => MediaKind::Data,
         _ => MediaKind::Unknown,
     }
-}
-
-/// The ISO 639-2/T code `mdhd` packs, or `None` for a QuickTime language code.
-fn packed_language(mdhd: &[u8]) -> Result<Option<[u8; 3]>> {
-    let (version, _) = fields::full(mdhd)?;
-    let at = match version {
-        0 => 20,
-        1 => 32,
-        _ => return Err(Error::Unsupported("clock header version")),
-    };
-    let packed = fields::u16_at(mdhd, at)?;
-    let letter = |shift: u16| {
-        let value = u8::try_from((packed >> shift) & 31).ok()?;
-        (1..=26).contains(&value).then_some(value + 0x60)
-    };
-    if packed & 0x8000 != 0 {
-        return Ok(None);
-    }
-    Ok(letter(10)
-        .zip(letter(5))
-        .zip(letter(0))
-        .map(|((a, b), c)| [a, b, c]))
 }
 
 /// Bounds of one [`Reader`], on top of the caller's memory [`Budget`](triergon_core::Budget).
@@ -719,7 +696,7 @@ fn adopt_tracks(tracks: &mut BudgetVec<Track>, sources: BudgetVec<MovieTrack>) -
         let start = source.table().cursor().position();
         let adopted = Track {
             base: source.header().time_base()?,
-            language: packed_language(source.header().raw_mdhd.payload())?,
+            language: packed_language(source.header().language_word("clock header version")?),
             entry: None,
             start,
             regular: Some(start),
@@ -954,14 +931,9 @@ mod tests {
 
     #[test]
     fn only_a_packed_iso_code_is_a_language() {
-        let mdhd = |packed: u16| {
-            let mut body = vec![0; 24];
-            body[20..22].copy_from_slice(&packed.to_be_bytes());
-            body
-        };
-        assert_eq!(packed_language(&mdhd(0x55c4)).unwrap(), Some(*b"und"));
-        assert_eq!(packed_language(&mdhd(0x15c7)).unwrap(), Some(*b"eng"));
-        assert_eq!(packed_language(&mdhd(0)).unwrap(), None);
-        assert_eq!(packed_language(&mdhd(0x8000)).unwrap(), None);
+        assert_eq!(packed_language(0x55c4), Some(*b"und"));
+        assert_eq!(packed_language(0x15c7), Some(*b"eng"));
+        assert_eq!(packed_language(0), None);
+        assert_eq!(packed_language(0x8000), None);
     }
 }

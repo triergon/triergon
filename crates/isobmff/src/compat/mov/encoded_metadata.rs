@@ -145,16 +145,11 @@ pub struct LanguageSource {
 }
 pub(crate) fn language(header: &TrackHeader, allow_unspecified: bool) -> Result<LanguageSource> {
     let b = header.raw_mdhd.payload();
-    let (version, flags) = fields::full(b)?;
+    let (_, flags) = fields::full(b)?;
     if flags != 0 {
         return Err(Error::Unsupported("encoded language header flags"));
     }
-    let at = match version {
-        0 => 20,
-        1 => 32,
-        _ => return Err(Error::Unsupported("encoded language header version")),
-    };
-    let word = fields::u16_at(b, at)?;
+    let word = header.language_word("encoded language header version")?;
     if word == 0 {
         return Ok(LanguageSource {
             raw_word: word,
@@ -169,16 +164,9 @@ pub(crate) fn language(header: &TrackHeader, allow_unspecified: bool) -> Result<
             cause: LanguageCause::QuickTimeUnspecified,
         });
     }
-    let mut demux = [0; 3];
-    for (i, byte) in demux.iter_mut().enumerate() {
-        let value = ((word >> (10 - 5 * i)) & 31) as u8;
-        if word & 0x8000 != 0 || !(1..=26).contains(&value) {
-            return Err(Error::Unsupported(
-                "encoded unadmitted legacy language code",
-            ));
-        }
-        *byte = value + b'a' - 1;
-    }
+    let demux = crate::movie::packed_language(word).ok_or(Error::Unsupported(
+        "encoded unadmitted legacy language code",
+    ))?;
     Ok(LanguageSource {
         raw_word: word,
         demux,

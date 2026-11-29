@@ -915,26 +915,14 @@ fn metadata(
             })
         })
         .transpose()?;
-    let b = header.raw_mdhd.payload();
-    let at = match fields::full(b)?.0 {
-        0 => 20,
-        1 => 32,
-        _ => return Err(Error::Unsupported("encoded media header version")),
+    let language = if let Some(source) = &metadata_source {
+        source.language.demux
+    } else {
+        let packed = header.language_word("encoded media header version")?;
+        crate::movie::packed_language(packed).ok_or(Error::Unsupported(
+            "encoded track language other than a packed ISO code",
+        ))?
     };
-    let packed = fields::u16_at(b, at)?;
-    let mut language = [0; 3];
-    for (i, v) in language.iter_mut().enumerate() {
-        let c = ((packed >> (10 - 5 * i)) & 31) as u8;
-        if metadata_source.is_none() && (!(1..=26).contains(&c) || packed & 0x8000 != 0) {
-            return Err(Error::Unsupported(
-                "encoded track language other than a packed ISO code",
-            ));
-        }
-        *v = c + 0x60;
-    }
-    if let Some(source) = &metadata_source {
-        language = source.language.demux;
-    }
     let handler_name = if let Some(source) = &metadata_source {
         if let Some(name) = &source.handler.demux {
             name.clone()

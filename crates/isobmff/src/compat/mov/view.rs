@@ -180,22 +180,9 @@ impl StreamView {
                 return Err(Error::Unsupported("codec/carriage catalogue"));
             }
         };
-        let mdhd = header.raw_mdhd.payload();
-        let (version, _) = fields::full(mdhd)?;
-        let language_at = match version {
-            0 => 20,
-            1 => 32,
-            _ => return Err(Error::Unsupported("media header version")),
-        };
-        let packed = fields::u16_at(mdhd, language_at)?;
-        let mut language = [0; 3];
-        for (i, byte) in language.iter_mut().enumerate() {
-            let value = u8::try_from((packed >> (10 - 5 * i)) & 31).map_err(|_| Error::Overflow)?;
-            if !(1..=26).contains(&value) || packed & 0x8000 != 0 {
-                return Err(Error::Unsupported("legacy/unmapped media language"));
-            }
-            *byte = value + 0x60;
-        }
+        let packed = header.language_word("media header version")?;
+        let language = crate::movie::packed_language(packed)
+            .ok_or(Error::Unsupported("legacy/unmapped media language"))?;
         let handler_name = header.iso_handler_name(
             "legacy handler catalogue",
             "unterminated handler name",

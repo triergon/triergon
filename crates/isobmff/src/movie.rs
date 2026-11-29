@@ -138,6 +138,15 @@ impl TrackHeader {
     pub fn time_base(&self) -> Result<TimeBase> {
         TimeBase::new(1, u64::from(self.timescale))
     }
+    pub(crate) fn language_word(&self, version_error: &'static str) -> Result<u16> {
+        let mdhd = self.raw_mdhd.payload();
+        let at = match fields::full(mdhd)?.0 {
+            0 => 20,
+            1 => 32,
+            _ => return Err(Error::Unsupported(version_error)),
+        };
+        fields::u16_at(mdhd, at)
+    }
     pub(crate) fn iso_handler_name(
         &self,
         reserved: &'static str,
@@ -245,6 +254,22 @@ impl TrackHeader {
 pub(crate) enum HandlerName {
     Nul,
     Pascal,
+}
+
+/// Decodes the packed ISO 639-2/T letters of an `mdhd` language word.
+pub(crate) fn packed_language(word: u16) -> Option<[u8; 3]> {
+    if word & 0x8000 != 0 {
+        return None;
+    }
+    let mut language = [0; 3];
+    for (i, letter) in language.iter_mut().enumerate() {
+        let value = ((word >> (10 - 5 * i)) & 31) as u8;
+        if !(1..=26).contains(&value) {
+            return None;
+        }
+        *letter = value + 0x60;
+    }
+    Some(language)
 }
 
 /// The fixed fields a sample entry has before its child boxes, as the caller names them
