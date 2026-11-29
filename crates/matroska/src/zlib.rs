@@ -26,6 +26,14 @@ pub struct InflateLimits {
     pub work: u64,
 }
 
+impl InflateLimits {
+    #[inline(always)]
+    fn maximum_output_bytes(self, input_bytes: usize) -> usize {
+        self.output_bytes
+            .min(input_bytes.saturating_mul(self.expansion_ratio))
+    }
+}
+
 struct Bits<'a> {
     data: &'a [u8],
     at: usize,

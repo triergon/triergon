@@ -105,10 +105,14 @@ fn raw_tracks_job_keeps_late_duplicate_and_decoded_private_limits_atomic() {
                 other => panic!("invalid Tracks published: {other:?}"),
             }
         }
-        // The private decoder may reject its output cap before the final
-        // retained-capacity check; both are explicit permanent policy failures.
         if message == "decoded private metadata" {
-            assert!(matches!(error, Some(Error::Policy(_))));
+            assert_eq!(
+                error,
+                Some(Error::Limit {
+                    requested: 3,
+                    maximum: 2,
+                })
+            );
         } else {
             assert!(matches!(error,Some(Error::Invalid(value)) if value==message));
         }

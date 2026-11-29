@@ -834,16 +834,20 @@ fn compressed_private_data_is_charged_to_the_shared_metadata_budget() {
         ));
     }
     let bytes = mkv(&[element(0x1654ae6b, &tracks), cluster(0, block(0, true))].concat());
-    assert!(matches!(
+    assert_eq!(
         BlockingReader::open(
             BlockingSource::stream(Cursor::new(bytes)),
             Limits {
                 metadata_bytes: 1024,
                 ..Limits::default()
             }
-        ),
-        Err(Error::Policy(_))
-    ));
+        )
+        .unwrap_err(),
+        Error::Limit {
+            requested: 1,
+            maximum: 0,
+        }
+    );
 }
 
 #[test]
@@ -902,16 +906,20 @@ fn laced_decompression_shares_one_decoded_block_budget() {
         cluster(0, block),
     ]
     .concat());
-    assert!(matches!(
+    assert_eq!(
         collect(
             &bytes,
             Limits {
                 block_bytes: 1024,
                 ..Limits::default()
             }
-        ),
-        Err(Error::Policy(_))
-    ));
+        )
+        .unwrap_err(),
+        Error::Limit {
+            requested: 1,
+            maximum: 0,
+        }
+    );
 }
 
 #[test]

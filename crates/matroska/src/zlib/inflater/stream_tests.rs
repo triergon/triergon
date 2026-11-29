@@ -499,7 +499,10 @@ fn corrupt_checksum_cancellation_and_permanent_limits_never_publish_partial_outp
             if corrupt {
                 Error::Invalid("Adler-32 mismatch")
             } else {
-                Error::Policy("inflated output bytes or expansion ratio")
+                Error::Limit {
+                    requested: 101,
+                    maximum: 100,
+                }
             }
         );
     }

@@ -162,8 +162,10 @@ and seeking on a non-video track.
 
 Element admission, header restoration, decoded block capacity, track parsing,
 track extensions and HDR10+ payload checks report byte excesses as
-`Error::Limit` with the requested and maximum counts. Catalogue storage,
-counts, nesting and scan work report named `Error::Policy` bounds. The pool returns
+`Error::Limit` with the requested and maximum counts. Zlib restoration also
+reports `Limit` when output exceeds the byte or expansion-ratio cap. The
+decompression work budget, catalogue storage, counts, nesting and scan work
+report named `Error::Policy` bounds. The pool returns
 `Error::Limit` for a storage request it can never grant. The reader also
 reports `Limit` when the storage it must retain and the requested allocation
 together exceed the pool limit. Both errors are

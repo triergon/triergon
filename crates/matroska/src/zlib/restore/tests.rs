@@ -52,6 +52,31 @@ const FIXED_ABC: [u8; 11] = [
     0x78, 0x01, 0x4b, 0x4c, 0x4a, 0x06, 0x00, 0x02, 0x4d, 0x01, 0x27,
 ];
 
+#[test]
+fn zlib_restoration_reports_the_effective_output_byte_limit() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let cancel = AtomicBool::new(false);
+    for (input, ratio, maximum) in [
+        (ABC.as_slice(), 1024, 2),
+        (FIXED_ABC.as_slice(), 1024, 2),
+        (ABC.as_slice(), 0, 0),
+    ] {
+        let source = SharedBytes::copy_from_slice(&pool, input).unwrap();
+        let limits = Limits {
+            decompression_ratio: ratio,
+            ..Limits::default()
+        };
+        let mut job = RestoreJob::new(source, RestorePlan::zlib(), limits, 2, &pool).unwrap();
+        assert_eq!(
+            job.step(&mut WorkBudget::new(8192), &cancel).unwrap_err(),
+            Error::Limit {
+                requested: 3,
+                maximum,
+            }
+        );
+    }
+}
+
 fn owned_bytes(graph: &dyn Storage) -> usize {
     let mut total = Budget::control_storage_bytes();
     let mut byte_owners = Vec::new();

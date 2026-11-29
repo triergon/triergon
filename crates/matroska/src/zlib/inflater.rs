@@ -483,9 +483,7 @@ impl Inflater {
         if !source.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        let limit = limits
-            .output_bytes
-            .min(source.len().saturating_mul(limits.expansion_ratio));
+        let limit = limits.maximum_output_bytes(source.len());
         let initial = source.len().saturating_mul(8).clamp(256, 8192).min(limit);
         Ok(Self {
             source,
@@ -526,8 +524,9 @@ impl Inflater {
     /// [`ParseStep::Backpressure`] when the pool cannot hold more output, then
     /// [`ParseStep::Event`] with the output once Adler-32 matches, repeated on later
     /// calls. Fails with [`Error::Invalid`] or [`Error::Truncated`] for a malformed
-    /// stream, [`Error::Unsupported`] for a preset dictionary, [`Error::Policy`] past
-    /// `limits` and [`Error::Cancelled`]; after a failure it only fails again.
+    /// stream, [`Error::Unsupported`] for a preset dictionary, [`Error::Limit`] past
+    /// the applicable byte bound, [`Error::Policy`] past the work bound, and
+    /// [`Error::Cancelled`]; after a failure it only fails again.
     pub(crate) fn step(
         &mut self,
         work: &mut WorkBudget,
@@ -552,9 +551,7 @@ impl State {
         let Some(needed) = self.output.len().checked_add(extra) else {
             return Err(Error::Overflow);
         };
-        if needed > self.limit {
-            return Err(Error::Policy("inflated output bytes or expansion ratio"));
-        }
+        crate::step::check_byte_limit(needed, self.limit)?;
         if needed > self.output.capacity() {
             return self.grow_output(needed, resume);
         }

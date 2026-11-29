@@ -262,15 +262,10 @@ impl StoredJob {
                             Error::Invalid("trailing zlib bytes")
                         });
                     }
-                    if length
-                        > self.limits.output_bytes.min(
-                            self.source
-                                .len()
-                                .saturating_mul(self.limits.expansion_ratio),
-                        )
-                    {
-                        return Err(Error::Policy("inflated output bytes or expansion ratio"));
-                    }
+                    crate::step::check_byte_limit(
+                        length,
+                        self.limits.maximum_output_bytes(self.source.len()),
+                    )?;
                     if length as u64 + 1 > self.limits.work {
                         return Err(Error::Policy("inflate work"));
                     }
