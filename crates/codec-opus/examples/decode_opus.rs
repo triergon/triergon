@@ -21,18 +21,19 @@ use triergon_codec_opus::Decoder;
 use triergon_codec_opus::compat::ffmpeg::Policy;
 
 /// The packets and final ranges of an RFC 6716 test vector.
-fn read_vector(path: &str) -> std::io::Result<Vec<(u32, Vec<u8>)>> {
-    let data = std::fs::read(path)?;
+fn vector_packets(mut rest: &[u8]) -> std::io::Result<Vec<(u32, &[u8])>> {
     let mut packets = Vec::new();
-    let mut rest = &data[..];
-    while let [a, b, c, d, r0, r1, r2, r3, ..] = *rest {
-        let len = u32::from_be_bytes([a, b, c, d]) as usize;
-        let range = u32::from_be_bytes([r0, r1, r2, r3]);
-        let packet = rest
-            .get(8..8 + len)
+    while !rest.is_empty() {
+        let [a, b, c, d, r0, r1, r2, r3, payload @ ..] = rest else {
+            return Err(std::io::Error::other("truncated test vector header"));
+        };
+        let len = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+        let range = u32::from_be_bytes([*r0, *r1, *r2, *r3]);
+        let (packet, tail) = payload
+            .split_at_checked(len)
             .ok_or_else(|| std::io::Error::other("truncated test vector"))?;
-        packets.push((range, packet.to_vec()));
-        rest = &rest[8 + len..];
+        packets.push((range, packet));
+        rest = tail;
     }
     Ok(packets)
 }
@@ -183,7 +184,8 @@ fn decode_vector(
     out: &mut Output,
     policy: Policy,
 ) -> Result<Decoder, String> {
-    let packets = read_vector(path).map_err(|e| format!("{path}: {e}"))?;
+    let data = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
+    let packets = vector_packets(&data).map_err(|error| format!("{path}: {error}"))?;
     let mut head = b"OpusHead\x01".to_vec();
     head.push(channels);
     head.extend_from_slice(&[0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]);
@@ -191,8 +193,8 @@ fn decode_vector(
         .map_err(|e| format!("configuration: {e}"))?
         .with_policy(policy);
     let mut frame = AudioFrame::default();
-    for (range, packet) in &packets {
-        out.decode(&mut decoder, &mut frame, packet, Some(*range))
+    for (range, packet) in packets {
+        out.decode(&mut decoder, &mut frame, packet, Some(range))
             .map_err(|e| e.to_string())?;
     }
     drain(&mut decoder, &mut frame, out)?;

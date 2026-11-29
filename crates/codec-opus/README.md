@@ -35,7 +35,8 @@ pool; `Decoder::new_in(opus_head, &budget)` charges a caller's `Budget` instead.
 `examples/decode_opus` decodes the first Opus track of a file read through the `triergon`
 facade (Matroska/WebM, Ogg), or an RFC 6716 `.bit` test vector (whose recorded final
 range it checks per packet), to interleaved f32le: the decoder's whole output, without
-the pre-skip or other container trims.
+the pre-skip or other container trims. It rejects a truncated packet header or payload
+before decoding the vector.
 
 The `AudioDecoder` report marks packets that contain a frame without coded data.
 
