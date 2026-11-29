@@ -291,20 +291,11 @@ fn scripts(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
     let original = paths.out.join(".research/nal-script-source");
     crate::framing_bench::generate(&original)?;
     let manifest = json::read(&paths.root.join(SCRIPTS))?;
-    let distinct = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("packet framing cases missing")?;
+    let distinct = manifest.list("cases")?;
     let mut hashes = BTreeSet::new();
     for case in distinct {
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("packet framing id missing")?;
-        let file = case
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("packet framing filename missing")?;
+        let id = case.text("id")?;
+        let file = case.text("file")?;
         let input = crate::files::read(&original.join(file))?;
         if Some(sha256::hex(&input).as_str()) != case.get("sha256").and_then(Value::as_str) {
             return Err(format!("packet framing script changed: {id}"));

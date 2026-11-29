@@ -123,11 +123,7 @@ fn rows(root: &Path, out: &Path) -> R<[Rows; 2]> {
     let mut seek = Cases::default();
     let mut source = Cases::default();
     let mut existing = BTreeMap::new();
-    for row in listing
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("seek cases absent")?
-    {
+    for row in listing.list("cases")? {
         let entry = row.get("input").ok_or("seek input absent")?;
         let input = Input {
             file: format!("{}/{}", text(entry, "directory")?, text(entry, "path")?),

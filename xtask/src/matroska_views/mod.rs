@@ -99,10 +99,7 @@ pub(crate) fn manifest(root: &Path, id: &str) -> Result<Value, String> {
     if family == 3 {
         let catalogue =
             json::read(&root.join("harness/features/matroska-segment-metadata/corpus.json"))?;
-        let catalogue = catalogue
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("missing catalogue cases")?;
+        let catalogue = catalogue.list("cases")?;
         for old in catalogue {
             let string = |key| {
                 old.get(key)

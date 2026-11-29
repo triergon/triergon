@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::fixtures::BitWriter;
 use crate::json::{self, Value};
 
-use super::blocks::{Cases, string};
+use super::blocks::Cases;
 
 pub(super) fn adts_fixtures(root: &Path, write: bool) -> Result<(), String> {
     let mut cases = Cases::new(root, "adts-sync");
@@ -15,33 +15,25 @@ pub(super) fn adts_fixtures(root: &Path, write: bool) -> Result<(), String> {
         &root.join("harness/features/aac-adts-frames/corpus.json"),
     )?
     .0;
-    let inputs = string(&framing, "directory")?;
-    for row in framing
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing AAC framing cases")?
-    {
+    let inputs = framing.text("directory")?;
+    for row in framing.list("cases")? {
         cases.pinned(
-            string(row, "id")?,
-            string(row, "profile")?,
-            &format!("{inputs}/{}", string(row, "file")?),
-            string(row, "sha256")?,
-            string(row, "rights")?,
+            row.text("id")?,
+            row.text("profile")?,
+            &format!("{inputs}/{}", row.text("file")?),
+            row.text("sha256")?,
+            row.text("rights")?,
             &[],
         );
     }
     let readers = json::read(&root.join("harness/codecs/reader-manifest.json"))?;
-    for row in readers
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("missing reader inputs")?
-    {
-        if string(row, "lane")? == "reader-aac" {
+    for row in readers.list("vectors")? {
+        if row.text("lane")? == "reader-aac" {
             cases.pinned(
-                string(row, "name")?,
+                row.text("name")?,
                 "reader-aac",
-                string(row, "path")?,
-                string(row, "sha256")?,
+                row.text("path")?,
+                row.text("sha256")?,
                 "authored-synthetic",
                 &[],
             );
@@ -91,21 +83,18 @@ fn cases<'a>(root: &'a Path, id: &'a str, write: bool) -> Result<Cases<'a>, Stri
     let mut names = BTreeSet::new();
     let workloads = json::read(&root.join("harness/codecs/workloads.json"))?;
     let copied_workloads = workloads
-        .get("workloads")
-        .and_then(Value::as_array)
-        .ok_or("missing workload inputs")?
+        .list("workloads")?
         .iter()
-        .filter(|row| string(row, "origin").is_ok_and(|origin| origin.starts_with("FATE")))
-        .filter_map(|row| string(row, "path").ok())
+        .filter(|row| {
+            row.text("origin")
+                .is_ok_and(|origin| origin.starts_with("FATE"))
+        })
+        .filter_map(|row| row.text("path").ok())
         .collect::<BTreeSet<_>>();
     let grade = json::read(&root.join("harness/codecs/correctness-manifest.json"))?;
-    for row in grade
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("missing correctness vectors")?
-    {
-        let lane = string(row, "lane")?;
-        let path = string(row, "path")?;
+    for row in grade.list("vectors")? {
+        let lane = row.text("lane")?;
+        let path = row.text("path")?;
         let selected = if id == "codec-layouts" {
             matches!(
                 lane,
@@ -131,7 +120,7 @@ fn cases<'a>(root: &'a Path, id: &'a str, write: bool) -> Result<Cases<'a>, Stri
         } else {
             &[lane]
         };
-        let mut name = format!("{lane}-{}", string(row, "name")?);
+        let mut name = format!("{lane}-{}", row.text("name")?);
         if !names.insert(name.clone()) {
             let source = path
                 .strip_prefix(".research/")
@@ -142,16 +131,12 @@ fn cases<'a>(root: &'a Path, id: &'a str, write: bool) -> Result<Cases<'a>, Stri
                 return Err(format!("duplicate audio view vector {name}"));
             }
         }
-        cases.pinned(&name, lane, path, string(row, "sha256")?, rights, args);
+        cases.pinned(&name, lane, path, row.text("sha256")?, rights, args);
     }
     if id == "codec-layouts" {
         let index = json::read(&root.join("harness/evidence/sets/codec-layout-inputs.json"))?;
-        for row in index
-            .get("files")
-            .and_then(Value::as_array)
-            .ok_or("missing layout files")?
-        {
-            let path = string(row, "path")?;
+        for row in index.list("files")? {
+            let path = row.text("path")?;
             let Some(name) = path.strip_prefix(".research/codec-layout-inputs/") else {
                 continue;
             };
@@ -160,7 +145,7 @@ fn cases<'a>(root: &'a Path, id: &'a str, write: bool) -> Result<Cases<'a>, Stri
                 &format!("wide-{name}"),
                 "wide",
                 path,
-                string(row, "sha256")?,
+                row.text("sha256")?,
                 "authored-synthetic",
                 &[lane],
             );
@@ -406,10 +391,7 @@ pub(super) fn audblk_cases(root: &Path, write: bool) -> Result<Cases<'_>, String
         &[],
     );
     let listing = json::read(&root.join("harness/codecs/correctness-manifest.json"))?;
-    let vectors = listing
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("missing correctness vectors")?;
+    let vectors = listing.list("vectors")?;
     for id in ["diatonis.ac3", "millers_crossing_4.0.ac3"] {
         let file = format!(".research/codec-derived/ac3/{id}");
         let vector = vectors
@@ -420,7 +402,7 @@ pub(super) fn audblk_cases(root: &Path, write: bool) -> Result<Cases<'_>, String
             id,
             "main-body",
             &file,
-            string(vector, "sha256")?,
+            vector.text("sha256")?,
             "fetched-not-redistributed",
             &[],
         );

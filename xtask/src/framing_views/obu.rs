@@ -135,10 +135,7 @@ fn source(root: &Path, origin: &str, pin: &str, fate: bool) -> Result<PathBuf> {
 
 pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> Result<()> {
     let recipes = json::read(&root.join(SOURCES))?;
-    let rows = recipes
-        .get("sources")
-        .and_then(Value::as_array)
-        .ok_or("no AV1 sources")?;
+    let rows = recipes.list("sources")?;
     for entry in rows {
         let text = |key| {
             entry

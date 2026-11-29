@@ -419,15 +419,8 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
             .join(TESTS)
             .join("transport/PROVENANCE.json"),
     )?;
-    for row in transport
-        .get("rows")
-        .and_then(Value::as_array)
-        .ok_or("missing transport rows")?
-    {
-        let file = row
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("missing transport file")?;
+    for row in transport.list("rows")? {
+        let file = row.text("file")?;
         let read = row
             .get("read_maximum")
             .and_then(|value| match value {

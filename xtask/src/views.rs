@@ -215,11 +215,7 @@ fn compare_inputs(
         } else {
             let directory = oracle_compare::corpus_directory(root, &contract, &listing);
             let directory = directory.as_deref().ok_or("no corpus directory")?;
-            for case in listing
-                .get("cases")
-                .and_then(Value::as_array)
-                .ok_or("manifest needs cases")?
-            {
+            for case in listing.list("cases")? {
                 if let Some(problem) = report::input_problem(
                     directory,
                     case,

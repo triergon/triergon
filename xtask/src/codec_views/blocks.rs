@@ -77,12 +77,6 @@ impl<'a> Cases<'a> {
     }
 }
 
-pub(super) fn string<'a>(row: &'a Value, field: &str) -> Result<&'a str, String> {
-    row.get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {field}"))
-}
-
 const FUNCTIONS: &[&str] = &[
     "mpeg",
     "ogg",
@@ -159,30 +153,23 @@ fn cases(root: &Path, write: bool) -> Result<Cases<'_>, String> {
     );
     let sizes = json::read(&root.join("harness/view-corpora/crc-sizes.json"))?;
     let samples = json::read(&root.join("harness/fate/samples.json"))?;
-    let sample_rows = samples
-        .get("samples")
-        .and_then(Value::as_array)
-        .ok_or("missing FATE samples")?;
+    let sample_rows = samples.list("samples")?;
     for (set, profile) in [
         ("codec-derived-streams", "codec"),
         ("ogg-reader-inputs", "ogg"),
     ] {
         let index = json::read(&root.join(format!("harness/evidence/sets/{set}.json")))?;
-        let files = index
-            .get("files")
-            .and_then(Value::as_array)
-            .ok_or("missing evidence files")?;
+        let files = index.list("files")?;
         for (index, row) in files.iter().enumerate() {
-            let path = string(row, "path")?;
-            let hash = string(row, "sha256")?;
+            let path = row.text("path")?;
+            let hash = row.text("sha256")?;
             let rights = sample_rows
                 .iter()
                 .find(|row| {
-                    string(row, "path").ok()
-                        == Some(path.strip_prefix(".research/").unwrap_or(path))
-                        && string(row, "sha256").ok() == Some(hash)
+                    row.text("path").ok() == Some(path.strip_prefix(".research/").unwrap_or(path))
+                        && row.text("sha256").ok() == Some(hash)
                 })
-                .and_then(|row| string(row, "rights").ok())
+                .and_then(|row| row.text("rights").ok())
                 .unwrap_or_else(|| {
                     if path.starts_with(".research/ogg-generated/")
                         || path.starts_with(".research/speex-generated/")

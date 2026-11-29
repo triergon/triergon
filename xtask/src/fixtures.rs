@@ -63,10 +63,7 @@ impl Rows {
     }
 
     pub fn verify(&self, manifest: &Value, contract: &Value) -> Result<bool, String> {
-        let cases = manifest
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("missing cases")?;
+        let cases = manifest.list("cases")?;
         if self.0.len() != cases.len()
             || !self.0.iter().zip(cases).all(|(made, listed)| {
                 let (Value::Object(authored), Value::Object(recorded)) = (made, listed) else {
@@ -126,10 +123,7 @@ pub(crate) fn font_rights(source: &Value) -> Result<Vec<(&'static str, Value)>, 
     if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
         return Ok(vec![("rights", Value::str("authored-synthetic"))]);
     }
-    let licence = source
-        .get("licence")
-        .and_then(Value::as_str)
-        .ok_or("corpus source without licence")?;
+    let licence = source.text("licence")?;
     Ok(vec![
         ("rights", Value::str("reviewed-licence")),
         ("licence", Value::str(licence)),

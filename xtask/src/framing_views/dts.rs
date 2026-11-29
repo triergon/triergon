@@ -480,14 +480,8 @@ pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
         .iter_mut()
         .filter(|case| case.get("profile").and_then(Value::as_str) == Some("decode"))
     {
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("DTS case needs an id")?;
-        let file = case
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("DTS case needs a file")?;
+        let id = case.text("id")?;
+        let file = case.text("file")?;
         let directory = root.join(DIRECTORY);
         if let Some(problem) = report::input_problem(&directory, case, Some("dts-unpack-"))? {
             return Err(format!("{id}: {problem}"));

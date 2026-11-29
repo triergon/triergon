@@ -8,7 +8,7 @@ use std::process::Command;
 
 use crate::fixtures::required_pins;
 use crate::harness::validation;
-use crate::json::{self, Value};
+use crate::json;
 use crate::{fetch, process, sha256};
 
 const FLAC: &str = ".research/flac-generated";
@@ -37,11 +37,7 @@ fn copies(root: &Path) -> Result<(), String> {
     let streams = crate::codecs::derived::streams(root)?;
     let workloads = json::read(&root.join("harness/codecs/workloads.json"))?;
     let mut count = 0;
-    for row in workloads
-        .get("workloads")
-        .and_then(Value::as_array)
-        .ok_or("missing workloads")?
-    {
+    for row in workloads.list("workloads")? {
         let path = validation::text(row, "path")?;
         if !path.starts_with(".research/codec-inputs/")
             || !validation::text(row, "origin")?.starts_with("FATE")
@@ -71,11 +67,7 @@ fn mpeg_audio(root: &Path, stage: &Path) -> Result<(), String> {
     }
     let manifest = json::read(&root.join(crate::codecs::derived::MANIFEST))?;
     let mut pins = BTreeMap::new();
-    for row in manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("missing correctness vectors")?
-    {
+    for row in manifest.list("vectors")? {
         if let Ok(file) = Path::new(validation::text(row, "path")?).strip_prefix(MP3) {
             pins.insert(file, validation::hash(row, "sha256")?);
         }
@@ -99,11 +91,7 @@ fn ogg(root: &Path, stage: &Path) -> Result<(), String> {
     let pins = required_pins(root, |path| path.strip_prefix(OGG).ok())?;
     let manifest = json::read(&root.join("harness/codecs/reader-manifest.json"))?;
     let mut count = 0;
-    for row in manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("missing reader vectors")?
-    {
+    for row in manifest.list("vectors")? {
         let source = validation::text(row, "path")?;
         if validation::text(row, "lane")? != "reader-ogg"
             || !source.starts_with(".research/fate-samples/")

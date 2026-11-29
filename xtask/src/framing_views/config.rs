@@ -224,19 +224,12 @@ fn hvcc(root: &Path, corpus: &mut Corpus) -> Result<()> {
     }
 
     let scripts = json::read(&root.join("harness/features/packet-framing/inputs.json"))?;
-    for case in scripts
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing framing cases")?
-    {
+    for case in scripts.list("cases")? {
         let data = crate::worker_tests::hex_bytes(case.get("hex"))?;
         if data.get(8) != Some(&2) {
             continue;
         }
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("missing framing case name")?;
+        let id = case.text("id")?;
         let count = u32::from_be_bytes(data[9..13].try_into().unwrap()) as usize;
         let config = data
             .get(13..13 + count)

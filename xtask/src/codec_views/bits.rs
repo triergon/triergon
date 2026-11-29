@@ -320,10 +320,7 @@ pub(crate) fn fetch_opus(root: &Path, net: &dyn crate::fetch::Transport) -> R<Ve
         return Ok(Vec::new());
     }
     let manifest = json::read(&manifest)?;
-    let rows = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing Opus testvectors")?;
+    let rows = manifest.list("cases")?;
     let directory = root.join(".research/opus-testvectors");
     let mut missing = Vec::new();
     let mut verified = Vec::new();
