@@ -74,7 +74,6 @@ struct TrafState {
     work: TrafWork,
 }
 
-#[expect(clippy::large_enum_variant, reason = "fragment work is stepped inline")]
 #[derive(Debug)]
 enum TrafWork {
     Children,
