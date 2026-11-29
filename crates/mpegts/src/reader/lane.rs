@@ -157,7 +157,7 @@ impl Framer {
                         caps,
                         AacAdtsCarrierLimits {
                             maximum_packet_bytes: limits.maximum_audio_frame_bytes,
-                            maximum_packets: limits.maximum_access_units,
+                            maximum_packets: limits.framer_output_limit(),
                             maximum_input_window: limits.elementary_input_window,
                         },
                     )?,
@@ -169,7 +169,7 @@ impl Framer {
                 caps,
                 AacAdtsStreamLimits {
                     maximum_frame_bytes: limits.maximum_audio_frame_bytes,
-                    maximum_frames: limits.maximum_access_units,
+                    maximum_frames: limits.framer_output_limit(),
                     maximum_input_window: limits.elementary_input_window,
                 },
             )?))),
@@ -293,7 +293,7 @@ impl Framer {
             Ac3StreamSelection::Ac3Only,
             Ac3FrameLimits {
                 maximum_frame_bytes: limits.maximum_audio_frame_bytes,
-                maximum_frames: limits.maximum_access_units,
+                maximum_frames: limits.framer_output_limit(),
                 maximum_input_window: limits.elementary_input_window,
             },
         )?)))
@@ -960,9 +960,7 @@ impl Lane {
                         _ => self.limits.maximum_audio_frame_bytes,
                     };
                     let range = self.unpublished().ok_or(Error::Truncated)?;
-                    if self.completed == self.limits.maximum_access_units {
-                        return Err(Error::Policy("MPEG-TS access unit count"));
-                    }
+                    self.check_output_limit()?;
                     let size =
                         usize::try_from(range.end - range.start).map_err(|_| Error::Overflow)?;
                     if size > maximum {
@@ -1129,7 +1127,11 @@ impl Lane {
     }
 
     fn check_output_limit(&self) -> Result<()> {
-        if self.completed == self.limits.maximum_access_units {
+        if self
+            .limits
+            .maximum_access_units
+            .is_some_and(|limit| self.completed >= limit.get())
+        {
             return Err(Error::Policy("MPEG-TS access unit count"));
         }
         Ok(())
@@ -1157,7 +1159,7 @@ impl Lane {
         self.published = piece.range.end;
         self.last_anchor = piece.serial;
         self.retire = self.pieces.len();
-        self.completed += 1;
+        self.completed = self.completed.saturating_add(1);
         self.input = None;
         Ok(LaneStep::LatmPes(packet))
     }

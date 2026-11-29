@@ -286,7 +286,7 @@ fn atsc_short_groups_count_access_units_instead_of_syncframes() {
     let mut drive = Drive::new(
         &ts.bytes,
         ReaderLimits {
-            maximum_access_units: 1,
+            maximum_access_units: std::num::NonZeroUsize::new(1),
             ..limits()
         },
         47,

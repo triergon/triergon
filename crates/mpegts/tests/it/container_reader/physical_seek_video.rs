@@ -266,7 +266,7 @@ fn direct_video_preserves_bounded_anchored_clocks_and_output_limits() {
     for kind in [0x1b, 0x24] {
         let (ts, offsets) = input_video(kind, true, |_| picture(kind, true));
         let limits = ReaderLimits {
-            maximum_access_units: FRAMES,
+            maximum_access_units: std::num::NonZeroUsize::new(FRAMES),
             video: triergon_framing::nal::RawAnnexBLimits {
                 nal: triergon_framing::nal::ReaderLimits {
                     maximum_nal_units: FRAMES * 5,

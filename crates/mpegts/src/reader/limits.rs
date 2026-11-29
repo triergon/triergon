@@ -4,6 +4,7 @@ use crate::compat::adts::{self, PacketPolicy};
 use crate::compat::latm;
 use crate::psi::DescriptorNamespace;
 use crate::{PacketFormat, ParseLimits};
+use std::num::NonZeroUsize;
 use triergon_framing::nal::RawAnnexBLimits;
 
 /// Reporting of unfinished audio bytes at logical source EOF.
@@ -92,9 +93,9 @@ pub struct ReaderLimits {
     pub dvb_subtitle_tail_policy: DvbSubtitleTailPolicy,
     /// Reporting of an unframed AVC or HEVC byte run when the source ends it.
     pub unframed_video_policy: UnframedVideo,
-    /// Nonzero cap on units a track can publish before its lane is reset. An additional
-    /// unit returns `Policy`. Codec-specific framing limits also apply.
-    pub maximum_access_units: usize,
+    /// Optional cap on units a track can publish before its lane is reset. A unit
+    /// beyond the cap returns `Policy`. Codec-specific framing limits also apply.
+    pub maximum_access_units: Option<NonZeroUsize>,
     /// Nonzero cap on retained PES packets contributing to one unit. A larger count
     /// returns `Policy`.
     pub maximum_pes_per_access_unit: usize,
@@ -128,11 +129,17 @@ impl Default for ReaderLimits {
             latm_packet_policy: latm::PacketPolicy::Strict,
             dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::RejectTruncated,
             unframed_video_policy: UnframedVideo::Refuse,
-            maximum_access_units: 32_000_000,
+            maximum_access_units: None,
             maximum_pes_per_access_unit: 4096,
             elementary_input_window: 64 * 1024,
             maximum_seek_scan_bytes: 64 * 1024 * 1024,
             time_policy: SourceTimePolicy::RelativeEpochZero,
         }
+    }
+}
+
+impl ReaderLimits {
+    pub(super) fn framer_output_limit(self) -> usize {
+        self.maximum_access_units.unwrap_or(NonZeroUsize::MAX).get()
     }
 }

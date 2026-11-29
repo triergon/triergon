@@ -169,7 +169,7 @@ impl Lane {
         let build = self.build.take().expect("prepared publication");
         self.retire = build.retire;
         self.last_anchor = build.last_anchor;
-        self.completed += 1;
+        self.completed = self.completed.saturating_add(1);
         self.published = consumed_end;
         build
     }

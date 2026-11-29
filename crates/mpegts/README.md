@@ -375,8 +375,10 @@ reaches the concurrent PAT version policy. Configured count bounds return
 `Error::Policy`. Byte bounds return `Error::Limit`, with the requested and maximum byte counts.
 
 `ReaderLimits` adds: audio syncframe 8192 bytes, DTS-HD PES 65,535 bytes, video NAL
-4 MiB and access unit 8 MiB (1024 NALs), 4096 PES per access unit, 32,000,000
-access units, a 64 KiB elementary input window and the 64 MiB seek scan.
+4 MiB and access unit 8 MiB (1024 NALs), 4096 PES per access unit, a
+64 KiB elementary input window and the 64 MiB seek scan. The reader has no
+default track-wide access unit count. Set `ReaderLimits::maximum_access_units` to
+cap individual track lanes. Codec-specific framing limits remain in effect.
 
 `compat::input::InputBootstrap` inspects at most 16 KiB of a finite input's initial
 window (`MAX_BORROWED_BYTES`) and exactly 8192 bytes for an M2TS prefix

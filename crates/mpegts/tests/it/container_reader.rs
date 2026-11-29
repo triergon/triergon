@@ -1018,7 +1018,7 @@ fn audio_eof_reporting_preserves_frame_and_count_limits() {
         let frame = audio_eof_frame(ac3);
         for tail in [&frame[..3], &frame[..7]] {
             let (mut ts, mut limits) = audio_eof_transport(ac3);
-            limits.maximum_access_units = 1;
+            limits.maximum_access_units = std::num::NonZeroUsize::new(1);
             let body = [frame.as_slice(), tail].concat();
             ts.pes(PID, if ac3 { 0xbd } else { 0xc0 }, &body, None, None);
             let mut drive = Drive::new(&ts.bytes, limits, 1, 1);

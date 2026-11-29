@@ -386,7 +386,7 @@ fn eight_dependents_count_as_one_access_unit() {
     let mut drive = Drive::new(
         &ts.bytes,
         ReaderLimits {
-            maximum_access_units: 1,
+            maximum_access_units: std::num::NonZeroUsize::new(1),
             ..audio_eof_limits()
         },
         47,

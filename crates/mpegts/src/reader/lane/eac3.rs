@@ -88,7 +88,7 @@ impl Reader {
                 // Lane counts emitted AUs. Allow a group beyond its cap and
                 // one more primary to prove that group's extent.
                 maximum_frames: limits
-                    .maximum_access_units
+                    .framer_output_limit()
                     .saturating_add(1)
                     .saturating_mul(maximum_syncframes)
                     .saturating_add(1),

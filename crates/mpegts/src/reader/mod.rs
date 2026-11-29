@@ -144,7 +144,6 @@ impl ReaderSession {
         }
         if limits.maximum_audio_frame_bytes == 0
             || limits.maximum_dts_hd_pes_bytes == 0
-            || limits.maximum_access_units == 0
             || limits.maximum_pes_per_access_unit == 0
             || limits.elementary_input_window == 0
             || limits.program == Some(0)
