@@ -272,6 +272,12 @@ impl Control {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ScanAllowance {
+    left: u64,
+    read: u64,
+}
+
 /// The element reader and everything read from the source: the one transaction in
 /// progress, the track configuration, the segment metadata and where the reader is
 /// in a Cluster. Its steps read elements in source order; a controller decides
@@ -286,8 +292,6 @@ struct Stream {
     additions: Additions,
     envelope: ElementReader,
     segment_end: Option<u64>,
-    // Pairing the allowance and counter in one option adds up to 0.093% seek instructions.
-    scan_remaining: Option<u64>,
     last_location: Option<ReplayLocation>,
     loaded: CopyVec<(u64, u64)>,
     seek_targets: CopyVec<(u64, u64)>,
@@ -301,8 +305,7 @@ struct Stream {
     segment_data: u64,
     revision: u64,
     metadata_used: usize,
-    // Pairing the allowance and counter in one option adds up to 0.091% seek instructions here.
-    demux_read_bytes: u64,
+    scan: Option<ScanAllowance>,
     adapter_storage: usize,
     // An allocation-free negative proof: normal sequential parsing has validated
     // every group through this offset. Range jumps never extend this prefix.
@@ -405,7 +408,6 @@ impl Reader {
                 additions: Additions::Declared,
                 envelope: ElementReader::new(pool, source, capabilities, limits, maximum_window)?,
                 segment_end: None,
-                scan_remaining: None,
                 last_location: None,
                 loaded: CopyVec::new(pool),
                 seek_targets: CopyVec::new(pool),
@@ -419,7 +421,7 @@ impl Reader {
                 segment_data: 0,
                 revision: 0,
                 metadata_used: 0,
-                demux_read_bytes: 0,
+                scan: None,
                 adapter_storage: 0,
                 codec_state_coverage_end: 0,
                 seek_index: None,
@@ -614,8 +616,7 @@ impl Reader {
         stream.loaded = CopyVec::new(&stream.pool);
         stream.seek_targets = CopyVec::new(&stream.pool);
         stream.replay_prefix = None;
-        stream.scan_remaining = None;
-        stream.demux_read_bytes = 0;
+        stream.scan = None;
         Ok(request)
     }
     /// One bounded unit of work. `End` is the end of the Segment at the
@@ -798,7 +799,7 @@ impl Reader {
     ) -> Result<Option<crate::element::refill::HeaderRefillRequest>> {
         let stream = &self.stream;
         if !self.control.in_source_order()
-            || stream.scan_remaining.is_some()
+            || stream.scan.is_some()
             || !matches!(&stream.state, State::Envelope)
         {
             return Ok(None);
@@ -987,26 +988,19 @@ impl Stream {
             ParseStep::Event(_) => return Err(Error::Invalid("unexpected job event")),
         })
     }
-    fn record_demux_read(&mut self, before: u64) -> Result<()> {
-        Self::record_demux_bytes(
-            &mut self.scan_remaining,
-            &mut self.demux_read_bytes,
-            before,
-            self.envelope.position(),
-        )
+    fn scanned_bytes(&self) -> u64 {
+        self.scan.map_or(0, |allowance| allowance.read)
     }
-    fn record_demux_bytes(
-        remaining: &mut Option<u64>,
-        total: &mut u64,
-        before: u64,
-        after: u64,
-    ) -> Result<()> {
+    fn record_demux_read(&mut self, before: u64) -> Result<()> {
+        Self::record_demux_bytes(&mut self.scan, before, self.envelope.position())
+    }
+    fn record_demux_bytes(scan: &mut Option<ScanAllowance>, before: u64, after: u64) -> Result<()> {
         let bytes = after
             .checked_sub(before)
             .required("range changed during input step")?;
-        if let Some(left) = remaining {
-            *left = crate::step::scan_left(*left, bytes)?;
-            *total = total.checked_add(bytes).ok_or(Error::Overflow)?;
+        if let Some(allowance) = scan {
+            allowance.left = crate::step::scan_left(allowance.left, bytes)?;
+            allowance.read = allowance.read.checked_add(bytes).ok_or(Error::Overflow)?;
         }
         Ok(())
     }
@@ -1234,13 +1228,13 @@ impl Stream {
                     if stop.is_some_and(|stop| self.position() >= stop) {
                         return Ok(Step::End(self.envelope.location()));
                     }
-                    if let Some(remaining) = self.scan_remaining {
-                        self.envelope.set_scan_remaining(remaining);
+                    if let Some(allowance) = self.scan {
+                        self.envelope.set_scan_remaining(allowance.left);
                     }
                     let before = self.envelope.position();
                     // A scan with a stop offset needs the header boundary to
                     // check whether the whole block fits before that offset.
-                    let admit = match (stop, scan_prefix, self.scan_remaining) {
+                    let admit = match (stop, scan_prefix, self.scan) {
                         (None, true, _) => Admit::ScanSimpleBlocks,
                         (None, false, None) => Admit::OrdinaryBlocks,
                         _ => Admit::Pause,
@@ -1381,8 +1375,8 @@ impl Stream {
                         if !job.context_matches(&context) {
                             return Err(Error::Invalid("scan drain source context changed"));
                         }
-                        if let Some(remaining) = self.scan_remaining {
-                            self.envelope.set_scan_remaining(remaining);
+                        if let Some(allowance) = self.scan {
+                            self.envelope.set_scan_remaining(allowance.left);
                         }
                         let before = self.envelope.position();
                         let progress = self.envelope.step_typed_compact_after_input_health(
@@ -1391,8 +1385,7 @@ impl Stream {
                             cancel,
                         );
                         if let Err(error) = Self::record_demux_bytes(
-                            &mut self.scan_remaining,
-                            &mut self.demux_read_bytes,
+                            &mut self.scan,
                             before,
                             self.envelope.position(),
                         ) {

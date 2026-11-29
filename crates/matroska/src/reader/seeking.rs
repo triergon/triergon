@@ -483,7 +483,7 @@ impl Reader {
             stream.cluster_time = None;
             stream.last_location = None;
             stream.replay_prefix = None;
-            stream.scan_remaining = None;
+            stream.scan = None;
             stream.codec_state_coverage_contiguous = false;
             if let Some(index) = &mut stream.seek_index
                 && index.is_collecting()
@@ -509,7 +509,7 @@ fn land(
     used_index: bool,
     replays_from_start: bool,
 ) -> SeekReceipt {
-    stream.scan_remaining = None;
+    stream.scan = None;
     SeekReceipt {
         requested_ns: plan.requested_ns,
         actual_ns,
@@ -798,9 +798,10 @@ impl Operation {
                         .prior_bytes
                         .checked_add(self.metadata_bytes)
                         .ok_or(Error::Overflow)?;
-                    stream.scan_remaining =
-                        Some(crate::step::scan_left(stream.limits.scan_bytes, spent)?);
-                    stream.demux_read_bytes = 0;
+                    stream.scan = Some(ScanAllowance {
+                        left: crate::step::scan_left(stream.limits.scan_bytes, spent)?,
+                        read: 0,
+                    });
                     scan.phase = ScanPhase::Read;
                 }
                 ScanPhase::Land => {
@@ -884,7 +885,7 @@ impl Operation {
                         if scan.policy.allow_first_after_negative_preroll && !scan.retried {
                             scan.prior_bytes = scan
                                 .prior_bytes
-                                .checked_add(stream.demux_read_bytes)
+                                .checked_add(stream.scanned_bytes())
                                 .ok_or(Error::Overflow)?;
                             scan.policy.target_ns = 0;
                             scan.retried = true;
@@ -932,7 +933,7 @@ impl Operation {
             .as_ref()
             .ok_or(Error::Unsupported("no previous random-access block"))?;
         let bytes = stream
-            .demux_read_bytes
+            .scanned_bytes()
             .checked_add(scan.prior_bytes)
             .ok_or(Error::Overflow)?;
         stream.state = State::Envelope;

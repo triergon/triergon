@@ -23,8 +23,10 @@ fn compact_controller_late_counter_overflow_drops_new_ready_leaf_before_error() 
     let mut reader = admitted_body(&pool);
     // Exercise the existing checked controller debit after real leaf completion.
     // The source bytes/header/work still pass through the actual parser.
-    reader.stream.scan_remaining = Some(u64::MAX);
-    reader.stream.demux_read_bytes = u64::MAX;
+    reader.stream.scan = Some(ScanAllowance {
+        left: u64::MAX,
+        read: u64::MAX,
+    });
     assert!(matches!(
         reader.step(&mut WorkBudget::new(8192), &AtomicBool::new(false)),
         Err(Error::Overflow)
@@ -45,7 +47,7 @@ fn compact_controller_read_limit_keeps_unpublished_body_owner_until_reset() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
     let mut reader = admitted_body(&pool);
-    reader.stream.scan_remaining = Some(0);
+    reader.stream.scan = Some(ScanAllowance { left: 0, read: 0 });
     assert!(matches!(
         reader.step(&mut WorkBudget::new(8192), &AtomicBool::new(false)),
         Err(Error::Limit {
