@@ -233,22 +233,9 @@ impl SetHeader {
                 return Err(DecodeError::Invalid("BHUFF = 7"));
             }
         }
-        for n in 0..10 {
-            let w = match n {
-                0 => 1,
-                1..=4 => 2,
-                _ => 3,
-            };
-            for ch in 0..channels {
-                h.sample_books[ch][n] = br.read(w) as u8;
-            }
-        }
-        for n in 0..10 {
-            let limit = match n {
-                0 => 1,
-                1..=4 => 3,
-                _ => 7,
-            };
+        read_quantizer_selectors(br, &mut h.sample_books[..channels], SELECTOR_WIDTHS.len());
+        for (n, width) in SELECTOR_WIDTHS.into_iter().enumerate() {
+            let limit = (1 << width) - 1;
             for ch in 0..channels {
                 if h.sample_books[ch][n] < limit {
                     h.scale_adjustments[ch][n] = ADJ_TABLE[br.read(2) as usize];
@@ -259,5 +246,20 @@ impl SetHeader {
             let _ahcrc = br.read(16);
         }
         Ok(h)
+    }
+}
+
+// Number of selector bits for the first ten quantizer classes (Tables 5-22 and 6-6).
+const SELECTOR_WIDTHS: [u32; 10] = [1, 2, 2, 2, 2, 3, 3, 3, 3, 3];
+
+pub(crate) fn read_quantizer_selectors(
+    br: &mut BitReader<'_>,
+    channels: &mut [[u8; 10]],
+    count: usize,
+) {
+    for (n, &width) in SELECTOR_WIDTHS[..count].iter().enumerate() {
+        for channel in &mut *channels {
+            channel[n] = br.read(width) as u8;
+        }
     }
 }

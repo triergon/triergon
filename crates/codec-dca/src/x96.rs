@@ -4,6 +4,7 @@
 use crate::DecodeError;
 use crate::bits::BitReader;
 use crate::books;
+use crate::header::read_quantizer_selectors;
 use crate::subframe::{
     HIST, SubBuf, SubframeParams, adpcm, check_subsubframe_sync, joint_copy, read_indices,
     read_joint_information, read_prediction, sat24,
@@ -87,18 +88,11 @@ impl X96Header {
         for ch in 0..channels {
             h.allocation_books[ch] = br.read(3) as u8;
         }
-        // SEL96: ABITS96 2 -> 1 bit, 3..=6 -> 2 bits, 7 -> 3 bits, 8..=11 (high res) -> 3 bits.
-        let count = if highres { 10 } else { 6 };
-        for n in 0..count {
-            let w = match n {
-                0 => 1,
-                1..=4 => 2,
-                _ => 3,
-            };
-            for ch in 0..channels {
-                h.sample_books[ch][n] = br.read(w) as u8;
-            }
-        }
+        read_quantizer_selectors(
+            br,
+            &mut h.sample_books[..channels],
+            if highres { 10 } else { 6 },
+        );
         if crc_present {
             let _ahcrc96 = br.read(16);
         }
