@@ -320,7 +320,7 @@ impl<S: Source> TsProgressiveReader<S> {
                         self.reuse_pes_lists(|tracks| tracks.video, lists);
                     }
                     AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
-                        self.end_video()
+                        self.end_video();
                     }
                     _ => return Err(Error::Invalid("unexpected progressive AVC state")),
                 }

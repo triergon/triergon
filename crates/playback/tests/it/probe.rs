@@ -10,6 +10,7 @@ use triergon_playback::{
     probe::{PlaybackProbe, Probe, ProbeProgress, SelectedInput},
     *,
 };
+use triergon_raw_video::RawVideoProbeLimits;
 
 #[test]
 fn actual_signature_probe_selects_mp4_ts_and_m2ts_without_file_names() {
@@ -186,7 +187,7 @@ fn combined_probe_finish_distinguishes_pending_and_closed() {
         },
         64,
         source,
-        Default::default(),
+        RawVideoProbeLimits::default(),
     )
     .unwrap();
     let limits = RawAnnexBLimits::default();
