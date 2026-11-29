@@ -163,7 +163,7 @@ fn base_glyph_blues(metrics: &Metrics, capital: bool) -> (Option<Blue>, Option<B
     } else {
         (BlueFlags::ADJUSTMENT, BlueFlags::BOTTOM_SMALL)
     };
-    let blues = metrics.axis[Dimension::Vertical.index()].blues();
+    let blues = metrics.axis[Dimension::Vertical.index()].blues.as_slice();
     let find = |f: BlueFlags| {
         let f = f.union(BlueFlags::ACTIVE);
         blues.iter().find(|b| b.flags.contains(f)).copied()

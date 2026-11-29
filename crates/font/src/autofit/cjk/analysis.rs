@@ -240,7 +240,7 @@ pub(super) fn compute_blue_edges(
         let fpos = i64::from(edge.fpos);
         let mut best_dist = best_dist0;
         let mut best = None;
-        for zone in cjk.blues() {
+        for zone in cjk.blues.as_slice() {
             if !zone.flags.intersects(BlueFlags::ACTIVE) {
                 continue;
             }

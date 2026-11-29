@@ -65,10 +65,6 @@ impl Axis {
             flags: BlueFlags::EMPTY,
         }),
     };
-
-    fn blues(&self) -> &[Blue] {
-        self.blues.as_slice()
-    }
 }
 
 /// The global metrics of a style of the CJK writing system, in font units
@@ -312,7 +308,7 @@ mod tests {
         };
         // 0.8 26.6 units per font unit (12.5 pixels per em at 1000).
         let scaled = metrics.scaled(0xCCCC, 0xCCCC);
-        let zones = scaled.axis[Dimension::Vertical.index()].blues();
+        let zones = scaled.axis[Dimension::Vertical.index()].blues.as_slice();
         // 830 units are 664 26.6 units: the reference rounds to 640. That
         // is 800 units at this scale, 20 under the overshoot, 16 26.6
         // units: under half a pixel, so the overshoot joins it.
@@ -326,7 +322,7 @@ mod tests {
         // At 1.6 26.6 units per font unit the bottom zone is a pixel tall
         // and inactive, keeping its scaled positions.
         let scaled = metrics.scaled(0x1_9999, 0x1_9999);
-        let zones = scaled.axis[Dimension::Vertical.index()].blues();
+        let zones = scaled.axis[Dimension::Vertical.index()].blues.as_slice();
         assert!(!zones[1].flags.intersects(BlueFlags::ACTIVE));
         assert_eq!((zones[1].reference.fit, zones[1].shoot.fit), (-128, -64));
     }

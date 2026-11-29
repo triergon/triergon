@@ -606,7 +606,7 @@ pub(super) fn compute_blue_edges(
         let mut best_dist = mul_fix(i64::from(metrics.units_per_em / 40), scale).min(64 / 2);
         let mut best: Option<(i64, bool)> = None;
         let fpos = i64::from(edge.fpos);
-        for zone in latin.blues() {
+        for zone in latin.blues.as_slice() {
             if !zone.flags.intersects(BlueFlags::ACTIVE) {
                 continue;
             }

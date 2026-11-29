@@ -189,10 +189,6 @@ impl Axis {
             flags: BlueFlags::EMPTY,
         }),
     };
-
-    fn blues(&self) -> &[Blue] {
-        self.blues.as_slice()
-    }
 }
 
 /// The global metrics of a style of the latin writing system, in font units
@@ -377,7 +373,8 @@ impl Metrics {
         let vertical = &self.axis[Dimension::Vertical.index()];
         if dim == Dimension::Vertical
             && let Some(x_height) = vertical
-                .blues()
+                .blues
+                .as_slice()
                 .iter()
                 .find(|b| b.flags.intersects(BlueFlags::ADJUSTMENT))
         {
@@ -386,7 +383,8 @@ impl Metrics {
             if scaled != fitted {
                 let new_scale = mul_div(scale, fitted, scaled);
                 let max_height = vertical
-                    .blues()
+                    .blues
+                    .as_slice()
                     .iter()
                     .fold(i64::from(self.units_per_em), |height, b| {
                         height.max(b.ascender).max(wrap(-b.descender))
@@ -433,7 +431,7 @@ impl Metrics {
             {
                 continue;
             }
-            let overlaps = axis.blues().iter().any(|b| {
+            let overlaps = axis.blues.as_slice().iter().any(|b| {
                 !b.flags.intersects(BlueFlags::SUB_TOP)
                     && b.flags.intersects(BlueFlags::ACTIVE)
                     && b.reference.fit <= zone.shoot.fit
