@@ -78,13 +78,12 @@ container priming edit to its decoded PCM. To follow a recognised encoder
 delay signature, choose
 `compat::aac::adts_decoder(PrimingPolicy::EncoderSignature)`.
 
-Use `TrackDecoder::aac_access_units_in` to decode raw AAC-LC from a checked
+Use `TrackDecoder::aac_access_units_in` to decode raw AAC-LC from its
 AudioSpecificConfig with a fixed layout or a Program Configuration Element.
 `TrackDecoder::aac_access_units_with_layout_in` accepts
 `compat::aac::Policy::ConventionalSurround` for fixed layouts. Call
-`TrackDecoder::into_decoder` to use the configured decoder in an audio session; with
-parsed facts for a fixed layout, `AacAccessUnitConfig::decoder_with_layout_in` builds
-one directly.
+`TrackDecoder::into_decoder` to use the configured decoder in an audio session.
+Use `triergon_codec_aac::RawLcDecoder` to configure or decode raw AAC-LC directly.
 
 ## Supported
 

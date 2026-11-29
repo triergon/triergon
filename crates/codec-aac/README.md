@@ -4,7 +4,8 @@ MPEG-4 AAC decoder for ADTS frames and raw AAC-LC access units. The ADTS decoder
 supports Main, LC and LTP, HE-AAC (SBR) and HE-AAC v2 (Parametric Stereo). It depends on
 [triergon-bitstream](../bitstream/README.md) and
 [triergon-codec](../codec/README.md), whose `AudioDecoder` trait it implements and
-whose `AudioFrame`, `ChannelLayout` and `Speaker` it re-exports. The caller supplies
+whose `AudioFrame`, `ChannelLayout` and `Speaker` it re-exports.
+[triergon-framing](../framing/README.md) reads the AudioSpecificConfig record. The caller supplies
 complete access units and receives planar `f32` in the order described by `ChannelLayout`.
 
 ## Usage
@@ -36,7 +37,11 @@ contains the coded sampling-frequency index.
 `examples/decode_aac.rs IN.aac OUT.f32` writes interleaved f32le and prints a JSON summary.
 
 `RawLcDecoder` decodes one complete raw data block of at most 64 KiB to 1024 samples
-per channel, configured from a checked AudioSpecificConfig. `RawLcConfig` holds the indexed
+per channel. `RawLcDecoder::from_audio_specific_config_in` validates a complete
+AudioSpecificConfig of at most 4096 bytes. It accepts AAC-LC with an indexed
+sample rate, 1024 samples per channel, no core dependency or SBR/PS, and a
+fixed channel layout or a byte-aligned Program Configuration Element.
+`RawLcConfig` holds the indexed
 core rate and fixed channel configuration 1–7, 11, 12 or 14. `new`, `with_limits` and
 `new_in` take that configuration. Its audible elements
 follow Table 1.19, including the distinct 7.1 Front, Back and Top layouts

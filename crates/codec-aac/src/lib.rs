@@ -25,6 +25,7 @@ pub mod adts;
 mod adts_header;
 mod cce;
 pub mod compat;
+mod configuration;
 mod decoder;
 mod error;
 mod fft;
@@ -203,8 +204,8 @@ pub struct RawLcConfig {
 }
 
 /// Decoder for one raw AAC-LC access unit per packet.
-/// Supply the indexed core rate and layout from a checked AudioSpecificConfig
-/// with 1024 core samples and no core dependency.
+/// Takes an AudioSpecificConfig through [`Self::from_audio_specific_config_in`],
+/// or indexed rate and channel fields through [`RawLcConfig`].
 #[derive(Debug)]
 pub struct RawLcDecoder {
     core: decoder::Core,

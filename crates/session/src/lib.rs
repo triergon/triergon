@@ -41,7 +41,7 @@ pub use discard::Discard;
 pub use lane::OnRefusal;
 pub use queue::QueueLimits;
 #[cfg(feature = "codecs")]
-pub use track::{AacAccessUnitConfig, TrackDecoder};
+pub use track::TrackDecoder;
 pub use triergon_codec::{
     AudioCodec, AudioDecoder, DynAudioDecoder, DynVideoDecoder, VideoCodec, VideoDecoder,
 };
