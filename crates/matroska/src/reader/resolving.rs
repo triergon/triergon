@@ -364,13 +364,23 @@ pub(super) fn begin_blocks(stream: &mut Stream, first: &ClusterCheckpoint) -> Re
     if stream.tracks().is_empty() {
         return Err(Error::Invalid("missing Tracks"));
     }
-    stream
-        .envelope
-        .begin_internal_cluster_range(first, first.offset())?;
-    stream.state = State::Envelope;
-    stream.cluster_time = None;
-    stream.last_location = None;
-    Ok(())
+    stream.restart_cluster(first, first.offset())
+}
+
+impl Stream {
+    /// Restart the envelope and clear the packet state of its previous range.
+    #[inline(always)]
+    pub(super) fn restart_cluster(
+        &mut self,
+        first: &ClusterCheckpoint,
+        offset: u64,
+    ) -> Result<()> {
+        self.envelope.begin_internal_cluster_range(first, offset)?;
+        self.state = State::Envelope;
+        self.cluster_time = None;
+        self.last_location = None;
+        Ok(())
+    }
 }
 
 impl Storage for Resolver {
