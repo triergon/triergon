@@ -147,6 +147,12 @@ fn round(v: f32) -> i32 {
     v.round() as i32
 }
 
+/// A cell's byte offset, with an unrepresentable offset beyond the table.
+fn matrix_offset(first: usize, stride: usize, row: u32, columns: u32, column: u32) -> usize {
+    let index = (row * columns + column) as usize;
+    first.saturating_add(stride.saturating_mul(index))
+}
+
 fn single(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> bool {
     let Some(index) = coverage(data.offset16(2), ctx.buffer.cur().glyph) else {
         return false;
@@ -207,8 +213,8 @@ fn pair(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
         if class1 >= count1 || class2 >= count2 {
             return Ok(false);
         }
-        let index = (class1 * count2 + class2) as usize;
-        (data, data.at(16 + 2 * (len1 + len2) * index))
+        let offset = matrix_offset(16, 2 * (len1 + len2), class1, count2, class2);
+        (data, data.at(offset))
     };
     let (base, values) = record;
     let pos = ctx.buffer.pos.as_mut_slice();
@@ -381,7 +387,7 @@ impl<'a> AnchorMatrix<'a> {
         }
         let anchor = self
             .data
-            .offset16(2 + 2 * (row * self.columns + column) as usize);
+            .offset16(matrix_offset(2, 2, row, self.columns, column));
         (!anchor.is_empty()).then_some(anchor)
     }
 }
@@ -608,5 +614,25 @@ fn propagate(pos: &mut [Pos], i: usize, direction: Direction, depth: u8) {
             p.x_offset = p.x_offset.saturating_sub(advance.x_advance);
             p.y_offset = p.y_offset.saturating_sub(advance.y_advance);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matrix_offsets_beyond_the_address_space_do_not_wrap_into_the_table() {
+        let mut bytes = [0_u8; 18];
+        bytes[..4].copy_from_slice(&[0xFF, 0xFF, 0, 16]);
+        let data = Data(&bytes);
+        let matrix = AnchorMatrix::counted(data, 0xFFFF);
+        assert_eq!(matrix.anchor(0, 0), Some(Data(&bytes[16..])));
+        assert_eq!(matrix.anchor(0x8000, 0x8000), None);
+        assert!(!data.at(matrix_offset(16, 2, 0, 0xFFFF, 0)).is_empty());
+        assert!(
+            data.at(matrix_offset(16, 2, 0x8000, 0xFFFF, 0x8000))
+                .is_empty()
+        );
     }
 }

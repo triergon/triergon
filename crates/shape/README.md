@@ -128,7 +128,8 @@ every GPOS lookup type (single, pair formats 1 and 2, cursive, mark-to-base,
 mark-to-ligature, mark-to-mark, context, chaining context, extension); feature
 variations at the default instance; the legacy `kern` table (format 0) when GPOS
 has no kerning; fallback mark positioning by combining class when the font has
-no GPOS.
+no GPOS. Positioning matrix entries outside the table read as absent on both
+32-bit and 64-bit targets.
 
 **Shapers**, chosen as `hb_ot_shaper_categorize` chooses them:
 
