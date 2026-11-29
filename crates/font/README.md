@@ -56,7 +56,7 @@ big-endian integers and binary search by table index.
 
 | Area | Supported |
 |---|---|
-| Containers | sfnt version `0x00010000`, `true` or `OTTO`; TrueType/OpenType collections (`ttcf`, any version), face by index |
+| Containers | sfnt version `0x00010000`, `true` or `OTTO`; TrueType/OpenType collections (`ttcf`, any version) with an offset for each declared face |
 | Required tables | `head` (unitsPerEm 16 to 16384), `hhea`, `maxp` (any version), `hmtx` |
 | Other tables | `OS/2` (version 0 and later, at least 78 bytes), `name` (records read as format 0), `cmap`, `kern`, `post` (the underline), `vhea` with `vmtx`, and the extended `HHEA`, `HMTX`, `VHEA` and `VMTX` where the lower-case tables are missing |
 | Outlines | `glyf` with short or long `loca`; `CFF ` version 1 (Type 2 charstrings, name-keyed or CID-keyed); `CFF2` at the default instance |

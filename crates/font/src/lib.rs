@@ -369,6 +369,11 @@ pub struct Font {
 
 impl Font {
     /// The number of faces in a font file: one, or a collection's count.
+    ///
+    /// # Errors
+    ///
+    /// A collection with no faces or a truncated offset array returns
+    /// `Invalid`. An unrecognised container returns `Unsupported`.
     pub fn face_count(data: &[u8]) -> Result<u32> {
         sfnt::face_count(data)
     }

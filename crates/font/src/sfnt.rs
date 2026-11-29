@@ -141,6 +141,9 @@ pub(crate) fn face_count(data: &[u8]) -> Result<u32> {
             if count == 0 {
                 return Err(Error::Invalid("empty font collection"));
             }
+            if u64::from(count) > ((data.len() - r.offset()) / size_of::<u32>()) as u64 {
+                return Err(TRUNCATED);
+            }
             Ok(count)
         }
         TRUETYPE | APPLE_TRUE | OTTO => Ok(1),
@@ -307,6 +310,12 @@ mod tests {
         assert_eq!(super::find(&data, tables.records, *b"glyf").unwrap().len, 4);
         assert!(super::find(&data, tables.records, *b"name").is_none());
         assert!(super::find(&data, tables.records, *b"GSUB").is_none());
+    }
+
+    #[test]
+    fn a_collection_count_requires_one_offset_per_face() {
+        let data = b"ttcf\0\x01\0\0\0\0\0\x02\0\0\0\x10";
+        assert_eq!(face_count(data), Err(crate::read::TRUNCATED));
     }
 
     #[test]
