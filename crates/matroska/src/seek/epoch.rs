@@ -223,6 +223,8 @@ impl EpochRestoreJob {
     /// bytes: no CodecState exists in it, the boundary snapshot is the initial
     /// configuration and the reference check runs on it. Every other prefix,
     /// and every error, stays with the ordinary scan below.
+    // The immutable fast path stays outside the seek validator dispatcher.
+    #[inline(never)]
     pub(crate) fn try_owned_prefix(
         &mut self,
         reader: &mut ElementReader,
@@ -286,6 +288,8 @@ impl EpochRestoreJob {
         self.phase = Phase::Replay(self.configuration.clone());
         Ok(true)
     }
+    // Keep reconstruction outside the seek validator dispatcher.
+    #[inline(never)]
     pub(crate) fn step(
         &mut self,
         reader: &mut ElementReader,

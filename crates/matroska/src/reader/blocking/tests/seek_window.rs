@@ -91,7 +91,7 @@ fn seek_window_epoch_certificate_keeps_public_hint_and_stops_before_replay() {
         match reader.step(&mut WorkBudget::new(8192), &cancel).unwrap() {
             Step::NeedInput(request) => {
                 if sought
-                    && reader.seek().is_some_and(seeking::Seek::rebuilding_state)
+                    && matches!(reader.stream.state, State::Epoch { .. })
                     && request.offset == reader.first_cluster().unwrap().offset()
                     && request.maximum == 1
                 {

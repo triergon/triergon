@@ -32,17 +32,10 @@ enum SeekStage {
     Metadata(Resolver),
     /// Planning the landing from the Cues; `None` builds the job on the next step.
     Plan(Option<SeekPlanJob>),
-    /// Validating the planned Cue in `State::Cue`.
-    Cue {
-        plan: SeekPlan,
-        cue: crate::seek::Cue,
-        scan_after_validation: Option<ScanPlan>,
-        whole_cluster: bool,
-    },
+    /// A Cue validator or CodecState reconstruction in the stream's workspace.
+    Validate,
     /// Scanning Clusters for the landing keyframe.
     Scan(ScanState),
-    /// Rebuilding codec state up to the landing in `State::Epoch`.
-    Epoch(SeekReceipt),
     /// The landing's configuration is returned before the receipt.
     InitialConfiguration(SeekReceipt),
     Receipt(SeekReceipt),
@@ -98,13 +91,12 @@ impl Seek {
     pub(super) fn read_ahead(&self, stream: &Stream) -> Result<ReadAhead> {
         Ok(match &self.stage {
             SeekStage::Scan(scan) => scan.policy.stop.map_or(ReadAhead::Free, ReadAhead::Until),
-            SeekStage::Epoch(_) => {
-                let State::Epoch(job) = &stream.state else {
-                    return Err(Error::Invalid("missing active epoch"));
-                };
-                ReadAhead::Until(job.read_ahead_stop())
-            }
-            // Cue validation and metadata ranges retain their exact path.
+            SeekStage::Validate => match &stream.state {
+                State::Cue { .. } => ReadAhead::Exact,
+                State::Epoch { job, .. } => ReadAhead::Until(job.read_ahead_stop()),
+                _ => return Err(Error::Invalid("missing seek validation job")),
+            },
+            // Metadata ranges retain their exact path.
             _ => ReadAhead::Exact,
         })
     }
@@ -711,7 +703,7 @@ impl Operation {
             return Ok(SeekStage::InitialConfiguration(receipt));
         }
         let remaining = crate::step::scan_left(stream.limits.scan_bytes, scanned_bytes)?;
-        stream.state = State::Epoch(EpochRestoreJob::new(
+        let job = EpochRestoreJob::new(
             stream.configuration()?.clone(),
             EpochTarget {
                 anchor: first.clone(),
@@ -723,8 +715,9 @@ impl Operation {
             },
             stream.limits,
             &stream.pool,
-        )?);
-        Ok(SeekStage::Epoch(receipt))
+        )?;
+        stream.state = State::Epoch { job, receipt };
+        Ok(SeekStage::Validate)
     }
 
     /// The receipt of a landing the immutable source's keyframe index already knows.
@@ -995,27 +988,27 @@ impl Seek {
                                     scan_after_validation,
                                     whole_cluster,
                                 } => {
-                                    stream.state = State::Cue(
-                                        CueValidationJob::new(
-                                            crate::seek::cue_validation::CueTarget {
-                                                cue,
-                                                track: request.track,
-                                                scale: stream.scale,
-                                                anchor: first.clone(),
-                                                whole_cluster,
-                                            },
-                                            stream.configuration()?.clone(),
-                                            stream.limits,
-                                            &stream.pool,
-                                        )?
-                                        .with_segment_data(stream.segment_data),
-                                    );
-                                    self.stage = SeekStage::Cue {
+                                    let job = CueValidationJob::new(
+                                        crate::seek::cue_validation::CueTarget {
+                                            cue,
+                                            track: request.track,
+                                            scale: stream.scale,
+                                            anchor: first.clone(),
+                                            whole_cluster,
+                                        },
+                                        stream.configuration()?.clone(),
+                                        stream.limits,
+                                        &stream.pool,
+                                    )?
+                                    .with_segment_data(stream.segment_data);
+                                    stream.state = State::Cue {
+                                        job,
                                         plan,
                                         cue,
                                         scan_after_validation,
                                         whole_cluster,
                                     };
+                                    self.stage = SeekStage::Validate;
                                 }
                                 LandingPlan::Scan(policy) => {
                                     self.stage = match self
@@ -1033,62 +1026,6 @@ impl Seek {
                         other => return other.waiting(),
                     }
                 }
-                SeekStage::Cue {
-                    plan,
-                    cue,
-                    scan_after_validation,
-                    whole_cluster,
-                } => {
-                    let State::Cue(job) = &mut stream.state else {
-                        return Err(Error::Invalid("missing cue validation job"));
-                    };
-                    match job.step(&mut stream.envelope, work, cancel)? {
-                        ParseStep::Event(landing) => {
-                            let (plan, cue, whole_cluster) = (*plan, *cue, *whole_cluster);
-                            let scan_after_validation = *scan_after_validation;
-                            self.operation.reference = if first.offset() == cue.cluster {
-                                // The validator proved the reference while
-                                // traversing the first Cluster from its start.
-                                None
-                            } else {
-                                Some(EpochReference {
-                                    block: landing.location.block_offset(),
-                                    state: cue.codec_state,
-                                    track: request.track,
-                                    unchanged_cluster_prefix: landing
-                                        .unchanged_state_prefix
-                                        .then_some(landing.location.cluster_offset()),
-                                })
-                            };
-                            stream.state = State::Envelope;
-                            stream.cluster_time = landing.replay_cluster_time;
-                            stream.last_location = Some(landing.location.clone());
-                            self.stage = if let Some(policy) = scan_after_validation {
-                                SeekStage::Scan(ScanState::new(
-                                    policy,
-                                    plan,
-                                    landing.scanned_bytes,
-                                    true,
-                                ))
-                            } else {
-                                self.operation.finish(
-                                    first,
-                                    stream,
-                                    SeekCompletion {
-                                        actual_ns: landing.actual_ns,
-                                        scanned: landing.scanned_bytes,
-                                        used_index: true,
-                                        location: &landing.location,
-                                        whole_cluster,
-                                        plan,
-                                        scanned_boundary: None,
-                                    },
-                                )?
-                            };
-                        }
-                        other => return other.waiting(),
-                    }
-                }
                 SeekStage::Scan(scan) => {
                     if let Some(step) = self
                         .operation
@@ -1101,34 +1038,88 @@ impl Seek {
                         return Ok(Step::Yield);
                     }
                 }
-                SeekStage::Epoch(receipt) => {
-                    let State::Epoch(job) = &mut stream.state else {
-                        return Err(Error::Invalid("missing state reconstruction job"));
-                    };
-                    if let Some(root) = root {
-                        job.try_owned_prefix(&mut stream.envelope, root, work, cancel)?;
-                    }
-                    match job.step(&mut stream.envelope, work, cancel)? {
-                        ParseStep::Event(epoch) => {
-                            receipt.scanned_bytes = receipt
-                                .scanned_bytes
-                                .checked_add(epoch.scanned_bytes)
-                                .ok_or(Error::Overflow)?;
-                            let receipt = *receipt;
-                            stream.revision =
-                                stream.revision.checked_add(1).ok_or(Error::Overflow)?;
-                            let configuration = epoch
-                                .configuration
-                                .rebind(stream.generation(), stream.revision);
-                            stream.configuration = Some(configuration.clone());
-                            stream.cluster_time = epoch.cluster_time;
-                            stream.state = State::Envelope;
-                            self.stage = SeekStage::Receipt(receipt);
-                            return Ok(Step::Ready(Event::Configuration(configuration)));
+                SeekStage::Validate => match &mut stream.state {
+                    State::Cue {
+                        job,
+                        plan,
+                        cue,
+                        scan_after_validation,
+                        whole_cluster,
+                    } => {
+                        match job.step(&mut stream.envelope, work, cancel)? {
+                            ParseStep::Event(landing) => {
+                                let (plan, cue, whole_cluster) = (*plan, *cue, *whole_cluster);
+                                let scan_after_validation = *scan_after_validation;
+                                self.operation.reference = if first.offset() == cue.cluster {
+                                    // The validator proved the reference while
+                                    // traversing the first Cluster from its start.
+                                    None
+                                } else {
+                                    Some(EpochReference {
+                                        block: landing.location.block_offset(),
+                                        state: cue.codec_state,
+                                        track: request.track,
+                                        unchanged_cluster_prefix: landing
+                                            .unchanged_state_prefix
+                                            .then_some(landing.location.cluster_offset()),
+                                    })
+                                };
+                                stream.state = State::Envelope;
+                                stream.cluster_time = landing.replay_cluster_time;
+                                stream.last_location = Some(landing.location.clone());
+                                self.stage = if let Some(policy) = scan_after_validation {
+                                    SeekStage::Scan(ScanState::new(
+                                        policy,
+                                        plan,
+                                        landing.scanned_bytes,
+                                        true,
+                                    ))
+                                } else {
+                                    self.operation.finish(
+                                        first,
+                                        stream,
+                                        SeekCompletion {
+                                            actual_ns: landing.actual_ns,
+                                            scanned: landing.scanned_bytes,
+                                            used_index: true,
+                                            location: &landing.location,
+                                            whole_cluster,
+                                            plan,
+                                            scanned_boundary: None,
+                                        },
+                                    )?
+                                };
+                            }
+                            other => return other.waiting(),
                         }
-                        other => return other.waiting(),
                     }
-                }
+                    State::Epoch { job, receipt } => {
+                        if let Some(root) = root {
+                            job.try_owned_prefix(&mut stream.envelope, root, work, cancel)?;
+                        }
+                        match job.step(&mut stream.envelope, work, cancel)? {
+                            ParseStep::Event(epoch) => {
+                                receipt.scanned_bytes = receipt
+                                    .scanned_bytes
+                                    .checked_add(epoch.scanned_bytes)
+                                    .ok_or(Error::Overflow)?;
+                                let receipt = *receipt;
+                                stream.revision =
+                                    stream.revision.checked_add(1).ok_or(Error::Overflow)?;
+                                let configuration = epoch
+                                    .configuration
+                                    .rebind(stream.generation(), stream.revision);
+                                stream.configuration = Some(configuration.clone());
+                                stream.cluster_time = epoch.cluster_time;
+                                stream.state = State::Envelope;
+                                self.stage = SeekStage::Receipt(receipt);
+                                return Ok(Step::Ready(Event::Configuration(configuration)));
+                            }
+                            other => return other.waiting(),
+                        }
+                    }
+                    _ => return Err(Error::Invalid("missing seek validation job")),
+                },
                 SeekStage::InitialConfiguration(receipt) => {
                     stream.envelope.healthy_for_job(work, cancel)?;
                     if !work.try_charge(1) {
@@ -1152,10 +1143,6 @@ impl Seek {
     /// Whether a second scan is recovering earlier subtitles for a landing.
     pub(super) fn recovering(&self) -> bool {
         self.operation.recovery.is_some()
-    }
-    /// Whether the seek is rebuilding codec state.
-    pub(super) fn rebuilding_state(&self) -> bool {
-        matches!(self.stage, SeekStage::Epoch(_))
     }
 }
 

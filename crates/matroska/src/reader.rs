@@ -195,8 +195,17 @@ enum State {
     Simple(SimplePacketJob),
     Packet(PacketBatchJob),
     ScanSimple(ScanSimple),
-    Cue(CueValidationJob),
-    Epoch(EpochRestoreJob),
+    Cue {
+        job: CueValidationJob,
+        plan: crate::seek::plan::SeekPlan,
+        cue: crate::seek::Cue,
+        scan_after_validation: Option<crate::seek::plan::ScanPlan>,
+        whole_cluster: bool,
+    },
+    Epoch {
+        job: EpochRestoreJob,
+        receipt: SeekReceipt,
+    },
 }
 
 /// Whether a step may run.
@@ -1430,7 +1439,7 @@ impl Stream {
                         step => return step.waiting(),
                     }
                 }
-                State::Cue(_) | State::Epoch(_) => {
+                State::Cue { .. } | State::Epoch { .. } => {
                     return Err(Error::Invalid("range validation outside seek controller"));
                 }
                 State::Simple(job) => {
@@ -1730,8 +1739,8 @@ impl Storage for State {
             } => slots(&[source, entries]),
             Self::Simple(job) => Storage::storage_slots(job),
             Self::Packet(job) => Storage::storage_slots(job),
-            Self::Cue(job) => Storage::storage_slots(job),
-            Self::Epoch(job) => Storage::storage_slots(job),
+            Self::Cue { job, .. } => Storage::storage_slots(job),
+            Self::Epoch { job, .. } => Storage::storage_slots(job),
         }
     }
     fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
@@ -1749,8 +1758,8 @@ impl Storage for State {
             } => owner(&[source, entries], index),
             Self::Simple(job) => Storage::storage_owner(job, index),
             Self::Packet(job) => Storage::storage_owner(job, index),
-            Self::Cue(job) => Storage::storage_owner(job, index),
-            Self::Epoch(job) => Storage::storage_owner(job, index),
+            Self::Cue { job, .. } => Storage::storage_owner(job, index),
+            Self::Epoch { job, .. } => Storage::storage_owner(job, index),
         }
     }
 }
