@@ -639,6 +639,17 @@ impl TrackProjection {
     }
 }
 
+#[derive(Debug, Default)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
+struct ExtentValidation<'a> {
+    /// The track whose sample extents are being checked.
+    spans: Option<TrackSpans<'a>>,
+    /// Samples of a span outside one extent left to check one at a time.
+    stepping: u64,
+    low: usize,
+    high: usize,
+}
+
 /// Yields the packets of the given tracks in the order FFmpeg's MOV demuxer emits
 /// them, each a [`PacketOccurrence`]. Before the first packet it checks that every
 /// sample of every track lies inside one `media` extent, so a range error is
@@ -666,12 +677,7 @@ pub struct PacketCursor<'a> {
     previous_ordinal: u64,
     validated: u64,
     generated: u64,
-    /// The track whose sample extents are being checked.
-    spans: Option<TrackSpans<'a>>,
-    /// Samples of a span outside one extent left to check one at a time.
-    stepping: u64,
-    low: usize,
-    high: usize,
+    validation: ExtentValidation<'a>,
     duration_checkpoints: usize,
     projection: TrackProjection,
     seek_checkpoints: Option<Arc<Checkpoints<'a>>>,
@@ -890,10 +896,7 @@ impl<'a> PacketCursor<'a> {
             validated: 0,
             generated: 0,
             checking: None,
-            spans: None,
-            stepping: 0,
-            low: 0,
-            high: 0,
+            validation: ExtentValidation::default(),
             best: None,
             ready: None,
             failed: None,
@@ -1666,14 +1669,17 @@ impl<'a> PacketCursor<'a> {
                         continue;
                     }
                     let slot = &mut self.slots.as_mut_slice()[self.at];
-                    let spans = match &mut self.spans {
+                    let spans = match &mut self.validation.spans {
                         Some(spans) => spans,
-                        None => self.spans.insert(TrackSpans::new(slot.source()?)),
+                        None => self
+                            .validation
+                            .spans
+                            .insert(TrackSpans::new(slot.source()?)),
                     };
                     let before = *spans;
                     // A terminal mdat or a forward regular source checks every
                     // sample on its own, so its spans are one sample long.
-                    let whole = self.stepping == 0
+                    let whole = self.validation.stepping == 0
                         && self.terminal.is_none()
                         && self.forward_regular.is_none();
                     let maximum = if whole { u64::MAX } else { 1 };
@@ -1691,8 +1697,8 @@ impl<'a> PacketCursor<'a> {
                             }
                             self.at += 1;
                             self.previous_ordinal = 0;
-                            self.spans = None;
-                            self.stepping = 0;
+                            self.validation.spans = None;
+                            self.validation.stepping = 0;
                             continue;
                         }
                         Next::Item(span) => span,
@@ -1712,7 +1718,7 @@ impl<'a> PacketCursor<'a> {
                             && within_one_extent(self.media, &span.range);
                         if !fits {
                             *spans = before;
-                            self.stepping = span.count;
+                            self.validation.stepping = span.count;
                             continue;
                         }
                     }
@@ -1728,7 +1734,7 @@ impl<'a> PacketCursor<'a> {
                         self.previous_ordinal = span.first + (span.count - 1);
                         continue;
                     }
-                    self.stepping = self.stepping.saturating_sub(1);
+                    self.validation.stepping = self.validation.stepping.saturating_sub(1);
                     let (ordinal, range) = (span.first, span.range);
                     self.validated = self.validated.checked_add(1).ok_or(Error::Overflow)?;
                     count(self.validated, self.limits.max_source_samples)?;
@@ -1767,8 +1773,8 @@ impl<'a> PacketCursor<'a> {
                         continue;
                     }
                     self.checking = Some(range);
-                    self.low = 0;
-                    self.high = self.media.len();
+                    self.validation.low = 0;
+                    self.validation.high = self.media.len();
                     self.phase = Phase::Bounds;
                 }
                 Phase::Bounds => {
@@ -1779,12 +1785,13 @@ impl<'a> PacketCursor<'a> {
                         .checking
                         .as_ref()
                         .ok_or(Error::Invalid("pending validation"))?;
-                    if self.low < self.high {
-                        let mid = self.low + (self.high - self.low) / 2;
+                    if self.validation.low < self.validation.high {
+                        let mid =
+                            self.validation.low + (self.validation.high - self.validation.low) / 2;
                         if self.media[mid].start <= range.start {
-                            self.low = mid + 1;
+                            self.validation.low = mid + 1;
                         } else {
-                            self.high = mid;
+                            self.validation.high = mid;
                         }
                     } else {
                         if let Some(terminal) = self
@@ -1797,6 +1804,7 @@ impl<'a> PacketCursor<'a> {
                             .is_some_and(|bounds| bounds.can_defer(range))
                         {
                             let extent = self
+                                .validation
                                 .low
                                 .checked_sub(1)
                                 .and_then(|at| self.media.get(at))
