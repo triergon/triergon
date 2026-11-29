@@ -20,8 +20,8 @@ use triergon::{Budget, CodecId, TimeBase, WorkBudget};
 use triergon_mpegts::PacketFormat;
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{
-    CaptionExtractor, Clock, DataField, Decoder, Options, ReportLatency, SccPackets, Status,
-    Subtitle, VideoCoding, VideoPacket,
+    CaptionExtractor, Clock, DataField, Decoder, InputProgress, Options, ReportLatency, SccPackets,
+    Status, Subtitle, VideoCoding, VideoPacket,
 };
 
 /// The reference drains with at most this many empty packets.
@@ -206,12 +206,17 @@ impl Extraction {
     }
 
     fn configure(&mut self, record: &[u8]) -> Result<()> {
-        Ok(self.extractor.configure(record, &mut self.work)?)
+        match self.extractor.configure(record, &mut self.work)? {
+            InputProgress::Accepted => Ok(()),
+            InputProgress::Yield => Err("caption configuration work exhausted".into()),
+        }
     }
 
     fn push(&mut self, packet: VideoPacket<'_>) -> Result<()> {
-        self.extractor.push(packet, &mut self.work)?;
-        self.collect()
+        match self.extractor.push(packet, &mut self.work)? {
+            InputProgress::Accepted => self.collect(),
+            InputProgress::Yield => Err("caption extraction work exhausted".into()),
+        }
     }
 
     fn collect(&mut self) -> Result<()> {

@@ -19,6 +19,30 @@ use triergon_harness_protocol::unhex;
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{CaptionExtractor, CaptionFrame, VideoCoding, VideoPacket};
 
+#[test]
+fn caption_extraction_yields_without_consuming_input() {
+    let pool = Budget::new(1024).expect("pool");
+    let mut extractor = CaptionExtractor::new(
+        &pool,
+        VideoCoding::Mpeg2Pes,
+        TimeBase::MICROSECONDS,
+    )
+    .expect("extractor");
+    let packet = VideoPacket {
+        data: &[0],
+        pts: None,
+        dts: None,
+        duration: None,
+    };
+    let mut work = WorkBudget::new(0);
+    assert!(extractor.configure(packet.data, &mut work).is_ok());
+    assert!(extractor.push(packet, &mut work).is_ok());
+    assert_eq!(work.spent(), 0);
+    let mut work = WorkBudget::new(1);
+    assert!(extractor.push(packet, &mut work).is_ok());
+    assert_eq!(work.spent(), 1);
+}
+
 /// One output frame: pts, duration and caption bytes.
 type Frame = (Option<i64>, Option<i64>, Vec<u8>);
 
@@ -1708,7 +1732,7 @@ fn extract_starved(coding: VideoCoding, packets: &[VideoPacket<'_>]) -> (Vec<Fra
             let front = extractor.peek().map(owned);
             let held = pool.reserve(pool.available() - spare).expect("hold");
             let result = match packets.get(at) {
-                Some(&packet) => extractor.push(packet, &mut work),
+                Some(&packet) => extractor.push(packet, &mut work).map(|_| ()),
                 None => extractor.finish(),
             };
             drop(held);

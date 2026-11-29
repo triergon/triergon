@@ -14,17 +14,3 @@ pub mod video;
 pub(crate) mod extraction;
 pub(crate) mod receiver;
 pub(crate) mod scc;
-
-use triergon_core::{Error, Result, WorkBudget};
-
-/// Charges `units` of work, refusing input the budget cannot cover.
-fn charge(work: &mut WorkBudget, units: usize) -> Result<()> {
-    if work.try_charge(units as u64) {
-        Ok(())
-    } else {
-        Err(Error::Limit {
-            requested: units,
-            maximum: usize::try_from(work.remaining()).unwrap_or(usize::MAX),
-        })
-    }
-}

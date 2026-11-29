@@ -14,7 +14,8 @@ use crate::subtitles::text::{AssIdentity, TextSource, receiver_timing};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, Rounding, SourceId, TimeBase, WorkBudget};
 use triergon_subtitles::compat::cc::{
-    CaptionExtractor, Clock, Decoder, Options, Status, Subtitle, VideoCoding, VideoPacket,
+    CaptionExtractor, Clock, Decoder, InputProgress, Options, Status, Subtitle, VideoCoding,
+    VideoPacket,
 };
 
 /// The video the captions come from.
@@ -124,7 +125,9 @@ impl CaptionBridge {
     ) -> Result<Self> {
         let mut extractor = CaptionExtractor::new(pool, video.coding, video.time_base)?;
         let work = u64::try_from(configuration.len()).map_err(|_| Error::Overflow)?;
-        extractor.configure(configuration, &mut WorkBudget::new(work))?;
+        if extractor.configure(configuration, &mut WorkBudget::new(work))? == InputProgress::Yield {
+            return Err(Error::Internal("caption configuration work"));
+        }
         let (numerator, denominator) = extractor.time_base();
         let decoder = Decoder::new(pool, options);
         Ok(Self {
@@ -207,6 +210,9 @@ impl CaptionBridge {
                     duration: unit.duration,
                 };
                 let pushed = self.extractor.push(packet, &mut WorkBudget::new(size));
+                if matches!(pushed, Ok(InputProgress::Yield)) {
+                    return Ok(CaptionStep::Yield);
+                }
                 self.pending = None;
                 pushed?;
                 continue;

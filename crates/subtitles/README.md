@@ -63,6 +63,8 @@ captions, `ReportLatency::new` accepts intervals from 0 to 500 milliseconds
 between reports of new characters.
 Teletext resolves page lists once into a set of decimal page numbers.
 The caption extractor takes the video stream's `TimeBase` at construction.
+When its work budget cannot cover every input byte, it returns
+`InputProgress::Yield` and leaves the input unapplied.
 The SCC reader returns `None` when the work budget cannot pay for the
 document and consumes no work in that case.
 A DVB receiver rectangle carries its region depth's `palette`, as

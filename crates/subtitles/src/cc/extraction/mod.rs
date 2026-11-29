@@ -57,7 +57,6 @@ mod nal;
 mod queue;
 mod rate;
 
-use super::charge;
 use super::video::nal::{Codec, Framing};
 use mpeg2::Mpeg2Decode;
 use nal::NalDecode;
@@ -76,6 +75,15 @@ pub struct CaptionFrame<'a> {
     pub duration: Option<i64>,
     /// The frame's `cc_data` constructs, three bytes each, in decode order.
     pub data: &'a [u8],
+}
+
+/// Whether the extractor applied an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputProgress {
+    /// The extractor applied the input.
+    Accepted,
+    /// The work budget cannot cover the input. Retry it with more work.
+    Yield,
 }
 
 /// The coded video an extractor reads.
@@ -184,28 +192,35 @@ impl CaptionExtractor {
     ///
     /// # Errors
     ///
-    /// When `work` cannot cover the record or the pool cannot hold its sets;
-    /// the extractor is then as it was before the call.
-    pub fn configure(&mut self, record: &[u8], work: &mut WorkBudget) -> Result<()> {
-        charge(work, record.len())?;
-        match &mut self.decode {
-            Decode::Mpeg2(_) => Ok(()),
-            Decode::Nal(decode) => decode.configure(record),
+    /// When the pool cannot hold the parameter sets.
+    pub fn configure(&mut self, record: &[u8], work: &mut WorkBudget) -> Result<InputProgress> {
+        if !work.try_charge(record.len() as u64) {
+            return Ok(InputProgress::Yield);
         }
+        if let Decode::Nal(decode) = &mut self.decode {
+            decode.configure(record)?;
+        }
+        Ok(InputProgress::Accepted)
     }
 
     /// Takes the next packet in decode order. Charges one work unit per byte.
     ///
     /// # Errors
     ///
-    /// When `work` cannot cover the packet or the pool cannot hold the frames;
-    /// the extractor is then as it was before the call.
-    pub fn push(&mut self, packet: VideoPacket<'_>, work: &mut WorkBudget) -> Result<()> {
-        charge(work, packet.data.len())?;
+    /// When the pool cannot hold the frames. The input remains unapplied.
+    pub fn push(
+        &mut self,
+        packet: VideoPacket<'_>,
+        work: &mut WorkBudget,
+    ) -> Result<InputProgress> {
+        if !work.try_charge(packet.data.len() as u64) {
+            return Ok(InputProgress::Yield);
+        }
         match &mut self.decode {
             Decode::Mpeg2(decode) => decode.push(packet.data, packet.pts, &mut self.output),
             Decode::Nal(decode) => decode.push(packet, &mut self.output),
-        }
+        }?;
+        Ok(InputProgress::Accepted)
     }
 
     /// The end of the stream: settles every frame still waiting.

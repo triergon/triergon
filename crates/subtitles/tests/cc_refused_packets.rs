@@ -5,7 +5,7 @@ mod nal_streams;
 
 use triergon_core::{Budget, TimeBase, WorkBudget};
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
-use triergon_subtitles::compat::cc::{CaptionExtractor, VideoCoding, VideoPacket};
+use triergon_subtitles::compat::cc::{CaptionExtractor, InputProgress, VideoCoding, VideoPacket};
 
 /// One output frame: pts, duration and caption bytes.
 type Frame = (Option<i64>, Option<i64>, Vec<u8>);
@@ -38,12 +38,18 @@ fn extract(
     for (n, packet) in packets.iter().enumerate() {
         for bad in refused.iter().filter(|bad| bad.before == n) {
             let mut work = WorkBudget::new(bad.work);
-            assert!(extractor.push(bad.packet, &mut work).is_err());
+            let outcome = extractor.push(bad.packet, &mut work);
+            if bad.work == 0 {
+                assert_eq!(outcome, Ok(InputProgress::Yield));
+            } else {
+                assert!(outcome.is_err());
+            }
             collect(&mut extractor);
         }
-        extractor
-            .push(*packet, &mut WorkBudget::new(u64::MAX))
-            .expect("push");
+        assert_eq!(
+            extractor.push(*packet, &mut WorkBudget::new(u64::MAX)),
+            Ok(InputProgress::Accepted),
+        );
         collect(&mut extractor);
     }
     extractor.finish().expect("finish");

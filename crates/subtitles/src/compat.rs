@@ -145,7 +145,9 @@ pub mod cc {
     //! demuxer produces.
     //!
     //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
-    pub use crate::cc::extraction::{CaptionExtractor, CaptionFrame, VideoCoding, VideoPacket};
+    pub use crate::cc::extraction::{
+        CaptionExtractor, CaptionFrame, InputProgress, VideoCoding, VideoPacket,
+    };
     pub use crate::cc::receiver::{
         ASS_HEADER, Clock, DataField, Decoder, Options, ReportLatency, Status, Subtitle,
     };
