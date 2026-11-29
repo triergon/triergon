@@ -1,6 +1,8 @@
 //! Ordered header-removal and bounded zlib content encoding, RFC 9559 §5.1.4.1.31.
 use crate::{Error, Result, storage::SharedBytes};
 
+const MAX_CONTENT_ENCODINGS: usize = 8;
+
 #[derive(Debug, Clone)]
 pub(crate) enum DecodeStep {
     Header(SharedBytes),
@@ -10,7 +12,7 @@ pub(crate) enum DecodeStep {
 /// uncharged recursive Vec clones in retained tracks.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Decoder {
-    steps: [Option<DecodeStep>; 8],
+    steps: [Option<DecodeStep>; MAX_CONTENT_ENCODINGS],
     // Scanning for the first empty step with an explicit presence tag costs up to 0.638% more instructions.
     count: usize,
 }
@@ -54,7 +56,7 @@ pub(crate) mod parse;
 
 impl crate::storage::usage::Storage for Decoder {
     fn storage_slots(&self) -> Result<usize> {
-        Ok(8)
+        Ok(MAX_CONTENT_ENCODINGS)
     }
     fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
         match self.steps.get(index).and_then(Option::as_ref) {

@@ -1,8 +1,12 @@
 //! Resumable parsing of up to eight ContentEncoding entries.
-use super::{DecodeStep, Decoder, Encodings};
+use super::{DecodeStep, Decoder, Encodings, MAX_CONTENT_ENCODINGS};
 use crate::ebml::{ChildCursor, ChildStep, Occurrences};
+use crate::ids::{
+    CONTENT_COMP_ALGORITHM, CONTENT_COMP_SETTINGS, CONTENT_COMPRESSION, CONTENT_ENCODING,
+    CONTENT_ENCODING_ORDER, CONTENT_ENCODING_SCOPE, CONTENT_ENCODING_TYPE,
+};
 use crate::step::check;
-use crate::zlib::restore::CopyJob;
+use crate::zlib::restore::{COPY_CHUNK_BYTES, CopyJob};
 use crate::{Error, Result, ebml, step::ParseStep, storage::SharedBytes};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{Budget, BudgetVec, WorkBudget};
@@ -48,7 +52,7 @@ pub(crate) struct EncodingsJob {
     root: ChildCursor,
     // The first ContentCompression of the entry being read.
     compression_range: Option<Range<usize>>,
-    entries: [Entry; 8],
+    entries: [Entry; MAX_CONTENT_ENCODINGS],
     count: usize,
     seen: Occurrences,
     order: u64,
@@ -159,8 +163,8 @@ impl EncodingsJob {
                             self.phase = Phase::Sort;
                         }
                         ChildStep::Child(child) => {
-                            if child.id == 0x6240 {
-                                if self.count == 8 {
+                            if child.id == CONTENT_ENCODING {
+                                if self.count == MAX_CONTENT_ENCODINGS {
                                     return Err(Error::Policy("content encoding count"));
                                 }
                                 self.order = 0;
@@ -175,17 +179,17 @@ impl EncodingsJob {
                     Phase::Entry(entry) => match entry.step(&self.source, work, cancel)? {
                         ChildStep::Yield => return Ok(ParseStep::Yield),
                         ChildStep::Child(child) => match child.id {
-                            0x5031 if self.seen.first(1 << ORDER_SEEN) => {
+                            CONTENT_ENCODING_ORDER if self.seen.first(1 << ORDER_SEEN) => {
                                 self.order = ebml::uint(&self.source[child.payload])?;
                             }
-                            0x5032 if self.seen.first(1 << SCOPE_SEEN) => {
+                            CONTENT_ENCODING_SCOPE if self.seen.first(1 << SCOPE_SEEN) => {
                                 self.scope = ebml::uint(&self.source[child.payload])?;
                             }
-                            0x5033 if self.seen.first(1 << KIND_SEEN) => {
+                            CONTENT_ENCODING_TYPE if self.seen.first(1 << KIND_SEEN) => {
                                 self.kind = ebml::uint(&self.source[child.payload])?;
                             }
                             // A repeated ContentCompression is passed over (RFC 8794 §12).
-                            0x5034 => {
+                            CONTENT_COMPRESSION => {
                                 self.compression_range.get_or_insert(child.payload);
                             }
                             _ => (),
@@ -214,10 +218,10 @@ impl EncodingsJob {
                         match compression.step(&self.source, work, cancel)? {
                             ChildStep::Yield => return Ok(ParseStep::Yield),
                             ChildStep::Child(child) => match child.id {
-                                0x4254 if self.seen.first(1 << ALGORITHM_SEEN) => {
+                                CONTENT_COMP_ALGORITHM if self.seen.first(1 << ALGORITHM_SEEN) => {
                                     self.algorithm = ebml::uint(&self.source[child.payload])?;
                                 }
-                                0x4255 if self.seen.first(1 << SETTINGS_SEEN) => {
+                                CONTENT_COMP_SETTINGS if self.seen.first(1 << SETTINGS_SEEN) => {
                                     self.settings = child.payload;
                                 }
                                 _ => (),
@@ -376,7 +380,8 @@ impl EncodingsJob {
                             self.prefix_at = 0;
                             continue;
                         }
-                        let count = work.take((e.settings.len() - self.prefix_at).min(8192) as u64)
+                        let count = work
+                            .take((e.settings.len() - self.prefix_at).min(COPY_CHUNK_BYTES) as u64)
                             as usize;
                         if count == 0 {
                             return Ok(ParseStep::Yield);
