@@ -191,6 +191,7 @@ selective style overrides), in the frame and storage size and margins of its
   `Error::Unsupported` for a face with charmaps `triergon-font` does not read,
   as is a lookup through a charmap whose codes libass converts. Allocation
   and budget errors while opening attached or embedded fonts propagate.
+  The renderer reserves the bytes of the default family before copying it.
   Refused embedded registration can be retried with the same script.
 - **Shaping.** Scripts per character, runs of one face, script and style,
   FriBidi levels per run (or per paragraph for `\fe-1`), and OpenType shaping of

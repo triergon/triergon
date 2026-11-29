@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Reservation, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Bytes, Charged, Error, Reservation, Result, WorkBudget};
 use triergon_font::compat::libass::{self, FaceInfo, Request, select};
 use triergon_font::{Charmap, Font, GlyphId, Limits};
 
@@ -187,7 +187,7 @@ pub(super) struct Library {
     /// How many of each script's embedded fonts are registered, by the
     /// script's identity.
     embedded: HashMap<u64, usize>,
-    default_family: Option<Box<[u8]>>,
+    default_family: Option<Charged<Box<[u8]>>>,
     default_font: DefaultFont,
     fonts: HashMap<FontId, RequestedFont>,
     next_font: u64,
@@ -212,7 +212,11 @@ impl Library {
             faces: BudgetVec::new(budget),
             next_uid: 1,
             embedded: HashMap::new(),
-            default_family: fonts.default_family.as_deref().map(Box::from),
+            default_family: fonts
+                .default_family
+                .as_deref()
+                .map(|name| Charged::try_new(budget, name.len(), || Box::from(name)))
+                .transpose()?,
             default_font: fonts
                 .default_font
                 .clone()
@@ -504,7 +508,11 @@ impl Library {
             DefaultFont::Unopened(_) | DefaultFont::Opened(_)
         );
         Ok(requested
-            .or_else(|| self.default_family.as_deref().and_then(by_family))
+            .or_else(|| {
+                self.default_family
+                    .as_ref()
+                    .and_then(|name| by_family(name))
+            })
             .or_else(|| default.then_some(Choice::Default)))
     }
 
@@ -528,6 +536,22 @@ impl Library {
 mod tests {
     use super::{Fonts, Library};
     use triergon_core::Budget;
+
+    #[test]
+    fn the_default_family_is_reserved_before_copying() {
+        let fonts = Fonts {
+            default_family: Some(b"Arial".to_vec()),
+            ..Fonts::default()
+        };
+        let control = Budget::control_storage_bytes();
+        let budget = Budget::new(control + 4).unwrap();
+        assert!(Library::new(&budget, &fonts).is_err());
+        let budget = Budget::new(control + 5).unwrap();
+        let library = Library::new(&budget, &fonts).unwrap();
+        assert_eq!(budget.used(), control + 5);
+        drop(library);
+        assert_eq!(budget.used(), control);
+    }
 
     #[test]
     fn a_refused_font_request_is_never_cached() {
