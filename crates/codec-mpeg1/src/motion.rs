@@ -416,15 +416,6 @@ impl Search<'_> {
                 + component_bits(mv.y - self.pred.y, self.f_code))
     }
 
-    /// SAD of a full-sample vector (both components even).
-    #[inline]
-    fn full_sad(&self, mv: Mv) -> u32 {
-        let base =
-            (self.y as i32 + mv.y / 2) as usize * self.stride + (self.x as i32 + mv.x / 2) as usize;
-        let cur = &self.cur[self.y * self.stride + self.x..];
-        sad16(cur, self.stride, &self.reference[base..], self.stride)
-    }
-
     #[inline]
     fn half_sad(&self, cur: &[[u8; 16]; 16], mv: Mv) -> u32 {
         let sx = (self.x as i32 + (mv.x >> 1)) as usize;
@@ -470,7 +461,13 @@ impl Search<'_> {
         mb_y: usize,
         neighbour_sad: u32,
     ) -> (Mv, u32) {
-        let sad = self.full_sad(Mv::ZERO);
+        let start = self.y * self.stride + self.x;
+        let sad = sad16(
+            &self.cur[start..],
+            self.stride,
+            &self.reference[start..],
+            self.stride,
+        );
         if sad == 0 {
             return (Mv::ZERO, 0);
         }
@@ -479,7 +476,6 @@ impl Search<'_> {
             sad,
             cost: sad,
         };
-        let start = self.y * self.stride + self.x;
         let cur = std::array::from_fn(|row| *samples::<16>(self.cur, start + row * self.stride));
 
         for (k, &predictor) in predictors.iter().enumerate() {
