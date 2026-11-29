@@ -506,8 +506,10 @@ impl Builder<'_> {
         if let Some(error) = self.error.take() {
             return Err(error);
         }
-        let merged = self.merge_features(budget)?;
+        let mut merged = std::mem::replace(&mut self.features, BudgetVec::new(budget));
+        Self::merge_features(&mut merged);
         let features = self.map_features(&merged, budget)?;
+        drop(merged);
         self.add_gsub_pause(None);
         self.add_gpos_pause(None);
         if let Some(error) = self.error.take() {
@@ -540,31 +542,31 @@ impl Builder<'_> {
         })
     }
 
-    /// The features added, one per tag: a stable sort by tag keeps the order
-    /// they were added in, and a later global feature replaces the value of
-    /// earlier ones.
-    fn merge_features(&mut self, budget: &Budget) -> Result<BudgetVec<FeatureInfo>> {
-        self.features.sort_by_key(|f| (f.tag, f.seq));
-        let mut merged = BudgetVec::<FeatureInfo>::new(budget);
-        merged.try_reserve_exact(self.features.len())?;
-        for f in self.features.iter().copied() {
-            match merged.last_mut() {
-                Some(last) if last.tag == f.tag => {
-                    if f.flags.global {
-                        last.flags.global = true;
-                        last.max_value = f.max_value;
-                        last.default_value = f.default_value;
-                    } else {
-                        last.flags.global = false;
-                        last.max_value = last.max_value.max(f.max_value);
-                    }
-                    last.flags.has_fallback |= f.flags.has_fallback;
-                    last.stage = [last.stage[0].min(f.stage[0]), last.stage[1].min(f.stage[1])];
-                }
-                _ => merged.try_push(f).map_err(|e| e.error)?,
+    /// Merges features of each tag in insertion order. A later global
+    /// feature replaces the value of earlier ones.
+    fn merge_features(list: &mut BudgetVec<FeatureInfo>) {
+        let features = list.as_mut_slice();
+        features.sort_unstable_by_key(|f| (f.tag, f.seq));
+        let mut kept = 0;
+        for i in 0..features.len() {
+            let f = features[i];
+            if kept == 0 || features[kept - 1].tag != f.tag {
+                features[kept] = f;
+                kept += 1;
+                continue;
             }
+            let last = &mut features[kept - 1];
+            last.flags.global = f.flags.global;
+            if f.flags.global {
+                last.max_value = f.max_value;
+                last.default_value = f.default_value;
+            } else {
+                last.max_value = last.max_value.max(f.max_value);
+            }
+            last.flags.has_fallback |= f.flags.has_fallback;
+            last.stage = [last.stage[0].min(f.stage[0]), last.stage[1].min(f.stage[1])];
         }
-        Ok(merged)
+        list.truncate(kept);
     }
 
     /// Finds each merged feature in the font and gives the ones found (or
@@ -729,11 +731,11 @@ impl Builder<'_> {
     fn fill_digests(&mut self, t: usize, lookups: &mut [LookupMap], budget: &Budget) -> Result<()> {
         let mut order = BudgetVec::<usize>::new(budget);
         order.try_reserve_exact(lookups.len())?;
-        for i in 0..lookups.len() {
-            order.try_push(i).map_err(|e| e.error)?;
-        }
+        order.try_extend_with(lookups.len(), |i| i)?;
         work::charge(&mut self.work, lookups.len())?;
-        order.sort_by_key(|&i| lookups[i].index);
+        order
+            .as_mut_slice()
+            .sort_unstable_by_key(|&i| lookups[i].index);
         let mut rest = order.as_slice();
         while let Some(&first) = rest.first() {
             let index = lookups[first].index;
@@ -771,8 +773,5 @@ fn merge_stage_lookups(list: &mut BudgetVec<LookupMap>, start: usize) {
             stage[j] = stage[i];
         }
     }
-    let keep = start + j + 1;
-    while list.len() > keep {
-        list.pop();
-    }
+    list.truncate(start + j + 1);
 }
