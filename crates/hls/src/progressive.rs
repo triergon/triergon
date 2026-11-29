@@ -294,11 +294,8 @@ impl<S: Source> TsProgressiveReader<S> {
                 turn: Turn::Video, ..
             }
             | Phase::Drain(Drain::Video) => {
-                let video = self
-                    .lanes
-                    .as_mut()
-                    .and_then(|lanes| lanes.video.as_mut())
-                    .ok_or(Error::Closed)?;
+                let lanes = self.lanes.as_mut().ok_or(Error::Closed)?;
+                let video = lanes.video.as_mut().ok_or(Error::Closed)?;
                 match video.step(work, cancel)? {
                     AssemblyStep::Output(unit) => {
                         if unit.clock.and_then(|clock| clock.pts90).is_none() {
@@ -310,10 +307,12 @@ impl<S: Source> TsProgressiveReader<S> {
                     AssemblyStep::Yield => {}
                     AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
                         let lists = video.take_spent();
-                        self.reuse_pes_lists(|tracks| tracks.video, lists);
+                        let pid = lanes.tracks.video;
+                        self.reuse_pes_lists(pid, lists);
                     }
                     AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
-                        self.end_video();
+                        lanes.video = None;
+                        self.phase = Phase::Drain(Drain::Audio);
                     }
                     _ => return Err(Error::Invalid("unexpected progressive AVC state")),
                 }
@@ -322,11 +321,8 @@ impl<S: Source> TsProgressiveReader<S> {
                 turn: Turn::Audio, ..
             }
             | Phase::Drain(Drain::Audio) => {
-                let audio = self
-                    .lanes
-                    .as_mut()
-                    .and_then(|lanes| lanes.audio.as_mut())
-                    .ok_or(Error::Closed)?;
+                let lanes = self.lanes.as_mut().ok_or(Error::Closed)?;
+                let audio = lanes.audio.as_mut().ok_or(Error::Closed)?;
                 match audio.poll(work, cancel)? {
                     AssemblyStep::Output(frame) => {
                         let presentation = audio_presentation(
@@ -342,9 +338,11 @@ impl<S: Source> TsProgressiveReader<S> {
                     AssemblyStep::Yield => {}
                     AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
                         let lists = audio.take_spent();
-                        self.reuse_pes_lists(|tracks| tracks.audio, lists);
+                        let pid = lanes.tracks.audio;
+                        self.reuse_pes_lists(pid, lists);
                     }
                     AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
+                        lanes.audio = None;
                         return self.end_audio();
                     }
                     _ => return Err(Error::Invalid("unexpected progressive AAC state")),
@@ -555,9 +553,9 @@ impl<S: Source> TsProgressiveReader<S> {
 
     /// The observer of a track allocates nothing for its next PES when it gets
     /// back the lists of the one a reader has just consumed.
-    fn reuse_pes_lists(&mut self, pid: impl Fn(&Tracks) -> u16, lists: SpentLists) {
-        if let (Phase::Live { transport, turn }, Some(lanes)) = (&mut self.phase, &self.lanes) {
-            transport.engine.reuse_pes_lists(pid(&lanes.tracks), lists);
+    fn reuse_pes_lists(&mut self, pid: u16, lists: SpentLists) {
+        if let Phase::Live { transport, turn } = &mut self.phase {
+            transport.engine.reuse_pes_lists(pid, lists);
             *turn = Turn::Transport;
         }
     }
@@ -581,23 +579,11 @@ impl<S: Source> TsProgressiveReader<S> {
         Ok(())
     }
 
-    /// Retires the drained video reader.
-    #[cold]
-    fn end_video(&mut self) {
-        if let Some(lanes) = &mut self.lanes {
-            lanes.video = None;
-        }
-        self.phase = Phase::Drain(Drain::Audio);
-    }
-
-    /// Retires the drained audio reader, which ends a complete feed.
+    /// Ends a complete feed.
     #[cold]
     fn end_audio(&mut self) -> Result<TsProgressiveStep> {
         if !self.saw_video || self.audio_times.is_none() {
             return Err(Error::Invalid("progressive TS lacks a complete A/V feed"));
-        }
-        if let Some(lanes) = &mut self.lanes {
-            lanes.audio = None;
         }
         self.phase = Phase::End;
         Ok(TsProgressiveStep::End(()))
