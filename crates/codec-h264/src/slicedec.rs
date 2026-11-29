@@ -135,6 +135,20 @@ pub(crate) struct NbAddr {
     pub(crate) d: Option<usize>,
 }
 
+/// Reference indices and vectors for both prediction lists of a macroblock.
+#[derive(Clone, Copy)]
+pub(crate) struct MbMotion {
+    pub(crate) ref_idx: [i32; 2],
+    pub(crate) vectors: [[i32; 2]; 2],
+}
+
+/// Spatial direct predictions and the inferred directZeroPredictionFlag.
+#[derive(Clone, Copy)]
+pub(crate) struct SpatialMotion {
+    pub(crate) prediction: MbMotion,
+    pub(crate) zero: bool,
+}
+
 // repr(C) in the measured field order: the macroblock functions load neighbouring fields together.
 #[repr(C)]
 pub(crate) struct SliceDecoder<'a> {
@@ -153,10 +167,9 @@ pub(crate) struct SliceDecoder<'a> {
     pub(crate) mc_tmp: crate::inter::McTmp,
     /// Whole-MB motion (refIdx and vector per list, refIdx -1 = list unused) when the MB is
     /// predicted as one 16x16 block, recorded while deriving it for motion compensation.
-    pub(crate) mb_motion: Option<([i32; 2], [[i32; 2]; 2])>,
+    pub(crate) mb_motion: Option<MbMotion>,
     pub(crate) mb: crate::mbdec::MbData,
-    /// Spatial direct (refIdx, mvp, directZero) of the current MB.
-    pub(crate) spatial_cache: Option<([i32; 2], [[i32; 2]; 2], bool)>,
+    pub(crate) spatial_cache: Option<SpatialMotion>,
     pub(crate) qp: i32,
     pub(crate) prev_qp_delta_nz: bool,
     /// Some reference is the first field of the current frame (second-field decoding).

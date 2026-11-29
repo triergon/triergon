@@ -7,7 +7,7 @@ use crate::mc::{
     NARROW_IN_SCRATCH, PlaneRef, chroma_mc, luma_mc, weight_bi, weight_bi_narrow, weight_uni,
 };
 use crate::picture::{Coding, Field, FrameBuf, MacroblockFlags, Motion, RefPic, Structure, ref_id};
-use crate::slicedec::{MbGeom, SliceCtx, SliceDecoder, Wp};
+use crate::slicedec::{MbGeom, MbMotion, SliceCtx, SliceDecoder, SpatialMotion, Wp};
 use crate::tables::{B_SUB_TYPES, SUB_PARTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -15,6 +15,57 @@ enum VertScale {
     One,
     FrmToFld,
     FldToFrm,
+}
+
+/// Motion and reference identity of the selected collocated block.
+#[derive(Clone, Copy)]
+struct Colocated {
+    vector: [i32; 2],
+    ref_idx: i32,
+    ref_id: i32,
+    scale: VertScale,
+}
+
+impl Colocated {
+    fn read(
+        motion: &Motion,
+        mb: usize,
+        x: i32,
+        y: i32,
+        scale: VertScale,
+    ) -> Result<Self, SliceError> {
+        if mb >= motion.mbs {
+            return Err(SliceError::Invalid("co-located macroblock out of range"));
+        }
+        let unavailable = || Self {
+            vector: [0; 2],
+            ref_idx: -1,
+            ref_id: -1,
+            scale,
+        };
+        if motion.mb_flags[mb].is_intra() {
+            return Ok(unavailable());
+        }
+        let b8 = mb * 4 + ((y / 8) * 2 + x / 8) as usize;
+        let list = usize::from(motion.ref_idx[0][b8] < 0);
+        let ref_idx = i32::from(motion.ref_idx[list][b8]);
+        if ref_idx < 0 {
+            return Ok(unavailable());
+        }
+        let b4 = ((y / 4) * 4 + x / 4) as usize;
+        Ok(Self {
+            vector: motion.mv_at(list, mb, b4).map(i32::from),
+            ref_idx,
+            ref_id: motion.ref_id[list][b8],
+            scale,
+        })
+    }
+
+    fn is_zero_prediction(self) -> bool {
+        self.ref_idx == 0
+            && (-1..=1).contains(&self.vector[0])
+            && (-1..=1).contains(&self.vector[1])
+    }
 }
 
 /// Neighbouring partition motion: None = partition not available.
@@ -242,7 +293,10 @@ impl SliceDecoder<'_> {
         match kind {
             Kind::PSkip => {
                 let mv = self.pskip_mv();
-                self.mb_motion = Some(([0, -1], [clip_mv(mv), [0, 0]]));
+                self.mb_motion = Some(MbMotion {
+                    ref_idx: [0, -1],
+                    vectors: [clip_mv(mv), [0, 0]],
+                });
                 self.store_ref(0, 0, 0);
                 self.store_ref(0, 1, 0);
                 self.store_ref(0, 2, 0);
@@ -260,7 +314,10 @@ impl SliceDecoder<'_> {
                     Kind::P8x16 | Kind::B8x16 => 2,
                     _ => 0,
                 };
-                let mut whole = ([-1i32; 2], [[0i32; 2]; 2]);
+                let mut whole = MbMotion {
+                    ref_idx: [-1; 2],
+                    vectors: [[0; 2]; 2],
+                };
                 for p in 0..nparts {
                     let (x, y, w, h) = self.part_rect(p);
                     for list in 0..2 {
@@ -278,8 +335,8 @@ impl SliceDecoder<'_> {
                         let d = self.mb.mvd[list][((y / 4) * 4 + x / 4) as usize];
                         let mv = [mvp[0] + d[0], mvp[1] + d[1]];
                         self.store_mv(list, x, y, w, h, mv);
-                        whole.0[list] = r;
-                        whole.1[list] = clip_mv(mv);
+                        whole.ref_idx[list] = r;
+                        whole.vectors[list] = clip_mv(mv);
                     }
                 }
                 if nparts == 1 {
@@ -371,7 +428,7 @@ impl SliceDecoder<'_> {
     }
 
     /// Spatial direct reference indices and predictors, cached per MB.
-    fn spatial_refs(&mut self) -> ([i32; 2], [[i32; 2]; 2], bool) {
+    fn spatial_refs(&mut self) -> SpatialMotion {
         if let Some(v) = self.spatial_cache {
             return v;
         }
@@ -419,7 +476,13 @@ impl SliceDecoder<'_> {
                 mvps[list] = Self::mvp_from(abcs[list], refs[list], 0, 0);
             }
         }
-        let v = (refs, mvps, zero);
+        let v = SpatialMotion {
+            prediction: MbMotion {
+                ref_idx: refs,
+                vectors: mvps,
+            },
+            zero,
+        };
         self.spatial_cache = Some(v);
         v
     }
@@ -429,7 +492,14 @@ impl SliceDecoder<'_> {
     /// indices stored once and colZeroFlag gathered as a 4x4-block mask. The MB's motion must
     /// have been reset (refIdx -1, zero vectors).
     fn direct_spatial_mb(&mut self) -> Result<(), SliceError> {
-        let (refs, mvps, zero) = self.spatial_refs();
+        let SpatialMotion {
+            prediction:
+                MbMotion {
+                    ref_idx: refs,
+                    vectors: mvps,
+                },
+            zero,
+        } = self.spatial_refs();
         let cur = self.cur;
         for list in 0..2 {
             let id = if refs[list] >= 0 {
@@ -442,7 +512,10 @@ impl SliceDecoder<'_> {
             m.ref_id[list][cur * 4..cur * 4 + 4].fill(id);
         }
         if zero || (refs[0] < 0 && refs[1] < 0) {
-            self.mb_motion = Some((refs, [[0, 0]; 2]));
+            self.mb_motion = Some(MbMotion {
+                ref_idx: refs,
+                vectors: [[0, 0]; 2],
+            });
             return Ok(()); // all motion vectors are zero
         }
         let col = self
@@ -480,21 +553,18 @@ impl SliceDecoder<'_> {
                 }
             }
         } else if col.short_term && (refs[0] == 0 || refs[1] == 0) {
-            let is_zero = |c: ([i32; 2], i32, i32, VertScale)| {
-                c.1 == 0 && (-1..=1).contains(&c.0[0]) && (-1..=1).contains(&c.0[1])
-            };
             if self.s.direct_8x8_inference {
                 // Corner 4x4 block of each 8x8 decides the whole 8x8.
                 for i in 0..4i32 {
                     let (x0, y0) = ((i & 1) * 8, (i >> 1) * 8);
-                    if is_zero(self.colocated(x0 * 3 / 2, y0 * 3 / 2)?) {
+                    if self.colocated(x0 * 3 / 2, y0 * 3 / 2)?.is_zero_prediction() {
                         colz |= 0x33 << ((y0 / 4) * 4 + x0 / 4);
                     }
                 }
             } else {
                 for b in 0..16i32 {
                     let (x, y) = ((b % 4) * 4, (b / 4) * 4);
-                    if is_zero(self.colocated(x, y)?) {
+                    if self.colocated(x, y)?.is_zero_prediction() {
                         colz |= 1 << b;
                     }
                 }
@@ -509,7 +579,10 @@ impl SliceDecoder<'_> {
                     clip_mv(mvps[l])
                 }
             };
-            self.mb_motion = Some((refs, [mv(0), mv(1)]));
+            self.mb_motion = Some(MbMotion {
+                ref_idx: refs,
+                vectors: [mv(0), mv(1)],
+            });
         }
         for list in 0..2 {
             let r = refs[list];
@@ -528,7 +601,14 @@ impl SliceDecoder<'_> {
 
     #[inline(never)]
     fn direct_spatial(&mut self, i: usize) -> Result<(), SliceError> {
-        let (refs, mvps, zero) = self.spatial_refs();
+        let SpatialMotion {
+            prediction:
+                MbMotion {
+                    ref_idx: refs,
+                    vectors: mvps,
+                },
+            zero,
+        } = self.spatial_refs();
         let x0 = (i as i32 & 1) * 8;
         let y0 = (i as i32 >> 1) * 8;
         for list in 0..2 {
@@ -550,11 +630,8 @@ impl SliceDecoder<'_> {
             } else {
                 (x, y)
             };
-            let (mv_col, ref_col, _, _) = self.colocated(cx, cy)?;
-            let col_zero = l1_short
-                && ref_col == 0
-                && (-1..=1).contains(&mv_col[0])
-                && (-1..=1).contains(&mv_col[1]);
+            let col = self.colocated(cx, cy)?;
+            let col_zero = l1_short && col.is_zero_prediction();
             for list in 0..2 {
                 let r = refs[list];
                 let mv = if zero || r < 0 || (r == 0 && col_zero) {
@@ -571,14 +648,9 @@ impl SliceDecoder<'_> {
     }
 
     /// Co-located 4x4 partition (8.4.1.2.1) for luma location (xCol, yCol) of the current MB.
-    /// Returns (mvCol, refIdxCol, refPicCol id, vertMvScale).
-    #[inline(never)]
     // Table 8-6 derives the colocated picture, block and motion scale together.
-    fn colocated(
-        &self,
-        xcol: i32,
-        ycol: i32,
-    ) -> Result<([i32; 2], i32, i32, VertScale), SliceError> {
+    #[inline(never)]
+    fn colocated(&self, xcol: i32, ycol: i32) -> Result<Colocated, SliceError> {
         let col = self
             .s
             .col
@@ -586,31 +658,7 @@ impl SliceDecoder<'_> {
         let st = &self.refs.dpb[col.idx];
         if self.pic.structure == Structure::Frame && !self.pic.mbaff && st.coding == Coding::Frame {
             // FRM / FRM: co-located MB is CurrMbAddr, yM = yCol, One_To_One (Table 8-8).
-            let motion = &st.motion[0];
-            let mb_col = self.cur;
-            if mb_col >= motion.mbs {
-                return Err(SliceError::Invalid("co-located macroblock out of range"));
-            }
-            if motion.mb_flags[mb_col].is_intra() {
-                return Ok(([0, 0], -1, -1, VertScale::One));
-            }
-            let b4 = ((ycol / 4) * 4 + xcol / 4) as usize;
-            let b8 = mb_col * 4 + ((ycol / 8) * 2 + xcol / 8) as usize;
-            let (l, r) = if motion.ref_idx[0][b8] >= 0 {
-                (0, motion.ref_idx[0][b8])
-            } else {
-                (1, motion.ref_idx[1][b8])
-            };
-            if r < 0 {
-                return Ok(([0, 0], -1, -1, VertScale::One));
-            }
-            let mv = motion.mv_at(l, mb_col, b4);
-            return Ok((
-                [mv[0] as i32, mv[1] as i32],
-                r as i32,
-                motion.ref_id[l][b8],
-                VertScale::One,
-            ));
+            return Colocated::read(&st.motion[0], self.cur, xcol, ycol, VertScale::One);
         }
         let cur = self.cur;
         let w = self.pic.w.get();
@@ -711,29 +759,7 @@ impl SliceDecoder<'_> {
                 }
             }
         }
-        if mb_col >= motion.mbs {
-            return Err(SliceError::Invalid("co-located macroblock out of range"));
-        }
-        if motion.mb_flags[mb_col].is_intra() {
-            return Ok(([0, 0], -1, -1, vs));
-        }
-        let b4 = ((ym / 4) * 4 + xcol / 4) as usize;
-        let b8 = mb_col * 4 + ((ym / 8) * 2 + xcol / 8) as usize;
-        let (l, r) = if motion.ref_idx[0][b8] >= 0 {
-            (0, motion.ref_idx[0][b8])
-        } else {
-            (1, motion.ref_idx[1][b8])
-        };
-        if r < 0 {
-            return Ok(([0, 0], -1, -1, vs));
-        }
-        let mv = motion.mv_at(l, mb_col, b4);
-        Ok((
-            [mv[0] as i32, mv[1] as i32],
-            r as i32,
-            motion.ref_id[l][b8],
-            vs,
-        ))
+        Colocated::read(motion, mb_col, xcol, ym, vs)
     }
 
     #[inline(never)]
@@ -755,13 +781,18 @@ impl SliceDecoder<'_> {
             } else {
                 (x, y)
             };
-            let (mut mv_col, ref_col, ref_col_id, vs) = self.colocated(cx, cy)?;
-            let ref0 = if ref_col < 0 {
+            let Colocated {
+                vector: mut mv_col,
+                ref_idx,
+                ref_id,
+                scale,
+            } = self.colocated(cx, cy)?;
+            let ref0 = if ref_idx < 0 {
                 0
             } else {
-                self.map_col_to_list0(ref_col_id, vs)?
+                self.map_col_to_list0(ref_id, scale)?
             };
-            match vs {
+            match scale {
                 VertScale::FrmToFld => mv_col[1] /= 2,
                 VertScale::FldToFrm => mv_col[1] *= 2,
                 VertScale::One => {}
@@ -837,9 +868,11 @@ impl SliceDecoder<'_> {
     // Outlining the second-field scratch path adds 0.116510% instructions on progressive AVC.
     #[inline(never)]
     fn motion_compensate(&mut self, direct8: u8) -> Result<(), SliceError> {
-        if let (Some((r, mv)), false) = (self.mb_motion.take(), self.self_ref_possible) {
+        if let (Some(MbMotion { ref_idx, vectors }), false) =
+            (self.mb_motion.take(), self.self_ref_possible)
+        {
             // One 16x16 prediction block with motion known from its derivation.
-            let p = self.make_part(0, 0, 16, 16, r, mv)?;
+            let p = self.make_part(0, 0, 16, 16, ref_idx, vectors)?;
             let refs = self.refs;
             for rp in p.refs.iter().flatten() {
                 if refs.dpb[rp.idx].buf.is_none() {
