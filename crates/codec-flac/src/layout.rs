@@ -27,35 +27,6 @@ pub(crate) fn default_layout(channels: u8) -> Result<ChannelLayout, DecodeError>
     ChannelLayout::new(speakers.iter().copied()).ok_or(DecodeError::Invalid("channel count"))
 }
 
-/// The WAVEFORMATEXTENSIBLE speakers, in mask bit order (bit `i` is `SPEAKERS[i]`).
-const SPEAKERS: [Speaker; 18] = {
-    use Speaker::{
-        BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight,
-        FrontRightOfCenter, LowFrequency, SideLeft, SideRight, TopBackCenter, TopBackLeft,
-        TopBackRight, TopCenter, TopFrontCenter, TopFrontLeft, TopFrontRight,
-    };
-    [
-        FrontLeft,
-        FrontRight,
-        FrontCenter,
-        LowFrequency,
-        BackLeft,
-        BackRight,
-        FrontLeftOfCenter,
-        FrontRightOfCenter,
-        BackCenter,
-        SideLeft,
-        SideRight,
-        TopCenter,
-        TopFrontLeft,
-        TopFrontCenter,
-        TopFrontRight,
-        TopBackLeft,
-        TopBackCenter,
-        TopBackRight,
-    ]
-};
-
 /// The layout a `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` comment gives `channels` channels.
 ///
 /// FFmpeg takes the first comment with that name (any case), reads its value as C's
@@ -64,15 +35,14 @@ const SPEAKERS: [Speaker; 18] = {
 /// the channels then follow ascending mask bits. Every other value is ignored.
 pub(crate) fn masked_layout(vorbis_comment: &[u8], channels: u8) -> Option<ChannelLayout> {
     let mask = parse_c_integer(channel_mask_comment(vorbis_comment)?)?;
-    if mask == 0 || mask >> SPEAKERS.len() != 0 || mask.count_ones() != u32::from(channels) {
+    const WAVE_SPEAKERS: u8 = 18;
+    if mask == 0 || mask >> WAVE_SPEAKERS != 0 || mask.count_ones() != u32::from(channels) {
         return None;
     }
     ChannelLayout::new(
-        SPEAKERS
-            .iter()
-            .enumerate()
-            .filter(|(bit, _)| mask >> bit & 1 != 0)
-            .map(|(_, &speaker)| speaker),
+        (0..WAVE_SPEAKERS)
+            .filter(|bit| mask >> bit & 1 != 0)
+            .filter_map(Speaker::from_bit),
     )
 }
 
