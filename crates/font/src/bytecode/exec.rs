@@ -591,13 +591,6 @@ impl Machine<'_> {
         }
     }
 
-    /// Moves `p` so its projection relative to the reference point is
-    /// `target`.
-    fn move_to_distance(&mut self, zp: usize, p: usize, zr: usize, r: usize, target: i32) {
-        let current = self.distance(zp, p, zr, r);
-        self.move_point(zp, p, target.wrapping_sub(current), true);
-    }
-
     fn set_vector(&mut self, projection: bool, v: Vector) {
         if projection {
             self.state.projection = v;
@@ -1114,12 +1107,7 @@ impl Machine<'_> {
             zone.original.as_mut_slice()[point] = at;
             zone.current.as_mut_slice()[point] = at;
         }
-        self.move_to_distance(1, point, 0, reference, distance);
-        self.state.rp[1] = reference;
-        self.state.rp[2] = point;
-        if set_reference {
-            self.state.rp[0] = point;
-        }
+        self.move_relative(point, reference, distance, set_reference);
     }
 
     fn move_indirect_absolute(&mut self, round: bool) {
@@ -1162,8 +1150,7 @@ impl Machine<'_> {
         }
         let d = self.fit_single_width(self.original_distance(1, p, 0, r));
         let d = self.finish_distance(op, d, d);
-        self.move_to_distance(1, p, 0, r, d);
-        self.set_relative_references(op, r, p);
+        self.move_relative(p, r, d, op & 16 != 0);
     }
 
     fn move_indirect_relative(&mut self, op: u8) {
@@ -1204,8 +1191,7 @@ impl Machine<'_> {
             cvt = original;
         }
         let d = self.finish_distance(op, cvt, original);
-        self.move_to_distance(1, p, 0, r, d);
-        self.set_relative_references(op, r, p);
+        self.move_relative(p, r, d, op & 16 != 0);
     }
 
     /// Applies the cut-in to the signed distance before auto flip. A
@@ -1243,11 +1229,20 @@ impl Machine<'_> {
         d
     }
 
-    fn set_relative_references(&mut self, op: u8, r: usize, p: usize) {
-        self.state.rp[1] = r;
-        self.state.rp[2] = p;
-        if op & 16 != 0 {
-            self.state.rp[0] = p;
+    /// Places a relative move's point along the projection and updates its references.
+    fn move_relative(
+        &mut self,
+        point: usize,
+        reference: usize,
+        distance: i32,
+        set_reference: bool,
+    ) {
+        let current = self.distance(1, point, 0, reference);
+        self.move_point(1, point, distance.wrapping_sub(current), true);
+        self.state.rp[1] = reference;
+        self.state.rp[2] = point;
+        if set_reference {
+            self.state.rp[0] = point;
         }
     }
 
