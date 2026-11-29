@@ -22,10 +22,11 @@ use std::time::Duration;
 
 use super::readers::{
     Attribution, COLUMNS, DIFFERENCES_SCHEMA, Difference, Key, NamedDisposition,
-    ObservedDifferences, Pair, Ratio, ReviewedCase, align, attribute_differences, differences_text,
-    disposition_list, entry, int, load_rules, packets_of as stream_packets, ratio, review_list,
+    ObservedDifferences, Pair, ReviewedCase, align, attribute_differences, differences_text,
+    disposition_list, entry, int, load_rules, packets_of as stream_packets, review_list,
     scope_fields, text_list,
 };
+use crate::ffprobe::{self, Ratio};
 use crate::json::{self, Value};
 use crate::process::{Stop, run_text};
 use crate::python;
@@ -371,38 +372,16 @@ fn reference(
     // A stream without a track ID is keyed by its index, below every track ID.
     let mut keys = Vec::new();
     let mut bases = Vec::new();
-    for stream in document
-        .get("streams")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
-        let Some(index) = int(stream.get("index")) else {
-            continue;
-        };
-        let key = stream
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| id.strip_prefix("0x"))
-            .and_then(|hex| i128::from_str_radix(hex, 16).ok())
-            .unwrap_or(-1 - index);
-        keys.push((index, key));
+    for stream in ffprobe::streams(&document) {
+        let key = stream.track_id.unwrap_or(-1 - stream.index);
+        keys.push((stream.index, key));
         reading.tracks.push(key);
-        if let Some(base) = stream
-            .get("time_base")
-            .and_then(Value::as_str)
-            .and_then(ratio)
-        {
+        if let Some(base) = stream.time_base {
             bases.push((key, base));
         }
     }
     reading.tracks.sort_unstable();
-    for (at, packet) in document
-        .get("packets")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-    {
+    for (at, packet) in ffprobe::packets(&document).iter().enumerate() {
         let index = int(packet.get("stream_index")).unwrap_or(-1);
         let key = keys
             .iter()

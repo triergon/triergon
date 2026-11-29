@@ -30,6 +30,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::ffprobe::{self, Ratio};
 use crate::json::{self, Value};
 use crate::process::{Stop, run_text};
 use crate::{python, sha256};
@@ -785,8 +786,6 @@ impl SeekCase {
 
 /// One packet's compared fields, `None` where absent.
 type Fields = [Option<i128>; 7];
-/// A time base as numerator and denominator.
-pub(super) type Ratio = (i128, i128);
 
 const SIZE: usize = 0;
 const POSITION: usize = 1;
@@ -858,11 +857,6 @@ pub(super) fn int(value: Option<&Value>) -> Option<i128> {
         .and_then(python::int)
 }
 
-pub(super) fn ratio(text: &str) -> Option<Ratio> {
-    let (n, d) = text.split_once('/')?;
-    Some((n.parse().ok()?, d.parse().ok()?)).filter(|&(n, d)| n > 0 && d > 0)
-}
-
 /// FFmpeg's packets of the `media` stream types, from `seek` seconds when given.
 fn reference(
     ffprobe: &str,
@@ -903,36 +897,20 @@ fn reference(
         error: (done.code != 0).then(|| python::tail(&done.stderr, 300)),
         ..Reference::default()
     };
-    for stream in document
-        .get("streams")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
-        let Some(index) = int(stream.get("index")) else {
-            continue;
-        };
-        if let Some(base) = stream
-            .get("time_base")
-            .and_then(Value::as_str)
-            .and_then(ratio)
-        {
-            reference.time_bases.push((index, base));
+    for stream in ffprobe::streams(&document) {
+        if let Some(base) = stream.time_base {
+            reference.time_bases.push((stream.index, base));
         }
         if stream
-            .get("codec_type")
-            .and_then(Value::as_str)
+            .codec_type
             .is_some_and(|kind| media.iter().any(|m| m == kind))
         {
-            reference.tracks.push(index);
+            reference.tracks.push(stream.index);
         } else {
-            reference.ignored.push(index);
+            reference.ignored.push(stream.index);
         }
     }
-    for packet in document
-        .get("packets")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for packet in ffprobe::packets(&document) {
         let index = int(packet.get("stream_index")).unwrap_or(0);
         if !reference.tracks.contains(&index) {
             reference.other_packets += 1;

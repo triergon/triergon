@@ -1,4 +1,43 @@
-//! The hex dumps `ffprobe -show_data` writes into its JSON output.
+//! Stream, packet and hex-dump fields in probe documents.
+
+use crate::{json::Value, python};
+
+/// A time base as numerator and denominator.
+pub(crate) type Ratio = (i128, i128);
+
+pub(crate) struct Stream<'a> {
+    pub index: i128,
+    pub track_id: Option<i128>,
+    pub time_base: Option<Ratio>,
+    pub codec_type: Option<&'a str>,
+}
+
+pub(crate) fn streams(document: &Value) -> impl Iterator<Item = Stream<'_>> {
+    items(document, "streams").iter().filter_map(|stream| {
+        let text = |key| stream.get(key).and_then(Value::as_str);
+        Some(Stream {
+            index: stream.get("index").and_then(python::int)?,
+            track_id: text("id")
+                .and_then(|id| i128::from_str_radix(id.strip_prefix("0x")?, 16).ok()),
+            time_base: text("time_base").and_then(|base| {
+                let (n, d) = base.split_once('/')?;
+                Some((n.parse().ok()?, d.parse().ok()?)).filter(|&(n, d)| n > 0 && d > 0)
+            }),
+            codec_type: text("codec_type"),
+        })
+    })
+}
+
+pub(crate) fn packets(document: &Value) -> &[Value] {
+    items(document, "packets")
+}
+
+fn items<'a>(document: &'a Value, key: &str) -> &'a [Value] {
+    document
+        .get(key)
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+}
 
 /// The bytes of a `-show_data` hex dump.
 pub fn data_bytes(dump: &str) -> Result<Vec<u8>, String> {
