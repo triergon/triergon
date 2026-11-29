@@ -1,0 +1,16 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "5ba0738e33af4ff14dc4e36dc6559470b4649b60351f73564290c53b0f6ac6ce",
+  "pins": {
+    "no-control-space": {"expected": {"trace_sha256": "bf56b58a8681a01cbbe5e3bc3187648fce0cb6a22b16be6d7fff4ef40cbf1e5d"}},
+    "empty-pool": {"expected": {"trace_sha256": "61612d300c97f821c85503bc3c4d768efb888494f1fe54f575f3719f2cba1bf1"}},
+    "until-release": {"expected": {"trace_sha256": "5bbec801119fe3d7fbe684c31243b2fa83bd4f719d998186cbff30b63bdcf00f"}},
+    "room-to-spare": {"expected": {"trace_sha256": "c080a1860558eafa69a1566c4e995556bd0ad173dad8358473708683780588a9"}},
+    "shared-storage": {"expected": {"trace_sha256": "b6984552486237c14486a6cfc81f8ff837ab1ae3207d99924b54ec1b73bbbbf0"}},
+    "freeze-retains-storage": {"expected": {"trace_sha256": "d2837ae7edae42ec9fb0756d5ccaaac557e2a968afeb2c1e2de77eb58f5bd61a"}},
+    "vector-replacement": {"expected": {"trace_sha256": "065a4db217a3312d9140693beb290d4d1f4a6e0cda468ba3ec7adb0a75678e79"}},
+    "zero-work": {"expected": {"trace_sha256": "da2682bb599ad8fa52505dcd2c5a4d32c43020887c3df61b43402c55a5552228"}},
+    "work-exhaustion": {"expected": {"trace_sha256": "49d3e07fa12a1f17a22868463496247f81b34926d9790fe75f3014e709a7bf14"}},
+    "full-width-work": {"expected": {"trace_sha256": "30af0baf0374d55f3e06daed3fccf6cf556698e48ee1dd75c0f415ee019cb6c0"}}
+  }
+}

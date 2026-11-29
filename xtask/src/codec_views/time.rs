@@ -7,6 +7,10 @@ use crate::pyrandom::PyRandom;
 use super::blocks::Cases;
 
 pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
+    cases(root, write)?.finish(write)
+}
+
+pub(super) fn cases(root: &Path, write: bool) -> Result<Cases<'_>, String> {
     let mut cases = Cases::new(root, "time-rescale");
     let mut ticks = Vec::new();
     for tick in [
@@ -108,5 +112,5 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
         &file,
         &pin,
     );
-    cases.finish(write)
+    Ok(cases)
 }

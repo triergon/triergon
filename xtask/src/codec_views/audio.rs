@@ -366,6 +366,10 @@ fn zero_width_frame(control: u8, observe: usize, coupled: bool, lfe: bool) -> Ve
 }
 
 pub(super) fn audblk_fixtures(root: &Path, write: bool) -> Result<(), String> {
+    audblk_cases(root, write)?.finish(write)
+}
+
+pub(super) fn audblk_cases(root: &Path, write: bool) -> Result<Cases<'_>, String> {
     let mut cases = Cases::new(root, "ac3-features");
     for (id, control, block, coupled, lfe) in [
         ("no-flags", 0, 0, false, false),
@@ -421,5 +425,5 @@ pub(super) fn audblk_fixtures(root: &Path, write: bool) -> Result<(), String> {
             &[],
         );
     }
-    cases.finish(write)
+    Ok(cases)
 }

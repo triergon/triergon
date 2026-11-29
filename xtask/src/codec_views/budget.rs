@@ -5,6 +5,14 @@ use std::path::Path;
 use super::bits::Cases;
 
 pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
+    cases(root)?.finish(
+        root,
+        &root.join("harness/features/core-budgets/corpus.json"),
+        write,
+    )
+}
+
+pub(super) fn cases(root: &Path) -> Result<Cases, String> {
     let mut cases = Cases::new(root, "core-budgets")?;
     for (id, profile, input) in [
         ("no-control-space", "storage", "bare 0\n"),
@@ -56,5 +64,5 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
     ] {
         cases.add(id, profile, input.as_bytes(), &[])?;
     }
-    cases.manifest(write)
+    Ok(cases)
 }

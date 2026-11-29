@@ -27,6 +27,7 @@ enum Author {
     Configuration,
     Checksum,
     Audio,
+    CodecControls,
     Streams,
     Matroska,
     BmffIndex,
@@ -53,6 +54,8 @@ impl Author {
             match id {
                 "crc-values" => Self::Checksum,
                 "ac3-frame-info" | "codec-layouts" => Self::Audio,
+                "ac3-features" | "bit-readers" | "core-budgets" | "dsp-divide"
+                | "rbsp-unescape" | "time-rescale" => Self::CodecControls,
                 "mov-run-recovery" => Self::BmffPackets,
                 "isobmff-seek" | "isobmff-open-index" => Self::BmffSuite,
                 "mov-track-seek" | "isobmff-source-seek" => Self::BmffSeek,
@@ -89,6 +92,7 @@ impl Author {
             }
             Self::Checksum => return crate::codec_views::checksum_manifest(root),
             Self::Audio => return crate::codec_views::audio_manifest(root, id),
+            Self::CodecControls => return crate::codec_views::control_manifest(&paths, id),
             Self::Streams => return framing_views::stream_manifest(&paths, id),
             Self::Matroska => {
                 matroska_views::draft(root, &paths.out)?;
@@ -146,6 +150,14 @@ impl Author {
                 "harness/codecs/correctness-manifest.json",
                 "harness/codecs/workloads.json",
                 "harness/evidence/sets/codec-layout-inputs.json",
+            ],
+            Self::CodecControls => &[
+                "xtask/src/codec_views",
+                "xtask/src/pyrandom.rs",
+                "crates/framing/fixtures/raw-annex-b",
+                "harness/codecs/correctness-manifest.json",
+                "harness/features/ac3-features/authored",
+                "harness/features/time-rescale/inputs",
             ],
             Self::Matroska => &[
                 "xtask/src/matroska_views",

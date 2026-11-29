@@ -11,6 +11,9 @@ mod video;
 
 use std::path::Path;
 
+use crate::corpus::Paths;
+use crate::json::Value;
+
 pub(crate) use audio::manifest as audio_manifest;
 pub(crate) use bits::fetch_opus;
 pub(crate) use blocks::manifest as checksum_manifest;
@@ -21,6 +24,16 @@ pub(crate) fn prepare_audio(root: &Path) -> Result<(), String> {
 
 pub(crate) fn prepare_media(root: &Path) -> Result<(), String> {
     inputs::prepare(root)
+}
+
+pub(crate) fn control_manifest(paths: &Paths, id: &str) -> Result<Value, String> {
+    let root = &paths.root;
+    Ok(match id {
+        "ac3-features" => audio::audblk_cases(root, false)?.manifest(),
+        "core-budgets" => budget::cases(&paths.out)?.manifest(),
+        "time-rescale" => time::cases(root, false)?.manifest(),
+        _ => bits::cases(paths, id)?.manifest(),
+    })
 }
 
 pub(crate) fn prepare(root: &Path, id: &str, write: bool) -> Result<(), String> {

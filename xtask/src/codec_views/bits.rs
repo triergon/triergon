@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::corpus::Paths;
 use crate::fixtures::{Row, Rows};
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
@@ -47,12 +48,11 @@ impl Cases {
         Ok(())
     }
 
-    pub(super) fn manifest(self, write: bool) -> R<()> {
-        let path = self.root.with_file_name("corpus.json");
+    pub(super) fn finish(self, root: &Path, path: &Path, write: bool) -> R<()> {
         if write {
-            return self.rows.draft(&path, &self.directory);
+            return self.rows.draft(path, &self.directory);
         }
-        let current = json::read(&path)?;
+        let (current, _) = crate::harness::manifest::read(root, path)?;
         if current.get("directory").and_then(Value::as_str) != Some(self.directory.as_str()) {
             return Err(format!("{}: corpus directory changed", path.display()));
         }
@@ -60,6 +60,10 @@ impl Cases {
             return Err(format!("{}: generated cases changed", path.display()));
         }
         Ok(())
+    }
+
+    pub(super) fn manifest(self) -> Value {
+        self.rows.manifest(&self.directory)
     }
 }
 
@@ -167,8 +171,8 @@ fn annex_b(data: &[u8], header: usize) -> R<Vec<u8>> {
     Ok(out)
 }
 
-fn rbsp(root: &Path) -> R<Cases> {
-    let mut cases = Cases::new(root, "rbsp-unescape")?;
+fn rbsp(paths: &Paths) -> R<Cases> {
+    let mut cases = Cases::new(&paths.out, "rbsp-unescape")?;
     let mut placements = Vec::new();
     for byte in 0..=255 {
         for prefix in [&[][..], b"\xa5", b"\xa5\x00"] {
@@ -203,8 +207,13 @@ fn rbsp(root: &Path) -> R<Cases> {
         ("hevc-aud1.hevc", 2),
         ("hevc-eos.hevc", 2),
     ] {
-        let bytes = fs::read(root.join("crates/framing/fixtures/raw-annex-b").join(file))
-            .map_err(|error| format!("{file}: {error}"))?;
+        let bytes = fs::read(
+            paths
+                .root
+                .join("crates/framing/fixtures/raw-annex-b")
+                .join(file),
+        )
+        .map_err(|error| format!("{file}: {error}"))?;
         cases.add(
             file.split('.').next().unwrap_or(file),
             "annex-b",
@@ -277,15 +286,22 @@ fn divide(root: &Path) -> R<Cases> {
     Ok(cases)
 }
 
+pub(super) fn cases(paths: &Paths, feature: &str) -> R<Cases> {
+    match feature {
+        "bit-readers" => bit_readers(&paths.out),
+        "rbsp-unescape" => rbsp(paths),
+        "dsp-windows" => windows(&paths.out),
+        "dsp-divide" => divide(&paths.out),
+        _ => Err(format!("unknown authored corpus {feature}")),
+    }
+}
+
+fn corpus(root: &Path, id: &str) -> std::path::PathBuf {
+    root.join("harness/features").join(id).join("corpus.json")
+}
+
 pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> R<()> {
-    match id {
-        "bit-readers" => bit_readers(root),
-        "rbsp-unescape" => rbsp(root),
-        "dsp-windows" => windows(root),
-        "dsp-divide" => divide(root),
-        _ => Err(format!("unknown authored corpus {id}")),
-    }?
-    .manifest(write)
+    cases(&Paths::at(root), id)?.finish(root, &corpus(root, id), write)
 }
 
 /// Prepare the pinned RFC bitstreams on a checkout without the gate image's inputs.

@@ -1,0 +1,23 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "68e91488728c39811d4bfb746da7dcd23f75da6b04f7c778337f57bef183adaf",
+  "pins": {
+    "divisor-00001": {"expected": {"trace_sha256": "7b7818e580bf215cc517a62449ff0ef711b75b1a5d2f27c3ed99b69f5521b6c5"}},
+    "divisor-04097": {"expected": {"trace_sha256": "64225de8ec83ca9190a2124b89b303dd2dc42f9652d6fb95b5506aff132e56e5"}},
+    "divisor-08193": {"expected": {"trace_sha256": "19d37ff2d752201ac0fc925ff3164b6e815aff4132654ac63b2784743a55fdb0"}},
+    "divisor-12289": {"expected": {"trace_sha256": "0429b4055d73a9a624f0879b2b0b765eff750d8f4df19cf95c2bda2d49f7af03"}},
+    "divisor-16385": {"expected": {"trace_sha256": "40050ab48ee006661aafdca27ad6356c663aef8f1e2912012aeea60f68b365c1"}},
+    "divisor-20481": {"expected": {"trace_sha256": "1be3f49f89fa1b83e3d5bc8429d77290556d91295247de0122fad1d1ea74e705"}},
+    "divisor-24577": {"expected": {"trace_sha256": "c33ec2291dcec65facbd1d4c9375d362266a08cbd06d767bc1c012806d1c99ae"}},
+    "divisor-28673": {"expected": {"trace_sha256": "ddcfc23b3eea6b0d97770fd3f64b4480c0217b73493edb8d2c866f9ac7fd73ea"}},
+    "divisor-32769": {"expected": {"trace_sha256": "84edaba230d4d371861ef264ef1a3a1f96ea652fa74376866be7537b3d2bb51f"}},
+    "divisor-36865": {"expected": {"trace_sha256": "d1fb485204a9f10232617b77983184a59e9b308c0a25e98455910a9c1a5749ca"}},
+    "divisor-40961": {"expected": {"trace_sha256": "ffeaa51b3929909955ccd44c8342ca3e4a363ea4fa6d71a0e9016934452fbe95"}},
+    "divisor-45057": {"expected": {"trace_sha256": "b0fa63ee77a5032d3b8dbf6d7290f632dada9c9f173ecb6e0f12cca33f126de1"}},
+    "divisor-49153": {"expected": {"trace_sha256": "6f7668a5a9da7f1da47843902850cf7b83e5e8e82129047641db5383e1385751"}},
+    "divisor-53249": {"expected": {"trace_sha256": "c14e5dfd99d98c65bfc5ae5795013c09c1a7f5eaf7ba1f7d23e113cf5b66dc7f"}},
+    "divisor-57345": {"expected": {"trace_sha256": "c317a180aecc084e559befa80da4b3b96fb8a36113c4037c4bd5dbf1d38b63aa"}},
+    "divisor-61441": {"expected": {"trace_sha256": "9604bf5e9447c1497b4738b1226780a833fb5d5931bfa845d3a6b60c0f52304c"}},
+    "seeded-pairs": {"expected": {"trace_sha256": "05705826df95b0f110e8dfceab1a81f6293ade95eaf2c4f385e032009c9cbd81"}}
+  }
+}
