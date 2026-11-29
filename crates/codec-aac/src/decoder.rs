@@ -691,6 +691,7 @@ impl Core {
         block_start: usize,
         out: &mut AudioFrame,
         blocks: usize,
+        has_crc: bool,
     ) -> Result<()> {
         for e in &mut self.elements {
             e.decoded = DecodedChannels::None;
@@ -821,6 +822,12 @@ impl Core {
             return Err(DecodeError::Invalid(
                 "no channel configuration (missing PCE)",
             ));
+        }
+        if has_crc {
+            if br.left() < 16 {
+                return Err(DecodeError::Truncated);
+            }
+            br.skip(16);
         }
         F::finish(self, out);
         Ok(())

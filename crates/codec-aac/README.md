@@ -83,7 +83,8 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
 - `Decoder::decode` takes exactly one ADTS frame including its header. It clears and
   refills `out`, reusing capacity, because rate and layout can change between frames
   (implicit SBR/PS, a new PCE). A frame yields 1024 samples per raw data block, 2048 with
-  SBR. A malformed SBR payload in a bounded fill element is skipped without replacing
+  SBR. A protected frame must contain all of its signalled checksum bytes.
+  A malformed SBR payload in a bounded fill element is skipped without replacing
   the last accepted SBR header or time grid. The core audio remains available.
   A Parametric Stereo mode change needs new frequency-differential parameters
   (ISO/IEC 14496-26:2024 7.18.1.2.1). To recover a time-differential mode change

@@ -483,6 +483,17 @@ fn crc_protected_and_multiple_raw_data_blocks() {
         assert_eq!(decoded.concealment.is_clean(), !crc);
         assert_eq!(decoded.concealment, d.decode_info());
     }
+    // A complete last block still needs both bytes of its signalled CRC.
+    let mut partial = adts(1, 3, 2, &[block(true), block(true)], true);
+    partial.pop();
+    let len = partial.len();
+    partial[3] = (partial[3] & 0xfc) | ((len >> 11) as u8 & 3);
+    partial[4] = (len >> 3) as u8;
+    partial[5] = (partial[5] & 0x1f) | ((len as u8 & 7) << 5);
+    assert_eq!(d.decode(&partial, &mut f), Err(DecodeError::Truncated));
+    assert_eq!(f.samples_per_channel, 0);
+    assert!(d.decode_info().is_clean());
+
     assert!(d.decode(&[], &mut f).is_err());
     assert_eq!(d.decode_info(), DecodeInfo::default());
 }

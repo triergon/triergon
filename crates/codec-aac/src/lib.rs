@@ -404,12 +404,15 @@ fn decode_blocks<F: Framing>(
     core.reserve_output::<F>(out, usize::from(blocks))?;
     for block in 0..blocks {
         let start = br.position();
-        core.decode_block::<F>(&mut br, start, out, usize::from(blocks - block))?;
+        core.decode_block::<F>(
+            &mut br,
+            start,
+            out,
+            usize::from(blocks - block),
+            per_block_crc,
+        )?;
         if !F::RAW {
             core.emit_planes(out)?;
-        }
-        if per_block_crc {
-            br.skip(16);
         }
     }
     if core.skip_samples > 0 {
