@@ -418,6 +418,21 @@ enum EditStage {
     Taken,
 }
 
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+enum FrameClock {
+    Video,
+    Opus,
+    Aac,
+    Dolby,
+    Dts {
+        scale: u32,
+        duration: Option<std::num::NonZeroU32>,
+    },
+}
+
+const AAC_SAMPLE_TICKS: u32 = 1024;
+
 /// Plans an encoded track's edit as FFmpeg's MOV demuxer applies it: scans the track's
 /// sample groups, configuration and samples once and returns an [`EncodedEditPlan`].
 /// The constructor chooses the view; poll the job with the input cursor the sample
@@ -443,7 +458,7 @@ pub struct EncodedEditJob<'a> {
     leading_video: Option<LeadingVideoEdit>,
     source_end: i128,
     count: u64,
-    frame: u32,
+    clock: FrameClock,
     opus_preroll_boundary: i128,
     opus_first: u64,
     opus_first_tick: i128,
@@ -452,7 +467,6 @@ pub struct EncodedEditJob<'a> {
     non_sync_prefix: bool,
     sync_after_edit: bool,
     aac_program: Option<Box<Charged<AacAscParser>>>,
-    dts_scale: Option<u32>,
     dolby_config: Option<Ac3ConfigParser>,
     descriptions: u32,
     dependency_table: bool,
@@ -762,7 +776,7 @@ impl<'a> EncodedEditJob<'a> {
         {
             return Err(Error::Invalid("encoded edit configuration association"));
         }
-        let (dts_scale, frame, anchor) = if let Some(dts) = dts {
+        let (clock, anchor) = if let Some(dts) = dts {
             let (scale, frame) = dts.media_clock(context.media_base)?;
             if frame.is_none() && context.table.sample_count() < 2 {
                 return Err(Error::Unsupported("DTS edit needs a coded frame clock"));
@@ -770,9 +784,21 @@ impl<'a> EncodedEditJob<'a> {
             let anchor = i128::from(entry.media_time)
                 .checked_sub(i128::from(leading_ticks))
                 .ok_or(Error::Overflow)?;
-            (Some(scale), frame.unwrap_or(0), Some(anchor))
+            (
+                FrameClock::Dts {
+                    scale,
+                    duration: frame.and_then(std::num::NonZeroU32::new),
+                },
+                Some(anchor),
+            )
         } else {
-            (None, 0, None)
+            let clock = match context.stream.kind() {
+                EncodedEntryKind::Aac => FrameClock::Aac,
+                EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3 => FrameClock::Dolby,
+                EncodedEntryKind::Opus => FrameClock::Opus,
+                _ => FrameClock::Video,
+            };
+            (clock, None)
         };
         let cursor = context.table.cursor();
         Ok(Self {
@@ -804,7 +830,7 @@ impl<'a> EncodedEditJob<'a> {
             }),
             source_end: 0,
             count: 0,
-            frame,
+            clock,
             opus_preroll_boundary: 0,
             opus_first: 1,
             opus_first_tick: 0,
@@ -813,7 +839,6 @@ impl<'a> EncodedEditJob<'a> {
             non_sync_prefix: false,
             sync_after_edit: false,
             aac_program: None,
-            dts_scale,
             dolby_config: None,
             descriptions,
             dependency_table,
@@ -966,104 +991,117 @@ impl<'a> EncodedEditJob<'a> {
                             .map_err(|_| Error::Overflow)?,
                     });
                 }
-                if self.dts_scale.is_some() {
-                    if self.frame == 0 {
-                        // In-band FFmpeg descriptions rely on the first
-                        // source duration. Never apply another codec's clock.
-                        self.frame = s.duration_ticks;
+                match &mut self.clock {
+                    FrameClock::Dts { duration, .. } => {
+                        // A DTS entry without a coded frame clock uses its first sample.
+                        let frame = if let Some(frame) = duration {
+                            frame.get()
+                        } else {
+                            *duration = std::num::NonZeroU32::new(s.duration_ticks);
+                            s.duration_ticks
+                        };
+                        if c != d
+                            || !s.is_container_sync()
+                            || s.duration_ticks > frame
+                            || (self.count < self.context.table.sample_count()
+                                && s.duration_ticks != frame)
+                            || (self.count == 1
+                                && i64::from(s.duration_ticks) <= self.entry.media_time)
+                        {
+                            return Err(Error::Unsupported(
+                                "encoded DTS source packet clock profile",
+                            ));
+                        }
                     }
-                    if c != d
-                        || !s.is_container_sync()
-                        || s.duration_ticks > self.frame
-                        || (self.count < self.context.table.sample_count()
-                            && s.duration_ticks != self.frame)
-                        || (self.count == 1 && i64::from(s.duration_ticks) <= self.entry.media_time)
-                    {
-                        return Err(Error::Unsupported(
-                            "encoded DTS source packet clock profile",
-                        ));
-                    }
-                } else if self.frame != 0 {
-                    if self.frame == DOLBY_SAMPLE_TICKS {
-                        if c != d || s.duration_ticks != self.frame {
+                    FrameClock::Dolby => {
+                        if c != d || s.duration_ticks != DOLBY_SAMPLE_TICKS {
                             return Err(Error::Unsupported(
                                 "encoded Dolby source packet clock profile",
                             ));
                         }
-                    } else if c != d || (s.duration_ticks > self.frame && !self.range_playback) {
-                        return Err(Error::Unsupported(
-                            "encoded AAC source packet clock profile",
-                        ));
                     }
-                } else if self.context.stream.kind() == EncodedEntryKind::Opus {
-                    if c != d || !s.is_container_sync() {
-                        return Err(Error::Invalid("Opus sample timing or sync flag"));
-                    }
-                    if d <= self.opus_preroll_boundary {
-                        self.opus_first = s.ordinal;
-                        self.opus_first_tick = d;
-                    }
-                } else {
-                    let media_start = i128::from(self.entry.media_time);
-                    // A reordered sync sample at the edit start can replace
-                    // the prefix even when decoded after its first sample.
-                    if self.non_sync_prefix && c <= media_start && s.is_container_sync() {
-                        return Err(Error::Unsupported("encoded edit initial source/key origin"));
-                    }
-                    if let Some(video) = &mut self.leading_video {
-                        let duration = i128::from(s.duration_ticks);
-                        // Keep the decode dependencies from the last sync
-                        // sample at or before the media edit's start.
-                        if c <= media_start && s.is_container_sync() {
-                            video.prefix = s.ordinal - 1;
-                            video.first_decode = d;
-                            video.overlapping_sync = (c < media_start
-                                && c.checked_add(duration).ok_or(Error::Overflow)? >= self.end)
-                                .then_some(c);
-                            video.first_visible_decode = None;
-                            video.last_sample = None;
-                            video.waiting_for_sync = false;
-                            video.last_cts = c;
-                            self.anchor = None;
+                    FrameClock::Aac => {
+                        if c != d || (s.duration_ticks > AAC_SAMPLE_TICKS && !self.range_playback) {
+                            return Err(Error::Unsupported(
+                                "encoded AAC source packet clock profile",
+                            ));
                         }
-                        let visible = (media_start..self.end).contains(&c);
-                        if video.last_sample.is_some() {
-                            if visible {
-                                return Err(Error::Unsupported(
-                                    "displayed sample after AVC decode tail",
-                                ));
+                    }
+                    FrameClock::Opus => {
+                        if c != d || !s.is_container_sync() {
+                            return Err(Error::Invalid("Opus sample timing or sync flag"));
+                        }
+                        if d <= self.opus_preroll_boundary {
+                            self.opus_first = s.ordinal;
+                            self.opus_first_tick = d;
+                        }
+                    }
+                    FrameClock::Video => {
+                        let media_start = i128::from(self.entry.media_time);
+                        // A reordered sync sample at the edit start can replace
+                        // the prefix even when decoded after its first sample.
+                        if self.non_sync_prefix && c <= media_start && s.is_container_sync() {
+                            return Err(Error::Unsupported(
+                                "encoded edit initial source/key origin",
+                            ));
+                        }
+                        if let Some(video) = &mut self.leading_video {
+                            let duration = i128::from(s.duration_ticks);
+                            // Keep the decode dependencies from the last sync
+                            // sample at or before the media edit's start.
+                            if c <= media_start && s.is_container_sync() {
+                                video.prefix = s.ordinal - 1;
+                                video.first_decode = d;
+                                video.overlapping_sync = (c < media_start
+                                    && c.checked_add(duration).ok_or(Error::Overflow)? >= self.end)
+                                    .then_some(c);
+                                video.first_visible_decode = None;
+                                video.last_sample = None;
+                                video.waiting_for_sync = false;
+                                video.last_cts = c;
+                                self.anchor = None;
                             }
-                        } else {
-                            if visible && video.first_visible_decode.is_none() {
-                                video.first_visible_decode = Some(d);
-                            }
-                            video.last_cts = video.last_cts.max(c);
-                            video.last_decode_end =
-                                d.checked_add(duration).ok_or(Error::Overflow)?;
-                            // Continue through a sync boundary so the decoder
-                            // can finish the displayed pictures. An explicit
-                            // composition table can require one further GOP.
-                            if s.is_container_sync()
-                                && (video.waiting_for_sync
-                                    || c.checked_add(duration).ok_or(Error::Overflow)? >= self.end)
-                            {
-                                if video.waiting_for_sync
-                                    || !self.context.table.has_composition_offsets()
+                            let visible = (media_start..self.end).contains(&c);
+                            if video.last_sample.is_some() {
+                                if visible {
+                                    return Err(Error::Unsupported(
+                                        "displayed sample after AVC decode tail",
+                                    ));
+                                }
+                            } else {
+                                if visible && video.first_visible_decode.is_none() {
+                                    video.first_visible_decode = Some(d);
+                                }
+                                video.last_cts = video.last_cts.max(c);
+                                video.last_decode_end =
+                                    d.checked_add(duration).ok_or(Error::Overflow)?;
+                                // Continue through a sync boundary so the decoder
+                                // can finish the displayed pictures. An explicit
+                                // composition table can require one further GOP.
+                                if s.is_container_sync()
+                                    && (video.waiting_for_sync
+                                        || c.checked_add(duration).ok_or(Error::Overflow)?
+                                            >= self.end)
                                 {
-                                    video.last_sample = Some(s.ordinal);
-                                } else {
-                                    video.waiting_for_sync = true;
+                                    if video.waiting_for_sync
+                                        || !self.context.table.has_composition_offsets()
+                                    {
+                                        video.last_sample = Some(s.ordinal);
+                                    } else {
+                                        video.waiting_for_sync = true;
+                                    }
                                 }
                             }
                         }
-                    }
-                    if c >= media_start && self.anchor.is_none_or(|prior| c < prior) {
-                        self.anchor = Some(c);
-                    }
-                    // The presentation anchor can only extend the scan's end.
-                    if c >= self.end {
-                        self.maximum_cts = Some(self.maximum_cts.map_or(c, |prior| prior.max(c)));
-                        self.sync_after_edit |= s.is_container_sync();
+                        if c >= media_start && self.anchor.is_none_or(|prior| c < prior) {
+                            self.anchor = Some(c);
+                        }
+                        // The presentation anchor can only extend the scan's end.
+                        if c >= self.end {
+                            self.maximum_cts =
+                                Some(self.maximum_cts.map_or(c, |prior| prior.max(c)));
+                            self.sync_after_edit |= s.is_container_sync();
+                        }
                     }
                 }
                 self.source_end = d
@@ -1119,8 +1157,7 @@ impl<'a> EncodedEditJob<'a> {
             }
             let duration = self.entry.duration(self.context.movie_base)?;
             let rounding = if self.leading_video.is_some()
-                || self.dts_scale.is_some()
-                || self.context.stream.kind() == EncodedEntryKind::Aac
+                || matches!(self.clock, FrameClock::Dts { .. } | FrameClock::Aac)
             {
                 // The MOV view rounds these edit durations to the nearest
                 // media tick before choosing the end of the edit.
@@ -1172,9 +1209,8 @@ impl<'a> EncodedEditJob<'a> {
                             "encoded AAC LC frame clock not established",
                         ));
                     }
-                    self.frame = 1024;
                     self.anchor = Some(i128::from(self.entry.media_time));
-                    if self.entry.media_time > i64::from(self.frame) * 3 {
+                    if self.entry.media_time > i64::from(AAC_SAMPLE_TICKS) * 3 {
                         return Err(Error::Unsupported(
                             "encoded AAC long preroll not established",
                         ));
@@ -1196,7 +1232,6 @@ impl<'a> EncodedEditJob<'a> {
             };
             self.validate_dolby_clock(config)?;
             self.dolby_config = None;
-            self.frame = DOLBY_SAMPLE_TICKS;
             self.anchor = Some(i128::from(self.entry.media_time));
         }
         Ok(true)
@@ -1204,7 +1239,7 @@ impl<'a> EncodedEditJob<'a> {
     /// Collects the decode runs an Opus plan projects durations from. `false` when the
     /// budget ran out.
     fn collect_opus_durations(&mut self, work: &mut WorkBudget) -> Result<bool> {
-        if self.context.stream.kind() == EncodedEntryKind::Opus {
+        if matches!(self.clock, FrameClock::Opus) {
             // The MOV duration run starts at the first retained occurrence.
             // Keep the source sample clock intact alongside that projection.
             let runs = self.context.table.decode_runs();
@@ -1249,51 +1284,58 @@ impl<'a> EncodedEditJob<'a> {
         let anchor = overlapping_sync.or(self.anchor).ok_or(Error::Unsupported(
             "encoded edit has no presentation anchor",
         ))?;
-        if self.dts_scale.is_some() {
+        let dts_scale = if let FrameClock::Dts { scale, .. } = self.clock {
             let demux_end = self
                 .end
                 .min(self.source_end)
                 .checked_sub(anchor)
                 .ok_or(Error::Overflow)?;
             i64::try_from(demux_end).map_err(|_| Error::Overflow)?;
-        }
-        if matches!(
-            self.context.stream.kind(),
-            EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3
-        ) && self.end != self.source_end
-        {
+            Some(scale)
+        } else {
+            None
+        };
+        if matches!(self.clock, FrameClock::Dolby) && self.end != self.source_end {
             return Err(Error::Unsupported(
                 "encoded Dolby edit must end at source end",
             ));
         }
-        let timing = if self.context.stream.kind() == EncodedEntryKind::Opus {
-            if i128::from(self.entry.media_time) >= self.source_end {
-                return Err(Error::Invalid("Opus edit starts after the last sample"));
+        let timing = match self.clock {
+            FrameClock::Opus => {
+                if i128::from(self.entry.media_time) >= self.source_end {
+                    return Err(Error::Invalid("Opus edit starts after the last sample"));
+                }
+                EditTiming::Opus
             }
-            EditTiming::Opus
-        } else if self.frame != 0 {
-            EditTiming::FixedAudio(self.frame)
-        } else {
-            let duration = self
-                .end
-                .checked_sub(i128::from(self.entry.media_time))
-                .ok_or(Error::Overflow)?;
-            self.end = anchor.checked_add(duration).ok_or(Error::Overflow)?;
-            // Reordered non-sync packets beyond a zero-origin edit
-            // can still be needed to decode the complete edit.
-            let keeps_reordered_tail = self.range_playback
-                && anchor == 0
-                && self.end == self.source_end
-                && !self.sync_after_edit;
-            if self.leading_video.is_none()
-                && !keeps_reordered_tail
-                && self.maximum_cts.is_some_and(|x| x >= self.end)
-            {
-                return Err(Error::Unsupported(
-                    "encoded video tail selection not established",
-                ));
+            FrameClock::Aac => EditTiming::FixedAudio(AAC_SAMPLE_TICKS),
+            FrameClock::Dolby => EditTiming::FixedAudio(DOLBY_SAMPLE_TICKS),
+            FrameClock::Dts { duration, .. } => EditTiming::FixedAudio(
+                duration
+                    .ok_or(Error::Internal("DTS edit has no frame clock"))?
+                    .get(),
+            ),
+            FrameClock::Video => {
+                let duration = self
+                    .end
+                    .checked_sub(i128::from(self.entry.media_time))
+                    .ok_or(Error::Overflow)?;
+                self.end = anchor.checked_add(duration).ok_or(Error::Overflow)?;
+                // Reordered non-sync packets beyond a zero-origin edit
+                // can still be needed to decode the complete edit.
+                let keeps_reordered_tail = self.range_playback
+                    && anchor == 0
+                    && self.end == self.source_end
+                    && !self.sync_after_edit;
+                if self.leading_video.is_none()
+                    && !keeps_reordered_tail
+                    && self.maximum_cts.is_some_and(|x| x >= self.end)
+                {
+                    return Err(Error::Unsupported(
+                        "encoded video tail selection not established",
+                    ));
+                }
+                EditTiming::Video
             }
-            EditTiming::Video
         };
         let opus_timing = if matches!(timing, EditTiming::Opus) {
             let layout = std::alloc::Layout::new::<[usize; 2]>()
@@ -1370,7 +1412,7 @@ impl<'a> EncodedEditJob<'a> {
             video_last,
             video_seek_offset,
             opus_timing,
-            dts_scale: self.dts_scale,
+            dts_scale,
             dependency_table: self.dependency_table,
             recovery_facts: self.recovery_facts.take(),
             recovery_observation: self.recovery_observation.take(),
