@@ -165,6 +165,33 @@ fn checksum_selection_publishes_one_configuration_under_work_one() {
 }
 
 #[test]
+fn zero_timestamp_scale_does_not_publish_an_info_document() {
+    let valid = element(0x1549_a966, &uint(0x2a_d7b1, 2_000_000));
+    let invalid = element(0x1549_a966, &uint(0x2a_d7b1, 0));
+    for (prefix, documents, scale) in [(&[][..], 0, 1_000_000), (valid.as_slice(), 1, 2_000_000)] {
+        let raw = mkv(&[prefix, &invalid].concat());
+        let pool = Budget::new(128 * 1024).unwrap();
+        let mut reader = reader_kit::source_reader(
+            &pool,
+            Some(raw.len() as u64),
+            Limits::default(),
+            1,
+            PayloadOwnership::OwnedExact,
+        );
+        let mut published = 0;
+        let result = drive(&mut reader, &raw, |event| {
+            if matches!(event, Event::Document(_)) {
+                published += 1;
+            }
+        });
+        assert_eq!(result, Err(Error::Invalid("zero TimestampScale")));
+        assert_eq!(published, documents);
+        assert_eq!(reader.catalogue().len(), documents);
+        assert_eq!(reader.timestamp_scale_ns(), scale);
+    }
+}
+
+#[test]
 fn configuration_precedes_atomic_laced_packets_and_retains_original_source_views() {
     for known in [false, true] {
         let raw = stored_laced_source(false);

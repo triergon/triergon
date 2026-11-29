@@ -206,7 +206,8 @@ the typed packet API, it returns `Error::Unsupported` and advances past that
 packet. The next call can continue reading.
 
 **Timing.** `BlockTiming::scale_ns` is a nonzero number of nanoseconds per
-Segment tick. An explicit zero TimestampScale is invalid.
+Segment tick. An explicit zero TimestampScale rejects the Info document before
+it enters the catalogue.
 `packet.timing.source()` gives exact rational nanoseconds with
 CodecDelay subtracted (RFC 9559 §11.2); fractional lace durations and negative PTS are
 kept. A frame's duration is its share of BlockDuration, or DefaultDuration when

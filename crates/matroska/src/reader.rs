@@ -1696,14 +1696,9 @@ impl Stream {
                 match job.step(&mut self.catalogue, work, cancel)? {
                     ParseStep::Event(commit) => {
                         let h = *header;
-                        let scale = match commit.timestamp_scale {
-                            Some(scale) if h.id == INFO => NonZeroU64::new(scale)
-                                .ok_or(Error::Invalid("zero TimestampScale"))?,
-                            _ => DEFAULT_TIMESTAMP_SCALE,
-                        };
                         self.commit_metadata(h, commit.structural_bytes)?;
                         if h.id == INFO {
-                            self.scale = scale;
+                            self.scale = commit.timestamp_scale.unwrap_or(DEFAULT_TIMESTAMP_SCALE);
                         }
                         self.state = State::Envelope;
                         Ok(Step::Ready(D::document(commit.document)?))

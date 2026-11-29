@@ -23,6 +23,7 @@ use crate::{
 };
 use std::{
     mem::size_of,
+    num::NonZeroU64,
     ops::Range,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -324,7 +325,7 @@ pub(crate) struct DocumentJob {
     uid_kind: usize,
     uid_at: usize,
     heap: Heap,
-    timestamp_scale: Option<u64>,
+    timestamp_scale: Option<NonZeroU64>,
     failed: bool,
 }
 /// Bounds for metadata documents and attachment payloads.
@@ -395,9 +396,6 @@ impl DocumentJob {
             timestamp_scale: None,
             failed: false,
         })
-    }
-    pub(crate) fn timestamp_scale(&self) -> Option<u64> {
-        self.timestamp_scale
     }
     fn retained_with_capacity(&self, capacity: usize) -> Result<usize> {
         capacity
@@ -648,7 +646,10 @@ impl DocumentJob {
                                 && self.nodes.as_slice()[index].parent == 0
                                 && u64::from(self.nodes.as_slice()[0].id) == INFO
                             {
-                                self.timestamp_scale = Some(value);
+                                self.timestamp_scale = Some(
+                                    NonZeroU64::new(value)
+                                        .ok_or(Error::Invalid("zero TimestampScale"))?,
+                                );
                             }
                             if boolean(id) && value > 1 {
                                 return Err(Error::Invalid("metadata boolean"));
@@ -1174,7 +1175,7 @@ impl Heap {
 pub(crate) struct CatalogueCommit {
     pub document: SharedDocument,
     pub structural_bytes: usize,
-    pub timestamp_scale: Option<u64>,
+    pub timestamp_scale: Option<NonZeroU64>,
 }
 
 /// The next catalogue capacity, if inserting requires an allocation.
@@ -1285,7 +1286,7 @@ pub(crate) struct CatalogueJob {
     prepare: CataloguePrepareJob,
     /// The document job; it finishes before the phase goes on.
     job: Option<DocumentJob>,
-    timestamp_scale: Option<u64>,
+    timestamp_scale: Option<NonZeroU64>,
     failed: bool,
 }
 impl CatalogueJob {
@@ -1342,7 +1343,7 @@ impl CatalogueJob {
             if let Some(job) = &mut self.job {
                 match job.step(work, cancel)? {
                     ParseStep::Event(document) => {
-                        self.timestamp_scale = job.timestamp_scale();
+                        self.timestamp_scale = job.timestamp_scale;
                         self.job = None;
                         self.phase = CommitPhase::Commit(document);
                         continue;
