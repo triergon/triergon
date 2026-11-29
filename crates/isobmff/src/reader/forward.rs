@@ -70,13 +70,12 @@ fn passed(header: BoxHeader) -> Output {
     Step::Ready(Neutral::Other(ReaderEvent::Box(header)))
 }
 
-/// Whether `sample` lies after the media box `media`, in a box still to come. A sample
-/// without bytes at the box's last offset belongs to the box.
+/// Whether the sample has bytes in a later box. Empty samples need no media bytes.
 fn follows(media: &BoxHeader, sample: &crate::Sample) -> Result<bool> {
     let range = &sample.range;
     Ok(media
         .end()?
-        .is_some_and(|end| range.start > end || (range.start == end && range.end != end)))
+        .is_some_and(|end| !range.is_empty() && range.start >= end))
 }
 
 impl Forward {
@@ -270,8 +269,27 @@ impl Forward {
                         return Ok(Some(Step::Yield));
                     }
                 }
-                if let Some((_, sample)) = take_earliest(tracks) {
-                    return Err(self.at_source_end(&sample, input.position()));
+                if let Some((track, sample)) = take_earliest(tracks) {
+                    if !sample.range.is_empty() {
+                        return Err(self.at_source_end(&sample, input.position()));
+                    }
+                    if !work.try_charge(1) {
+                        tracks[track].head = Some(sample);
+                        return Ok(Some(Step::Yield));
+                    }
+                    let payload = match triergon_core::Bytes::copy_from_slice(input.budget(), &[]) {
+                        Ok(payload) => payload,
+                        Err(error) => {
+                            tracks[track].head = Some(sample);
+                            return Err(error);
+                        }
+                    };
+                    let reading = Reading {
+                        track,
+                        sample,
+                        buffer: None,
+                    };
+                    return Reader::finish_packet(tracks, reading, payload).map(Some);
                 }
                 self.at = At::End;
                 Ok(None)
@@ -303,8 +321,7 @@ impl Forward {
         }
     }
 
-    /// Checks that `sample` lies in the media box `media` and that its bytes are still to
-    /// come at `position`.
+    /// Checks that a nonempty sample lies in the media box and its bytes are still to come.
     fn reachable(
         &self,
         media: &BoxHeader,
@@ -312,6 +329,9 @@ impl Forward {
         position: u64,
         limits: &ReaderLimits,
     ) -> Result<()> {
+        if sample.range.is_empty() {
+            return Ok(());
+        }
         let start = media
             .start
             .checked_add(u64::from(media.header_size))
@@ -320,7 +340,8 @@ impl Forward {
             return Err(self.unreached(sample));
         }
         sample.require_within(start..media.end()?.unwrap_or(u64::MAX))?;
-        if limits.payload_length(sample)? != 0 && sample.range.start < position {
+        limits.payload_length(sample)?;
+        if sample.range.start < position {
             return Err(BEHIND);
         }
         Ok(())

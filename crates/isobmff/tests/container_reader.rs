@@ -962,6 +962,22 @@ fn forward_reader_resumes_after_a_yield_between_fragment_runs() {
 }
 
 #[test]
+fn forward_reader_delivers_an_empty_sample_behind_the_cursor() {
+    let mut file = include_bytes!("fixtures/f-explicit.mp4").to_vec();
+    assert_eq!(&file[875..879], b"trun");
+    // The first run of the second fragment has exactly one sample. Place
+    // it in the preceding media box, where it needs no bytes.
+    file[887..891].copy_from_slice(&(-12i32).to_be_bytes());
+    file[895..899].copy_from_slice(&0u32.to_be_bytes());
+    let pool = Budget::new(1 << 20).unwrap();
+    let (reading, _) = read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap();
+    assert_eq!(reading.packets.len(), 6);
+    let empty = &reading.packets[3];
+    assert_eq!(empty.sample().range, 787..787);
+    assert!(empty.payload().is_empty());
+}
+
+#[test]
 fn forward_reader_checks_samples_in_later_media() {
     let base = include_bytes!("fixtures/f-explicit.mp4");
     let pool = Budget::new(1 << 20).unwrap();
