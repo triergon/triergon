@@ -614,8 +614,6 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
     /// bottom, and for the `vv`, `hh`, `vh` and `hv` forms the two bottom
     /// operands skipped when the count has bit 1 set. Reading past the
     /// operands fails the glyph.
-    // Inlining the curve and arithmetic handlers cost up to 0.095673% more instructions.
-    #[inline(never)]
     fn curves<const N: usize>(&mut self, op: CurveOp, s: &mut State<'_, N>) -> Result<()> {
         use CurveOp as Op;
         let (args, pen) = (Operands(s.stack.as_slice()), &mut s.pen);
@@ -791,8 +789,6 @@ enum ArithmeticOp {
 }
 
 /// The Type 2 arithmetic, storage and stack operators (TN 5177 4.4 and 4.5).
-#[cold]
-#[inline(never)]
 fn arithmetic<const N: usize>(op: ArithmeticOp, s: &mut State<'_, N>) -> Result<()> {
     use ArithmeticOp as Op;
     let stack = &mut s.stack;
