@@ -13,9 +13,10 @@ pub use limits::{
     AudioEofPolicy, DvbSubtitleTailPolicy, ReaderLimits, UnframedAudioPolicy, UnframedVideo,
 };
 pub use model::{
-    Ac3AccessUnit, AccessUnit, DtsAudioFrame, DtsExtensionFrame, DvbSubtitleUnit, IncompleteVideo,
-    LatmPes, LoasFrame, MpegAudioFrame, MpegPictureCoding, MpegVideoPicture, Packet, PacketClock,
-    PayloadSource, PesSource, ReaderEvent, SourceEvent, SourceEventView, Track, UnframedAudio,
+    Ac3AccessUnit, AccessUnit, DtsAudioFrame, DtsExtensionFrame, DvbSubtitleUnit, FramedSource,
+    IncompleteVideo, LatmPes, LoasFrame, MpegAudioFrame, MpegPictureCoding, MpegVideoPicture,
+    ObservationKind, Packet, PacketClock, PayloadSource, PesSource, ReaderEvent, SourceEvent,
+    SourceEventView, Track, UnframedAudio,
 };
 use model::{ProgramMapEvent, Shared};
 pub use seek::{SeekEntity, SeekOptions};

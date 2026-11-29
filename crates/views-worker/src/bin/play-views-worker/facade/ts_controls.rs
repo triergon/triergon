@@ -3,7 +3,7 @@
 use std::io::{Cursor, Write};
 
 use triergon::mpegts::ReaderEvent;
-use triergon::mpegts::reader::SourceEventView;
+use triergon::mpegts::reader::{ObservationKind, SourceEventView};
 use triergon::mpegts::stream::TraceEvent;
 use triergon::mpegts::transport::ContinuityOutcome;
 use triergon::{AnyOther, Blocking, Budget, Event};
@@ -239,12 +239,10 @@ fn interrupted_pes(
 
 fn packet_boundary(
     kind: u64,
-    packet: &triergon::mpegts::Packet,
+    packet: &triergon::mpegts::reader::FramedSource,
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
 ) -> Result<(), String> {
-    use triergon::PacketInfo;
-
     let range = packet.elementary_range();
     work.record_trace(
         trace,
@@ -344,7 +342,10 @@ fn boundary_event(
         ReaderEvent::InterruptedPes { source, boundary } => {
             interrupted_pes(source.event(), boundary.event(), work, trace)
         }
-        ReaderEvent::VideoHeaders(packet) => packet_boundary(16, &packet, work, trace),
+        ReaderEvent::FramedObservation {
+            kind: ObservationKind::VideoHeaders,
+            source: packet,
+        } => packet_boundary(16, &packet, work, trace),
         ReaderEvent::Unsupported {
             track,
             error:

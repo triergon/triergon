@@ -18,8 +18,8 @@ use super::model::{
 };
 use super::seek::{PictureDelivery, SeekProbe};
 use super::{
-    Ac3AccessUnit, AccessUnit, AudioEofPolicy, DtsAudioFrame, DtsExtensionFrame, LoasFrame, Packet,
-    PacketClock, PayloadSource, PesSource, ReaderLimits, Track,
+    Ac3AccessUnit, AccessUnit, AudioEofPolicy, DtsAudioFrame, DtsExtensionFrame, FramedSource,
+    LoasFrame, PacketClock, PayloadSource, PesSource, ReaderLimits, Track,
 };
 use super::{LatmPes, UnframedAudioPolicy, UnframedVideo};
 use crate::clock::{SourceTimePolicy, source_timestamp};
@@ -415,7 +415,7 @@ enum Prepared {
 }
 
 pub(super) enum LaneStep {
-    Packet(Packet),
+    Packet(FramedSource),
     PictureProbe(SeekProbe),
     /// An unframed video run, copied and ready to report.
     IncompleteVideo(Shared<UnframedData>),

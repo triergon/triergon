@@ -25,6 +25,7 @@ use triergon_core::{
     WorkBudget,
 };
 use triergon_mpegts::reader::AudioEofPolicy;
+use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{AccessUnit, Packet, PacketFormat, Reader, ReaderEvent, ReaderLimits};
@@ -792,7 +793,10 @@ fn audio_eof_reports_only_original_fragments_and_keeps_them_after_reset_and_drop
                                 ));
                                 packets += 1;
                             }
-                            Event::Other(ReaderEvent::IncompleteAudio(packet)) => {
+                            Event::Other(ReaderEvent::FramedObservation {
+                                kind: ObservationKind::IncompleteAudio,
+                                source: packet,
+                            }) => {
                                 assert!(fragment.is_none());
                                 assert_eq!(packet.payload(), tail);
                                 assert_eq!(
@@ -873,7 +877,10 @@ fn audio_eof_copy_spans_every_validated_pes_and_uses_each_anchor_once() {
                     assert_eq!(packet.pts(), Some(90_000));
                     completed += 1;
                 }
-                Event::Other(ReaderEvent::IncompleteAudio(packet)) => fragment = Some(packet),
+                Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: packet,
+                }) => fragment = Some(packet),
                 Event::Other(ReaderEvent::Source(source)) => {
                     if let SourceEventView::Pes(pes) = source.event() {
                         source_bytes.extend(pes.payload().flatten().copied());
@@ -921,7 +928,10 @@ fn audio_eof_policy_never_reports_a_clock_program_or_loss_boundary_as_eof() {
                     assert_eq!(packet.payload(), frame);
                     complete += 1;
                 }
-                Event::Other(ReaderEvent::IncompleteAudio(_)) => panic!("boundary treated as EOF"),
+                Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: _,
+                }) => panic!("boundary treated as EOF"),
                 Event::Other(ReaderEvent::Interrupted { .. }) => interrupted += 1,
                 _ => (),
             }
@@ -958,7 +968,13 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
                     assert_eq!(error, Error::Truncated);
                     break;
                 }
-                Ok(Some(Event::Other(ReaderEvent::IncompleteAudio(_))) | None) => {
+                Ok(
+                    Some(Event::Other(ReaderEvent::FramedObservation {
+                        kind: ObservationKind::IncompleteAudio,
+                        source: _,
+                    }))
+                    | None,
+                ) => {
                     panic!("default accepted a fragment")
                 }
                 Ok(_) => (),
@@ -979,7 +995,10 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
                     drop(pressure.take());
                     retried = true;
                 }
-                Ok(Some(Event::Other(ReaderEvent::IncompleteAudio(packet)))) => {
+                Ok(Some(Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: packet,
+                }))) => {
                     assert_eq!(packet.payload(), &frame[..7]);
                     reported += 1;
                 }
@@ -1007,7 +1026,13 @@ fn audio_eof_reporting_preserves_frame_and_count_limits() {
             loop {
                 match drive.next() {
                     Ok(Some(Event::Packet(_))) => completed += 1,
-                    Ok(Some(Event::Other(ReaderEvent::IncompleteAudio(_))) | None) => {
+                    Ok(
+                        Some(Event::Other(ReaderEvent::FramedObservation {
+                            kind: ObservationKind::IncompleteAudio,
+                            source: _,
+                        }))
+                        | None,
+                    ) => {
                         panic!("fragment exceeded the output count limit")
                     }
                     Ok(_) => (),
@@ -1032,7 +1057,14 @@ fn audio_eof_reporting_preserves_frame_and_count_limits() {
         loop {
             match drive.next() {
                 Ok(
-                    Some(Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_))) | None,
+                    Some(
+                        Event::Packet(_)
+                        | Event::Other(ReaderEvent::FramedObservation {
+                            kind: ObservationKind::IncompleteAudio,
+                            source: _,
+                        }),
+                    )
+                    | None,
                 ) => {
                     panic!("oversized frame was reported")
                 }
@@ -1081,7 +1113,13 @@ fn audio_eof_reporting_never_converts_source_failure_into_a_fragment() {
                         )
                         .unwrap();
                 }
-                Step::Ready(Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_)))
+                Step::Ready(
+                    Event::Packet(_)
+                    | Event::Other(ReaderEvent::FramedObservation {
+                        kind: ObservationKind::IncompleteAudio,
+                        source: _,
+                    }),
+                )
                 | Step::End(_) => panic!("interrupted source treated as logical EOF"),
                 Step::Yield | Step::Ready(_) => (),
                 Step::Backpressure(pressure) => panic!("unexpected pressure: {pressure:?}"),
@@ -1121,7 +1159,10 @@ fn audio_eof_reports_each_track_before_finished_and_preserves_retained_fragments
     let mut finished = false;
     while let Some(event) = drive.next().unwrap() {
         match event {
-            Event::Other(ReaderEvent::IncompleteAudio(packet)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: packet,
+            }) => {
                 assert!(!finished);
                 assert_eq!(packet.payload(), &frame[..7]);
                 fragments.push(packet);
@@ -1303,7 +1344,11 @@ fn a_pat_route_change_interrupts_pending_audio_and_clears_tracks() {
                     assert!(drive.reader.tracks().is_empty());
                     invalidated = true;
                 }
-                Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_)) => {
+                Event::Packet(_)
+                | Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: _,
+                }) => {
                     panic!("invalidated route emitted a packet")
                 }
                 _ => (),
@@ -1563,7 +1608,10 @@ fn header_only_video_is_retained_outside_the_neutral_packet_stream() {
     while let Some(event) = drive.next().unwrap() {
         match event {
             Event::Packet(_) => panic!("headers are not a coded picture"),
-            Event::Other(ReaderEvent::VideoHeaders(unit)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::VideoHeaders,
+                source: unit,
+            }) => {
                 assert_eq!(unit.payload(), headers);
                 retained = Some(unit);
             }
@@ -1587,9 +1635,13 @@ fn in_band_sps_changes_do_not_advance_the_pmt_source_configuration_epoch() {
     let mut epoch = None;
     let mut bytes = Vec::new();
     while let Some(event) = drive.next().unwrap() {
-        let (Event::Packet(packet) | Event::Other(ReaderEvent::VideoHeaders(packet))) = event
-        else {
-            continue;
+        let packet = match event {
+            Event::Packet(packet) => packet.into_framed_source(),
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::VideoHeaders,
+                source,
+            }) => source,
+            _ => continue,
         };
         let config = packet.track_info().configuration_epoch();
         assert_eq!(*epoch.get_or_insert(config), config);

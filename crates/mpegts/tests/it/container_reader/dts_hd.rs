@@ -3,6 +3,7 @@ use super::{
     AccessUnit, AudioEofPolicy, CodecId, Drive, Error, Event, PID, PacketFormat, PacketInfo,
     ReaderEvent, ReaderLimits, Time, TrackInfo, Transport, audio_eof_limits,
 };
+use triergon_mpegts::reader::ObservationKind;
 
 fn descriptor(mask: u8) -> Vec<u8> {
     let mut bytes = vec![0x7f, 2 + 6 * mask.count_ones() as u8, 0x0e, 0];
@@ -308,7 +309,10 @@ fn incomplete_multi_extension_pes_reports_the_original_fragment() {
     let mut count = 0;
     while let Some(event) = drive.next().unwrap() {
         match event {
-            Event::Other(ReaderEvent::IncompleteAudio(packet)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: packet,
+            }) => {
                 assert_eq!(packet.payload(), payload);
                 assert_eq!((packet.pts(), packet.dts()), (Some(90_000), Some(89_000)));
                 assert_eq!(packet.sources()[0].payload_range, 0..payload.len());

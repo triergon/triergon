@@ -8,7 +8,7 @@ use crate::ts_input::{self, FIRST_SOURCE, Request};
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use triergon_core::container::{Event, PacketInfo, RandomAccess, TrackId, TrackInfo};
+use triergon_core::container::{Event, RandomAccess, TrackId, TrackInfo};
 use triergon_core::source::Provide;
 use triergon_core::{
     Budget, BudgetVec, Error, InputCursor, InputWindow, Rounding, SourceCapabilities, SourceId,
@@ -26,6 +26,7 @@ use triergon_mpegts::compat::input::PositionBasis;
 use triergon_mpegts::compat::input::{InputBootstrap, InputStep};
 use triergon_mpegts::compat::latm;
 use triergon_mpegts::compat::pes::DemuxClock;
+use triergon_mpegts::reader::FramedSource;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::{
     AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, IncompleteVideo, PacketClock,
@@ -33,7 +34,7 @@ use triergon_mpegts::reader::{
 };
 use triergon_mpegts::reader::{LatmPes, UnframedAudioPolicy};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
-use triergon_mpegts::{AccessUnit, Packet, PacketFormat, ReaderEvent, ReaderLimits, SourceEpochs};
+use triergon_mpegts::{AccessUnit, PacketFormat, ReaderEvent, ReaderLimits, SourceEpochs};
 
 mod malformed;
 
@@ -54,7 +55,7 @@ enum SourceProof {
 
 struct TrackProjection {
     id: TrackId,
-    pending_ac3: Option<Packet>,
+    pending_ac3: Option<FramedSource>,
     ac3_duration_known: bool,
     mpeg_audio_seen: bool,
 }
@@ -113,7 +114,7 @@ impl<Policy: Observation> PacketPosition<'_, Policy> {
     }
 }
 
-fn is_ac3(packet: &Packet) -> bool {
+fn is_ac3(packet: &FramedSource) -> bool {
     match packet.access_unit() {
         AccessUnit::Ac3(_) => true,
         // Unfinished private audio keeps the fragment projection.
@@ -124,7 +125,7 @@ fn is_ac3(packet: &Packet) -> bool {
     }
 }
 
-fn ac3_header(packet: &Packet) -> Option<Ac3FrameHeader> {
+fn ac3_header(packet: &FramedSource) -> Option<Ac3FrameHeader> {
     match packet.access_unit() {
         AccessUnit::Ac3(frame) => Some(frame.facts().header),
         AccessUnit::IncompleteAudio { bytes, .. } if is_ac3(packet) => {
@@ -134,7 +135,7 @@ fn ac3_header(packet: &Packet) -> Option<Ac3FrameHeader> {
     }
 }
 
-fn ac3_duration(packet: &Packet, known: bool) -> Result<i64> {
+fn ac3_duration(packet: &FramedSource, known: bool) -> Result<i64> {
     if !known {
         return Ok(0);
     }
@@ -255,8 +256,8 @@ struct PacketProjection<'a> {
     flags: u64,
 }
 
-impl<'a> From<&'a Packet> for PacketProjection<'a> {
-    fn from(packet: &'a Packet) -> Self {
+impl<'a> From<&'a FramedSource> for PacketProjection<'a> {
+    fn from(packet: &'a FramedSource) -> Self {
         let (flags, position) = match packet.access_unit() {
             AccessUnit::Video(unit) => (
                 u64::from(unit.random_access),
@@ -572,15 +573,19 @@ fn operation<Policy: Observation>(
         };
         match step {
             Step::Ready(
-                Event::Packet(packet)
-                | Event::Other(ContinuityEvent::Source(
-                    ReaderEvent::VideoHeaders(packet)
-                    | ReaderEvent::IncompleteAudio(packet)
-                    | ReaderEvent::DvbSubtitlePrefix(packet)
-                    | ReaderEvent::AdtsFragment(packet)
-                    | ReaderEvent::RecoveredAdts(packet),
-                )),
+                event @ (Event::Packet(_)
+                | Event::Other(ContinuityEvent::Source(ReaderEvent::FramedObservation {
+                    ..
+                }))),
             ) => {
+                let packet = match event {
+                    Event::Packet(packet) => packet.into_framed_source(),
+                    Event::Other(ContinuityEvent::Source(ReaderEvent::FramedObservation {
+                        source,
+                        ..
+                    })) => source,
+                    _ => return Err("framed output lost its source".into()),
+                };
                 if let Some(original) = deferred_continuity {
                     return Ok(original);
                 }

@@ -800,15 +800,11 @@ pub(super) struct PacketData {
     pub recovered_adts: bool,
 }
 
-/// One retained framed source unit. The neutral packet stream contains only
-/// complete AUs; header-only units use [`ReaderEvent::VideoHeaders`] and unfinished
-/// audio and DVB subtitle prefixes use [`ReaderEvent::IncompleteAudio`] and
-/// [`ReaderEvent::DvbSubtitlePrefix`], respectively. Cloning
-/// shares charged storage, without cloning an input-sized vector or losing its charge.
+/// The original bytes and provenance of a framed unit or fragment.
 #[derive(Clone, Debug)]
-pub struct Packet(pub(super) Shared<PacketData>);
+pub struct FramedSource(pub(super) Shared<PacketData>);
 
-impl Packet {
+impl FramedSource {
     /// The track configuration that applies to this packet, including its retained PMT.
     pub fn track_info(&self) -> &Track {
         &self.0.track
@@ -847,26 +843,53 @@ impl Packet {
     }
 }
 
-impl PacketInfo for Packet {
-    fn track(&self) -> TrackId {
+/// A complete access unit in the neutral packet stream. Clones share charged storage.
+#[derive(Clone, Debug)]
+#[repr(transparent)]
+pub struct Packet(pub(super) FramedSource);
+
+impl Packet {
+    /// Keep the framed source and its provenance.
+    pub fn into_framed_source(self) -> FramedSource {
+        self.0
+    }
+}
+
+impl Deref for Packet {
+    type Target = FramedSource;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl FramedSource {
+    /// Identity of the track that supplied the unit.
+    pub fn track(&self) -> TrackId {
         self.0.track.id()
     }
-    fn payload(&self) -> &[u8] {
+    /// The bytes contributed by the source unit.
+    pub fn payload(&self) -> &[u8] {
         self.bytes().as_ref()
     }
-    fn time_base(&self) -> TimeBase {
+    /// Clock rate for reported packet timestamps and duration.
+    pub fn time_base(&self) -> TimeBase {
         TimeBase::HZ_90000
     }
-    fn pts(&self) -> Option<i64> {
+    /// Presentation timestamp in the track's time base, when resolved.
+    pub fn pts(&self) -> Option<i64> {
         self.0.pts
     }
-    fn dts(&self) -> Option<i64> {
+    /// Decode timestamp in the track's time base, when resolved.
+    pub fn dts(&self) -> Option<i64> {
         self.0.dts
     }
-    fn duration(&self) -> Option<i64> {
+    /// Duration in the track's time base, when representable.
+    pub fn duration(&self) -> Option<i64> {
         self.0.duration90
     }
-    fn random_access(&self) -> RandomAccess {
+    /// What the source framing establishes about random access.
+    pub fn random_access(&self) -> RandomAccess {
         match &self.0.unit {
             AccessUnit::MpegVideo(unit) if unit.coding == MpegPictureCoding::Intra => {
                 RandomAccess::Sync
@@ -876,6 +899,30 @@ impl PacketInfo for Packet {
             AccessUnit::Video(unit) if unit.has_vcl => RandomAccess::NotSync,
             _ => RandomAccess::Unknown,
         }
+    }
+}
+
+impl PacketInfo for Packet {
+    fn track(&self) -> TrackId {
+        self.0.track()
+    }
+    fn payload(&self) -> &[u8] {
+        self.0.payload()
+    }
+    fn time_base(&self) -> TimeBase {
+        self.0.time_base()
+    }
+    fn pts(&self) -> Option<i64> {
+        self.0.pts()
+    }
+    fn dts(&self) -> Option<i64> {
+        self.0.dts()
+    }
+    fn duration(&self) -> Option<i64> {
+        self.0.duration()
+    }
+    fn random_access(&self) -> RandomAccess {
+        self.0.random_access()
     }
 }
 
@@ -978,6 +1025,21 @@ impl UnframedAudio {
     }
 }
 
+/// Why a framed source unit appears outside the neutral packet stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservationKind {
+    /// Annex B parameter sets and headers without a primary or base-layer picture.
+    VideoHeaders,
+    /// Unfinished audio bytes reported at logical EOF.
+    IncompleteAudio,
+    /// Opaque bytes delimited by the ADTS compatibility parser.
+    AdtsFragment,
+    /// ADTS bytes or clock from a rejected length-zero PES.
+    RecoveredAdts,
+    /// Complete DVB subtitle segments before an unfinished final segment.
+    DvbSubtitlePrefix,
+}
+
 /// A reader output other than a complete access unit.
 #[derive(Clone, Debug)]
 #[expect(
@@ -1025,22 +1087,15 @@ pub enum ReaderEvent {
         /// The source event that interrupted the bytes.
         cause: SourceEvent,
     },
-    /// An Annex-B source group without an admitted primary/base-layer picture.
-    /// Its original NALs remain inspectable outside the neutral packet stream.
-    VideoHeaders(Packet),
-    /// Original unfinished audio bytes at logical EOF, with validated PES
-    /// provenance and an optional one-use source clock. No complete AU is asserted.
-    IncompleteAudio(Packet),
-    /// Opaque ADTS bytes delimited by the compatibility parser. The packet
-    /// retains its PES extents and any one-use clock without a sample duration.
-    AdtsFragment(Packet),
-    /// ADTS parser output whose bytes or clock use a rejected unbounded PES.
-    /// The unit and its provenance remain outside the neutral packet stream.
-    RecoveredAdts(Packet),
     /// Original LATM PES bytes under the explicit PES packet policy.
     LatmPes(LatmPes),
-    /// A proven segment prefix with an unfinished final segment in the source PES.
-    DvbSubtitlePrefix(Packet),
+    /// Framed source bytes outside the neutral packet stream.
+    FramedObservation {
+        /// Why the source unit is reported as an observation.
+        kind: ObservationKind,
+        /// Original bytes, times and PES contributors.
+        source: FramedSource,
+    },
     /// An unframed video run that the source ended, under the explicit reporting policy.
     IncompleteVideo(IncompleteVideo),
     /// One opaque private-audio PES whose byte run the source ended, under the explicit

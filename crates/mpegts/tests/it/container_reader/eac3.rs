@@ -3,6 +3,7 @@ use super::{
 };
 use super::{AudioEofPolicy, CodecId, Error, TrackInfo, audio_eof_limits};
 use triergon_framing::ac3::Ac3FrameDetails;
+use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
 
 const EAC3_TAG: &[u8] = &[0x7a, 1, 0];
@@ -238,7 +239,16 @@ fn expect_error(body: &[u8], stream_id: u8, config: ReaderLimits, expected: Erro
                 assert_eq!(error, expected);
                 break;
             }
-            Ok(Some(Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_))) | None) => {
+            Ok(
+                Some(
+                    Event::Packet(_)
+                    | Event::Other(ReaderEvent::FramedObservation {
+                        kind: ObservationKind::IncompleteAudio,
+                        source: _,
+                    }),
+                )
+                | None,
+            ) => {
                 panic!("unvalidated group was accepted");
             }
             Ok(Some(_)) => (),
@@ -338,13 +348,20 @@ fn group_may_exceed_the_default_syncframe_limit() {
                     };
                     assert_eq!(unit.syncframes().count(), 5);
                     assert_eq!(packet.duration(), Some(4320));
-                    packet
+                    packet.into_framed_source()
                 }
-                Event::Other(ReaderEvent::IncompleteAudio(packet)) if incomplete => {
+                Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: packet,
+                }) if incomplete => {
                     assert_eq!(packet.sample_duration(), None);
                     packet
                 }
-                Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_)) => {
+                Event::Packet(_)
+                | Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: _,
+                }) => {
                     panic!("incorrect E-AC-3 completion");
                 }
                 _ => continue,
@@ -417,7 +434,10 @@ fn truncated_next_syncframe_leaves_the_group_unfinished() {
         while let Some(event) = drive.next().unwrap() {
             match event {
                 Event::Packet(_) => panic!("unfinished group emitted as a complete unit"),
-                Event::Other(ReaderEvent::IncompleteAudio(packet)) => {
+                Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: packet,
+                }) => {
                     assert_eq!(packet.payload(), payload);
                     assert_eq!(packet.sample_duration(), None);
                     assert_eq!(packet.pts(), Some(90_000));

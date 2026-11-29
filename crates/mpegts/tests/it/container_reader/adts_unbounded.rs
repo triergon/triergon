@@ -5,6 +5,7 @@ use super::{
 };
 use triergon_core::InputRequest;
 use triergon_mpegts::compat::adts::{PacketPolicy, PesPolicy};
+use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::FaultKind;
 use triergon_mpegts::transport::TransportPacket;
@@ -35,7 +36,11 @@ fn zero_length_adts_stays_a_wire_error_and_reports_original_bytes_by_policy() {
                 }
                 _ => (),
             },
-            Event::Packet(_) | Event::Other(ReaderEvent::RecoveredAdts(_)) => {
+            Event::Packet(_)
+            | Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: _,
+            }) => {
                 panic!("strict reader published rejected bytes");
             }
             _ => (),
@@ -53,7 +58,10 @@ fn zero_length_adts_stays_a_wire_error_and_reports_original_bytes_by_policy() {
             {
                 assert!(retained.replace(source).is_none());
             }
-            Event::Other(ReaderEvent::RecoveredAdts(packet)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: packet,
+            }) => {
                 assert!(recovered.replace(packet).is_none());
             }
             Event::Packet(_) => panic!("unbounded PES bytes became a neutral packet"),
@@ -114,8 +122,11 @@ fn unbounded_and_finite_pes_share_the_same_frame_parser() {
     let mut packets = Vec::new();
     while let Some(event) = reader.next().unwrap() {
         match event {
-            Event::Other(ReaderEvent::RecoveredAdts(packet)) => packets.push((true, packet)),
-            Event::Packet(packet) => packets.push((false, packet)),
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: packet,
+            }) => packets.push((true, packet)),
+            Event::Packet(packet) => packets.push((false, packet.into_framed_source())),
             _ => (),
         }
     }
@@ -162,7 +173,10 @@ fn a_finite_pes_supersedes_an_empty_unbounded_clock() {
                 ));
                 saw_packet = true;
             }
-            Event::Other(ReaderEvent::RecoveredAdts(_)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: _,
+            }) => {
                 panic!("a superseded clock marked the finite frame as recovered");
             }
             _ => (),
@@ -525,7 +539,10 @@ fn unbounded_span_growth_retries_after_dropping_a_source_event() {
     let mut recovered = 0;
     while let Some(event) = drive.next().unwrap() {
         match event {
-            Event::Other(ReaderEvent::RecoveredAdts(packet)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: packet,
+            }) => {
                 assert_eq!(packet.payload(), frame);
                 recovered += 1;
             }

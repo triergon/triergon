@@ -2,6 +2,7 @@
 mod common;
 
 use std::sync::atomic::AtomicBool;
+use triergon::mpegts::reader::ObservationKind;
 use triergon::mpegts::reader::SourceEventView;
 use triergon::mpegts::{AccessUnit, ReaderEvent};
 use triergon::source::SourceReader;
@@ -83,7 +84,10 @@ fn facade_delivers_source_aus_and_every_original_pes_without_decoder_injection()
                     }
                 }
             }
-            Step::Ready(Event::Other(AnyOther::MpegTs(ReaderEvent::VideoHeaders(packet)))) => {
+            Step::Ready(Event::Other(AnyOther::MpegTs(ReaderEvent::FramedObservation {
+                kind: ObservationKind::VideoHeaders,
+                source: packet,
+            }))) => {
                 video_packets.extend_from_slice(packet.payload());
             }
             Step::Ready(Event::Other(AnyOther::MpegTs(event))) => {

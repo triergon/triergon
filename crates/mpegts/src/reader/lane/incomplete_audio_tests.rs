@@ -1,8 +1,8 @@
 use super::tests::{expect_backpressure, provide};
 use super::*;
-use crate::reader::SourceEventView;
+use crate::reader::{ObservationKind, SourceEventView};
 use crate::{Reader, ReaderEvent};
-use triergon_core::container::{Event, PacketInfo, TrackId};
+use triergon_core::container::{Event, TrackId};
 
 const HEADER: [u8; 7] = [0xff, 0xf1, 0x4c, 0x80, 3, 0x7f, 0xfc];
 const ADTS_PID: TrackId = TrackId(257);
@@ -89,7 +89,10 @@ fn fragment_copy_freeze_origins_and_publication_retry_transactionally() {
         }
         match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
             Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request, 7),
-            Step::Ready(Event::Other(ReaderEvent::IncompleteAudio(packet))) => {
+            Step::Ready(Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: packet,
+            })) => {
                 assert!(fragment.is_none());
                 assert_eq!(reached, 4);
                 assert_eq!(packet.payload(), HEADER);
@@ -139,7 +142,13 @@ fn cancellation_at_each_fragment_allocation_precedes_zero_work_and_releases_stor
             }
             match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
                 Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request, 7),
-                Step::Ready(Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_)))
+                Step::Ready(
+                    Event::Packet(_)
+                    | Event::Other(ReaderEvent::FramedObservation {
+                        kind: ObservationKind::IncompleteAudio,
+                        ..
+                    }),
+                )
                 | Step::End(_) => panic!("fragment cancellation checkpoint not reached"),
                 Step::Ready(_) | Step::Yield => (),
                 other @ Step::Backpressure(_) => {
@@ -187,7 +196,11 @@ fn fragment_storage_audit_counts_all_reader_owners_and_excludes_external_reserva
             }
             match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
                 Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request, chunk),
-                Step::Ready(Event::Other(ReaderEvent::IncompleteAudio(_))) | Step::End(_) => {
+                Step::Ready(Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    ..
+                }))
+                | Step::End(_) => {
                     panic!("audit not observed")
                 }
                 Step::Ready(_) | Step::Yield => (),
@@ -257,7 +270,10 @@ fn tight_split_run(
                 }
                 // Every original source event is discarded here.
             }
-            Ok(Step::Ready(Event::Other(ReaderEvent::IncompleteAudio(packet)))) => {
+            Ok(Step::Ready(Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: packet,
+            }))) => {
                 assert_eq!(packet.payload(), HEADER);
                 assert_eq!(packet.sources().len(), 7);
                 fragments += 1;
@@ -329,7 +345,11 @@ fn reset_discards_a_suspended_storage_audit() {
         }
         match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
             Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request, 7),
-            Step::Ready(Event::Other(ReaderEvent::IncompleteAudio(_))) | Step::End(_) => {
+            Step::Ready(Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                ..
+            }))
+            | Step::End(_) => {
                 panic!("audit completed without suspending")
             }
             Step::Ready(_) | Step::Yield => (),

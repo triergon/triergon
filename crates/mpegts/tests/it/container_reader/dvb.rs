@@ -1,11 +1,12 @@
 use super::{
-    AccessUnit, Budget, CodecId, Drive, Error, Event, MediaKind, OFF, PID, PROGRAM, Packet,
-    PacketInfo, ReaderEvent, ReaderLimits, Step, TrackInfo, Transport, WorkBudget,
-    audio_eof_limits, timestamp,
+    AccessUnit, Budget, CodecId, Drive, Error, Event, MediaKind, OFF, PID, PROGRAM, PacketInfo,
+    ReaderEvent, ReaderLimits, Step, TrackInfo, Transport, WorkBudget, audio_eof_limits, timestamp,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::Bytes;
 use triergon_mpegts::pes::Pes;
+use triergon_mpegts::reader::FramedSource;
+use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::{DvbSubtitleTailPolicy, DvbSubtitleUnit};
 
@@ -42,14 +43,14 @@ fn subtitle_pes(ts: &mut Transport, payload: &[u8], pts: Option<u64>, stream_id:
     ts.payload(PID, &pes);
 }
 
-fn unit(packet: &Packet) -> &DvbSubtitleUnit {
+fn unit(packet: &FramedSource) -> &DvbSubtitleUnit {
     let AccessUnit::DvbSubtitle(unit) = packet.access_unit() else {
         panic!("expected DVB subtitle segments");
     };
     unit
 }
 
-fn source(packet: &Packet) -> &Pes {
+fn source(packet: &FramedSource) -> &Pes {
     let [source] = packet.sources() else {
         panic!("expected one PES per segment group");
     };
@@ -160,7 +161,10 @@ fn truncated_dvb_prefix_is_explicit_and_the_next_pes_has_its_own_clock() {
     let mut complete = None;
     while let Some(event) = drive.next().unwrap() {
         match event {
-            Event::Other(ReaderEvent::DvbSubtitlePrefix(packet)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::DvbSubtitlePrefix,
+                source: packet,
+            }) => {
                 assert!(prefix.replace(packet).is_none());
             }
             Event::Packet(packet) => {

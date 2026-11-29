@@ -1,10 +1,11 @@
 use super::{
-    Budget, Drive, Error, Event, ID, OFF, PID, PacketInfo, Reader, ReaderEvent, ReaderLimits,
+    Budget, Drive, Error, Event, ID, OFF, PID, Reader, ReaderEvent, ReaderLimits,
     SourceCapabilities, Step, TraceEvent, Transport, WorkBudget, adts, timestamp,
 };
 use triergon_core::{InputRequest, SourceLocation, container::TrackId};
 use triergon_mpegts::SourceRange;
 use triergon_mpegts::compat::adts::PesPolicy;
+use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::FaultKind;
 use triergon_mpegts::transport::TransportPacket;
@@ -233,9 +234,16 @@ fn retry_header_growth(policy: PesPolicy) {
                 }
                 continue;
             }
-            Event::Packet(packet) if !unbounded => packet,
-            Event::Other(ReaderEvent::RecoveredAdts(packet)) if unbounded => packet,
-            Event::Packet(_) | Event::Other(ReaderEvent::RecoveredAdts(_)) => {
+            Event::Packet(packet) if !unbounded => packet.into_framed_source(),
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: packet,
+            }) if unbounded => packet,
+            Event::Packet(_)
+            | Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: _,
+            }) => {
                 panic!("unexpected packet class for {policy:?}")
             }
             _ => continue,

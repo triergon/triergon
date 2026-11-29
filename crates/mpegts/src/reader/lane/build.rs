@@ -422,7 +422,7 @@ impl Lane {
         let track = self.track.clone();
         let origins = build.origins;
         match build.unit {
-            BuildUnit::Packet(unit) => Ok(LaneStep::Packet(Packet(Shared::new(
+            BuildUnit::Packet(unit) => Ok(LaneStep::Packet(FramedSource(Shared::new(
                 PacketData {
                     track,
                     unit,

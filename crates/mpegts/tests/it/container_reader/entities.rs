@@ -5,6 +5,7 @@ use triergon_core::{
     Budget, Bytes, Error, InputToken, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };
 use triergon_mpegts::compat::annex_b::{ContinuityEvent, ContinuityReader};
+use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedVideo;
 use triergon_mpegts::reader::{AudioEofPolicy, EntityTransition};
@@ -300,7 +301,10 @@ fn a_discontinuity_interrupts_partial_audio_and_rebuilds_tracks() {
                     discontinuities += 1;
                 }
             }
-            Event::Other(ReaderEvent::IncompleteAudio(_)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: _,
+            }) => {
                 panic!("entity transition drained audio")
             }
             Event::Packet(packet) => {

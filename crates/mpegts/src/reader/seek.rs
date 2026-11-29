@@ -5,6 +5,7 @@ mod physical;
 mod retained;
 
 use super::{AccessUnit, MpegAudioFrame, Packet, PacketTracks, Reader, ReaderEvent, Shared};
+use crate::reader::ObservationKind;
 use crate::stream::TraceEvent;
 use crate::{SourceEpochs, clock::SourceTimePolicy};
 use retained::{Retain, RetainedOutput};
@@ -1022,7 +1023,7 @@ impl Reader {
                 (Phase::Replay { .. }, Step::Ready(Event::Other(event))) => {
                     if matches!(&event, ReaderEvent::Source(source)
                         if seek.publishes_source(source.event()))
-                        || matches!(&event, ReaderEvent::VideoHeaders(packet)
+                        || matches!(&event, ReaderEvent::FramedObservation { kind: ObservationKind::VideoHeaders, source: packet }
                             if packet.track() == request.track
                                 && seek.selected_epochs == Some(packet.epochs()))
                     {

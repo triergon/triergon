@@ -4,6 +4,7 @@ use super::{
 };
 use triergon_mpegts::compat::dts::UnlabelledCore;
 use triergon_mpegts::compat::pes::PcrPolicy;
+use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
 
@@ -421,7 +422,10 @@ fn short_dts_hd_extension_keeps_truncation_and_original_bytes() {
         let mut fragment = false;
         loop {
             match drive.next() {
-                Ok(Some(Event::Other(ReaderEvent::IncompleteAudio(packet)))) => {
+                Ok(Some(Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: packet,
+                }))) => {
                     assert!(report && !fragment);
                     assert_eq!(packet.payload(), payload);
                     assert_eq!(packet.pts(), Some(90_000));

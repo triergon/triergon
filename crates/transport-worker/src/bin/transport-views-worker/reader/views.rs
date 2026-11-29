@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::sync::atomic::AtomicBool;
+use triergon_mpegts::reader::FramedSource;
 
 use triergon_core::container::{
-    CodecId, ContainerReader, Event, MediaKind, PacketInfo, RandomAccess, ReaderStep, TrackInfo,
+    CodecId, ContainerReader, Event, MediaKind, RandomAccess, ReaderStep, TrackInfo,
 };
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Rounding, SourceId,
@@ -277,7 +278,9 @@ fn drain<R: ViewReader>(mut reader: R, out: &mut Output<'_, '_>) -> Result<(), S
                     )?)?;
                 }
             }
-            Step::Ready(Event::Packet(packet)) => out.queue_packet(packet, &cancel)?,
+            Step::Ready(Event::Packet(packet)) => {
+                out.queue_packet(packet.into_framed_source(), &cancel)?;
+            }
             Step::Ready(Event::Other(event)) => match R::observation(event) {
                 ContinuityEvent::Source(event) | ContinuityEvent::Pending(event) => {
                     out.source(event, &cancel)?;
@@ -356,12 +359,12 @@ impl<'a> PacketPayload<'a> {
 
 #[derive(Default)]
 struct AudioLookahead {
-    ac3: Option<Packet>,
+    ac3: Option<FramedSource>,
     ac3_duration_known: bool,
     mpeg_audio_seen: bool,
 }
 
-fn ac3_header(packet: &Packet) -> Option<Ac3FrameHeader> {
+fn ac3_header(packet: &FramedSource) -> Option<Ac3FrameHeader> {
     match packet.access_unit() {
         AccessUnit::Ac3(unit) => Some(unit.facts().header),
         AccessUnit::IncompleteAudio { bytes, .. } => probe_header(bytes.as_ref()).ok(),
@@ -395,7 +398,7 @@ fn ac3_declared_extent(bytes: &[u8]) -> Option<usize> {
     Some(2 * words)
 }
 
-fn ac3_duration(packet: &Packet, known: bool) -> Result<i64, Stop> {
+fn ac3_duration(packet: &FramedSource, known: bool) -> Result<i64, Stop> {
     if !known {
         return Ok(0);
     }
@@ -486,7 +489,7 @@ impl Output<'_, '_> {
         )
     }
 
-    fn queue_packet(&mut self, packet: Packet, cancel: &AtomicBool) -> Result<(), Stop> {
+    fn queue_packet(&mut self, packet: FramedSource, cancel: &AtomicBool) -> Result<(), Stop> {
         let pid = packet.track_info().stream().pid;
         let ac3 = matches!(packet.access_unit(), AccessUnit::Ac3(_))
             || matches!(packet.access_unit(), AccessUnit::IncompleteAudio { .. })
@@ -541,7 +544,12 @@ impl Output<'_, '_> {
         Ok(())
     }
 
-    fn packet(&mut self, packet: &Packet, duration: i64, cancel: &AtomicBool) -> Result<(), Stop> {
+    fn packet(
+        &mut self,
+        packet: &FramedSource,
+        duration: i64,
+        cancel: &AtomicBool,
+    ) -> Result<(), Stop> {
         let track = packet.track_info();
         self.track(track)?;
         let source = packet
@@ -608,11 +616,7 @@ impl Output<'_, '_> {
 
     fn source(&mut self, event: ReaderEvent, cancel: &AtomicBool) -> Result<(), Stop> {
         match event {
-            ReaderEvent::VideoHeaders(packet)
-            | ReaderEvent::IncompleteAudio(packet)
-            | ReaderEvent::DvbSubtitlePrefix(packet)
-            | ReaderEvent::AdtsFragment(packet)
-            | ReaderEvent::RecoveredAdts(packet) => self.queue_packet(packet, cancel),
+            ReaderEvent::FramedObservation { source, .. } => self.queue_packet(source, cancel),
             ReaderEvent::IncompleteVideo(video) => {
                 self.track(video.track_info())?;
                 let first = video.sources().first().ok_or("video has no PES")?;

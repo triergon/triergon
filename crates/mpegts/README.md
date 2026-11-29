@@ -177,6 +177,10 @@ source and header ranges). Cloning a packet shares its charged storage.
 `Packet::sample_duration` gives the exact audio sample span; the neutral 90 kHz
 duration stays absent when it cannot represent that span exactly.
 
+Framed observations carry a `FramedSource` with the bytes, track, source ranges
+and clock. Its `ObservationKind` identifies what the reader found. Complete
+access units expose the same provenance through `Packet`.
+
 A PES time anchor applies once, to the first access unit whose start code or sync
 byte is at or after that PES start. `PacketClock` retains raw timestamps, the
 source clock key and lifting status. The default `time_policy` lifts timestamps in
@@ -192,11 +196,11 @@ PMT event that publishes them. Other events a caller handles:
 | --- | --- |
 | `Interrupted` | a table, clock or byte-run boundary cut unpublished elementary bytes |
 | `InterruptedPes` | a completed PES whose header predates a program boundary |
-| `VideoHeaders` | an Annex B group without an admitted picture |
+| `FramedObservation` with `ObservationKind::VideoHeaders` | an Annex B group without an admitted picture |
 | `Unsupported` | no framer for this stream |
-| `IncompleteAudio`, `DvbSubtitlePrefix` | EOF reports, only under the opt-in policies below |
+| `FramedObservation` with `ObservationKind::IncompleteAudio`, `DvbSubtitlePrefix` | EOF reports, only under the opt-in policies below |
 | `IncompleteVideo`, `UnframedAudio` | an unframed byte run that the source ended, only under the opt-in policies below |
-| `AdtsFragment`, `RecoveredAdts`, `LatmPes` | FFmpeg-compatible packet boundaries, only under the opt-in policies below |
+| `FramedObservation` with `ObservationKind::AdtsFragment`, `RecoveredAdts`, `LatmPes` | FFmpeg-compatible packet boundaries, only under the opt-in policies below |
 
 Logical EOF drains the framers before the original `Finished` event and the final
 `Step::End`. Packets and events remain usable after close or reset.
@@ -243,7 +247,7 @@ Use `request_seek_with_options` to set the scope of a seek.
 | `index_entries` | Cache a nonzero, bounded number of distinct landing times. |
 
 Explicit-epoch seeks replay from the start, publishing the original tables, clock
-transitions and selected-epoch `VideoHeaders` before the landing. An index is reused
+transitions and selected-epoch video header observations before the landing. An index is reused
 only for the same track, epoch pair and ordered source IDs and lengths; otherwise,
 or when its limits are exhausted, the reader scans. Reset or close discards it.
 Sources must remain stable between requests. For one clear entity with a single
@@ -270,11 +274,11 @@ records its clocks, source positions and packet digest.
 
 | `ReaderLimits` field | Non-default choice |
 | --- | --- |
-| `audio_eof_policy` | `ReportIncomplete`: unfinished audio at logical EOF becomes `IncompleteAudio` instead of `Truncated` |
+| `audio_eof_policy` | `ReportIncomplete`: unfinished audio at logical EOF is reported as `ObservationKind::IncompleteAudio` |
 | `unframed_video_policy` | `Report`: an AVC/HEVC byte run without an Annex B start code becomes `IncompleteVideo` when the source ends it, at logical EOF or at a fault, signalled discontinuity, clock epoch or table change (`IncompleteVideo::ended_by`) |
-| `dvb_subtitle_tail_policy` | `ReportCompletePrefix`: a PES with an unfinished final segment yields its complete segments as `DvbSubtitlePrefix` |
+| `dvb_subtitle_tail_policy` | `ReportCompletePrefix`: a PES with an unfinished final segment yields its complete segments as `ObservationKind::DvbSubtitlePrefix` |
 | `unframed_audio_policy` | `Report`: one opaque private-audio PES without a syncword becomes `UnframedAudio` when the source ends its byte run |
-| `adts_packet_policy` | `ReportFragments`: FFmpeg's parser framing, with opaque bytes as `AdtsFragment` |
+| `adts_packet_policy` | `ReportFragments`: FFmpeg's parser framing, with opaque bytes as `ObservationKind::AdtsFragment` |
 | `adts_pes_policy` | `ReportUnbounded`: assemble zero-length ADTS PES (a H.222.0 §2.4.3.7 violation) |
 | `latm_packet_policy` | `PreservePes`: one `LatmPes` per validated PES |
 | `pcr_policy` | `IgnoreReservedBits`: accept PCRs with incorrect reserved bits |

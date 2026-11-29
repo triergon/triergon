@@ -19,7 +19,7 @@ pub mod adts {
         #[default]
         Strict,
         /// Use bounded parser framing and report opaque prefixes and EOF tails
-        /// through `ReaderEvent::AdtsFragment`.
+        /// through `ReaderEvent::FramedObservation`.
         ReportFragments,
     }
 

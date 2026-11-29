@@ -2,8 +2,8 @@
 use super::lane::{FramedCopy, Lane, LaneStep, NoCause, PesRun, StorageScan};
 use super::model::{ClockContext, PesSource, ProgramMapEvent, Shared, SourceEventKind};
 use super::{
-    AccessUnit, EntityTransition, IncompleteVideo, Packet, Reader, ReaderEvent, SourceEvent,
-    Stream, Track, Transport, UnframedAudio, seek,
+    AccessUnit, EntityTransition, FramedSource, IncompleteVideo, ObservationKind, Packet, Reader,
+    ReaderEvent, SourceEvent, Stream, Track, Transport, UnframedAudio, seek,
 };
 use crate::clock::ClockKey;
 use crate::psi::stream_type;
@@ -227,23 +227,21 @@ impl Reader {
             })
         })
     }
-    fn output(packet: Packet) -> Event<Packet, ReaderEvent> {
-        if packet.0.recovered_adts {
-            return Event::Other(ReaderEvent::RecoveredAdts(packet));
-        }
-        match packet.access_unit() {
-            AccessUnit::DvbSubtitle(unit) if unit.truncated => {
-                Event::Other(ReaderEvent::DvbSubtitlePrefix(packet))
+    fn output(source: FramedSource) -> Event<Packet, ReaderEvent> {
+        let kind = if source.0.recovered_adts {
+            ObservationKind::RecoveredAdts
+        } else {
+            match source.access_unit() {
+                AccessUnit::DvbSubtitle(unit) if unit.truncated => {
+                    ObservationKind::DvbSubtitlePrefix
+                }
+                AccessUnit::IncompleteAudio { .. } => ObservationKind::IncompleteAudio,
+                AccessUnit::AdtsFragment(_) => ObservationKind::AdtsFragment,
+                AccessUnit::Video(unit) if !unit.has_vcl => ObservationKind::VideoHeaders,
+                _ => return Event::Packet(Packet(source)),
             }
-            AccessUnit::IncompleteAudio { .. } => {
-                Event::Other(ReaderEvent::IncompleteAudio(packet))
-            }
-            AccessUnit::AdtsFragment(_) => Event::Other(ReaderEvent::AdtsFragment(packet)),
-            AccessUnit::Video(unit) if !unit.has_vcl => {
-                Event::Other(ReaderEvent::VideoHeaders(packet))
-            }
-            _ => Event::Packet(packet),
-        }
+        };
+        Event::Other(ReaderEvent::FramedObservation { kind, source })
     }
     fn is_inline_source(event: &TraceEvent) -> bool {
         matches!(
