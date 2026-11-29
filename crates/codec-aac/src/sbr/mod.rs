@@ -983,12 +983,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>, channel: &mut Chan) -> Result<()> {
 }
 
 fn ptr_bits(num_env: usize) -> u32 {
-    // ceil(log2(num_env + 1))
-    let mut b = 0;
-    while (1usize << b) < num_env + 1 {
-        b += 1;
-    }
-    b
+    usize::BITS - num_env.leading_zeros()
 }
 
 fn parse_dtdf(br: &mut CachedBitReader<'_>, c: &mut Chan) {
