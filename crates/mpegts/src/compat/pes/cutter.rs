@@ -128,6 +128,8 @@ impl PesCutter {
     /// Feed a carrier. The selected PID contributes payload and the PCR PID can
     /// supply a clock. Pending output or a push after logical EOF returns `Invalid`.
     /// Malformed PES, an over-limit extent and allocation failures propagate.
+    /// A finite PES charges its declared payload capacity and shared owner
+    /// together before admitting its first payload bytes.
     pub fn push(&mut self, packet: &TransportPacket) -> Result<()> {
         if self.ended {
             return Err(Error::Invalid("PES packet after the end"));
@@ -193,9 +195,15 @@ impl PesCutter {
                         return Err(limit(length, self.limits.pes_bytes));
                     }
                     if length > data.capacity() {
-                        let wanted = remaining.map_or(2 * data.capacity(), |r| data.len() + r);
-                        let target = wanted.clamp(length, self.limits.pes_bytes);
-                        data.try_reserve_exact(target - data.len())?;
+                        if let Some(remaining) = remaining {
+                            // The first finite allocation admits the whole declared body.
+                            // It also owns the charge required to publish the shared bytes.
+                            let target = (*remaining).min(self.limits.pes_bytes);
+                            *data = BudgetVec::try_with_owner_capacity(data.budget(), target)?;
+                        } else {
+                            let wanted = (2 * data.capacity()).clamp(length, self.limits.pes_bytes);
+                            data.try_reserve_exact(wanted - data.len())?;
+                        }
                     }
                     data.try_extend_from_slice(&bytes[..count])?;
                     if let Some(remaining) = remaining {
